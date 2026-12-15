@@ -38,15 +38,22 @@
 // is listed with its reason. Nothing mapped: the smoke set, whole. The report says how many tests
 // of the suite run (`suite`), and when that is over `OVER_SHARE` (60 %) of it, says so.
 //
+// Two tiers (owner 2026-12-15): a card passes on its affected tests within about 15 min
+// (`CARD_TEST_BUDGET` tests). Over it, the run is capped (`capToBudget`): the specs pinned by
+// structure (those that import the changed modules) first, then the ones picked by name, then the
+// smoke set, always; the report says what was cut (`budget`, `budgetNote`). A card's run never
+// takes the whole-suite slot (`wholeSuiteSlotReasons`): the whole suite runs on main after merges.
+//
 // The whole suite runs only for a stated reason (`wholeSuiteReasons`): a true global input, which
 // every test runs through: the e2e runner (`e2e/run.mjs`), the Playwright config, the global setup
 // and teardown, or the app's boot path (the desktop main process and preload, the server's entry
 // and boot) when lines of it are removed or rewritten; a boot file changed by additions only (a new
 // route, a new IPC handler) is not, and the report says so (`narrowed`). Then every runnable spec
 // runs whole, with no cap, and the reasons are the report's first note; the board shows them on
-// the card (`wholeSuiteSlotReasons`, also for a selection over `OVER_SHARE`, naming the changed
-// files that bring the most tests in, `triggers`). Specs the dev build cannot run stay skipped. A helper, however many specs import it,
-// runs its importers (owner 2026-12-09: affected tests only; the whole suite is the nightly's).
+// the card (`wholeSuiteSlotReasons`); only the nightly and main's batch do. A selection over
+// `OVER_SHARE` names the changed files that bring the most tests in (`triggers`). Specs the dev
+// build cannot run stay skipped. A helper, however many specs import it, runs its importers' tests
+// that use what changed, up to the budget (owner 2026-12-09: affected tests only).
 // A change to e2e/quarantine.json runs the tests it puts on or takes off the list.
 
 import { QUARANTINE_FILE } from "./quarantine.mjs";
@@ -65,6 +72,24 @@ const COPY_MIN = 12;
 const NAME_DEPTH = 3;
 /** A selection over this share of the suite's tests runs, and the report says so. */
 export const OVER_SHARE = 0.6;
+/**
+ * Two tiers (2026-12-15, owner): a card's Test stage runs only its affected tests, within about
+ * `CARD_BUDGET_MS`; the whole suite runs on main after merges (the main batch). The budget in tests
+ * comes from the board's measured pace: the auth URL card's 933 affected tests were about 3 h of a
+ * run, some `CARD_TEST_MS` each. A run's install and build come on top, within the board's own limit.
+ */
+export const CARD_BUDGET_MS = 15 * 60_000;
+export const CARD_TEST_MS = 12_000;
+export const CARD_TEST_BUDGET = Math.floor(CARD_BUDGET_MS / CARD_TEST_MS);
+/** The env that overrides the card's budget in tests (a positive integer; else `CARD_TEST_BUDGET`). */
+export const CARD_TEST_BUDGET_ENV = "E2E_CARD_TEST_BUDGET";
+
+/** The card's budget in tests: the env's when it is a positive integer, else `CARD_TEST_BUDGET`. */
+export function cardTestBudgetOf(env) {
+  const raw = env?.[CARD_TEST_BUDGET_ENV];
+  const n = Number(raw);
+  return raw !== undefined && raw !== "" && Number.isInteger(n) && n > 0 ? n : CARD_TEST_BUDGET;
+}
 /** The UI audit: every screen at three sizes, against the accepted findings. */
 export const AUDIT_SPEC = "phase-10-audit.spec.ts";
 /** The web app's sources, the shared UI components among them. */
@@ -984,6 +1009,8 @@ function testsUsing({ blocks, outside }, seeds) {
  *   caller reads them only when a ui component changed
  * @param {boolean} input.captureBrowserInstalled
  * @param {number} [input.max]
+ * @param {number} [input.budget] the card's budget in tests (`CARD_TEST_BUDGET`): a selection over
+ *   it runs a capped, prioritized subset (`capToBudget`); never applied to the nightly
  * @param {boolean} [input.nightly] the nightly run: the whole suite, whatever changed
  */
 export function selectSpecs({
@@ -993,6 +1020,7 @@ export function selectSpecs({
   sources = [],
   captureBrowserInstalled,
   max = MAX_SPECS,
+  budget = CARD_TEST_BUDGET,
   nightly = false,
 }) {
   const known = new Map(specs.map((s) => [s.name, s]));
@@ -1320,6 +1348,19 @@ export function selectSpecs({
   /** Every test the dev build can run here: what the selection's share is measured against. */
   const runnable = specs.filter((s) => unrunnableReason(s.name, s.source, { captureBrowserInstalled }) === null);
   const suite = { specs: runnable.length, tests: runnable.reduce((n, s) => n + blocksOf(s.name).blocks.length, 0) };
+  // Two tiers (2026-12-15): a card's run over its budget runs a capped, prioritized subset.
+  let overBudget = null;
+  if (whole.length === 0 && run.reduce((n, r) => n + r.count, 0) > budget) {
+    const capped = capToBudget(run, budget, {
+      hitOf: (name) => hits.get(name),
+      smoke: SMOKE_SPECS.filter(
+        (name) => known.has(name) && unrunnableReason(name, known.get(name).source, { captureBrowserInstalled }) === null,
+      ).map((name) => ({ name, count: countOf(name, null) })),
+      titlesOf: (name) => (blocksOf(name).serial ? null : blocksOf(name).blocks.map((b) => b.title)),
+    });
+    run.splice(0, run.length, ...capped.run);
+    overBudget = capped.budget;
+  }
   const smoke = run.length === 0;
   if (smoke) {
     for (const name of SMOKE_SPECS)
@@ -1343,11 +1384,97 @@ export function selectSpecs({
     }))
     .filter((t) => t.tests > 0)
     .sort((a, b) => b.tests - a.tests || a.path.localeCompare(b.path));
-  return { run, skipped, dropped, smoke, generic, ignored, max, whole, deferred, suite, narrowed, triggers };
+  return { run, skipped, dropped, smoke, generic, ignored, max, whole, deferred, suite, narrowed, triggers, budget: overBudget };
 
   function countOf(name, tests) {
     return tests === null ? blocksOf(name).blocks.length : tests.length;
   }
+}
+
+/** Why a smoke spec runs in a capped run. */
+const SMOKE_BUDGET_WHY = "smoke set (the affected tests are over the card's budget)";
+
+/**
+ * A run over the card's budget (`budget` tests), capped and prioritized (2026-12-15, two tiers):
+ * the specs the change pins by structure (a changed spec, the users of a changed helper or shared
+ * component: the specs that import the changed modules) first, those with the most evidence
+ * (score) first, then smaller ones (more of them fit); then specs picked by name only; and the
+ * smoke set (`smoke`), whole, always, its tests reserved up front. A spec that does not fit whole
+ * runs the first of its selected tests that fit (a serial spec, `titlesOf` null, only whole). What
+ * was left out is listed in `budget.cut`: the whole suite on main covers it after the merge.
+ *
+ * @param {Array<{name: string, why: string[], tests: Array<{title: string, why: string[]}> | null, count: number}>} run
+ * @param {number} budget
+ * @param {{ hitOf: (name: string) => ({score: number, pinned: boolean} | undefined), smoke: Array<{name: string, count: number}>, titlesOf: (name: string) => string[] | null }} ctx
+ */
+export function capToBudget(run, budget, { hitOf, smoke, titlesOf }) {
+  const affected = run.reduce((n, r) => n + r.count, 0);
+  const smokeRuns = smoke.map((s) => ({ name: s.name, why: [SMOKE_BUDGET_WHY], tests: null, count: s.count }));
+  const smokeNames = new Set(smokeRuns.map((s) => s.name));
+  let left = Math.max(0, budget - smokeRuns.reduce((n, s) => n + s.count, 0));
+  const rank = (r) => hitOf(r.name) ?? { score: 0, pinned: false };
+  const ordered = run
+    .filter((r) => !smokeNames.has(r.name))
+    .sort(
+      (a, b) =>
+        Number(rank(b).pinned) - Number(rank(a).pinned) ||
+        rank(b).score - rank(a).score ||
+        a.count - b.count ||
+        a.name.localeCompare(b.name),
+    );
+  const kept = [];
+  const cut = [];
+  for (const r of ordered) {
+    if (r.count <= left) {
+      kept.push(r);
+      left -= r.count;
+      continue;
+    }
+    // Part of it: the first selected tests that fit (a spec run whole: its first tests, unless serial).
+    const titles =
+      r.tests !== null
+        ? r.tests
+        : (titlesOf(r.name) ?? []).filter((t) => t !== "").map((title) => ({ title, why: [...r.why] }));
+    const part = left > 0 && titles.length === r.count ? titles.slice(0, left) : [];
+    if (part.length > 0) {
+      kept.push({ ...r, why: [...r.why, `cut to ${part.length} of its ${r.count} tests (the card's budget)`], tests: part, count: part.length });
+      left -= part.length;
+    }
+    cut.push({ name: r.name, notRun: r.count - part.length, of: r.count });
+  }
+  // The smoke specs the change selected run whole, with their own reasons first.
+  const smokeOwn = smokeRuns.map((s) => {
+    const own = run.find((r) => r.name === s.name);
+    return own === undefined ? s : { ...s, why: [...own.why, SMOKE_BUDGET_WHY] };
+  });
+  const capped = [...kept, ...smokeOwn];
+  return {
+    run: capped,
+    budget: {
+      tests: budget,
+      affected,
+      ran: capped.reduce((n, r) => n + r.count, 0),
+      smoke: smokeRuns.map((s) => s.name),
+      cut,
+    },
+  };
+}
+
+/** How many cut specs the budget note names before "and N more". */
+const CUT_LISTED = 8;
+const minutesOf = (tests) => Math.max(1, Math.round((tests * CARD_TEST_MS) / 60_000));
+
+/** The report's note on a run cut to the card's budget (`selection.budget`), or null. */
+export function budgetNote(selection) {
+  const b = selection.budget;
+  if (b === null || b === undefined) return null;
+  const listed = b.cut.slice(0, CUT_LISTED).map((c) => (c.notRun === c.of ? c.name : `${c.name} (${c.notRun} of ${c.of})`));
+  const more = b.cut.length - listed.length;
+  return (
+    `Over the card's test budget: the affected tests are ${b.affected} (about ${minutesOf(b.affected)} min), over its ${b.tests} (about ${minutesOf(b.tests)} min). ` +
+    `Ran ${b.ran}: the specs that use the changed modules first, then the smoke set (${b.smoke.join(", ") || "none"}). ` +
+    `Not run here${listed.length === 0 ? "" : ` (${listed.join(", ")}${more > 0 ? `, and ${more} more` : ""})`}: the whole suite runs on main in the next batch after the merge.`
+  );
 }
 
 /**
@@ -1400,17 +1527,13 @@ const heaviest = (selection) =>
     .join(", ");
 
 /**
- * Why this run takes the whole-suite slot, one line per reason, each naming the changed file that
- * triggered it (empty: it does not). The board shows them on the card (`board-plan.json`).
+ * Why this run takes the whole-suite slot (empty: it does not). The board shows them on the card
+ * (`board-plan.json`). Two tiers (2026-12-15): only the whole suite does (the nightly and main's
+ * batch); a card's run never does, however much of the suite it affects: it is capped to its
+ * budget (`capToBudget`) and runs in a test slot.
  */
 export function wholeSuiteSlotReasons(selection) {
-  if ((selection.whole ?? []).length > 0) return [...selection.whole];
-  if (!overShare(selection)) return [];
-  const share = suiteShare(selection) ?? 0;
-  const top = heaviest(selection);
-  return [
-    `the affected tests are ${percent(share)} of the suite (over ${percent(OVER_SHARE)})${top === "" ? "" : `, mostly from ${top}`}`,
-  ];
+  return [...(selection.whole ?? [])];
 }
 
 /** Human notes for the report: what runs and why (selected vs the suite), what was not run, and why. */
@@ -1425,10 +1548,12 @@ export function selectionNotes(selection) {
     notes.push(
       `Ran only the tests this change affects${ofSuite}, in ${selection.run.length} spec(s); specs picked by name only: at most ${selection.max}.`,
     );
+    const cutNote = budgetNote(selection);
+    if (cutNote !== null) notes.push(cutNote);
     if (overShare(selection)) {
       const top = heaviest(selection);
       notes.push(
-        `This selection is over ${percent(OVER_SHARE)} of the suite (${percent(share)}): it runs as selected, and takes the whole-suite slot${top === "" ? "" : `. Most of it comes from: ${top}`}.`,
+        `This selection is over ${percent(OVER_SHARE)} of the suite (${percent(share)}): it runs as selected, in a test slot (a card never takes the whole-suite slot)${top === "" ? "" : `. Most of it comes from: ${top}`}.`,
       );
     }
   }
