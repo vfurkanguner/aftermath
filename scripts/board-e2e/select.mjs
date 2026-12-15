@@ -6,13 +6,18 @@
 //   every test (imports, helpers, hooks), or a spec with no diff (new, untracked), runs it whole;
 // - a changed e2e helper (`e2e/helpers/<x>.ts`) runs the tests that use what changed in it
 //   (`changedNamesOf`), through the helpers that wrap it (`helperUsers`); a hook using it runs the
-//   spec whole. Unknown what changed (no diff, a changed top-level call): its importers, whole;
+//   spec whole. Unknown what changed (no diff, a changed top-level call): its importers, whole.
+//   A changed declaration more than `SHARED_HELPER_SPECS` specs reach (launch, seed, a fake
+//   issuer) does not run them all: the smoke set runs, and the tests naming what its changed lines
+//   name (`changedPartTokens`: an env variable, an option, a test id);
 // - a changed e2e fixture runs the tests that name its file;
 // - a changed shared UI component (`apps/web/src/components/ui/**`) runs the tests of the screens
 //   that render what changed in it: every file of the web app that imports it (or a ui component
 //   wrapping it) renders `<Name …>` somewhere, and the test ids on those elements select the tests
 //   that name them (`renderSites`); plus the UI audit spec (`AUDIT_SPEC`), whole. Entries added to
-//   a literal table (a new icon name and glyph), imports and comments change no component: then
+//   a literal table only looked up (a new icon name and glyph), imports and comments change no
+//   component; variants only added to its `cva(…)` table (`addedVariants`) select only the
+//   elements asking for one (`size="row"`). Entries, imports and comments alone: then
 //   only the UI audit. A changed design token (a `--name:` line of the web app's CSS) runs the UI
 //   audit;
 // - a changed source file (apps/*, packages/*) runs the tests that name one of its test ids
@@ -279,7 +284,7 @@ function hunksOf(patch) {
  * iterated renders its new entry: changed. Null: unknown, treat every name as changed (no diff, a
  * deleted file, or a changed statement that declares nothing, such as a top-level call).
  */
-export function changedNamesOf(source, patch) {
+export function changedNamesOf(source, patch, { follow = true } = {}) {
   if (source === null || source === undefined || patch === null || patch === undefined) return null;
   const statements = topStatementsOf(source);
   const at = (line) => statements.find((s) => line >= s.first && line <= s.last) ?? null;
@@ -325,6 +330,8 @@ export function changedNamesOf(source, patch) {
       changed.add(s.name);
     }
   }
+  // `follow: false`: only the declarations the diff touches itself.
+  if (!follow) return [...changed];
   for (let grew = true; grew; ) {
     grew = false;
     for (const s of statements) {
@@ -400,6 +407,43 @@ export function declarationsUsing(source, seeds) {
     }
   }
   return [...out];
+}
+
+/**
+ * A changed helper name more specs than this use is shared plumbing (launching the app, seeding,
+ * a fake issuer): its users are not all re-run, only the smoke set and the specs naming what the
+ * changed lines name (`changedPartTokens`).
+ */
+export const SHARED_HELPER_SPECS = MAX_SPECS;
+/** How many users of a shared declaration the smoke set does not reach run it (the cheapest, direct callers first). */
+export const SHARED_SAMPLE_SPECS = 3;
+/** A token of a shared helper's changed lines that more than this share of its users name is too common to select by. */
+const CHANGED_PART_SHARE = 0.25;
+const JS_WORDS = new Set(
+  "await async break case catch class const continue default delete else export extends false finally function import return static super switch this throw true try typeof undefined void while with yield null process page expect test".split(" "),
+);
+
+/**
+ * What a helper's diff touches, as the specs would name it: the identifiers, keys and string
+ * values (an env variable, an option, a test id) on its changed lines, comments left out, and not
+ * the changed declarations' own names (`exclude`: every user names those).
+ */
+export function changedPartTokens(patch, exclude = []) {
+  const out = [];
+  const add = (t) => {
+    if (t.length >= TOKEN_MIN && !JS_WORDS.has(t) && !exclude.includes(t) && !out.includes(t)) out.push(t);
+  };
+  for (const raw of changedLines(patch ?? "").split("\n")) {
+    if (BLANK_OR_COMMENT.test(raw)) continue;
+    const line = raw.replace(/\/\/.*$|\/\*.*?\*\//g, "");
+    for (const m of line.matchAll(STRING_LITERAL)) {
+      const s = m[1] ?? m[2];
+      if (/^[A-Za-z][\w:.-]*$/.test(s)) add(s);
+    }
+    // Not a method or property (`.click`, `.env`): an identifier or a key.
+    for (const m of line.replace(STRING_LITERAL, " ").matchAll(/(?<![\w$.-])[A-Za-z_$][\w$]*(?![\w$-])/g)) add(m[0]);
+  }
+  return out;
 }
 
 const HELPER_EXT = /\.(ts|mts|mjs|js|cjs)$/;
@@ -534,12 +578,75 @@ export function renderSites(path, source, sources, changedNames = null) {
         for (const id of matchAll(TEST_ID, openingTagAt(src, m.index))) {
           if (id.length < TOKEN_MIN || seen.has(id)) continue;
           seen.add(id);
-          sites.push({ id, name, file: p });
+          sites.push({ id, name, file: p, tag: openingTagAt(src, m.index) });
         }
       }
     }
   }
   return sites;
+}
+
+/** One variant of a `cva(…)` table: `row: "h-7 …",` (its key, its class string). */
+const VARIANT_ENTRY = /^\s*(?:([A-Za-z_$][\w$-]*)|"([^"]+)"|'([^']+)')\s*:\s*(?:"[^"]*"|'[^']*'|`[^`$]*`)\s*,?\s*$/;
+
+/**
+ * The variants a shared UI component's diff only adds to its `cva(…)` table (`size: { row: "…" }`),
+ * or null when it changes anything else. A new variant renders only where an element asks for it
+ * (`<Button size="row">`): what rendered before is unchanged (2026-12-15: a new Button size
+ * selected 187 tests, every screen with a button).
+ */
+export function addedVariants(source, patch) {
+  if (source === null || source === undefined || patch === null || patch === undefined) return null;
+  const statements = topStatementsOf(source);
+  const keys = [];
+  const hunks = hunksOf(patch);
+  if (hunks.length === 0) return null;
+  for (const h of hunks) {
+    if (h.removed.some((l) => !BLANK_OR_COMMENT.test(l))) return null;
+    for (let i = 0; i < h.added.length; i++) {
+      const l = h.added[i];
+      if (BLANK_OR_COMMENT.test(l)) continue;
+      const m = VARIANT_ENTRY.exec(l);
+      const line = h.start + i;
+      const owner = statements.find((s) => line > s.first && line <= s.last);
+      if (m === null || owner === undefined || !/\bcva\s*\(/.test(owner.text)) return null;
+      // Review of 2026-12-15: only an entry of `variants: { <dimension>: { … } }` is a new
+      // variant. One added to `defaultVariants` (a new default size) or `compoundVariants`, or
+      // anywhere else, changes every render that does not pass that prop: a full change.
+      const path = objectPathAt(owner.text.split("\n").slice(0, line - owner.first));
+      if (path.length < 2 || path[path.length - 2] !== "variants" || path[path.length - 1] === null) return null;
+      if (path.some((k) => k === "defaultVariants" || k === "compoundVariants")) return null;
+      keys.push(m[1] ?? m[2] ?? m[3]);
+    }
+  }
+  return keys.length === 0 ? null : keys;
+}
+
+/**
+ * The keys of the objects still open after `lines` (outermost first): `variants: {` pushes
+ * "variants", a `{` with no key before it (an array item, a call's argument) pushes null, and a
+ * bracket closes the innermost. Strings and comments are skipped.
+ */
+function objectPathAt(lines) {
+  const stack = [];
+  for (const raw of lines) {
+    const line = raw.replace(/\/\/.*$/, "");
+    let i = 0;
+    while (i < line.length) {
+      const c = line[i];
+      if (c === '"' || c === "'" || c === "`") {
+        const end = line.indexOf(c, i + 1);
+        i = end === -1 ? line.length : end + 1;
+        continue;
+      }
+      if (c === "{" || c === "[" || c === "(") {
+        const key = c === "{" ? /(?:^|[{,\s])([A-Za-z_$][\w$]*|"[^"]+"|'[^']+')\s*:\s*$/.exec(line.slice(0, i)) : null;
+        stack.push(key === null ? null : key[1].replace(/^["']|["']$/g, ""));
+      } else if (c === "}" || c === "]" || c === ")") stack.pop();
+      i++;
+    }
+  }
+  return stack;
 }
 
 /** The design tokens (`--name`) a CSS diff declares on its changed lines. */
@@ -1122,18 +1229,113 @@ export function selectSpecs({
       // Narrowed (2026-12-13: one card's edits to five helpers ran 80 % of the suite): the tests
       // that use what changed, through the helpers that wrap it.
       let selected = false;
-      for (const [module, names] of helperUsers(helper[1], changedNames, helpers)) {
+      /** The tests using `seeds` (names of the changed helper), through its own and other helpers' wrappers: [module, names, spec, titles, whole]. */
+      const usesOf = (seeds) => {
+        const out = [];
+        for (const [module, names] of helperUsers(helper[1], seeds, helpers)) {
+          if (names.size === 0) continue;
+          for (const s of specs) {
+            if (!importsHelper(module).test(s.source)) continue;
+            const { titles, whole } = testsUsing(blocksOf(s.name), [...names]);
+            if (whole || titles.size > 0) out.push({ module, names, spec: s.name, titles, whole });
+          }
+        }
+        return out;
+      };
+      // 2026-12-15: one line added to launchApp's env selected 933 of 993 tests. A declaration the
+      // diff touches that more than `SHARED_HELPER_SPECS` specs reach (launch, seed, a fake issuer)
+      // says nothing about which of them this change affects: its users are not all re-run, only
+      // the smoke set and the specs naming what its changed lines name (below). Judged on the
+      // declarations the diff touches, with every spec their wrappers reach.
+      const closureOf = (d) => [d, ...declarationsUsing(file.source, [d])];
+      const shared = new Map();
+      const narrowRoots = [];
+      /** Shared root → its uses (`usesOf`), to sample from when the smoke set does not reach it. */
+      const sharedUses = new Map();
+      for (const d of changedNamesOf(file.source, file.patch, { follow: false }) ?? []) {
+        const uses = usesOf(closureOf(d));
+        const reached = new Set(uses.map((u) => u.spec));
+        if (reached.size > SHARED_HELPER_SPECS) {
+          shared.set(d, reached);
+          sharedUses.set(d, uses);
+        } else narrowRoots.push(d);
+      }
+      const narrowNames = [...new Set(narrowRoots.flatMap(closureOf))];
+      for (const { module, names, spec: name, titles, whole } of narrowNames.length === 0 ? [] : usesOf(narrowNames)) {
         const listed = [...names].slice(0, 4).join(", ") + (names.size > 4 ? ", …" : "");
         const reason = `uses ${listed} (helpers/${helper[1]} changed${module === helper[1] ? "" : `, through helpers/${module}`})`;
-        for (const s of specs) {
-          if (!importsHelper(module).test(s.source)) continue;
-          const { titles, whole } = testsUsing(blocksOf(s.name), [...names]);
-          if (!whole && titles.size === 0) continue;
-          selected = true;
-          if (whole || blocksOf(s.name).serial)
-            hitWhole(s.name, 100, blocksOf(s.name).serial && !whole ? `${reason} (serial spec)` : reason, true);
-          else hitTests(s.name, 100, titles, reason, true);
+        selected = true;
+        if (whole || blocksOf(name).serial)
+          hitWhole(name, 100, blocksOf(name).serial && !whole ? `${reason} (serial spec)` : reason, true);
+        else hitTests(name, 100, titles, reason, true);
+      }
+      if (shared.size > 0) {
+        const wide = [...shared.keys()];
+        const listed = wide.slice(0, 4).join(", ") + (wide.length > 4 ? ", …" : "");
+        const users = new Set(wide.flatMap((n) => [...shared.get(n)]));
+        const what = `helpers/${helper[1]} changed in ${listed}, which ${users.size} specs use`;
+        // The smoke set: a break in a shared path it runs through (launchApp) fails it too.
+        for (const name of SMOKE_SPECS)
+          if (known.has(name)) {
+            hitWhole(name, 100, `smoke set (${what})`, true);
+            selected = true;
+          }
+        // Review of 2026-12-15: a shared declaration the smoke set never reaches (openBoardViaKey:
+        // 59 specs, none of them phase-1) would have no test running it. Then a sample of its
+        // users runs it: the cheapest `SHARED_SAMPLE_SPECS` specs, direct callers first, each with
+        // only its tests that use it.
+        const sampledFor = [];
+        for (const [d, uses] of sharedUses) {
+          if (SMOKE_SPECS.some((s) => known.has(s) && shared.get(d).has(s))) continue;
+          const cost = (u) => (u.whole || blocksOf(u.spec).serial ? blocksOf(u.spec).blocks.length : u.titles.size);
+          const bySpec = new Map();
+          for (const u of uses) {
+            // Only specs the dev build runs here: a sampled spec that is skipped runs nothing.
+            if (unrunnableReason(u.spec, known.get(u.spec)?.source ?? "", { captureBrowserInstalled }) !== null) continue;
+            const seen = bySpec.get(u.spec);
+            if (seen === undefined || (u.module === helper[1] && seen.module !== helper[1]) || cost(u) < cost(seen)) bySpec.set(u.spec, u);
+          }
+          const sample = [...bySpec.values()]
+            .sort((a, b) => (a.module === helper[1] ? 0 : 1) - (b.module === helper[1] ? 0 : 1) || cost(a) - cost(b) || a.spec.localeCompare(b.spec))
+            .slice(0, SHARED_SAMPLE_SPECS);
+          for (const u of sample) {
+            const reason = `a sample of ${d}'s users (helpers/${helper[1]} changed${u.module === helper[1] ? "" : `, through helpers/${u.module}`}; the smoke set does not run it)`;
+            if (u.whole || blocksOf(u.spec).serial) hitWhole(u.spec, 100, reason, true);
+            else hitTests(u.spec, 100, u.titles, reason, true);
+            selected = true;
+          }
+          if (sample.length > 0) sampledFor.push(`${d}: ${sample.map((u) => u.spec).join(", ")}`);
         }
+        // The specs that use the changed part: those naming an identifier or key of the changed
+        // lines (an env variable, an option, a test id), among the specs using the changed name.
+        // A name a helper declares (a timeout constant, another helper) is the helpers' own
+        // plumbing: what uses it is no user of this change.
+        const declared = helpers.flatMap((h) => topStatementsOf(h.source).map((st) => st.name).filter((n) => n !== null));
+        const tokens = changedPartTokens(file.patch, [...wide, ...declared]);
+        const picked = [];
+        for (const token of tokens) {
+          const re = wordOf(token);
+          const named = specs.filter((s) => re.test(s.source)).map((s) => s.name);
+          // Too common: a word a good share of the users name (`none`, `env`), not one a few
+          // specs set to point the shared path elsewhere (an env variable, an option).
+          if (named.length > Math.max(GENERIC_SPECS, users.size * CHANGED_PART_SHARE)) {
+            if (!generic.some((g) => g.token === token)) generic.push({ token, why: `named by ${named.length} specs` });
+            continue;
+          }
+          for (const name of named) {
+            if (!users.has(name)) continue;
+            const { titles, whole } = testsUsing(blocksOf(name), [token]);
+            if (!whole && titles.size === 0) continue;
+            const reason = `names ${token}, on the changed lines of helpers/${helper[1]} (${listed})`;
+            if (whole || blocksOf(name).serial) hitWhole(name, 100, blocksOf(name).serial && !whole ? `${reason} (serial spec)` : reason, true);
+            else hitTests(name, 100, titles, reason, true);
+            if (!picked.includes(token)) picked.push(token);
+            selected = true;
+          }
+        }
+        narrowed.push(
+          `${what}: not every user re-runs; the smoke set runs, and the specs naming what the changed lines name${picked.length === 0 ? " (none)" : ` (${picked.slice(0, 6).join(", ")})`}${sampledFor.length === 0 ? "" : `; the smoke set does not run ${sampledFor.length === 1 ? "it" : "them"}, so a sample of the users does (${sampledFor.join("; ")})`}`,
+        );
       }
       if (!selected)
         narrowed.push(
@@ -1145,11 +1347,22 @@ export function selectSpecs({
       // The screens that render what changed in it (by the test ids on its elements there), and
       // the UI audit.
       const short = file.path.slice(WEB_SRC.length);
+      const variants = addedVariants(file.source, file.patch);
       const changedNames = changedNamesOf(file.source, file.patch);
-      const sites = renderSites(file.path, file.source, sources, changedNames);
+      // Only new variants: the elements asking for one of them (`size="row"`), not every render.
+      const asks = (tag) => variants.some((k) => new RegExp(`["'\`]${escapeRegExp(k)}["'\`]`).test(tag));
+      const sites =
+        variants === null
+          ? renderSites(file.path, file.source, sources, changedNames)
+          : renderSites(file.path, file.source, sources, null).filter((s) => asks(s.tag));
+      const variantNote = variants === null ? "" : ` with variant ${variants.join(", ")}`;
       for (const site of sites)
-        selectByToken(site.id, 50, `renders <${site.name}> (${short} changed) in ${site.file.slice(WEB_SRC.length)} as`, true);
-      if (changedNames !== null && sites.length === 0)
+        selectByToken(site.id, 50, `renders <${site.name}>${variantNote} (${short} changed) in ${site.file.slice(WEB_SRC.length)} as`, true);
+      if (variants !== null)
+        narrowed.push(
+          `${file.path} only adds variant(s) ${variants.join(", ")}: the screens rendering it with ${variants.length === 1 ? "that variant" : "one of them"} re-run (${sites.length} element(s)), not every screen using it; the UI audit runs`,
+        );
+      else if (changedNames !== null && sites.length === 0)
         narrowed.push(
           `${file.path} changed, but no component it renders did (${changedNames.length === 0 ? "only new table entries, imports or comments" : `changed: ${changedNames.slice(0, 4).join(", ")}`}): the screens using it are not re-run; the UI audit runs`,
         );

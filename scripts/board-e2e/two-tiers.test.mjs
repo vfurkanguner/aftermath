@@ -52,16 +52,35 @@ const SPECS = [
   ...Array.from({ length: 60 }, (_, i) => launchingSpec(`area-${String(i).padStart(2, "0")}.spec.ts`, 15)),
 ];
 
-const launchChange = () =>
+/**
+ * A change that really affects 900 tests: the 60 area specs themselves (new, no diff: each runs
+ * whole). Since "Board tests: pick specs by what actually renders the changed component" (2026-12-15),
+ * a line of launchApp no longer selects every spec that launches (smoke set + the specs naming what
+ * the changed lines name; `narrow.test.mjs`), so it is no longer what puts a card over its budget.
+ */
+const BROAD_CHANGE = SPECS.filter((s) => s.name.startsWith("area-")).map((s) => ({ path: `e2e/${s.name}`, source: s.source, patch: null }));
+const broadChange = () =>
   selectSpecs({
-    changed: [{ path: "e2e/helpers/launch.ts", source: LAUNCH_SRC, patch: LAUNCH_PATCH }],
+    changed: BROAD_CHANGE,
     specs: SPECS,
     helpers: [{ name: "launch.ts", source: LAUNCH_SRC }],
     captureBrowserInstalled: true,
   });
 
-test("a change in e2e/helpers/launch.ts runs a capped subset within the card's budget, never the whole-suite slot", () => {
-  const s = launchChange();
+test("a line of launchApp that every spec reaches runs the smoke set within the budget, not 913 tests", () => {
+  const s = selectSpecs({
+    changed: [{ path: "e2e/helpers/launch.ts", source: LAUNCH_SRC, patch: LAUNCH_PATCH }],
+    specs: SPECS,
+    helpers: [{ name: "launch.ts", source: LAUNCH_SRC }],
+    captureBrowserInstalled: true,
+  });
+  assert.deepEqual(wholeSuiteSlotReasons(s), []);
+  assert.deepEqual(s.run.map((r) => [r.name, r.tests]), SMOKE_SPECS.map((name) => [name, null]));
+  assert.equal(s.budget, null);
+});
+
+test("a change affecting more than the budget runs a capped subset within the card's budget, never the whole-suite slot", () => {
+  const s = broadChange();
   assert.deepEqual(s.whole, [], "a card's run is never the whole suite");
   assert.deepEqual(wholeSuiteSlotReasons(s), [], "a card never takes the whole-suite slot");
   assert.ok(testCount(s) <= CARD_TEST_BUDGET, `${testCount(s)} tests, over the budget of ${CARD_TEST_BUDGET}`);
@@ -72,21 +91,21 @@ test("a change in e2e/helpers/launch.ts runs a capped subset within the card's b
     assert.ok(smoke !== undefined, `${name} runs`);
     assert.equal(smoke.tests, null, `${name} runs whole`);
   }
-  // The rest of the run is specs that use what changed in the helper.
+  // The rest of the run is specs the change pins (here: changed specs).
   for (const r of s.run.filter((x) => !SMOKE_SPECS.includes(x.name)))
-    assert.ok(r.why.some((w) => /helpers\/launch changed/.test(w)), `${r.name}: ${r.why.join("; ")}`);
+    assert.ok(r.why.some((w) => /spec changed/.test(w)), `${r.name}: ${r.why.join("; ")}`);
   // The cut is recorded: how many tests were affected, how many ran, and which specs were left out.
   assert.equal(s.budget?.tests, CARD_TEST_BUDGET);
-  assert.equal(s.budget?.affected, 13 + 60 * 15);
+  assert.equal(s.budget?.affected, 60 * 15);
   assert.equal(s.budget?.ran, testCount(s));
   assert.ok((s.budget?.cut.length ?? 0) > 0);
 });
 
 test("the report says the run was cut to the budget, what ran first, and that main's whole suite covers the rest", () => {
-  const notes = selectionNotes(launchChange());
+  const notes = selectionNotes(broadChange());
   const note = notes.find((n) => n.startsWith("Over the card's test budget"));
   assert.ok(note !== undefined, notes.join("\n"));
-  assert.match(note, /the affected tests are 913/);
+  assert.match(note, /the affected tests are 900/);
   assert.match(note, /the specs that use the changed modules first, then the smoke set \(phase-1\.spec\.ts\)/);
   assert.match(note, /the whole suite runs on main in the next batch after the merge/);
   assert.ok(!notes.some((n) => /whole-suite slot/.test(n) && !/never/.test(n)), notes.join("\n"));
@@ -111,7 +130,7 @@ test("specs pinned by the change (a changed spec, a helper's users) come before 
   }));
   const s = selectSpecs({
     changed: [
-      { path: "e2e/helpers/launch.ts", source: LAUNCH_SRC, patch: LAUNCH_PATCH },
+      ...BROAD_CHANGE,
       { path: "apps/web/src/wizard.tsx", source: 'export const W = () => <div data-testid="wizard-step-panel" />;', patch: null },
     ],
     specs: [...SPECS, ...named.slice(0, 3)],
