@@ -1,7 +1,7 @@
 import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
 import { Avatar, initialsOf } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogTitle, dialogFooterButton } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
@@ -112,7 +112,7 @@ export function ShareBoardDialog({ open, onOpenChange, ...props }: ShareBoardDia
   return (
     <Dialog open={open} onOpenChange={(o) => (busy ? undefined : onOpenChange(o))}>
       {/* The content unmounts when the dialog closes, so each opening starts over at step 1. */}
-      <DialogContent data-testid="share-board-dialog" showCloseButton={false} className="flex max-h-5/6 flex-col gap-0 overflow-hidden p-0 sm:max-w-xl">
+      <DialogContent data-testid="share-board-dialog" showCloseButton={false} className="flex max-h-5/6 flex-col gap-0 overflow-hidden p-0 sm:max-w-140">
         <ShareBoardSteps {...props} busy={busy} setBusy={setBusy} close={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>
@@ -198,7 +198,7 @@ function ItemList({ title, icon, items, testId }: { readonly title: string; read
 export function RoleSelect({ value, onChange, label, testId, bare = false }: { readonly value: InviteRole; readonly onChange: (role: InviteRole) => void; readonly label: string; readonly testId: string; readonly bare?: boolean }) {
   return (
     <Select value={value} onValueChange={(v) => onChange(v as InviteRole)}>
-      <SelectTrigger size="sm" aria-label={label} data-testid={testId} className={cn("shrink-0 text-ui-sm", bare ? "h-7 border-transparent text-text-muted shadow-none" : "h-8")}>
+      <SelectTrigger size="sm" aria-label={label} data-testid={testId} className={cn("shrink-0 text-ui-sm", bare ? "h-7 border-transparent text-text-muted shadow-none" : "gap-1.5 px-2.5 data-[size=sm]:h-8.5")}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -330,7 +330,7 @@ function ShareBoardSteps({
   const header = (title: string, intro: string) => (
     <header className="flex shrink-0 items-start gap-3 pt-5 pr-4 pb-4 pl-6">
       <div className="flex flex-1 flex-col gap-1">
-        <DialogTitle className="text-ui-md font-semibold">{title}</DialogTitle>
+        <DialogTitle className="text-ui-dialog font-semibold">{title}</DialogTitle>
         <DialogDescription className="text-ui-sm text-text-muted">{intro}</DialogDescription>
       </div>
       <Button type="button" variant="ghost" size="icon-sm" aria-label={SHARE_COPY.close} data-testid="share-close" disabled={busy} onClick={close} className="size-7 text-text-muted">
@@ -426,7 +426,7 @@ function ShareBoardSteps({
               <div className="flex gap-2">
                 <label
                   htmlFor={`${ids}-invite`}
-                  className="flex min-h-8 min-w-0 flex-1 cursor-text flex-wrap items-center gap-1.5 rounded-md border border-border bg-bg px-2 py-1 focus-within:ring-3 focus-within:ring-ring/50"
+                  className="flex min-h-8.5 min-w-0 flex-1 cursor-text flex-wrap items-center gap-1.5 rounded-md border border-border bg-bg px-2 py-1 focus-within:ring-3 focus-within:ring-ring/50"
                 >
                   <span className="sr-only">{SHARE_COPY.inviteLabel}</span>
                   {chips.map((c) => (
@@ -449,7 +449,7 @@ function ShareBoardSteps({
                   />
                 </label>
                 <RoleSelect value={draftRole} onChange={setDraftRole} label={SHARE_COPY.inviteRole} testId="share-invite-role" />
-                <Button type="button" size="sm" data-testid="share-invite-add" disabled={chips.length === 0 && draft.trim() === ""} onClick={invite} className="h-8 px-3.5 text-ui-sm">
+                <Button type="button" size="sm" data-testid="share-invite-add" disabled={chips.length === 0 && draft.trim() === ""} onClick={invite} className="h-8.5 rounded-md px-3.5 text-ui-sm">
                   {SHARE_COPY.invite}
                 </Button>
               </div>
@@ -462,7 +462,7 @@ function ShareBoardSteps({
 
             <ul data-testid="share-people" aria-label={SHARE_COPY.whoTitle} className="flex flex-col">
               <li className="flex min-h-11 items-center gap-2.5 px-0.5">
-                <Avatar name={me?.name ?? "You"} seed={me?.email ?? me?.name} size="md" />
+                <Avatar name={me?.name ?? "You"} seed={me?.email ?? me?.name} size="row" />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="truncate text-ui-base text-text">{me === undefined ? "You" : `${me.name} (${SHARE_COPY.you})`}</span>
                   {me?.email === undefined ? null : <span className="truncate text-ui-sm text-text-muted">{me.email}</span>}
@@ -471,7 +471,7 @@ function ShareBoardSteps({
               </li>
               {invites.map((i) => (
                 <li key={i.email} data-testid="share-invitee" data-email={i.email} data-role={i.role} className="flex min-h-11 items-center gap-2.5 px-0.5">
-                  <Avatar name={i.email} size="md" />
+                  <Avatar name={i.email} size="row" />
                   <span className="min-w-0 flex-1 truncate text-ui-base text-text">{i.email}</span>
                   <RoleSelect bare value={i.role} onChange={(role) => setInvites((l) => setInviteRole(l, i.email, role))} label={SHARE_COPY.roleOf(i.email)} testId="share-invitee-role" />
                   <Button type="button" size="icon-xs" variant="ghost" aria-label={SHARE_COPY.remove(i.email)} data-testid="share-invitee-remove" onClick={() => setInvites((l) => removeInvite(l, i.email))} className="text-text-muted">
@@ -511,20 +511,20 @@ function ShareBoardSteps({
           {steps > 1 ? SHARE_COPY.step(step === "where" ? 1 : 2, steps) : null}
         </span>
         {step === "where" ? (
-          <Button type="button" variant="secondary" size="sm" data-testid="share-cancel" disabled={busy} onClick={close}>
+          <Button type="button" variant="secondary" size="sm" data-testid="share-cancel" disabled={busy} onClick={close} className={dialogFooterButton.secondary}>
             {SHARE_COPY.cancel}
           </Button>
         ) : (
-          <Button type="button" variant="secondary" size="sm" data-testid="share-back" disabled={busy} onClick={() => setStep("where")}>
+          <Button type="button" variant="secondary" size="sm" data-testid="share-back" disabled={busy} onClick={() => setStep("where")} className={dialogFooterButton.secondary}>
             {SHARE_COPY.back}
           </Button>
         )}
         {last ? (
-          <Button type="button" size="sm" data-testid="share-submit" disabled={onShare === undefined || busy || problem !== null} onClick={() => void share()}>
+          <Button type="button" size="sm" data-testid="share-submit" disabled={onShare === undefined || busy || problem !== null} onClick={() => void share()} className={dialogFooterButton.primary}>
             {busy ? SHARE_COPY.sharing : SHARE_COPY.share}
           </Button>
         ) : (
-          <Button type="button" size="sm" data-testid="share-next" onClick={next} disabled={touched && problem !== null}>
+          <Button type="button" size="sm" data-testid="share-next" onClick={next} disabled={touched && problem !== null} className={dialogFooterButton.primary}>
             {SHARE_COPY.next}
           </Button>
         )}

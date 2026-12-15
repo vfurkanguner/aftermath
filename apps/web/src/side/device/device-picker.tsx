@@ -55,6 +55,7 @@ const LIGHTWEIGHT_LABEL = "Lightweight mode";
 const LIGHTWEIGHT_HINT =
   "Lightweight mode: turns off background services the simulator doesn't need (Siri, Spotlight, iCloud…), keeping push, universal links, Files recents and StoreKit. Applies the next time Aftermath boots it.";
 const LIGHTWEIGHT_FAILED = "Lightweight mode couldn't be applied; it booted normally.";
+const LIGHTWEIGHT_OFF_FAILED = "Lightweight mode couldn't be turned off; it booted lightweight still.";
 const LIGHTWEIGHT_SAVE_FAILED = "Couldn't save Lightweight mode. Try again.";
 const LIGHTWEIGHT_MEMORY_TITLE = "Memory in use (measured by simslim)";
 /** How often the list is asked again while the picker shows (states change: boots, shutdowns). */
@@ -314,7 +315,13 @@ function Lightweight({ device, onChanged }: { device: IosDevice; onChanged: () =
       setPending(null);
     });
   };
-  const notice = failed ? LIGHTWEIGHT_SAVE_FAILED : device.lightweightFailed === true ? LIGHTWEIGHT_FAILED : null;
+  const notice = failed
+    ? LIGHTWEIGHT_SAVE_FAILED
+    : device.lightweightOffFailed === true
+      ? LIGHTWEIGHT_OFF_FAILED
+      : device.lightweightFailed === true
+        ? LIGHTWEIGHT_FAILED
+        : null;
   return (
     <span className="flex shrink-0 items-center gap-1.5">
       {device.memory !== undefined && on ? (

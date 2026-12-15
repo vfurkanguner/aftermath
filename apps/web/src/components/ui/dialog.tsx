@@ -38,6 +38,15 @@ function DialogOverlay({
   );
 }
 
+/**
+ * A dialog footer's buttons (UI v2 Share, Create org: h 32, r 8, 13 px): Cancel or Back takes 14 px
+ * of padding, the step's action 16 px. Put on a `Button size="sm"`.
+ */
+const dialogFooterButton = {
+  secondary: "rounded-md px-3.5",
+  primary: "rounded-md px-4",
+} as const;
+
 function DialogContent({
   className,
   children,
@@ -142,4 +151,5 @@ export {
   DialogPortal,
   DialogTitle,
   DialogTrigger,
+  dialogFooterButton,
 };

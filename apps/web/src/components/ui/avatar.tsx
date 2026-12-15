@@ -12,10 +12,14 @@ export const initialsOf = (name: string): string => {
   return `${[...first][0] ?? ""}${[...last][0] ?? ""}`.toLocaleUpperCase();
 };
 
-/** Sizes from the scale: 20, 24, 32, 40 px, each with the type step its initials take. */
+/**
+ * Sizes from the scale: 20, 24, 28, 32, 40 px, each with the type step its initials take. `row`:
+ * a person's row in a list (UI v2 Share and Create org dialogs).
+ */
 const SIZE = {
   xs: "size-5 text-ui-xs",
   sm: "size-6 text-ui-xs",
+  row: "size-7 text-ui-xs",
   md: "size-8 text-ui-sm",
   lg: "size-10 text-ui-md",
 } as const;
