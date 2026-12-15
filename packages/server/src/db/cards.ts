@@ -673,9 +673,27 @@ const lastEnteredAt = (ids: ReadonlyArray<string>, column: string) =>
 
 /**
  * Owner 2026-12-14: when each of `ids` last moved into Done (ISO, its last `column` → `done`
- * transition; a merged card enters Done when it merges). A card with none is absent.
+ * transition; a merged card enters Done when it merges). A card in Done with no such transition
+ * (it got there before transitions were recorded) falls back to a time no later write moves: its
+ * last run's end, else when it was made (never `updated_at`, which an archive toggle or a field
+ * edit bumps, and would send an old card to the top of Done). A card not in Done with none is absent.
  */
-export const doneSince = (ids: ReadonlyArray<string>) => lastEnteredAt(ids, "done").pipe(Effect.orDie);
+export const doneSince = (ids: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const out = yield* lastEnteredAt(ids, "done");
+    const missing = ids.filter((id) => !out.has(id));
+    if (missing.length === 0) return out;
+    const rows = yield* query(
+      `SELECT c.id AS cardId,
+         COALESCE((SELECT MAX(r.ended_at) FROM card_runs r WHERE r.card_id = c.id), c.created_at) AS at
+       FROM cards c WHERE c.column_id = 'done' AND c.id IN (${missing.map(() => "?").join(", ")})`,
+      missing,
+    );
+    for (const r of rows as ReadonlyArray<{ readonly cardId: unknown; readonly at: unknown }>) {
+      if (typeof r.cardId === "string" && typeof r.at === "string") out.set(r.cardId, r.at);
+    }
+    return out;
+  }).pipe(Effect.orDie);
 
 /** Sets the card's automatic round count (`auto_rounds`, never negative). */
 export const setAutoRounds = (id: string, n: number) =>

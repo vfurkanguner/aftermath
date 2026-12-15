@@ -237,6 +237,29 @@ export const doneColumnOrder = (
 };
 
 /**
+ * Where a column draws its drop line while a card is dragged over it: before `entries[i]` (the
+ * returned i; `entries.length` is after the last). `index` is the drop slot among the column's
+ * cards with the dragged one (`sourceId`) left out; goals take no slot. In Done the line is always
+ * at the top: Done orders by finish time, not by drops, and a card moved there has just finished.
+ */
+export const dropLineBefore = (
+  column: BoardColumn,
+  entries: readonly DoneEntry[],
+  sourceId: string,
+  index: number,
+): number => {
+  if (column === "done") return 0;
+  let others = 0;
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!;
+    if (e.goal || e.id === sourceId) continue;
+    if (others === index) return i;
+    others += 1;
+  }
+  return entries.length;
+};
+
+/**
  * Whether a parent card passes the board's filters: the goal filter keeps only its own goal; the
  * text filter keeps it when its title or one of its subtasks' titles holds the text.
  */
