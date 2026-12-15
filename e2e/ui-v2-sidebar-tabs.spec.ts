@@ -1,0 +1,130 @@
+// Sidebar tabs (owner request 2026-12-15, "Sidebar'i böyle tabli yapıya çevir", with a screenshot):
+// the panel's session list is two tabs, Recents and Projects. On the real built app with the demo
+// workspace (scripted agent).
+//  - sidebar-tabs-recents-and-projects: the segmented control (Recents with a clock, Projects with a
+//    folder) shows Recents first; Recents holds Pinned (with its count) above Recents, every row two
+//    lines (the title, its project muted below) with the pin and the relative time on the right; a
+//    chat whose last turn failed shows the ⊗ glyph. Projects holds the project accordions. The tab
+//    chosen survives a relaunch. Screenshots of both tabs, and of Projects after the relaunch.
+//
+// Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent.
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { expect, type Page, test } from "@playwright/test";
+import { seedDemoWorkspace } from "./helpers/demo-seed";
+import { closeApp, disposeTracker, homeOf, launchTracked, newTracker, UI_MS, type P10Env } from "./helpers/phase10";
+import { createReporter } from "./helpers/report";
+import { showSidebarTab } from "./helpers/sidebar-tab";
+
+const { screenshot, evidence, record, writeReport } = createReporter("ui-v2-sidebar-tabs");
+const tr = newTracker();
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = tr.apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  await disposeTracker(tr);
+});
+test.afterAll(() => writeReport());
+
+/**
+ * Two of the demo's plain chats (no card, shown, top level), newest first: the first gets a pin,
+ * the second a failed last turn. Written with the app closed, as the seed is.
+ */
+function pinAndFail(dataDir: string): { pinned: string; failed: string } {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"));
+  try {
+    const rows = db
+      .prepare(
+        `SELECT id FROM threads WHERE parent_thread_id IS NULL AND hidden_at IS NULL
+           AND id NOT IN (SELECT thread_id FROM cards WHERE thread_id IS NOT NULL)
+           AND id NOT IN (SELECT thread_id FROM card_runs WHERE thread_id IS NOT NULL)
+         ORDER BY updated_at DESC LIMIT 2`,
+      )
+      .all() as { id: string }[];
+    const [pinned, failed] = rows.map((r) => r.id);
+    if (pinned === undefined || failed === undefined) throw new Error("the demo seed has fewer than two plain chats");
+    db.prepare("UPDATE threads SET pinned_at = ? WHERE id = ?").run(new Date().toISOString(), pinned);
+    const { seq } = db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE thread_id = ?").get(failed) as { seq: number };
+    const turnId = randomUUID();
+    const at = new Date().toISOString();
+    const put = db.prepare("INSERT INTO messages (thread_id, seq, turn_id, type, body, at) VALUES (?, ?, ?, ?, ?, ?)");
+    put.run(failed, seq + 1, turnId, "user-message", JSON.stringify({ type: "user-message", text: "Packaged e2e on arm64" }), at);
+    put.run(failed, seq + 2, turnId, "turn-started", JSON.stringify({ type: "turn-started", agent: "claude", model: "opus", permissionMode: "auto" }), at);
+    put.run(failed, seq + 3, turnId, "turn-failed", JSON.stringify({ type: "turn-failed", message: "Simulated agent failure" }), at);
+    return { pinned, failed };
+  } finally {
+    db.close();
+  }
+}
+
+const row = (page: Page, id: string) => page.locator(`[data-testid="thread-row"][data-thread-id="${id}"]`);
+
+test("sidebar-tabs-recents-and-projects", async () => {
+  test.setTimeout(150_000);
+  const h = homeOf(tr);
+  const first = await launchTracked(tr, h);
+  await closeApp(tr, { launched: first } as P10Env);
+  const seed = seedDemoWorkspace(h.dataDir, h.home);
+  const { pinned, failed } = pinAndFail(h.dataDir);
+  const launched = await launchTracked(tr, h);
+  const { page } = launched;
+  const tabs = page.getByTestId("sidebar-tabs");
+  const recentsTab = page.getByTestId("sidebar-tab-recents");
+  const projectsTab = page.getByTestId("sidebar-tab-projects");
+
+  // Recents first: the raised segment, a clock and a folder beside the words.
+  await expect(tabs).toHaveAttribute("data-tab", "recents", { timeout: UI_MS });
+  await expect(recentsTab).toHaveAttribute("aria-selected", "true");
+  await expect(projectsTab).toHaveAttribute("aria-selected", "false");
+  await expect(recentsTab).toHaveText("Recents");
+  await expect(projectsTab).toHaveText("Projects");
+  await expect(recentsTab.locator("svg")).toHaveCount(1);
+  await expect(projectsTab.locator("svg")).toHaveCount(1);
+  await expect(page.getByTestId("sidebar-projects")).toBeHidden();
+
+  // Pinned with its count, then Recents; the pinned row: its project below, the pin and the time.
+  await expect(page.getByTestId("sidebar-pinned-header")).toHaveText(/^Pinned\s*1$/, { timeout: UI_MS });
+  const pinnedRow = page.getByTestId("sidebar-pinned").locator(`[data-testid="thread-row"][data-thread-id="${pinned}"]`);
+  await expect(pinnedRow).toBeVisible();
+  await expect(pinnedRow.getByTestId("thread-pinned-icon")).toHaveCount(1);
+  await expect(pinnedRow.getByTestId("thread-row-project")).not.toHaveText("");
+  await expect(pinnedRow.getByTestId("thread-time")).toHaveAttribute("data-time", /^(now|\d+[mhdw])$/);
+  expect((await page.getByTestId("sidebar-pinned").boundingBox())!.y).toBeLessThan((await page.getByTestId("sidebar-recent").boundingBox())!.y);
+
+  // The chat whose last turn failed: ⊗.
+  await expect(row(page, failed).locator('[data-status-glyph="failed"]')).toHaveCount(1, { timeout: UI_MS });
+  await expect(row(page, failed)).toHaveAttribute("data-pinned", "false");
+
+  // Recents mixes every project's chats: the rows' projects are more than one.
+  const projectNames = await page
+    .locator('[data-testid="thread-tree"][aria-label="Recent"] [data-testid="thread-row"][aria-level="1"] [data-testid="thread-row-project"]')
+    .allTextContents();
+  expect(new Set(projectNames).size).toBeGreaterThan(1);
+  await page.mouse.move(2, 2);
+  await screenshot(page, "sidebar-tabs-recents-and-projects", "recents");
+
+  // Projects: the accordions, one per project; the Recents rows hide.
+  await showSidebarTab(page, "projects");
+  await expect(projectsTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("sidebar-projects")).toBeVisible();
+  await expect(page.getByTestId("sidebar-project")).toHaveCount(Object.keys(seed.projectIds).length);
+  await expect(page.getByTestId("sidebar-pinned")).toBeHidden();
+  await expect(row(page, failed)).toBeHidden();
+  await screenshot(page, "sidebar-tabs-recents-and-projects", "projects");
+
+  // The tab chosen survives a relaunch.
+  await closeApp(tr, { launched } as P10Env);
+  const again = await launchTracked(tr, h);
+  await expect(again.page.getByTestId("sidebar-tabs")).toHaveAttribute("data-tab", "projects", { timeout: UI_MS });
+  await expect(again.page.getByTestId("sidebar-projects")).toBeVisible();
+  await screenshot(again.page, "sidebar-tabs-recents-and-projects", "projects-after-relaunch");
+  // And back: the keyboard moves between the two tabs too.
+  await again.page.getByTestId("sidebar-tab-projects").focus();
+  await again.page.keyboard.press("ArrowLeft");
+  await expect(again.page.getByTestId("sidebar-tabs")).toHaveAttribute("data-tab", "recents");
+  await expect(again.page.locator(`[data-testid="thread-row"][data-thread-id="${failed}"]`)).toBeVisible();
+  evidence("sidebar-tabs-recents-and-projects", { pinned, failed, projects: Object.keys(seed.projectIds).length, rememberedAcrossRelaunch: true });
+});

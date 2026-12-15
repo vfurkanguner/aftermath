@@ -266,7 +266,7 @@ export async function setupP10(t: Tracker, env: Record<string, string> = {}, h: 
   const launched = await launchTracked(t, h, env);
   const repo = repoOf(t);
   const projectId = await addProjectRpc(launched.page, repo);
-  await expect(launched.page.locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`)).toBeVisible({ timeout: UI_MS });
+  await expect(launched.page.locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`)).toBeAttached({ timeout: UI_MS });
   return { h, launched, app: launched.app, page: launched.page, dataDir: launched.dataDir, repo, projectId, project: repoName(repo) };
 }
 

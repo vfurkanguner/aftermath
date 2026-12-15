@@ -24,6 +24,7 @@
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent; the running turn is
 // interrupted before the app closes.
+import { showSidebarTab } from "./helpers/sidebar-tab";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { seedDemoWorkspace, type DemoSeed } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
@@ -120,14 +121,14 @@ test("ui10-sidebar-details", async () => {
     await expect(page.getByTestId("sidebar-project-header")).toHaveCount(projects.length);
     await expect(page.getByTestId("project-row")).toHaveCount(0);
     await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(0);
-    // No Running section: Recent is the one list, its running chats on top.
+    // No Running section: Recents is the one list, newest activity first.
     await expect(page.getByTestId("sidebar-running-list")).toHaveCount(0);
     await expect(page.getByTestId("running-row")).toHaveCount(0);
     await page.mouse.move(2, 2);
     await expect.poll(async () => (await recentOrder(page)).slice(0, 2).sort(), { timeout: UI_MS }).toEqual([running, waiting].sort());
-    // A running row's second line: the project, then what the chat does.
-    await expect(row(page, running).getByTestId("thread-row-activity")).toHaveText(`${cometName} · Working`);
-    await expect(row(page, waiting).getByTestId("thread-row-activity")).toHaveText(`${cometName} · Waiting for you`);
+    // Every Recents row's second line is its project (owner ref 2026-12-15: projects mixed).
+    await expect(row(page, running).getByTestId("thread-row-project")).toHaveText(cometName);
+    await expect(row(page, waiting).getByTestId("thread-row-project")).toHaveText(cometName);
     // Chat status as glyphs, with the time on the right and the agent on hover.
     await expect(row(page, running).locator('[data-status-glyph="running"]')).toHaveCount(1);
     await expect(row(page, waiting).locator('[data-status-glyph="needs-you"]')).toHaveCount(1);
@@ -138,12 +139,14 @@ test("ui10-sidebar-details", async () => {
     // An idle chat (a card chat whose run failed shows the failed glyph instead): a hollow dot.
     const idle = page.locator('[data-testid="thread-row"][data-status="idle"]:not([data-parent-id]):has([data-status-glyph="idle"])').first();
     await expect(idle).toBeVisible();
-    await expect(idle.getByTestId("thread-row-activity")).toHaveCount(0);
-    // Idle rows are one line, all the same height (Sidebar.dc.html `.sb-row`: 32 px).
+    await expect(idle.getByTestId("thread-row-project")).toHaveCount(1);
+    // Rows are two lines (title over project), all the same height: equal spacing down the list.
     const heights = await page
       .locator('[data-testid="thread-tree"] [data-testid="thread-row"][data-status="idle"][aria-level="1"]')
       .evaluateAll((els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().height)))]);
-    expect(heights).toEqual([32]);
+    expect(heights).toHaveLength(1);
+    expect(heights[0]).toBeGreaterThanOrEqual(56);
+    expect(heights[0]).toBeLessThanOrEqual(64);
     // The summary: the waiting chat, counted; no running count badge.
     await expect(page.getByTestId("sidebar-needs-you")).toHaveAttribute("data-count", "1");
     await expect(page.getByTestId("sidebar-running")).toHaveCount(0);
@@ -155,13 +158,14 @@ test("ui10-sidebar-details", async () => {
     // A project's accordion: busy, it shows the running icon on its row; open, its chats.
     const comet = seed.projectIds.comet!;
     const accordion = page.locator(`[data-testid="sidebar-project"][data-project-id="${comet}"]`);
+    await showSidebarTab(page, "projects");
     await expect(accordion.getByTestId("sidebar-project-activity")).toBeVisible();
     await openProjectAccordion(page, comet);
     await expect(accordion.locator(`[data-testid="sidebar-project-chat"][data-thread-id="${running}"]`)).toBeVisible({ timeout: UI_MS });
     await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
     await screenshot(page, "ui10-sidebar-details", "project-accordion");
-    // Reveal in sidebar opens the project's accordion (no rail tile to pick any more): close comet's,
-    // then reveal the waiting chat from its dock tab's menu.
+    // Reveal in sidebar opens the project's accordion (no rail tile to pick any more) and shows the
+    // chat's row in Recents: close comet's, then reveal the waiting chat from its dock tab's menu.
     await setProjectOpen(page, comet, false);
     await expect(accordion.getByTestId("sidebar-project-chats")).toHaveCount(0);
     await page.locator(`[data-testid="dock-tab"][data-thread-id="${waiting}"]`).click({ button: "right" });
@@ -170,7 +174,8 @@ test("ui10-sidebar-details", async () => {
     await tabMenu.getByTestId("tab-menu-reveal").click();
     await expect(accordion).toHaveAttribute("data-open", "true", { timeout: UI_MS });
     await expect(accordion.getByTestId("sidebar-project-toggle")).toHaveAttribute("aria-expanded", "true");
-    await expect(accordion.locator(`[data-testid="sidebar-project-chat"][data-thread-id="${waiting}"]`)).toBeVisible({ timeout: UI_MS });
+    await expect(accordion.locator(`[data-testid="sidebar-project-chat"][data-thread-id="${waiting}"]`)).toBeAttached({ timeout: UI_MS });
+    await expect(page.getByTestId("sidebar-tabs")).toHaveAttribute("data-tab", "recents");
     await expect(row(page, waiting)).toBeFocused({ timeout: UI_MS });
     await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
     // Pinned and Recents (Sidebar.dc.html): no Pinned section while nothing is pinned; a pinned chat
@@ -292,10 +297,11 @@ test("ui10-sidebar-details", async () => {
     await expect(row(page, running)).toHaveAttribute("data-status", "idle", { timeout: TURN_MS });
     expect(await recentOrder(page)).toEqual(held);
     await page.keyboard.press("Escape");
-    // Once released, the stopped chat leaves the top: the waiting one is first.
+    // Once released, the order is newest activity first (owner 2026-12-15): the stopped chat's
+    // turn just ended, so it stays at the top with the waiting one; its glyph goes idle.
     await page.mouse.move(2, 2);
-    await expect.poll(async () => (await recentOrder(page))[0], { timeout: UI_MS }).toBe(waiting);
-    await expect(row(page, running).getByTestId("thread-row-activity")).toHaveCount(0);
+    await expect.poll(async () => (await recentOrder(page)).slice(0, 2).sort(), { timeout: UI_MS }).toEqual([running, waiting].sort());
+    await expect(row(page, running).locator('[data-status-glyph="idle"]')).toHaveCount(1);
     evidence("ui10-sidebar-details", { projects: projects.length, needsYou: 1, running: 1 });
   } finally {
     await stop(page, running);
@@ -365,9 +371,11 @@ test("ui10-sidebar-spacing-ui-v2", async () => {
     const newChat = page.getByTestId("new-chat");
     expect(await newChat.evaluate((el) => getComputedStyle(el.parentElement!).borderTopLeftRadius)).toBe("8px");
     expect(await style(row(page, waiting), "borderTopLeftRadius")).toBe("8px");
-    // The list's first row sits 20 px below New chat.
-    const below = (await box(page.getByTestId("sidebar-list"))).y - (await newChat.evaluate((el) => el.parentElement!.getBoundingClientRect().bottom));
-    expect(Math.round(below)).toBe(20);
+    // The tabs sit 12 px below New chat, the list 8 px below the tabs.
+    const tabs = await box(page.getByTestId("sidebar-tab-recents").locator(".."));
+    const below = tabs.y - (await newChat.evaluate((el) => el.parentElement!.getBoundingClientRect().bottom));
+    expect(Math.round(below)).toBe(12);
+    expect(Math.round((await box(page.getByTestId("sidebar-list"))).y - (tabs.y + tabs.height))).toBe(8);
     // The footer: 9 px corners on the icon buttons and the account button; a 26 px avatar.
     expect(await style(page.getByTestId("sidebar-docs"), "borderTopLeftRadius")).toBe("9px");
     const account = page.getByTestId("sidebar-account");

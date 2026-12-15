@@ -112,14 +112,14 @@ const SIDEBAR_OPEN_WIDTH = "var(--sidebar-width)";
 
 /**
  * A dock tab's "Reveal in sidebar": a project's (or one of its chats') reveal opens the project's
- * accordion under Projects, and a card chat's parent opens first. A project's reveal shows the
- * Projects tab; a chat shows in either tab (Recents lists every chat), so the tab stays.
+ * accordion under Projects, and a card chat's parent opens first. The tab follows the target: a
+ * project's row is under Projects, a chat's row (the one the reveal focuses) under Recents.
  */
 const onReveal = (e: Event): void => {
   const t = (e as CustomEvent<SidebarRevealTarget>).detail;
   if (t.kind !== "thread" && t.kind !== "project") return;
   openProjectAccordion(t.projectId);
-  if (t.kind === "project") setSidebarTab("projects");
+  setSidebarTab(t.kind === "project" ? "projects" : "recents");
   if (t.kind === "thread" && t.parentThreadId !== undefined) setExpandedChoice(t.parentThreadId, true);
 };
 
