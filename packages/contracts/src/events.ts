@@ -152,6 +152,11 @@ export const TurnFailed = Schema.Struct({
   reason: Schema.optionalKey(Schema.Literals(TURN_FAILURE_REASONS)),
   /** The account the failed turn ran on (phase 9), set with an account `reason`. */
   accountId: Schema.optionalKey(Schema.String),
+  /**
+   * A turn that failed on a rate limit: when the limit resets (ISO), as the agent's rate-limit
+   * signal or its error text said. Absent for any other failure, or when no reset time is known.
+   */
+  resetsAt: Schema.optionalKey(Schema.String),
 });
 /** A server note shown inside the turn, e.g. that a stale agent session was replaced. */
 export const Notice = Schema.Struct({
