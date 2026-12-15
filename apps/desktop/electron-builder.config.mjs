@@ -5,6 +5,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { APP_ID } from "../../scripts/app-identity.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const desktopManifest = join(here, "package.json");
@@ -31,7 +32,8 @@ export const DEVICE_HELPER_NAME = "aftermath-device-helper";
  */
 export const COMPUTER_USE_APP_NAME = "Aftermath Computer Use.app";
 
-export const APP_ID = "local.aftermath.desktop";
+/** The bundle id (scripts/app-identity.mjs, owner decision 2026-12-15). */
+export { APP_ID };
 export const PRODUCT_NAME = "Aftermath";
 
 /** The installed Electron's own `dist`, so electron-builder never downloads one. */

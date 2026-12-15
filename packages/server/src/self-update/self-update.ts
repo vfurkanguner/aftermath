@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { selfUpdatePendingStatus } from "@aftermath/contracts";
+import { APP_BUNDLE_ID, LEGACY_APP_BUNDLE_ID, selfUpdatePendingStatus } from "@aftermath/contracts";
 import type { SelfUpdateLaunch } from "../config.js";
 import { IDLE_MS, nextIdleSince, parseBadShas, shouldUpdate, tailLines } from "./decide.js";
 import { swapScript } from "./swap-script.js";
@@ -33,7 +33,8 @@ const SWAP_GIVE_UP_MS = 5 * 60_000;
 const TAIL_LINES = 60;
 /** A build step still running after this is killed (its process group) and fails the build. */
 const STEP_TIMEOUT_MS = 30 * 60_000;
-const APP_ID = "local.aftermath.desktop";
+/** The quit goes to the app's id and the one it had before the release identity (the update that crosses the rename). */
+const APP_IDS = [APP_BUNDLE_ID, LEGACY_APP_BUNDLE_ID];
 export const WORKTREE_REL = ".aftermath/self-update";
 const BUILT_APP_REL = "apps/desktop/release/mac-arm64/Aftermath.app";
 const ELECTRON_REL = "apps/desktop/node_modules/electron";
@@ -225,7 +226,7 @@ export const makeSelfUpdater = (deps: SelfUpdateDeps): SelfUpdater => {
           appBundle: deps.launch.appBundle,
           newBundle: bundle,
           appPid: deps.launch.appPid,
-          appId: APP_ID,
+          appIds: APP_IDS,
           healthyMarker: marker,
           badShasFile: badFile,
           sha,

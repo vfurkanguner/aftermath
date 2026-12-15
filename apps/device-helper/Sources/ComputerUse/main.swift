@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 // aftermath-computer-use: the executable of "Aftermath Computer Use.app" (bundle id
-// local.aftermath.computer-use), the only identity that ever holds Screen Recording and
+// co.getaftermath.computer-use), the only identity that ever holds Screen Recording and
 // Accessibility for computer use (owner decision 2026-12-12).
 //
 // macOS (TCC) charges a process's permissions to its *responsible* app: anything Aftermath starts

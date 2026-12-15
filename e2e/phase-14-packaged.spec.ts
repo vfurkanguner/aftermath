@@ -38,6 +38,7 @@ import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./h
 import { AUTH_URLS_GLOBAL, capturedUrls, openAddMac, openRemoteWindow, proxySession, remoteHost, turnOn } from "./helpers/phase14-pairing";
 import { openSettings } from "./helpers/phase9";
 import { APP_PATH, PROBE_APP, repoRoot } from "./helpers/target";
+import { APP_HELPER_ID, APP_ID } from "../scripts/app-identity.mjs";
 
 const { screenshot, evidence, record, writeReport } = p14;
 
@@ -62,12 +63,12 @@ const PERSON = { name: "Deniz Kaya", email: "deniz@e2e.aftermath.test" } as cons
  * macOS's Local Network decisions (`/Library/Preferences/com.apple.networkextension.plist`, world
  * readable; read-only, never written): per signing identifier, `DenyMulticast` and whether the
  * user decided (`MulticastPreferenceSet`). An entry for a bundle appears when macOS first meets
- * its local-network use (the prompt); the app (`local.aftermath.desktop`) and its helper (the
+ * its local-network use (the prompt); the app (`co.getaftermath`) and its helper (the
  * server's process) each have one. The test reads them only to fail on a new one (a prompt during
  * the run) and to record them; they do not decide whether the advert is judged.
  */
 const NETWORK_EXTENSION_PREFS = "/Library/Preferences/com.apple.networkextension.plist";
-const APP_SIGNING_IDS = ["local.aftermath.desktop", "local.aftermath.desktop.helper"] as const;
+const APP_SIGNING_IDS = [APP_ID, APP_HELPER_ID] as const;
 type LocalNetworkDecision = { id: string; present: boolean; denyMulticast: boolean | null; userDecided: boolean | null };
 /**
  * Remote final wave (Task 13 minor): the read fails loudly instead of open. An unreadable file, a
