@@ -25,6 +25,9 @@ import {
   MAIN_BATCH_OFF_COPY,
   MAIN_BATCH_HOURS_MAX,
   MAIN_BATCH_HOURS_MIN,
+  FLAKY_REPEAT_DEFAULT,
+  FLAKY_REPEAT_MAX,
+  FLAKY_REPEAT_MIN,
   MAX_TEST_RUNS_DEFAULT,
   MAX_TEST_RUNS_MAX,
   MAX_TEST_RUNS_MIN,
@@ -135,6 +138,9 @@ const TEST_COPY = {
   quarantineRelease: "Leave quarantine after (passes on main)",
   quarantineReleaseHint: "A quarantined flaky test is released after this many passes in a row on main (nightly run).",
   quarantineRange: `Leave quarantine after must be ${QUARANTINE_RELEASE_AFTER_MIN} to ${QUARANTINE_RELEASE_AFTER_MAX} passes.`,
+  flakyRepeat: "Flaky test fix: run the test (times)",
+  flakyRepeatHint: "A “Flaky: …” card runs its test this many times on its own, with no retry; the tests its change affects run once.",
+  flakyRepeatRange: `A flaky test's fix must run it ${FLAKY_REPEAT_MIN} to ${FLAKY_REPEAT_MAX} times.`,
   mainBatchHours: "Whole suite on main at least every (hours)",
   mainBatchHoursHint: "While the test queue is busy. With no test run queued, it runs at once after a merge.",
   mainBatchRange: `The whole suite on main must run every ${MAIN_BATCH_HOURS_MIN} to ${MAIN_BATCH_HOURS_MAX} hours.`,
@@ -155,6 +161,7 @@ type TestForm = {
   appUrl: string;
   timeoutMin: string;
   quarantineReleaseAfter: string;
+  flakyRepeat: string;
   mainBatchHours: string;
   suiteUnsandboxed: boolean;
   testTurn: TestTurnMode;
@@ -213,6 +220,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
         appUrl: r.value.appUrl,
         timeoutMin: String(r.value.timeoutMin),
         quarantineReleaseAfter: String(r.value.quarantineReleaseAfter),
+        flakyRepeat: String(r.value.flakyRepeat ?? FLAKY_REPEAT_DEFAULT),
         mainBatchHours: String(r.value.mainBatchHours),
         suiteUnsandboxed: r.value.suiteUnsandboxed,
         testTurn: r.value.testTurn,
@@ -239,6 +247,11 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
       setError(TEST_COPY.quarantineRange);
       return;
     }
+    const flakyRepeat = Number.parseInt(form.flakyRepeat, 10);
+    if (!Number.isInteger(flakyRepeat) || flakyRepeat < FLAKY_REPEAT_MIN || flakyRepeat > FLAKY_REPEAT_MAX) {
+      setError(TEST_COPY.flakyRepeatRange);
+      return;
+    }
     const mainBatchHours = Number.parseInt(form.mainBatchHours, 10);
     if (!Number.isInteger(mainBatchHours) || mainBatchHours < MAIN_BATCH_HOURS_MIN || mainBatchHours > MAIN_BATCH_HOURS_MAX) {
       setError(TEST_COPY.mainBatchRange);
@@ -258,6 +271,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
         appUrl: form.appUrl,
         timeoutMin,
         quarantineReleaseAfter,
+        flakyRepeat,
         mainBatchHours,
         suiteUnsandboxed: form.suiteUnsandboxed,
         testTurn: form.testTurn,
@@ -280,7 +294,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
         className={FIELD_CLASS}
         value={form?.[key] ?? ""}
         placeholder={placeholder}
-        inputMode={key === "timeoutMin" || key === "quarantineReleaseAfter" || key === "mainBatchHours" ? "numeric" : undefined}
+        inputMode={key === "timeoutMin" || key === "quarantineReleaseAfter" || key === "flakyRepeat" || key === "mainBatchHours" ? "numeric" : undefined}
         disabled={form === null || busy}
         onChange={(e) => setForm((f) => (f === null ? f : { ...f, [key]: e.target.value }))}
       />
@@ -319,6 +333,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
             {field("appUrl", TEST_COPY.appUrl, "test-settings-app-url", undefined, TEST_COPY.appUrlPlaceholder)}
             {field("timeoutMin", TEST_COPY.timeout, "test-settings-timeout", TEST_COPY.timeoutHint)}
             {field("quarantineReleaseAfter", TEST_COPY.quarantineRelease, "test-settings-quarantine-release", TEST_COPY.quarantineReleaseHint)}
+            {field("flakyRepeat", TEST_COPY.flakyRepeat, "test-settings-flaky-repeat", TEST_COPY.flakyRepeatHint)}
             <div className="flex flex-col gap-1">
               <div role="group" aria-label={TEST_COPY.testRuns} className="flex items-center gap-1">
                 <span className="flex-1 text-[12px] text-text">{TEST_COPY.testRuns}</span>
