@@ -17,6 +17,7 @@ else. Observability is off and the code never logs.
 | `GET /authorize` | Authorization code + PKCE S256. One page: Continue with Apple · Continue with Google · Email me a link (each only when set up). `provider=apple\|google\|email` skips the page. |
 | `POST /token` | `authorization_code` (with `code_verifier`), `refresh_token` (rotated on every use), and `urn:aftermath:params:oauth:grant-type:apple-id-token` (iOS native Sign in with Apple). |
 | `POST /revoke` | RFC 7009: revokes a refresh token and every token rotated from the same sign-in. |
+| `GET /done?result=<word>` | Where a desktop sign-in ends, after the app's loopback step: a branded page (`signed-in`, `linked`, `pair-verified`, `refused`, `cancelled`, `failed`; anything else reads as `failed`). A sign-in that went through opens `aftermath://signed-in` at once (the browser asks first); an "Open Aftermath" button is the same link. Never a token, code or email in its URL. |
 | `GET /userinfo` | `sub`, `email`, `email_verified` for an access token. |
 | `GET /callback/google`, `POST /callback/apple` | Provider return URLs. |
 | `GET /email`, `POST /email/start`, `GET`/`POST /email/verify` | Email links (only with `EMAIL_ENABLED=1`). |
