@@ -415,6 +415,8 @@ export function declarationsUsing(source, seeds) {
  * changed lines name (`changedPartTokens`).
  */
 export const SHARED_HELPER_SPECS = MAX_SPECS;
+/** How many users of a shared declaration the smoke set does not reach run it (the cheapest, direct callers first). */
+export const SHARED_SAMPLE_SPECS = 3;
 /** A token of a shared helper's changed lines that more than this share of its users name is too common to select by. */
 const CHANGED_PART_SHARE = 0.25;
 const JS_WORDS = new Set(
@@ -1248,10 +1250,15 @@ export function selectSpecs({
       const closureOf = (d) => [d, ...declarationsUsing(file.source, [d])];
       const shared = new Map();
       const narrowRoots = [];
+      /** Shared root → its uses (`usesOf`), to sample from when the smoke set does not reach it. */
+      const sharedUses = new Map();
       for (const d of changedNamesOf(file.source, file.patch, { follow: false }) ?? []) {
-        const reached = new Set(usesOf(closureOf(d)).map((u) => u.spec));
-        if (reached.size > SHARED_HELPER_SPECS) shared.set(d, reached);
-        else narrowRoots.push(d);
+        const uses = usesOf(closureOf(d));
+        const reached = new Set(uses.map((u) => u.spec));
+        if (reached.size > SHARED_HELPER_SPECS) {
+          shared.set(d, reached);
+          sharedUses.set(d, uses);
+        } else narrowRoots.push(d);
       }
       const narrowNames = [...new Set(narrowRoots.flatMap(closureOf))];
       for (const { module, names, spec: name, titles, whole } of narrowNames.length === 0 ? [] : usesOf(narrowNames)) {
@@ -1267,12 +1274,38 @@ export function selectSpecs({
         const listed = wide.slice(0, 4).join(", ") + (wide.length > 4 ? ", …" : "");
         const users = new Set(wide.flatMap((n) => [...shared.get(n)]));
         const what = `helpers/${helper[1]} changed in ${listed}, which ${users.size} specs use`;
-        // The smoke set: every user starts through it, so a break in the shared path fails it too.
+        // The smoke set: a break in a shared path it runs through (launchApp) fails it too.
         for (const name of SMOKE_SPECS)
           if (known.has(name)) {
             hitWhole(name, 100, `smoke set (${what})`, true);
             selected = true;
           }
+        // Review of 2026-12-15: a shared declaration the smoke set never reaches (openBoardViaKey:
+        // 59 specs, none of them phase-1) would have no test running it. Then a sample of its
+        // users runs it: the cheapest `SHARED_SAMPLE_SPECS` specs, direct callers first, each with
+        // only its tests that use it.
+        const sampledFor = [];
+        for (const [d, uses] of sharedUses) {
+          if (SMOKE_SPECS.some((s) => known.has(s) && shared.get(d).has(s))) continue;
+          const cost = (u) => (u.whole || blocksOf(u.spec).serial ? blocksOf(u.spec).blocks.length : u.titles.size);
+          const bySpec = new Map();
+          for (const u of uses) {
+            // Only specs the dev build runs here: a sampled spec that is skipped runs nothing.
+            if (unrunnableReason(u.spec, known.get(u.spec)?.source ?? "", { captureBrowserInstalled }) !== null) continue;
+            const seen = bySpec.get(u.spec);
+            if (seen === undefined || (u.module === helper[1] && seen.module !== helper[1]) || cost(u) < cost(seen)) bySpec.set(u.spec, u);
+          }
+          const sample = [...bySpec.values()]
+            .sort((a, b) => (a.module === helper[1] ? 0 : 1) - (b.module === helper[1] ? 0 : 1) || cost(a) - cost(b) || a.spec.localeCompare(b.spec))
+            .slice(0, SHARED_SAMPLE_SPECS);
+          for (const u of sample) {
+            const reason = `a sample of ${d}'s users (helpers/${helper[1]} changed${u.module === helper[1] ? "" : `, through helpers/${u.module}`}; the smoke set does not run it)`;
+            if (u.whole || blocksOf(u.spec).serial) hitWhole(u.spec, 100, reason, true);
+            else hitTests(u.spec, 100, u.titles, reason, true);
+            selected = true;
+          }
+          if (sample.length > 0) sampledFor.push(`${d}: ${sample.map((u) => u.spec).join(", ")}`);
+        }
         // The specs that use the changed part: those naming an identifier or key of the changed
         // lines (an env variable, an option, a test id), among the specs using the changed name.
         // A name a helper declares (a timeout constant, another helper) is the helpers' own
@@ -1301,7 +1334,7 @@ export function selectSpecs({
           }
         }
         narrowed.push(
-          `${what}: not every user re-runs; the smoke set runs, and the specs naming what the changed lines name${picked.length === 0 ? " (none)" : ` (${picked.slice(0, 6).join(", ")})`}`,
+          `${what}: not every user re-runs; the smoke set runs, and the specs naming what the changed lines name${picked.length === 0 ? " (none)" : ` (${picked.slice(0, 6).join(", ")})`}${sampledFor.length === 0 ? "" : `; the smoke set does not run ${sampledFor.length === 1 ? "it" : "them"}, so a sample of the users does (${sampledFor.join("; ")})`}`,
         );
       }
       if (!selected)

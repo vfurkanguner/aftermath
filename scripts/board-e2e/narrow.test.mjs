@@ -619,6 +619,42 @@ test("regression: a line added to the launch helper runs the smoke set and the s
   );
 });
 
+test("review: a shared helper the smoke set never runs still has a sample of its users run the change", () => {
+  // Review of 2026-12-15: openBoardViaKey's key changed ("Meta+KeyB" → "Meta+KeyK"), 59 specs use
+  // it, phase-1 does not: only phase-1 ran, and nothing ran the changed function.
+  const BOARD_SRC = `export async function openBoardViaKey(page) {
+  await page.keyboard.press("Meta+KeyK");
+}
+`;
+  const specs = [
+    { name: "phase-1.spec.ts", source: `import { launchApp } from "./helpers/launch";\ntest.beforeAll(() => launchApp());\ntest("boots", () => {});\n` },
+    ...Array.from({ length: 10 }, (_, i) => ({
+      name: `board-${String(i).padStart(2, "0")}.spec.ts`,
+      source: `import { openBoardViaKey } from "./helpers/board";\n${Array.from({ length: i === 7 ? 1 : 2 }, (_, j) => `test("b${i} ${j}", () => { openBoardViaKey(); });`).join("\n")}\ntest("b${i} other", () => {});\n`,
+    })),
+  ];
+  const s = selectSpecs({
+    changed: [change("e2e/helpers/board.ts", BOARD_SRC, `@@ -2 +2 @@ export async function openBoardViaKey(page) {\n-  await page.keyboard.press("Meta+KeyB");\n+  await page.keyboard.press("Meta+KeyK");\n`)],
+    specs,
+    helpers: [{ name: "board.ts", source: BOARD_SRC }, ...LAUNCH_HELPERS],
+    captureBrowserInstalled: true,
+  });
+  assert.deepEqual(
+    s.run.map((r) => [r.name, r.tests?.map((t) => t.title) ?? null]).sort(),
+    [
+      ["board-00.spec.ts", ["b0 0", "b0 1"]],
+      ["board-01.spec.ts", ["b1 0", "b1 1"]],
+      ["board-07.spec.ts", ["b7 0"]],
+      ["phase-1.spec.ts", null],
+    ],
+  );
+  assert.match(s.run.find((r) => r.name === "board-07.spec.ts").tests[0].why[0], /^a sample of openBoardViaKey's users \(helpers\/board changed; the smoke set does not run it\)$/);
+  assert.ok(
+    selectionNotes(s).some((n) => /so a sample of the users does \(openBoardViaKey: board-07\.spec\.ts, board-00\.spec\.ts, board-01\.spec\.ts\)\.$/.test(n)),
+    selectionNotes(s).join("\n"),
+  );
+});
+
 test("a change to a part of a shared helper few specs use still selects those specs' tests", () => {
   const patch = `@@ -18 +18 @@ export function scratchHome(name) {
 -  return \`/var/\${name}\`;
