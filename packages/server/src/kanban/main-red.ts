@@ -169,6 +169,13 @@ const openMainRedCardsBy = (projectId: string) =>
     }
     return out;
   });
+/**
+ * Harness 2026-12-15: the ids of the project's open "main is red" cards (the ones holding its
+ * merges, as `openMainRedTitle` reads them). Empty: main is green. The engine's test-slot queue
+ * puts their e2e runs first and holds other cards' Test runs while it is not empty.
+ */
+export const openMainRedCardIds = (projectId: string) =>
+  openMainRedCardsBy(projectId).pipe(Effect.map((all): ReadonlySet<string> => new Set(all.map((o) => o.card.id))));
 const openMainRedCards = (projectId: string) => openMainRedCardsBy(projectId).pipe(Effect.map((all) => all.map((o) => o.card)));
 
 /**

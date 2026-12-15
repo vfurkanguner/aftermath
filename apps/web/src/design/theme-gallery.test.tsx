@@ -193,8 +193,8 @@ describe("the UI v2 polish in every theme (was e2e ui-v2-polish-every-theme › 
       expect(selected.get("box-shadow"), "the hairline takes the inset slot").toContain("var(--tw-inset-shadow)");
       expect(substitute(selected.get("--tw-inset-shadow")!, vars), `${theme.id}: the selected row's hairline`).toMatch(/^inset /);
 
-      // The content surface (`<main>` in app.tsx) has its top light.
-      expect(substitute(utility("content-surface").get("background-image")!, vars), `${theme.id}: the content surface has its top light`).toContain("linear-gradient");
+      // The content surface (the content card, dock.css) has its top light.
+      expect(substitute("var(--content-top-light)", vars),`${theme.id}: the content surface has its top light`).toContain("linear-gradient");
 
       // Running wears the signal (the theme's tint toward its text), apart from info.
       const running = colourOf(byTestId(gallery, "ds-status-running"), "text", vars);
@@ -203,11 +203,11 @@ describe("the UI v2 polish in every theme (was e2e ui-v2-polish-every-theme › 
     });
   }
 
-  test("app.tsx's <main> is the content surface", () => {
-    const app = fs.readFileSync(new URL("../app.tsx", import.meta.url), "utf8");
-    const main = /<main\s+className="([^"]*)"/.exec(app);
-    expect(main, "app.tsx renders <main>").not.toBeNull();
-    expect(main![1]!.split(/\s+/)).toContain("content-surface");
+  test("the content card (the dock's panels, dock.css) has the content surface's top light", () => {
+    const dock = fs.readFileSync(new URL("../dock/dock.css", import.meta.url), "utf8");
+    const card = /\.dv-content-container,[^{]*\{([^}]*)\}/.exec(dock);
+    expect(card, "dock.css styles the content card").not.toBeNull();
+    expect(card![1]).toContain("background: var(--content-top-light)");
   });
 });
 
