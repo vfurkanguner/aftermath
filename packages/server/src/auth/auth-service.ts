@@ -57,6 +57,8 @@ import {
   type PasskeyMode,
   passkeyPage,
   SCRIPT_HEADERS,
+  type WorkerDoneResult,
+  workerDoneUrl,
 } from "./ceremony-page.js";
 
 /*
@@ -138,6 +140,8 @@ const NOT_OWNER = "not_owner";
 /** The callback ended anywhere but `/auth/done` (Better Auth's error page, a 5xx, an exception). */
 const CALLBACK_FAILED = "callback_failed";
 const ATTEMPT_DEAD = "attempt_not_live";
+/** OAuth's "the person said no" (RFC 6749 §4.1.2.1): a cancelled login, `/auth/done?error=` carries it on. */
+const ACCESS_DENIED = "access_denied";
 /**
  * Better Auth's answer when a Worker account meets a local account it may not link to by itself
  * (implicit linking is off): for this Mac that is another account, refused like `not_owner`.
@@ -816,7 +820,8 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         const headers = new Headers(CEREMONY_HEADERS);
         if (token === undefined) {
           attempts.fail(attempt.id);
-          headers.set("location", `${AUTH_DONE_PATH}?error=${CALLBACK_FAILED}`);
+          const error = url.searchParams.get("error") === ACCESS_DENIED ? ACCESS_DENIED : CALLBACK_FAILED;
+          headers.set("location", `${AUTH_DONE_PATH}?error=${error}`);
         } else {
           settlePairWaiter(token);
           attempts.bind(attempt.id);
@@ -900,27 +905,41 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         ];
         const key = cookies.get(DONE_ATTEMPT_COOKIE);
         const attempt = key === undefined ? undefined : attempts.peek(key);
+        // A sign-in that went through the Worker ends on the Worker's branded page: here it is only
+        // a redirect, after the attempt is settled and every cookie cleared. A passkey ceremony
+        // never left this origin, so its result page stays here (as does everything without a Worker).
+        const toWorker = authUrl !== undefined && (attempt === undefined || attempt.method === "account");
+        const end = (result: WorkerDoneResult, status: number, html: () => string): Response => {
+          if (!toWorker) return page(status, html(), clear);
+          const headers = new Headers(CEREMONY_HEADERS);
+          headers.set("location", workerDoneUrl(authUrl, result));
+          for (const [name, value] of clear) headers.append(name, value);
+          return new Response(null, { status: HTTP_FOUND, headers });
+        };
         if (attempt?.status === "bound" && attempt.purpose === "add-passkey") {
+          // A passkey ceremony: always this origin's own page.
           return page(HTTP_OK, ceremonyPage(PAGE_COPY.passkeyAdded, PAGE_COPY.passkeyAddedNote), clear);
         }
         if (attempt?.status === "bound" && attempt.purpose === "pair") {
-          return page(HTTP_OK, ceremonyPage(PAGE_COPY.pairVerified, PAGE_COPY.pairVerifiedNote), clear);
+          return end("pair-verified", HTTP_OK, () => ceremonyPage(PAGE_COPY.pairVerified, PAGE_COPY.pairVerifiedNote));
         }
         if (attempt?.status === "bound" && attempt.purpose === "link-account") {
-          return page(HTTP_OK, ceremonyPage(PAGE_COPY.accountLinked, PAGE_COPY.accountLinkedNote), clear);
+          return end("linked", HTTP_OK, () => ceremonyPage(PAGE_COPY.accountLinked, PAGE_COPY.accountLinkedNote));
         }
         if (attempt?.status === "bound") {
-          const state = SubscriptionRef.getUnsafe(stateRef);
-          const who = state.signedIn ? `${state.name ?? ""} · ${state.email ?? ""}` : undefined;
-          return page(HTTP_OK, ceremonyPage(PAGE_COPY.signedIn, PAGE_COPY.signedInNote, who), clear);
+          return end("signed-in", HTTP_OK, () => {
+            const state = SubscriptionRef.getUnsafe(stateRef);
+            const who = state.signedIn ? `${state.name ?? ""} · ${state.email ?? ""}` : undefined;
+            return ceremonyPage(PAGE_COPY.signedIn, PAGE_COPY.signedInNote, who);
+          });
         }
         const error = url.searchParams.get("error") ?? "";
         if (REFUSED_CODES.has(error) && attempt !== undefined && attempt.status === "pending") {
           attempts.refuse(attempt.id);
-          return page(HTTP_OK, ceremonyPage(PAGE_COPY.refused, PAGE_COPY.refusedNote), clear);
+          return end("refused", HTTP_OK, () => ceremonyPage(PAGE_COPY.refused, PAGE_COPY.refusedNote));
         }
         if (attempt !== undefined && attempt.status === "pending") attempts.fail(attempt.id);
-        return page(HTTP_GONE, ceremonyPage(PAGE_COPY.didntFinish, PAGE_COPY.didntFinishNote), clear);
+        return end(error === ACCESS_DENIED ? "cancelled" : "failed", HTTP_GONE, () => ceremonyPage(PAGE_COPY.didntFinish, PAGE_COPY.didntFinishNote));
       };
 
       /**

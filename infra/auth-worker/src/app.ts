@@ -7,6 +7,7 @@ import { createTeam, joinRoute, listTeams, memberRoute, myInviteRoute, teamInvit
 import { putLimit, usage } from "./cloud/usage.js";
 import type { Ctx } from "./context.js";
 import { deleteMac, listMacs, putMac, MAC_STALE_S } from "./directory.js";
+import { DONE_PATH, donePage } from "./done.js";
 import { emailConfirm, emailForm, emailPage, emailStart, emailVerify } from "./email.js";
 import type { Env } from "./env.js";
 import { clientIp, json, notFound, page } from "./http.js";
@@ -51,6 +52,7 @@ const route = async (ctx: Ctx): Promise<Response> => {
   if (pathname === "/email/start" && method === "POST") return emailStart(ctx);
   if (pathname === "/email/verify" && get) return emailConfirm(ctx);
   if (pathname === "/email/verify" && method === "POST") return emailVerify(ctx);
+  if (pathname === DONE_PATH && get) return donePage(ctx);
   if (pathname === "/userinfo" && (get || method === "POST")) return userinfo(ctx);
 
   if ((pathname === "/token" || pathname === "/revoke" || pathname === "/host-token") && method === "POST") {

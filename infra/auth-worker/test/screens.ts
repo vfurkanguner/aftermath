@@ -1,4 +1,5 @@
 import { inviteEmail } from "../src/cloud/teams.js";
+import { DONE_COPY, DONE_RESULTS } from "../src/done.js";
 import { BACK_TO_APP } from "../src/http.js";
 import { DESKTOP_REDIRECT, pkce, setup } from "./harness.js";
 
@@ -95,6 +96,16 @@ export const SCREENS: Screen[] = [
     next: "keep working without an account",
     response: async () => authorize(await setup({ GOOGLE_CLIENT_SECRET: undefined, EMAIL_ENABLED: "0", APPLE_PRIVATE_KEY: "" })),
   },
+  // Where a desktop sign-in ends (`/done`, after the app's loopback step): one per outcome.
+  ...DONE_RESULTS.map(
+    (result, i): Screen => ({
+      name: `${16 + i}-done-${result}`,
+      status: 200,
+      title: DONE_COPY[result].title,
+      ...(DONE_COPY[result].next === undefined ? {} : { next: DONE_COPY[result].next }),
+      response: async () => (await setup()).call(`/done?result=${result}`),
+    }),
+  ),
 ];
 
 /** Both emails' HTML parts, as sent. */

@@ -65,6 +65,8 @@ footer{position:absolute;z-index:1;left:0;right:0;bottom:24px;display:flex;justi
 
 export interface PageParts {
   title: string;
+  /** The title's `data-testid` (the sign-in's end page carries the app's `auth-result`). */
+  titleTestId?: string;
   /** Plain text under the title; escaped here. */
   lead?: string;
   /** Lead HTML, already escaped by the caller (for a bold address, say). Wins over `lead`. */
@@ -89,7 +91,7 @@ export const pageHtml = (parts: PageParts): string => {
 <style>${STYLE}</style></head><body>
 <main>
 <span class="icon icon-${icon}">${ICONS[icon]}</span>
-<div class="head"><h1>${escape(parts.title)}</h1>${lead === "" ? "" : `<p class="lead">${lead}</p>`}</div>
+<div class="head"><h1${parts.titleTestId === undefined ? "" : ` data-testid="${escape(parts.titleTestId)}"`}>${escape(parts.title)}</h1>${lead === "" ? "" : `<p class="lead">${lead}</p>`}</div>
 ${parts.error === undefined ? "" : `<p class="error" role="alert">${escape(parts.error)}</p>\n`}${parts.body ?? ""}
 ${parts.next === undefined ? "" : `<p class="next">${ARROW_ICON}<span>${escape(parts.next)}</span></p>`}
 ${parts.note === undefined ? "" : `<p class="note">${parts.note}</p>`}
