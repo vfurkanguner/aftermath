@@ -73,7 +73,8 @@ const TOOLS = `<!doctype html><html><head><meta charset="utf-8"><title>Browser t
   onclick="const t = document.getElementById('legacy-src'); t.focus(); t.select(); document.title = document.execCommand('copy') ? 'Legacy copied' : 'Legacy refused';">Copy (legacy)</button>
 </body></html>`;
 const DOWNLOAD_NAME = "AuthKey_E2E.p8";
-const DOWNLOAD_BODY = "-----BEGIN PRIVATE KEY-----\ne2e\n-----END PRIVATE KEY-----\n";
+/** Plain fixture text (no key material): what the saved file must hold. */
+const DOWNLOAD_BODY = "aftermath e2e download fixture\nline two\n";
 const TYPED = `<!doctype html><html><head><title>Typed</title></head><body><p>Thanks</p></body></html>`;
 
 let apps: Launched[] = [];
