@@ -4241,6 +4241,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           worktree: { path: w.path, branch: w.branch, baseRef: w.baseRef, baseSha: w.baseSha },
           moves: refMoves,
           withGit: (effect) => withGit(run.projectId, effect),
+          // Harness 2026-12-15: a sandboxed agent cannot write main's .github/workflows, so an
+          // In progress run gets the conflicted merge begun for it, outside the sandbox.
+          startConflictedMerge: turn === "work",
           onMoved: recordBase,
           // 2026-12-12: the agent's leftovers saved as a commit before the update: said on the card.
           onSaved: (saved, files) =>

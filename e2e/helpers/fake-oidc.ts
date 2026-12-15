@@ -98,8 +98,9 @@ export type FakeIssuer = {
   /** Every `POST /cloud/hosts/<id>/wake` so far, host ids in order. */
   cloudWakes(): string[];
   /**
-   * Settings › Organization: the real Worker's teams routes (`/cloud/teams…`, `/cloud/invites…`),
-   * present when started with `{ teams: true }` (`fake-teams.ts`).
+   * Settings › Organization and Share board: the real Worker's teams and boards routes
+   * (`/cloud/teams…`, `/cloud/invites…`, `/cloud/boards`), present when started with
+   * `{ teams: true }` (`fake-teams.ts`); `setSharedBoard` is not used then.
    */
   teams: FakeTeams | undefined;
   /** Shared boards (UI v2, Goal 5): an organization board `account` is a member of, for the normalized `remote`. */
@@ -325,7 +326,8 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     const [reqPath = "", query = ""] = (req.url ?? "").split("?");
     if (reqPath === "/auth" || reqPath === "/authorize") authorizeQueries.push(new URLSearchParams(query));
     const path = (req.url ?? "").split("?")[0] ?? "";
-    if (teams !== undefined && (path.startsWith("/cloud/teams") || path.startsWith("/cloud/invites/"))) {
+    if (teams !== undefined && (path.startsWith("/cloud/teams") || path.startsWith("/cloud/invites/") || path === "/cloud/boards")) {
+      if (path === "/cloud/boards" && req.method === "GET") lookups.push(new URL(req.url ?? "", issuer).searchParams.get("remote") ?? "");
       teamsRoute(teams, req, res).catch(() => {
         if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
         res.end();

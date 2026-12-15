@@ -1,12 +1,14 @@
+import type { BoardSharing as CloudBoardSharing } from "@aftermath/contracts";
 import { Avatar } from "@/components/ui/avatar";
 import { Icon } from "@/components/ui/icon";
+import { useBoardSharing as useCloudBoardSharing } from "@/data/board-sharing";
 
 /*
  * UI v2, Goal 3 "Shared board", card 2: the board header says where the board lives and who works
  * on it (screens V2BoardShared and V2BoardLocal). A shared board:
  * a "Shared board" badge, the members' avatars and "4 people · 5 agents". A local board: "Local
- * board · only you". Boards are local until the cloud board shares them: that card fills
- * `BoardSharing` in (`useBoardSharing`); until then every board reads as local.
+ * board · only you". A board is shared once it is shared to an organization (Share board…) or
+ * joined from the repo (`data/board-sharing.ts`); its people are the organization's members.
  */
 
 /** A person on a shared board. */
@@ -16,10 +18,12 @@ export interface BoardMember {
   readonly avatarUrl?: string | null;
 }
 
-/** Who works on a shared board: its people and how many agents they bring. */
+/** Who works on a shared board: its people and how many agents they bring (when known). */
 export interface BoardSharing {
+  /** The people shown (the first few); `total` counts them all when there are more. */
   readonly people: readonly BoardMember[];
-  readonly agents: number;
+  readonly total?: number;
+  readonly agents?: number;
 }
 
 export const PRESENCE_COPY = {
@@ -34,16 +38,27 @@ export const AVATARS_MAX = 4;
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
-/** "4 people · 5 agents" (the header's words). */
+const peopleOf = (s: BoardSharing): number => Math.max(s.total ?? 0, s.people.length);
+
+/** "4 people · 5 agents" (the header's words); "4 people" while the agents are not known. */
 export const presenceText = (s: BoardSharing): string =>
-  `${plural(s.people.length, "person", "people")} · ${plural(s.agents, "agent", "agents")}`;
+  s.agents === undefined ? plural(peopleOf(s), "person", "people") : `${plural(peopleOf(s), "person", "people")} · ${plural(s.agents, "agent", "agents")}`;
 
 /** "4 people and 5 agents on this board" (what assistive tech hears). */
 export const presenceLabel = (s: BoardSharing): string =>
-  `${plural(s.people.length, "person", "people")} and ${plural(s.agents, "agent", "agents")} on this board`;
+  s.agents === undefined
+    ? `${plural(peopleOf(s), "person", "people")} on this board`
+    : `${plural(peopleOf(s), "person", "people")} and ${plural(s.agents, "agent", "agents")} on this board`;
 
-/** Where the board's sharing comes from. The cloud board supplies it; until then: local (null). */
-export const useBoardSharing = (_projectId: string): BoardSharing | null => null;
+/** The header's sharing from the project's: a shared board's organization members; else local (null). */
+export const presenceOf = (sharing: CloudBoardSharing | undefined): BoardSharing | null => {
+  if (sharing?.mode !== "shared" || sharing.board === null) return null;
+  const people = sharing.board.members.map((email) => ({ id: email, name: email }));
+  return { people, total: sharing.board.people };
+};
+
+/** The board's sharing as the header shows it: local (null) until it is shared or joined. */
+export const useBoardSharing = (projectId: string): BoardSharing | null => presenceOf(useCloudBoardSharing(projectId));
 
 const badgeClass =
   "inline-flex h-5.5 shrink-0 items-center gap-1.5 rounded-md bg-sidebar-hover px-2 text-ui-xs text-text-muted";
