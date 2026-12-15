@@ -10,10 +10,15 @@
  * - after this run's own smoke check (it runs before the tests when smoke.sh or the CLI changed; the
  *   board names its runs in `AFTERMATH_E2E_SMOKE_RUNS`), no `aftermath-host:smoke-<run>*` image and
  *   no `aftermath-smoke-<run>*` container or volume of those runs is left.
- * The Docker tests skip themselves when the daemon does not answer (a sandboxed suite, no Docker).
+ * - the board's iPhone check command builds the app for the simulator, and the built app and its
+ *   notification extension carry the release ids (`co.getaftermath.ios…`): the build the
+ *   release-identity card could not run in its sandbox.
+ * The Docker tests skip themselves when the daemon does not answer (a sandboxed suite, no Docker);
+ * the iPhone build without macOS and Xcode's simulator SDK.
  */
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
@@ -35,6 +40,7 @@ type OutsideChecks = {
   smokeNames: (runId: string) => { IMAGE: string; SMOKE_NAME: string; SMOKE_VOLUME: string };
   runOutsideCheck: (check: Check, opts: { root: string; available?: () => boolean; runId?: string; killGraceMs?: number; drainMs?: number }) => Promise<Outcome>;
   outsideCheckResult: (check: Check, outcome: Outcome) => { status: string; attempts: Array<{ error?: { message: string } }> };
+  toolAvailable: (needs: string) => boolean;
 };
 
 const load = async (): Promise<OutsideChecks> =>
@@ -132,4 +138,39 @@ test("outside-checks-no-smoke-leftovers-after-the-board-check", async () => {
     containers: all.containers.filter(ours),
     volumes: all.volumes.filter(ours),
   }).toEqual({ images: [], containers: [], volumes: [] });
+});
+
+/** A bundle's `CFBundleIdentifier` (plutil, macOS). */
+const bundleIdOf = (bundle: string): string =>
+  spawnSync("plutil", ["-extract", "CFBundleIdentifier", "raw", "-o", "-", join(bundle, "Info.plist")], { encoding: "utf8" }).stdout.trim();
+
+// Last: the longest, and in a serial spec a failure skips what follows.
+test("outside-checks-the-iphone-app-builds-for-the-simulator-with-the-release-ids", async () => {
+  // The release-identity card could not build the app in its sandbox (nested SwiftPM sandbox, the
+  // macro plugin server, CoreSimulatorService). The board's check runs this same command outside it.
+  const m = await load();
+  const build = m.OUTSIDE_CHECKS.find((c) => c.id === "ios-simulator-build");
+  expect(build).toBeDefined();
+  const check = build as Check;
+  test.skip(process.platform !== "darwin" || !m.toolAvailable(check.needs), "needs macOS with Xcode's iphonesimulator SDK");
+  test.setTimeout(check.limitMs + 60_000);
+  const scratch = mkdtempSync(join(tmpdir(), "e2e-outside-ios-"));
+  try {
+    const [command, args] = check.command(scratch);
+    const r = spawnSync(command, args, { cwd: repoRoot, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: check.limitMs });
+    const output = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+    // The board would report this outcome as the check's result.
+    const result = m.outsideCheckResult(check, { exit: r.error === undefined ? r.status : null, output, timedOut: r.error !== undefined });
+    expect(result.status, output.slice(-6000)).toBe("passed");
+    expect(output).toContain("** BUILD SUCCEEDED **");
+
+    // The ids the release-identity card set line up in what was built.
+    const products = join(scratch, "DerivedData/Build/Products/Debug-iphonesimulator");
+    const app = readdirSync(products).find((f) => f.endsWith(".app"));
+    expect(app, `an .app in ${products}`).toBeDefined();
+    expect(bundleIdOf(join(products, app as string))).toBe("co.getaftermath.ios");
+    expect(bundleIdOf(join(products, app as string, "PlugIns/NotificationService.appex"))).toBe("co.getaftermath.ios.NotificationService");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
