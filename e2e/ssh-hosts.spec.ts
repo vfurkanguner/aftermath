@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 import { type CaptureBrowser, captureBrowser } from "./helpers/auth-browser";
+import { type Blackhole, type FakeAnthropic, startBlackhole, startFakeAnthropic } from "./helpers/fake-anthropic";
 import { type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { launchApp, type Launched } from "./helpers/launch";
 import { FIXTURES_DIR } from "./helpers/project";
@@ -46,6 +47,8 @@ let app: Launched | null = null;
 let inst: Instance | undefined;
 let issuer: FakeIssuer | undefined;
 let browser: CaptureBrowser | undefined;
+let api: FakeAnthropic | undefined;
+let hole: Blackhole | undefined;
 let root = "";
 test.afterEach(async () => {
   await app?.cleanup().catch(() => undefined);
@@ -56,6 +59,10 @@ test.afterEach(async () => {
   await issuer?.close().catch(() => undefined);
   browser = undefined;
   issuer = undefined;
+  await api?.close().catch(() => undefined);
+  await hole?.close().catch(() => undefined);
+  api = undefined;
+  hole = undefined;
   // A test that failed early still leaves no remote server behind.
   if (root !== "") await stopRemoteServer("box").catch(() => undefined);
   if (root !== "") rmSync(root, { recursive: true, force: true });
@@ -166,9 +173,6 @@ const sshRig = (): Record<string, string> => {
     AFTERMATH_SSH_SERVER_TARBALL: join(root, "server-{platform}.tar.gz"),
     FAKE_SSH_REMOTE_ROOT: join(root, "remote"),
     FAKE_SSH_LOG: join(root, "ssh.log"),
-    // The remote's own setup: its agent is the scripted one (a real remote user signs in to Claude
-    // Code there; Aftermath copies no credentials, and the app's switches do not cross ssh).
-    FAKE_SSH_REMOTE_ENV: JSON.stringify({ AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR }),
   };
 };
 
@@ -241,9 +245,37 @@ test("ssh-hosts-list-failures-and-connect", async () => {
   await expectNoRemoteServerLeft("box");
 });
 
+/** The fake remote user's dummy key for the fake Messages API (never a real credential). */
+const REMOTE_API_KEY = "sk-ant-e2e-remote-dummy";
+
 test("ssh-hosts-connect-signed-in-and-run-a-chat", async () => {
   test.setTimeout(300_000);
   const env = sshRig();
+  // The remote user's OWN Claude Code login, as they would set it up there: a dummy apiKeyHelper and
+  // the fake Messages API in ~/.claude/settings.json under the remote's HOME. Aftermath copies no
+  // credentials: the headless server there runs the real agent with whatever the remote user has
+  // (its packaged profile ignores every test switch). Any other egress goes to a blackhole.
+  api = await startFakeAnthropic(REMOTE_API_KEY);
+  hole = await startBlackhole();
+  const remoteClaude = join(root, "remote", "box", ".claude");
+  mkdirSync(remoteClaude, { recursive: true });
+  writeFileSync(
+    join(remoteClaude, "settings.json"),
+    JSON.stringify({
+      apiKeyHelper: `printf ${REMOTE_API_KEY}`,
+      env: {
+        ANTHROPIC_BASE_URL: api.url,
+        HTTPS_PROXY: hole.url,
+        HTTP_PROXY: hole.url,
+        NO_PROXY: "127.0.0.1,localhost",
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        DISABLE_TELEMETRY: "1",
+        DISABLE_ERROR_REPORTING: "1",
+        DISABLE_AUTOUPDATER: "1",
+      },
+    }),
+  );
+  env.FAKE_SSH_REMOTE_ENV = JSON.stringify({ CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_TELEMETRY: "1", DISABLE_AUTOUPDATER: "1" });
   issuer = await startFakeIssuer();
   browser = await captureBrowser();
   inst = await launchInstance("A", { env: { ...env, ...accountEnv(issuer) } });
@@ -269,7 +301,7 @@ test("ssh-hosts-connect-signed-in-and-run-a-chat", async () => {
   await remote.waitForLoadState("domcontentloaded");
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: CONNECT_MS });
 
-  // A chat runs there: a project on the remote, a thread, one scripted turn to its end.
+  // A chat runs there: a project on the remote, a thread, one turn of the remote's own agent to its end.
   const repo = join(root, "remote", "box", "repo");
   mkdirSync(repo, { recursive: true });
   const git = (...a: string[]) => expect(spawnSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.com", ...a], { cwd: repo }).status).toBe(0);
@@ -308,11 +340,14 @@ test("ssh-hosts-connect-signed-in-and-run-a-chat", async () => {
       }
     };
     await expect
-      .poll(completed, { timeout: CONNECT_MS })
+      .poll(completed, { timeout: INSTALL_MS })
       .toBe(1)
       .catch((e: unknown) => {
         throw new Error(`${String(e)}\nremote thread messages:\n${seen()}\nremote server log:\n${readFileSafe(join(root, "remote", "box", ".aftermath", "run", "server.log")).slice(-3000)}`);
       });
+    // The agent that answered is the remote's, with the remote user's own (dummy) key.
+    expect(api!.requests()).toBeGreaterThan(0);
+    expect(api!.facts.every((f) => f.expectedKey)).toBe(true);
   } finally {
     s.close();
   }
