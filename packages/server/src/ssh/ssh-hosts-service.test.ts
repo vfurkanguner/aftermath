@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -117,6 +117,30 @@ describe("SSH hosts", () => {
     expect(admittedWith).toMatch(/a=127\.0\.0\.1%3A\d+/);
     expect(admittedWith).not.toContain("41234");
     expect(s.list().hosts[0]).toMatchObject({ state: "connected", machineId: "remotehost" });
+    s.stop();
+  });
+
+  test("a saved host whose machine was forgotten is dropped at start, not re-tunnelled", async () => {
+    const dir = dataDir();
+    writeFileSync(join(dir, "ssh-hosts.json"), JSON.stringify({ hosts: { build: { machineId: "gone", localPort: 50999 } } }));
+    const calls: string[][] = [];
+    const s = makeSshHostsService({
+      dataDir: dir,
+      version: "1.2.3",
+      home: HOME,
+      env: {},
+      fs: fsWith(CONFIG),
+      addServer: () => Effect.succeed({ machineId: "x" }),
+      isPaired: async () => false,
+      run: async (args) => (calls.push([...args]), ok("")),
+      spawnTunnel: fakeTunnel,
+    });
+    expect(s.list().hosts[0]).toMatchObject({ state: "connecting", machineId: "gone" });
+    s.resume();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls).toEqual([]);
+    expect(s.list().hosts[0]).toMatchObject({ state: "not-connected", machineId: null });
+    expect(existsSync(join(dir, "ssh-hosts.json")) && JSON.parse(readFileSync(join(dir, "ssh-hosts.json"), "utf8")).hosts).toEqual({});
     s.stop();
   });
 });

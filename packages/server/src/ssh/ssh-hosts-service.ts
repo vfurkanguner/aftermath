@@ -57,6 +57,8 @@ export interface SshHostsDeps {
   readonly addServer: (link: string) => Effect.Effect<{ readonly machineId: string }, MachineConnectFailed | DbError>;
   /** Where the pinned server for a platform comes from. */
   readonly serverSource?: (platform: string, version: string) => Promise<ServerSourceResult>;
+  /** Whether a machine is still paired here (Forget removes it); an SSH host whose machine is gone is not re-tunnelled. */
+  readonly isPaired?: (machineId: string) => Promise<boolean>;
   /** Tests: another ssh runner. */
   readonly run?: (args: readonly string[], opts: { readonly stdin?: string | Buffer; readonly timeoutMs: number }) => Promise<SshRun>;
   readonly spawnTunnel?: (args: readonly string[]) => ChildProcess;
@@ -315,6 +317,20 @@ export const makeSshHostsService = (deps: SshHostsDeps) => {
   const reconnect = async (alias: string) => {
     const s = saved[alias];
     if (s === undefined) return;
+    if (deps.isPaired !== undefined && !(await deps.isPaired(s.machineId).catch(() => true))) {
+      // Forgotten under Machines: drop it here too (Connect admits it again).
+      const { [alias]: _gone, ...rest } = saved;
+      saved = rest;
+      writeSaved();
+      const tun = tunnels.get(alias);
+      if (tun !== undefined) {
+        tun.wanted = false;
+        tun.child?.kill();
+      }
+      live.delete(alias);
+      changed();
+      return;
+    }
     try {
       setLive(alias, "connecting");
       const { directPort } = await prepareRemote(alias);

@@ -1055,7 +1055,7 @@ export const startServer = (
     });
     yield* followLocalActivity(machines).pipe(Effect.ignore, Effect.forkIn(scope));
     // SSH hosts (AFT-525): this Mac's SSH setup as machines; saved hosts' tunnels come back now.
-    const sshHosts = makeSshHostsService({ dataDir: opts.dataDir, version: opts.version, addServer: machines.addServer });
+    const sshHosts = makeSshHostsService({ dataDir: opts.dataDir, version: opts.version, addServer: machines.addServer, isPaired: machines.isPaired });
     sshHosts.resume();
     yield* Scope.addFinalizer(scope, Effect.sync(sshHosts.stop));
     // Cloud 3: on a managed cloud host, report health to the control plane about once a minute:
