@@ -55,20 +55,6 @@ final class AppModel {
         account.learnedRoutes = { [weak self] hostId, routes in self?.learn(routes: routes, hostId: hostId) }
         // First launch: the setup, unless this iPhone already has a Mac (an older build paired it).
         if !Self.onboardingDone, hosts.isEmpty, keyFailure == nil { onboarding = .welcome }
-        #if DEBUG
-        // The UI tests' design snapshots open the setup on one step, paired or not.
-        if UserDefaults.standard.string(forKey: Self.testOnboardingStepKey)?.isEmpty == false { onboarding = .welcome }
-        // …and the Add a Mac sheet on one of its steps, with a stand-in code.
-        if let phase = UserDefaults.standard.string(forKey: Self.testPairPhaseKey), !phase.isEmpty {
-            addMac()
-            switch phase {
-            case "code": pairing?.showForSnapshot(.code("482913"))
-            case "wait": pairing?.showForSnapshot(.waitingForApproval("482913"))
-            case "done": pairing?.showForSnapshot(.done)
-            default: break
-            }
-        }
-        #endif
         let push = PushCoordinator.shared
         push.onToken = { [weak self] token in
             for host in self?.hosts ?? [] { host.registerPush(token: token) }
@@ -97,6 +83,30 @@ final class AppModel {
         get { UserDefaults.standard.bool(forKey: onboardingDoneKey) }
         set { UserDefaults.standard.set(newValue, forKey: onboardingDoneKey) }
     }
+
+    #if DEBUG
+    /// The UI tests' design snapshots: the setup on one step (paired or not), or the Add a Mac
+    /// sheet on one of its steps with a stand-in code. Applied once the first screen is up: a cover
+    /// or sheet asked for while the app builds its first frame may never be presented.
+    func applySnapshotHooks() async {
+        let defaults = UserDefaults.standard
+        let step = defaults.string(forKey: Self.testOnboardingStepKey) ?? ""
+        let phase = defaults.string(forKey: Self.testPairPhaseKey) ?? ""
+        guard !step.isEmpty || !phase.isEmpty else { return }
+        // Past the splash (1.1 s) and its cross-fade.
+        try? await Task.sleep(for: .seconds(1.5))
+        if !step.isEmpty { onboarding = .welcome }
+        if !phase.isEmpty {
+            addMac()
+            switch phase {
+            case "code": pairing?.showForSnapshot(.code("482913"))
+            case "wait": pairing?.showForSnapshot(.waitingForApproval("482913"))
+            case "done": pairing?.showForSnapshot(.done)
+            default: break
+            }
+        }
+    }
+    #endif
 
     func finishOnboarding() {
         Self.onboardingDone = true

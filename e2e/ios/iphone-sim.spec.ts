@@ -32,7 +32,7 @@
 // account through the fake auth Worker, scripted agent); the phone is the Debug build with a software device key and a stand-in
 // APNs token. Device lane: one device test at a time (playwright.config.ts `DEVICE_SPECS`).
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -673,6 +673,14 @@ test("ios-sim-calm-setup-snapshots", async () => {
     // Evidence in the report (the phone's own logs are swept by the next simulator run).
     simShot("failure");
     await test.info().attach("calm-setup-failure.png", { path: join(logs, `${t}--sim-failure.png`), contentType: "image/png" });
+    // Also kept outside the logs folder, which the next simulator run sweeps: the screen and the
+    // phone's result bundle (its "App UI hierarchy" attachment names every element).
+    const kept = join(tmpdir(), "aftermath-calm-setup-evidence");
+    rmSync(kept, { recursive: true, force: true });
+    mkdirSync(kept, { recursive: true });
+    copyFileSync(join(logs, `${t}--sim-failure.png`), join(kept, "failure.png"));
+    const results = phoneEvidence.get(t)?.results;
+    if (results !== undefined && existsSync(results)) cpSync(results, join(kept, "phone.xcresult"), { recursive: true });
     throw error;
   }
   // The restyled sign-in buttons the phone found (each checked there: a tappable button, ≥ 52 pt).

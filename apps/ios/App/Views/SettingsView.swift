@@ -95,7 +95,7 @@ struct SettingsRow<Trailing: View>: View {
 
 /// The numbers of a tiled Settings row.
 enum SettingsMetrics {
-    /// 6 pt above and below the tile: a 50 pt row, more with Dynamic Type.
+    /// 6 pt above and below the 38 pt tile; the row itself is at least 52 pt (Theme.Size.row), more with Dynamic Type.
     static let verticalPadding: CGFloat = Theme.Space.s1_5
     /// Where the rule between two tiled rows starts: past the tile, at their titles.
     static let dividerInset: CGFloat = Theme.Space.s4 + Theme.Size.tile + Theme.Space.s3

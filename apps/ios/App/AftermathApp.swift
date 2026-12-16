@@ -49,6 +49,9 @@ struct AftermathApp: App {
             .task { model.watchNetwork() }
             // Spec 2026-12-11: the account's tokens refresh on launch, then its Mac list.
             .task { await model.launchAccount() }
+            #if DEBUG
+            .task { await model.applySnapshotHooks() }
+            #endif
         }
     }
 }
