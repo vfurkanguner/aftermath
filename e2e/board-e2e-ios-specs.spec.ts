@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
@@ -156,4 +156,67 @@ test("the board-e2e unit tests pass (node --test scripts/board-e2e/)", () => {
   expect(count("fail"), out.slice(-4000)).toBe(0);
   expect(count("pass")).toBeGreaterThanOrEqual(216);
   expect(r.status).toBe(0);
+});
+
+/** A git checkout outside this one (`/tmp`): the board's script, the real specs, one iPhone view. */
+function scratchCheckout(): string {
+  const dir = mkdtempSync(join(realpathSync("/tmp"), "board-e2e-ios-dry-"));
+  for (const rel of ["scripts/board-e2e.mjs", "scripts/board-e2e", "e2e/ios", "e2e/helpers", "e2e/quarantine.json", VIEW])
+    cpSync(join(ROOT, rel), join(dir, rel), { recursive: true });
+  for (const f of readdirSync(E2E).filter((n) => n.endsWith(".spec.ts"))) cpSync(join(E2E, f), join(dir, "e2e", f));
+  mkdirSync(join(dir, "e2e", "fixtures"), { recursive: true });
+  // As in a card worktree: this checkout's Playwright (the capture browser's revision) and its
+  // capture browser (the board copies the main checkout's in before it selects).
+  symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"));
+  if (existsSync(join(E2E, ".browsers"))) symlinkSync(join(E2E, ".browsers"), join(dir, "e2e", ".browsers"));
+  return dir;
+}
+const VIEW = "apps/ios/App/Views/ThreadsView.swift";
+
+test("a dry run of board-e2e on an apps/ios/App/Views change selects ios/iphone-sim.spec.ts whole, not the smoke set", () => {
+  test.setTimeout(3 * 60_000);
+  const dir = scratchCheckout();
+  try {
+    const git = (...args: string[]) => {
+      const r = spawnSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "-c", "commit.gpgsign=false", ...args], {
+        cwd: dir,
+        encoding: "utf8",
+      });
+      expect(r.status, `git ${args.join(" ")}: ${r.stderr}`).toBe(0);
+    };
+    git("init", "-q", "-b", "main");
+    git("add", "-A");
+    git("commit", "-q", "-m", "base");
+    git("checkout", "-q", "-b", "card");
+    // The AFT-534 card: a view of the Chats list changes, nothing else.
+    appendFileSync(join(dir, VIEW), "\n// Calm redesign: the Chats list\n");
+    git("commit", "-q", "-am", "the card's change");
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([k]) => !/^(AFTERMATH_|E2E_|PLAYWRIGHT_|PW_|TEST_|NODE_OPTIONS$|NODE_PATH$)/.test(k)),
+    );
+    const r = spawnSync(process.execPath, ["scripts/board-e2e.mjs", "--dry-run", "--base", "main"], {
+      cwd: dir,
+      encoding: "utf8",
+      env,
+      timeout: 2 * 60_000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const out = r.stdout ?? "";
+    expect(r.status, `${r.stderr}\n${out.slice(-2000)}`).toBe(0);
+    const plan = JSON.parse(out.slice(out.indexOf("\n{") + 1)) as Selection & { changed: string[] };
+    expect(plan.changed).toEqual([VIEW]);
+    expect(out).not.toMatch(/No test maps to this change/);
+    if (!existsSync(join(E2E, ".browsers"))) {
+      // The spec signs in through the capture browser: without it, it is listed as skipped, with why.
+      expect((plan as unknown as { skipped: Array<{ name: string; reason: string }> }).skipped).toContainEqual(
+        expect.objectContaining({ name: IOS_APP_SPEC, reason: expect.stringMatching(/capture browser/) }),
+      );
+      return;
+    }
+    expect(plan.smoke, "not the smoke set").toBe(false);
+    expect(plan.run.map((x) => [x.name, x.tests])).toEqual([[IOS_APP_SPEC, null]]);
+    expect(out).toContain(`run   ${IOS_APP_SPEC} whole`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
