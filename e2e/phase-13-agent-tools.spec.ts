@@ -914,7 +914,8 @@ test("agent-tools-off", async () => {
   const chat = await createThread(e.page, e.projectId, "board chat");
   const listed = await sendRpc(e.page, chat.id, "tools-list please");
   await waitTurnEnd(e.dataDir, chat.id, listed);
-  const chatTools = [...BOARD_TOOLS.slice(0, 3), METRICS_TOOL_NAME, ...BOARD_TOOLS.slice(3)];
+  // The read tools (list, status, slots, goal status), then `board_metrics`, then the write tools.
+  const chatTools = [...BOARD_TOOLS.slice(0, 4), METRICS_TOOL_NAME, ...BOARD_TOOLS.slice(4)];
   const chatListings = storedEvents(e.dataDir, chat.id)
     .filter((ev) => ev.turnId === listed && ev.type === "tool-result")
     .map((ev) => String(ev.body.output));
