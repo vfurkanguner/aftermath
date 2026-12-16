@@ -175,6 +175,8 @@ export const BOARD_TOOL_NAMES = [
   "board_propose_plan",
   // Metrics 1: the board's own numbers, read-only, for the owner's own chats.
   "board_metrics",
+  // Owner 2026-12-16 (AFT-524): the e2e test slots now, who holds and who waits, read-only.
+  "board_slots",
   // 2026-12-11: a card's implement or fix turn runs the e2e tests its change affects before review.
   "board_run_e2e",
   // 2026-12-12: a follow-up card's turn records what each review finding came to.

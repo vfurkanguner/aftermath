@@ -1545,6 +1545,13 @@ export const agentToolsLayer = Layer.effectDiscard(
           call: guarded("board_card_status", (input) => cardStatus(turn, input)),
         },
         {
+          name: "board_slots",
+          description:
+            "The e2e test slots now, across every project (read-only): how many may run at once, who holds each slot (a card's Test run, a board_run_e2e run, main's whole-suite run or a bisection probe, with its run and card ids and how long it has held it), the suites outside the Test stage waiting for one in line order, the Test runs queued, the whole-suite slot's holder and line, and whether the board holds every new start (an app update installing). Use it when a test run or board_run_e2e waits and you need to know why.",
+          params: [],
+          call: guarded("board_slots", () => Effect.succeed(ok(engine.slotState()))),
+        },
+        {
           name: "board_goal_status",
           description:
             "One goal's status (read-only): its column (derived from its cards: backlog while all are in backlog, in_progress once any is in todo…merge, done when all are done or archived), its progress (done/total), its cards per column, each card with its column and state, and the cards that need the owner (why, and the action that unblocks it).",

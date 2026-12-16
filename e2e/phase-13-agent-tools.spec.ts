@@ -55,7 +55,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const TOOLS_FIXTURES_DIR = resolve(here, "fixtures/agent/phase-13-tools");
 const BOARD_SERVER = "aftermath-board";
 /** 2026-12-07 "Needs you": `board_card_status`, read-only, listed right after the listing; Goals 1: `board_goal_status` after it. */
-const BOARD_TOOLS = ["board_list_cards", "board_card_status", "board_goal_status", "board_create_card", "board_move_card", "board_update_card"];
+const BOARD_TOOLS = ["board_list_cards", "board_card_status", "board_slots", "board_goal_status", "board_create_card", "board_move_card", "board_update_card"];
 /** C1 §7: every card turn's progress note tool, on the same server. */
 const PROGRESS_TOOL_NAME = "board_set_progress";
 /** 2026-12-11: every card turn's pre-review e2e run, listed after the progress note (it refuses where it cannot run). */

@@ -1,6 +1,36 @@
 import { expect, test } from "vite-plus/test";
 import { precheckNoSlotResult, precheckSlotWhy, precheckWaitingLine, PRECHECK_SLOT_WAIT_MS } from "./precheck.js";
-import { leakedSlotHolders, SLOT_LEAK_GRACE_MS, slotHolderLabel, TestSlots, WholeSuiteSlot } from "./test-slots.js";
+import {
+  holderViewOf,
+  leakedSlotHolders,
+  SLOT_LEAK_GRACE_MS,
+  slotHolderLabel,
+  slotLogLine,
+  TestSlots,
+  WholeSuiteSlot,
+} from "./test-slots.js";
+
+test("owner 2026-12-16: every slot grant, release, wait and leak is one log line naming the run and its card", () => {
+  const precheck = holderViewOf({ id: "precheck-1a2b", kind: "precheck", cardId: "8088b4ae", slotSinceMs: 5 });
+  expect(precheck).toEqual({ kind: "precheck", id: "precheck-1a2b", card: "8088b4ae", sinceMs: 5 });
+  // A card's Test run is a LiveRun (kind test, its claim time); a probe is a main holder with -bisect-.
+  expect(holderViewOf({ id: "run-9", kind: "test", cardId: "c1", claimedAtMs: 7 })).toEqual({ kind: "test", id: "run-9", card: "c1", sinceMs: 7 });
+  expect(holderViewOf({ id: "nightly-3-bisect-1", kind: "main" }).kind).toBe("probe");
+  expect(holderViewOf({ id: "nightly-3", kind: "main" }).kind).toBe("main");
+  expect(holderViewOf({ id: "x" }).kind).toBe("unknown");
+
+  const main = holderViewOf({ id: "nightly-3", kind: "main" });
+  expect(slotLogLine({ event: "grant", holder: precheck, held: 1, limit: 3 })).toBe(
+    "test slot: granted to precheck run precheck-1a2b (card 8088b4ae); 1/3 held",
+  );
+  expect(slotLogLine({ event: "release", holder: main, held: 0, limit: 3 })).toBe("test slot: released by main run nightly-3; 0/3 held");
+  expect(slotLogLine({ event: "leak", holder: main, held: 0, limit: 1 })).toBe(
+    "test slot: leaked by main run nightly-3 (its run is gone), released; 0/1 held",
+  );
+  expect(slotLogLine({ event: "wait", holder: precheck, held: 1, limit: 1, why: "every test slot (1) is held: x" })).toBe(
+    "test slot: precheck run precheck-1a2b (card 8088b4ae) waits: every test slot (1) is held: x; 1/1 held",
+  );
+});
 
 /*
  * Harness 2026-12-16 (AFT-521's night): a card's `board_run_e2e` waited four whole turns for a test

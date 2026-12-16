@@ -114,6 +114,74 @@ export interface SlotHolderView {
   readonly sinceMs?: number | undefined;
 }
 
+/**
+ * A slot holder's view from its own fields (no lookup: it reads the same at its release, once its
+ * run has left the engine's maps). A card's Test run is a `LiveRun` (kind `test`); a suite outside
+ * the Test stage is a `MainSuiteHolder` (kind `main`, or `precheck` for a pre-review run; a
+ * bisection probe is a `main` whose id has `-bisect-`).
+ */
+export const holderViewOf = (h: {
+  readonly id: string;
+  readonly kind?: string;
+  readonly cardId?: string;
+  readonly claimedAtMs?: number;
+  readonly slotSinceMs?: number;
+}): SlotHolderView => {
+  const sinceMs = h.slotSinceMs ?? h.claimedAtMs;
+  const kind: SlotHolderView["kind"] =
+    h.kind === "precheck"
+      ? "precheck"
+      : h.kind === "main"
+        ? h.id.includes("-bisect-")
+          ? "probe"
+          : "main"
+        : h.kind === "test"
+          ? "test"
+          : "unknown";
+  return { kind, id: h.id, card: h.cardId, sinceMs };
+};
+
+/**
+ * Owner 2026-12-16 (AFT-524: the night's holder could not be named after the fact): every test
+ * slot event is one server log line with its run and card ids, so the next stuck slot can be named
+ * from the log. `held`/`limit`: the slots held after the event.
+ */
+export type SlotEvent = "grant" | "release" | "wait" | "leak";
+export const slotLogLine = (p: {
+  readonly event: SlotEvent;
+  readonly holder: SlotHolderView;
+  readonly held: number;
+  readonly limit: number;
+  /** Why it waits (`wait` only). */
+  readonly why?: string;
+}): string => {
+  const who = `${p.holder.kind} run ${p.holder.id}${p.holder.card === undefined ? "" : ` (card ${p.holder.card})`}`;
+  const slots = `${p.held}/${p.limit} held`;
+  switch (p.event) {
+    case "grant":
+      return `test slot: granted to ${who}; ${slots}`;
+    case "release":
+      return `test slot: released by ${who}; ${slots}`;
+    case "wait":
+      return `test slot: ${who} waits${p.why === undefined ? "" : `: ${p.why}`}; ${slots}`;
+    case "leak":
+      return `test slot: leaked by ${who} (its run is gone), released; ${slots}`;
+  }
+};
+
+/** The test slots now, as `board_slots` answers (owner 2026-12-16). */
+export interface SlotState {
+  readonly limit: number;
+  readonly holders: ReadonlyArray<SlotHolderView & { readonly label: string }>;
+  /** Suites outside the Test stage waiting for a test slot, in line order. */
+  readonly waiting: ReadonlyArray<SlotHolderView & { readonly label: string }>;
+  /** Card Test runs queued for a slot. */
+  readonly testRunsQueued: number;
+  readonly wholeSuite: { readonly holder: string | null; readonly queued: number };
+  /** The board holds every new start (an app update installing). */
+  readonly dispatchHeld: boolean;
+}
+
 /** One holder in words: "main's whole-suite run nightly-12 (for 41 min)". */
 export const slotHolderLabel = (h: SlotHolderView, nowMs: number): string => {
   const what =

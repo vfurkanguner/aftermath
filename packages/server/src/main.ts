@@ -2,6 +2,7 @@ import { SERVER_CONFIG, type SERVER_READY } from "@aftermath/contracts";
 import { Option, Schema } from "effect";
 import { type Report, runEntry } from "./boot.js";
 import { makeParentShellPort, type ParentPortLike } from "./notify/shell-port.js";
+import { installServerLog } from "./server-log.js";
 
 type MessageListener = (event: { data: unknown }) => void;
 
@@ -18,6 +19,10 @@ if (parentPort === undefined) {
   console.error("main.js must run inside an Electron utilityProcess (no parentPort)");
   process.exit(1);
 }
+
+// Owner 2026-12-16 (AFT-524): the desktop server's output is kept in a rotating log
+// (~/Library/Logs/Aftermath/server.log, 7 days, secrets masked), from its first line on.
+if (process.platform === "darwin") installServerLog();
 
 // postMessage has no flush callback; give the IPC channel a moment before an exit.
 const POST_FLUSH_MS = 100;
