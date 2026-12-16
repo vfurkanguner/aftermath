@@ -28,7 +28,7 @@
 // account through the fake auth Worker, scripted agent); the phone is the Debug build with a software device key and a stand-in
 // APNs token. Device lane: one device test at a time (playwright.config.ts `DEVICE_SPECS`).
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -613,7 +613,41 @@ test("ios-sim-ui-snapshots", async () => {
   await phone.says("done");
   await phone.passed();
   expect(phoneEvidence.get(t)!.screenshots).toHaveLength(SNAPSHOT_SCREENS.length * 2);
+
+  // Calm redesign (2026-12-16): each shot beside its design PNG for the review, named
+  // `<Screen>-sim-<dark|light>.png` next to `iOS-<Screen>.png`, in a `calm-review` folder of the
+  // logs and in the report. The design PNGs live outside the repo, on the owner's Mac: when they
+  // are missing, the simulator shots are still paired by name.
+  const review = join(logs, "calm-review");
+  mkdirSync(review, { recursive: true });
+  for (const screen of SNAPSHOT_SCREENS) {
+    const design = CALM_DESIGN_SCREEN[screen];
+    const png = join(CALM_DESIGN_PNGS, `iOS-${design}.png`);
+    if (existsSync(png)) {
+      copyFileSync(png, join(review, `iOS-${design}.png`));
+      await test.info().attach(`iOS-${design}.png`, { path: png, contentType: "image/png" });
+    }
+    for (const appearance of ["dark", "light"]) {
+      const shot = join(logs, `${t}--sim-${screen}-${appearance}.png`);
+      expect(existsSync(shot), `the ${screen} ${appearance} shot was taken`).toBe(true);
+      expect(statSync(shot).size, `the ${screen} ${appearance} shot is an image`).toBeGreaterThan(0);
+      const named = join(review, `${design}-sim-${appearance}.png`);
+      copyFileSync(shot, named);
+      await test.info().attach(`${design}-sim-${appearance}.png`, { path: named, contentType: "image/png" });
+    }
+  }
 });
+
+/** The design's screen name (`iOS-<Screen>.png`) for each snapshot screen. */
+const CALM_DESIGN_SCREEN: Record<string, string> = {
+  threads: "Chats",
+  thread: "Thread",
+  board: "Board",
+  "new-chat": "NewChat",
+  settings: "Settings",
+  hosts: "Macs",
+};
+const CALM_DESIGN_PNGS = process.env.AFTERMATH_IOS_DESIGN_PNGS ?? "/Volumes/Development/aftermath-docs/design/ios/png";
 
 // The phone's Noise initiator (follow-up of the Noise spec): the phone paired in plaintext (`/pair`,
 // protected by the code and the owner's Approve), registered its static once (`POST /noise-key`),
