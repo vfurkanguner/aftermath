@@ -65,6 +65,25 @@ test("a turn that completed with nothing from the agent is errored (the owner's 
   expect(await erroredAfter([[ask(), { type: "reasoning-delta", partId: "r", text: "hm" }, { type: "turn-completed" }]])).toBe(true);
 });
 
+test("a turn whose only text is the CLI's no-response line, or blank, is errored (as the chat's marker)", async () => {
+  // Deltas can split the line: the whole part is compared.
+  const noResponse = [
+    { type: "text-delta", partId: "p", text: "No response " },
+    { type: "text-delta", partId: "p", text: "requested.\n" },
+  ];
+  expect(await erroredAfter([[ask(), ...noResponse, { type: "turn-completed" }]])).toBe(true);
+  expect(await erroredAfter([[ask(), { type: "text-delta", partId: "p", text: "  \n" }, { type: "turn-completed" }]])).toBe(true);
+  // Another part with real text is a reply.
+  expect(
+    await erroredAfter([[ask(), ...noResponse, { type: "text-delta", partId: "q", text: "Done." }, { type: "turn-completed" }]]),
+  ).toBeUndefined();
+});
+
+test("a message with attachments only that completed with nothing is errored", async () => {
+  const attachments = [{ id: "a", name: "shot.png", mime: "image/png", size: 1 }];
+  expect(await erroredAfter([[{ type: "user-message", text: "", attachments }, { type: "turn-completed" }]])).toBe(true);
+});
+
 test("a slash command or an unprompted turn that completed with nothing is not errored", async () => {
   expect(await erroredAfter([[ask("/clear"), { type: "turn-completed" }]])).toBeUndefined();
   expect(await erroredAfter([[ask(""), { type: "turn-completed" }]])).toBeUndefined();
