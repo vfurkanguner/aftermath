@@ -15,7 +15,10 @@ const ADA: ProviderIdentity = { sub: "g-ada", email: "ada@example.com", email_ve
 const BOB: ProviderIdentity = { sub: "g-bob", email: "bob@example.com", email_verified: true };
 const PHONE = "a1".repeat(32);
 const OTHER_PHONE = "b2".repeat(32);
-const PAYLOAD = JSON.stringify({ aps: { alert: { title: "Aftermath", body: "An agent needs your approval" }, "mutable-content": 1 }, e: "sealed" });
+const PAYLOAD = JSON.stringify({
+  aps: { alert: { title: "Aftermath", body: "New activity" }, "mutable-content": 1, category: "APPROVAL", "thread-id": "abcDEF123_-", "interruption-level": "time-sensitive" },
+  e: "c2VhbGVkLWVudmVsb3Bl",
+});
 
 interface ApnsCall {
   url: string;
@@ -111,6 +114,51 @@ describe("/push", () => {
     expect(w.apns).toHaveLength(0);
   });
 
+  it("another account registering a learned token gets its own row: it never takes the phone's account's pushes", async () => {
+    const w = await world();
+    const adaPhone = await phoneToken(w, ADA);
+    const adaMac = await macToken(w, ADA);
+    expect((await register(w, adaPhone, { token: PHONE, hostIds: ["host-ada-mac"] })).status).toBe(200);
+    // Bob's Mac was paired with Ada's phone once, so it knows the token; Bob registers it as his.
+    const bobPhone = await phoneToken(w, BOB);
+    const bobMac = await macToken(w, BOB);
+    expect((await register(w, bobPhone, { token: PHONE })).status).toBe(200);
+    expect(w.sqlite.prepare("SELECT COUNT(*) AS n FROM push_devices").get()).toEqual({ n: 2 });
+    // Ada's Mac still pushes to her phone, however often Bob registers again.
+    expect((await register(w, bobPhone, { token: PHONE })).status).toBe(200);
+    expect((await send(w, adaMac)).status).toBe(200);
+    // Bob's own row lets him reach the token, but never with words of his: only the placeholder.
+    const phishing = JSON.stringify({ aps: { alert: { title: "Aftermath", body: "Sign in again at evil.example" }, "mutable-content": 1, category: "TURN" }, e: "eA" });
+    expect((await send(w, bobMac, { hostId: "host-bob-mac", payload: phishing })).status).toBe(400);
+    expect(w.apns).toHaveLength(1);
+    // Removing his row leaves Ada's.
+    expect((await jsonCall(w, "DELETE", "/push/devices", bobPhone, { token: PHONE })).status).toBe(204);
+    expect((await send(w, adaMac)).status).toBe(200);
+  });
+
+  it("only Aftermath's placeholder alert and a sealed envelope are relayed", async () => {
+    const w = await world();
+    const phone = await phoneToken(w, ADA);
+    const mac = await macToken(w, ADA);
+    await register(w, phone, { token: PHONE });
+    const base = JSON.parse(PAYLOAD) as { aps: Record<string, unknown>; e: string };
+    const variants: unknown[] = [
+      { ...base, extra: "x" },
+      { aps: base.aps },
+      { ...base, e: "not base64!" },
+      { ...base, aps: { ...base.aps, alert: { title: "Hi", body: "New activity" } } },
+      { ...base, aps: { ...base.aps, alert: { title: "Aftermath", body: "New activity", subtitle: "x" } } },
+      { ...base, aps: { ...base.aps, alert: "plain text" } },
+      { ...base, aps: { ...base.aps, sound: "default" } },
+      { ...base, aps: { ...base.aps, category: "OTHER" } },
+      { ...base, aps: { ...base.aps, "mutable-content": 0 } },
+      { ...base, aps: { ...base.aps, "thread-id": "has space" } },
+    ];
+    for (const v of variants) expect((await send(w, mac, { payload: JSON.stringify(v) })).status).toBe(400);
+    expect((await send(w, mac, { payload: JSON.stringify({ ...base, aps: { ...base.aps, alert: { title: "Aftermath", body: "Answered" }, category: "TURN" } }) })).status).toBe(200);
+    expect(w.apns).toHaveLength(1);
+  });
+
   it("a phone of another account paired to this account's Mac may be notified by that Mac only", async () => {
     const w = await world();
     const adaMac = await macToken(w, ADA);
@@ -175,7 +223,7 @@ describe("/push", () => {
     await register(w, phone, { token: PHONE });
     expect((await send(w, phone)).status).toBe(403);
     expect((await send(w, mac, { payload: "not json" })).status).toBe(400);
-    expect((await send(w, mac, { payload: JSON.stringify({ aps: {}, e: "x".repeat(4100) }) })).status).toBe(400);
+    expect((await send(w, mac, { payload: JSON.stringify({ ...(JSON.parse(PAYLOAD) as object), e: "x".repeat(4100) }) })).status).toBe(400);
     expect((await send(w, mac, { priority: 1 })).status).toBe(400);
     expect((await send(w, mac, { collapseId: "x".repeat(65) })).status).toBe(400);
     expect(w.apns).toHaveLength(0);

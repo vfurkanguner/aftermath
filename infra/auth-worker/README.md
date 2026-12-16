@@ -26,7 +26,7 @@ else. Observability is off and the code never logs.
 | `DELETE /directory/macs/<hostId>` | Removes the account's own row (404 otherwise). |
 | `POST /push/devices` | iPhone app token only. `{ "token": "<APNs hex>", "hostIds": [...] }`: registers the phone's APNs device token under the account with the hosts it is paired to (a later call replaces them). |
 | `DELETE /push/devices` | iPhone app token only. `{ "token" }`: removes the account's own row (404 otherwise). |
-| `POST /push/send` | Desktop app token only. `{ "hostId", "token", "priority": 5\|10, "collapseId"?, "payload": "<APNs JSON body>" }`. Sent when the device is the same account's, or lists `hostId` among its paired hosts and that host is the sender's own Mac; anything else (an unknown token too) is 403. The Worker signs with the one APNs key and sends to APNs production (`apns-topic` `co.getaftermath.ios`), answering `{ "status", "reason"? }` from Apple. A 410 (or `BadDeviceToken`, `Unregistered`) deletes the token and answers 410. Rate limited per account and per device (429). |
+| `POST /push/send` | Desktop app token only. `{ "hostId", "token", "priority": 5\|10, "collapseId"?, "payload": "<APNs JSON body: placeholder alert + sealed e>" }`. Sent when the device is the same account's, or lists `hostId` among its paired hosts and that host is the sender's own Mac; anything else (an unknown token too) is 403. The Worker signs with the one APNs key and sends to APNs production (`apns-topic` `co.getaftermath.ios`), answering `{ "status", "reason"? }` from Apple. A 410 (or `BadDeviceToken`, `Unregistered`) deletes the token and answers 410. Rate limited per account and per device (429). |
 
 ### Push
 
@@ -34,6 +34,11 @@ Released Macs hold no APNs key: a signed-in Mac sends through `/push/send`. The 
 over is a fixed placeholder alert ("Aftermath" / "New activity") and an envelope sealed
 to the phone's own push key, so neither the Worker nor Apple reads what it says. Device tokens and
 payloads are never logged; tokens not registered again for 90 days are deleted by the daily cleanup.
+The Worker enforces this: it relays only that placeholder alert (`aps.alert` exactly "Aftermath" /
+"New activity" or "Answered", categories `APPROVAL`/`TURN`) and the sealed `e`, nothing else. A
+device token is no secret (every Mac a phone pairs with holds it), so registrations are one row per
+(token, account): an account that registers a token it learned gets its own row, never the phone's
+own account's, and can reach that phone only with the placeholder, at the per-device rate limit.
 Owner mode stays in the app: a headless server not signed in uses a key pasted in its Settings.
 
 ### Clients

@@ -2,14 +2,15 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { IOS_BUNDLE_ID_DEFAULT } from "@aftermath/contracts";
+import { IOS_BUNDLE_ID_DEFAULT, PUSH_KINDS } from "@aftermath/contracts";
 import { Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
 import { makeAccountClient, type PushSend } from "../auth/account-client.js";
 import { makeSealer } from "../auth/sealed.js";
 import { dbLayer } from "../db/client.js";
-import { captureTransport } from "./apns.js";
+import { contentFree } from "../../../../infra/auth-worker/src/push.js";
+import { buildApnsRequest, captureTransport } from "./apns.js";
 import { type PushRelay, PushService, pushServiceLayer } from "./push-service.js";
 
 /*
@@ -36,7 +37,7 @@ const tempDir = (prefix: string) => {
 
 /** A fake Worker: what it was handed, and what it answers next. */
 const fakeRelay = () => {
-  const state = { signedIn: true, sent: [] as PushSend[], answers: [] as ({ status: number; reason?: string } | undefined)[] };
+  const state = { signedIn: true, sent: [] as PushSend[], answers: [] as ({ status: number; reason?: string; relayRefused?: boolean } | undefined)[] };
   const relay: PushRelay = {
     ready: Effect.sync(() => state.signedIn),
     send: (push) =>
@@ -102,7 +103,7 @@ test("the Worker's 410 removes the registration; a refusal (a stranger's token) 
     Effect.gen(function* () {
       yield* push.register("d1", TOKEN, "production");
       const [target] = yield* push.targets;
-      state.answers.push({ status: 403 });
+      state.answers.push({ status: 403, relayRefused: true });
       expect(yield* push.deliver(target!, message)).toBe("failed");
       expect(yield* registered).toBe(1);
       state.answers.push({ status: 410, reason: "Unregistered" });
@@ -135,6 +136,26 @@ test("owner mode: signed out, the pasted key sends directly; a sandbox registrat
   );
 });
 
+test("owner mode stays whole when signed in: a Worker refusal (phone not registered there) falls back to the pasted key", () => {
+  const { relay, state } = fakeRelay();
+  return withPush({ relay }, (push, capture) =>
+    Effect.gen(function* () {
+      yield* push.setKey("ABCDE12345", "TEAM123456", P8);
+      yield* push.register("d1", TOKEN, "production");
+      const [target] = yield* push.targets;
+      for (const status of [403, 429, 503]) state.answers.push({ status, relayRefused: true });
+      for (let i = 0; i < 3; i++) expect(yield* push.deliver(target!, message)).toBe("sent");
+      expect(state.sent).toHaveLength(3);
+      expect(readdirSync(capture)).toHaveLength(3);
+      expect(yield* registered).toBe(1);
+      // Apple's own answer through the Worker is final: no second send with the key.
+      state.answers.push({ status: 410, reason: "Unregistered" });
+      expect(yield* push.deliver(target!, message)).toBe("token-gone");
+      expect(readdirSync(capture)).toHaveLength(3);
+    }),
+  );
+});
+
 test("a fork's bundle id never uses the Worker (its topic needs its own key)", () => {
   const { relay, state } = fakeRelay();
   return withPush({ relay, bundleId: "ai.example.fork" }, (push) =>
@@ -159,7 +180,7 @@ test("the account client posts to /push/send with its access token and reads App
       calls.push({ url, init });
       if (url.endsWith("/.well-known/openid-configuration")) return Response.json({ token_endpoint: "https://auth.example.test/token", revocation_endpoint: "https://auth.example.test/revoke" });
       if (url.endsWith("/token")) return Response.json({ access_token: "access-1", refresh_token: "refresh-2", expires_in: 3600 });
-      if (url.endsWith("/push/send")) return Response.json({ status: 410, reason: "Unregistered" });
+      if (url.endsWith("/push/send")) return calls.filter((c) => c.url.endsWith("/push/send")).length > 1 ? Response.json({ error: "forbidden" }, { status: 403 }) : Response.json({ status: 410, reason: "Unregistered" });
       return new Response(null, { status: 404 });
     },
   } as Parameters<typeof makeAccountClient>[0]);
@@ -168,4 +189,16 @@ test("the account client posts to /push/send with its access token and reads App
   const sent = calls.find((c) => c.url === "https://auth.example.test/push/send")!;
   expect((sent.init.headers as Record<string, string>).authorization).toBe("Bearer access-1");
   expect(JSON.parse(String(sent.init.body))).toEqual(push);
+  // The Worker's own refusal is marked, so the push service can fall back to the owner's key.
+  expect(await client.pushSend(push)).toEqual({ status: 403, relayRefused: true });
+});
+
+test("every request the Mac builds passes the Worker's content-free check (placeholder alert, sealed envelope)", () => {
+  const key = new Uint8Array(randomBytes(32));
+  const kinds = [...PUSH_KINDS.map((kind) => ({ kind })), { kind: "approval" as const, asks: "plan" as const }];
+  for (const k of kinds) {
+    const m = { ...message, ...k, body: "x".repeat(5000) } as typeof message;
+    const request = buildApnsRequest({ deviceId: "d1", token: TOKEN, env: "production", key }, m, IOS_BUNDLE_ID_DEFAULT);
+    expect(contentFree(request.body)).toBe(true);
+  }
 });

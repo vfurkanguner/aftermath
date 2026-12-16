@@ -165,7 +165,7 @@ export interface AccountClient {
    * Apple's status and reason, or the Worker's own refusal (403 not this account's device, 429, 503);
    * undefined when not signed in or the Worker did not answer. Never logs the token or payload.
    */
-  readonly pushSend: (push: PushSend) => Promise<{ readonly status: number; readonly reason?: string | undefined } | undefined>;
+  readonly pushSend: (push: PushSend) => Promise<{ readonly status: number; readonly reason?: string | undefined; readonly relayRefused?: boolean | undefined } | undefined>;
   /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
   readonly revoke: () => Promise<void>;
   /** A new refresh token came in (a sign-in): any cached access token belongs to the old one. */
@@ -414,7 +414,8 @@ export const makeAccountClient = (opts: {
         }),
       );
       if (response === undefined) return undefined;
-      if (!response.ok) return { status: response.status };
+      // The Worker's own refusal (not this account's device, rate limited, no APNs key): Apple never saw it.
+      if (!response.ok) return { status: response.status, relayRefused: true };
       const body = (await response.json().catch(() => null)) as { status?: unknown; reason?: unknown } | null;
       if (typeof body?.status !== "number") return { status: 0 };
       return { status: body.status, ...(typeof body.reason === "string" ? { reason: body.reason } : {}) };

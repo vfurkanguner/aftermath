@@ -15,9 +15,11 @@ import { bearer, unauthorized } from "./oidc.js";
  * - `POST /push/send` (a Mac's token): `{ hostId, token, priority, collapseId?, payload }`. Sent only
  *   when the device belongs to the same account, or lists `hostId` among its paired hosts and that
  *   host is the sending account's own Mac. Anything else is 403, an unknown token included (whether
- *   a token is registered is never told). The payload is the Mac's APNs body: a fixed placeholder
- *   alert and an envelope sealed to the phone's own push key, so neither Apple nor the Worker reads
- *   it. The Worker signs, sends to APNs production with `apns-topic` `co.getaftermath.ios`, and
+ *   a token is registered is never told). The payload must be the Mac's APNs body and nothing else:
+ *   the fixed placeholder alert and an envelope sealed to the phone's own push key (`contentFree`),
+ *   so neither Apple nor the Worker reads it, and no sender can put its own words on a phone.
+ *   Rows are per (token, account): an account that learned a token (every paired Mac holds it) and
+ *   registers it gets its own row; it never evicts the phone's own account. The Worker signs, sends to APNs production with `apns-topic` `co.getaftermath.ios`, and
  *   answers Apple's status and reason. A dead token (410, `BadDeviceToken`, `Unregistered`) is
  *   deleted here.
  *
@@ -77,16 +79,17 @@ export const registerDevice = async (ctx: Ctx): Promise<Response> => {
   }
   const hash = await tokenHash(token);
   const db = ctx.env.DB;
-  const mine = await db.prepare("SELECT account_id FROM push_devices WHERE token_hash = ?").bind(hash).first<{ account_id: string }>();
-  if (mine === null || mine.account_id !== who.sub) {
+  const mine = await db.prepare("SELECT 1 AS ok FROM push_devices WHERE token_hash = ? AND account_id = ?").bind(hash, who.sub).first();
+  if (mine === null) {
     const count = await db.prepare("SELECT COUNT(*) AS n FROM push_devices WHERE account_id = ?").bind(who.sub).first<{ n: number }>();
     if ((count?.n ?? 0) >= DEVICES_PER_ACCOUNT) return json(409, { error: "too_many_devices" });
   }
-  // A token moves to the account that registers it last (the phone signed in to another account).
+  // One row per (token, account): the token is no secret (every paired Mac holds it), so another
+  // account registering it adds its own row and never takes the phone's own account's.
   await db
     .prepare(
       `INSERT INTO push_devices (token_hash, token, account_id, host_ids_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (token_hash) DO UPDATE SET account_id = excluded.account_id, host_ids_json = excluded.host_ids_json, updated_at = excluded.updated_at`,
+       ON CONFLICT (token_hash, account_id) DO UPDATE SET host_ids_json = excluded.host_ids_json, updated_at = excluded.updated_at`,
     )
     .bind(hash, token.toLowerCase(), who.sub, JSON.stringify([...new Set(hosts)]), ctx.nowS, ctx.nowS)
     .run();
@@ -135,6 +138,39 @@ const mayNotify = async (ctx: Ctx, accountId: string, hostId: string, device: De
   return mac !== null;
 };
 
+/**
+ * What Apple shows before the phone opens the envelope (contracts `PUSH_COPY.placeholderTitle`,
+ * `placeholderBody`, `answered`; `PUSH_CATEGORY`): the only alert the Worker relays, so a push it
+ * signs never carries words of the sender's (a token is no secret: every paired Mac holds it).
+ */
+export const PLACEHOLDER_TITLE = "Aftermath";
+export const PLACEHOLDER_BODIES: readonly string[] = ["New activity", "Answered"];
+export const PUSH_CATEGORIES: readonly string[] = ["APPROVAL", "TURN"];
+const THREAD_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const ENVELOPE = /^[A-Za-z0-9+/_=-]{1,4000}$/;
+
+/** `{ aps: { alert: placeholder, mutable-content: 1, category, thread-id?, interruption-level? }, e: <sealed> }` and nothing else. */
+export const contentFree = (payload: string): boolean => {
+  let body: unknown;
+  try {
+    body = JSON.parse(payload);
+  } catch {
+    return false;
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return false;
+  const { aps, e, ...rest } = body as Record<string, unknown>;
+  if (Object.keys(rest).length > 0 || typeof e !== "string" || !ENVELOPE.test(e)) return false;
+  if (typeof aps !== "object" || aps === null || Array.isArray(aps)) return false;
+  const { alert, "mutable-content": mutable, category, "thread-id": threadId, "interruption-level": level, ...apsRest } = aps as Record<string, unknown>;
+  if (Object.keys(apsRest).length > 0 || mutable !== 1) return false;
+  if (typeof category !== "string" || !PUSH_CATEGORIES.includes(category)) return false;
+  if (threadId !== undefined && (typeof threadId !== "string" || !THREAD_ID.test(threadId))) return false;
+  if (level !== undefined && level !== "time-sensitive") return false;
+  if (typeof alert !== "object" || alert === null || Array.isArray(alert)) return false;
+  const { title, body: text, ...alertRest } = alert as Record<string, unknown>;
+  return Object.keys(alertRest).length === 0 && title === PLACEHOLDER_TITLE && typeof text === "string" && PLACEHOLDER_BODIES.includes(text);
+};
+
 export const sendPush = async (ctx: Ctx): Promise<Response> => {
   const who = await bearer(ctx);
   if (who === null) return unauthorized();
@@ -151,18 +187,14 @@ export const sendPush = async (ctx: Ctx): Promise<Response> => {
   if (priority !== undefined && priority !== 5 && priority !== 10) return bad("priority is 5 or 10");
   if (collapseId !== undefined && (typeof collapseId !== "string" || !COLLAPSE_ID.test(collapseId))) return bad("collapseId is malformed");
   if (typeof payload !== "string" || new TextEncoder().encode(payload).byteLength > PUSH_PAYLOAD_MAX) return bad("payload must be a JSON string of up to 4096 bytes");
-  let aps: unknown;
-  try {
-    aps = (JSON.parse(payload) as { aps?: unknown }).aps;
-  } catch {
-    aps = undefined;
-  }
-  if (typeof aps !== "object" || aps === null) return bad("payload must be an APNs JSON body");
+  if (!contentFree(payload)) return bad("payload must be Aftermath's placeholder alert and a sealed envelope");
 
   if (await limited(ctx.env.PUSH_ACCOUNT_LIMITER, `push:${who.sub}`)) return tooMany();
   const hash = await tokenHash(token);
-  const device = await ctx.env.DB.prepare("SELECT token_hash, token, account_id, host_ids_json FROM push_devices WHERE token_hash = ?").bind(hash).first<DeviceRow>();
-  if (device === null || !(await mayNotify(ctx, who.sub, hostId, device))) return forbidden("this device is not this account's");
+  const { results: rows } = await ctx.env.DB.prepare("SELECT token_hash, token, account_id, host_ids_json FROM push_devices WHERE token_hash = ?").bind(hash).all<DeviceRow>();
+  let device: DeviceRow | undefined;
+  for (const row of rows) if (device === undefined && (await mayNotify(ctx, who.sub, hostId, row))) device = row;
+  if (device === undefined) return forbidden("this device is not this account's");
   if (await limited(ctx.env.PUSH_DEVICE_LIMITER, `push-device:${hash}`)) return tooMany();
 
   const apns = { teamId: teamId.trim(), keyId: keyId.trim(), privateKey };
@@ -195,6 +227,7 @@ export const sendPush = async (ctx: Ctx): Promise<Response> => {
   }
   if (status === 403 && reason === "ExpiredProviderToken") provider = undefined;
   const gone = status === 410 || (status === 400 && GONE_REASONS.has(reason ?? ""));
+  // Dead for Apple is dead for every account that registered it.
   if (gone) await ctx.env.DB.prepare("DELETE FROM push_devices WHERE token_hash = ?").bind(hash).run();
   return json(200, { status: gone ? 410 : status, ...(reason === undefined ? {} : { reason }) });
 };

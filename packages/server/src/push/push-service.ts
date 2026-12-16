@@ -179,6 +179,12 @@ export const pushServiceLayer = (config: PushServiceConfig) =>
               payload: request.body,
             });
             if (answer === undefined) yield* log(k === undefined ? "the account's push relay did not answer" : "the account's push relay did not answer; sent with the owner's key");
+            else if (answer.relayRefused === true && k !== undefined) {
+              // Owner mode stays whole: a phone never registered with the Worker (QR-paired, not signed
+              // in, an older build) still gets the push through the owner's key.
+              yield* log(`the account's push relay refused a push (${answer.status}); sent with the owner's key`);
+              answer = undefined;
+            }
           }
           let direct = false;
           if (answer === undefined) {
