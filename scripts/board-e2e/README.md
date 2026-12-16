@@ -107,6 +107,10 @@ The check's worktree is named after the run's pid (`$TMPDIR/ae2e-main-<pid>-*`).
 
 If no lane writes a report but a check beside the suite failed (the packaging externals check), the report still records that failure, plus the missing report as a failure of its own. It is not reported as a harness error.
 
+## The iPhone app's simulator e2e
+
+Harness 2026-12-16. A change to the iPhone app (`apps/ios/**`, except `*.md`) runs `e2e/ios/iphone-sim.spec.ts` whole (it is serial: pairing, the flows, the light and dark snapshots). It runs in the device lane, under the `device` lock. A change to an `e2e/ios/*.spec.ts` runs that spec, like any changed spec, and a review can ask for one (`e2e/ios/<file>`). Before this, only the top-level `e2e/*.spec.ts` were listed, so an iOS-only card ran the smoke set and never its simulator test. Nothing else selects these specs: not a test id or name they share with the web app, and not a helper they import, because each one boots a simulator. They are also left out of the suite's size.
+
 ## Checks the card's sandbox blocks
 
 Harness 2026-12-15. A card's agent cannot build the iPhone app (`xcodebuild` cannot nest its SwiftPM sandbox, and CoreSimulatorService is unreachable) or reach Docker. So the Test stage and `board_run_e2e` run those checks outside the sandbox (`scripts/board-e2e/outside-checks.mjs`), before the tests:

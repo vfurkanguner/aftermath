@@ -20,6 +20,8 @@
 //   elements asking for one (`size="row"`). Entries, imports and comments alone: then
 //   only the UI audit. A changed design token (a `--name:` line of the web app's CSS) runs the UI
 //   audit;
+// - a change to the iPhone app (`apps/ios/**`) runs its simulator e2e (`IOS_APP_SPEC`) whole, in
+//   the device lane; the `e2e/ios/*` specs are selected only that way or by their own change;
 // - a changed source file (apps/*, packages/*) runs the tests that name one of its test ids
 //   (`data-testid="…"`, `testId="…"`), exported names (components, copy constants) or, on its
 //   changed lines, copy strings. For CSS only the changed lines count: a stylesheet names every
@@ -667,7 +669,18 @@ export const SMOKE_SPECS = ["phase-1.spec.ts"];
 
 const SOURCE_FILE = /^(apps|packages)\/.+\.(tsx?|mts|mjs|js|css)$/;
 const UNIT_TEST = /\.(test|spec)\.[cm]?[jt]sx?$/;
-const SPEC_FILE = /^e2e\/([^/]+\.spec\.ts)$/;
+/** A spec of the suite (`e2e/<name>`) or of the iPhone app (`e2e/ios/<name>`, named `ios/<name>`). */
+const SPEC_FILE = /^e2e\/((?:ios\/)?[^/]+\.spec\.ts)$/;
+/**
+ * Harness 2026-12-16: the iPhone app's e2e on the simulator. A change to the app (`apps/ios/**`:
+ * its views, design system, AftermathKit, the extension, the project) selected nothing, so the Test
+ * stage and board_run_e2e ran the smoke set and the card's simulator test and snapshots never ran.
+ * Such a change runs this spec whole (it is serial), in the device lane (e2e/run.mjs).
+ */
+export const IOS_APP_SPEC = "ios/iphone-sim.spec.ts";
+const IOS_APP_FILE = /^apps\/ios\/(?!.*\.md$)/;
+/** Whether a changed path is part of the iPhone app (`IOS_APP_SPEC` drives it). */
+export const isIosAppPath = (path) => IOS_APP_FILE.test(path);
 const HELPER_FILE = /^e2e\/helpers\/(.+)\.(ts|mts|mjs|js)$/;
 const FIXTURE_FILE = /^e2e\/fixtures\/(?:.+\/)?([^/]+?)(\.[^./]+)?$/;
 
@@ -1041,6 +1054,9 @@ function testsUsing({ blocks, outside }, seeds) {
  * @param {Array<{path: string, source: string|null, patch: string|null}>} input.changed
  *   `patch`: the diff against the base (with `-U0`, or any context) when the caller has one
  * @param {Array<{name: string, source: string}>} input.specs every `e2e/*.spec.ts`, by file name
+ * @param {Array<{name: string, source: string}>} [input.iosSpecs] every `e2e/ios/*.spec.ts`, named
+ *   `ios/<file>`: selected only by structure (their own change, an iPhone app change), never by a
+ *   name or a helper (each boots a simulator), and not part of the suite's size
  * @param {Array<{name: string, source: string}>} [input.helpers] the shared e2e helpers
  * @param {Array<{path: string, source: string}>} [input.sources] the web app's files
  *   (`apps/web/src/**`), where a changed shared UI component's render sites are looked up; the
@@ -1054,6 +1070,7 @@ function testsUsing({ blocks, outside }, seeds) {
 export function selectSpecs({
   changed,
   specs,
+  iosSpecs = [],
   helpers = [],
   sources = [],
   captureBrowserInstalled,
@@ -1061,7 +1078,7 @@ export function selectSpecs({
   budget = CARD_TEST_BUDGET,
   nightly = false,
 }) {
-  const known = new Map(specs.map((s) => [s.name, s]));
+  const known = new Map([...specs, ...iosSpecs].map((s) => [s.name, s]));
   // 2026-12-13 (owner): a card's run never runs the whole suite. A change to a global input (the
   // harness, the boot path) runs its affected tests like any other; the whole suite runs on main,
   // once per batch of merges (the board's main batch), and the report says so (`deferred`).
@@ -1372,6 +1389,11 @@ export function selectSpecs({
       const tokens = changedTokens(file.patch);
       if (tokens.length > 0)
         hitAudit(`the UI audit: design token(s) ${tokens.slice(0, 6).join(", ")}${tokens.length > 6 ? ", …" : ""} changed in ${file.path.slice(WEB_SRC.length)}`);
+    }
+    if (isIosAppPath(file.path)) {
+      if (known.has(IOS_APP_SPEC)) hitWhole(IOS_APP_SPEC, 1000, "the iPhone app changed (apps/ios)", true);
+      else ignored.push(file.path);
+      continue;
     }
     const fixture = FIXTURE_FILE.exec(file.path);
     if (fixture !== null) {
