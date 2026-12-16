@@ -15,6 +15,7 @@ import { signingKeys } from "./jose.js";
 import { PUSH_DEVICE_STALE_S, registerDevice, sendPush, unregisterDevice, verifyDevice } from "./push.js";
 import { authorize, discovery, hostToken, jwks, revoke, token, userinfo } from "./oidc.js";
 import { appleCallback, googleCallback, nativeApple, start, startWeb } from "./providers.js";
+import { relayRoute } from "./relay.js";
 
 /*
  * The auth Worker's routes (spec 2026-12-11, "The Worker"). Pure Web `Request`/`Response`, with the
@@ -77,6 +78,7 @@ const route = async (ctx: Ctx): Promise<Response> => {
     return (await hostRoute(ctx)) ?? (await policyRoute(ctx)) ?? (await memberRoute(ctx)) ?? (await joinRoute(ctx)) ?? (await teamInviteRoute(ctx)) ?? (await myInviteRoute(ctx)) ?? notFound();
   }
 
+  if (pathname.startsWith("/relay/")) return (await relayRoute(ctx)) ?? notFound();
   if (pathname === "/push/devices" && method === "POST") return registerDevice(ctx);
   if (pathname === "/push/devices" && method === "DELETE") return unregisterDevice(ctx);
   if (pathname === "/push/devices/verify" && method === "POST") return verifyDevice(ctx);

@@ -59,6 +59,13 @@ final class AccountModel {
 
     var available: Bool { config != nil }
 
+    /// AFT-546: relay tickets while signed in (nil without an account set up): away from the Mac's
+    /// network, its relay room is dialed after its own routes.
+    var relayTickets: RelayTickets? {
+        guard let service else { return nil }
+        return { hostId in try await service.relayTicket(hostId: hostId) }
+    }
+
     /// The directory's Macs against this iPhone's hosts.
     func entries(paired: [PairedHost]) -> [MacListEntry] { MacListEntry.entries(directory, paired: paired) }
 
@@ -180,7 +187,7 @@ final class AccountModel {
         do {
             let idToken = try await service.idToken()
             guard let sub = await service.session?.sub else { return .failed(AccountError.signedOut.message) }
-            let admission = AccountAdmission(statics: statics, deviceKey: deviceKey, deviceName: UIDevice.current.name)
+            let admission = AccountAdmission(statics: statics, deviceKey: deviceKey, deviceName: UIDevice.current.name, relayTickets: relayTickets)
             let result = try await admission.admit(mac, idToken: idToken, account: sub)
             admitted(result.host, result.pushKey)
             return .connected

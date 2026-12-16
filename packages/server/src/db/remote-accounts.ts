@@ -31,6 +31,18 @@ export interface DeviceRow {
   readonly kind?: string;
 }
 
+/**
+ * AFT-546: the auth Worker account ids (`google_sub`, set only when the Worker verified it) of the
+ * accounts this host admits, sorted: the directory row's `relayAccess`, so their devices get relay
+ * tickets for this Mac. Revoked accounts drop out, and with them their tickets.
+ */
+export const relayAccessSubs = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ sub: string }>`
+    SELECT DISTINCT google_sub AS sub FROM remote_accounts WHERE revoked_at IS NULL AND verified = 1 AND google_sub IS NOT NULL ORDER BY google_sub LIMIT 200`;
+  return rows.map((r) => r.sub);
+});
+
 /** Accounts not revoked, their live devices and the people's grants. */
 export const readAccounts = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
