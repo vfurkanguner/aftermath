@@ -150,17 +150,40 @@ export const dialRoute = (route: RemoteRoute, relayTickets?: RelayTickets): Prom
   return route.kind === "direct" ? dialDirect(route) : dialLan(route);
 };
 
+/** A host the Worker refused a relay ticket for is not asked again for this long (the per-account ticket limit). */
+export const RELAY_REFUSED_TTL_MS = 60 * 1000;
+
+/**
+ * Tickets, with refusals remembered per host for `RELAY_REFUSED_TTL_MS`: a link redialing a host
+ * this account may not reach (or a Worker without a relay) does not spend the account's tickets.
+ */
+export const rememberRefusals = (tickets: RelayTickets, now: () => number = Date.now): RelayTickets => {
+  const refused = new Map<string, number>();
+  return async (hostId, role) => {
+    const key = `${role}|${hostId}`;
+    const at = refused.get(key);
+    if (at !== undefined && now() - at < RELAY_REFUSED_TTL_MS) return undefined;
+    const ticket = await tickets(hostId, role);
+    if (ticket === undefined) refused.set(key, now());
+    else refused.delete(key);
+    return ticket;
+  };
+};
+
 /** The dialer: plain TCP on the LAN or the tailnet; a WebSocket to a direct route (Cloud 2) or a relay room (AFT-546). */
-export const makeRemoteDialer = (o: { readonly relayTickets?: RelayTickets | undefined } = {}): RemoteDialerShape => ({
+export const makeRemoteDialer = (o: { readonly relayTickets?: RelayTickets | undefined; readonly now?: () => number } = {}): RemoteDialerShape => {
+  const tickets = o.relayTickets === undefined ? undefined : rememberRefusals(o.relayTickets, o.now);
+  return {
   dial: (route) =>
     Effect.acquireRelease(
       Effect.tryPromise({
-        try: () => dialRoute(route, o.relayTickets),
+        try: () => dialRoute(route, tickets),
         catch: (e) => (e instanceof DialError ? e : new DialError({ reason: "refused" })),
       }),
       (socket) => Effect.sync(() => socket.destroy()),
     ),
-});
+  };
+};
 
 export const LanTcpDialer: RemoteDialerShape = makeRemoteDialer();
 

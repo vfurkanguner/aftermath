@@ -127,3 +127,21 @@ test("a device without a ticket gets nothing; the Mac's control socket comes bac
   await host.until(() => host.accepted.length === 1);
   device.destroy();
 });
+
+test("a refused ticket is not asked for again for a minute; a granted one always is", async () => {
+  const { rememberRefusals, RELAY_REFUSED_TTL_MS } = await import("./dialer.js");
+  let now = 0;
+  const asked: string[] = [];
+  const tickets = rememberRefusals(async (hostId) => {
+    asked.push(hostId);
+    return hostId === "mine" ? { ticket: "t", url: "https://relay.example" } : undefined;
+  }, () => now);
+  expect(await tickets("other", "client")).toBeUndefined();
+  expect(await tickets("other", "client")).toBeUndefined();
+  expect(await tickets("mine", "client")).toEqual({ ticket: "t", url: "https://relay.example" });
+  expect(await tickets("mine", "client")).toBeDefined();
+  expect(asked).toEqual(["other", "mine", "mine"]);
+  now += RELAY_REFUSED_TTL_MS;
+  await tickets("other", "client");
+  expect(asked).toEqual(["other", "mine", "mine", "other"]);
+});

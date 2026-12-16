@@ -150,7 +150,8 @@ button; only that press uses the link (mail scanners that fetch links do not bur
 - Email links: 3 per address per 10 minutes (counted in `email_links`), and `EMAIL_IP_LIMITER`
   (5 per minute per client IP).
 - `/token` and `/revoke`: `TOKEN_LIMITER` (60 per minute per client IP).
-- `/relay/ticket`: `RELAY_LIMITER` (30 per minute per account).
+- `/relay/ticket`: `RELAY_LIMITER` (60 per minute per account; the desktop app also stops asking
+  for a host it was refused for a minute).
 
 Client IPs only go to the rate limiter; they are never stored. Tune the limits in `wrangler.jsonc`.
 
