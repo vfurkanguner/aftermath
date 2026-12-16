@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-terminal", "tool": "terminal_open", "input": { "show": "false" } },
+    { "type": "text", "text": "Done." }
+  ]
+}
