@@ -387,13 +387,21 @@ test("ios-sim-steer", async () => {
     AFTERMATH_E2E_TOOLS_TEXT: TOOLS_TEXT,
   });
   const userMessages = () => storedEvents(a.dataDir, thread.id).filter((e) => e.type === "user-message");
+  // Typed on the simulator's keyboard: iOS may capitalise or space it differently, so the stored
+  // text is matched by its words, not byte for byte.
+  const same = (text: unknown, wanted: string) => String(text ?? "").trim().replace(/\s+/g, " ").toLowerCase() === wanted.toLowerCase();
+  const storedTexts = () => JSON.stringify(userMessages().map((e) => e.body.text));
 
   // The phone's message is the host thread's, and its turn ran.
   await phone.says("sent");
   let sent: ReturnType<typeof userMessages>[number] | undefined;
   await expect
-    .poll(() => (sent = userMessages().find((e) => e.body.text === SEND_TEXT)) !== undefined, { timeout: UI_MS, message: "the phone's message reached the host's thread" })
-    .toBe(true);
+    .poll(() => (sent = userMessages().find((e) => same(e.body.text, SEND_TEXT))) !== undefined, { timeout: UI_MS, message: "the phone's message reached the host's thread" })
+    .toBe(true)
+    .catch((error: Error) => {
+      // Say what did reach the thread: a message stored under other words, or none at all.
+      throw new Error(`${error.message}\nuser messages stored in the thread: ${storedTexts()}`);
+    });
   expect((await waitTurnEnd(a.dataDir, thread.id, sent!.turnId, TURN_MS)).type).toBe("turn-completed");
   simShot("sent");
   rig!.toPhone("sent-checked");
@@ -408,7 +416,9 @@ test("ios-sim-steer", async () => {
   await expect
     .poll(() => storedEvents(a.dataDir, thread.id).find((e) => e.type === "approval-resolved")?.body, { timeout: UI_MS })
     .toMatchObject({ requestId: asked!.body.requestId, decision: "approve" });
-  expect(userMessages().map((e) => e.body.text)).toEqual([OPENER, SEND_TEXT, TOOLS_TEXT]);
+  const texts = userMessages().map((e) => e.body.text);
+  expect(texts.length, `user messages stored in the thread: ${storedTexts()}`).toBe(3);
+  expect([same(texts[0], OPENER), same(texts[1], SEND_TEXT), same(texts[2], TOOLS_TEXT)], `user messages stored in the thread: ${storedTexts()}`).toEqual([true, true, true]);
   await waitTurnEnd(a.dataDir, thread.id, asked!.turnId, TURN_MS);
   await screenshot(a.page, t, "a-after");
 });
