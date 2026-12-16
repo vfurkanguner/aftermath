@@ -681,6 +681,20 @@ export const IOS_APP_SPEC = "ios/iphone-sim.spec.ts";
 const IOS_APP_FILE = /^apps\/ios\/(?!.*\.md$)/;
 /** Whether a changed path is part of the iPhone app (`IOS_APP_SPEC` drives it). */
 export const isIosAppPath = (path) => IOS_APP_FILE.test(path);
+/**
+ * Review of AFT-544: the other `e2e/ios` specs, each written for a part of the app, run when that
+ * part changes (besides `IOS_APP_SPEC`): AftermathKit's file-copy tests for AftermathKit; the
+ * account tests and the Worker-URL builds for AftermathKit, the app's config and project, and its
+ * sign-in screens. [spec, the paths that select it, why].
+ */
+export const IOS_PART_SPECS = [
+  ["ios/aftermathkit-anyfile.spec.ts", /^apps\/ios\/AftermathKit\/(?!.*\.md$)/, "AftermathKit changed"],
+  [
+    "ios/iphone-account-sign-in.spec.ts",
+    /^apps\/ios\/(?:(?:AftermathKit|Config|Aftermath\.xcodeproj)\/(?!.*\.md$)|App\/.*(?:Account|SignIn)[^/]*\.swift$)/,
+    "the iPhone app's account code, config or project changed",
+  ],
+];
 const HELPER_FILE = /^e2e\/helpers\/(.+)\.(ts|mts|mjs|js)$/;
 const FIXTURE_FILE = /^e2e\/fixtures\/(?:.+\/)?([^/]+?)(\.[^./]+)?$/;
 
@@ -1391,8 +1405,17 @@ export function selectSpecs({
         hitAudit(`the UI audit: design token(s) ${tokens.slice(0, 6).join(", ")}${tokens.length > 6 ? ", …" : ""} changed in ${file.path.slice(WEB_SRC.length)}`);
     }
     if (isIosAppPath(file.path)) {
-      if (known.has(IOS_APP_SPEC)) hitWhole(IOS_APP_SPEC, 1000, "the iPhone app changed (apps/ios)", true);
-      else ignored.push(file.path);
+      let hit = false;
+      if (known.has(IOS_APP_SPEC)) {
+        hitWhole(IOS_APP_SPEC, 1000, "the iPhone app changed (apps/ios)", true);
+        hit = true;
+      }
+      for (const [name, re, why] of IOS_PART_SPECS)
+        if (re.test(file.path) && known.has(name)) {
+          hitWhole(name, 1000, why, true);
+          hit = true;
+        }
+      if (!hit) ignored.push(file.path);
       continue;
     }
     const fixture = FIXTURE_FILE.exec(file.path);

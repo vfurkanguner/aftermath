@@ -141,7 +141,7 @@ import {
   repeatTestsGrep,
   splitRepeatTests,
 } from "./board-e2e/instructions.mjs";
-import { readRerun, rerunNote, rerunSelection } from "./board-e2e/rerun.mjs";
+import { readRerun, rerunNote, rerunSelection, specNameOf } from "./board-e2e/rerun.mjs";
 import { awaitSlot, slotNote } from "./board-e2e/slot.mjs";
 import {
   budgetSkippedLanes,
@@ -595,13 +595,11 @@ const asked = applyInstructions(
   rerun === null
     ? selected
     : rerunSelection(selected, rerun.tests, {
-        // A report names a test's spec by its file name (`iphone-sim.spec.ts`): an iPhone spec is
-        // known by it too (Playwright's file filter matches it under e2e/ios).
-        known: new Set(allSpecs.map((s) => s.name.split("/").pop())),
-        countOf: (name, tests) =>
-          tests === null
-            ? testBlocksOf(allSpecs.find((s) => s.name.split("/").pop() === name)?.source ?? "").blocks.length
-            : tests.length,
+        known: new Set(allSpecs.map((s) => s.name)),
+        // A report names a test's spec by its file name (`iphone-sim.spec.ts`): mapped back to the
+        // selection's name (`ios/iphone-sim.spec.ts`), which the grep and main's selection use.
+        specOf: specNameOf(allSpecs.map((s) => s.name)),
+        countOf: (name, tests) => (tests === null ? testBlocksOf(specSources.get(name) ?? "").blocks.length : tests.length),
       }),
   instructions,
   { specs: allSpecs, captureBrowserInstalled, suiteTests, uncapped: opts.probe },
