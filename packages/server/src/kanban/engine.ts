@@ -341,6 +341,7 @@ import {
   precheckWaitingLine,
   PRECHECK_SLOT_POLL_MS,
   PRECHECK_SLOT_WAIT_MS,
+  PRECHECK_SUITE_STOP_MS,
 } from "./precheck.js";
 import {
   continuePrompt,
@@ -661,6 +662,8 @@ export interface KanbanEngineOptions {
         /** Replaces `PRECHECK_SLOT_WAIT_MS` and `PRECHECK_SLOT_POLL_MS` (harness 2026-12-16). */
         readonly slotWaitMs?: number;
         readonly slotPollMs?: number;
+        /** Replaces `PRECHECK_SUITE_STOP_MS` (review of AFT-524). */
+        readonly suiteStopMs?: number;
       }
     | undefined;
   /** Tests only: replaces `SLOT_LEAK_GRACE_MS` (harness 2026-12-16). */
@@ -781,7 +784,18 @@ export interface SuiteHolder {
   wholeWait?: () => void;
   /** Harness 2026-12-16: when a suite outside the Test stage took its test slot (epoch ms). */
   slotSinceMs?: number;
+  /**
+   * Review of AFT-524: when the suite must have stopped itself (epoch ms). A pre-review run's turn
+   * has a deadline: its suite's limit never passes it, so a suite that runs long (a hanging flaky
+   * test) stops on its own budget and hands back what it ran, rather than being cut by the turn
+   * with nothing to show.
+   */
+  stopByMs?: number;
 }
+
+/** A suite's time limit, never past its holder's `stopByMs` (at least 1 ms). */
+const cappedTimeoutMs = (timeoutMs: number, stopByMs: number | undefined, nowMs: number): number =>
+  stopByMs === undefined ? timeoutMs : Math.max(1, Math.min(timeoutMs, stopByMs - nowMs));
 
 /**
  * 2026-12-10: the nightly's suite on main while it waits for or holds its slots (`runMainSuite`);
@@ -3607,7 +3621,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 log(`suite run ${run.id} gets the ${Math.round(timeoutMs / 60_000)} min ceiling: fewer than ${SUITE_HISTORY_MIN_RUNS} measured whole-suite runs`),
               );
             }
-            resolve({ slot, workers, timeoutMs });
+            resolve({ slot, workers, timeoutMs: cappedTimeoutMs(timeoutMs, run.stopByMs, Date.now()) });
           }, reject);
         };
         // A run no longer live is being stopped (its suite fiber interrupted): it goes, never hangs.
@@ -7138,7 +7152,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           command: p.command,
           outputRel: p.outputRel,
           reportDir: p.reportDir,
-          timeoutMs: suiteTimeoutOf(p.baseMs, parallelSuites, true),
+          timeoutMs: cappedTimeoutMs(suiteTimeoutOf(p.baseMs, parallelSuites, true), holder.stopByMs, Date.now()),
           app: p.app,
           sandbox: null,
           extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites), ...p.extraEnv },
@@ -7258,6 +7272,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             appKey: appKeyOf(app),
             cardId: run.cardId,
             ...(mainRedOf(run) === "first" ? { mainRed: true } : {}),
+            // Review of AFT-524: the suite stops itself before the turn's deadline, with what it ran.
+            ...(deadlineMs === null
+              ? {}
+              : { stopByMs: calledAtMs + deadlineMs - (opts.precheckTimes?.suiteStopMs ?? PRECHECK_SUITE_STOP_MS) }),
           };
           // Harness 2026-12-16: the wait for a test slot is bounded, and says who holds the slots.
           const slotWaitMs = opts.precheckTimes?.slotWaitMs ?? PRECHECK_SLOT_WAIT_MS;
@@ -7318,7 +7336,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const exit = Option.getOrNull(waited);
           // No slot came free in time: nothing ran, stored as stopped (not counted against the round).
           const gaveUp = noSlot.why;
-          const outcome = gaveUp === null && exit !== null && Exit.isSuccess(exit) ? exit.value : null;
+          const ended = gaveUp === null && exit !== null && Exit.isSuccess(exit) ? exit.value : null;
+          // Review of AFT-524: stopped on the budget capped at the turn's deadline with no report to
+          // keep, it is the turn's deadline stop (not counted, not an error the change caused).
+          const cutAtDeadline = ended !== null && ended.kind === "error" && ended.stop === "time-budget" && holder.stopByMs !== undefined;
+          const outcome = cutAtDeadline ? null : ended;
+          const cutStanding: PrecheckStanding | undefined =
+            cutAtDeadline && holder.slotSinceMs !== undefined
+              ? { kind: "running", waitedMs: holder.slotSinceMs - calledAtMs, ranMs: stoppedAtMs - holder.slotSinceMs }
+              : standing;
           entry.finished = true;
           yield* CardPrechecks.finish(id, { at: now(), ...precheckRowOf(outcome) }).pipe(withDb);
           const runsLeft = precheckRunsLeft({
@@ -7329,8 +7355,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const result =
             gaveUp !== null
               ? precheckNoSlotResult(slotWaitMs, gaveUp, runsLeft)
-              : exit === null && deadlineMs !== null
-                ? precheckTimedOutResult(deadlineMs, runsLeft, standing)
+              : (exit === null || cutAtDeadline) && deadlineMs !== null
+                ? precheckTimedOutResult(deadlineMs, runsLeft, cutStanding)
                 : precheckResultOf(outcome, runsLeft);
           yield* log(`card run ${run.id} pre-review e2e run ${id} ${result.result}`);
           yield* CardActivity.add(run.cardId, precheckActivityLine(agentLabel, result)).pipe(

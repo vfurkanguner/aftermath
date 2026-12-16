@@ -80,6 +80,20 @@ log({ ev: "planned", cwd: process.cwd() });
 const when = (cond, then) => { const t = setInterval(() => { if (cond()) { clearInterval(t); then(); } }, 20); };
 when(() => fs.existsSync(go), () => {
   log({ ev: "go", slot: JSON.parse(fs.readFileSync(go, "utf8")).slot });
+  // HANG=1: one test passes, then the suite hangs in the next (AFT-521's flaky test): its report so
+  // far is on disk, and it never exits on its own.
+  if (process.env.HANG === "1") {
+    fs.mkdirSync(out, { recursive: true });
+    fs.writeFileSync(path.join(out, "report.json"), JSON.stringify({
+      schemaVersion: "report-1",
+      run: { durationMs: 5,
+        results: [{ titlePath: ["e2e/x.spec.ts", "x works"], status: "passed" }],
+        summary: { selected: 2, passed: 1, failed: 0 } },
+    }));
+    log({ ev: "hanging" });
+    setInterval(() => {}, 1000);
+    return;
+  }
   when(() => fs.existsSync(path.join(process.env.FAKE_GATE, id)), () => {
     // ERR=1: the suite errors (exits with no report), as an errored main batch does.
     if (process.env.ERR === "1") process.exit(3);
@@ -555,7 +569,7 @@ gitTest(
             kanbanEngineLayer({
               dataDir: root,
               pipelineDefault: false,
-              precheckTimes: { marginMs: 100, minRunMs: 300, slotWaitMs: 3_000, slotPollMs: 100 },
+              precheckTimes: { marginMs: 100, minRunMs: 300, slotWaitMs: 3_000, slotPollMs: 100, suiteStopMs: 500 },
             }).pipe(Layer.provide(services)),
           ),
           KanbanEngine,
@@ -651,6 +665,97 @@ gitTest(
         expect(stopped.result.result).toBe("timed-out");
         expect(stopped.result.summary).toContain("It got a test slot after 0 min and its suite had been running for 0 min.");
         expect(stopped.result.waitingFor).toBeUndefined();
+        expect(engine.testRunsRunning()).toBe(0);
+      }).pipe(Effect.provide(dbLayer(root)), Effect.scoped, Effect.orDie),
+    );
+  },
+);
+
+gitTest(
+  "review of AFT-524: a pre-review suite that hangs in a test stops itself before the turn's deadline and hands back what it ran",
+  { timeout: 60_000 },
+  async () => {
+    const root = runs.root("precheck-hang-");
+    const script = join(root, "fake-suite.cjs");
+    writeFileSync(script, FAKE_SUITE);
+    const log = join(root, "events.jsonl");
+    writeFileSync(log, "");
+    const gate = join(root, "gate");
+    mkdirSync(gate);
+
+    const proj = join(realpathSync(root), "proj");
+    mkdirSync(proj);
+    git(proj, "init", "-q", "-b", "main");
+    writeFileSync(join(proj, "app.ts"), "export const a = 1;\n");
+    git(proj, "add", ".");
+    git(proj, "commit", "-q", "-m", "base");
+    const baseSha = git(proj, "rev-parse", "HEAD");
+    writeFileSync(join(proj, ".git", "info", "exclude"), ".aftermath/\n");
+    git(proj, "worktree", "add", "-q", ".aftermath/worktrees/t", "-b", "aftermath/t");
+    const repo = join(proj, ".aftermath", "worktrees", "t");
+    writeFileSync(join(repo, "app.ts"), "export const a = 2;\n");
+
+    await runs.run(
+      Effect.gen(function* () {
+        const card = yield* Projects.insertOrGet({ name: "card", path: proj });
+        yield* Settings.set(
+          projectKey(BOARD_E2E_COMMAND_KEY_PREFIX, card.id),
+          `HANG=1 WHOLE=0 FAKE_LOG='${log}' FAKE_GATE='${gate}' '${process.execPath}' '${script}'`,
+        );
+        yield* Settings.set(projectKey(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX, card.id), SUITE_UNSANDBOXED_ON);
+        yield* Cards.insert({
+          id: "card-1",
+          projectId: card.id,
+          column: "in_progress",
+          rank: "a0",
+          title: "t",
+          description: "",
+          agent: "claude",
+          model: "m",
+          permissionMode: "auto",
+          accountId: "claude-default",
+          cardType: "bug",
+        });
+        yield* Worktrees.insert({
+          id: "wt-1",
+          projectId: card.id,
+          cardId: "card-1",
+          threadId: null,
+          path: repo,
+          branch: "aftermath/t",
+          baseRef: "refs/heads/main",
+          baseSha,
+          baseDirty: false,
+          state: "active",
+        });
+        const engine = Context.get(
+          yield* Layer.build(
+            kanbanEngineLayer({
+              dataDir: root,
+              pipelineDefault: false,
+              // The turn leaves 8.1 s: the run's deadline is 8 s; its suite must stop itself 6 s before (the stop, its kill and the report read take the rest).
+              precheckTimes: { marginMs: 100, minRunMs: 300, suiteStopMs: 6_000 },
+            }).pipe(Layer.provide(services)),
+          ),
+          KanbanEngine,
+        );
+
+        // A slot is free: the suite gets its go, passes one test, then hangs in the next. AFT-521's
+        // four calls each ended at the turn's deadline with nothing to show: the board cut the suite
+        // there and read nothing. Now its own budget ends first and its report so far is returned.
+        const out = yield* engine.runPrecheckFor({
+          runId: "run-1",
+          cardId: "card-1",
+          projectId: card.id,
+          kind: "first",
+          agentLabel: "Claude",
+          turnLeftMs: 8_100,
+        });
+        if ("refused" in out) throw new Error(`refused: ${out.refused}`);
+        expect(readFileSync(log, "utf8")).toContain('"ev":"hanging"');
+        expect(out.result).toMatchObject({ result: "incomplete", passed: 1, failed: 0 });
+        expect(out.result.reportPath).toBe(join(repo, PRECHECK_REPORT_DIR, "report.json"));
+        expect(existsSync(out.result.reportPath!)).toBe(true);
         expect(engine.testRunsRunning()).toBe(0);
       }).pipe(Effect.provide(dbLayer(root)), Effect.scoped, Effect.orDie),
     );

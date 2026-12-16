@@ -47,6 +47,13 @@ export const precheckGateCopy = (message: string): string =>
  * still has time to act on it and hand the card in.
  */
 export const PRECHECK_TURN_MARGIN_MS = 5 * 60_000;
+/**
+ * Review of AFT-524 (AFT-521's four 84 min timeouts, each with nothing to show): a pre-review
+ * suite's own time limit ends this long before the run's deadline, so it stops itself on its
+ * budget and the report of what it ran (the passes, the failures, the test it hung in) is kept and
+ * returned, rather than the turn's deadline killing it with nothing read.
+ */
+export const PRECHECK_SUITE_STOP_MS = 2 * 60_000;
 /** With less than this for the run itself (the margin taken off), it is refused before it starts. */
 export const PRECHECK_MIN_RUN_MS = 10 * 60_000;
 
