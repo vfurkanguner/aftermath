@@ -12,6 +12,7 @@ import { emailConfirm, emailForm, emailPage, emailStart, emailVerify } from "./e
 import type { Env } from "./env.js";
 import { clientIp, json, notFound, page } from "./http.js";
 import { signingKeys } from "./jose.js";
+import { PUSH_DEVICE_STALE_S, registerDevice, sendPush, unregisterDevice } from "./push.js";
 import { authorize, discovery, hostToken, jwks, revoke, token, userinfo } from "./oidc.js";
 import { appleCallback, googleCallback, nativeApple, start, startWeb } from "./providers.js";
 
@@ -76,6 +77,10 @@ const route = async (ctx: Ctx): Promise<Response> => {
     return (await hostRoute(ctx)) ?? (await policyRoute(ctx)) ?? (await memberRoute(ctx)) ?? (await joinRoute(ctx)) ?? (await teamInviteRoute(ctx)) ?? (await myInviteRoute(ctx)) ?? notFound();
   }
 
+  if (pathname === "/push/devices" && method === "POST") return registerDevice(ctx);
+  if (pathname === "/push/devices" && method === "DELETE") return unregisterDevice(ctx);
+  if (pathname === "/push/send" && method === "POST") return sendPush(ctx);
+
   if (pathname === "/directory/macs" && get) return listMacs(ctx);
   const mac = MAC_PATH.exec(pathname);
   if (mac !== null) {
@@ -124,12 +129,13 @@ export const handle = async (request: Request, env: Env, deps: Deps = {}): Promi
   }
 };
 
-/** The daily cleanup (cron): ended links and refresh tokens, and Macs 30 days unrefreshed. */
+/** The daily cleanup (cron): ended links and refresh tokens, Macs 30 days unrefreshed, phones' push tokens 90 days unregistered. */
 export const cleanup = async (env: Env, nowMs: number = Date.now()): Promise<void> => {
   const nowS = Math.floor(nowMs / 1000);
   await env.DB.batch([
     env.DB.prepare("DELETE FROM email_links WHERE expires_at <= ?").bind(nowS),
     env.DB.prepare("DELETE FROM refresh_tokens WHERE expires_at <= ?").bind(nowS),
     env.DB.prepare("DELETE FROM macs WHERE updated_at <= ?").bind(nowS - MAC_STALE_S),
+    env.DB.prepare("DELETE FROM push_devices WHERE updated_at <= ?").bind(nowS - PUSH_DEVICE_STALE_S),
   ]);
 };
