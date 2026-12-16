@@ -36,9 +36,11 @@ import {
   type TurnToolServer,
   ticketPlainText,
 } from "@aftermath/contracts";
-import { PRECHECK_TURN_MARGIN_MS } from "./precheck.js";
+import { PRECHECK_SLOT_WAIT_MS, PRECHECK_SUITE_STOP_MS, PRECHECK_TURN_MARGIN_MS } from "./precheck.js";
 
 const PRECHECK_TURN_MARGIN_MIN = PRECHECK_TURN_MARGIN_MS / 60_000;
+const PRECHECK_SLOT_WAIT_MIN = PRECHECK_SLOT_WAIT_MS / 60_000;
+const PRECHECK_SUITE_STOP_MIN = (PRECHECK_TURN_MARGIN_MS + PRECHECK_SUITE_STOP_MS) / 60_000;
 import { parseCardKey } from "@aftermath/contracts";
 import { Cause, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
@@ -1502,7 +1504,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         },
         {
           name: PRECHECK_TOOL_NAME,
-          description: `Asks Aftermath to run the e2e tests this card's current changes affect (the same selection the Test stage makes, uncommitted changes included) in this card's worktree, outside the sandbox, where the app and its browser can start. Use it when you changed UI or app behaviour you could not run here and want to see it pass before review, or when the sandbox blocked a check your change needs that the project's E2E command runs beside the tests (in Aftermath's own repo: the iPhone app's simulator build and AftermathKit's swift test for apps/ios changes, the cloud host's Docker smoke for infra/cloud-host, the server CLI or the headless server); skip it for changes no e2e test or check covers. It waits for a free test slot (shared with every card's Test stage; the whole suite runs only when the change touches the e2e harness or the app's boot path) and returns when the run ends, often 5 to 25 minutes: passed or failed, the failing tests with their messages, where the report is (under .aftermath/e2e-precheck in this worktree), and the screenshots the tests saved, passing ones included (at most ${PRECHECK_SCREENSHOTS_KEPT_MAX}, each named with its test and its file there, to Read). It always returns before this turn's time limit: a run not over ${PRECHECK_TURN_MARGIN_MIN} min before that limit (still waiting for a slot or still running) is stopped and answers timed-out, and it is refused when too little time is left. At most ${PRECHECK_RUNS_PER_ROUND} runs per round (a bug card: ${PRECHECK_BUG_RUNS_PER_ROUND}, for its regression test failing without the fix and passing with it), one at a time; a run that timed out or was stopped does not count, nor do up to ${PRECHECK_ERRORED_RUNS_PER_ROUND} that errored (after that it is refused for the round). It never moves the card, and the Test stage still runs after review. Needs "Run the test suite outside the sandbox" on for the project.`,
+          description: `Asks Aftermath to run the e2e tests this card's current changes affect (the same selection the Test stage makes, uncommitted changes included) in this card's worktree, outside the sandbox, where the app and its browser can start. Use it when you changed UI or app behaviour you could not run here and want to see it pass before review, or when the sandbox blocked a check your change needs that the project's E2E command runs beside the tests (in Aftermath's own repo: the iPhone app's simulator build and AftermathKit's swift test for apps/ios changes, the cloud host's Docker smoke for infra/cloud-host, the server CLI or the headless server); skip it for changes no e2e test or check covers. It waits for a free test slot (shared with every card's Test stage; the whole suite runs only when the change touches the e2e harness or the app's boot path) and returns when the run ends, often 5 to 25 minutes: passed or failed, the failing tests with their messages, where the report is (under .aftermath/e2e-precheck in this worktree), and the screenshots the tests saved, passing ones included (at most ${PRECHECK_SCREENSHOTS_KEPT_MAX}, each named with its test and its file there, to Read). It always returns before this turn's time limit: a run not over ${PRECHECK_TURN_MARGIN_MIN} min before that limit (still waiting for a slot or still running) is stopped and answers timed-out (saying whether it was still waiting for a slot or running); a suite still running ${PRECHECK_SUITE_STOP_MIN} min before that limit stops itself and answers incomplete with the tests it ran; and it is refused when too little time is left. It waits at most ${PRECHECK_SLOT_WAIT_MIN} min for a test slot: when none came free by then it answers no-slot at once, naming what holds the slots (main's whole-suite run, another card's Test run, a paused board), and that does not count either. At most ${PRECHECK_RUNS_PER_ROUND} runs per round (a bug card: ${PRECHECK_BUG_RUNS_PER_ROUND}, for its regression test failing without the fix and passing with it), one at a time; a run that timed out, found no slot or was stopped does not count, nor do up to ${PRECHECK_ERRORED_RUNS_PER_ROUND} that errored (after that it is refused for the round). It never moves the card, and the Test stage still runs after review. Needs "Run the test suite outside the sandbox" on for the project.`,
           params: [],
           call: guarded(PRECHECK_TOOL_NAME, () => runE2e(turn), true),
         },
@@ -1541,6 +1543,13 @@ export const agentToolsLayer = Layer.effectDiscard(
             "One card's status (read-only; omit cardId for this turn's own card): its column, attention and whether it needs the owner (why, and the action that unblocks it), automatic rounds used of the limit, the last review's verdict and findings (severity, file:line, text, new or still not fixed), the last test report's summary, merge state, progress note and recent activity.",
           params: [CARD_ID_PARAM],
           call: guarded("board_card_status", (input) => cardStatus(turn, input)),
+        },
+        {
+          name: "board_slots",
+          description:
+            "The e2e test slots now, across every project (read-only): how many may run at once, who holds each slot (a card's Test run, a board_run_e2e run, main's whole-suite run or a bisection probe, with its run and card ids and how long it has held it), the suites outside the Test stage waiting for one in line order, the Test runs queued, the whole-suite slot's holder and line, and whether the board holds every new start (an app update installing). Use it when a test run or board_run_e2e waits and you need to know why.",
+          params: [],
+          call: guarded("board_slots", () => Effect.succeed(ok(engine.slotState()))),
         },
         {
           name: "board_goal_status",

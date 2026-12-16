@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_slots",
+      "input": {}
+    },
+    {
+      "type": "text",
+      "text": "Slots read."
+    }
+  ]
+}

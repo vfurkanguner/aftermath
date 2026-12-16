@@ -372,6 +372,8 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         yield* Store.patchRun(run.id, { status: "running", startedAt: nowMs, waitingFor: null }).pipe(withDb);
         yield* Store.setLastRunAt(task.id, nowMs).pipe(withDb);
         yield* changed(task.projectId);
+        // Owner 2026-12-16 (AFT-524): main's batch start and end are in the server log.
+        yield* deps.log(`main batch: run ${run.id} starts at ${sha.slice(0, 10)} (project ${task.projectId}, ${run.trigger})`);
         // 2026-12-13: every whole-suite run on main closes the batch of merges before it. Review
         // 2026-12-14: once it passed or failed only. One that could not finish (or was cut by a
         // restart) leaves the batch open: an error keeps its start, marked, so it is retried after
@@ -392,6 +394,15 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
           );
         const settle = (result: MainSuiteResult) =>
           Effect.gen(function* () {
+            yield* deps.log(
+              `main batch: run ${run.id} ${
+                result.kind === "passed"
+                  ? "passed"
+                  : result.kind === "error"
+                    ? `errored: ${result.message}`
+                    : `failed: ${result.failures.length + result.failuresOmitted} failing`
+              } at ${sha.slice(0, 10)}`,
+            );
             const report = deps.board.reportMainQuarantine;
             if (result.kind !== "error" && result.signal !== undefined && report !== undefined) {
               yield* report({

@@ -9,7 +9,7 @@ import {
   PRECHECK_ERRORED_RUNS_PER_ROUND,
 } from "@aftermath/contracts";
 import { Context, Effect, Fiber, Layer } from "effect";
-import { afterEach, expect } from "vite-plus/test";
+import { afterEach, expect, vi } from "vite-plus/test";
 import { AccountService } from "../accounts/account-service.js";
 import { ChatService } from "../chat/chat-service.js";
 import { ThreadHub } from "../chat/hub.js";
@@ -80,7 +80,29 @@ log({ ev: "planned", cwd: process.cwd() });
 const when = (cond, then) => { const t = setInterval(() => { if (cond()) { clearInterval(t); then(); } }, 20); };
 when(() => fs.existsSync(go), () => {
   log({ ev: "go", slot: JSON.parse(fs.readFileSync(go, "utf8")).slot });
+  // HANG=1: one test passes, then the suite hangs in the next (AFT-521's flaky test): its report so
+  // far is on disk, and it never exits on its own.
+  if (process.env.HANG === "1") {
+    fs.mkdirSync(out, { recursive: true });
+    fs.writeFileSync(path.join(out, "report.json"), JSON.stringify({
+      schemaVersion: "report-1",
+      run: { durationMs: 5,
+        results: [{ titlePath: ["e2e/x.spec.ts", "x works"], status: "passed" }],
+        summary: { selected: 2, passed: 1, failed: 0 } },
+    }));
+    log({ ev: "hanging" });
+    setInterval(() => {}, 1000);
+    return;
+  }
+  // HANG=2: the suite hangs at once, with no report on disk.
+  if (process.env.HANG === "2") {
+    log({ ev: "hanging" });
+    setInterval(() => {}, 1000);
+    return;
+  }
   when(() => fs.existsSync(path.join(process.env.FAKE_GATE, id)), () => {
+    // ERR=1: the suite errors (exits with no report), as an errored main batch does.
+    if (process.env.ERR === "1") process.exit(3);
     const fail = fs.existsSync(path.join(process.env.FAKE_GATE, id + ".fail"));
     fs.mkdirSync(out, { recursive: true });
     fs.writeFileSync(path.join(out, "report.json"), JSON.stringify({
@@ -412,7 +434,17 @@ gitTest(
           return yield* Effect.die(new Error("board_run_e2e did not return within 8 s of a 1.1 s turn deadline (the slot was busy)"));
         }
         const timedOut = answered;
-        expect(timedOut).toEqual({ result: { result: "timed-out", summary: precheckTimedOutCopy(1_000), runsLeftThisRound: 3, note: expect.any(String) } });
+        // Review of AFT-524: it says it was still waiting for a slot, and what held it.
+        const held = "every test slot (1) is held: main's whole-suite run m1 (for 0 min)";
+        expect(timedOut).toEqual({
+          result: {
+            result: "timed-out",
+            summary: precheckTimedOutCopy(1_000, { kind: "waiting", why: held }),
+            waitingFor: held,
+            runsLeftThisRound: 3,
+            note: expect.any(String),
+          },
+        });
         expect(Date.now() - startedAt).toBeLessThan(5_000);
         // Stopped before it ran anything; the nightly keeps its slot; the stopped run is not counted.
         expect(precheckIds()).toEqual([]);
@@ -460,4 +492,341 @@ gitTest(
       }).pipe(Effect.provide(dbLayer(root)), Effect.scoped, Effect.orDie),
     );
   },
+);
+
+gitTest(
+  "harness 2026-12-16: board_run_e2e waits for a test slot at most its slot wait, says who holds it, and answers no-slot early (not counted)",
+  { timeout: 60_000 },
+  async () => {
+    const root = runs.root("precheck-noslot-");
+    const script = join(root, "fake-suite.cjs");
+    writeFileSync(script, FAKE_SUITE);
+    const log = join(root, "events.jsonl");
+    writeFileSync(log, "");
+    const gate = join(root, "gate");
+    mkdirSync(gate);
+    const has = (id: string, ev: string) =>
+      readFileSync(log, "utf8")
+        .split("\n")
+        .filter((l) => l !== "")
+        .some((l) => {
+          const e = JSON.parse(l) as Event;
+          return e.id === id && e.ev === ev;
+        });
+    const until = (check: () => boolean, what: string) =>
+      Effect.gen(function* () {
+        for (let i = 0; i < 600; i++) {
+          if (check()) return;
+          yield* Effect.sleep(20);
+        }
+        return yield* Effect.die(new Error(`timed out waiting for ${what}`));
+      });
+
+    const proj = join(realpathSync(root), "proj");
+    mkdirSync(proj);
+    git(proj, "init", "-q", "-b", "main");
+    writeFileSync(join(proj, "app.ts"), "export const a = 1;\n");
+    git(proj, "add", ".");
+    git(proj, "commit", "-q", "-m", "base");
+    const baseSha = git(proj, "rev-parse", "HEAD");
+    writeFileSync(join(proj, ".git", "info", "exclude"), ".aftermath/\n");
+    git(proj, "worktree", "add", "-q", ".aftermath/worktrees/t", "-b", "aftermath/t");
+    const repo = join(proj, ".aftermath", "worktrees", "t");
+    writeFileSync(join(repo, "app.ts"), "export const a = 2;\n");
+    const command = `WHOLE=0 FAKE_LOG='${log}' FAKE_GATE='${gate}' '${process.execPath}' '${script}'`;
+
+    await runs.run(
+      Effect.gen(function* () {
+        const card = yield* Projects.insertOrGet({ name: "card", path: proj });
+        mkdirSync(join(root, "main"));
+        const nightly = yield* Projects.insertOrGet({ name: "nightly", path: join(root, "main") });
+        yield* Settings.set(projectKey(BOARD_E2E_COMMAND_KEY_PREFIX, card.id), command);
+        yield* Settings.set(projectKey(BOARD_E2E_COMMAND_KEY_PREFIX, nightly.id), command);
+        yield* Settings.set(projectKey(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX, card.id), SUITE_UNSANDBOXED_ON);
+        yield* Settings.set(projectKey(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX, nightly.id), SUITE_UNSANDBOXED_ON);
+        yield* Settings.set(BOARD_MAX_TEST_RUNS_KEY, "1");
+        yield* Cards.insert({
+          id: "card-1",
+          projectId: card.id,
+          column: "in_progress",
+          rank: "a0",
+          title: "t",
+          description: "",
+          agent: "claude",
+          model: "m",
+          permissionMode: "auto",
+          accountId: "claude-default",
+          cardType: "bug",
+        });
+        yield* Worktrees.insert({
+          id: "wt-1",
+          projectId: card.id,
+          cardId: "card-1",
+          threadId: null,
+          path: repo,
+          branch: "aftermath/t",
+          baseRef: "refs/heads/main",
+          baseSha,
+          baseDirty: false,
+          state: "active",
+        });
+        const engine = Context.get(
+          yield* Layer.build(
+            kanbanEngineLayer({
+              dataDir: root,
+              pipelineDefault: false,
+              precheckTimes: { marginMs: 100, minRunMs: 300, slotWaitMs: 3_000, slotPollMs: 100, suiteStopMs: 500 },
+            }).pipe(Layer.provide(services)),
+          ),
+          KanbanEngine,
+        );
+
+        // Main's batch holds the only test slot for a long time (AFT-521's night: an 84 min turn
+        // left, and the tool sat silent until the turn's deadline). The turn here has no deadline
+        // at all, so only the slot wait can answer.
+        // Owner 2026-12-16: the server log (its stderr, kept in ~/Library/Logs/Aftermath) names every
+        // slot grant, wait and release with its run and card.
+        const serverLines: string[] = [];
+        const stderr = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+          serverLines.push(args.map(String).join(" "));
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(() => stderr.mockRestore()));
+        const mdir = join(root, "main-m1");
+        mkdirSync(mdir);
+        const m1 = yield* Effect.forkChild(engine.runMainSuite({ projectId: nightly.id, id: "m1", dir: mdir, onWaiting: () => Effect.void }));
+        yield* until(() => has("m1", "go"), "the nightly's go");
+        const startedAt = Date.now();
+        let answered: { readonly refused: string } | { readonly result: PrecheckResult } | undefined;
+        yield* Effect.forkChild(
+          engine
+            .runPrecheckFor({ runId: "run-1", cardId: "card-1", projectId: card.id, kind: "first", agentLabel: "Claude", turnLeftMs: null })
+            .pipe(Effect.tap((out) => Effect.sync(() => (answered = out)))),
+        );
+        for (let i = 0; i < 400 && answered === undefined; i++) yield* Effect.sleep(20);
+        if (answered === undefined) {
+          // Let both suites end, so the failure is reported rather than hanging the test.
+          writeFileSync(join(gate, "m1"), "");
+          yield* Fiber.join(m1);
+          const late = () =>
+            readFileSync(log, "utf8")
+              .split("\n")
+              .filter((l) => l !== "")
+              .map((l) => JSON.parse(l) as Event)
+              .find((e) => e.id.startsWith("precheck-") && e.ev === "go")?.id;
+          yield* until(() => late() !== undefined, "the late pre-review run's go");
+          writeFileSync(join(gate, late()!), "");
+          yield* until(() => answered !== undefined, "the late answer");
+          return yield* Effect.die(new Error("board_run_e2e gave no answer within 8 s of a 3 s slot wait while main's run held the slot"));
+        }
+        const out = answered;
+        if ("refused" in out) throw new Error(`refused: ${out.refused}`);
+        expect(Date.now() - startedAt).toBeLessThan(7_000);
+        expect(out.result.result).toBe("no-slot");
+        // It names what holds the slot: main's run.
+        expect(out.result.waitingFor).toMatch(/^every test slot \(1\) is held: main's whole-suite run m1 \(for \d+ min\)$/);
+        expect(out.result.summary).toMatch(/^No test slot came free within 0 min/);
+        expect(out.result.runsLeftThisRound).toBe(3);
+        // Not counted against the round, and nothing ran; main keeps its slot.
+        expect(yield* CardPrechecks.countForRun("run-1")).toBe(0);
+        expect(yield* CardPrechecks.erroredForRun("run-1")).toBe(0);
+        expect(engine.testRunsRunning()).toBe(1);
+        // `board_slots` (owner 2026-12-16): the slot state on demand names main's run as the holder.
+        expect(engine.slotState()).toMatchObject({
+          limit: 1,
+          holders: [{ kind: "main", id: "m1", label: expect.stringMatching(/^main's whole-suite run m1 \(for \d+ min\)$/) }],
+          waiting: [],
+          testRunsQueued: 0,
+          wholeSuite: { holder: null, queued: 0 },
+          dispatchHeld: false,
+        });
+        // The card's activity said who held the slot as soon as it had to wait.
+        const lines = (yield* CardActivity.list("card-1", 50)).map((a) => a.text);
+        expect(lines.some((l) => l.startsWith("board_run_e2e (asked by Claude) waits for a test slot") && l.includes("main's whole-suite run m1"))).toBe(true);
+        writeFileSync(join(gate, "m1"), "");
+        expect((yield* Fiber.join(m1)).kind).toBe("passed");
+        expect(engine.testRunsRunning()).toBe(0);
+        const slotLines = serverLines.filter((l) => l.includes("test slot:"));
+        expect(slotLines.some((l) => l.includes("test slot: granted to main run m1; 1/1 held"))).toBe(true);
+        expect(slotLines.some((l) => /test slot: precheck run precheck-\S+ \(card card-1\) waits: every test slot \(1\) is held: main's whole-suite run m1/.test(l))).toBe(true);
+        expect(slotLines.some((l) => l.includes("test slot: released by main run m1; 0/1 held"))).toBe(true);
+
+        // The card's Done item: a main batch that errors gives its slot back, and the pre-review
+        // run waiting behind it then runs (no leak, no wait to the turn's end).
+        yield* Settings.set(projectKey(BOARD_E2E_COMMAND_KEY_PREFIX, nightly.id), `ERR=1 ${command}`);
+        const m2dir = join(root, "main-m2");
+        mkdirSync(m2dir);
+        const m2 = yield* Effect.forkChild(engine.runMainSuite({ projectId: nightly.id, id: "m2", dir: m2dir, onWaiting: () => Effect.void }));
+        yield* until(() => has("m2", "go"), "the erroring batch's go");
+        const behind = yield* Effect.forkChild(
+          engine.runPrecheckFor({ runId: "run-1", cardId: "card-1", projectId: card.id, kind: "first", agentLabel: "Claude", turnLeftMs: null }),
+        );
+        yield* Effect.sleep(200);
+        expect(engine.testRunsRunning()).toBe(1);
+        writeFileSync(join(gate, "m2"), "");
+        expect((yield* Fiber.join(m2)).kind).toBe("error");
+        const precheckGo = () =>
+          readFileSync(log, "utf8")
+            .split("\n")
+            .filter((l) => l !== "")
+            .map((l) => JSON.parse(l) as Event)
+            .filter((e) => e.id.startsWith("precheck-") && e.ev === "go")
+            .map((e) => e.id);
+        yield* until(() => precheckGo().length === 1, "the waiting pre-review run's go once the batch errored");
+        writeFileSync(join(gate, precheckGo()[0]!), "");
+        const ran = yield* Fiber.join(behind);
+        if ("refused" in ran) throw new Error(`refused: ${ran.refused}`);
+        expect(ran.result).toMatchObject({ result: "passed", passed: 1 });
+        expect(engine.testRunsRunning()).toBe(0);
+
+        // A run stopped at its turn's deadline while its suite runs says so (not "waiting for a slot").
+        const stopped = yield* engine.runPrecheckFor({
+          runId: "run-1",
+          cardId: "card-1",
+          projectId: card.id,
+          kind: "first",
+          agentLabel: "Claude",
+          turnLeftMs: 1_100,
+        });
+        if ("refused" in stopped) throw new Error(`refused: ${stopped.refused}`);
+        expect(stopped.result.result).toBe("timed-out");
+        expect(stopped.result.summary).toContain("It got a test slot after 0 min and its suite had been running for 0 min.");
+        expect(stopped.result.waitingFor).toBeUndefined();
+        expect(engine.testRunsRunning()).toBe(0);
+      }).pipe(Effect.provide(dbLayer(root)), Effect.scoped, Effect.orDie),
+    );
+  },
+);
+
+/**
+ * Review of AFT-524: a pre-review run of a suite that hangs after its go (`HANG=1`: one test
+ * passed and its report on disk; `HANG=2`: no report at all), on a free slot. `engine`: the
+ * engine's options (its deadline cap, its suite budget); `check` reads the tool's answer.
+ */
+const hangingPrecheck = (p: {
+  readonly prefix: string;
+  readonly hang: "1" | "2";
+  readonly engine: Partial<Parameters<typeof kanbanEngineLayer>[0]>;
+  readonly turnLeftMs: number;
+  readonly check: (
+    out: { readonly refused: string } | { readonly result: PrecheckResult },
+    ctx: { readonly repo: string; readonly log: string; readonly running: () => number },
+  ) => void;
+}) =>
+  (async () => {
+    const root = runs.root(p.prefix);
+    const script = join(root, "fake-suite.cjs");
+    writeFileSync(script, FAKE_SUITE);
+    const log = join(root, "events.jsonl");
+    writeFileSync(log, "");
+    const gate = join(root, "gate");
+    mkdirSync(gate);
+
+    const proj = join(realpathSync(root), "proj");
+    mkdirSync(proj);
+    git(proj, "init", "-q", "-b", "main");
+    writeFileSync(join(proj, "app.ts"), "export const a = 1;\n");
+    git(proj, "add", ".");
+    git(proj, "commit", "-q", "-m", "base");
+    const baseSha = git(proj, "rev-parse", "HEAD");
+    writeFileSync(join(proj, ".git", "info", "exclude"), ".aftermath/\n");
+    git(proj, "worktree", "add", "-q", ".aftermath/worktrees/t", "-b", "aftermath/t");
+    const repo = join(proj, ".aftermath", "worktrees", "t");
+    writeFileSync(join(repo, "app.ts"), "export const a = 2;\n");
+
+    await runs.run(
+      Effect.gen(function* () {
+        const card = yield* Projects.insertOrGet({ name: "card", path: proj });
+        yield* Settings.set(
+          projectKey(BOARD_E2E_COMMAND_KEY_PREFIX, card.id),
+          `HANG=${p.hang} WHOLE=0 FAKE_LOG='${log}' FAKE_GATE='${gate}' '${process.execPath}' '${script}'`,
+        );
+        yield* Settings.set(projectKey(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX, card.id), SUITE_UNSANDBOXED_ON);
+        yield* Cards.insert({
+          id: "card-1",
+          projectId: card.id,
+          column: "in_progress",
+          rank: "a0",
+          title: "t",
+          description: "",
+          agent: "claude",
+          model: "m",
+          permissionMode: "auto",
+          accountId: "claude-default",
+          cardType: "bug",
+        });
+        yield* Worktrees.insert({
+          id: "wt-1",
+          projectId: card.id,
+          cardId: "card-1",
+          threadId: null,
+          path: repo,
+          branch: "aftermath/t",
+          baseRef: "refs/heads/main",
+          baseSha,
+          baseDirty: false,
+          state: "active",
+        });
+        const engine = Context.get(
+          yield* Layer.build(
+            kanbanEngineLayer({ dataDir: root, pipelineDefault: false, ...p.engine }).pipe(Layer.provide(services)),
+          ),
+          KanbanEngine,
+        );
+        const out = yield* engine.runPrecheckFor({
+          runId: "run-1",
+          cardId: "card-1",
+          projectId: card.id,
+          kind: "first",
+          agentLabel: "Claude",
+          turnLeftMs: p.turnLeftMs,
+        });
+        p.check(out, { repo, log, running: () => engine.testRunsRunning() });
+      }).pipe(Effect.provide(dbLayer(root)), Effect.scoped, Effect.orDie),
+    );
+  })();
+
+gitTest(
+  "review of AFT-524: a pre-review suite that hangs in a test stops itself before the turn's deadline and hands back what it ran",
+  { timeout: 60_000 },
+  () =>
+    // A slot is free: the suite gets its go, passes one test, then hangs in the next. AFT-521's
+    // four calls each ended at the turn's deadline with nothing to show: the board cut the suite
+    // there and read nothing. Now its own budget ends first and its report so far is returned.
+    hangingPrecheck({
+      prefix: "precheck-hang-",
+      hang: "1",
+      // The turn leaves 8.1 s: the run's deadline is 8 s; its suite must stop itself 6 s before (the stop, its kill and the report read take the rest).
+      engine: { precheckTimes: { marginMs: 100, minRunMs: 300, suiteStopMs: 6_000 } },
+      turnLeftMs: 8_100,
+      check: (out, { repo, log, running }) => {
+        if ("refused" in out) throw new Error(`refused: ${out.refused}`);
+        expect(readFileSync(log, "utf8")).toContain('"ev":"hanging"');
+        expect(out.result).toMatchObject({ result: "incomplete", passed: 1, failed: 0 });
+        expect(out.result.reportPath).toBe(join(repo, PRECHECK_REPORT_DIR, "report.json"));
+        expect(existsSync(out.result.reportPath!)).toBe(true);
+        expect(running()).toBe(0);
+      },
+    }),
+);
+
+gitTest(
+  "review of AFT-524 (cutAtDeadline): a suite stopped on its own shorter budget is its own error, not the turn's deadline stop",
+  { timeout: 60_000 },
+  () =>
+    // The suite's own budget (0.5 s) is far shorter than the cap (the run's 8 s deadline less 6 s:
+    // 2 s): it stops on that budget with no report. It used to read as "did not end within the
+    // 0 min this turn had left … running" (not counted), though the turn had most of its time left.
+    hangingPrecheck({
+      prefix: "precheck-own-budget-",
+      hang: "2",
+      engine: { suiteTimeoutMs: 500, precheckTimes: { marginMs: 100, minRunMs: 300, suiteStopMs: 6_000 } },
+      turnLeftMs: 8_100,
+      check: (out, { log, running }) => {
+        if ("refused" in out) throw new Error(`refused: ${out.refused}`);
+        expect(readFileSync(log, "utf8")).toContain('"ev":"hanging"');
+        expect(out.result.result).toBe("error");
+        expect(out.result.summary).not.toContain("this turn had left");
+        expect(running()).toBe(0);
+      },
+    }),
 );

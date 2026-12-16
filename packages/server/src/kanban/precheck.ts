@@ -47,6 +47,13 @@ export const precheckGateCopy = (message: string): string =>
  * still has time to act on it and hand the card in.
  */
 export const PRECHECK_TURN_MARGIN_MS = 5 * 60_000;
+/**
+ * Review of AFT-524 (AFT-521's four 84 min timeouts, each with nothing to show): a pre-review
+ * suite's own time limit ends this long before the run's deadline, so it stops itself on its
+ * budget and the report of what it ran (the passes, the failures, the test it hung in) is kept and
+ * returned, rather than the turn's deadline killing it with nothing read.
+ */
+export const PRECHECK_SUITE_STOP_MS = 2 * 60_000;
 /** With less than this for the run itself (the margin taken off), it is refused before it starts. */
 export const PRECHECK_MIN_RUN_MS = 10 * 60_000;
 
@@ -91,8 +98,70 @@ const minutesOf = (ms: number): number => Math.max(0, Math.floor(ms / 60_000));
 
 export const precheckNoTimeCopy = (deadlineMs: number, minRunMs: number = PRECHECK_MIN_RUN_MS): string =>
   `This turn has too little time left for an e2e run (${minutesOf(deadlineMs)} min before it must end; a run needs at least ${minutesOf(minRunMs)}). Hand the card in: the Test stage runs them after review.`;
-export const precheckTimedOutCopy = (deadlineMs: number): string =>
-  `The e2e run did not end within the ${minutesOf(deadlineMs)} min this turn had left (waiting for a free test slot included), so it was stopped and every process it started was closed. It does not count against this round's runs. Hand the card in: the Test stage runs them after review.`;
+/**
+ * Where a stopped pre-review run stood (harness 2026-12-16, review of AFT-524: "waiting for a free
+ * test slot included" never said which it was, so a night of timeouts could not be told apart):
+ * still waiting for a test slot (and why), or running since it got one.
+ */
+export type PrecheckStanding =
+  | { readonly kind: "waiting"; readonly why: string }
+  | { readonly kind: "running"; readonly waitedMs: number; readonly ranMs: number };
+
+export const precheckStandingCopy = (s: PrecheckStanding): string =>
+  s.kind === "waiting"
+    ? `It was still waiting for a test slot: ${s.why}.`
+    : `It got a test slot after ${minutesOf(s.waitedMs)} min and its suite had been running for ${minutesOf(s.ranMs)} min.`;
+
+export const precheckTimedOutCopy = (deadlineMs: number, standing?: PrecheckStanding): string =>
+  `The e2e run did not end within the ${minutesOf(deadlineMs)} min this turn had left (waiting for a free test slot included), so it was stopped and every process it started was closed.${standing === undefined ? "" : ` ${precheckStandingCopy(standing)}`} It does not count against this round's runs. Hand the card in: the Test stage runs them after review.`;
+
+/*
+ * Harness 2026-12-16 (AFT-521 waited four whole turns for a test slot while nothing ran): a
+ * pre-review run waits for a test slot at most `PRECHECK_SLOT_WAIT_MS`, never a whole turn. When it
+ * has to wait, the card's activity says who holds the slots; when no slot came free in time, the
+ * tool answers at once with that reason (`no-slot`), not counted against the round. While it waits,
+ * every `PRECHECK_SLOT_POLL_MS` the engine releases slots leaked by runs that are gone
+ * (`leakedSlotHolders`) and lets the line move.
+ */
+
+/** The longest a pre-review run waits for a test slot before it answers `no-slot`. */
+export const PRECHECK_SLOT_WAIT_MS = 15 * 60_000;
+/** How often a waiting pre-review run has leaked slots swept and the line moved. */
+export const PRECHECK_SLOT_POLL_MS = 30_000;
+
+/** Why no test slot is free for a pre-review run now, in words (the holders, a paused board, its App URL). */
+export const precheckSlotWhy = (p: {
+  /** `slotHolderLabel` of each holder of a test slot. */
+  readonly holders: ReadonlyArray<string>;
+  readonly limit: number;
+  /** The board holds every start for an app update (`setDispatchHold`). */
+  readonly dispatchHeld: boolean;
+  /** The label of the run serving the project's App URL, when another one does. */
+  readonly appUrlHeldBy: string | null;
+  /** Other suites waiting before it in the line. */
+  readonly ahead: number;
+}): string => {
+  const parts: string[] = [];
+  if (p.dispatchHeld) parts.push("the board holds every new start while an app update installs");
+  if (p.holders.length >= p.limit) {
+    parts.push(
+      p.holders.length === 0
+        ? `the board allows no test runs (Board → Tests: at most ${p.limit} at once)`
+        : `every test slot (${p.limit}) is held: ${p.holders.join("; ")}`,
+    );
+  }
+  if (p.appUrlHeldBy !== null) parts.push(`the project's App URL is in use by ${p.appUrlHeldBy}`);
+  if (p.ahead > 0) parts.push(`${p.ahead} other ${p.ahead === 1 ? "suite waits" : "suites wait"} before it`);
+  if (parts.length === 0) parts.push(`a test slot is free (${p.holders.length} of ${p.limit} held), its turn in line is next`);
+  return parts.join("; ");
+};
+
+/** The card's activity line when its `board_run_e2e` has to wait for a test slot. */
+export const precheckWaitingLine = (agentLabel: string, why: string, waitMs: number): string =>
+  `board_run_e2e (asked by ${agentLabel}) waits for a test slot, at most ${minutesOf(waitMs)} min: ${why}`;
+
+export const precheckNoSlotCopy = (waitMs: number, why: string): string =>
+  `No test slot came free within ${minutesOf(waitMs)} min, so the e2e run did not start (${why}). It does not count against this round's runs. Ask again later, or hand the card in: the Test stage runs them after review.`;
 
 /**
  * Why a turn's `board_run_e2e` is refused before anything runs, or null: it runs. In order: the
@@ -155,8 +224,10 @@ export const PRECHECK_FAILURES_SHOWN = 20;
 
 /** What the agent reads back: pass or fail, the failing tests with their messages, and where the report is. */
 export interface PrecheckResult {
-  readonly result: "passed" | "failed" | "incomplete" | "error" | "stopped" | "timed-out";
+  readonly result: "passed" | "failed" | "incomplete" | "error" | "stopped" | "timed-out" | "no-slot";
   readonly summary: string;
+  /** `no-slot`: who held the test slots (`precheckSlotWhy`). */
+  readonly waitingFor?: string;
   readonly passed?: number;
   readonly failed?: number;
   readonly scope?: "whole suite" | "affected tests";
@@ -217,9 +288,19 @@ export const precheckResultOf = (outcome: SuiteOutcome | null, runsLeft: number)
 };
 
 /** The tool's answer for a run stopped at its deadline (`precheckDeadlineMs`). */
-export const precheckTimedOutResult = (deadlineMs: number, runsLeft: number): PrecheckResult => ({
+export const precheckTimedOutResult = (deadlineMs: number, runsLeft: number, standing?: PrecheckStanding): PrecheckResult => ({
   result: "timed-out",
-  summary: precheckTimedOutCopy(deadlineMs),
+  summary: precheckTimedOutCopy(deadlineMs, standing),
+  ...(standing?.kind === "waiting" ? { waitingFor: standing.why } : {}),
+  runsLeftThisRound: Math.max(0, runsLeft),
+  note: NOTE,
+});
+
+/** The tool's answer when no test slot came free within `PRECHECK_SLOT_WAIT_MS` (harness 2026-12-16). */
+export const precheckNoSlotResult = (waitMs: number, why: string, runsLeft: number): PrecheckResult => ({
+  result: "no-slot",
+  summary: precheckNoSlotCopy(waitMs, why),
+  waitingFor: why,
   runsLeftThisRound: Math.max(0, runsLeft),
   note: NOTE,
 });
