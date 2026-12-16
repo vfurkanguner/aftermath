@@ -62,6 +62,7 @@ import {
   CardNotFound,
   type CardRunKind,
   type RateLimitStatus,
+  type BoardCard,
   type TurnFailureReason,
   type WatchdogLimits,
   E2E_FOLDER_OUTSIDE_COPY,
@@ -217,6 +218,7 @@ import {
   retryWaiting,
   runColumn,
 } from "./retry.js";
+import { accountWideWindow, observedAccountLimits, queuedAgentWhy } from "./account-limits.js";
 import { type PowerWindow, restartKind, resumeOnBoot, retriesToWake, wakeRetryNotBefore } from "./resume.js";
 import {
   earlierWatchdogHit,
@@ -1081,11 +1083,11 @@ export interface KanbanEngineShape {
    * account needs login (T9 M1; the board shows it as `BoardCard.waitingFor`); `test-run` for a
    * test run while another test run of its project runs; `retry` (C1 §2) for a retry waiting for
    * its `not_before` (`retryAtOf`); `rate-limit` (C1 §3) while its account is rate limited
-   * (`retryAtOf` says until when).
+   * (`retryAtOf` says until when). AFT-527: a queued agent run always has a reason
+   * (`queuedAgentWhy`): `dispatch-hold` (the release update's hold), `thread-busy` (its chat runs a
+   * turn), `agent-slot` (every agent slot taken), else `dispatcher` (nothing holds it).
    */
-  readonly waitingForOf: (
-    cardId: string,
-  ) => "account-login" | "test-run" | "app-url" | "agent-slot" | "retry" | "rate-limit" | "whole-suite" | null;
+  readonly waitingForOf: (cardId: string) => BoardCard["waitingFor"];
   /** C1 §2/§3: when the card's queued retry, or its account's rate limit, lets it start (ISO); else null. */
   readonly retryAtOf: (cardId: string) => string | null;
   /**
@@ -2292,12 +2294,21 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const limitedUntil = new Map<string, number>();
     /** C1 §3: the reset a rate-limit failure of the account found (null: unknown), for its requeue. */
     const limitResets = new Map<string, number | null>();
+    /**
+     * AFT-527: the limits the rate-limit windows show now (`observedAccountLimits`), replaced by
+     * every read (`setObservedLimits`): a window a later usage check reports allowed lifts its
+     * account's limit. `limitedUntil` keeps only what a run's own rate-limit failure found.
+     */
+    const observedLimits = new Map<string, number>();
     const accountLimitedUntil = (accountId: string, nowMs = Date.now()): number | null => {
-      const until = limitedUntil.get(accountId);
-      if (until === undefined) return null;
-      if (until > nowMs) return until;
-      limitedUntil.delete(accountId);
-      return null;
+      let until = limitedUntil.get(accountId) ?? null;
+      if (until !== null && until <= nowMs) {
+        limitedUntil.delete(accountId);
+        until = null;
+      }
+      const observed = observedLimits.get(accountId);
+      if (observed !== undefined && observed > nowMs && (until === null || observed > until)) until = observed;
+      return until;
     };
     /**
      * Queued runs of an account that needs login or is rate limited wait (T9 M1, C1 §3); a
@@ -2370,6 +2381,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /** The release update's hold (`setDispatchHold`): no slot is free while it is on. */
     let dispatchHeld = false;
     const slotFree = (except?: LiveRun) => !dispatchHeld && usedSlots() + queuedIdle(except) < maxRunning;
+    /** AFT-527 (review): queued agent runs the last promotion left out (card not in the run's column). */
+    const promoteSkipped = new Set<string>();
+    /** AFT-527: what holds a queued agent run, in the order `promoteQueue` checks it. */
+    const queuedWhy = (run: LiveRun) =>
+      queuedAgentWhy({
+        cardMoved: promoteSkipped.has(run.id),
+        retryWaiting: retryWaiting(run.notBeforeMs, Date.now()),
+        needsLogin: accountNeedsLogin(run.accountId),
+        limited: runLimited(run),
+        dispatchHeld,
+        threadBusy: !threadIdle(run.threadId),
+        agentSlotFree: usedSlots() < maxRunning,
+      });
     const liveRunCount = () => {
       let live = stopping.size + externalSlots.size;
       for (const run of runs.values()) if (run.phase !== "queued") live += 1;
@@ -2555,7 +2579,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     : Effect.succeed<ReadonlyArray<RateLimitStatus>>([]),
                 ),
               );
-        const limit = accountRateLimit(limits, nowMs);
+        // AFT-527 (review): a model's own window never makes a failure the whole account's rate
+        // limit (its reset would hold every run of the account); the CLI's text still may.
+        const limit = accountRateLimit(
+          limits.filter((l) => accountWideWindow(l.window)),
+          nowMs,
+        );
         const cls = classifyFailure(text, reason, limit, nowMs);
         if (cls === "rate-limit" && accountId !== null) {
           // C1 §3: the status's future reset, else the CLI's "resets 12:40am (Europe/Istanbul)".
@@ -2576,15 +2605,52 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const noteLimited = (accountId: string, untilMs: number): Effect.Effect<void> =>
       Effect.suspend(() => {
         const nowMs = Date.now();
-        if (untilMs <= nowMs || untilMs <= (accountLimitedUntil(accountId, nowMs) ?? 0)) return Effect.void;
+        // Compared with the failures' own limit only: a window's limit is lifted apart (AFT-527).
+        const held = limitedUntil.get(accountId);
+        if (untilMs <= nowMs || (held !== undefined && untilMs <= held)) return Effect.void;
         limitedUntil.set(accountId, untilMs);
-        return Effect.sleep(Duration.millis(untilMs - nowMs + TIMER_MARGIN_MS)).pipe(
-          Effect.andThen(PubSub.publish(signals, ALL_PROJECTS)),
-          Effect.andThen(Effect.suspend(() => promote)),
-          Effect.forkIn(scope),
-          Effect.asVoid,
+        return promoteAt(untilMs, nowMs);
+      });
+    /** A timer that tells the boards and promotes the queue once `untilMs` has passed. */
+    const promoteAt = (untilMs: number, nowMs: number): Effect.Effect<void> =>
+      Effect.sleep(Duration.millis(untilMs - nowMs + TIMER_MARGIN_MS)).pipe(
+        Effect.andThen(PubSub.publish(signals, ALL_PROJECTS)),
+        Effect.andThen(Effect.suspend(() => promote)),
+        Effect.forkIn(scope),
+        Effect.asVoid,
+      );
+    /**
+     * AFT-527: the account limits the rate-limit windows show now replace the ones read before (a
+     * window since reported allowed lifts its account at once, not at its old reset). A new or later
+     * reset gets its own timer. The caller promotes when a limit was lifted. A failed read changes
+     * nothing (`null`). True when any account's limit was lifted or shortened.
+     */
+    const setObservedLimits = (next: ReadonlyMap<string, number> | null): Effect.Effect<boolean> =>
+      Effect.suspend(() => {
+        if (next === null) return Effect.succeed(false);
+        const nowMs = Date.now();
+        let lifted = false;
+        const timers: number[] = [];
+        for (const [accountId, until] of observedLimits) {
+          const now = next.get(accountId);
+          if (until > nowMs && (now === undefined || now < until)) lifted = true;
+        }
+        for (const [accountId, until] of next) if ((observedLimits.get(accountId) ?? 0) < until) timers.push(until);
+        observedLimits.clear();
+        for (const [accountId, until] of next) observedLimits.set(accountId, until);
+        // A lifted limit changes what the boards' queued cards wait for.
+        return Effect.forEach(timers, (until) => promoteAt(until, nowMs), { discard: true }).pipe(
+          Effect.andThen(lifted ? PubSub.publish(signals, ALL_PROJECTS) : Effect.void),
+          Effect.as(lifted),
         );
       });
+    /** The windows' account limits, read now (`null`: unreadable, keep what is held). */
+    const readObservedLimits = (nowMs: number) =>
+      Usage.rateLimits().pipe(
+        withDb,
+        Effect.map((limits): ReadonlyMap<string, number> | null => observedAccountLimits(limits, nowMs)),
+        Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(null))),
+      );
     /** Suite (e2e command) results and gate stops are never retried (C1 §2): always permanent. */
     const NOT_RETRIED: FailureClass = "permanent";
 
@@ -4915,9 +4981,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (redTestQueued) grantMainWaiting();
           return;
         }
+        // AFT-527: a queued run's account limit is what the windows say now, not what an earlier
+        // read held (a usage check that reported the window allowed since lifts it here).
+        yield* setObservedLimits(yield* readObservedLimits(Date.now()));
         const order = yield* CardRuns.live().pipe(withDb);
         const queues = new Map<string, LiveRun[]>();
         const tests = new Map<string, LiveRun[]>();
+        // AFT-527 (review): the queued agent runs this pass leaves out (no live row, or their card
+        // is not in their run's column) wait as `card-moved`, never as `dispatcher`.
+        promoteSkipped.clear();
+        const placed = new Set<string>();
         for (const row of order) {
           const run = runs.get(row.id);
           if (run === undefined) continue;
@@ -4932,9 +5005,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // other agent run in In Progress. All go through the agent queue (a set-up is no test:
           // one-per-project does not apply).
           if (row.column !== (run.kind === "setup" ? "test" : run.kind === "review" ? "review" : "in_progress")) continue;
+          placed.add(run.id);
           const list = queues.get(row.projectId) ?? [];
           list.push(run);
           queues.set(row.projectId, list);
+        }
+        for (const run of runs.values()) {
+          if (run.kind !== "test" && run.phase === "queued" && !placed.has(run.id)) promoteSkipped.add(run.id);
         }
         // Card fields: the test queue serves higher priority first, then the oldest request.
         const priorityOfRun = new Map<string, number>();
@@ -5096,19 +5173,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /** Account blocks: needs login (memory), or a rejected rate limit until a future `resetsAt` (DB). */
     const accountBlocks = (nowMs: number) =>
       Effect.gen(function* () {
-        const limits = yield* Usage.rateLimits().pipe(
-          withDb,
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed<ReadonlyArray<RateLimitStatus>>([]),
-          ),
-        );
-        for (const limit of limits) {
-          if (limit.status !== "rejected" || limit.resetsAt === null) continue;
-          const resets = Date.parse(limit.resetsAt);
-          if (Number.isNaN(resets) || resets <= nowMs) continue;
-          // C1 §3: queued runs of the account wait for the same reset (`accountBlocked`).
-          yield* noteLimited(limit.accountId, resets);
-        }
+        // C1 §3: queued runs of the account wait for the same reset (`accountBlocked`). AFT-527: the
+        // windows read now replace the limits read before, so a window reported allowed since lifts.
+        if (yield* setObservedLimits(yield* readObservedLimits(nowMs))) yield* Effect.forkIn(promoteQueue, scope);
         return (accountId: string): AccountBlock | null => {
           if (accountNeedsLogin(accountId)) return { kind: "login" };
           const until = accountLimitedUntil(accountId, nowMs);
@@ -7479,8 +7546,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           Effect.suspend(() => {
             const live = liveRunOf(cardId);
             const nowMs = Date.now();
-            if (live === undefined || runs.get(live.id) !== live || !pausedRun(live, nowMs)) return Effect.succeed(false);
-            return releasePaused(live, nowMs);
+            if (live === undefined || runs.get(live.id) !== live || live.phase !== "queued") return Effect.succeed(false);
+            if (pausedRun(live, nowMs)) return releasePaused(live, nowMs);
+            // AFT-527: a queued agent run nothing holds (no promotion picked it up): the promotion
+            // below starts it.
+            return Effect.succeed(live.kind !== "test" && queuedWhy(live) === "dispatcher");
           }),
         );
         if (released) {
@@ -8451,6 +8521,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* stopOverdueTest(run, limits);
         }
       }
+      // AFT-527: a queued agent run nothing holds (a slot freed on a path that promoted nothing),
+      // or one an account limit holds (a usage check may have reported its window allowed since:
+      // the promotion reads the windows again), is promoted at the tick.
+      const stuck = [...runs.values()].some((r) => {
+        if (r.kind === "test" || r.phase !== "queued") return false;
+        const why = queuedWhy(r);
+        return why === "dispatcher" || why === "rate-limit";
+      });
+      if (stuck) yield* promoteQueue;
     });
     /**
      * Harness 2026-12-13: a test run `testRunOverdue` stopped outright: its turn (if any) is
@@ -8534,8 +8613,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             agentSlotFree: !dispatchHeld && usedSlots() < maxRunning,
           });
         }
-        if (accountNeedsLogin(run.accountId)) return "account-login";
-        return runLimited(run) ? "rate-limit" : null;
+        // AFT-527: a queued agent run always says what holds it ("dispatcher": nothing does).
+        return queuedWhy(run);
       },
       retryAtOf: (cardId) => {
         const run = liveRunOf(cardId);
