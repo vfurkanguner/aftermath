@@ -5,8 +5,10 @@
  * owner relies on, against the real module and, where the Mac has one, the real Docker:
  * - the two reporting cards' changes call for their checks (the release-identity card's Xcode
  *   project: the simulator build; the own-server CLI card's CLI and smoke script: the Docker smoke);
- * - a smoke stopped by its time limit, holding a container, a volume and an image of its run's own
- *   names, leaves none of them behind;
+ * - a broken iPhone build fails the card even with a CoreSimulator or plugin-server line in its
+ *   output, unless the suite really runs in a seatbelt (probed on this machine);
+ * - a smoke stopped by its time limit, holding a container, volumes (the CLI stage's `-cli` one
+ *   too) and an image of its run's own names, leaves none of them behind;
  * - after this run's own smoke check (it runs before the tests when smoke.sh or the CLI changed; the
  *   board names its runs in `AFTERMATH_E2E_SMOKE_RUNS`), no `aftermath-host:smoke-<run>*` image and
  *   no `aftermath-smoke-<run>*` container or volume of those runs is left.
@@ -40,8 +42,12 @@ type OutsideChecks = {
   outsideChecksFor: (paths: string[]) => Array<{ check: Check; because: string[] }>;
   smokeNames: (runId: string) => { IMAGE: string; SMOKE_NAME: string; SMOKE_VOLUME: string };
   runOutsideCheck: (check: Check, opts: { root: string; available?: () => boolean; runId?: string; killGraceMs?: number; drainMs?: number }) => Promise<Outcome>;
-  outsideCheckResult: (check: Check, outcome: Outcome) => { status: string; attempts: Array<{ error?: { message: string } }> };
+  outsideCheckResult: (check: Check, outcome: Outcome & { sandboxed?: boolean }) => { status: string; attempts: Array<{ error?: { message: string } }> };
   toolAvailable: (needs: string) => boolean;
+  runsSandboxed: () => boolean;
+  SANDBOX_BLOCKED_REASON: string;
+  OUTSIDE_CHECKS_ENV: string;
+  SMOKE_RUNS_ENV: string;
 };
 
 const load = async (): Promise<OutsideChecks> =>
@@ -98,6 +104,52 @@ test("outside-checks-the-reporting-cards-changes-get-their-checks", async () => 
   expect(env).toEqual(m.smokeNames("1-a"));
 });
 
+test("outside-checks-a-broken-ios-build-fails-unless-the-suite-runs-sandboxed", async () => {
+  // Review: a broken compile printed beside CoreSimulator's "connection became invalid" (Xcode
+  // prints it after an update, nothing sandboxed) was listed as "the sandbox blocked it" and never
+  // counted, so the card passed with a broken iPhone build.
+  const m = await load();
+  const build = m.OUTSIDE_CHECKS.find((c) => c.id === "ios-simulator-build") as Check;
+  expect(build).toBeDefined();
+  const output = [
+    "Aftermath/BoardView.swift:12:5: error: cannot find 'Foo' in scope",
+    "CoreSimulatorService connection became invalid.  Simulator services will no longer be available.",
+    "** BUILD FAILED **",
+  ].join("\n");
+  // The machine this suite runs on, probed for real: the board runs it outside the sandbox.
+  const sandboxed = m.runsSandboxed();
+  test.skip(sandboxed, "this suite runs in a seatbelt (the board runs it outside one)");
+  const failed = m.outsideCheckResult(build, { exit: 65, output, sandboxed });
+  expect(failed.status).toBe("failed");
+  expect(failed.attempts[0]?.error?.message).toContain("cannot find 'Foo' in scope");
+  expect(failed.attempts[0]?.error?.message).not.toContain(m.SANDBOX_BLOCKED_REASON);
+  // A broken macro (plugin server) and a user outside the docker group fail too.
+  expect(m.outsideCheckResult(build, { exit: 1, output: "swift-plugin-server produced malformed response", sandboxed }).status).toBe("failed");
+  const smoke = m.OUTSIDE_CHECKS.find((c) => c.id === "cloud-host-smoke") as Check;
+  expect(m.outsideCheckResult(smoke, { exit: 1, output: "permission denied while trying to connect to the Docker daemon socket", sandboxed }).status).toBe("failed");
+  // The seatbelt's own refusal still says the sandbox blocked it, and is listed, not counted.
+  const refused = m.outsideCheckResult(build, { exit: 74, output: "sandbox-exec: sandbox_apply: Operation not permitted", sandboxed });
+  expect(refused.status).toBe("skipped");
+  expect(refused.attempts[0]?.error?.message).toContain(m.SANDBOX_BLOCKED_REASON);
+  // In a sandboxed suite the same CoreSimulator output proves nothing about the change.
+  expect(m.outsideCheckResult(build, { exit: 65, output, sandboxed: true }).status).toBe("skipped");
+});
+
+test("outside-checks-the-board-names-its-checks-to-the-suite", async () => {
+  // The iPhone build test below and the leftovers test read these names: the board sets them.
+  const m = await load();
+  expect(m.OUTSIDE_CHECKS_ENV).toBe("AFTERMATH_E2E_OUTSIDE_CHECKS");
+  expect(m.SMOKE_RUNS_ENV).toBe("AFTERMATH_E2E_SMOKE_RUNS");
+  const runner = readFileSync(join(repoRoot, "scripts/board-e2e.mjs"), "utf8");
+  expect(runner).toContain("process.env[OUTSIDE_CHECKS_ENV] = outsideChecks.map(({ check }) => check.id).join(\",\")");
+  // The checks' own time goes in the report, so the whole-suite history leaves it out.
+  expect(runner).toContain("translated.doc.run.outsideChecksMs = outsideChecksMs");
+  // A board run of this spec: the env lists only known check ids.
+  const planned = (process.env.AFTERMATH_E2E_OUTSIDE_CHECKS ?? "").split(",").filter((id) => id !== "");
+  const known = m.OUTSIDE_CHECKS.map((c) => c.id);
+  for (const id of planned) expect(known).toContain(id);
+});
+
 test("outside-checks-a-stopped-smoke-leaves-no-container-volume-or-image", async () => {
   test.skip(!dockerAnswers(), "Docker does not answer here (no daemon, or the suite runs in a sandbox)");
   // Any local image stands in for the smoke's build: tagged with the run's name, never pulled.
@@ -116,6 +168,8 @@ test("outside-checks-a-stopped-smoke-leaves-no-container-volume-or-image", async
     `docker tag ${base} "$IMAGE"`,
     `docker tag ${base} "$IMAGE-build"`,
     'docker volume create "$SMOKE_VOLUME" >/dev/null',
+    // smoke.sh's CLI stage: its own `$VOLUME-cli`, removed only by a trap a SIGKILL never reaches.
+    'docker volume create "$SMOKE_VOLUME-cli" >/dev/null',
     // Created, never started: `true` only so an image without a CMD is accepted.
     'docker create --name "$SMOKE_NAME" -v "$SMOKE_VOLUME:/data" "$IMAGE" true >/dev/null',
     'docker create "$IMAGE-build" true >/dev/null',
@@ -133,7 +187,8 @@ test("outside-checks-a-stopped-smoke-leaves-no-container-volume-or-image", async
   const left = smokeLeftovers(null);
   expect(left.images.filter((i) => i.includes(runId)), "the run's image tags").toEqual([]);
   expect(left.containers.filter((n) => n.includes(runId)), "the run's container").toEqual([]);
-  expect(left.volumes.filter((n) => n.includes(runId)), "the run's volume").toEqual([]);
+  expect(left.volumes.filter((n) => n.includes(runId)), "the run's volumes (the CLI stage's -cli one too)").toEqual([]);
+  expect(docker(["volume", "inspect", `${names.SMOKE_VOLUME}-cli`]).status, "the CLI stage's volume").not.toBe(0);
   expect(lines(docker(["ps", "-aq", "--filter", `ancestor=${names.IMAGE}-build`]).stdout), "the build image's containers").toEqual([]);
   // The base image itself is untouched: only the run's tags were removed.
   expect(docker(["image", "inspect", base]).status).toBe(0);
