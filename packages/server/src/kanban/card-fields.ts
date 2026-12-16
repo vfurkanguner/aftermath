@@ -236,6 +236,23 @@ export const testStageBugProof = (p: {
   };
 };
 
+/**
+ * Follow-up 2026-12-16: the activity line of a bug card that passed its Test stage and goes on to
+ * Merge or Done with no regression test recorded (the Test stage could not record its proof: its
+ * change could not be read, or the card is no longer its project's "main is red" card).
+ */
+export const BUG_PROOF_MISSING_AT_DONE_LINE =
+  "No regression test recorded: this bug card passed its Test stage, but no proof was written for it. Record one with board_record_bug_test, or check the fix before relying on it.";
+
+/** Whether a passed Test run's card goes on with that line: a bug with no proof, stored or written by this run. */
+export const bugProofMissingAtDone = (p: {
+  readonly type: CardType | null;
+  /** The card's stored proof when the run ended. */
+  readonly proof: BugProof | null;
+  /** This run recorded the proof (`testStageBugProof`). */
+  readonly written: boolean;
+}): boolean => p.type === "bug" && p.proof === null && !p.written;
+
 /** A stored `cards.bug_proof` (JSON `BugProof`), or null when absent or not one. */
 export const parseStoredBugProof = (json: string | null): BugProof | null => {
   if (json === null) return null;
