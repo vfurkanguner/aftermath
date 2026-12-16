@@ -104,6 +104,12 @@ const REPLY_PREFIX = "You said:";
 const REPLY_MARK = "from the simulator";
 /** `tools.json`: asks to run Bash `pnpm test` (an approval in an ask thread). */
 const TOOLS_TEXT = "tools please";
+/**
+ * What the host stored, as the test typed it. The simulator's keyboard capitalizes a message's
+ * first letter ("Echo from the simulator"), as it does for anyone typing; the agent still reads the
+ * same command (the fixtures' folder is case-insensitive), so only the first letter's case is set aside.
+ */
+const asTyped = (text: unknown): string => (typeof text === "string" && text.length > 0 ? text.charAt(0).toLowerCase() + text.slice(1) : String(text));
 /** New chat (spec §12): the first message, the thread's title (one line, under 60 characters). */
 const NEW_CHAT_TEXT = "echo new chat from the simulator";
 const NEW_CHAT_MARK = "new chat from the simulator";
@@ -411,7 +417,7 @@ test("ios-sim-steer", async () => {
   await phone.says("sent");
   let sent: ReturnType<typeof userMessages>[number] | undefined;
   await expect
-    .poll(() => (sent = userMessages().find((e) => e.body.text === SEND_TEXT)) !== undefined, { timeout: UI_MS, message: "the phone's message reached the host's thread" })
+    .poll(() => (sent = userMessages().find((e) => asTyped(e.body.text) === SEND_TEXT)) !== undefined, { timeout: UI_MS, message: "the phone's message reached the host's thread" })
     .toBe(true);
   expect((await waitTurnEnd(a.dataDir, thread.id, sent!.turnId, TURN_MS)).type).toBe("turn-completed");
   simShot("sent");
@@ -427,7 +433,7 @@ test("ios-sim-steer", async () => {
   await expect
     .poll(() => storedEvents(a.dataDir, thread.id).find((e) => e.type === "approval-resolved")?.body, { timeout: UI_MS })
     .toMatchObject({ requestId: asked!.body.requestId, decision: "approve" });
-  expect(userMessages().map((e) => e.body.text)).toEqual([OPENER, SEND_TEXT, TOOLS_TEXT]);
+  expect(userMessages().map((e) => asTyped(e.body.text))).toEqual([OPENER, SEND_TEXT, TOOLS_TEXT]);
   await waitTurnEnd(a.dataDir, thread.id, asked!.turnId, TURN_MS);
   await screenshot(a.page, t, "a-after");
 });
@@ -520,11 +526,11 @@ test("ios-sim-new-chat", async () => {
 
   // The thread the phone made: in this project, titled by its message, run on the Mac's defaults.
   type MadeThread = { id: string; title: string; projectId: string; permissionMode: string };
-  const made = ((await workspace(a.page)).projects.flatMap((p) => p.threads) as unknown as MadeThread[]).find((x) => x.title === NEW_CHAT_TEXT);
+  const made = ((await workspace(a.page)).projects.flatMap((p) => p.threads) as unknown as MadeThread[]).find((x) => asTyped(x.title) === NEW_CHAT_TEXT);
   expect(made, "the phone's new chat is in the host's workspace").toBeDefined();
   expect(made).toMatchObject({ projectId, permissionMode: "auto" });
   const userMessages = storedEvents(a.dataDir, made!.id).filter((e) => e.type === "user-message");
-  expect(userMessages.map((e) => e.body.text)).toEqual([NEW_CHAT_TEXT]);
+  expect(userMessages.map((e) => asTyped(e.body.text))).toEqual([NEW_CHAT_TEXT]);
   expect((await waitTurnEnd(a.dataDir, made!.id, userMessages[0]!.turnId, TURN_MS)).type).toBe("turn-completed");
   // And on the Mac: its sidebar lists it.
   await expect(a.page.locator(`[data-testid="thread-row"][data-thread-id="${made!.id}"]`)).toBeVisible({ timeout: UI_MS });
@@ -825,9 +831,9 @@ test("ios-sim-queue-snapshots", async () => {
   await phone.says("done");
   await phone.passed();
   // Removed while paused: the queued words never became a message of the thread.
-  const texts = storedEvents(a.dataDir, thread.id).filter((e) => e.type === "user-message").map((e) => e.body.text);
-  expect(texts, "the removed message was never sent").not.toContain(QUEUE_TEXT);
-  expect(texts, "the draft stays a draft").not.toContain(DRAFT_TEXT);
+  const texts = storedEvents(a.dataDir, thread.id).filter((e) => e.type === "user-message").map((e) => asTyped(e.body.text));
+  expect(texts, "the removed message was never sent").not.toContain(asTyped(QUEUE_TEXT));
+  expect(texts, "the draft stays a draft").not.toContain(asTyped(DRAFT_TEXT));
   await pairWithDesign(t, { queue: "Queue" });
 });
 
@@ -860,7 +866,8 @@ test("ios-sim-noise-sniffer", async () => {
   // The registration is the phone's only signed plaintext request.
   expect(signedPlain).toEqual(["POST /noise-key HTTP/1.1"]);
   expect(noiseConns.length).toBeGreaterThan(3);
-  const markers = [SEND_TEXT, NEW_CHAT_TEXT, TOOLS_TEXT, "aftermath-sig", "Aftermath-Sig", "/rpc", "SubscribeThread", "HTTP/1.1"];
+  // Typed texts without their first letter (the keyboard may capitalize it).
+  const markers = [SEND_TEXT.slice(1), NEW_CHAT_TEXT.slice(1), TOOLS_TEXT.slice(1), "aftermath-sig", "Aftermath-Sig", "/rpc", "SubscribeThread", "HTTP/1.1"];
   for (const conn of noiseConns) {
     const bytes = wire.get(conn)!;
     for (const m of markers) {
