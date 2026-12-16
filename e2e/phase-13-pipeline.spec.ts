@@ -2325,6 +2325,47 @@ test("rate-limit-pauses-until-reset", async () => {
   });
 });
 
+// ------------------------------------------------------------ AFT-527: a queued run starts once a slot frees
+
+/** `WAITING_FOR_AGENT_SLOT_COPY`: a queued agent run behind full slots. */
+const WAITING_FOR_AGENT_SLOT_COPY = "Waiting for an agent slot";
+
+// How it could fail (AFT-527, 2026-12-16: two queued runs sat for over an hour with free slots): the
+// queued card shows no reason (only "Queued"); "Resume now" on a run that only waits for a slot
+// answers resumed and claims nothing, or starts it past `maxRunning`; or the run is never picked
+// again once the slot frees.
+test("queued-run-starts-when-slot-frees", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setWindowSize(e, WINDOW_WIDE);
+  await setBoardSettings(e.page, { maxRunning: 1 });
+  const hang = await rpcCard(e.page, e.projectId, "hang slot holder");
+  await rpcMove(e.page, hang.id, "in_progress", 0);
+  await waitRuns(e, hang.id, ["first:running"], PIPELINE_MS);
+  const title = "pipe-silent behind the slot";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 1);
+  await waitRuns(e, c.id, ["first:queued"], PIPELINE_MS);
+  // The queued card says what it waits for.
+  const waiting = card(e.page, title).getByTestId("card-waiting-for");
+  await expect(waiting).toHaveAttribute("data-kind", "agent-slot", { timeout: UI_MS });
+  await expect(waiting).toHaveText(WAITING_FOR_AGENT_SLOT_COPY);
+  await screenshot(e.page, "queued-run-starts-when-slot-frees", "waiting");
+  // "Resume now" cannot start a run that only waits for a slot: nothing changes.
+  expect((await rawRpc(e.page, "ResumeCardNow", { cardId: c.id })).ok).toBe(true);
+  await sleep(1_000);
+  expect(await runsOf(e, c.id)).toEqual(["first:queued"]);
+  expect((await runsOf(e, hang.id))[0]).toBe("first:running");
+  // The slot frees: the queued run starts, with no other trigger.
+  expect((await rawRpc(e.page, "StopCard", { cardId: hang.id })).ok).toBe(true);
+  await expect
+    .poll(async () => (await runsOf(e, c.id))[0], { timeout: PIPELINE_MS, ...POLL })
+    .not.toBe("first:queued");
+  await expect(card(e.page, title).getByTestId("card-waiting-for")).toHaveCount(0, { timeout: UI_MS });
+  await screenshot(e.page, "queued-run-starts-when-slot-frees", "started");
+  evidence("queued-run-starts-when-slot-frees", { cardId: c.id, runs: await runsOf(e, c.id), hangRuns: await runsOf(e, hang.id) });
+});
+
 // ------------------------------------------------------------ C1 §4: the watchdog stops hung turns
 
 /** Test-sized watchdog: idle after this (ticks at a quarter of it), retries after `RETRY_DELAY_MS`. */
