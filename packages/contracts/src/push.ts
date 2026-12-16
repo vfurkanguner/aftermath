@@ -58,7 +58,7 @@ export const PUSH_PREFS_DEFAULT: PushPrefs = { approvals: true, turns: true, car
 
 /** What the phone's settings and the host's own Settings show about push on this host. */
 export const ApnsStatus = Schema.Struct({
-  /** A key is set: the host sends. */
+  /** The host sends: a key is set, or it is signed in and pushes through the Worker (`relay`). */
   configured: Schema.Boolean,
   keyId: Schema.NullOr(Schema.String),
   teamId: Schema.NullOr(Schema.String),
@@ -66,6 +66,8 @@ export const ApnsStatus = Schema.Struct({
   bundleId: Schema.String,
   /** The host's own Settings only: phones registered for push (never their tokens). */
   registered: Schema.Number,
+  /** Signed in to an account: pushes go through the account's auth Worker (no key needed here). */
+  relay: Schema.optional(Schema.Boolean),
 });
 export type ApnsStatus = typeof ApnsStatus.Type;
 
