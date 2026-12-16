@@ -316,6 +316,10 @@ final class PhoneFlows: XCTestCase {
             XCTAssertTrue(hosts.waitForExistence(timeout: uiWait), "the Macs tab shows")
             hosts.tap()
             XCTAssertTrue(element("add-mac").waitForExistence(timeout: uiWait), "the hosts list shows")
+            // Calm redesign 3: the Mac card's StatePill and its Encrypted pill (read by label: the
+            // card's button may merge them into its own).
+            XCTAssertTrue(text(containing: "Connected").waitForExistence(timeout: uiWait), "the Mac card's pill says Connected")
+            XCTAssertTrue(text(containing: "Encrypted").waitForExistence(timeout: uiWait), "the Mac card shows the Encrypted pill")
             try await shot("hosts-\(name)")
         }
         XCUIDevice.shared.appearance = .light
@@ -336,6 +340,12 @@ final class PhoneFlows: XCTestCase {
             app.launch()
             XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
             try await Task.sleep(for: .seconds(2))
+            // Calm redesign 3: the Chats list with rows waiting on the phone, each with its warning
+            // dot ("Waiting for approval"), shot beside iOS-Chats.png.
+            for threadId in [tool, question, plan] {
+                XCTAssertTrue(waitingMark(on: element("thread-\(threadId)")), "thread \(threadId)'s row shows it waits for approval")
+            }
+            try await shot("chats-waiting-\(name)")
             for (threadId, screen, ready) in screens {
                 try openThread(threadId)
                 XCTAssertTrue(element(ready).waitForExistence(timeout: uiWait), "the \(screen) card offers \(ready)")
@@ -391,6 +401,19 @@ final class PhoneFlows: XCTestCase {
         sendBack.tap()
         XCTAssertTrue(waitGone(sendBack, timeout: uiWait), "a sent-back plan no longer offers its buttons")
         try await rig.say("done")
+    }
+
+    /// A thread row's status mark for a thread waiting on the phone: the warning dot's VoiceOver
+    /// label, read on the row (a button merges its children's labels) or on the dot inside it.
+    private func waitingMark(on row: XCUIElement) -> Bool {
+        guard row.waitForExistence(timeout: uiWait) else { return false }
+        let deadline = Date().addingTimeInterval(uiWait)
+        while Date() < deadline {
+            if row.label.contains("Waiting for approval") { return true }
+            if row.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Waiting for approval")).firstMatch.exists { return true }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return false
     }
 
     /// Opens a thread waiting on the phone, taps one of its card's actions, and waits for the
