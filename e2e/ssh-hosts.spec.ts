@@ -293,7 +293,23 @@ test("ssh-hosts-connect-signed-in-and-run-a-chat", async () => {
         db.close();
       }
     };
-    await expect.poll(completed, { timeout: CONNECT_MS }).toBe(1);
+    const seen = (): string => {
+      const db = new DatabaseSync(remoteDb, { readOnly: true });
+      try {
+        const rows = db.prepare("SELECT type, substr(body, 1, 300) AS p FROM messages WHERE thread_id = ? ORDER BY seq").all(threadId) as { type: string; p: string }[];
+        return rows.map((r) => `${r.type}: ${r.p}`).join("\n");
+      } catch (e) {
+        return String(e);
+      } finally {
+        db.close();
+      }
+    };
+    await expect
+      .poll(completed, { timeout: CONNECT_MS })
+      .toBe(1)
+      .catch((e: unknown) => {
+        throw new Error(`${String(e)}\nremote thread messages:\n${seen()}\nremote server log:\n${readFileSafe(join(root, "remote", "box", ".aftermath", "run", "server.log")).slice(-3000)}`);
+      });
   } finally {
     s.close();
   }
