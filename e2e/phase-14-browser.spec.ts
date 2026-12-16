@@ -20,6 +20,10 @@ import { makeGitRepo } from "./helpers/project";
  *    outline (`browser_snapshot`, marked untrusted, with refs), then reads the console, clicks the
  *    button and types into the field by ref (the fixture server sees both); the chat got a Browser
  *    tab in the background; `browser_screenshot` hands the agent a PNG.
+ *  - browser-open-reveals-panel (card AFT-548): `browser_open` opens the closed column on the
+ *    chat's Browser tab, switches to it from a Terminal tab; `show: false` leaves the column
+ *    alone; run while the owner is in another chat, only a hint shows: on the owner's toggle
+ *    naming the agent's chat, then on the agent's chat's own toggle.
  *  - browser-agent-chooses-select (card 2026-12-16): `browser_select` chooses a native select's
  *    option by label and an <optgroup>'d one by value; the page's input and change listeners fire
  *    (its form error clears) and `browser_snapshot` shows the chosen values.
@@ -316,6 +320,74 @@ test("browser-agent-drives-page", async () => {
   expect(existsSync(join(repo, "browser-shot.png")), "the screenshot reached the agent as an image").toBe(true);
   const png = readFileSync(join(repo, "browser-shot.png"));
   expect(png.subarray(1, 4).toString("ascii")).toBe("PNG");
+});
+
+/** Whether the side column is open. */
+const columnOpen = async (page: Page): Promise<boolean> => (await page.getByTestId("side-panel").getAttribute("data-open")) === "true";
+
+const closeColumn = async (page: Page): Promise<void> => {
+  if (await columnOpen(page)) await page.getByTestId("toggle-side-panel").click();
+  await expect.poll(() => columnOpen(page), { timeout: UI_MS }).toBe(false);
+};
+
+/** The kind of the column's selected tab. */
+const selectedKind = async (page: Page): Promise<string | null> => (await sideTabsOf(page)).find((t) => t.selected)?.kind ?? null;
+
+test("browser-open-reveals-panel", async () => {
+  // Card AFT-548: on 2026-12-16 browser_open put a sign-in page in a Browser tab the owner could
+  // not see (the column closed). Now the column opens on that tab; show: false leaves it alone; in
+  // another chat only a hint shows.
+  const { launched, page, projectId } = await setup();
+  const thread = await threadOf(page, projectId, "Browser reveal");
+  await openThreadPanel(page, thread);
+  await closeColumn(page);
+
+  // Closed column: browser_open opens it on the Browser tab with the page.
+  const opened = await turn(launched, thread.id, `bonly ${siteUrl("/")}`);
+  expect(opened[0]!.isError, opened[0]!.output).toBe(false);
+  await expect.poll(() => columnOpen(page), { timeout: UI_MS }).toBe(true);
+  await expect.poll(() => selectedKind(page), { timeout: UI_MS }).toBe("browser");
+  await expect(page.getByTestId("browser-title")).toHaveText("Browser fixture", { timeout: UI_MS });
+  await screenshot(page, "browser-open-reveals-panel", "closed-opened");
+
+  // Open on another tab (a Terminal): browser_open switches back to Browser.
+  await page.getByTestId("side-new-tab").click();
+  await page.locator('[data-testid="side-kind-card"][data-kind="terminal"]').click();
+  await expect.poll(() => selectedKind(page), { timeout: UI_MS }).toBe("terminal");
+  await turn(launched, thread.id, `bonly ${siteUrl("/second")}`);
+  await expect.poll(() => selectedKind(page), { timeout: UI_MS }).toBe("browser");
+  await expect(page.getByTestId("browser-title")).toHaveText("Second", { timeout: UI_MS });
+  expect(await columnOpen(page)).toBe(true);
+
+  // show: false: the page loads, the panel stays as it is (closed here).
+  await closeColumn(page);
+  hits.length = 0;
+  const quiet = await turn(launched, thread.id, `bquiet ${siteUrl("/")}`);
+  expect(quiet[0]!.isError, quiet[0]!.output).toBe(false);
+  expect(hits).toContain("/");
+  await page.waitForTimeout(2_000);
+  expect(await columnOpen(page), "show: false leaves the column closed").toBe(false);
+  await expect(page.getByTestId("side-reveal-hint")).toHaveCount(0);
+
+  // The owner is in another chat: the column stays closed and nothing switches; the hint names the
+  // agent's chat; going back to the chat shows it on its side-panel toggle, which opens on Browser.
+  const other = await threadOf(page, projectId, "Owner typing here");
+  await openThreadPanel(page, other);
+  await turn(launched, thread.id, `bonly ${siteUrl("/second")}`);
+  await page.waitForTimeout(2_000);
+  expect(await columnOpen(page), "the owner's chat keeps its column").toBe(false);
+  const hint = page.getByTestId("side-reveal-hint");
+  // The owner's own toggle names the agent's chat, so they know to look.
+  await expect(hint).toHaveText("Agent opened Browser in Browser reveal", { timeout: UI_MS });
+  await expect(hint).toHaveAttribute("data-chat", thread.id);
+  await expect(hint).toHaveAttribute("data-kind", "browser");
+  await openThreadPanel(page, thread);
+  await expect(hint).toHaveText("Agent opened Browser", { timeout: UI_MS });
+  await screenshot(page, "browser-open-reveals-panel", "hint");
+  await hint.click();
+  await expect.poll(() => columnOpen(page), { timeout: UI_MS }).toBe(true);
+  await expect.poll(() => selectedKind(page), { timeout: UI_MS }).toBe("browser");
+  await expect(hint).toHaveCount(0);
 });
 
 test("browser-agent-chooses-select", async () => {
