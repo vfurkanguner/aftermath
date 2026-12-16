@@ -357,6 +357,7 @@ test("ios-sim-pair", async () => {
   simShot("threads");
   await phone.passed();
   await pairWithDesign(t, { "pair-code": "PairCode", "pair-wait": "PairWait", "pair-done": "PairDone" });
+  expectBothSchemes(t, ["pair-code", "pair-wait", "pair-done"]);
 
   // Stored as the owner's phone, P-256, with a push key; registered with the stand-in token.
   const phones = query(
@@ -674,7 +675,20 @@ test("ios-sim-calm-setup-snapshots", async () => {
   // Cancel kept the pairing: the phone is still the host's.
   expect(query(`SELECT id FROM paired_devices WHERE id = ? AND revoked_at IS NULL`, deviceId)).toHaveLength(1);
   await pairWithDesign(t, CALM_SETUP_SCREENS);
+  expectBothSchemes(t, Object.keys(CALM_SETUP_SCREENS));
 });
+
+/**
+ * Each screen's dark shot is not its light one: the scheme switch reached the screen (a first run
+ * of card 7 saved two light shots, byte for byte the same, as the "dark" and "light" pair).
+ */
+const expectBothSchemes = (t: string, screens: string[]) => {
+  for (const screen of screens) {
+    const light = readFileSync(join(logs, `${t}--sim-${screen}-light.png`));
+    const dark = readFileSync(join(logs, `${t}--sim-${screen}-dark.png`));
+    expect(dark.equals(light), `the ${screen} dark shot differs from the light one`).toBe(false);
+  }
+};
 
 /**
  * A Calm review shot in one scheme: the simulator switched with `simctl ui` (the phone's own
