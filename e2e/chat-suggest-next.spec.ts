@@ -12,7 +12,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Locator } from "@playwright/test";
 import { openThreadById } from "./helpers/audit";
-import { rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
+import { closeSettings, openSettings, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { disposeP13, e2eLaunchEnv, newP13Tracker, setupP13, UI_MS, type P13Env } from "./helpers/phase13";
 import { createReporter } from "./helpers/report";
 
@@ -129,6 +129,14 @@ test("chat-suggest-next-ghost-text-keys", async () => {
   await input.fill("");
   await expect(ghost(panel)).toBeVisible();
 
+  // → in the empty input (the caret is at its end) fills it too; nothing is sent.
+  await input.press("ArrowRight");
+  await expect(input).toHaveValue(SUGGESTION);
+  await expect(ghost(panel)).toHaveCount(0);
+  expect(storedEvents(e.dataDir, threadId).filter((ev) => ev.type === "user-message")).toHaveLength(1);
+  await input.fill("");
+  await expect(ghost(panel)).toBeVisible();
+
   // Esc clears it, and it stays cleared.
   await input.press("Escape");
   await expect(ghost(panel)).toHaveCount(0);
@@ -144,8 +152,15 @@ test("chat-suggest-next-setting-off", async () => {
   const panel = await openThreadById(e.page, threadId);
   await expect(ghost(panel)).toBeVisible({ timeout: UI_MS });
 
-  // Settings › Chat › "Suggest next message": off hides the shown one at once.
-  await rpcValue(e.page, "UpdateSettings", { chat: { suggestNext: false } });
+  // Settings › Chat › "Suggest next message" (on by default): off hides the shown one at once.
+  const settings = await openSettings(e.page, "chat");
+  const toggle = settings.getByTestId("chat-suggest-next");
+  await expect(settings.getByText("Suggest next message", { exact: true })).toBeVisible();
+  await expect(toggle).toHaveAttribute("data-checked", "true");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("data-checked", "false", { timeout: UI_MS });
+  await screenshot(e.page, "chat-suggest-next-setting-off", "settings");
+  await closeSettings(e.page);
   await expect(ghost(panel)).toHaveCount(0, { timeout: UI_MS });
   // A later turn asks for none.
   const turn = await sendRpc(e.page, threadId, PROMPT);
