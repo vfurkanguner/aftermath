@@ -145,22 +145,24 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
  */
 test("relay-unit-suites-conformance-admission-coalescing-link", async () => {
   test.setTimeout(240_000);
-  const run = spawnSync(
-    join(ROOT, "node_modules", ".bin", "vp"),
-    [
-      "test",
-      "run",
-      "packages/relay",
-      "infra/auth-worker/test/relay.test.ts",
-      "packages/server/src/remote/relay-link.test.ts",
-      "packages/server/src/remote/relay-route.test.ts",
-      "--reporter=verbose",
-    ],
-    { cwd: ROOT, encoding: "utf8", timeout: 210_000, env: { ...process.env, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0" } },
-  );
-  // eslint-disable-next-line no-control-regex
-  const out = `${run.stdout}\n${run.stderr}`.replace(/\u001b\[[0-9;]*m/g, "");
-  expect(run.status, out.slice(-4000)).toBe(0);
+  // The server's suites run from packages/server: its vite config resolves the app's virtual
+  // modules (a root run cannot load remote-service's imports).
+  const vitest = (cwd: string, files: string[]) => {
+    const run = spawnSync(join(ROOT, "node_modules", ".bin", "vp"), ["test", "run", ...files, "--reporter=verbose"], {
+      cwd,
+      encoding: "utf8",
+      timeout: 110_000,
+      env: { ...process.env, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0" },
+    });
+    // eslint-disable-next-line no-control-regex
+    const out = `${run.stdout}\n${run.stderr}`.replace(/\u001b\[[0-9;]*m/g, "");
+    expect(run.status, out.slice(-4000)).toBe(0);
+    return out;
+  };
+  const out = [
+    vitest(ROOT, ["packages/relay", "infra/auth-worker/test/relay.test.ts"]),
+    vitest(join(ROOT, "packages", "server"), ["src/remote/relay-link.test.ts", "src/remote/relay-route.test.ts"]),
+  ].join("\n");
   const passed = (name: string) => out.split("\n").some((line) => line.includes("✓") && line.includes(name));
   const conformance = [
     "pairs a device with the Mac and forwards bytes both ways, untouched",
