@@ -41,7 +41,7 @@
 // turn that "stays running", a click that never gets a frame) and wall-clock timeouts expire on
 // wake. Such a run is not evidence of anything, so it says so loudly.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -320,6 +320,11 @@ for (const lane of LANES) {
     try {
       waited = acquireSync("device", {
         onWait: (owner) => console.log(`\n=== device lane: waiting for the device lock (held by pid ${owner?.pid ?? "?"}) ===`),
+        // Harness 2026-12-16: a silent wait read as a hung runner (no output, no CPU use) and was
+        // stopped by the board; one line a minute keeps it alive. `writeSync`: the wait blocks the
+        // event loop, and stdout to a pipe is asynchronous on macOS.
+        onStillWaiting: (owner, waitedMs) =>
+          writeSync(1, `device lane: still waiting for the device lock (held by pid ${owner?.pid ?? "?"}, ${minutes(waitedMs)} min)\n`),
         // A board run waits no longer than its stop time.
         ...(stopAt === null ? {} : { timeoutMs: Math.min(lockTimeoutMs(), Math.max(0, stopAt - Date.now())) }),
       });
