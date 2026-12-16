@@ -388,13 +388,14 @@ test("ios-sim-pair", async () => {
   await pairPhoneFlow("ios-sim-pair");
 });
 
-// Skipped (owner, 2026-12-17): on the simulator the phone sees the streamed turn all at once
-// ("Expected streamed, Received all-at-once") on main too; fixed on its own card.
-// AFT-558 found the app is fine: its own log showed every chunk folded and the transcript's text
-// redrawn (4, 8, … 249 characters, every 100 ms). The accessibility tree the XCUITest reads keeps
-// the first chunk ("Streamin") until the turn ends, even with chunks 1.5 s apart, so a slower
-// fixture alone does not bring this back.
-test.fixme("ios-sim-watch", async () => {
+// AFT-558: the app streams; the XCUITest has to see it. Under `stream-slow` (a ~6 s turn) this
+// failed every run with "Expected streamed, Received all-at-once" although the app's own log
+// showed every chunk folded and the transcript redrawn (4, 8, … 249 characters, every 100 ms).
+// The XCUITest finds text by scanning the whole accessibility tree, seconds per scan on the
+// thread screen, so a 6 s turn ends between two scans; 24-character chunks 1.5 s apart (still
+// 6 s) failed the same way. Under `stream-watch` (~23 s) it passes, whatever the app's
+// spinner, scroll-to-bottom, Markdown or lazy stack (each switched off once, each passed).
+test("ios-sim-watch", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-watch";
   await ensurePaired(t);
@@ -461,9 +462,21 @@ test("ios-sim-steer", async () => {
   await screenshot(a.page, t, "a-after");
 });
 
-// Skipped (owner, 2026-12-16): on the simulator `simctl push` never runs the Notification Service
-// Extension (the banner stays Apple's placeholder), so this flow fails for reasons outside the app.
-// Push is checked on a real phone through TestFlight instead.
+// Skipped: a simulator limit (AFT-558; iOS 26.5 runtime, Xcode 26.5). `simctl push` does not take
+// the remote-notification path a Notification Service Extension runs on: CoreSimulatorBridge adds
+// the payload as a local request, and the banner is posted at once with Apple's placeholder. The
+// simulator's log from the push (run of 2026-12-17):
+//   CoreSimulatorBridge [co.getaftermath.ios] Creating a user notification center
+//   CoreSimulatorBridge [co.getaftermath.ios] Adding notification request 6C9A-012E to destinations: Default
+//   usernotificationsd [com.apple.CoreSimulator.CoreSimulatorBridge] Entitlement check success: simulator
+//   usernotificationsd [com.apple.CoreSimulator.CoreSimulatorBridge] Forwarding addRequest: co.getaftermath.ios
+//   SpringBoard NCBulletinNotificationSource adding bulletin 6C9A-012E … Posting notification 6C9A-012E to destination SBNotificationBannerDestination
+// The extension is installed and registered (`pluginkit -m -p com.apple.usernotifications.service`
+// lists co.getaftermath.ios.NotificationService), yet nothing launches it: no pkd, launchd_sim or
+// NotificationService line after the push. So its entitlements, Keychain group and Debug
+// `.debug.dylib` build never come into play here. Not even its own fallback ("New activity on your
+// Mac") shows, which it always delivers once it runs. Push is checked on a real phone through
+// TestFlight instead (AFT-547).
 test.fixme("ios-sim-push", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-push";
