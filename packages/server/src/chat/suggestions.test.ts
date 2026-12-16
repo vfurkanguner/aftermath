@@ -13,7 +13,7 @@ import { suggestionToStore } from "./suggestions.js";
  * AFT-530: when a suggested next message is stored for a turn, and which (fake) providers make one.
  */
 
-const base = { raw: "Run the tests", turnId: "t2", enabled: true, idle: true, last: { turnId: "t2", type: "turn-completed" } };
+const base = { raw: "Run the tests", turnId: "t2", enabled: true, idle: true, last: { turnId: "t2", completed: true, suggested: false } };
 
 test("a suggestion is stored for the thread's last turn once it completed", () => {
   expect(suggestionToStore(base)).toBe("Run the tests");
@@ -22,13 +22,13 @@ test("a suggestion is stored for the thread's last turn once it completed", () =
 test("no suggestion when off, while a turn runs, after a failed or stopped turn, or once something came after it", () => {
   expect(suggestionToStore({ ...base, enabled: false })).toBeNull();
   expect(suggestionToStore({ ...base, idle: false })).toBeNull();
-  expect(suggestionToStore({ ...base, last: { turnId: "t2", type: "turn-failed" } })).toBeNull();
-  expect(suggestionToStore({ ...base, last: { turnId: "t2", type: "turn-interrupted" } })).toBeNull();
+  // Failed or stopped.
+  expect(suggestionToStore({ ...base, last: { turnId: "t2", completed: false, suggested: false } })).toBeNull();
   // A newer turn (its message already stored), or an empty thread.
-  expect(suggestionToStore({ ...base, last: { turnId: "t3", type: "user-message" } })).toBeNull();
+  expect(suggestionToStore({ ...base, last: { turnId: "t3", completed: false, suggested: false } })).toBeNull();
   expect(suggestionToStore({ ...base, last: null })).toBeNull();
-  // A second suggestion for the same turn: the first is now the last event.
-  expect(suggestionToStore({ ...base, last: { turnId: "t2", type: "suggestion" } })).toBeNull();
+  // A second suggestion for the same turn.
+  expect(suggestionToStore({ ...base, last: { turnId: "t2", completed: true, suggested: true } })).toBeNull();
   expect(suggestionToStore({ ...base, raw: "  \n " })).toBeNull();
 });
 

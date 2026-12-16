@@ -160,13 +160,28 @@ export const openTurns = () =>
     return result;
   }).pipe(Effect.orDie);
 
-/** The thread's last stored event: its turn and type; null for a thread with none (AFT-530). */
-export const lastEventOf = (threadId: string) =>
+/**
+ * The thread's last turn (the turn of its last stored event) and how it ended: `completed` when it
+ * stored a `turn-completed`, `suggested` when it already has a suggestion; null for a thread with
+ * no events (AFT-530).
+ */
+export const lastTurnOf = (threadId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ turnId: string; type: string }>`
-      SELECT turn_id AS turnId, type FROM messages WHERE thread_id = ${threadId} ORDER BY seq DESC LIMIT 1`;
-    return rows[0] ?? null;
+    const rows = yield* sql<{ turnId: string }>`
+      SELECT turn_id AS turnId FROM messages WHERE thread_id = ${threadId} ORDER BY seq DESC LIMIT 1`;
+    const turnId = rows[0]?.turnId;
+    if (turnId === undefined) return null;
+    const types = yield* sql<{ type: string }>`
+      SELECT DISTINCT type FROM messages INDEXED BY messages_type_thread_turn
+      WHERE thread_id = ${threadId} AND turn_id = ${turnId}
+        AND type IN ('turn-completed', 'turn-failed', 'turn-interrupted', 'suggestion')`;
+    const has = (t: string) => types.some((r) => r.type === t);
+    return {
+      turnId,
+      completed: has("turn-completed") && !has("turn-failed") && !has("turn-interrupted"),
+      suggested: has("suggestion"),
+    };
   }).pipe(Effect.orDie);
 
 /**

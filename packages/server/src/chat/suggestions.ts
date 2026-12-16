@@ -10,10 +10,10 @@ export const suggestionToStore = (input: {
   readonly turnId: string;
   readonly enabled: boolean;
   readonly idle: boolean;
-  /** The thread's last stored event; null when it has none. */
-  readonly last: { readonly turnId: string; readonly type: string } | null;
+  /** The thread's last turn (`lastTurnOf`); null when it has none. */
+  readonly last: { readonly turnId: string; readonly completed: boolean; readonly suggested: boolean } | null;
 }): string | null => {
   if (!input.enabled || !input.idle) return null;
-  if (input.last === null || input.last.turnId !== input.turnId || input.last.type !== "turn-completed") return null;
+  if (input.last === null || input.last.turnId !== input.turnId || !input.last.completed || input.last.suggested) return null;
   return cleanSuggestion(input.raw);
 };
