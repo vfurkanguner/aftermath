@@ -14,19 +14,6 @@ struct OpenedThread: Hashable, Identifiable {
     var id: String { "\(hostId)/\(threadId)" }
 }
 
-/// The compose button that opens a new chat (spec §12). Hidden when no host
-/// offers it (contract < 1.2).
-struct NewChatButton: View {
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            ToolbarLabel("New chat", icon: .compose)
-        }
-        .accessibilityIdentifier("new-chat-button")
-    }
-}
-
 /// The new-chat sheet (spec §12): the message first, focused with the keyboard up; photos and any
 /// file (the document picker); a compact
 /// row of the Mac's choices (model, account, mode, Worktree) with its defaults; Send creates the
@@ -49,33 +36,21 @@ struct NewChatSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if model.draft.projectId == nil {
-                    projectList
-                } else {
-                    compose
+        // Calm redesign 6: a radius-28 sheet on `elevated` with its own bar (Cancel, the title, Send).
+        VStack(spacing: 0) {
+            SheetBar("New chat", cancelIdentifier: "new-chat-cancel", cancel: { dismiss() }) {
+                SheetConfirm(title: "Send", working: model.sending, enabled: model.canSend, identifier: "new-chat-send") {
+                    Task { await send() }
                 }
             }
-            .themedScreen()
-            .navigationTitle("New chat")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .accessibilityIdentifier("new-chat-cancel")
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        Task { await send() }
-                    } label: {
-                        if model.sending { Spinner(tone: .running) } else { Text("Send").bold() }
-                    }
-                    .disabled(!model.canSend)
-                    .accessibilityIdentifier("new-chat-send")
-                }
+            if model.draft.projectId == nil {
+                projectList
+            } else {
+                compose
             }
         }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .calmSheet()
         .onAppear { model.loadOptions() }
         // Uploads kept for a Send that only warned go when the sheet does. Not when it is only
         // covered by its own camera (a full-screen cover fires onDisappear too) or the file picker.
@@ -111,30 +86,37 @@ struct NewChatSheet: View {
                 if hosts.count > 1 {
                     VStack(alignment: .leading, spacing: Theme.Space.s2) {
                         SectionHeader("Mac")
-                        RowGroup {
-                            hostPicker
-                                .padding(.horizontal, Theme.Space.s4)
-                                .frame(minHeight: Theme.Size.touch)
+                        RowGroup(fill: Theme.hover) {
+                            HStack(spacing: Theme.Space.s3) {
+                                Text("Mac")
+                                    .font(Theme.Typeface.md.weight(.medium))
+                                    .foregroundStyle(Theme.text)
+                                Spacer(minLength: 0)
+                                hostPicker
+                            }
+                            .padding(.horizontal, Theme.Space.s4)
+                            .frame(minHeight: Theme.Size.row)
                         }
                     }
                 }
                 VStack(alignment: .leading, spacing: Theme.Space.s2) {
                     SectionHeader("Project")
                     if model.host.projects.isEmpty {
-                        Card {
+                        RowGroup(fill: Theme.hover) {
                             Text(model.host.isConnected ? "No projects on \(model.host.name)." : model.host.stateText)
                                 .font(Theme.Typeface.md)
-                                .foregroundStyle(Theme.textMuted)
+                                .foregroundStyle(Theme.textSecondary)
+                                .padding(Theme.Space.s4)
                         }
                     } else {
-                        RowGroup {
+                        RowGroup(fill: Theme.hover) {
                             ForEach(Array(model.host.projects.enumerated()), id: \.element.id) { i, p in
                                 if i > 0 { RowDivider() }
                                 Button {
                                     model.draft.projectId = p.id
                                 } label: {
                                     ListRow(icon: .folder, title: p.name, titleLines: 1) {
-                                        Icon(.chevronRight, size: .sm).foregroundStyle(Theme.textMuted)
+                                        Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
                                     }
                                 }
                                 .buttonStyle(.plain)
@@ -144,7 +126,9 @@ struct NewChatSheet: View {
                     }
                 }
             }
-            .padding(Theme.Space.s4)
+            .padding(.horizontal, Theme.Space.s4)
+            .padding(.top, Theme.Space.s1_5)
+            .padding(.bottom, Theme.Space.s4)
         }
     }
 
@@ -154,7 +138,8 @@ struct NewChatSheet: View {
         })) {
             ForEach(hosts.filter(\.offersNewChat)) { h in Text(h.name).tag(h.id) }
         }
-        .tint(Theme.text)
+        .labelsHidden()
+        .tint(Theme.textSecondary)
         .accessibilityIdentifier("new-chat-host")
     }
 
@@ -184,7 +169,7 @@ struct NewChatSheet: View {
                 HStack(spacing: Theme.Space.s1) {
                     PhotosPicker(selection: $picked, maxSelectionCount: 5, matching: .images) {
                         Icon(.addImage, size: .lg)
-                            .foregroundStyle(Theme.textMuted)
+                            .foregroundStyle(Theme.textSecondary)
                             .frame(minWidth: Theme.Size.touch, minHeight: Theme.Size.touch)
                     }
                     .accessibilityLabel("Add photos")
@@ -224,7 +209,9 @@ struct NewChatSheet: View {
                     InlineError(text: error) { model.clearError() }
                 }
             }
-            .padding(Theme.Space.s4)
+            .padding(.horizontal, Theme.Space.s4)
+            .padding(.top, Theme.Space.s1_5)
+            .padding(.bottom, Theme.Space.s4)
         }
         .scrollDismissesKeyboard(.interactively)
         .task {
@@ -248,12 +235,12 @@ struct NewChatSheet: View {
                         } else {
                             DraftFileChip(attachment: a, error: model.failures[a.id])
                         }
+                        // Calm: a small canvas-dark disc with its ×, over the tile's corner.
                         Button { model.remove(a) } label: {
                             Icon(.close, size: .sm)
                                 .foregroundStyle(Theme.text)
                                 .padding(Theme.Space.s1)
-                                .background(Circle().fill(Theme.surface2))
-                                .overlay(Circle().strokeBorder(Theme.border, lineWidth: Theme.hairline))
+                                .background(Circle().fill(Theme.bg))
                                 .padding(Theme.Space.s1)
                                 .contentShape(Rectangle())
                         }
@@ -368,6 +355,93 @@ struct ChoiceRow: View {
     }
 }
 
+/// A sheet's bar (Calm redesign 6): Cancel as a secondary pill, the title (17/600) in the middle and
+/// the confirm action as the primary pill (the `hover` pill while it can't act). At large Dynamic
+/// Type sizes the title moves under the two pills instead of clipping.
+struct SheetBar<Confirm: View>: View {
+    let title: String
+    let cancelIdentifier: String
+    let cancel: () -> Void
+    let confirm: Confirm
+
+    init(_ title: String, cancelIdentifier: String, cancel: @escaping () -> Void, @ViewBuilder confirm: () -> Confirm) {
+        self.title = title
+        self.cancelIdentifier = cancelIdentifier
+        self.cancel = cancel
+        self.confirm = confirm()
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Theme.Space.s2) {
+                cancelButton.frame(maxWidth: .infinity, alignment: .leading)
+                titleText.fixedSize()
+                confirm.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            VStack(alignment: .leading, spacing: Theme.Space.s2) {
+                HStack(spacing: Theme.Space.s2) {
+                    cancelButton
+                    Spacer(minLength: 0)
+                    confirm
+                }
+                titleText.frame(maxWidth: .infinity)
+            }
+        }
+        .padding(.horizontal, Theme.Space.s4)
+        .padding(.top, Theme.Space.s5)
+        .padding(.bottom, Theme.Space.s1_5)
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel", action: cancel)
+            .buttonStyle(.secondary)
+            .accessibilityIdentifier(cancelIdentifier)
+    }
+
+    private var titleText: some View {
+        Text(title)
+            .font(Theme.Typeface.title.weight(.semibold))
+            .foregroundStyle(Theme.text)
+            .multilineTextAlignment(.center)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A sheet's confirm pill: its words, or a spinner while it works.
+struct SheetConfirm: View {
+    let title: String
+    let working: Bool
+    let enabled: Bool
+    let identifier: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            if working { Spinner(tone: .running) } else { Text(title) }
+        }
+        .buttonStyle(.primary)
+        .disabled(!enabled)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+/// A Calm sheet (Calm redesign 6): the `elevated` surface with radius 28 corners and its grabber.
+struct CalmSheet: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .scrollContentBackground(.hidden)
+            .background(Theme.elevated.ignoresSafeArea())
+            .presentationBackground(Theme.elevated)
+            .presentationCornerRadius(Theme.Radius.sheet)
+            .presentationDragIndicator(.visible)
+    }
+}
+
+extension View {
+    func calmSheet() -> some View { modifier(CalmSheet()) }
+}
+
 /// An error inline in a sheet, with its dismiss button.
 struct InlineError: View {
     let text: String
@@ -407,7 +481,7 @@ struct DraftFileChip: View {
         .padding(Theme.Space.s2)
         .frame(width: Theme.Size.fileChip, height: Theme.Size.thumb, alignment: .topLeading)
         .background(Theme.surface2)
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(error == nil ? Theme.border : Theme.status(.danger).border, lineWidth: Theme.hairline))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).strokeBorder(error == nil ? Color.clear : Theme.status(.danger).border, lineWidth: Theme.hairline))
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("new-chat-file-\(attachment.id)")

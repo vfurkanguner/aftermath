@@ -38,27 +38,33 @@ struct AftermathApp: App {
     }
 }
 
-/// One paired host or the list of them (spec §7.3): with one host the app opens straight into its threads.
+/// Calm redesign 2: four tabs (Chats, Board, Macs, Settings) under a floating tab bar. Chats and
+/// Board show the chosen Mac; with no Mac yet the app opens on Macs. A pushed thread hides the bar.
 struct RootView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         @Bindable var model = model
-        NavigationStack {
-            Group {
-                if let failure = model.keyFailure {
+        Group {
+            if let failure = model.keyFailure {
+                NavigationStack {
                     EmptyState(icon: .lock, title: "Can't make this iPhone's key", message: failure)
                         .themedScreen()
-                } else if model.hosts.count == 1, let only = model.hosts.first, !model.showHostList {
-                    ThreadsView(host: only)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button("Macs") { model.showHostList = true }
-                                    .accessibilityIdentifier("hosts-button")
+                }
+            } else {
+                GeometryReader { proxy in
+                    tabs
+                        // The bar's top sits 28 + 52 pt above the screen's edge; a little air above it.
+                        .environment(\.tabBarClearance, max(0, Theme.Size.tabBarBottomInset + Theme.Size.tabBar + Theme.Space.s2 - proxy.safeAreaInsets.bottom))
+                        .overlay(alignment: .bottom) {
+                            if !model.tabBarHidden {
+                                FloatingTabBar(items: tabItems, selection: $model.tab)
+                                    .padding(.horizontal, Theme.Size.tabBarSideInset)
+                                    .padding(.bottom, Theme.Size.tabBarBottomInset - proxy.safeAreaInsets.bottom)
+                                    .transition(.move(edge: .bottom).combined(with: .opacity))
                             }
                         }
-                } else {
-                    HostsView()
+                        .animation(Theme.Motion.ease(), value: model.tabBarHidden)
                 }
             }
         }
@@ -69,7 +75,7 @@ struct RootView: View {
         .fullScreenCover(item: $model.onboarding) { start in
             OnboardingView(start: start)
         }
-        // A tapped notification (or a failed Approve / Deny) opens its thread.
+        // A tapped notification (or a failed Approve / Deny) opens its thread, over its Mac's chats.
         .sheet(item: $model.openThread) { open in
             if let host = model.hosts.first(where: { $0.id == open.hostId }) {
                 NavigationStack {
@@ -82,8 +88,49 @@ struct RootView: View {
                 }
             }
         }
-        .sheet(isPresented: $model.showSettings) {
-            SettingsView()
+    }
+
+    /// Each tab's root in its own navigation stack. Only the shown tab is built: the bar hides
+    /// whenever something is pushed, so a tab is always left from its root.
+    @ViewBuilder private var tabs: some View {
+        switch model.tab {
+        case .chats: NavigationStack { ChatsTab() }
+        case .board: NavigationStack { BoardTab() }
+        case .macs: NavigationStack { HostsView().tabRoot() }
+        case .settings: SettingsView()
         }
+    }
+
+    private var tabItems: [TabBarItem<AppTab>] {
+        let waiting = model.waitingCount
+        // The identifiers the UI tests already tapped: the Board button, the Macs button, the gear.
+        return [
+            TabBarItem(tab: .chats, title: "Chats", icon: .chat, badge: waiting, badgeLabel: "\(waiting) \(waiting == 1 ? "needs" : "need") you", identifier: "tab-chats"),
+            TabBarItem(tab: .board, title: "Board", icon: .board, identifier: "board-button"),
+            TabBarItem(tab: .macs, title: "Macs", icon: .computer, identifier: "hosts-button"),
+            TabBarItem(tab: .settings, title: "Settings", icon: .settings, identifier: "settings-button"),
+        ]
+    }
+}
+
+extension View {
+    /// A tab's root screen: its own header instead of the navigation bar, clear of the tab bar.
+    func tabRoot() -> some View {
+        toolbar(.hidden, for: .navigationBar)
+            .clearsTabBar()
+    }
+
+    /// A screen pushed over a tab (a thread): the tab bar hides while it shows.
+    func hidesTabBar() -> some View { modifier(HidesTabBar()) }
+}
+
+private struct HidesTabBar: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @State private var token = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { model.tabBarHiders.insert(token) }
+            .onDisappear { model.tabBarHiders.remove(token) }
     }
 }

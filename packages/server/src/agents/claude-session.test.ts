@@ -955,3 +955,59 @@ test("a login failure in an owner chat freezes the child, ends its process tree,
     for (const p of cli.procs) p.kill("SIGKILL");
   }
 });
+
+// AFT-530: the CLI's suggested next message, after the turn's result.
+const promptSuggestion = (suggestion: string) => ({ type: "prompt_suggestion", suggestion, ...frameIds() });
+
+const listenSuggestions = (adapter: ReturnType<typeof makeClaudeAdapter>) => {
+  const suggestions: Array<[string, string, string]> = [];
+  adapter.onBackground?.({
+    subagent: () => {},
+    turn: () => {},
+    suggestion: (threadId, turnId, text) => suggestions.push([threadId, turnId, text]),
+  });
+  return suggestions;
+};
+
+test("AFT-530: a turn with suggestNext asks the CLI for suggestions and reports the one after its result", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    child.emit(text("Tests are written."));
+    child.emit(result([msg.uuid as string], "Tests are written."));
+    child.emit(promptSuggestion("Run the tests"));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const suggestions = listenSuggestions(adapter);
+  const ctx = ctxFor({ suggestNext: true });
+  const events = await collect(adapter.startTurn(ctx));
+  await flush();
+  expect(cli.options[0]?.promptSuggestions).toBe(true);
+  // Never a frame of the turn: the turn ended on its result.
+  expect(events.at(-1)?.type).toBe("turn-completed");
+  expect(suggestions).toEqual([[THREAD, ctx.turnId, "Run the tests"]]);
+});
+
+test("AFT-530: without suggestNext, no suggestions are asked for and a stray one is dropped", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    child.emit(text("Done."));
+    child.emit(result([msg.uuid as string], "Done."));
+    child.emit(promptSuggestion("Commit this"));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const suggestions = listenSuggestions(adapter);
+  await collect(adapter.startTurn(ctxFor()));
+  await flush();
+  expect(cli.options[0]?.promptSuggestions).toBeUndefined();
+  expect(suggestions).toEqual([]);
+});
+
+test("AFT-530: a stopped turn (error result) reports no suggestion", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    child.emit(errorResult([msg.uuid as string]));
+    child.emit(promptSuggestion("Try again"));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const suggestions = listenSuggestions(adapter);
+  await collect(adapter.startTurn(ctxFor({ suggestNext: true })));
+  await flush();
+  expect(suggestions).toEqual([]);
+});

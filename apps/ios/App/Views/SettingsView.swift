@@ -3,14 +3,15 @@ import AftermathKit
 import SwiftUI
 
 /// Settings (spec §7.3): each host with its contract version, "Unpair this iPhone" and its
-/// notification switches, and the app's version, as grouped cards.
+/// notification switches, and the app's version, as grouped cards. Calm redesign 2: a tab (no
+/// longer a sheet), under its large title.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             ScrollView {
+                ScreenHeader("Settings")
                 VStack(alignment: .leading, spacing: Theme.Space.s6) {
                     AccountSettingsSection()
                     if model.hosts.isEmpty {
@@ -26,16 +27,12 @@ struct SettingsView: View {
                         ValueRow(title: "Contract", value: "\(Wire.contractMajor).x")
                     }
                 }
-                .padding(Theme.Space.s4)
+                .padding(.horizontal, Theme.Space.s4)
+                .padding(.bottom, Theme.Space.s4)
             }
             .themedScreen()
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }.accessibilityIdentifier("settings-done")
-                }
-            }
+            .tabRoot()
         }
     }
 }

@@ -67,6 +67,8 @@ export interface TurnView {
   interruptActor: Actor | null;
   parts: PartView[];
   usage: TurnUsageView | null;
+  /** AFT-530: the agent's suggested next message, written after the turn ended; null when none. */
+  suggestion: string | null;
 }
 
 /** A turn's usage, retries added together. Cache fields are null unless every event had detail. */
@@ -105,6 +107,7 @@ const newTurn = (turnId: string): TurnView => ({
   interruptActor: null,
   parts: [],
   usage: null,
+  suggestion: null,
 });
 
 const addNullable = (a: number | null, b: number | null): number | null =>
@@ -341,6 +344,9 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
         turn.state = "interrupted";
         turn.interruptedBy = body.reason;
         turn.interruptActor = e.actor ?? null;
+        break;
+      case "suggestion":
+        turn.suggestion = body.text;
         break;
       case "notice":
         pushPart(turn, { kind: "notice", seq: e.seq, text: body.text });

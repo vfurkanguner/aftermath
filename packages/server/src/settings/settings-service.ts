@@ -33,6 +33,9 @@ import {
   type SandboxPathIssue,
   SandboxPrefs,
   SESSION_SEARCH_DEFAULTS,
+  CHAT_DEFAULTS,
+  CHAT_SETTINGS_KEY,
+  ChatPrefs,
   SESSION_SEARCH_SETTINGS_KEY,
   SessionSearchPrefs,
   SettingsInvalid,
@@ -71,6 +74,7 @@ export interface SettingsPatch {
   readonly attachments?: AttachmentPrefs;
   readonly onboarding?: OnboardingPrefs;
   readonly sessionSearch?: SessionSearchPrefs;
+  readonly chat?: ChatPrefs;
 }
 
 export interface SettingsServiceShape {
@@ -156,6 +160,7 @@ const decodePower = Schema.decodeUnknownOption(Schema.fromJsonString(PowerPrefs)
 const decodeAttachments = Schema.decodeUnknownOption(Schema.fromJsonString(AttachmentPrefs));
 const decodeOnboarding = Schema.decodeUnknownOption(Schema.fromJsonString(OnboardingPrefs));
 const decodeSessionSearch = Schema.decodeUnknownOption(Schema.fromJsonString(SessionSearchPrefs));
+const decodeChat = Schema.decodeUnknownOption(Schema.fromJsonString(ChatPrefs));
 const encodeJson = (value: unknown) => JSON.stringify(value);
 
 const clamp = (value: number, low: number, high: number): number => Math.min(high, Math.max(low, Math.round(value)));
@@ -286,6 +291,7 @@ export const settingsServiceLayer = (
         attachments: yield* load(ATTACHMENTS_SETTINGS_KEY, decodeAttachments, ATTACHMENT_DEFAULTS),
         onboarding: yield* load(ONBOARDING_SETTINGS_KEY, decodeOnboarding, opts.onboardingDefault ?? ONBOARDING_DEFAULTS),
         sessionSearch: yield* load(SESSION_SEARCH_SETTINGS_KEY, decodeSessionSearch, SESSION_SEARCH_DEFAULTS),
+        chat: yield* load(CHAT_SETTINGS_KEY, decodeChat, CHAT_DEFAULTS),
         keepingAwake: false,
       };
       // Review m-2: a git include into an extra write path is refused, so the git check knows them.
@@ -369,6 +375,7 @@ export const settingsServiceLayer = (
               attachments: patch.attachments === undefined ? current.attachments : cleanAttachmentPrefs(patch.attachments),
               onboarding: patch.onboarding === undefined ? current.onboarding : cleanOnboardingPrefs(patch.onboarding),
               sessionSearch: patch.sessionSearch ?? current.sessionSearch,
+              chat: patch.chat ?? current.chat,
               keepingAwake: current.keepingAwake ?? false,
               ...(current.releaseUpdate === undefined ? {} : { releaseUpdate: current.releaseUpdate }),
               // Every accepted path was just validated; untouched paths keep their last check.
@@ -415,6 +422,9 @@ export const settingsServiceLayer = (
                     }
                     if (patch.sessionSearch !== undefined) {
                       yield* Settings.set(SESSION_SEARCH_SETTINGS_KEY, encodeJson(next.sessionSearch));
+                    }
+                    if (patch.chat !== undefined) {
+                      yield* Settings.set(CHAT_SETTINGS_KEY, encodeJson(next.chat));
                     }
                   }),
                 )

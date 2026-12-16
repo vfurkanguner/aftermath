@@ -1,0 +1,13 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "ExitPlanMode",
+      "input": {
+        "plan": "**Fix the gap drop**\n\n1. Split each gap at its midpoint in `resolveDropTarget`\n2. Keep the drop indicator on the chosen lane\n3. Add `lane-drag.spec.ts`: drop on 3 gaps\n4. Run the board unit tests and the new e2e"
+      },
+      "output": "User has approved your plan. You can now start coding."
+    },
+    { "type": "text", "text": "Starting with the hit areas." }
+  ]
+}

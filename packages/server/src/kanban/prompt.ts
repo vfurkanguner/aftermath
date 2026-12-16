@@ -14,6 +14,7 @@ import type { CardRunRow } from "../db/card-runs.js";
 import { cardRefText, type CardRefFields } from "./card-ref.js";
 import type { CardRow } from "../db/cards.js";
 import { reviewRiskSection } from "./risk-policy.js";
+import { REVIEW_SANDBOX_LIMITS } from "./sandbox-limits.js";
 
 /*
  * The text a card run sends. A first run sends the card itself; every later run on the same
@@ -114,10 +115,10 @@ const reviewInstructions = (baseSha: string, followUp: boolean): string =>
 
 /**
  * 2026-12-12: a review that cannot check something because of its environment says so to the
- * harness (`board_report_problem`), and still judges the diff on what it could check.
+ * harness (`board_report_problem`), and still judges the diff on what it could check. AFT-542:
+ * the sandbox's by-design limits are named, so a review does not report them.
  */
-export const PROBLEM_POLICY =
-  "If the environment keeps you from checking something (a tool, the browser or an MCP server will not start), report it with board_report_problem and judge the diff on what you could check.";
+export const PROBLEM_POLICY = `If the environment keeps you from checking something (a tool, the browser or an MCP server will not start), report it with board_report_problem and judge the diff on what you could check. ${REVIEW_SANDBOX_LIMITS}`;
 
 /** 2026-12-08: a finding about code the change did not write says so (`origin`). */
 const ORIGIN_POLICY =

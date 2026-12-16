@@ -621,7 +621,7 @@ export { rendererCounters, type RendererCounters };
 // ---------------------------------------------------------------- UI
 
 /** The Settings modal's tabs (apps/web/src/settings/settings-store.ts). */
-export type SettingsTab = "general" | "appearance" | "voice" | "sandbox" | "device" | "browser" | "computer" | "sessionSearch" | "mcp" | "org" | "accounts" | "agent" | "machines" | "remote";
+export type SettingsTab = "general" | "appearance" | "chat" | "voice" | "sandbox" | "device" | "browser" | "computer" | "sessionSearch" | "mcp" | "org" | "accounts" | "agent" | "machines" | "remote";
 
 /**
  * Opens the Settings modal with ⌘, (on `tab` when given, clicking it in the tab list) and waits for

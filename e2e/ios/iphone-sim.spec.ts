@@ -14,7 +14,11 @@
 // 7. noise sniffer (iPhone Noise IK follow-up of the Noise spec): over every flow above, the host's
 //    LAN tap (`AFTERMATH_TEST_LAN_TAP`, the passive observer's view) shows the phone's signed traffic
 //    only inside Noise: its one signed plaintext request is `POST /noise-key`, and no Noise
-//    connection carries a plaintext marker (its message, the RPC path, the signing headers).
+//    connection carries a plaintext marker (its message, the RPC path, the signing headers);
+// 8. approval snapshots (Calm redesign 5): a waiting tool approval, question and plan shot in light
+//    and dark beside their design PNGs, then answered on the phone (Deny, answers, Start with Ask);
+// 9. queue snapshots (Calm redesign 4): a message queued on the phone while the turn waits, the turn
+//    stopped there (the queue pauses), shot in light and dark beside `iOS-Queue.png`, then removed.
 //
 // How this can fail (written before the code): the build or the simulator never comes up (said in
 // words: CoreSimulatorService denied in a sandbox); the pair link opens nothing or no code; the
@@ -249,7 +253,7 @@ const capturedPushes = (): Captured[] =>
 const OPENER = "echo ready for the phone";
 
 /** A thread with one finished turn, so the phone's Threads list has it like any used thread. */
-const usedThread = async (title: string, opts: { permissionMode?: "auto" | "ask" } = {}) => {
+const usedThread = async (title: string, opts: { permissionMode?: "auto" | "ask" | "plan" } = {}) => {
   const a = host!;
   const thread = await createThread(a.page, projectId, title, opts);
   expect((await waitTurnEnd(a.dataDir, thread.id, await sendRpc(a.page, thread.id, OPENER), TURN_MS)).type).toBe("turn-completed");
@@ -350,7 +354,7 @@ test("ios-sim-pair", async () => {
   await phone.says("threads");
   simShot("threads");
   await phone.passed();
-  await calmReview(t, { "pair-code": "PairCode", "pair-wait": "PairWait", "pair-done": "PairDone" });
+  await pairWithDesign(t, { "pair-code": "PairCode", "pair-wait": "PairWait", "pair-done": "PairDone" });
 
   // Stored as the owner's phone, P-256, with a push key; registered with the stand-in token.
   const phones = query(
@@ -606,9 +610,14 @@ test("ios-sim-notification-switches", async () => {
 // iPhone UI uplift (2026-12-08): a screenshot of each main screen in light and in dark, for the
 // report. The phone walks the screens (`testSnapshots`) and waits at each for the rig's own
 // `simctl io` shot (`<screen>-<appearance>`), kept in the flow's evidence beside the XCUITest's.
+// Calm redesign 2: Board, Settings and Macs are reached by their tabs in the floating tab bar (the
+// old `board-button`, `settings-button` and `hosts-button` identifiers name the tabs), the thread
+// by a row of the Chats tab, and New chat by the Chats header's "New" pill.
 // How this can fail: a screen's identifier lost in the restyle (the walk stops there), the splash
-// never giving way to the threads, the appearance switch not applying.
-const SNAPSHOT_SCREENS = ["threads", "thread", "board", "new-chat", "settings", "hosts"];
+// never giving way to the threads, the appearance switch not applying, the tab bar not answering.
+// Calm redesign 6: the new-card sheet (from the board's "Card" pill) and the new-chat project list
+// (from the new-chat sheet's project chip) are shot too.
+const SNAPSHOT_SCREENS = ["threads", "thread", "board", "new-card", "new-chat", "new-chat-project", "settings", "hosts"];
 test("ios-sim-ui-snapshots", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-ui-snapshots";
@@ -627,7 +636,7 @@ test("ios-sim-ui-snapshots", async () => {
   await phone.passed();
   expect(phoneEvidence.get(t)!.screenshots).toHaveLength(SNAPSHOT_SCREENS.length * 2);
 
-  await calmReview(t, Object.fromEntries(SNAPSHOT_SCREENS.map((screen) => [screen, CALM_DESIGN_SCREEN[screen]!])));
+  await pairWithDesign(t, Object.fromEntries(SNAPSHOT_SCREENS.map((screen) => [screen, CALM_DESIGN_SCREEN[screen]!])));
 });
 
 // Calm redesign card 7 (2026-12-16): the setup's steps (opened on each with the Debug-only
@@ -661,16 +670,24 @@ test("ios-sim-calm-setup-snapshots", async () => {
   await phone.passed();
   // Cancel kept the pairing: the phone is still the host's.
   expect(query(`SELECT id FROM paired_devices WHERE id = ? AND revoked_at IS NULL`, deviceId)).toHaveLength(1);
-  await calmReview(t, CALM_SETUP_SCREENS);
+  await pairWithDesign(t, CALM_SETUP_SCREENS);
 });
 
-/**
- * The Calm redesign's review set: each of a flow's light and dark shots (`<t>--sim-<screen>-<appearance>.png`)
- * copied as `<Design>-sim-<dark|light>.png` beside `iOS-<Design>.png` in the logs' `calm-review` folder,
- * and both attached to the report. The design PNGs live outside the repo, on the owner's Mac: when they
- * are missing, the simulator shots are still paired by name.
- */
-const calmReview = async (t: string, screens: Record<string, string>) => {
+/** The design's screen name (`iOS-<Screen>.png`) for each snapshot screen. */
+const CALM_DESIGN_SCREEN: Record<string, string> = {
+  threads: "Chats",
+  thread: "Thread",
+  board: "Board",
+  "new-card": "NewCard",
+  "new-chat": "NewChat",
+  "new-chat-project": "NewChatProject",
+  settings: "Settings",
+  hosts: "Macs",
+};
+const CALM_DESIGN_PNGS = process.env.AFTERMATH_IOS_DESIGN_PNGS ?? "/Volumes/Development/aftermath-docs/design/ios/png";
+
+/** Copies `<t>--sim-<screen>-<appearance>.png` as `<Design>-sim-<appearance>.png` beside `iOS-<Design>.png`. */
+const pairWithDesign = async (t: string, screens: Record<string, string>) => {
   const review = join(logs, "calm-review");
   mkdirSync(review, { recursive: true });
   for (const [screen, design] of Object.entries(screens)) {
@@ -690,16 +707,134 @@ const calmReview = async (t: string, screens: Record<string, string>) => {
   }
 };
 
-/** The design's screen name (`iOS-<Screen>.png`) for each snapshot screen. */
-const CALM_DESIGN_SCREEN: Record<string, string> = {
-  threads: "Chats",
-  thread: "Thread",
-  board: "Board",
-  "new-chat": "NewChat",
-  settings: "Settings",
-  hosts: "Macs",
-};
-const CALM_DESIGN_PNGS = process.env.AFTERMATH_IOS_DESIGN_PNGS ?? "/Volumes/Development/aftermath-docs/design/ios/png";
+// Calm redesign 5 (the approval card, the question, the plan): three ask threads each waiting on
+// the phone (a Bash approval, an `AskUserQuestion`, an `ExitPlanMode`), shot in light and dark
+// beside `iOS-Thread.png`, `iOS-Question.png` and `iOS-Plan.png`; then the phone answers each
+// (Deny, two answers and Send, Start with Ask), plus four more waiting threads answered with
+// Always allow, Allow this folder, Start with Auto and Revise; the host resolves each as decided.
+// How this can fail: a card never shows its action (the redesign lost an identifier); a tap
+// resolves nothing or the wrong decision; a waiting card stays after it is answered.
+const APPROVAL_SCREENS: Record<string, string> = { approval: "Thread", question: "Question", plan: "Plan" };
+// Calm redesign 3: first, the Chats list with those three rows waiting on the phone; the phone
+// checks each row's warning dot ("Waiting for approval") before the shot. It is paired as
+// `Chats-sim-<appearance>.png`, replacing the idle list from ios-sim-ui-snapshots, as it is the
+// state iOS-Chats.png draws. (ChatsMenu: no long-press menu, its actions don't all exist yet;
+// ChooseMac: needs a signed-in account, which this rig has none of.)
+const WAITING_SCREENS: Record<string, string> = { "chats-waiting": "Chats", ...APPROVAL_SCREENS };
+/** What the phone's Revise sends back to the plan. */
+const REVISE_TEXT = "Cover the last lane too";
+
+test("ios-sim-approval-snapshots", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-approval-snapshots";
+  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  const a = host!;
+  const asked = (threadId: string) => storedEvents(a.dataDir, threadId).find((e) => e.type === "approval-request");
+  const resolved = (threadId: string) => storedEvents(a.dataDir, threadId).find((e) => e.type === "approval-resolved");
+  const waiting = async (title: string, prompt: string, permissionMode: "auto" | "ask" | "plan" = "ask") => {
+    const thread = await usedThread(title, { permissionMode });
+    await sendRpc(a.page, thread.id, prompt);
+    await expect.poll(() => asked(thread.id) !== undefined, { timeout: TURN_MS, message: `${title} asks the phone` }).toBe(true);
+    return thread;
+  };
+  // Shot, then answered: Deny, two answers and Send, Start with Ask.
+  const tool = await waiting("Phone sim approval", TOOLS_TEXT);
+  const question = await waiting("Phone sim question", "phone-question please");
+  const plan = await waiting("Phone sim plan", "phone-plan please", "plan");
+  // Answered only: Always allow (an ask-mode Bash), Allow this folder (an Auto write outside the
+  // project, `write-outside.json`), Start with Auto, and Revise with words.
+  const always = await waiting("Phone sim always", TOOLS_TEXT);
+  const folder = await waiting("Phone sim folder", "write-outside", "auto");
+  const planAuto = await waiting("Phone sim plan auto", "phone-plan please", "plan");
+  const planRevise = await waiting("Phone sim plan revise", "phone-plan please", "plan");
+  expect(asked(always.id)!.body, "an owner's ask-mode Bash offers Always").toMatchObject({ allowAlways: true });
+  expect(asked(folder.id)!.body, "a write outside the project offers its folder").toMatchObject({ reason: "outside-cwd", allowAlways: "folder" });
+  const { phone, simShot } = startFlow(t, "testApprovalSnapshots", {
+    AFTERMATH_E2E_LISTED_THREAD_ID: listedId,
+    AFTERMATH_E2E_TOOL_THREAD_ID: tool.id,
+    AFTERMATH_E2E_QUESTION_THREAD_ID: question.id,
+    AFTERMATH_E2E_PLAN_THREAD_ID: plan.id,
+    AFTERMATH_E2E_ALWAYS_THREAD_ID: always.id,
+    AFTERMATH_E2E_FOLDER_THREAD_ID: folder.id,
+    AFTERMATH_E2E_PLAN_AUTO_THREAD_ID: planAuto.id,
+    AFTERMATH_E2E_PLAN_REVISE_THREAD_ID: planRevise.id,
+    AFTERMATH_E2E_REVISE_TEXT: REVISE_TEXT,
+  });
+  for (const appearance of ["light", "dark"]) {
+    for (const screen of Object.keys(WAITING_SCREENS)) {
+      const name = `${screen}-${appearance}`;
+      await phone.says(`shot-${name}`);
+      simShot(name);
+      rig!.toPhone(`taken-${name}`);
+    }
+  }
+  await phone.says("done");
+  await phone.passed();
+  expect(phoneEvidence.get(t)!.screenshots).toHaveLength(Object.keys(WAITING_SCREENS).length * 2);
+
+  const decided = (id: string) => resolved(id)?.body as Record<string, unknown> | undefined;
+  const expectDecided = async (id: string, what: string, body: Record<string, unknown>) => {
+    await expect.poll(() => decided(id) !== undefined, { timeout: UI_MS, message: `the phone's ${what} resolved its request` }).toBe(true);
+    expect(decided(id), what).toMatchObject({ requestId: asked(id)!.body.requestId, ...body });
+  };
+  await expectDecided(tool.id, "Deny", { decision: "deny" });
+  await expectDecided(always.id, "Always allow", { decision: "approve-always" });
+  await expectDecided(folder.id, "Allow this folder", { decision: "approve-folder" });
+  await expectDecided(question.id, "answers", {
+    decision: "approve",
+    answers: {
+      "Where should a card dropped on the gap go?": "Nearest lane",
+      "Which tests should run after the fix?": "lane-drag e2e, Board unit tests",
+    },
+  });
+  await expectDecided(plan.id, "Start with Ask", { decision: "approve", mode: "ask" });
+  await expectDecided(planAuto.id, "Start with Auto", { decision: "approve", mode: "auto" });
+  await expectDecided(planRevise.id, "Revise", { decision: "deny", feedback: REVISE_TEXT });
+  await pairWithDesign(t, WAITING_SCREENS);
+});
+
+// Calm redesign 4 (the queue): a thread waiting on an approval; the phone queues a message, stops
+// the turn (the queue pauses: "Paused: the last turn was stopped" with Send now), and is shot in
+// light and dark with words typed in the composer beside `iOS-Queue.png`; then it removes the
+// queued message, and the host's queue never sent it.
+// How this can fail: Send doesn't queue while the turn runs; Stop leaves the queue unpaused; the
+// restyle lost `composer-stop`, `queue-send-now` or `queue-remove-*`; Remove leaves the message.
+const QUEUE_TEXT = "Then run the visual snapshots too";
+const DRAFT_TEXT = "Also check the drag ghost on Safari";
+test("ios-sim-queue-snapshots", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-queue-snapshots";
+  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  const a = host!;
+  const thread = await usedThread("Phone sim queue", { permissionMode: "ask" });
+  await sendRpc(a.page, thread.id, TOOLS_TEXT);
+  await expect
+    .poll(() => storedEvents(a.dataDir, thread.id).some((e) => e.type === "approval-request"), { timeout: TURN_MS, message: "the turn waits on its approval" })
+    .toBe(true);
+  const { phone, simShot } = startFlow(t, "testQueueSnapshots", {
+    AFTERMATH_E2E_LISTED_THREAD_ID: listedId,
+    AFTERMATH_E2E_THREAD_ID: thread.id,
+    AFTERMATH_E2E_QUEUE_TEXT: QUEUE_TEXT,
+    AFTERMATH_E2E_DRAFT_TEXT: DRAFT_TEXT,
+  });
+  await phone.says("paused");
+  await expect
+    .poll(() => storedEvents(a.dataDir, thread.id).some((e) => e.type === "turn-interrupted"), { timeout: UI_MS, message: "the phone's Stop interrupted the turn" })
+    .toBe(true);
+  for (const appearance of ["light", "dark"]) {
+    const name = `queue-${appearance}`;
+    await phone.says(`shot-${name}`);
+    simShot(name);
+    rig!.toPhone(`taken-${name}`);
+  }
+  await phone.says("done");
+  await phone.passed();
+  // Removed while paused: the queued words never became a message of the thread.
+  const texts = storedEvents(a.dataDir, thread.id).filter((e) => e.type === "user-message").map((e) => e.body.text);
+  expect(texts, "the removed message was never sent").not.toContain(QUEUE_TEXT);
+  expect(texts, "the draft stays a draft").not.toContain(DRAFT_TEXT);
+  await pairWithDesign(t, { queue: "Queue" });
+});
 
 // The phone's Noise initiator (follow-up of the Noise spec): the phone paired in plaintext (`/pair`,
 // protected by the code and the owner's Approve), registered its static once (`POST /noise-key`),

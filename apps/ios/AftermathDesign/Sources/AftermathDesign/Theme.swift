@@ -90,6 +90,10 @@ public enum Theme {
         public static let field: CGFloat = 14
         /// A sheet's top corners, a modal, the scanner frame.
         public static let sheet: CGFloat = 28
+        /// A message bubble's tail corner (bottom trailing; the others are `xl`).
+        public static let bubbleTail: CGFloat = 6
+        /// The thread's composer pill (Calm `.cmp`).
+        public static let composer: CGFloat = 26
     }
 
     /// A card's padding: 16 top and bottom, 18 at the sides (Calm `.ios-card`).
@@ -126,6 +130,11 @@ public enum Theme {
         public static let tile: CGFloat = 38
         /// A grouped list's row, at least.
         public static let row: CGFloat = 52
+        /// A thread row (Calm `.ios-row`): at least 56 pt tall, 10 pt in from top and bottom, with a
+        /// 14 pt column for its status mark (spinner or dot).
+        public static let threadRow: CGFloat = 56
+        public static let threadRowInset: CGFloat = 10
+        public static let statusMark: CGFloat = 14
         /// The switch: its track and its knob (2 pt in from the track's edge).
         public static let switchTrack = CGSize(width: 50, height: 30)
         public static let switchKnob: CGFloat = 26
@@ -153,6 +162,28 @@ public enum Theme {
         public static let mark: CGFloat = 132
         /// A meter's track.
         public static let meter: CGFloat = 6
+        /// The floating tab bar (Calm redesign 2): 52 pt tall, inset 40 pt from the sides and 28 pt
+        /// from the screen's bottom edge, its items 3 pt inside it.
+        public static let tabBar: CGFloat = 52
+        public static let tabBarSideInset: CGFloat = 40
+        public static let tabBarBottomInset: CGFloat = 28
+        public static let tabBarPadding: CGFloat = 3
+        /// Between a tab's icon and its label.
+        public static let tabBarLabelGap: CGFloat = 2
+        /// The tab bar's floating shadow.
+        public static let tabBarShadow: CGFloat = 16
+        /// A floating surface's shadow (the thread's composer pill), as the tab bar's.
+        public static let floatingShadow: CGFloat = 16
+        /// The owner's message bubble, at most this share of the transcript's width (Calm `.bub`).
+        public static let bubbleMaxFraction: CGFloat = 0.72
+        /// The fade from the transcript into the composer's canvas (Calm `.composer`).
+        public static let composerFade: CGFloat = 22
+        /// The composer pill's insets (Calm `.cmp`: 12 top, 16 leading, 8 bottom and trailing).
+        public static let composerInsets = EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 8)
+        /// The composer's room at the screen's sides (Calm `.composer`: 10).
+        public static let composerSide: CGFloat = 10
+        /// Added to the agent's 16/21 prose so it reads 16/24 (Calm `.prose`).
+        public static let proseLineSpacing: CGFloat = 3
     }
 
     // MARK: type (SF Pro; SF Mono for code). Text styles, so Dynamic Type scales them.
@@ -184,6 +215,9 @@ public enum Theme {
         public static let monoSmall = Font.system(.caption, design: .monospaced)
         /// The pairing comparison code.
         public static let code = Font.system(.largeTitle, design: .monospaced).weight(.semibold)
+        /// 9 pt medium: a tab bar item's label. Fixed, as the system tab bar's (its large content
+        /// viewer carries Dynamic Type).
+        public static let tabLabel = Font.system(size: 9, weight: .medium)
     }
 
     /// Letter spacing in points (em × size, Calm §5).

@@ -43,16 +43,21 @@ struct CardShape: InsettableShape {
 }
 
 /// An inset grouped list (Calm): rows on `subtle`, radius 16, no edge; put a `RowDivider` (a
-/// hairline) between rows. Settings, the new-chat project list.
+/// hairline) between rows. Settings, the new-chat project list. On a sheet (`elevated`) the group
+/// takes the `hover` fill instead (Calm: a sheet's groups and fields are `hover`).
 struct RowGroup<Content: View>: View {
+    let fill: Color
     let content: Content
 
-    init(@ViewBuilder content: () -> Content) { self.content = content() }
+    init(fill: Color = Theme.subtle, @ViewBuilder content: () -> Content) {
+        self.fill = fill
+        self.content = content()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.subtle, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+            .background(fill, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
     }
 }
@@ -66,8 +71,11 @@ struct Hairline: View {
 
 /// The rule between two rows of a `RowGroup`, inset to the text.
 struct RowDivider: View {
+    /// From the row's leading edge to its text (a row with a leading mark starts it further in).
+    var inset: CGFloat = Theme.Space.s4
+
     var body: some View {
-        Hairline().padding(.leading, Theme.Space.s4)
+        Hairline().padding(.leading, inset)
     }
 }
 

@@ -2,114 +2,132 @@ import AftermathDesign
 import AftermathKit
 import SwiftUI
 
-/// Paired hosts with their state, and "Add a Mac" (spec §7.3): one card per Mac.
+/// The Macs tab (spec §7.3, Calm redesign 2): "Macs / 2 connected" with the "Add" pill, one card
+/// per Mac (a tap shows its chats), the account's other Macs, and sign-in. With no Mac yet "Add a
+/// Mac" is the screen's own big button, as before.
 struct HostsView: View {
     @Environment(AppModel.self) private var model
-    @State private var newChat = false
-    @State private var opened: OpenedThread?
     @State private var signingIn = false
 
-    /// The hosts that offer "New chat" (contract ≥ 1.2).
-    private var newChatHosts: [HostModel] { model.hosts.filter(\.offersNewChat) }
+    private var connected: Int { model.hosts.filter(\.isConnected).count }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Space.s4) {
-                if model.hosts.isEmpty {
-                    EmptyState(illustration: .machines, title: "No Mac yet", message: "Add a Mac running Aftermath with its QR code, or sign in to find yours.")
-                        .padding(.top, Theme.Space.s12)
-                } else {
-                    SectionHeader("Macs")
-                    ForEach(model.hosts) { host in
-                        NavigationLink {
-                            ThreadsView(host: host)
-                        } label: {
-                            HostCard(host: host)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!host.canOpen)
-                        .accessibilityIdentifier("host-\(host.id)")
+            VStack(alignment: .leading, spacing: 0) {
+                ScreenHeader("Macs", detail: model.hosts.isEmpty ? nil : "\(connected) connected") {
+                    if !model.hosts.isEmpty {
+                        HeaderPill("Add", icon: .scan) { model.addMac() }
+                            .accessibilityIdentifier("add-mac")
                     }
                 }
-                AccountMacsSection()
-                VStack(spacing: Theme.Space.s3) {
-                    PrimaryButton("Add a Mac", icon: .scan, fullWidth: true) { model.addMac() }
-                        .accessibilityIdentifier("add-mac")
-                    if model.account.available, !model.account.signedIn {
-                        SecondaryButton("Sign in to find your Macs", icon: .account, fullWidth: true) { signingIn = true }
-                            .accessibilityIdentifier("hosts-sign-in")
-                    }
-                    if model.hosts.isEmpty {
-                        Text("On your Mac, open Aftermath → Settings → Remote access → Pair a phone, then scan the code.")
-                            .font(Theme.Typeface.base)
-                            .foregroundStyle(Theme.textMuted)
-                            .multilineTextAlignment(.center)
-                    }
-                }
-                .padding(.top, Theme.Space.s2)
+                list
+                    .padding(.horizontal, Theme.Space.s4)
+                    .padding(.bottom, Theme.Space.s4)
             }
-            .padding(Theme.Space.s4)
         }
         // Spec 2026-12-11: pull-to-refresh reloads the account's Macs (and redials).
         .refreshable { await model.refresh() }
         .sheet(isPresented: $signingIn) { OnboardingView(start: .signIn) }
         .themedScreen()
-        .navigationTitle("Aftermath")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { SettingsButton() }
-            if !newChatHosts.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) { NewChatButton { newChat = true } }
+        .navigationTitle("Macs")
+    }
+
+    private var list: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s4) {
+            if model.hosts.isEmpty {
+                EmptyState(illustration: .machines, title: "No Mac yet", message: "Add a Mac running Aftermath with its QR code, or sign in to find yours.")
+                    .padding(.top, Theme.Space.s8)
+            } else {
+                ForEach(model.hosts) { host in
+                    Button {
+                        model.choose(hostId: host.id)
+                    } label: {
+                        HostCard(host: host)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!host.canOpen)
+                    .accessibilityIdentifier("host-\(host.id)")
+                }
             }
-        }
-        .sheet(isPresented: $newChat) {
-            // Asks for the project first (and the Mac, with several).
-            if let first = newChatHosts.first(where: \.isConnected) ?? newChatHosts.first {
-                NewChatSheet(hosts: newChatHosts, host: first, projectId: nil) { opened = $0 }
+            AccountMacsSection()
+            VStack(spacing: Theme.Space.s3) {
+                if model.hosts.isEmpty {
+                    PrimaryButton("Add a Mac", icon: .scan, fullWidth: true) { model.addMac() }
+                        .accessibilityIdentifier("add-mac")
+                }
+                if model.account.available, !model.account.signedIn {
+                    SecondaryButton("Sign in to find your Macs", icon: .account, fullWidth: true) { signingIn = true }
+                        .accessibilityIdentifier("hosts-sign-in")
+                }
+                if model.hosts.isEmpty {
+                    Text("On your Mac, open Aftermath → Settings → Remote access → Pair a phone, then scan the code.")
+                        .font(Theme.Typeface.base)
+                        .foregroundStyle(Theme.textMuted)
+                        .multilineTextAlignment(.center)
+                }
             }
-        }
-        .navigationDestination(item: $opened) { o in
-            if let host = model.hosts.first(where: { $0.id == o.hostId }) {
-                ThreadScreen(host: host, threadId: o.threadId, unsent: o.unsent, unsentError: o.unsentError)
-            }
+            .padding(.top, Theme.Space.s2)
         }
     }
 }
 
-/// A Mac: its name, its connection as a badge, and how the phone reaches it (Tailscale or LAN,
-/// end-to-end encrypted with Noise) as chips.
+/// A Mac (Calm card, Calm redesign 3): its name, its connection as a StatePill ("Connected", or
+/// "Unreachable" with the warning dot), what that means in a line, and how the phone reaches it
+/// (Tailscale or LAN, end-to-end encrypted with Noise) as small neutral pills.
 struct HostCard: View {
     let host: HostModel
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Card {
-            VStack(alignment: .leading, spacing: Theme.Space.s3) {
-                HStack(spacing: Theme.Space.s3) {
-                    Icon(.computer, size: .lg)
-                        .foregroundStyle(Theme.text)
-                    Text(host.name)
-                        .font(Theme.Typeface.title)
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    StatusBadge(text: host.stateBadge, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting)
-                    if host.canOpen {
-                        Icon(.chevronRight, size: .sm).foregroundStyle(Theme.textMuted)
+            VStack(alignment: .leading, spacing: Theme.Space.s2) {
+                // At accessibility sizes the pill goes under the name, so neither clips.
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: Theme.Space.s2) {
+                        HStack(spacing: Theme.Space.s3) { title; chevron }
+                        pill
                     }
+                } else {
+                    HStack(spacing: Theme.Space.s3) { title; pill; chevron }
                 }
                 Text(host.stateText)
-                    .font(Theme.Typeface.base)
-                    .foregroundStyle(Theme.textMuted)
-                    .lineLimit(2)
+                    .font(Theme.Typeface.md)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(3)
                     .accessibilityIdentifier("host-state")
                 if host.isConnected {
-                    HStack(spacing: Theme.Space.s2) {
+                    HStack(spacing: Theme.Space.s1_5) {
                         if let route = host.routeKind {
-                            Chip(text: route == .tailnet ? "Tailscale" : "LAN", icon: route == .tailnet ? .remote : .lan)
+                            Chip(text: route == .tailnet ? "Tailscale" : "LAN", icon: route == .tailnet ? .remote : .lan, compact: true)
                         }
-                        Chip(text: "Encrypted", icon: .lock, tone: .success)
+                        Chip(text: "Encrypted", icon: .lock, compact: true)
                     }
+                    .padding(.top, Theme.Space.s0_5)
                 }
             }
+        }
+    }
+
+    private var title: some View {
+        HStack(spacing: Theme.Space.s3) {
+            Icon(.computer, size: .lg)
+                .foregroundStyle(Theme.text)
+            Text(host.name)
+                .font(Theme.Typeface.title)
+                .foregroundStyle(Theme.text)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var pill: some View {
+        StatusBadge(text: host.stateBadge, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting, quiet: true)
+            .fixedSize()
+    }
+
+    @ViewBuilder private var chevron: some View {
+        if host.canOpen {
+            Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
         }
     }
 }
@@ -174,20 +192,6 @@ struct AccountMacsSection: View {
                 problem = Problem(title: "Couldn't connect to \(mac.name)", message: why, mac: mac)
             }
         }
-    }
-}
-
-/// The gear that opens Settings (a sheet over whatever shows).
-struct SettingsButton: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        Button {
-            model.showSettings = true
-        } label: {
-            ToolbarLabel("Settings", icon: .settings)
-        }
-        .accessibilityIdentifier("settings-button")
     }
 }
 

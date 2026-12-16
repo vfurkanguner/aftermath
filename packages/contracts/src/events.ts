@@ -175,6 +175,34 @@ export const TurnInterrupted = Schema.Struct({
   reason: InterruptReason,
 });
 
+/** The longest suggestion kept (characters): one line in the composer. */
+export const SUGGESTION_MAX_CHARS = 120;
+/**
+ * A suggested next message (AFT-530), written after its turn ended, under that turn's id: the
+ * composer shows it as ghost text until the owner types, sends or dismisses it. Never sent by
+ * itself; never shown as a part of the turn.
+ */
+export const Suggestion = Schema.Struct({
+  type: Schema.Literal("suggestion"),
+  text: Schema.String,
+});
+
+/**
+ * The agent's suggestion as the composer may show it: one line, trimmed, at most
+ * `SUGGESTION_MAX_CHARS` (cut at a word), quotes around the whole of it dropped; null when
+ * nothing usable is left.
+ */
+export const cleanSuggestion = (raw: string): string | null => {
+  let text = raw.split(/\r?\n/).map((l) => l.trim()).find((l) => l !== "") ?? "";
+  if (/^(["'“‘`]).*(["'”’`])$/u.test(text) && text.length >= 2) text = text.slice(1, -1).trim();
+  if (text.length > SUGGESTION_MAX_CHARS) {
+    const cut = text.slice(0, SUGGESTION_MAX_CHARS);
+    const space = cut.lastIndexOf(" ");
+    text = (space > SUGGESTION_MAX_CHARS / 2 ? cut.slice(0, space) : cut).trimEnd();
+  }
+  return text === "" ? null : text;
+};
+
 export const EventBody = Schema.Union([
   UserMessage,
   TurnStarted,
@@ -192,6 +220,8 @@ export const EventBody = Schema.Union([
   Notice,
   // MCP Apps (spec 2026-12-07): a tool call's view; its HTML, input and result live in `mcp_app_views`.
   McpAppEvent,
+  // AFT-530: the agent's suggested next message, after the turn ended.
+  Suggestion,
 ]);
 export type EventBody = typeof EventBody.Type;
 export type EventType = EventBody["type"];

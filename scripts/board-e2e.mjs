@@ -141,7 +141,7 @@ import {
   repeatTestsGrep,
   splitRepeatTests,
 } from "./board-e2e/instructions.mjs";
-import { readRerun, rerunNote, rerunSelection } from "./board-e2e/rerun.mjs";
+import { readRerun, rerunNote, rerunSelection, specNameOf } from "./board-e2e/rerun.mjs";
 import { awaitSlot, slotNote } from "./board-e2e/slot.mjs";
 import {
   budgetSkippedLanes,
@@ -316,6 +316,15 @@ const specFiles = () =>
     .filter((f) => f.endsWith(".spec.ts"))
     .sort()
     .map((name) => ({ name, source: readFileSync(join(E2E_DIR, name), "utf8") }));
+
+/** The iPhone app's specs (`e2e/ios/*.spec.ts`), named `ios/<file>` (select.mjs `IOS_APP_SPEC`). */
+const iosSpecFiles = () =>
+  existsSync(join(E2E_DIR, "ios"))
+    ? readdirSync(join(E2E_DIR, "ios"))
+        .filter((f) => f.endsWith(".spec.ts"))
+        .sort()
+        .map((f) => ({ name: `ios/${f}`, source: readFileSync(join(E2E_DIR, "ios", f), "utf8") }))
+    : [];
 
 /** The shared e2e helpers (`e2e/helpers/*`): a name one of them uses is too common to select by. */
 const helperFiles = () =>
@@ -554,7 +563,10 @@ const changed =
       ? []
       : changedBetween(rerun.sinceSha, mergeBase);
 const specs = specFiles();
-const specSources = new Map(specs.map((s) => [s.name, s.source]));
+const iosSpecs = iosSpecFiles();
+/** Every spec a run can name: the suite's and the iPhone app's (`ios/<file>`). */
+const allSpecs = [...specs, ...iosSpecs];
+const specSources = new Map(allSpecs.map((s) => [s.name, s.source]));
 // A card worktree has no e2e/.browsers (git-ignored): copied from the main checkout, else the
 // phase 14 sign-in specs are skipped.
 const captureBrowserInstalled = prepareCaptureBrowser({ root });
@@ -567,6 +579,7 @@ const suiteTests = specs
 const selected = selectSpecs({
   changed,
   specs,
+  iosSpecs,
   helpers: helperFiles(),
   // Only read when a shared UI component changed: its screens are found through the web app.
   sources: changed.some((c) => isUiComponentPath(c.path)) ? webSources() : [],
@@ -582,11 +595,14 @@ const asked = applyInstructions(
   rerun === null
     ? selected
     : rerunSelection(selected, rerun.tests, {
-        known: new Set(specs.map((s) => s.name)),
+        known: new Set(allSpecs.map((s) => s.name)),
+        // A report names a test's spec by its file name (`iphone-sim.spec.ts`): mapped back to the
+        // selection's name (`ios/iphone-sim.spec.ts`), which the grep and main's selection use.
+        specOf: specNameOf(allSpecs.map((s) => s.name)),
         countOf: (name, tests) => (tests === null ? testBlocksOf(specSources.get(name) ?? "").blocks.length : tests.length),
       }),
   instructions,
-  { specs, captureBrowserInstalled, suiteTests, uncapped: opts.probe },
+  { specs: allSpecs, captureBrowserInstalled, suiteTests, uncapped: opts.probe },
 );
 const { notes: askedNotes, repeatEach } = asked;
 // Known-flaky tests (e2e/quarantine.json, plus the board's automatic list): every run runs them

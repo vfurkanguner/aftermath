@@ -22,8 +22,14 @@ final class AppModel {
     private(set) var keyFailure: String?
     private(set) var hosts: [HostModel] = []
     var pairing: PairFlow?
-    /// With one host the app opens on its threads; this shows the host list instead.
-    var showHostList = false
+    /// Calm redesign 2: the tab on screen (Chats, Board, Macs, Settings). With no Mac yet the app
+    /// opens on Macs, where "Add a Mac" is.
+    var tab: AppTab = .chats
+    /// The Mac whose chats and board show (the Chats tab's Mac picker); the first Mac until one is
+    /// chosen, or when the chosen one is gone.
+    var chosenHostId: String?
+    /// Pushed screens that hide the tab bar (a thread), each by its own token.
+    var tabBarHiders: Set<UUID> = []
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
 
     /// A notification tapped (or an action that failed): the thread to open.
@@ -44,6 +50,7 @@ final class AppModel {
         // The account's tokens sit with the hosts, in the shared group (spec: "existing SharedKeychain").
         account = AccountModel(secrets: shared)
         hosts = store.hosts().sorted { $0.pairedAt < $1.pairedAt }.map(makeHost)
+        if hosts.isEmpty { tab = .macs }
         account.admitted = { [weak self] host, pushKey in self?.paired(host, pushKey: pushKey) }
         account.learnedRoutes = { [weak self] hostId, routes in self?.learn(routes: routes, hostId: hostId) }
         // First launch: the setup, unless this iPhone already has a Mac (an older build paired it).
@@ -56,8 +63,8 @@ final class AppModel {
         push.onToken = { [weak self] token in
             for host in self?.hosts ?? [] { host.registerPush(token: token) }
         }
-        push.onOpenThread = { [weak self] hostId, threadId in self?.openThread = OpenThread(hostId: hostId, threadId: threadId) }
-        if let pending = push.takePendingOpen() { openThread = OpenThread(hostId: pending.hostId, threadId: pending.threadId) }
+        push.onOpenThread = { [weak self] hostId, threadId in self?.show(thread: OpenThread(hostId: hostId, threadId: threadId)) }
+        if let pending = push.takePendingOpen() { show(thread: OpenThread(hostId: pending.hostId, threadId: pending.threadId)) }
         if !hosts.isEmpty { push.requestPermission() }
     }
 
@@ -163,16 +170,40 @@ final class AppModel {
             hosts.removeAll { $0.id == host.hostId }
         }
         hosts.append(makeHost(host))
-        showHostList = false
+        // The new Mac's chats show (as the single-Mac app opened straight into them).
+        choose(hostId: host.hostId)
         // Spec §5.3 step 4: after pairing, ask for notifications and register for push. During
         // the setup its own last step asks instead.
         if onboarding == nil { PushCoordinator.shared.requestPermission() }
     }
 
-    // MARK: unpairing
+    // MARK: tabs
 
-    /// Settings (spec §7.3).
-    var showSettings = false
+    /// The Mac the Chats and Board tabs show.
+    var chosenHost: HostModel? {
+        hosts.first { $0.id == chosenHostId } ?? hosts.first
+    }
+
+    /// Shows a Mac's chats (a Mac card on the Macs tab, a new pairing).
+    func choose(hostId: String) {
+        chosenHostId = hostId
+        tab = .chats
+    }
+
+    /// A tapped notification (or a failed Approve / Deny): its Mac's chats, with the thread over them.
+    func show(thread: OpenThread) {
+        if hosts.contains(where: { $0.id == thread.hostId }) { choose(hostId: thread.hostId) }
+        openThread = thread
+    }
+
+    /// Threads waiting for approval on every Mac (the count on the Chats tab).
+    var waitingCount: Int {
+        hosts.reduce(0) { $0 + $1.waitingCount }
+    }
+
+    var tabBarHidden: Bool { !tabBarHiders.isEmpty }
+
+    // MARK: unpairing
 
     /// Ends the pairing on the host (`/unpair`), then forgets it here. Throws when the host can't
     /// be reached; `forget` then drops it here only.
@@ -187,7 +218,7 @@ final class AppModel {
         host.stop()
         try? store.remove(host.id)
         hosts.removeAll { $0.id == host.id }
-        if hosts.count <= 1 { showHostList = false }
+        if chosenHostId == host.id { chosenHostId = nil }
     }
 
     // MARK: connections
@@ -211,4 +242,11 @@ final class AppModel {
         monitor.start(queue: DispatchQueue(label: "aftermath.path"))
         pathMonitor = monitor
     }
+}
+
+/// The app's four tabs (Calm redesign 2), in the tab bar's order.
+enum AppTab: String, CaseIterable, Identifiable {
+    case chats, board, macs, settings
+
+    var id: String { rawValue }
 }
