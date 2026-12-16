@@ -41,6 +41,8 @@ export interface ThreadStartParams {
   readonly developerInstructions?: string;
   /** `config.toml` overrides as a JSON object (e.g. `mcp_servers`). */
   readonly config?: Readonly<Record<string, unknown>>;
+  /** A thread Codex never saves (AFT-530: the suggested next message's one-off call). */
+  readonly ephemeral?: boolean;
 }
 
 export interface ThreadResumeParams extends ThreadStartParams {

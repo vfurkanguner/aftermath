@@ -412,6 +412,8 @@ export interface ClaudeAdapterOptions {
   readonly onCredentialSource?: (signal: CredentialSource) => void;
   /** Test-only: `SESSION_IDLE_CLOSE_MS` replaced. */
   readonly idleCloseMs?: number;
+  /** Test-only: how long an idle session waits for a suggested next message (`SUGGESTION_WAIT_MS`). */
+  readonly suggestionWaitMs?: number;
   /** Test-only: `HOLD_SETTLE_MS` replaced. */
   readonly holdSettleMs?: number;
   /**
@@ -706,6 +708,11 @@ interface Session {
   notOwnLogin: boolean | undefined;
   closed: boolean;
   idle: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * AFT-530: the turn whose suggested next message the CLI is still to send (it comes after the
+   * turn's result); null when none is awaited. The idle close waits for it, a bounded while.
+   */
+  awaitingSuggestion: string | null;
 }
 
 /**
@@ -715,6 +722,12 @@ interface Session {
  * every turn did before sessions were kept); the grace only lets a quick follow-up reuse it.
  */
 export const SESSION_IDLE_CLOSE_MS = 5_000;
+
+/**
+ * AFT-530: how long an idle session waits for its turn's suggested next message before it closes
+ * anyway (the CLI makes it after the result, on the turn's prompt cache: seconds at most).
+ */
+export const SUGGESTION_WAIT_MS = 20_000;
 
 /** The client uuids a result says it answers; undefined when it names none. */
 const answeredUuids = (msg: SDKMessage): ReadonlyArray<string> | undefined =>
@@ -763,7 +776,11 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
   const scheduleIdle = (s: Session): void => {
     cancelIdle(s);
     if (s.closed || s.turn !== undefined || s.buffer.length > 0 || anyRunning(s.state.tasks)) return;
-    const timer = setTimeout(() => closeSession(s), opts.idleCloseMs ?? SESSION_IDLE_CLOSE_MS);
+    const idleMs = opts.idleCloseMs ?? SESSION_IDLE_CLOSE_MS;
+    const timer = setTimeout(
+      () => closeSession(s),
+      s.awaitingSuggestion === null ? idleMs : Math.max(idleMs, opts.suggestionWaitMs ?? SUGGESTION_WAIT_MS),
+    );
     timer.unref?.();
     s.idle = timer;
   };
@@ -808,6 +825,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
   /** The turn ends on `msg` (a result): its terminal is the one its stream emits. */
   const endAt = (s: Session, turn: AttachedTurn, msg: SDKMessage): void => {
     turn.endedOn = msg;
+    // AFT-530: a turn that ended on a good result gets its suggested next message after it.
+    s.awaitingSuggestion = s.ctx.suggestNext === true && msg.type === "result" && !msg.is_error ? s.ctx.turnId : null;
     detach(s, turn);
   };
 
@@ -875,6 +894,20 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
   const route = (s: Session, msg: SDKMessage): void => {
     if ("session_id" in msg && typeof msg.session_id === "string" && msg.session_id !== "") s.sessionId = msg.session_id;
     if (answeredUuids(msg) !== undefined) s.stampsUuids = true;
+    // AFT-530: the suggested next message of the turn that just ended; never a frame of a turn.
+    if (msg.type === "prompt_suggestion") {
+      const turnId = s.awaitingSuggestion;
+      s.awaitingSuggestion = null;
+      if (turnId !== null && s.turn === undefined) {
+        try {
+          background?.suggestion?.(s.threadId, turnId, msg.suggestion);
+        } catch {
+          // A failing listener never stops the session.
+        }
+      }
+      if (s.turn === undefined && s.buffer.length === 0) scheduleIdle(s);
+      return;
+    }
     // The task tracker follows the frames as they arrive, not as a turn's consumer maps them:
     // a quick subagent's end can come before the engine has pulled the frame that started it.
     // With a listener, every signal goes to it now, in arrival order, turn or not: through the
@@ -946,6 +979,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       plainMcp ?? null,
       turnToolsShape(ctx.turnToolServers),
       ctx.maxTurns ?? null,
+      ctx.suggestNext === true,
     ]);
 
   const startTurn = (ctx: TurnContext): Stream.Stream<AgentEvent, AgentError> =>
@@ -1057,6 +1091,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       // Attach: the callbacks now answer for this turn.
       cancelIdle(s);
       s.ctx = ctx;
+      // A new turn: the last one's suggestion, if it still comes, is stale.
+      s.awaitingSuggestion = null;
       // The mode is the turn's own (plan or not), set on the open child: switching it between
       // turns must not end the background subagents a new child would.
       if (reusable) {
@@ -1312,6 +1348,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         PostToolUse: [{ hooks: [makeTimeSignalHook(live)] }],
       },
       includePartialMessages: true,
+      // AFT-530: the CLI's own suggested next message after each turn (on the turn's prompt cache).
+      ...(ctx.suggestNext === true ? { promptSuggestions: true } : {}),
       // Stop must end the turn, not the background subagents it left running: without this
       // declaration the CLI kills them on an interrupt (it fails closed, as a spared task would
       // otherwise be unstoppable). The sidebar's per-subagent stop (`stopSubagent`, the SDK's
@@ -1369,6 +1407,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       notOwnLogin: undefined,
       closed: false,
       idle: undefined,
+      awaitingSuggestion: null,
     };
     holder.session = session;
     sessions.set(ctx.threadId, session);
