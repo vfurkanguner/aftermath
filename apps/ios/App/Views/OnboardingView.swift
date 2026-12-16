@@ -414,6 +414,8 @@ struct DirectoryMacCard: View {
         return out
     }
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         Card {
             HStack(spacing: Theme.Space.s3) {
@@ -422,24 +424,30 @@ struct DirectoryMacCard: View {
                     Text(entry.mac.name)
                         .font(Theme.Typeface.title)
                         .foregroundStyle(Theme.text)
-                        .lineLimit(1)
-                    HStack(spacing: Theme.Space.s2) {
+                        .lineLimit(2)
+                    HStack(spacing: Theme.Space.s1_5) {
                         ForEach(kinds, id: \.self) { kind in
-                            Chip(text: kind == .tailnet ? "Tailscale" : "LAN", icon: kind == .tailnet ? .remote : .lan)
+                            Chip(text: kind == .tailnet ? "Tailscale" : "LAN", icon: kind == .tailnet ? .remote : .lan, compact: true)
                         }
                     }
+                    // At accessibility sizes the pill goes under the name, so neither clips.
+                    if typeSize.isAccessibilitySize, !connecting, entry.status == .added { addedPill }
                 }
-                Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 if connecting {
                     Spinner(tone: .running)
                 } else if entry.status == .added {
-                    StatusBadge(text: "On this iPhone", tone: .success, icon: .success)
+                    if !typeSize.isAccessibilitySize { addedPill }
                 } else {
-                    Icon(.chevronRight, size: .sm).foregroundStyle(Theme.textMuted)
+                    Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
                 }
             }
         }
         .accessibilityElement(children: .combine)
         .accessibilityHint(entry.status == .added ? "" : "Connects this iPhone with your account")
+    }
+
+    private var addedPill: some View {
+        StatusBadge(text: "On this iPhone", tone: .success, icon: .success).fixedSize()
     }
 }

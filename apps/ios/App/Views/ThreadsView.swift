@@ -109,7 +109,7 @@ struct ThreadsView: View {
                                 }
                                 RowGroup {
                                     ForEach(Array(section.threads.enumerated()), id: \.element.id) { i, thread in
-                                        if i > 0 { RowDivider() }
+                                        if i > 0 { RowDivider(inset: ThreadRow.dividerInset) }
                                         NavigationLink {
                                             ThreadScreen(host: host, threadId: thread.id)
                                                 .hidesTabBar()
@@ -172,50 +172,62 @@ struct NewChatTarget: Identifiable {
     let projectId: String?
 }
 
-/// A thread: its status (a spinner while a turn runs, a warning dot while it waits for approval),
-/// its title, its card's state when it has one, and how long ago it moved.
+/// A thread (Calm list row, Calm redesign 3): its status mark (a small spinner while a turn runs, a
+/// 6 pt warning dot while it waits for approval), the title 15/500, how long ago it moved in
+/// tertiary, and its card's state in footnote, in the warning colour when the card needs you.
 struct ThreadRow: View {
     let thread: ThreadSummary
 
     var body: some View {
         HStack(alignment: .top, spacing: Theme.Space.s3) {
             status
-                .frame(width: Theme.Space.s4, height: Theme.Space.s5)
+                .frame(width: Self.markWidth, height: Theme.Space.s5)
             VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s2) {
                     Text(thread.title.isEmpty ? "New chat" : thread.title)
-                        .font(Theme.Typeface.body)
+                        .font(Theme.Typeface.body.weight(.medium))
                         .foregroundStyle(Theme.text)
                         .lineLimit(2)
-                    Spacer(minLength: Theme.Space.s2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     Text(Self.relative(thread.updatedAt))
                         .font(Theme.Typeface.sm)
-                        .foregroundStyle(Theme.textMuted)
+                        .foregroundStyle(Theme.textTertiary)
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize()
                 }
                 if let card = thread.card {
-                    HStack(spacing: Theme.Space.s1) {
+                    HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s1_5) {
                         Icon(card.attention == nil ? .card : .warning, size: .sm)
                         Text(card.attention.map { "Card · \($0)" } ?? "Card · \(card.column.replacingOccurrences(of: "_", with: " "))")
-                            .lineLimit(1)
+                            .lineLimit(2)
                     }
                     .font(Theme.Typeface.base)
-                    .foregroundStyle(card.attention == nil ? Theme.textMuted : Theme.status(.warning).fg)
+                    .foregroundStyle(card.attention == nil ? Theme.textTertiary : Theme.status(.warning).fg)
                 }
             }
         }
         .padding(.horizontal, Theme.Space.s4)
-        .padding(.vertical, Theme.Space.s3)
-        .frame(minHeight: Theme.Size.touch)
+        .padding(.vertical, Self.verticalPadding)
+        .frame(minHeight: Self.minHeight, alignment: .leading)
         .contentShape(Rectangle())
     }
+
+    private static let markWidth = Theme.Size.statusMark
+    private static let verticalPadding = Theme.Size.threadRowInset
+    private static let minHeight = Theme.Size.threadRow
+    /// Where the rule between two rows starts: under the title, past the mark.
+    static let dividerInset = Theme.Space.s4 + markWidth + Theme.Space.s3
 
     @ViewBuilder private var status: some View {
         switch thread.status {
         case .running:
             Spinner(tone: .running).accessibilityLabel("Running")
         case .awaitingApproval:
-            StatusDot(tone: .warning, label: "Waiting for approval")
+            Circle()
+                .fill(Theme.warningSolid)
+                .frame(width: Theme.Size.pillDot, height: Theme.Size.pillDot)
+                .accessibilityLabel("Waiting for approval")
         case .idle, .other:
             Color.clear.accessibilityHidden(true)
         }

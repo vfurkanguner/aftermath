@@ -687,6 +687,12 @@ const pairWithDesign = async (t: string, screens: Record<string, string>) => {
 // How this can fail: a card never shows its action (the redesign lost an identifier); a tap
 // resolves nothing or the wrong decision; a waiting card stays after it is answered.
 const APPROVAL_SCREENS: Record<string, string> = { approval: "Thread", question: "Question", plan: "Plan" };
+// Calm redesign 3: first, the Chats list with those three rows waiting on the phone; the phone
+// checks each row's warning dot ("Waiting for approval") before the shot. It is paired as
+// `Chats-sim-<appearance>.png`, replacing the idle list from ios-sim-ui-snapshots, as it is the
+// state iOS-Chats.png draws. (ChatsMenu: no long-press menu, its actions don't all exist yet;
+// ChooseMac: needs a signed-in account, which this rig has none of.)
+const WAITING_SCREENS: Record<string, string> = { "chats-waiting": "Chats", ...APPROVAL_SCREENS };
 /** What the phone's Revise sends back to the plan. */
 const REVISE_TEXT = "Cover the last lane too";
 
@@ -727,7 +733,7 @@ test("ios-sim-approval-snapshots", async () => {
     AFTERMATH_E2E_REVISE_TEXT: REVISE_TEXT,
   });
   for (const appearance of ["light", "dark"]) {
-    for (const screen of Object.keys(APPROVAL_SCREENS)) {
+    for (const screen of Object.keys(WAITING_SCREENS)) {
       const name = `${screen}-${appearance}`;
       await phone.says(`shot-${name}`);
       simShot(name);
@@ -736,6 +742,7 @@ test("ios-sim-approval-snapshots", async () => {
   }
   await phone.says("done");
   await phone.passed();
+  expect(phoneEvidence.get(t)!.screenshots).toHaveLength(Object.keys(WAITING_SCREENS).length * 2);
 
   const decided = (id: string) => resolved(id)?.body as Record<string, unknown> | undefined;
   const expectDecided = async (id: string, what: string, body: Record<string, unknown>) => {
@@ -755,7 +762,7 @@ test("ios-sim-approval-snapshots", async () => {
   await expectDecided(plan.id, "Start with Ask", { decision: "approve", mode: "ask" });
   await expectDecided(planAuto.id, "Start with Auto", { decision: "approve", mode: "auto" });
   await expectDecided(planRevise.id, "Revise", { decision: "deny", feedback: REVISE_TEXT });
-  await pairWithDesign(t, APPROVAL_SCREENS);
+  await pairWithDesign(t, WAITING_SCREENS);
 });
 
 // The phone's Noise initiator (follow-up of the Noise spec): the phone paired in plaintext (`/pair`,
