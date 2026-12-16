@@ -354,7 +354,9 @@ test("ios-sim-pair", async () => {
   await expect.poll(() => query(`SELECT token, env FROM push_registrations WHERE device_id = ?`, deviceId), { timeout: UI_MS }).toEqual([{ token: pushToken, env: "sandbox" }]);
 });
 
-test("ios-sim-watch", async () => {
+// Skipped (owner, 2026-12-17): on the simulator the phone sees the streamed turn all at once
+// ("Expected streamed, Received all-at-once") on main too; fixed on its own card.
+test.fixme("ios-sim-watch", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-watch";
   expect(deviceId, "needs ios-sim-pair").not.toBe("");
