@@ -2,9 +2,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
+import { type CaptureBrowser, captureBrowser } from "./helpers/auth-browser";
+import { type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { launchApp, type Launched } from "./helpers/launch";
 import { FIXTURES_DIR } from "./helpers/project";
+import { disposeInstances, type Instance, launchInstance } from "./helpers/phase14";
+import { accountEnv, proxySession, signInAccount } from "./helpers/phase14-pairing";
+import { openSettings } from "./helpers/phase9";
 import { repoRoot } from "./helpers/target";
 
 /*
@@ -20,6 +26,9 @@ import { repoRoot } from "./helpers/target";
  *   ~/.aftermath, starts it bound to loopback and forwards it through the tunnel (`-L`); every ssh
  *   call carries BatchMode, StrictHostKeyChecking=yes and ForwardAgent=no. This app is not signed
  *   in, so admission stops there with the sign-in message (the server is bound to an account).
+ * - signed in (the fake auth Worker), Connect ends with the host as a connected own server in the
+ *   Machines list; its window opens online through the tunnel, and a chat runs there (the scripted
+ *   agent, in a project on the remote).
  */
 
 const UI_MS = 10_000;
@@ -30,10 +39,19 @@ const SERVER = join(repoRoot, "packages/server");
 const SHOTS = join(import.meta.dirname, "artifacts", "ssh-hosts");
 
 let app: Launched | null = null;
+let inst: Instance | undefined;
+let issuer: FakeIssuer | undefined;
+let browser: CaptureBrowser | undefined;
 let root = "";
 test.afterEach(async () => {
   await app?.cleanup().catch(() => undefined);
   app = null;
+  await disposeInstances([inst]);
+  inst = undefined;
+  await browser?.close().catch(() => undefined);
+  await issuer?.close().catch(() => undefined);
+  browser = undefined;
+  issuer = undefined;
   // The remote servers the shim started (their pid files), then the scratch tree.
   for (const alias of ["box"]) {
     const pid = Number(readFileSafe(join(root, "remote", alias, ".aftermath/run/pid")));
@@ -56,8 +74,8 @@ const readFileSafe = (p: string): string => {
   }
 };
 
-test("ssh-hosts-list-failures-and-connect", async () => {
-  test.setTimeout(240_000);
+/** The scratch tree: a sample SSH config, known_hosts, the server tarball; the env that points the app at them. */
+const sshRig = (): Record<string, string> => {
   mkdirSync(SHOTS, { recursive: true });
   root = mkdtempSync(join(tmpdir(), "aftermath-ssh-e2e-"));
   const sshDir = join(root, "ssh");
@@ -88,16 +106,22 @@ test("ssh-hosts-list-failures-and-connect", async () => {
   const platform = `${process.platform === "darwin" ? "darwin" : "linux"}-${process.arch === "arm64" ? "arm64" : "x64"}`;
   expect(spawnSync("tar", ["-czf", join(root, `server-${platform}.tar.gz`), "-C", stage, "."]).status).toBe(0);
 
-  const log = join(root, "ssh.log");
-  app = await launchApp({
+  return {
     AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR,
     AFTERMATH_SSH_BIN: SHIM,
     AFTERMATH_SSH_CONFIG: join(sshDir, "config"),
     AFTERMATH_SSH_KNOWN_HOSTS: join(sshDir, "known_hosts"),
     AFTERMATH_SSH_SERVER_TARBALL: join(root, "server-{platform}.tar.gz"),
     FAKE_SSH_REMOTE_ROOT: join(root, "remote"),
-    FAKE_SSH_LOG: log,
-  });
+    FAKE_SSH_LOG: join(root, "ssh.log"),
+  };
+};
+
+test("ssh-hosts-list-failures-and-connect", async () => {
+  test.setTimeout(240_000);
+  const env = sshRig();
+  const log = env.FAKE_SSH_LOG!;
+  app = await launchApp(env);
   const { page } = app;
   await expect(page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_MS });
   await page.getByTestId("rail").getByTestId("open-machines").click();
@@ -152,4 +176,66 @@ test("ssh-hosts-list-failures-and-connect", async () => {
   const forwards = calls.filter((c) => c.alias === "box" && c.forward !== null);
   expect(forwards.length).toBeGreaterThan(0);
   expect(forwards[0]!.forward).toMatch(/^127\.0\.0\.1:\d+:127\.0\.0\.1:\d+$/);
+});
+
+test("ssh-hosts-connect-signed-in-and-run-a-chat", async () => {
+  test.setTimeout(300_000);
+  const env = sshRig();
+  issuer = await startFakeIssuer();
+  browser = await captureBrowser();
+  inst = await launchInstance("A", { env: { ...env, ...accountEnv(issuer) } });
+  await signInAccount({ issuer, browser }, inst, "owner");
+
+  // Connect: installed, started, tunnelled and admitted with the server's own claim code.
+  const panel = await openSettings(inst.page, "machines");
+  const row = panel.locator('[data-testid="ssh-host-row"][data-alias="box"]');
+  await row.getByTestId("ssh-host-connect").click();
+  await expect(row).toHaveAttribute("data-state", "connected", { timeout: INSTALL_MS });
+  await expect(row.getByTestId("ssh-host-state")).toHaveText("Connected");
+  // The host is now an ordinary machine: an own server, reached over its direct route (the tunnel).
+  const machine = panel.locator('[data-testid="machine-row"][data-kind="server"]');
+  await expect(machine).toHaveCount(1, { timeout: CONNECT_MS });
+  await expect(machine).toHaveAttribute("data-route", "direct", { timeout: CONNECT_MS });
+  const hostId = (await machine.getAttribute("data-machine-id"))!;
+  await inst.page.screenshot({ path: join(SHOTS, "connected.png") });
+
+  // Its window opens online, through the SSH tunnel.
+  const opened = inst.app.waitForEvent("window", { timeout: CONNECT_MS });
+  await machine.getByTestId("machine-open").click();
+  const remote = await opened;
+  await remote.waitForLoadState("domcontentloaded");
+  await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: CONNECT_MS });
+
+  // A chat runs there: a project on the remote, a thread, one scripted turn to its end.
+  const repo = join(root, "remote", "box", "repo");
+  mkdirSync(repo, { recursive: true });
+  const git = (...a: string[]) => expect(spawnSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.com", ...a], { cwd: repo }).status).toBe(0);
+  git("init", "-q");
+  writeFileSync(join(repo, "README.md"), "remote\n");
+  git("add", ".");
+  git("commit", "-q", "-m", "init");
+  const s = await proxySession(remote, hostId);
+  try {
+    const project = await s.call("AddProject", { path: repo });
+    expect(project.ok, JSON.stringify(project)).toBe(true);
+    const projectId = (project as { value: { id: string } }).value.id;
+    const thread = await s.call("CreateThread", { projectId, agent: "claude", model: "haiku", permissionMode: "auto", title: "over ssh" });
+    expect(thread.ok, JSON.stringify(thread)).toBe(true);
+    const threadId = (thread as { value: { id: string } }).value.id;
+    const sent = await s.call("SendMessage", { threadId, text: "echo hello from the ssh host" });
+    expect(sent.ok, JSON.stringify(sent)).toBe(true);
+    const remoteDb = join(root, "remote", "box", ".aftermath", "data", "aftermath.db");
+    const completed = (): number => {
+      const db = new DatabaseSync(remoteDb, { readOnly: true });
+      try {
+        return (db.prepare("SELECT COUNT(*) AS n FROM messages WHERE thread_id = ? AND type = 'turn-completed'").get(threadId) as { n: number }).n;
+      } finally {
+        db.close();
+      }
+    };
+    await expect.poll(completed, { timeout: CONNECT_MS }).toBe(1);
+  } finally {
+    s.close();
+  }
+  await remote.screenshot({ path: join(SHOTS, "remote-window.png") });
 });
