@@ -299,6 +299,17 @@ final class PhoneFlows: XCTestCase {
             board.tap()
             XCTAssertTrue(element("board-column-backlog").waitForExistence(timeout: uiWait), "the board's columns show")
             try await shot("board-\(name)")
+
+            // Calm redesign 6: the board's "Card" pill opens the new-card sheet (its title focused).
+            let newCard = element("new-card-button")
+            XCTAssertTrue(newCard.waitForExistence(timeout: uiWait), "the board offers a new card")
+            newCard.tap()
+            XCTAssertTrue(element("new-card-title").waitForExistence(timeout: uiWait), "the new-card sheet opens")
+            XCTAssertTrue(element("choice-model").waitForExistence(timeout: uiWait), "the new-card sheet reads the Mac's options")
+            try await Task.sleep(for: .seconds(1))
+            try await shot("new-card-\(name)")
+            element("new-card-cancel").tap()
+            XCTAssertTrue(waitGone(element("new-card-title"), timeout: uiWait), "Cancel closes the new-card sheet")
             showChats()
 
             let compose = element("new-chat-button")
@@ -306,6 +317,12 @@ final class PhoneFlows: XCTestCase {
             compose.tap()
             XCTAssertTrue(element("choice-model").waitForExistence(timeout: uiWait), "the new-chat sheet reads the Mac's options")
             try await shot("new-chat-\(name)")
+            // Calm redesign 6: the project chip goes back to the project list.
+            element("new-chat-project").tap()
+            let project = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'new-chat-project-'")).firstMatch
+            XCTAssertTrue(project.waitForExistence(timeout: uiWait), "the project chip lists the projects")
+            try await Task.sleep(for: .seconds(1))
+            try await shot("new-chat-project-\(name)")
             element("new-chat-cancel").tap()
 
             openSettings()

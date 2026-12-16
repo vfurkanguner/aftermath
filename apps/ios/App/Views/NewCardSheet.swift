@@ -20,9 +20,21 @@ struct NewCardSheet: View {
 
     var body: some View {
         @Bindable var model = model
-        NavigationStack {
+        // Calm redesign 6: a radius-28 sheet on `elevated` with its own bar (Cancel, the title, Add);
+        // `hover` fields, the Calm segmented control for the column, neutral choice pills.
+        VStack(spacing: 0) {
+            SheetBar("New card", cancelIdentifier: "new-card-cancel", cancel: { dismiss() }) {
+                SheetConfirm(title: "Add", working: model.creating, enabled: model.canCreate, identifier: "new-card-add") {
+                    Task {
+                        if let card = await model.create() {
+                            dismiss()
+                            onCreated(card)
+                        }
+                    }
+                }
+            }
             ScrollView {
-                VStack(alignment: .leading, spacing: Theme.Space.s4) {
+                VStack(alignment: .leading, spacing: Theme.Space.s3) {
                     TextField("Title", text: $model.draft.title, axis: .vertical)
                         .lineLimit(1 ... 3)
                         .focused($titleFocused)
@@ -32,52 +44,31 @@ struct NewCardSheet: View {
                         .lineLimit(3 ... 10)
                         .themedField()
                         .accessibilityIdentifier("new-card-description")
-                    VStack(alignment: .leading, spacing: Theme.Space.s2) {
-                        SectionHeader("Column")
-                        Picker("Column", selection: $model.draft.column) {
-                            ForEach(NewCardColumn.allCases) { Text($0.label).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
+                    SegmentedControl(NewCardColumn.allCases.map { (value: $0, label: $0.label) }, selection: $model.draft.column)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Column")
                         .accessibilityIdentifier("new-card-column")
-                    }
                     ChoiceRow(loader: model.options, choice: model.choice, modes: ChatMode.forCards, showsWorktree: false) { update in
                         model.setChoice(update)
                     }
-                    HStack(spacing: Theme.Space.s1_5) {
+                    HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s1_5) {
                         Icon(.info, size: .sm)
                         Text("The card is not started. Start it on the board when you're ready.")
                     }
                     .font(Theme.Typeface.base)
-                    .foregroundStyle(Theme.textMuted)
+                    .foregroundStyle(Theme.textTertiary)
                     if let error = model.error ?? (model.host.isConnected ? nil : model.host.stateText) {
                         InlineError(text: error, dismiss: nil)
                     }
                 }
-                .padding(Theme.Space.s4)
+                .padding(.horizontal, Theme.Space.s4)
+                .padding(.top, Theme.Space.s1_5)
+                .padding(.bottom, Theme.Space.s4)
             }
-            .themedScreen()
-            .navigationTitle("New card")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        Task {
-                            if let card = await model.create() {
-                                dismiss()
-                                onCreated(card)
-                            }
-                        }
-                    } label: {
-                        if model.creating { Spinner(tone: .running) } else { Text("Add").bold() }
-                    }
-                    .disabled(!model.canCreate)
-                    .accessibilityIdentifier("new-card-add")
-                }
-            }
+            .scrollDismissesKeyboard(.interactively)
         }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .calmSheet()
         .onAppear {
             model.options.load(model.host)
             titleFocused = true
