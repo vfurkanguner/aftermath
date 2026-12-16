@@ -105,11 +105,17 @@ const REPLY_MARK = "from the simulator";
 /** `tools.json`: asks to run Bash `pnpm test` (an approval in an ask thread). */
 const TOOLS_TEXT = "tools please";
 /**
- * What the host stored, as the test typed it. The simulator's keyboard capitalizes a message's
- * first letter ("Echo from the simulator"), as it does for anyone typing; the agent still reads the
- * same command (the fixtures' folder is case-insensitive), so only the first letter's case is set aside.
+ * What the host stored, as the test typed it. The simulator's keyboard may capitalize a message's
+ * first letter ("Echo from the simulator") or leave a trailing space, as it does for anyone typing;
+ * the agent still reads the same command (the fixtures' folder is case-insensitive), so only those
+ * are set aside.
  */
-const asTyped = (text: unknown): string => (typeof text === "string" && text.length > 0 ? text.charAt(0).toLowerCase() + text.slice(1) : String(text));
+const asTyped = (text: unknown): string => {
+  if (typeof text !== "string") return String(text);
+  // The keyboard may also leave a space after an accepted suggestion.
+  const t = text.trim();
+  return t.length > 0 ? t.charAt(0).toLowerCase() + t.slice(1) : t;
+};
 /** New chat (spec §12): the first message, the thread's title (one line, under 60 characters). */
 const NEW_CHAT_TEXT = "echo new chat from the simulator";
 const NEW_CHAT_MARK = "new chat from the simulator";
@@ -416,9 +422,19 @@ test("ios-sim-steer", async () => {
   // The phone's message is the host thread's, and its turn ran.
   await phone.says("sent");
   let sent: ReturnType<typeof userMessages>[number] | undefined;
-  await expect
-    .poll(() => (sent = userMessages().find((e) => asTyped(e.body.text) === SEND_TEXT)) !== undefined, { timeout: UI_MS, message: "the phone's message reached the host's thread" })
-    .toBe(true);
+  const reached = await expect
+    .poll(() => (sent = userMessages().find((e) => asTyped(e.body.text) === SEND_TEXT)) !== undefined, { timeout: UI_MS })
+    .toBe(true)
+    .then(
+      () => true,
+      () => false,
+    );
+  // Not found: say what the host has, in this thread and in any thread holding the message's words.
+  expect(
+    reached,
+    `the phone's message reached the host's thread; its user messages: ${JSON.stringify(userMessages().map((e) => e.body.text))}; ` +
+      `stored anywhere with "${REPLY_MARK}": ${JSON.stringify(query(`SELECT thread_id AS threadId, type, body FROM messages WHERE body LIKE ?`, `%${REPLY_MARK}%`))}; this thread: ${thread.id}`,
+  ).toBe(true);
   expect((await waitTurnEnd(a.dataDir, thread.id, sent!.turnId, TURN_MS)).type).toBe("turn-completed");
   simShot("sent");
   rig!.toPhone("sent-checked");
