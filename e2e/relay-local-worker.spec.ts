@@ -94,6 +94,11 @@ test("a signed-in device reaches the Mac through its relay room on a local Worke
     const room = `${worker.origin.replace(/^http/, "ws")}/relay/${hostId}`;
     expect(await rawOutcome(room)).toBe(-401);
     expect(await rawOutcome(`${room}?ticket=forged.ticket.value`)).toBe(-401);
+    // A real ticket is bound to its Mac's room: the same ticket opens no other Mac's room.
+    const granted = await ticketsFrom(worker, phone)(hostId, "client");
+    expect(granted?.ticket).toBeTruthy();
+    const otherRoom = `${worker.origin.replace(/^http/, "ws")}/relay/host-${randomBytes(8).toString("hex")}`;
+    expect(await rawOutcome(`${otherRoom}?ticket=${encodeURIComponent(granted!.ticket)}`)).toBe(-401);
 
     // The Mac's control socket joins its room.
     let connected = false;
