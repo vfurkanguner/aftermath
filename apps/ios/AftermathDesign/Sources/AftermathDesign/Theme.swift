@@ -5,14 +5,30 @@ import UIKit
 import AppKit
 #endif
 
-/// The iPhone app's design tokens: the desktop design system
-/// (`apps/web/src/styles.css`) in Swift.
+/// The iPhone app's design tokens: Rovenue's Calm design system (the iPhone redesign of
+/// 2026-12-16) in Swift.
 /// Views take every colour, length, font and animation from here; `ThemeLintTests` fails on a raw
 /// colour, a literal length or a glyph used directly anywhere in `App/`.
 public enum Theme {
-    // MARK: colours (follow the system appearance: Graphite dark, Daylight light)
+    // MARK: colours (follow the system appearance: Calm dark, Calm light)
 
     public static let bg = dynamic(\.bg)
+    public static let subtle = dynamic(\.subtle)
+    public static let elevated = dynamic(\.elevated)
+    public static let hover = dynamic(\.hover)
+    public static let active = dynamic(\.active)
+    public static let pressed = dynamic(\.pressed)
+    public static let hairlineStrong = dynamic(\.hairlineStrong)
+    public static let textSecondary = dynamic(\.textSecondary)
+    public static let textTertiary = dynamic(\.textTertiary)
+    public static let textDisabled = dynamic(\.textDisabled)
+    public static let iconMuted = dynamic(\.iconMuted)
+    public static let tintPressed = dynamic(\.tintPressed)
+    public static let warningSolid = dynamic(\.warningSolid)
+    public static let onWarningSolid = dynamic(\.onWarningSolid)
+    public static let segmentSelected = dynamic(\.segmentSelected)
+    public static let knob = dynamic(\.knob)
+    // The pre-Calm names: aliases of the roles above (`Palette`).
     public static let surface = dynamic(\.surface)
     public static let surface2 = dynamic(\.surface2)
     public static let border = dynamic(\.border)
@@ -55,15 +71,29 @@ public enum Theme {
         public static let all: [CGFloat] = [s0_5, s1, s1_5, s2, s3, s4, s5, s6, s8, s10, s12, s16]
     }
 
-    // MARK: radius (`--radius-sm/md/lg/xl`)
+    // MARK: radius (Calm `--radius-sm/md/lg/xl`; always continuous corners)
 
     public enum Radius {
-        public static let sm: CGFloat = 6
-        public static let md: CGFloat = 8
-        public static let lg: CGFloat = 10
-        public static let xl: CGFloat = 14
+        public static let sm: CGFloat = 8
+        /// A code box, a segmented control's track.
+        public static let md: CGFloat = 12
+        /// An inset grouped list.
+        public static let lg: CGFloat = 16
+        /// A card.
+        public static let xl: CGFloat = 22
         public static let all: [CGFloat] = [sm, md, lg, xl]
+        /// A 38 pt row tile.
+        public static let tile: CGFloat = 10
+        /// A selected segment (the track's radius less its padding).
+        public static let segment: CGFloat = 9
+        /// A field (input, text area) and a sign-in button.
+        public static let field: CGFloat = 14
+        /// A sheet's top corners, a modal, the scanner frame.
+        public static let sheet: CGFloat = 28
     }
+
+    /// A card's padding: 16 top and bottom, 18 at the sides (Calm `.ios-card`).
+    public static let cardInsets = EdgeInsets(top: Space.s4, leading: 18, bottom: Space.s4, trailing: 18)
 
     /// A hairline (`border` width).
     public static let hairline: CGFloat = 1
@@ -79,10 +109,28 @@ public enum Theme {
     public enum Size {
         /// The smallest touch target (Apple HIG).
         public static let touch: CGFloat = 44
-        /// A round composer action (send, stop).
-        public static let action: CGFloat = 34
+        /// A round composer action (send, stop) and an icon button's circle.
+        public static let action: CGFloat = 36
         /// A status lamp.
         public static let dot: CGFloat = 8
+        /// A large pill button (a screen's main action).
+        public static let buttonLarge: CGFloat = 50
+        /// A small pill button, a filter pill, a segment.
+        public static let buttonSmall: CGFloat = 36
+        /// A StatePill: its height and its dot.
+        public static let pill: CGFloat = 24
+        public static let pillDot: CGFloat = 6
+        /// A count badge ("needs you" on a tab), at least.
+        public static let countBadge: CGFloat = 18
+        /// A row's leading tile.
+        public static let tile: CGFloat = 38
+        /// A grouped list's row, at least.
+        public static let row: CGFloat = 52
+        /// The switch: its track and its knob (2 pt in from the track's edge).
+        public static let switchTrack = CGSize(width: 50, height: 30)
+        public static let switchKnob: CGFloat = 26
+        /// A segmented control's padding around its segments.
+        public static let segmentInset: CGFloat = 3
         /// A photo thumbnail in the new-chat strip.
         public static let thumb: CGFloat = 72
         /// A picked file's chip in the new-chat strip (icon, name, size).
@@ -108,27 +156,42 @@ public enum Theme {
     }
 
     // MARK: type (SF Pro; SF Mono for code). Text styles, so Dynamic Type scales them.
+    // Calm: weights 400, 500 and 600 only; tabular figures (`.monospacedDigit()`) for counts and times.
 
     public enum Typeface {
-        /// 11 pt: dense meta.
+        /// 11 pt: dense meta, a count badge.
         public static let xs = Font.caption2
-        /// 12 pt: meta, chips, badges.
+        /// 12/16 caption: meta, pills, badges.
         public static let sm = Font.caption
-        /// 13 pt: secondary lines.
+        /// 13/18 footnote: secondary lines, section labels.
         public static let base = Font.footnote
-        /// 15 pt: row titles in dense lists, buttons.
+        /// 15/20: row titles (at 500), small buttons.
         public static let md = Font.subheadline
-        /// 17 pt: the body of the app (messages).
-        public static let body = Font.body
-        /// 17 pt semibold: a card's or a row's title.
+        /// 15/20 body: the body of the app.
+        public static let body = Font.subheadline
+        /// 16/21 callout: a large button's label, the agent's prose.
+        public static let callout = Font.callout
+        /// 17/22 semibold headline: a card's or a sheet's title.
         public static let title = Font.headline
-        /// A screen's large heading (pairing, empty states).
+        /// 20/25 semibold title-3: an approval's verb phrase.
+        public static let title3 = Font.title3.weight(.semibold)
+        /// 22/28 semibold title-2: a screen's heading (pairing, empty states).
         public static let display = Font.title2.weight(.semibold)
+        /// 34/40 semibold large title (with `Tracking.largeTitle`).
+        public static let largeTitle = Font.largeTitle.weight(.semibold)
         /// Code, commands, paths.
         public static let mono = Font.system(.footnote, design: .monospaced)
         public static let monoSmall = Font.system(.caption, design: .monospaced)
         /// The pairing comparison code.
         public static let code = Font.system(.largeTitle, design: .monospaced).weight(.semibold)
+    }
+
+    /// Letter spacing in points (em × size, Calm §5).
+    public enum Tracking {
+        /// −0.022 em at 34 pt.
+        public static let largeTitle: CGFloat = -0.75
+        /// −0.014 em at 20 pt.
+        public static let title3: CGFloat = -0.28
     }
 
     // MARK: motion (`--motion-*`), zero under Reduce Motion

@@ -1,8 +1,9 @@
 import AftermathDesign
 import SwiftUI
 
-/// A compact pill: a choice (model, mode), a fact (LAN, encrypted), a board column. `on` is the
-/// selected state (the selection fill and a filled icon); `warn` adds a warning mark.
+/// A compact pill: a choice (model, mode), a fact (LAN, encrypted), a board column (Calm filter
+/// pill). At rest the neutral `hover` pill in primary text; `on` (selected) is the inverse pill
+/// with a filled icon; `warn` adds a warning mark. `compact` is the 24 pt fact pill, else 36 pt.
 struct Chip: View {
     let text: String
     var icon: IconName?
@@ -10,6 +11,7 @@ struct Chip: View {
     var warn = false
     var count: Int?
     var tone: StatusTone?
+    var compact = false
 
     var body: some View {
         HStack(spacing: Theme.Space.s1_5) {
@@ -21,27 +23,34 @@ struct Chip: View {
             if let count {
                 Text("\(count)")
                     .monospacedDigit()
-                    .foregroundStyle(on ? Theme.tint : Theme.textMuted)
+                    .foregroundStyle(on ? Theme.bg : Theme.textTertiary)
             }
             if warn {
-                Icon(.warning, size: .sm, weight: .fill).foregroundStyle(Theme.status(.warning).fg)
+                Icon(.warning, size: .sm, weight: .fill).foregroundStyle(on ? Theme.bg : Theme.status(.warning).fg)
             }
         }
-        .font(Theme.Typeface.base.weight(on ? .semibold : .regular))
-        .foregroundStyle(Theme.text)
-        .padding(.horizontal, Theme.Space.s3)
-        .padding(.vertical, Theme.Space.s1_5)
-        .background(Capsule().fill(on ? Theme.selection : Theme.surface2))
-        .overlay(Capsule().strokeBorder(on ? Theme.tint : Theme.border, lineWidth: Theme.hairline))
+        .font((compact ? Theme.Typeface.sm : Theme.Typeface.base).weight(.medium))
+        .foregroundStyle(on ? Theme.bg : Theme.text)
+        .padding(.horizontal, compact ? Theme.Space.s2 : Theme.Space.s3)
+        .frame(minHeight: compact ? Theme.Size.pill : Theme.Size.buttonSmall)
+        .background(Capsule().fill(on ? Theme.text : Theme.hover))
     }
 
     private var iconColor: Color {
+        if on { return Theme.bg }
         if let tone { return Theme.status(tone).fg }
-        return on ? Theme.tint : Theme.textMuted
+        return Theme.textSecondary
     }
 }
 
-/// The composer's field: `surface-2`, a hairline that takes the accent while focused.
+/// A field's surface (Calm Input): the `hover` fill, radius 14, no border.
+private struct FieldShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous).path(in: rect)
+    }
+}
+
+/// The composer's field: the `hover` fill, radius 14, no border (the caret shows focus).
 struct ComposerField: View {
     let placeholder: String
     @Binding var text: String
@@ -57,31 +66,118 @@ struct ComposerField: View {
             .padding(.horizontal, Theme.Space.s4)
             .padding(.vertical, Theme.Space.s2)
             .frame(minHeight: Theme.Size.touch)
-            .background(Theme.surface2, in: RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
-                    .strokeBorder(focused.wrappedValue ? Theme.tint : Theme.border, lineWidth: Theme.hairline)
-            )
-            .themeAnimation(Theme.Motion.ease(Theme.Motion.fast), value: focused.wrappedValue)
+            .background(Theme.hover, in: FieldShape())
     }
 }
 
-/// A text field in a form (an answer, a plan's revision, a pairing link): `surface-2`, a hairline.
+/// A text field in a form (an answer, a plan's revision, a pairing link): the `hover` fill,
+/// radius 14, no border, at least 44 pt tall.
 struct ThemedField: ViewModifier {
     func body(content: Content) -> some View {
         content
             .font(Theme.Typeface.body)
             .foregroundStyle(Theme.text)
-            .padding(.horizontal, Theme.Space.s3)
-            .padding(.vertical, Theme.Space.s2)
+            .padding(.horizontal, Theme.Space.s4)
+            .padding(.vertical, Theme.Space.s3)
             .frame(minHeight: Theme.Size.touch)
-            .background(Theme.surface2, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.border, lineWidth: Theme.hairline))
+            .background(Theme.hover, in: FieldShape())
     }
 }
 
 extension View {
     func themedField() -> some View { modifier(ThemedField()) }
+}
+
+/// The Calm switch (50 × 30, a 26 pt knob): off is the `pressed` track with a white knob; on is
+/// the primary track with a dark knob (`onTint`). The whole row toggles; VoiceOver and UI tests
+/// see the system switch (its label, its 0/1 value). Set once at the root, so every `Toggle` is one.
+struct CalmSwitchStyle: ToggleStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        let on = configuration.isOn
+        HStack(spacing: Theme.Space.s3) {
+            configuration.label
+            Spacer(minLength: 0)
+            Capsule()
+                .fill(on ? Theme.tint : Theme.pressed)
+                .frame(width: Theme.Size.switchTrack.width, height: Theme.Size.switchTrack.height)
+                .overlay(alignment: on ? .trailing : .leading) {
+                    Circle()
+                        .fill(on ? Theme.onTint : Theme.knob)
+                        .frame(width: Theme.Size.switchKnob, height: Theme.Size.switchKnob)
+                        .shadow(color: Theme.shadow, radius: Theme.Space.s0_5, y: Theme.hairline)
+                        .padding(Theme.Space.s0_5)
+                }
+                .opacity(isEnabled ? 1 : Theme.dimmedOpacity)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard isEnabled else { return }
+            withThemeAnimation(Theme.Motion.ease(), reduceMotion: reduceMotion) { configuration.isOn.toggle() }
+        }
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+                .toggleStyle(.switch)
+        }
+    }
+}
+
+extension ToggleStyle where Self == CalmSwitchStyle {
+    static var calm: CalmSwitchStyle { CalmSwitchStyle() }
+}
+
+/// The Calm segmented control (Apple style): a `hover` track, radius 12, 3 pt in; the selected
+/// segment raised on `segmentSelected` (radius 9) in primary text, the others in `textSecondary`.
+/// Each segment is at least 36 pt tall; VoiceOver hears a button per option, the chosen one
+/// selected. `NewCardSheet`'s column picker takes it in its own card.
+struct SegmentedControl<Value: Hashable>: View {
+    let options: [(value: Value, label: String)]
+    @Binding var selection: Value
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(_ options: [(value: Value, label: String)], selection: Binding<Value>) {
+        self.options = options
+        _selection = selection
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(options.indices, id: \.self) { index in
+                let option = options[index]
+                let on = option.value == selection
+                Button {
+                    withThemeAnimation(Theme.Motion.ease(), reduceMotion: reduceMotion) { selection = option.value }
+                } label: {
+                    Text(option.label)
+                        .font(Theme.Typeface.base.weight(.medium))
+                        .foregroundStyle(on ? Theme.text : Theme.textSecondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, Theme.Space.s2)
+                        .padding(.vertical, Theme.Space.s1)
+                        .frame(maxWidth: .infinity, minHeight: Theme.Size.buttonSmall)
+                        .background {
+                            if on {
+                                RoundedRectangle(cornerRadius: Theme.Radius.segment, style: .continuous)
+                                    .fill(Theme.segmentSelected)
+                                    .shadow(color: Theme.shadow, radius: Theme.hairline, y: Theme.hairline)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: Theme.Radius.segment, style: .continuous)
+                                            .strokeBorder(Theme.border, lineWidth: Theme.hairline)
+                                    )
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(Theme.Size.segmentInset)
+        .background(Theme.hover, in: RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
+    }
 }
 
 /// The bar a composer sits in: the field and its round actions over the thread, on `bg`.
@@ -138,7 +234,7 @@ struct Collapsible<Header: View, Accessory: View, Content: View>: View {
                 } label: {
                     HStack(spacing: Theme.Space.s2) {
                         Icon(.chevronRight, size: .sm)
-                            .foregroundStyle(Theme.textMuted)
+                            .foregroundStyle(Theme.textTertiary)
                             .rotationEffect(.degrees(open ? 90 : 0))
                         header
                     }
@@ -159,7 +255,7 @@ struct Collapsible<Header: View, Accessory: View, Content: View>: View {
     }
 }
 
-/// A short confirmation at the bottom of the screen ("Copied"). Set the message; it goes after
+/// A short confirmation at the bottom of the screen ("Copied"), an inverse pill. Set the message; it goes after
 /// `Theme.Motion.toast` seconds, and VoiceOver announces it. The views inside post through
 /// `showToast`: each post counts, so a second "Copied" within the time restarts it and is announced.
 struct ToastModifier: ViewModifier {
@@ -176,14 +272,16 @@ struct ToastModifier: ViewModifier {
             }
             .overlay(alignment: .bottom) {
                 if let message {
+                    // Calm toast: the inverse pill, bottom-centre, with its check.
                     HStack(spacing: Theme.Space.s2) {
-                        Icon(.check, size: .sm).foregroundStyle(Theme.status(.success).fg)
-                        Text(message).font(Theme.Typeface.md.weight(.medium)).foregroundStyle(Theme.text)
+                        Icon(.check, size: .sm)
+                        Text(message).font(Theme.Typeface.md.weight(.medium))
                     }
+                    .foregroundStyle(Theme.bg)
                     .padding(.horizontal, Theme.Space.s4)
                     .padding(.vertical, Theme.Space.s2)
-                    .background(Capsule().fill(Theme.surface2))
-                    .overlay(Capsule().strokeBorder(Theme.border, lineWidth: Theme.hairline))
+                    .frame(minHeight: Theme.Size.touch)
+                    .background(Capsule().fill(Theme.text))
                     .shadow(color: Theme.shadow, radius: Theme.Space.s3, y: Theme.Space.s1)
                     .padding(.bottom, Theme.Space.s16)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))

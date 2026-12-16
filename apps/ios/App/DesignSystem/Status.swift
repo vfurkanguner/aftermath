@@ -1,30 +1,85 @@
 import AftermathDesign
 import SwiftUI
 
-/// A state in words (design system `StatusBadge`): the tone's fill, hairline and text, with an
-/// optional icon or a spinner for live work.
+/// A state in words: the Calm StatePill (Design System §10). A neutral `hover` pill, a 6 pt dot and
+/// a 12/500 label in `textSecondary`; the dot says the tone (success, danger, warning; the primary
+/// for live work, pulsing unless Reduce Motion; tertiary for routine states). "Needs you" — the
+/// `warning` tone — is the one solid pill: the warning fill with dark text and a dark dot, unless
+/// `quiet` asks for the neutral pill with a warning dot ("Unreachable").
+///
+/// Calm pills carry no icon: `icon` is accepted for the call sites and drawn as the dot.
 struct StatusBadge: View {
     let text: String
     let tone: StatusTone
     var icon: IconName?
     var live = false
+    var quiet = false
 
     var body: some View {
-        HStack(spacing: Theme.Space.s1) {
-            if live {
-                Spinner(tone: tone)
-            } else if let icon {
-                Icon(icon, size: .sm, weight: .fill)
-            }
+        HStack(spacing: Theme.Space.s1_5) {
+            PillDot(color: dot, pulsing: live)
             Text(text).lineLimit(1)
         }
         .font(Theme.Typeface.sm.weight(.medium))
-        .foregroundStyle(Theme.status(tone).fg)
-        .padding(.horizontal, Theme.Space.s2)
-        .padding(.vertical, Theme.Space.s0_5)
-        .background(Capsule().fill(Theme.status(tone).bg))
-        .overlay(Capsule().strokeBorder(Theme.status(tone).border, lineWidth: Theme.hairline))
+        .foregroundStyle(solid ? Theme.onWarningSolid : Theme.textSecondary)
+        .padding(.horizontal, Theme.Space.s3)
+        .frame(minHeight: Theme.Size.pill)
+        .background(Capsule().fill(solid ? Theme.warningSolid : Theme.hover))
         .accessibilityElement(children: .combine)
+    }
+
+    private var solid: Bool { tone == .warning && !quiet }
+
+    private var dot: Color {
+        if solid { return Theme.onWarningSolid }
+        if live { return Theme.text }
+        switch tone {
+        case .success, .danger, .warning, .info: return Theme.status(tone).fg
+        case .running: return Theme.text
+        case .neutral: return Theme.textTertiary
+        }
+    }
+}
+
+/// The StatePill's 6 pt dot; live work pulses it (Calm: "a pulsing dot for in progress"), still
+/// under Reduce Motion.
+private struct PillDot: View {
+    let color: Color
+    var pulsing = false
+    @State private var dim = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: Theme.Size.pillDot, height: Theme.Size.pillDot)
+            .opacity(pulsing && dim ? Theme.dimmedOpacity : 1)
+            .onAppear {
+                guard pulsing, !reduceMotion else { return }
+                withAnimation(Theme.Motion.ease(Theme.Motion.slow * 3).repeatForever(autoreverses: true)) { dim = true }
+            }
+    }
+}
+
+/// A count of things that need you (Calm CountBadge): the warning solid pill with dark, tabular,
+/// semibold figures, at least as wide as it is tall. The tab bar puts it on Chats.
+struct CountBadge: View {
+    let count: Int
+    /// What VoiceOver reads ("2 need you"); the figure alone otherwise.
+    var label: String?
+    @ScaledMetric(relativeTo: .caption2) private var side = Theme.Size.countBadge
+
+    var body: some View {
+        Text(count > 99 ? "99+" : "\(count)")
+            .font(Theme.Typeface.xs.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(Theme.onWarningSolid)
+            .lineLimit(1)
+            .padding(.horizontal, Theme.Space.s1)
+            .frame(minWidth: side, minHeight: side)
+            .background(Capsule().fill(Theme.warningSolid))
+            .accessibilityElement()
+            .accessibilityLabel(label ?? "\(count)")
     }
 }
 
@@ -41,7 +96,7 @@ struct StatusDot: View {
     }
 }
 
-/// Live work: the system's activity indicator in a status colour (it already stops for Reduce
+/// Live work: the system's activity indicator in a status colour (running: `textSecondary`) (it already stops for Reduce
 /// Motion's sake where the system does).
 struct Spinner: View {
     var tone: StatusTone = .neutral
@@ -62,9 +117,9 @@ struct Meter: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(Theme.surface2)
+                Capsule().fill(Theme.active)
                 Capsule()
-                    .fill(Theme.status(tone).fg)
+                    .fill(tone == .running ? Theme.text : Theme.status(tone).fg)
                     .frame(width: geo.size.width * min(max(value, 0), 1))
             }
         }
@@ -114,7 +169,7 @@ struct EmptyState<Action: View>: View {
             if let message {
                 Text(message)
                     .font(Theme.Typeface.md)
-                    .foregroundStyle(Theme.textMuted)
+                    .foregroundStyle(Theme.textSecondary)
             }
             action.padding(.top, Theme.Space.s2)
         }

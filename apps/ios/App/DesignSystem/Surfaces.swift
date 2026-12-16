@@ -1,50 +1,59 @@
 import AftermathDesign
 import SwiftUI
 
-/// One bounded thing (design system § Primitives): a Mac, an approval, a board card, a settings
-/// group. `surface` with a hairline; a status tone tints it quietly.
+/// One bounded thing (Calm Card): a Mac, an approval, a board card. The `elevated` fill, a hairline
+/// edge, radius 22 with continuous corners, 16 pt by 18 pt of padding. Calm cards stay monochrome:
+/// a status tone only colours the edge, quietly.
 struct Card<Content: View>: View {
     let tone: StatusTone?
-    let inset: CGFloat
+    let insets: EdgeInsets
     let content: Content
 
-    init(tone: StatusTone? = nil, inset: CGFloat = Theme.Space.s4, @ViewBuilder content: () -> Content) {
+    init(tone: StatusTone? = nil, @ViewBuilder content: () -> Content) {
         self.tone = tone
-        self.inset = inset
+        insets = Theme.cardInsets
+        self.content = content()
+    }
+
+    init(tone: StatusTone? = nil, inset: CGFloat, @ViewBuilder content: () -> Content) {
+        self.tone = tone
+        insets = EdgeInsets(top: inset, leading: inset, bottom: inset, trailing: inset)
         self.content = content()
     }
 
     var body: some View {
         content
-            .padding(inset)
+            .padding(insets)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(tone.map { Theme.status($0).bg } ?? Theme.surface, in: CardShape())
+            .background(Theme.elevated, in: CardShape())
             .overlay(CardShape().strokeBorder(tone.map { Theme.status($0).border } ?? Theme.border, lineWidth: Theme.hairline))
     }
 }
 
-/// The card's shape: `--radius-xl`, continuous corners.
+/// The card's shape: radius xl (22), continuous corners.
 struct CardShape: InsettableShape {
     var inset: CGFloat = 0
+    var radius: CGFloat = Theme.Radius.xl
 
     func path(in rect: CGRect) -> Path {
-        RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous).inset(by: inset).path(in: rect)
+        RoundedRectangle(cornerRadius: radius, style: .continuous).inset(by: inset).path(in: rect)
     }
 
-    func inset(by amount: CGFloat) -> CardShape { CardShape(inset: inset + amount) }
+    func inset(by amount: CGFloat) -> CardShape { CardShape(inset: inset + amount, radius: radius) }
 }
 
-/// A group of rows in one card (Settings, the new-chat project list); put a `RowDivider` between
-/// rows.
+/// An inset grouped list (Calm): rows on `subtle`, radius 16, no edge; put a `RowDivider` (a
+/// hairline) between rows. Settings, the new-chat project list.
 struct RowGroup<Content: View>: View {
     let content: Content
 
     init(@ViewBuilder content: () -> Content) { self.content = content() }
 
     var body: some View {
-        Card(inset: 0) {
-            VStack(alignment: .leading, spacing: 0) { content }
-        }
+        VStack(alignment: .leading, spacing: 0) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.subtle, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
     }
 }
 
@@ -62,7 +71,8 @@ struct RowDivider: View {
     }
 }
 
-/// A titled region: the title, an optional trailing action, then its content.
+/// A titled region (Calm section label, 13/500 `textSecondary`): the title, an optional trailing
+/// action, then its content.
 struct SectionHeader<Trailing: View>: View {
     let title: String
     let trailing: Trailing
@@ -75,8 +85,8 @@ struct SectionHeader<Trailing: View>: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s2) {
             Text(title)
-                .font(Theme.Typeface.base.weight(.semibold))
-                .foregroundStyle(Theme.textMuted)
+                .font(Theme.Typeface.base.weight(.medium))
+                .foregroundStyle(Theme.textSecondary)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             trailing
@@ -85,7 +95,8 @@ struct SectionHeader<Trailing: View>: View {
     }
 }
 
-/// A row: icon, title, meta, trailing (design system `ListItem`).
+/// A row (Calm ListRow): icon, a 15/500 title, a 13 pt `textSecondary` subtitle, trailing; at
+/// least 52 pt tall.
 struct ListRow<Trailing: View>: View {
     let icon: IconName?
     var iconTone: StatusTone?
@@ -107,17 +118,17 @@ struct ListRow<Trailing: View>: View {
         HStack(spacing: Theme.Space.s3) {
             if let icon {
                 Icon(icon)
-                    .foregroundStyle(iconTone.map { Theme.status($0).fg } ?? Theme.textMuted)
+                    .foregroundStyle(iconTone.map { Theme.status($0).fg } ?? Theme.textSecondary)
             }
             VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
                 Text(title)
-                    .font(Theme.Typeface.body)
+                    .font(Theme.Typeface.md.weight(.medium))
                     .foregroundStyle(Theme.text)
                     .lineLimit(titleLines)
                 if let meta, !meta.isEmpty {
                     Text(meta)
                         .font(Theme.Typeface.base)
-                        .foregroundStyle(Theme.textMuted)
+                        .foregroundStyle(Theme.textSecondary)
                         .lineLimit(2)
                 }
             }
@@ -126,8 +137,21 @@ struct ListRow<Trailing: View>: View {
         }
         .padding(.horizontal, Theme.Space.s4)
         .padding(.vertical, Theme.Space.s3)
-        .frame(minHeight: Theme.Size.touch)
+        .frame(minHeight: Theme.Size.row)
         .contentShape(Rectangle())
+    }
+}
+
+/// A row's leading tile (Calm, 38 pt): the icon on the `hover` square, radius 10.
+struct RowTile: View {
+    let icon: IconName
+    var tone: StatusTone?
+
+    var body: some View {
+        Icon(icon)
+            .foregroundStyle(tone.map { Theme.status($0).fg } ?? Theme.text)
+            .frame(width: Theme.Size.tile, height: Theme.Size.tile)
+            .background(Theme.hover, in: RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous))
     }
 }
 
