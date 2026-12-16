@@ -74,6 +74,9 @@ struct ThreadScreen: View {
         .environment(host)
         .onAppear { model.follow(host.connection) }
         .onDisappear { model.stop() }
+        // A container of its own: the screen's identifier names it without overriding its
+        // children's ("composer-input", "composer-send" were read as "thread-screen").
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("thread-screen")
     }
 }
