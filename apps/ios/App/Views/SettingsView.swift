@@ -313,7 +313,8 @@ struct HostNotificationsSection: View {
                     .padding(.top, Theme.Space.s3)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("settings-push-denied-\(host.id)")
-                    RowDivider()
+                    // Inset like the rules between the tiled rows below, so the group's rules line up.
+                    TiledRowDivider()
                 }
                 toggle("Approvals", icon: .ask, \.approvals, prefs, id: "approvals")
                 TiledRowDivider()
