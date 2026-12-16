@@ -29,11 +29,13 @@ import { repoRoot } from "./helpers/target";
  *   call carries BatchMode, StrictHostKeyChecking=yes and ForwardAgent=no. This app is not signed
  *   in, so admission stops there with the sign-in message (the server is bound to an account).
  * - signed in (the fake auth Worker), Connect ends with the host as a connected own server in the
- *   Machines list; its window opens online through the tunnel, and a chat runs there (the scripted
- *   agent, in a project on the remote).
- * - after each run (the app closed first, so its reconnect cannot start it again), the remote server
- *   is stopped and nothing of it is left: its pid is gone and neither of its loopback ports answers
- *   (the `serve` process and the headless server it runs).
+ *   Machines list; its window opens online through the tunnel, and a chat runs there (the remote's
+ *   own agent with the remote user's own Claude Code config, in a project on the remote).
+ * - after each run: closing the app ends every tunnel (each `ssh -N -L` the shim logged: its pid gone,
+ *   its local port closed); then, the app closed so its reconnect cannot start it again, the remote
+ *   server is stopped and nothing of it is left: its pid is gone and neither of its loopback ports
+ *   answers (the `serve` process and the headless server it runs). The spec runs repeated, each run
+ *   on its own scratch tree and ports.
  */
 
 const UI_MS = 10_000;
@@ -63,8 +65,11 @@ test.afterEach(async () => {
   await hole?.close().catch(() => undefined);
   api = undefined;
   hole = undefined;
-  // A test that failed early still leaves no remote server behind.
-  if (root !== "") await stopRemoteServer("box").catch(() => undefined);
+  // A test that failed early still leaves no tunnel and no remote server behind.
+  if (root !== "") {
+    for (const t of tunnels()) if (alive(t.pid)) process.kill(t.pid, "SIGKILL");
+    await stopRemoteServer("box").catch(() => undefined);
+  }
   if (root !== "") rmSync(root, { recursive: true, force: true });
   root = "";
 });
@@ -131,6 +136,30 @@ const expectNoRemoteServerLeft = async (alias: string): Promise<void> => {
   const after = await stopRemoteServer(alias);
   expect(after.pidGone, `remote server pid ${after.pid} still running`).toBe(true);
   expect(after.openPorts, "remote server ports still answering").toEqual([]);
+};
+
+/** Every tunnel the shim opened (`ssh -N -L 127.0.0.1:<local>:127.0.0.1:<remote>`): its pid and local port. */
+const tunnels = (): { pid: number; localPort: number }[] =>
+  readFileSafe(join(root, "ssh.log"))
+    .split("\n")
+    .filter((l) => l !== "")
+    .map((l) => JSON.parse(l) as { pid?: number; forward: string | null })
+    .filter((c) => c.forward !== null && typeof c.pid === "number")
+    .map((c) => ({ pid: c.pid!, localPort: Number(c.forward!.split(":")[1]) }));
+
+/** After the app closed: every tunnel it opened has ended (pid gone) and none of their local ports answers. */
+const expectNoTunnelLeft = async (): Promise<void> => {
+  const all = tunnels();
+  expect(all.length, "the app opened at least one tunnel").toBeGreaterThan(0);
+  const left = async () => {
+    const out: string[] = [];
+    for (const t of all) {
+      if (alive(t.pid)) out.push(`pid ${t.pid}`);
+      if (await answers(t.localPort)) out.push(`port ${t.localPort}`);
+    }
+    return out;
+  };
+  await expect.poll(left, { timeout: 15_000, message: "tunnels still running after the app closed" }).toEqual([]);
 };
 
 /** The scratch tree: a sample SSH config, known_hosts, the server tarball; the env that points the app at them. */
@@ -239,9 +268,10 @@ test("ssh-hosts-list-failures-and-connect", async () => {
   const { ports } = remoteRun("box");
   for (const p of ports) expect(await answers(p)).toBe(true);
 
-  // No remote server is left after the run.
+  // No tunnel and no remote server is left after the run.
   await app.cleanup();
   app = null;
+  await expectNoTunnelLeft();
   await expectNoRemoteServerLeft("box");
 });
 
@@ -356,5 +386,6 @@ test("ssh-hosts-connect-signed-in-and-run-a-chat", async () => {
   // No remote server is left after the run (the app closed first: its reconnect would start it again).
   await disposeInstances([inst]);
   inst = undefined;
+  await expectNoTunnelLeft();
   await expectNoRemoteServerLeft("box");
 });

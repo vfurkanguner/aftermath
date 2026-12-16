@@ -10,10 +10,13 @@
  *   `$FAKE_SSH_REMOTE_ROOT/<alias>` (stdin passed through), and `-N -L l:127.0.0.1:r` forwards
  *   127.0.0.1:l to 127.0.0.1:r until it is stopped.
  *
- * The remote's own environment (what its login would set) is `$FAKE_SSH_REMOTE_ENV`, a JSON object
- * added to the command's env: the app's own test switches do not reach a "remote".
+ * Remote commands run with this process's env (the app server's, as the shim inherits it: so the
+ * fake Worker's URL reaches the remote server) plus `$FAKE_SSH_REMOTE_ENV`, a JSON object for what the
+ * remote's own login would set. The remote server itself runs the packaged profile, so the app's
+ * AFTERMATH_TEST_* switches that do reach it stay inert there.
  *
- * Every call is appended to `$FAKE_SSH_LOG` (one JSON line: alias, options, whether it forwarded).
+ * Every call is appended to `$FAKE_SSH_LOG` (one JSON line: pid, alias, options, the forward if any),
+ * so a test can check that no tunnel outlives the app.
  */
 import { spawn } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
@@ -39,7 +42,7 @@ for (; i < args.length; i++) {
 }
 const alias = args[i] ?? "";
 const command = args.slice(i + 1).join(" ");
-if (process.env.FAKE_SSH_LOG) appendFileSync(process.env.FAKE_SSH_LOG, `${JSON.stringify({ alias, options, forward: forward ?? null, command })}\n`);
+if (process.env.FAKE_SSH_LOG) appendFileSync(process.env.FAKE_SSH_LOG, `${JSON.stringify({ pid: process.pid, alias, options, forward: forward ?? null, command })}\n`);
 
 if (alias.startsWith("changed-")) {
   process.stderr.write(
