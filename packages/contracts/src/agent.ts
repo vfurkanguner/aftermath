@@ -281,9 +281,16 @@ export interface AgentBackgroundListener {
   readonly turn: (threadId: string) => void;
   /**
    * AFT-530: the agent's suggested next message for the turn `turnId` of `threadId`, after that
-   * turn ended (only for a turn with `suggestNext`). The raw text: the server cleans it.
+   * turn ended (only for a turn with `suggestNext`). The raw text: the server cleans it. `usage`:
+   * what a separate small-model call for it cost (Codex), stored with it in the chat's usage;
+   * absent when the agent's own turn already counts it (Claude's rides its prompt cache).
    */
-  readonly suggestion?: (threadId: string, turnId: string, text: string) => void;
+  readonly suggestion?: (
+    threadId: string,
+    turnId: string,
+    text: string,
+    usage?: Extract<AgentEvent, { readonly type: "usage" }>,
+  ) => void;
 }
 
 /**

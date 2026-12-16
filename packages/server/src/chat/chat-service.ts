@@ -2299,7 +2299,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
      * still the thread's last word: it completed (not failed or stopped), nothing came after it, no
      * turn runs, and the owner has not turned suggestions off meanwhile. Anything else drops it.
      */
-    const storeSuggestion = (threadId: string, turnId: string, raw: string): Effect.Effect<void> =>
+    const storeSuggestion = (
+      threadId: string,
+      turnId: string,
+      raw: string,
+      usage?: Extract<AgentEvent, { readonly type: "usage" }>,
+    ): Effect.Effect<void> =>
       Effect.suspend(() => {
         const enabled = settings.get().chat.suggestNext;
         if (!enabled || hub.status(threadId) !== "idle") return Effect.void;
@@ -2308,7 +2313,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             withDb,
             Effect.flatMap((last) => {
               const text = suggestionToStore({ raw, turnId, enabled, idle: hub.status(threadId) === "idle", last });
-              return text === null ? Effect.void : append(turnId, { type: "suggestion", text }).pipe(Effect.asVoid);
+              if (text === null) return Effect.void;
+              // A separate call's cost (Codex's small model) goes in the chat's usage, under the turn.
+              return (usage === undefined ? Effect.void : append(turnId, usage).pipe(Effect.asVoid)).pipe(
+                Effect.andThen(append(turnId, { type: "suggestion", text })),
+                Effect.asVoid,
+              );
             }),
           ),
         );
@@ -2324,8 +2334,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         turn: (threadId) => {
           Effect.runFork(startUnprompted(threadId));
         },
-        suggestion: (threadId, turnId, text) => {
-          Effect.runFork(storeSuggestion(threadId, turnId, text));
+        suggestion: (threadId, turnId, text, usage) => {
+          Effect.runFork(storeSuggestion(threadId, turnId, text, usage));
         },
       });
     }
