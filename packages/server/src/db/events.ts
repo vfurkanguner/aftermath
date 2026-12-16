@@ -160,6 +160,15 @@ export const openTurns = () =>
     return result;
   }).pipe(Effect.orDie);
 
+/** The thread's last stored event: its turn and type; null for a thread with none (AFT-530). */
+export const lastEventOf = (threadId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ turnId: string; type: string }>`
+      SELECT turn_id AS turnId, type FROM messages WHERE thread_id = ${threadId} ORDER BY seq DESC LIMIT 1`;
+    return rows[0] ?? null;
+  }).pipe(Effect.orDie);
+
 /**
  * The agent's last reply in a turn: the text of the turn's last top-level text part (a subagent's
  * text names its parent tool call and is left out), or null when the turn wrote none. Read for a

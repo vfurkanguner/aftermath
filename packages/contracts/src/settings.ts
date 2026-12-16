@@ -137,6 +137,17 @@ export type DevicePrefs = typeof DevicePrefs.Type;
 export const DEVICE_DEFAULTS: DevicePrefs = { claudeUsesDevice: true };
 
 /**
+ * Settings › Chat (AFT-530). `suggestNext`: after a turn ends, the agent suggests the owner's next
+ * message and the composer shows it as ghost text (default on). Off, no suggestion is asked for.
+ */
+export const CHAT_SETTINGS_KEY = "chat";
+export const ChatPrefs = Schema.Struct({
+  suggestNext: Schema.Boolean,
+});
+export type ChatPrefs = typeof ChatPrefs.Type;
+export const CHAT_DEFAULTS: ChatPrefs = { suggestNext: true };
+
+/**
  * Keeping the Mac awake: `always` while the app runs, `while-working` while a turn or a card run
  * is going (and a short grace after), `off` never. While held, the display stays on too (no screen
  * saver); a closed lid on battery still sleeps (macOS does not let an app stop that).
@@ -245,6 +256,8 @@ export const AppSettings = Schema.Struct({
   attachments: AttachmentPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<AttachmentPrefs>(ATTACHMENT_DEFAULTS))),
   /** Agent session search's opt-in (card 2026-12-14); absent from an older host: off, not asked. */
   sessionSearch: SessionSearchPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<SessionSearchPrefs>(SESSION_SEARCH_DEFAULTS))),
+  /** Settings › Chat (AFT-530); absent from an older host: the defaults. */
+  chat: ChatPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<ChatPrefs>(CHAT_DEFAULTS))),
   /** Whether the Mac is being kept awake right now (the server's decision); absent from an older host. */
   keepingAwake: Schema.optionalKey(Schema.Boolean),
   /** Desktop onboarding's progress; absent from an older host: nothing to show. */
@@ -297,6 +310,7 @@ export const SettingsRpcs = RpcGroup.make(
       attachments: Schema.optionalKey(AttachmentPrefs),
       onboarding: Schema.optionalKey(OnboardingPrefs),
       sessionSearch: Schema.optionalKey(SessionSearchPrefs),
+      chat: Schema.optionalKey(ChatPrefs),
     },
     success: AppSettings,
     error: Schema.Union([SettingsInvalid, DbError]),
