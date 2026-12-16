@@ -149,7 +149,8 @@ export const pushServiceLayer = (config: PushServiceConfig) =>
       const status: PushServiceShape["status"] = Effect.gen(function* () {
         const registered = yield* withSql(countRegistered);
         const ready = yield* relayReady;
-        return { configured: ready || key !== undefined, keyId: stored?.keyId ?? null, teamId: stored?.teamId ?? null, bundleId, registered, relay: ready };
+        // `configured`: the owner's key is set (Settings' key row); `relay`: signed in, pushes go through the account.
+        return { configured: key !== undefined, keyId: stored?.keyId ?? null, teamId: stored?.teamId ?? null, bundleId, registered, relay: ready };
       });
 
       const deliver: PushServiceShape["deliver"] = (target, message) =>
@@ -223,7 +224,9 @@ export const pushServiceLayer = (config: PushServiceConfig) =>
           Effect.gen(function* () {
             const prefs = yield* withSql(readPrefs(deviceId));
             const registration = yield* withSql(readRegistration(deviceId));
-            return { prefs, registered: registration !== undefined, configured: yield* configured };
+            // What reaches this phone: the owner's key, or the Worker (APNs production only).
+            const reachable = key !== undefined || ((yield* relayReady) && registration?.env === "production");
+            return { prefs, registered: registration !== undefined, configured: reachable };
           }),
         targets: withSql(readTargets),
         deliver,

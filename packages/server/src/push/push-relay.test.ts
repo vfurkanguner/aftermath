@@ -81,7 +81,8 @@ test("signed in: the push goes through the Worker with no key here, sealed, and 
   return withPush({ relay }, (push, capture) =>
     Effect.gen(function* () {
       yield* push.register("d1", TOKEN, "production");
-      expect(yield* push.status).toMatchObject({ configured: true, keyId: null, relay: true });
+      expect(yield* push.status).toMatchObject({ configured: false, keyId: null, relay: true });
+      expect((yield* push.prefs("d1")).configured).toBe(true);
       const [target] = yield* push.targets;
       expect(yield* push.deliver(target!, message)).toBe("sent");
       expect(state.sent).toHaveLength(1);
@@ -152,6 +153,19 @@ test("owner mode stays whole when signed in: a Worker refusal (phone not registe
       state.answers.push({ status: 410, reason: "Unregistered" });
       expect(yield* push.deliver(target!, message)).toBe("token-gone");
       expect(readdirSync(capture)).toHaveLength(3);
+    }),
+  );
+});
+
+test("a phone's prefs say whether it is reachable: signed in reaches a production phone, not a sandbox one", () => {
+  const { relay } = fakeRelay();
+  return withPush({ relay }, (push) =>
+    Effect.gen(function* () {
+      yield* push.register("d1", TOKEN, "sandbox");
+      expect((yield* push.prefs("d1")).configured).toBe(false);
+      expect(yield* push.status).toMatchObject({ configured: false, relay: true });
+      yield* push.register("d1", TOKEN, "production");
+      expect((yield* push.prefs("d1")).configured).toBe(true);
     }),
   );
 });

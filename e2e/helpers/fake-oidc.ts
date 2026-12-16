@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import Provider from "oidc-provider";
 import { DONE_PATH, donePageFor } from "../../infra/auth-worker/src/done";
+import { contentFree } from "../../infra/auth-worker/src/push";
 import { type FakeTeams, startFakeTeams } from "./fake-teams";
 
 /*
@@ -76,6 +77,10 @@ export type FakeSharedBoard = { boardId: string; teamId: string; teamName: strin
 
 const CLOUD_PREFIX = "/cloud/";
 
+/** Push through the Worker (AFT-552): one `/push/send` the Worker relayed to (fake) APNs. */
+export type FakePushSend = { sub: string; hostId: string; token: string; priority: number; collapseId?: string; payload: string };
+const PUSH_SEND_PATH = "/push/send";
+
 export type FakeIssuer = {
   /** `http://127.0.0.1:<port>`: what the app gets as `AFTERMATH_AUTH_URL`. */
   authUrl: string;
@@ -113,6 +118,20 @@ export type FakeIssuer = {
   setSharedBoard(account: FakeAccountName, remote: string, board: FakeSharedBoard): void;
   /** Every `remote` the app looked up with `GET /cloud/boards?remote=…`, in order. */
   boardLookups(): string[];
+  /**
+   * Push through the Worker (AFT-552): `account`'s phone registered `token` (as `POST /push/devices`
+   * does), paired to `hostIds`. `/push/send` then relays to it like the real Worker: same account,
+   * or a paired host of the sender's own; the real Worker's `contentFree` check on the payload.
+   */
+  registerPushDevice(account: FakeAccountName, token: string, hostIds?: readonly string[]): void;
+  /** The tokens registered now, per account. */
+  pushDevices(): { sub: string; token: string }[];
+  /** What APNs answers the next relayed push (once each, in order); default 200. A 410 drops the token. */
+  queueApnsAnswer(answer: { status: number; reason?: string }): void;
+  /** Every push the Worker relayed to APNs, in order (refused sends are not here). */
+  pushSends(): FakePushSend[];
+  /** Every `/push/send` refused by the Worker itself, with its status, in order. */
+  pushRefusals(): number[];
   close(): Promise<void>;
 };
 
@@ -140,6 +159,10 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
   const seen: string[] = [];
   const authorizeQueries: URLSearchParams[] = [];
   const doneUrls: string[] = [];
+  const pushDevices: { sub: string; token: string; hostIds: readonly string[] }[] = [];
+  const apnsAnswers: { status: number; reason?: string }[] = [];
+  const pushSends: FakePushSend[] = [];
+  const pushRefusals: number[] = [];
   const bySub = new Map(Object.values(FAKE_ACCOUNTS).map((a) => [a.sub, a]));
   const teams = opts.teams === true ? await startFakeTeams(issuer, Object.values(FAKE_ACCOUNTS)) : undefined;
 
@@ -271,6 +294,37 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     json(res, 404, { error: "not_found" });
   };
 
+  /** The Worker's `POST /push/send` (`infra/auth-worker/src/push.ts`), APNs faked behind it. */
+  const pushSend = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const refuse = (status: number, error: string) => {
+      pushRefusals.push(status);
+      json(res, status, { error });
+    };
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+    const token = bearer === undefined ? undefined : await provider.AccessToken.find(bearer);
+    const sub = token?.accountId;
+    if (sub === undefined) return refuse(401, "invalid_token");
+    const body = JSON.parse((await bodyOf(req)) || "{}") as { hostId?: unknown; token?: unknown; priority?: unknown; collapseId?: unknown; payload?: unknown };
+    if (typeof body.hostId !== "string" || typeof body.token !== "string" || typeof body.payload !== "string") return refuse(400, "invalid_request");
+    if (!contentFree(body.payload)) return refuse(400, "invalid_request");
+    const devToken = body.token.toLowerCase();
+    const hostId = body.hostId;
+    const allowed = pushDevices.some((d) => d.token === devToken && (d.sub === sub || (d.hostIds.includes(hostId) && macs.get(hostId)?.sub === sub)));
+    if (!allowed) return refuse(403, "forbidden");
+    pushSends.push({
+      sub,
+      hostId,
+      token: devToken,
+      priority: typeof body.priority === "number" ? body.priority : 10,
+      ...(typeof body.collapseId === "string" ? { collapseId: body.collapseId } : {}),
+      payload: body.payload,
+    });
+    const answer = apnsAnswers.shift() ?? { status: 200 };
+    const gone = answer.status === 410;
+    if (gone) for (let i = pushDevices.length - 1; i >= 0; i--) if (pushDevices[i]!.token === devToken) pushDevices.splice(i, 1);
+    json(res, 200, { status: answer.status, ...(answer.reason === undefined ? {} : { reason: answer.reason }) });
+  };
+
   /**
    * Cloud 3's control plane, as the app calls it: the account's hosts, Create (one click), Wake,
    * Remove, this month's usage and its limits. Answers like the Worker's routes (`hosts.ts`).
@@ -363,6 +417,13 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
       });
       return;
     }
+    if (req.method === "POST" && path === PUSH_SEND_PATH) {
+      pushSend(req, res).catch(() => {
+        if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
+        res.end();
+      });
+      return;
+    }
     if (path === DIRECTORY_PREFIX || path.startsWith(`${DIRECTORY_PREFIX}/`)) {
       directory(req, res, path).catch(() => {
         if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
@@ -447,6 +508,19 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
       boards.push({ ...board, sub: FAKE_ACCOUNTS[account].sub, remote });
     },
     boardLookups: () => [...lookups],
+    registerPushDevice: (account, token, hostIds = []) => {
+      const sub = FAKE_ACCOUNTS[account].sub;
+      const t = token.toLowerCase();
+      const at = pushDevices.findIndex((d) => d.token === t && d.sub === sub);
+      if (at >= 0) pushDevices.splice(at, 1);
+      pushDevices.push({ sub, token: t, hostIds: [...hostIds] });
+    },
+    pushDevices: () => pushDevices.map(({ sub, token }) => ({ sub, token })),
+    queueApnsAnswer: (answer) => {
+      apnsAnswers.push(answer);
+    },
+    pushSends: () => [...pushSends],
+    pushRefusals: () => [...pushRefusals],
     close: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();
