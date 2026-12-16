@@ -7,6 +7,7 @@ import {
   ACCOUNT_DIRECTORY_PATH,
   ACCOUNT_DISCOVERY_PATH,
   ACCOUNT_HOST_TOKEN_PATH,
+  ACCOUNT_RELAY_TICKET_PATH,
   CLOUD_HOST_STATES,
   type CloudHostState,
   type CloudLimitReached,
@@ -30,6 +31,11 @@ export interface MacRow {
   readonly name: string;
   readonly noisePub: string;
   readonly routes: readonly string[];
+  /**
+   * AFT-546: the accounts (besides this Mac's own) its relay room admits: its paired devices' and
+   * guests' verified accounts. Absent: only the owner's devices.
+   */
+  readonly relayAccess?: readonly string[];
 }
 
 /** A directory row as the Worker lists it (`GET /directory/macs`). */
@@ -113,6 +119,8 @@ export interface AccountClient {
    * Mac's Noise static for that host); undefined when this Mac is not connected or the Worker refused.
    */
   readonly hostToken: (hostId: string, nonce: string) => Promise<string | undefined>;
+  /** AFT-546: a relay ticket for `hostId`'s room (`/relay/ticket`) and the relay origin; undefined when refused or unreachable. */
+  readonly relayTicket: (hostId: string, role: "host" | "client") => Promise<{ readonly ticket: string; readonly url: string } | undefined>;
   /** Cloud 2: the account's directory (Macs, cloud hosts and servers); undefined when it could not be read. */
   readonly listMachines: () => Promise<readonly DirectoryRow[] | undefined>;
   /**
@@ -274,7 +282,7 @@ export const makeAccountClient = (opts: {
         call(directory(row.hostId), {
           method: "PUT",
           headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-          body: JSON.stringify({ name: row.name, noisePub: row.noisePub, routes: row.routes }),
+          body: JSON.stringify({ name: row.name, noisePub: row.noisePub, routes: row.routes, ...(row.relayAccess === undefined ? {} : { relayAccess: row.relayAccess }) }),
         }),
       );
       if (response?.ok !== true) opts.log(`[account] this Mac's directory row was not written (${response?.status ?? "no answer"})`);
@@ -291,6 +299,19 @@ export const makeAccountClient = (opts: {
       if (response?.ok !== true) return undefined;
       const body = (await response.json().catch(() => null)) as { token?: unknown } | null;
       return typeof body?.token === "string" ? body.token : undefined;
+    },
+    relayTicket: async (hostId, role) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${ACCOUNT_RELAY_TICKET_PATH}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({ hostId, role }),
+        }),
+      );
+      if (response?.ok !== true) return undefined;
+      const body = (await response.json().catch(() => null)) as { ticket?: unknown; url?: unknown } | null;
+      if (typeof body?.ticket !== "string" || typeof body.url !== "string" || !/^https?:\/\//.test(body.url)) return undefined;
+      return { ticket: body.ticket, url: body.url };
     },
     listMachines: async () => {
       const response = await withAccess((token) => call(`${opts.authUrl}${ACCOUNT_DIRECTORY_PATH}`, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: "application/json" } }));

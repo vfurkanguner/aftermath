@@ -48,7 +48,7 @@ import { isRemotePath, makeRemoteGate, makeWindowTokens, WindowTokens } from "./
 import { remoteWindowHandlersLayer } from "./handlers/remote-window.js";
 import { RemoteWindowRpcs } from "@aftermath/contracts";
 import { modelAllowed, type TeamPolicy } from "@aftermath/contracts";
-import { LanTcpDialer } from "./remote/dialer.js";
+import { makeRemoteDialer } from "./remote/dialer.js";
 import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
 import { RemoteAccessRegistry } from "./remote/registry.js";
 import { appendFileSync, readFileSync } from "node:fs";
@@ -895,6 +895,8 @@ export const startServer = (
         fixedReach: opts.remoteFixedReach,
         // Cloud 2: the public endpoint, an own server's claim, and its pair link printed at start.
         direct: opts.direct,
+        // AFT-546: this Mac's relay room, while signed in (an own server keeps its direct endpoint).
+        relayTickets: opts.direct === undefined ? (hostId, role) => Context.get(auth, AuthService).relayTicket?.(hostId, role) ?? Promise.resolve(undefined) : undefined,
         serverClaim: directClaim,
         teamMember: (accountId) => teamRoster.member(accountId),
         rosterActive: () => teamRoster.current() !== undefined,
@@ -997,7 +999,9 @@ export const startServer = (
       linkManagerLayer({
         mayDial: cloudGate.mayDial,
         sealer: opts.secrets?.sealer,
-        dialer: LanTcpDialer,
+        // AFT-546: away from the LAN and the tailnet, the host's relay room (with this account's tickets).
+        dialer: makeRemoteDialer({ relayTickets: (hostId, role) => Context.get(auth, AuthService).relayTicket?.(hostId, role) ?? Promise.resolve(undefined) }),
+        relayFallback: () => Context.get(auth, AuthService).accountConnected?.() === true,
         appVersion: opts.version,
         discover: discoverRoutes(Context.get(pairingClient, PairingClient).discovered),
         now: remoteWallClock(opts.testClockOffsetFile),

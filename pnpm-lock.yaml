@@ -523,6 +523,9 @@ importers:
       '@aftermath/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@aftermath/relay':
+        specifier: workspace:*
+        version: link:../relay
       '@better-auth/kysely-adapter':
         specifier: 1.7.29
         version: 1.7.29(@better-auth/core@1.7.29(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.6(zod@4.6.7))(jose@6.2.19)(kysely@0.29.9)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(kysely@0.29.9)
