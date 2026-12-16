@@ -43,6 +43,8 @@ public enum IconName: String, CaseIterable, Sendable {
     case appleSignIn, googleSignIn, emailSignIn
     /// Sign out of the account.
     case signOut
+    /// A paused queue (the thread's "Paused: …" line).
+    case pause
 
     /// The Phosphor glyph (`Ph`) this meaning draws.
     public var glyph: Ph {
@@ -99,6 +101,7 @@ public enum IconName: String, CaseIterable, Sendable {
         case .queue: return .listNumbers
         case .ai: return .sparkle
         case .clock: return .clock
+        case .pause: return .pause
         case .chevronDown: return .caretDown
         case .chevronRight: return .caretRight
         case .arrowUp: return .arrowUp

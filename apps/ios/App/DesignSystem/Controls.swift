@@ -50,7 +50,8 @@ private struct FieldShape: Shape {
     }
 }
 
-/// The composer's field: the `hover` fill, radius 14, no border (the caret shows focus).
+/// The composer's field: line 1 of the floating pill (Calm `.cmp-text`, 15/20), no fill of its own
+/// (the pill is its surface; the caret shows focus).
 struct ComposerField: View {
     let placeholder: String
     @Binding var text: String
@@ -63,10 +64,9 @@ struct ComposerField: View {
             .foregroundStyle(Theme.text)
             .lineLimit(lines)
             .focused(focused)
-            .padding(.horizontal, Theme.Space.s4)
-            .padding(.vertical, Theme.Space.s2)
-            .frame(minHeight: Theme.Size.touch)
-            .background(Theme.hover, in: FieldShape())
+            .padding(.trailing, Theme.Space.s2)
+            .frame(maxWidth: .infinity, minHeight: Theme.Size.touch, alignment: .leading)
+            .contentShape(Rectangle())
     }
 }
 
@@ -180,7 +180,9 @@ struct SegmentedControl<Value: Hashable>: View {
     }
 }
 
-/// The bar a composer sits in: the field and its round actions over the thread, on `bg`.
+/// The bar a composer sits in (Calm `.composer`, `.cmp`): what waits above it (the queue), then a
+/// floating pill with a material fill, a hairline and a floating shadow: the field on line 1, its
+/// round actions trailing on line 2. The transcript fades into the canvas behind it.
 struct ComposerBarShell<Above: View, Field: View, Actions: View>: View {
     let above: Above
     let field: Field
@@ -195,23 +197,36 @@ struct ComposerBarShell<Above: View, Field: View, Actions: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s2) {
             above
-            HStack(alignment: .bottom, spacing: Theme.Space.s1) {
+            VStack(alignment: .leading, spacing: Theme.Space.s1) {
                 field
-                actions
+                HStack(spacing: Theme.Space.s1) {
+                    Spacer(minLength: 0)
+                    actions
+                }
             }
+            .padding(Theme.Size.composerInsets)
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.composer, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.composer, style: .continuous).strokeBorder(Theme.border, lineWidth: Theme.hairline))
+            .shadow(color: Theme.shadow, radius: Theme.Size.floatingShadow, y: Theme.Size.floatingShadow / 2)
         }
-        .padding(.horizontal, Theme.Space.s3)
+        .padding(.horizontal, Theme.Size.composerSide)
         .padding(.top, Theme.Space.s2)
-        .padding(.bottom, Theme.Space.s1)
+        .padding(.bottom, Theme.Space.s2)
         .background(alignment: .top) {
-            Theme.bg.ignoresSafeArea(edges: .bottom).overlay(alignment: .top) { Hairline() }
+            VStack(spacing: 0) {
+                LinearGradient(colors: [Color.clear, Theme.bg], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Theme.Size.composerFade)
+                Theme.bg
+            }
+            .ignoresSafeArea(edges: .bottom)
         }
     }
 }
 
-/// A row that opens and closes its content (tool calls, a subagent, thinking): a chevron that turns,
-/// the content fading in. The header is one button; VoiceOver hears "expanded"/"collapsed".
-/// An `accessory` (a Stop button) sits beside the header, outside its button.
+/// A row that opens and closes its content (tool calls, a subagent, thinking): one quiet line with a
+/// trailing chevron that turns (Calm `.trow`), the content fading in. The header is one button;
+/// VoiceOver hears "expanded"/"collapsed". An `accessory` (a Stop button) sits between the header and
+/// the chevron, outside its button; the chevron toggles too, hidden from VoiceOver (the header says it).
 struct Collapsible<Header: View, Accessory: View, Content: View>: View {
     @State private var open: Bool
     let header: Header
@@ -226,25 +241,29 @@ struct Collapsible<Header: View, Accessory: View, Content: View>: View {
         self.content = content
     }
 
+    private func toggle() {
+        withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { open.toggle() }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s2) {
             HStack(spacing: Theme.Space.s2) {
-                Button {
-                    withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { open.toggle() }
-                } label: {
-                    HStack(spacing: Theme.Space.s2) {
-                        Icon(.chevronRight, size: .sm)
-                            .foregroundStyle(Theme.textTertiary)
-                            .rotationEffect(.degrees(open ? 90 : 0))
-                        header
-                    }
-                    .frame(maxWidth: .infinity, minHeight: Theme.Size.touch, alignment: .leading)
-                    .contentShape(Rectangle())
+                Button(action: toggle) {
+                    header
+                        .frame(maxWidth: .infinity, minHeight: Theme.Size.touch, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityValue(open ? "Expanded" : "Collapsed")
                 .accessibilityHint(open ? "Collapses" : "Expands")
                 accessory
+                Icon(.chevronRight, size: .sm)
+                    .foregroundStyle(Theme.iconMuted)
+                    .rotationEffect(.degrees(open ? 90 : 0))
+                    .frame(minHeight: Theme.Size.touch)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: toggle)
+                    .accessibilityHidden(true)
             }
             if open {
                 content()
