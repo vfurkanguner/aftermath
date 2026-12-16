@@ -46,7 +46,6 @@ import {
   conversation,
   createSimulator,
   destroySimulator,
-  notificationLog,
   openUrl,
   push,
   type Rig,
@@ -389,10 +388,12 @@ test("ios-sim-pair", async () => {
   await pairPhoneFlow("ios-sim-pair");
 });
 
-// Skipped (owner, 2026-12-17): the XCUITest sees the streamed turn all at once ("Expected streamed,
-// Received all-at-once"). AFT-558 found the app is fine: its own log showed the transcript's text
-// redrawn with every chunk; the accessibility tree the XCUITest reads keeps the first chunk
-// ("Streamin") until the turn ends, even with chunks 1.5 s apart. Open on AFT-558.
+// Skipped (owner, 2026-12-17): on the simulator the phone sees the streamed turn all at once
+// ("Expected streamed, Received all-at-once") on main too; fixed on its own card.
+// AFT-558 found the app is fine: its own log showed every chunk folded and the transcript's text
+// redrawn (4, 8, … 249 characters, every 100 ms). The accessibility tree the XCUITest reads keeps
+// the first chunk ("Streamin") until the turn ends, even with chunks 1.5 s apart, so a slower
+// fixture alone does not bring this back.
 test.fixme("ios-sim-watch", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-watch";
@@ -462,8 +463,7 @@ test("ios-sim-steer", async () => {
 
 // Skipped (owner, 2026-12-16): on the simulator `simctl push` never runs the Notification Service
 // Extension (the banner stays Apple's placeholder), so this flow fails for reasons outside the app.
-// Push is checked on a real phone through TestFlight instead. A run attaches the simulator's log
-// lines about the push ("notification-log") to find out why; it has not run with them yet (AFT-558).
+// Push is checked on a real phone through TestFlight instead.
 test.fixme("ios-sim-push", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-push";
@@ -512,18 +512,10 @@ test.fixme("ios-sim-push", async () => {
 
   // Delivered as Apple would; the phone's extension opens it.
   const pushedAt = new Date(Date.now() - 5_000);
-  const pushedAt = Date.now();
   push(sim!, asked!.body, logs);
   rig!.toPhone("pushed");
-  let shown: string;
-  try {
-    shown = await phone.says("shown");
-  } finally {
-    simShot("banner");
-    // The whole simulator log since the push (kept beside the flow's logs); its push lines go in the report.
-    const lines = notificationLog(sim!, (Date.now() - pushedAt) / 1000 + 5, join(logs, `${t}--simulator.log`));
-    await test.info().attach("notification-log", { body: lines.join("\n"), contentType: "text/plain" });
-  }
+  const shown = await phone.says("shown");
+  simShot("banner");
   // The banner still says what Apple saw: the extension did not run (its own fallback would name
   // the Mac). The simulator's push log says why; kept beside the flow's logs.
   const extensionLog = shown.includes(PUSH_TITLE) ? "" : notificationLog(sim!, join(logs, `${t}--notification-log.txt`), pushedAt);

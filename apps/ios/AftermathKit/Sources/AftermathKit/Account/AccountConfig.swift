@@ -62,6 +62,10 @@ public struct AccountConfig: Equatable, Sendable {
     public var revokeURL: URL { endpoint("/revoke") }
     /// `ACCOUNT_DIRECTORY_PATH`.
     public var directoryURL: URL { endpoint("/directory/macs") }
+    /// Push through the Worker (AFT-552): this iPhone's APNs token under the account.
+    public var pushDevicesURL: URL { endpoint("/push/devices") }
+    /// The one-time code a registration's silent push carried, posted back to confirm the token.
+    public var pushVerifyURL: URL { endpoint("/push/devices/verify") }
 }
 
 /// The web providers the Worker's `/authorize` page offers (`provider=` skips its page).

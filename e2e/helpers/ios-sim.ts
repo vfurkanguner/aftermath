@@ -158,23 +158,32 @@ export function push(sim: Sim, payload: unknown, dir: string): string {
   return file;
 }
 
-/** What a simulator log line about a push looks like: the extension, its host process, SpringBoard's banner. */
-const NOTIFICATION_LOG_LINE = /NotificationService|usernotification|UserNotifications|appex|pkd|extensionkit|co\.getaftermath/i;
-
 /**
- * The simulator's whole log over the last `seconds` (from before a `simctl push`), kept in `file`;
- * returns the lines about the push (the Notification Service Extension, `usernotificationsd`,
- * SpringBoard), so a banner that stays Apple's placeholder says why.
+ * The simulator's whole log from `since` (just before a push) until now: the notification daemon
+ * hands a push to `usernotificationservice`, which launches the app's Notification Service
+ * Extension, so no process filter is applied (one kept 15 000 lines and missed the reason). Written
+ * to `file`; the lines naming the app or a service extension are returned (for a failure message).
+ * Best effort: an error is returned as text.
  */
-export function notificationLog(sim: Sim, seconds: number, file: string, lineRe = NOTIFICATION_LOG_LINE): string[] {
-  const log = execFileSync(XCRUN, ["simctl", "spawn", sim.udid, "log", "show", "--style", "compact", "--info", "--debug", "--last", `${Math.ceil(seconds)}s`], {
-    encoding: "utf8",
-    timeout: 180_000,
-    maxBuffer: 512 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  writeFileSync(file, log);
-  return log.split("\n").filter((l) => lineRe.test(l));
+export function notificationLog(sim: Sim, file: string, since: Date): string {
+  try {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const start = `${since.getFullYear()}-${pad(since.getMonth() + 1)}-${pad(since.getDate())} ${pad(since.getHours())}:${pad(since.getMinutes())}:${pad(since.getSeconds())}`;
+    const out = execFileSync(XCRUN, ["simctl", "spawn", sim.udid, "log", "show", "--start", start, "--style", "compact", "--info", "--debug"], {
+      encoding: "utf8",
+      timeout: 120_000,
+      maxBuffer: 256 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    writeFileSync(file, out);
+    return out
+      .split("\n")
+      .filter((l) => /co\.getaftermath|NotificationService|usernotificationservice|service extension|serviceextension/i.test(l))
+      .slice(-40)
+      .join("\n");
+  } catch (error) {
+    return `the simulator's log could not be read: ${String(error)}`;
+  }
 }
 
 /** A PNG of the simulator's screen. */
