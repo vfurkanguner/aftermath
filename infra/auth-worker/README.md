@@ -166,7 +166,7 @@ stores nothing but presence (the sockets' attachments) and its counters.
 
 - Cost: the WebSocket Hibernation API keeps an idle Mac's socket free of duration charges, and the
   apps coalesce their writes over 40 ms (a Durable Object bills incoming messages, at 20:1).
-- Limits: 32 sessions per room, 128 KiB per message, 1 GiB per session; text on a data path,
+- Limits: 32 sessions per room, 128 KiB per message, 1 GiB each way per session; text on a data path,
   binary before the room said ready, or a session past its cap is closed.
 - Own server: the same rooms run as a Node service (`infra/relay`); set `RELAY_URL` to move the
   apps there. Tickets are still minted here.

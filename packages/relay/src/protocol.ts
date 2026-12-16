@@ -97,7 +97,10 @@ export const RELAY_MAX_SESSIONS = 32;
 export const RELAY_PAIR_TIMEOUT_MS = 15 * 1000;
 /** The largest WebSocket message the room forwards (a coalesced batch is at most `RELAY_COALESCE_MAX_BYTES`). */
 export const RELAY_MAX_MESSAGE = 128 * 1024;
-/** Bytes one session may carry (both ways) before the room ends it; the device reconnects. */
+/**
+ * Bytes one side of a session may send (each direction is counted on its own sending socket, so a
+ * session carries at most twice this) before the room ends it; the device reconnects.
+ */
 export const RELAY_CONNECTION_BYTE_CAP = 1024 * 1024 * 1024;
 /** Connects one account may make to the standalone relay per minute (the Worker limits ticket minting instead). */
 export const RELAY_CONNECTS_PER_ACCOUNT_PER_MINUTE = 60;

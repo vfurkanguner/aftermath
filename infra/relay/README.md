@@ -46,7 +46,7 @@ that URL to every app, so no app update is needed. Tickets are still minted by t
   proves itself with the one-time key the room sent on the Mac's control socket. Everything else
   is closed (`4401`).
 - Per account: tickets are rate-limited on the Worker (`RELAY_LIMITER`) and connects on this
-  service (60 a minute). Per session: 1 GiB, then the room ends it and the device reconnects.
+  service (60 a minute). Per session: 1 GiB each way, then the room ends it and the device reconnects.
 - Without a ticket, a data socket's `sid` and `key` must have their shapes, and on the Worker its
   IP is limited (`relay-data:<ip>`) and the host id must have a live directory row: no room is
   made for an id nobody wrote, and a refused socket writes nothing.
