@@ -660,13 +660,20 @@ test("ios-sim-calm-setup-snapshots", async () => {
   expect(deviceId, "needs ios-sim-pair").not.toBe("");
   const { hostId } = await remoteHost(host!.page, (h) => h.hostId !== null);
   const { phone, simShot } = startFlow(t, "testCalmSetupSnapshots", { AFTERMATH_E2E_HOST_ID: hostId! });
-  for (const appearance of ["light", "dark"]) {
-    for (const screen of Object.keys(CALM_SETUP_SCREENS)) {
-      const name = `${screen}-${appearance}`;
-      await phone.says(`shot-${name}`);
-      simShot(name);
-      rig!.toPhone(`taken-${name}`);
+  try {
+    for (const appearance of ["light", "dark"]) {
+      for (const screen of Object.keys(CALM_SETUP_SCREENS)) {
+        const name = `${screen}-${appearance}`;
+        await phone.says(`shot-${name}`);
+        simShot(name);
+        rig!.toPhone(`taken-${name}`);
+      }
     }
+  } catch (error) {
+    // Evidence in the report (the phone's own logs are swept by the next simulator run).
+    simShot("failure");
+    await test.info().attach("calm-setup-failure.png", { path: join(logs, `${t}--sim-failure.png`), contentType: "image/png" });
+    throw error;
   }
   // The restyled sign-in buttons the phone found (each checked there: a tappable button, ≥ 52 pt).
   const providers = await phone.says("signin-providers");
