@@ -181,9 +181,9 @@ private struct PairStep<Content: View, Actions: View>: View {
 private struct ScannerFrame<Content: View>: View {
     @ViewBuilder let content: Content
 
-    static let height: CGFloat = 360
-    private static let center = Color(red: 0x3A / 255, green: 0x3A / 255, blue: 0x3C / 255)
-    private static let edge = Color(red: 0x14 / 255, green: 0x14 / 255, blue: 0x16 / 255)
+    private static var height: CGFloat { 360 }
+    private static var center: Color { Color(red: 0x3A / 255, green: 0x3A / 255, blue: 0x3C / 255) }
+    private static var edge: Color { Color(red: 0x14 / 255, green: 0x14 / 255, blue: 0x16 / 255) }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.sheet, style: .continuous)
