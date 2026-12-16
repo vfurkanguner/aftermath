@@ -5,6 +5,9 @@ import {
   makeRoom,
   RELAY_AUDIENCE_PREFIX,
   RELAY_HOST_ID,
+  RELAY_KEY,
+  RELAY_SID,
+  relayHostIdOf,
   RELAY_TICKET_TTL_S,
   RELAY_TICKET_TYP,
   type RelayCounters,
@@ -14,9 +17,9 @@ import {
 } from "../../../packages/relay/src/index.ts";
 import { DESKTOP_CLIENT } from "./clients.js";
 import type { Ctx } from "./context.js";
-import { relayUrlOf } from "./directory.js";
+import { MAC_STALE_S, relayUrlOf } from "./directory.js";
 import type { Env } from "./env.js";
-import { json, notFound } from "./http.js";
+import { clientIp, json, notFound } from "./http.js";
 import { signJwt, verifyJwt } from "./jose.js";
 import { bearer, unauthorized } from "./oidc.js";
 
@@ -30,13 +33,16 @@ import { bearer, unauthorized } from "./oidc.js";
  *   Anyone else: 403, and the room never hears of them. Per account: `RELAY_LIMITER`.
  * - `GET /relay/<hostId>?ticket=…` (or `?sid=&key=`, the Mac's data socket): the WebSocket upgrade.
  *   A ticket is checked here, before the Durable Object is touched, so strangers cost no object
- *   request; the object gets the verified claims only.
+ *   request; the object gets the verified claims only. A data socket carries no ticket: its sid and
+ *   key must have their shapes, its IP is limited (`RELAY_LIMITER`, `relay-data:<ip>`), and the host
+ *   id must have a live directory row, so no object is ever made for an id nobody wrote.
  * - `GET /relay/<hostId>/stats` with the owner's access token: the room's counters and presence.
  *
  * The object uses the WebSocket Hibernation API: the Mac's idle control socket bills no duration.
  * All room state sits in the sockets' attachments (`serializeAttachment`), each forwarding socket's
  * message and byte counts included; when a socket closes its counts are added to the object's
- * stored totals, and admissions and refusals are added as they happen. Nothing else is stored: the
+ * stored totals, and each admission is added as it happens (a refused socket writes nothing; refusals
+ * are counted in memory only). Nothing else is stored: the
  * bytes are Noise ciphertext and pass straight through.
  */
 
@@ -83,14 +89,11 @@ export const mintTicket = async (ctx: Ctx): Promise<Response> => {
   return json(200, { ticket, expiresIn: RELAY_TICKET_TTL_S, url: relayUrlOf(ctx) });
 };
 
-const decodeHostId = (raw: string): string | null => {
-  try {
-    const id = decodeURIComponent(raw);
-    return RELAY_HOST_ID.test(id) ? id : null;
-  } catch {
-    return null;
-  }
-};
+const decodeHostId = relayHostIdOf;
+
+/** A Mac with a live directory row: no room (no Durable Object) is ever made for an id nobody wrote. */
+const liveMac = async (ctx: Ctx, hostId: string): Promise<boolean> =>
+  (await ctx.env.DB.prepare("SELECT 1 AS ok FROM macs WHERE host_id = ? AND updated_at > ?").bind(hostId, ctx.nowS - MAC_STALE_S).first<{ ok: number }>()) !== null;
 
 const roomStub = (env: Env, hostId: string) => env.RELAY!.get(env.RELAY!.idFromName(hostId));
 
@@ -119,13 +122,20 @@ export const relayRoute = async (ctx: Ctx): Promise<Response | null> => {
   let admission: Admission;
   if (token !== null) {
     const claims = ticketClaims(await verifyJwt(ctx.keys, token, RELAY_TICKET_TYP, ctx.nowS), hostId, ctx.nowS);
-    // A stranger never reaches the object.
+    // A stranger never reaches the object (a ticket is only minted for a live Mac's room).
     if (claims === null) return unauthorized();
     admission = { kind: "ticket", ticket: claims };
   } else {
+    // The Mac's data socket carries no ticket (its one-time key came over its admitted control
+    // socket), so before the object is asked: the key's shape, a per-IP limit, and a live Mac.
     const sid = ctx.url.searchParams.get("sid");
     const key = ctx.url.searchParams.get("key");
-    if (sid === null || key === null) return unauthorized();
+    if (sid === null || key === null || !RELAY_SID.test(sid) || !RELAY_KEY.test(key)) return unauthorized();
+    const limiter = ctx.env.RELAY_LIMITER;
+    if (limiter !== undefined && !(await limiter.limit({ key: `relay-data:${clientIp(ctx.request)}` })).success) {
+      return json(429, { error: "temporarily_unavailable" }, { "retry-after": "60" });
+    }
+    if (!(await liveMac(ctx, hostId))) return unauthorized();
     admission = { kind: "data", sid, key };
   }
   const headers = new Headers(ctx.request.headers);
@@ -208,7 +218,8 @@ export class RelayObject {
     const [client, server] = RelayObject.newPair();
     this.state.acceptWebSocket(server);
     this.room.connect(asSocket(server), admission);
-    await this.add({ admitted: this.counters.admitted, refused: this.counters.refused });
+    // Only an admitted socket is written down: a refused one costs no storage write.
+    if (asSocket(server).attachment() !== null) await this.add({ admitted: 1 });
     return RelayObject.upgradeResponse(client);
   }
 

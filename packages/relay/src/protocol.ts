@@ -28,6 +28,18 @@ export const RELAY_TICKET_TTL_S = 60;
 /** Host ids, as the directory accepts them. */
 export const RELAY_HOST_ID = /^[A-Za-z0-9_-]{8,128}$/;
 export const RELAY_SID = /^[A-Za-z0-9_-]{16,64}$/;
+/** A data socket's one-time key (32 random bytes, base64url). */
+export const RELAY_KEY = /^[A-Za-z0-9_-]{43}$/;
+
+/** The host id of a room path segment (still percent-encoded); null for a bad escape or a malformed id. Never throws. */
+export const relayHostIdOf = (segment: string): string | null => {
+  try {
+    const id = decodeURIComponent(segment);
+    return RELAY_HOST_ID.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+};
 
 export type RelayRole = "host" | "client";
 

@@ -38,7 +38,7 @@ const hostOn = async (tickets: RelayTickets) => {
   const scope = await Effect.runPromise(Scope.make());
   cleanups.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
   let connected = false;
-  const acceptor = await Effect.runPromise(RelayHostAcceptor({ hostId: HOST_ID, tickets, backoffMs: [20], onState: (c) => (connected = c) }).pipe(Scope.provide(scope)));
+  const acceptor = await Effect.runPromise(RelayHostAcceptor({ hostId: HOST_ID, tickets, backoffMs: [20], refusedBackoffMs: [20], onState: (c) => (connected = c) }).pipe(Scope.provide(scope)));
   const accepted: Duplex[] = [];
   const waiters: (() => void)[] = [];
   void Effect.runPromise(
@@ -144,4 +144,19 @@ test("a refused ticket is not asked for again for a minute; a granted one always
   now += RELAY_REFUSED_TTL_MS;
   await tickets("other", "client");
   expect(asked).toEqual(["other", "mine", "mine", "other"]);
+});
+
+test("a refused host ticket is asked for again only after the long backoff, not every few seconds", async () => {
+  const { RELAY_REFUSED_BACKOFF_MS } = await import("./relay-link.js");
+  expect(Math.min(...RELAY_REFUSED_BACKOFF_MS)).toBeGreaterThanOrEqual(30_000);
+  let asked = 0;
+  const scope = await Effect.runPromise(Scope.make());
+  cleanups.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  await Effect.runPromise(
+    RelayHostAcceptor({ hostId: HOST_ID, tickets: async () => void (asked += 1), backoffMs: [5], refusedBackoffMs: [200] }).pipe(Scope.provide(scope)),
+  );
+  await new Promise((r) => setTimeout(r, 300));
+  // A 5 ms redial would have asked ~60 times; the refused backoff asks twice.
+  expect(asked).toBeGreaterThanOrEqual(1);
+  expect(asked).toBeLessThanOrEqual(3);
 });

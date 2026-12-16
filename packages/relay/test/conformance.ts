@@ -149,6 +149,21 @@ export const relayConformance = (name: string, start: () => Promise<RelayUnderTe
       }
     });
 
+    it("a malformed room path or data socket is refused, and the relay stays up", async () => {
+      const relay = await start();
+      try {
+        for (const path of ["/relay/%E0%A4%A", "/relay/%", "/relay/short", `/relay/${HOST}?sid=a&key=b`, `/relay/${HOST}?sid=${"s".repeat(20)}&key=${"%".repeat(3)}`]) {
+          const bad = probe(`${relay.url}${path}`);
+          expect(await bad.opened).toBe(false);
+          await bad.ended;
+        }
+        // Still serving: a Mac and a device pair as usual.
+        await pair(relay);
+      } finally {
+        await relay.close();
+      }
+    });
+
     it("a wrong data key is refused and leaves the device waiting", async () => {
       const relay = await start();
       try {

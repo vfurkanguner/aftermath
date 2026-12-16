@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { type WebSocket, WebSocketServer } from "ws";
-import { RELAY_CLOSE, RELAY_CONNECTS_PER_ACCOUNT_PER_MINUTE, RELAY_MAX_MESSAGE, RELAY_PATH_PREFIX, RELAY_HOST_ID } from "./protocol.ts";
+import { RELAY_CLOSE, RELAY_CONNECTS_PER_ACCOUNT_PER_MINUTE, RELAY_KEY, RELAY_MAX_MESSAGE, RELAY_PATH_PREFIX, RELAY_SID, relayHostIdOf } from "./protocol.ts";
 import { type Admission, type Attachment, emptyCounters, makeRoom, type RelayCounters, type RelaySocket, type Room } from "./room.ts";
 import { ticketClaims } from "./ticket.ts";
 
@@ -97,7 +97,7 @@ export const startRelayServer = async (o: RelayServerOptions): Promise<RelayServ
     }
     const sid = url.searchParams.get("sid");
     const key = url.searchParams.get("key");
-    return sid !== null && key !== null ? { kind: "data", sid, key } : { kind: "none" };
+    return sid !== null && key !== null && RELAY_SID.test(sid) && RELAY_KEY.test(key) ? { kind: "data", sid, key } : { kind: "none" };
   };
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: RELAY_MAX_MESSAGE, perMessageDeflate: false });
@@ -122,13 +122,33 @@ export const startRelayServer = async (o: RelayServerOptions): Promise<RelayServ
   });
 
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const url = new URL(req.url ?? "/", "http://relay");
-    const hostId = url.pathname.startsWith(RELAY_PATH_PREFIX) ? decodeURIComponent(url.pathname.slice(RELAY_PATH_PREFIX.length)) : "";
-    if (req.method !== "GET" || !RELAY_HOST_ID.test(hostId)) {
+    // Anything malformed (a bad escape, a bad URL) is dropped here: nothing an anonymous request
+    // sends may throw out of this handler and take the process down.
+    let url: URL;
+    let hostId: string | null;
+    try {
+      url = new URL(req.url ?? "/", "http://relay");
+      hostId = url.pathname.startsWith(RELAY_PATH_PREFIX) ? relayHostIdOf(url.pathname.slice(RELAY_PATH_PREFIX.length)) : null;
+    } catch {
+      hostId = null;
+      url = new URL("http://relay/");
+    }
+    if (req.method !== "GET" || hostId === null) {
       socket.destroy();
       return;
     }
-    void admissionOf(url, hostId).then((admission) => {
+    const room = hostId;
+    socket.on("error", () => socket.destroy());
+    void admissionOf(url, room)
+      .catch((): Admission => ({ kind: "none" }))
+      .then((admission) => {
+        const hostId = room;
+        // Not admitted: refused before the upgrade, as the Worker refuses it (no room is made).
+        if (admission !== "busy" && admission.kind === "none") {
+          counters.refused += 1;
+          socket.end("HTTP/1.1 401 Unauthorized\r\nconnection: close\r\ncontent-length: 0\r\n\r\n");
+          return;
+        }
       wss.handleUpgrade(req, socket, head, (raw) => {
         const ws = raw as Tagged;
         if (admission === "busy") {

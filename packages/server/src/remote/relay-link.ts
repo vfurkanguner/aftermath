@@ -30,6 +30,13 @@ export interface RelayTicket {
 export type RelayTickets = (hostId: string, role: "host" | "client") => Promise<RelayTicket | undefined>;
 
 export const RELAY_KEEPALIVE_MS = 25 * 1000;
+/**
+ * After the Worker refused a host ticket (no directory row yet, another account's Mac, no relay
+ * bound, rate-limited), or a control socket that never opened, the Mac waits these in turn (then
+ * the last, steadily): one ask every two minutes at most, not the link's 5 s redial, so a Worker
+ * without a relay is not polled by every Mac and the account's ticket budget stays for its phones.
+ */
+export const RELAY_REFUSED_BACKOFF_MS = [30 * 1000, 60 * 1000, 2 * 60 * 1000] as const;
 /** The `remoteAddress` a relayed device's socket carries (the host's presence shows it as Relayed). */
 export const RELAY_REMOTE_ADDRESS = "relay";
 
@@ -107,8 +114,10 @@ export interface RelayHostOptions {
   readonly log?: ((line: string) => void) | undefined;
   readonly coalesceMs?: number | undefined;
   readonly keepaliveMs?: number | undefined;
-  /** Tests: the backoff steps (default `RECONNECT_BACKOFF_MS`). */
+  /** Tests: the backoff steps after a dropped socket (default `RECONNECT_BACKOFF_MS`). */
   readonly backoffMs?: readonly number[] | undefined;
+  /** Tests: the backoff steps after a refused ticket or a socket that never opened (default `RELAY_REFUSED_BACKOFF_MS`). */
+  readonly refusedBackoffMs?: readonly number[] | undefined;
   /** Whether the control socket is connected now (for Settings' and the tests' eyes). */
   readonly onState?: ((connected: boolean) => void) | undefined;
 }
@@ -118,10 +127,12 @@ export const RelayHostAcceptor = (o: RelayHostOptions): Effect.Effect<RemoteAcce
   Effect.gen(function* () {
     const queue = yield* Queue.unbounded<Duplex>();
     const backoff = o.backoffMs ?? RECONNECT_BACKOFF_MS;
+    const refusedBackoff = o.refusedBackoffMs ?? RELAY_REFUSED_BACKOFF_MS;
     let stopped = false;
     let control: WebSocket | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
+    let refusals = 0;
     const data = new Set<WebSocket>();
 
     const openData = (url: string, sid: string, key: string) => {
@@ -137,10 +148,11 @@ export const RelayHostAcceptor = (o: RelayHostOptions): Effect.Effect<RemoteAcce
       });
     };
 
-    const schedule = () => {
+    const schedule = (refused = false) => {
       if (stopped) return;
-      const ms = backoff[Math.min(failures, backoff.length - 1)] ?? 5000;
-      failures += 1;
+      const ms = refused ? (refusedBackoff[Math.min(refusals, refusedBackoff.length - 1)] ?? 120_000) : (backoff[Math.min(failures, backoff.length - 1)] ?? 5000);
+      if (refused) refusals += 1;
+      else failures += 1;
       retry = setTimeout(() => void connect(), ms);
     };
 
@@ -148,13 +160,16 @@ export const RelayHostAcceptor = (o: RelayHostOptions): Effect.Effect<RemoteAcce
       if (stopped) return;
       const ticket = await o.tickets(o.hostId, "host").catch(() => undefined);
       if (stopped) return;
-      if (ticket === undefined) return schedule();
+      if (ticket === undefined) return schedule(true);
       const ws = openSocket(relayRoomUrl(ticket.url, o.hostId, { ticket: ticket.ticket }));
       control = ws;
       let ping: ReturnType<typeof setInterval> | undefined;
+      let opened = false;
       ws.on("error", () => ws.terminate());
       ws.once("open", () => {
+        opened = true;
         failures = 0;
+        refusals = 0;
         o.onState?.(true);
         ping = setInterval(() => ws.ping(), o.keepaliveMs ?? RELAY_KEEPALIVE_MS);
         ping.unref();
@@ -171,7 +186,8 @@ export const RelayHostAcceptor = (o: RelayHostOptions): Effect.Effect<RemoteAcce
         // Replaced by our own newer socket: that one carries on.
         if (code === RELAY_CLOSE.replaced && control !== undefined) return;
         o.log?.(`[relay] control socket closed (${code}); reconnecting`);
-        schedule();
+        // Never opened (the relay refused the upgrade or is unreachable): the long backoff.
+        schedule(!opened);
       });
     };
 

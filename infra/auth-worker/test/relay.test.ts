@@ -65,7 +65,7 @@ const fakeNamespace = () => {
     idFromName: (name) => name,
     get: (id) => ({ fetch: (request) => new RelayObject(stateOf(id as string), {}).fetch(request) }),
   };
-  return { ns, stateOf };
+  return { ns, stateOf, states };
 };
 
 RelayObject.newPair = () => {
@@ -77,6 +77,11 @@ RelayObject.upgradeResponse = (client) => Object.assign(new Response(null, { sta
 const startWorkerRelay = async (overrides: Partial<Env> = {}) => {
   const { ns, stateOf } = fakeNamespace();
   const w = await setup({ RELAY: ns, ...overrides });
+  // The conformance host has a live directory row (a data socket is refused for an id nobody wrote).
+  w.sqlite.prepare("INSERT INTO accounts (id, email, email_verified, created_at) VALUES ('acct-conformance', NULL, 0, 0)").run();
+  w.sqlite
+    .prepare("INSERT INTO macs (host_id, account_id, name, noise_pub, routes_json, updated_at) VALUES (?, 'acct-conformance', 'Mac', ?, '[]', ?)")
+    .run(HOST, "Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmE=", w.nowS());
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
   const server = createServer((_req, res) => res.writeHead(404).end());
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -213,14 +218,16 @@ describe("/relay/ticket", () => {
 
   it("a minted ticket opens the room through the Worker, and expires after a minute", async () => {
     const r = await startWorkerRelay();
+    // Not the conformance host: the harness owns that row.
+    const H = "host-0003-abcdef";
     try {
       const ada = await r.w.tokensFor({ sub: "g-ada", email: "ada@example.com", email_verified: true });
-      await putMac(r.w, ada.access_token, HOST);
-      const { ticket } = (await (await askTicket(r.w, ada.access_token, { hostId: HOST, role: "host" })).json()) as { ticket: string };
-      const ok = await r.w.call(`/relay/${HOST}?ticket=${ticket}`, { headers: { upgrade: "websocket" } });
+      await putMac(r.w, ada.access_token, H);
+      const { ticket } = (await (await askTicket(r.w, ada.access_token, { hostId: H, role: "host" })).json()) as { ticket: string };
+      const ok = await r.w.call(`/relay/${H}?ticket=${ticket}`, { headers: { upgrade: "websocket" } });
       expect((ok as Response & { upgradedTo?: unknown }).upgradedTo).toBeDefined();
       r.w.advance(61);
-      expect((await r.w.call(`/relay/${HOST}?ticket=${ticket}`, { headers: { upgrade: "websocket" } })).status).toBe(401);
+      expect((await r.w.call(`/relay/${H}?ticket=${ticket}`, { headers: { upgrade: "websocket" } })).status).toBe(401);
     } finally {
       await r.close();
     }
@@ -237,4 +244,28 @@ describe("/relay/ticket", () => {
     const eve = await w.tokensFor({ sub: "g-eve", email: "eve@example.com", email_verified: true });
     expect((await w.call(`/relay/${HOST}/stats`, { headers: { authorization: `Bearer ${eve.access_token}` } })).status).toBe(404);
   });
+
+  it("an anonymous data socket never makes a room: bad shapes, an unknown Mac, too many from one IP", async () => {
+    const { ns, states } = fakeNamespace();
+    const w = await setup({ RELAY: ns });
+    const ada = await w.tokensFor({ sub: "g-ada", email: "ada@example.com", email_verified: true });
+    await putMac(w, ada.access_token, HOST);
+    const sid = "s".repeat(32);
+    const key = "k".repeat(43);
+    const up = (path: string) => w.call(path, { headers: { upgrade: "websocket" } });
+    expect((await up(`/relay/${HOST}?sid=a&key=b`)).status).toBe(401);
+    expect((await up(`/relay/${HOST}?sid=${sid}&key=short`)).status).toBe(401);
+    expect((await up(`/relay/%E0%A4%A?sid=${sid}&key=${key}`)).status).toBe(404);
+    // A made-up host id: refused at the Worker, no object made for it.
+    expect((await up(`/relay/host-made-up-1234?sid=${sid}&key=${key}`)).status).toBe(401);
+    expect(states.has("host-made-up-1234")).toBe(false);
+    // A live Mac's room with a wrong key: the room refuses it, and nothing is written for it.
+    const refused = (await up(`/relay/${HOST}?sid=${sid}&key=${key}`)) as Response & { upgradedTo?: { closed: boolean } };
+    expect(refused.upgradedTo?.closed).toBe(true);
+    expect(states.get(HOST)?.store.size ?? 0).toBe(0);
+    // Per IP: past the limit, refused before the room.
+    w.env.RELAY_LIMITER = { limit: async ({ key: k }) => ({ success: !k.startsWith("relay-data:") }) };
+    expect((await up(`/relay/${HOST}?sid=${sid}&key=${key}`)).status).toBe(429);
+  });
 });
+
