@@ -12,10 +12,12 @@ import {
 } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import * as CardActivity from "../db/card-activity.js";
+import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
 import type { TestFlake } from "../db/test-flakes.js";
 import * as TestQuarantine from "../db/test-quarantine.js";
 import type { QuarantineRow, QuarantineSource } from "../db/test-quarantine.js";
+import { readTestSettings } from "./e2e-config.js";
 import { rankAt } from "./ranks.js";
 
 /*
@@ -194,6 +196,22 @@ export const flakyFixProofWrite = (
     }
     if (counted.length > 0) yield* CardActivity.add(card.id, flakyFixProofLine(counted, p.each));
     return counted as ReadonlyArray<string>;
+  });
+
+/**
+ * The merge queue's hook for a merged card (harness 2026-12-15): when it is a "Flaky: …" fix
+ * card, its newest stored test report (`CardRuns.latestTestReport`) and the project's repeat and
+ * release settings feed `flakyFixProofWrite`. The card row is read here, at the merge, never
+ * passed in: its `flaky-fix:` keys are the stored ones. Returns the tests counted.
+ */
+export const flakyFixMergedWrite = (cardId: string) =>
+  Effect.gen(function* () {
+    const card = yield* Cards.get(cardId);
+    if (Option.isNone(card) || flakyFixTests(card.value.followUpKeys).length === 0) return [] as ReadonlyArray<string>;
+    const report = yield* CardRuns.latestTestReport(cardId);
+    if (Option.isNone(report)) return [] as ReadonlyArray<string>;
+    const settings = yield* readTestSettings(card.value.projectId);
+    return yield* flakyFixProofWrite(card.value, report.value, { each: settings.flakyRepeat, releaseAfter: settings.quarantineReleaseAfter });
   });
 
 /** The list less the tests a card's `flaky-fix:` keys name: that fix card's runs count its test. */
