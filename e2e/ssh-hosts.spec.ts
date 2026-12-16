@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, cpSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -29,6 +30,9 @@ import { repoRoot } from "./helpers/target";
  * - signed in (the fake auth Worker), Connect ends with the host as a connected own server in the
  *   Machines list; its window opens online through the tunnel, and a chat runs there (the scripted
  *   agent, in a project on the remote).
+ * - after each run (the app closed first, so its reconnect cannot start it again), the remote server
+ *   is stopped and nothing of it is left: its pid is gone and neither of its loopback ports answers
+ *   (the `serve` process and the headless server it runs).
  */
 
 const UI_MS = 10_000;
@@ -52,18 +56,10 @@ test.afterEach(async () => {
   await issuer?.close().catch(() => undefined);
   browser = undefined;
   issuer = undefined;
-  // The remote servers the shim started (their pid files), then the scratch tree.
-  for (const alias of ["box"]) {
-    const pid = Number(readFileSafe(join(root, "remote", alias, ".aftermath/run/pid")));
-    if (Number.isInteger(pid) && pid > 0) {
-      try {
-        process.kill(pid, "SIGTERM");
-      } catch {
-        /* already gone */
-      }
-    }
-  }
+  // A test that failed early still leaves no remote server behind.
+  if (root !== "") await stopRemoteServer("box").catch(() => undefined);
   if (root !== "") rmSync(root, { recursive: true, force: true });
+  root = "";
 });
 
 const readFileSafe = (p: string): string => {
@@ -72,6 +68,62 @@ const readFileSafe = (p: string): string => {
   } catch {
     return "";
   }
+};
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const answers = (port: number): Promise<boolean> =>
+  new Promise((resolve) => {
+    const c = connect({ host: "127.0.0.1", port });
+    c.once("connect", () => (c.destroy(), resolve(true)));
+    c.once("error", () => resolve(false));
+  });
+
+/** The remote server's pid and loopback ports, as its start step wrote them under ~/.aftermath/run. */
+const remoteRun = (alias: string) => {
+  const run = join(root, "remote", alias, ".aftermath", "run");
+  const num = (f: string) => Number(readFileSafe(join(run, f)));
+  return { pid: num("pid"), ports: [num("http-port"), num("direct-port")].filter((p) => Number.isInteger(p) && p > 0) };
+};
+
+/**
+ * Stops the remote server the shim started (SIGTERM, then SIGKILL after 10 s) and waits until
+ * nothing of it is left: its pid gone and none of its ports answering. Resolves what it saw.
+ */
+const stopRemoteServer = async (alias: string): Promise<{ pid: number; pidGone: boolean; openPorts: number[] }> => {
+  const { pid, ports } = remoteRun(alias);
+  if (Number.isInteger(pid) && pid > 0 && alive(pid)) {
+    process.kill(pid, "SIGTERM");
+    const until = Date.now() + 10_000;
+    while (alive(pid) && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  }
+  let openPorts: number[] = ports;
+  const until = Date.now() + 15_000;
+  while (Date.now() < until) {
+    openPorts = [];
+    for (const p of ports) if (await answers(p)) openPorts.push(p);
+    if (openPorts.length === 0) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return { pid, pidGone: !(pid > 0 && alive(pid)), openPorts };
+};
+
+/** In the test itself: the remote server ran, and once the app is closed and it is stopped, nothing of it is left. */
+const expectNoRemoteServerLeft = async (alias: string): Promise<void> => {
+  const before = remoteRun(alias);
+  expect(before.pid, "the remote server's pid file").toBeGreaterThan(0);
+  expect(before.ports, "the remote server's loopback ports").toHaveLength(2);
+  const after = await stopRemoteServer(alias);
+  expect(after.pidGone, `remote server pid ${after.pid} still running`).toBe(true);
+  expect(after.openPorts, "remote server ports still answering").toEqual([]);
 };
 
 /** The scratch tree: a sample SSH config, known_hosts, the server tarball; the env that points the app at them. */
@@ -176,6 +228,14 @@ test("ssh-hosts-list-failures-and-connect", async () => {
   const forwards = calls.filter((c) => c.alias === "box" && c.forward !== null);
   expect(forwards.length).toBeGreaterThan(0);
   expect(forwards[0]!.forward).toMatch(/^127\.0\.0\.1:\d+:127\.0\.0\.1:\d+$/);
+  // The server ran there, bound to loopback only (its ports answer here because this "remote" is local).
+  const { ports } = remoteRun("box");
+  for (const p of ports) expect(await answers(p)).toBe(true);
+
+  // No remote server is left after the run.
+  await app.cleanup();
+  app = null;
+  await expectNoRemoteServerLeft("box");
 });
 
 test("ssh-hosts-connect-signed-in-and-run-a-chat", async () => {
@@ -238,4 +298,9 @@ test("ssh-hosts-connect-signed-in-and-run-a-chat", async () => {
     s.close();
   }
   await remote.screenshot({ path: join(SHOTS, "remote-window.png") });
+
+  // No remote server is left after the run (the app closed first: its reconnect would start it again).
+  await disposeInstances([inst]);
+  inst = undefined;
+  await expectNoRemoteServerLeft("box");
 });
