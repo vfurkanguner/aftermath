@@ -87,8 +87,13 @@ const copyKeySet = (count: number) => `Key ${KEY_ID} is set · ${count} iPhone(s
 /** The scripted agent (`e2e/fixtures/agent`): the fixture is the prompt's first word. */
 const LISTED_TITLE = "Phone sim listed";
 const WATCH_TITLE = "Phone sim watch";
-const WATCH_PROMPT = "stream-slow watch";
-/** `stream-slow.json`: "Streaming <rest of prompt>: Lorem ipsum … ea commodo co." in 4-character chunks. */
+const WATCH_PROMPT = "stream-watch watch";
+/**
+ * `stream-watch.json`: "Streaming watch: Lorem ipsum … ea commodo co." in 4-character chunks every
+ * 400 ms (about 23 s from the first words to the last). The phone's XCUITest finds text by scanning
+ * the whole accessibility tree, which takes seconds on the thread screen: `stream-slow`'s 6 s turn
+ * could end between two scans and read as "all-at-once" though the phone streamed it.
+ */
 const WATCH_FIRST = "Streaming watch";
 const WATCH_FINAL = "ea commodo co.";
 const STEER_TITLE = "Phone sim steer";
@@ -293,9 +298,12 @@ const startFlow = (t: string, testName: string, env: Record<string, string>) => 
 
 // ---------------------------------------------------------------- the flows
 
-test("ios-sim-pair", async () => {
-  test.setTimeout(FLOW_MS);
-  const t = "ios-sim-pair";
+/**
+ * The pairing flow: the Mac's "Pair a phone", the phone scans and checks the code, the owner
+ * approves. Sets `deviceId`. `ios-sim-pair` runs it as its own test; the later flows call
+ * `ensurePaired` instead of failing when they run alone (a re-run of one failed test, a `--grep`).
+ */
+const pairPhoneFlow = async (t: string): Promise<void> => {
   const a = host!;
   const section = await remoteSection(a.page);
   const pairPhone = section.getByTestId("remote-pair-phone");
@@ -352,12 +360,25 @@ test("ios-sim-pair", async () => {
   deviceId = phones[0]!.id as string;
   expect(query(`SELECT device_id FROM device_push_keys WHERE device_id = ?`, deviceId)).toHaveLength(1);
   await expect.poll(() => query(`SELECT token, env FROM push_registrations WHERE device_id = ?`, deviceId), { timeout: UI_MS }).toEqual([{ token: pushToken, env: "sandbox" }]);
+};
+
+/** The phone is paired (by `ios-sim-pair`, or here first when this test runs without it, with one more flow's time). */
+const ensurePaired = async (t: string): Promise<void> => {
+  if (deviceId !== "") return;
+  test.setTimeout(test.info().timeout + FLOW_MS);
+  await pairPhoneFlow(`${t}-pair`);
+  expect(deviceId, "the phone paired before this flow").not.toBe("");
+};
+
+test("ios-sim-pair", async () => {
+  test.setTimeout(FLOW_MS);
+  await pairPhoneFlow("ios-sim-pair");
 });
 
 test("ios-sim-watch", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-watch";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const thread = await usedThread(WATCH_TITLE);
   const { phone, simShot } = startFlow(t, "testWatch", { AFTERMATH_E2E_THREAD_ID: thread.id, AFTERMATH_E2E_FIRST_TEXT: WATCH_FIRST, AFTERMATH_E2E_FINAL_TEXT: WATCH_FINAL });
@@ -374,7 +395,7 @@ test("ios-sim-watch", async () => {
 test("ios-sim-steer", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-steer";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const thread = await usedThread(STEER_TITLE, { permissionMode: "ask" });
   const { phone, simShot } = startFlow(t, "testSteer", {
@@ -414,7 +435,7 @@ test("ios-sim-steer", async () => {
 test("ios-sim-push", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-push";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const thread = await createThread(a.page, projectId, PUSH_TITLE, { permissionMode: "ask" });
   // ios-sim-pair left this row: only a newer write shows the relaunched app registered again.
@@ -485,7 +506,7 @@ test("ios-sim-push", async () => {
 test("ios-sim-new-chat", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-new-chat";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const { phone, simShot } = startFlow(t, "testNewChat", {
     AFTERMATH_E2E_LISTED_THREAD_ID: listedId,
@@ -520,7 +541,7 @@ test("ios-sim-new-chat", async () => {
 test("ios-sim-attach-pdf", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-attach-pdf";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const dir = mkdtempSync(join(tmpdir(), "aftermath-phone-pdf-"));
   const pdfName = "Phone spec.pdf";
@@ -559,7 +580,7 @@ test("ios-sim-attach-pdf", async () => {
 test("ios-sim-notification-switches", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-notification-switches";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const { hostId, hostName } = await remoteHost(a.page, (h) => h.hostId !== null);
   const prefs = () => query(`SELECT approvals, turns, cards FROM push_prefs WHERE device_id = ?`, deviceId);
@@ -608,7 +629,7 @@ const SNAPSHOT_SCREENS = ["threads", "thread", "board", "new-card", "new-chat", 
 test("ios-sim-ui-snapshots", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-ui-snapshots";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const thread = await usedThread("Phone sim snapshots");
   const { phone, simShot } = startFlow(t, "testSnapshots", { AFTERMATH_E2E_LISTED_THREAD_ID: listedId, AFTERMATH_E2E_THREAD_ID: thread.id });
   for (const appearance of ["light", "dark"]) {
@@ -701,7 +722,7 @@ const REVISE_TEXT = "Cover the last lane too";
 test("ios-sim-approval-snapshots", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-approval-snapshots";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const asked = (threadId: string) => storedEvents(a.dataDir, threadId).find((e) => e.type === "approval-request");
   const resolved = (threadId: string) => storedEvents(a.dataDir, threadId).find((e) => e.type === "approval-resolved");
@@ -778,7 +799,7 @@ const DRAFT_TEXT = "Also check the drag ghost on Safari";
 test("ios-sim-queue-snapshots", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-queue-snapshots";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const thread = await usedThread("Phone sim queue", { permissionMode: "ask" });
   await sendRpc(a.page, thread.id, TOOLS_TEXT);
@@ -819,7 +840,7 @@ test("ios-sim-queue-snapshots", async () => {
 // connections is not HTTP (the tap decrypts nothing: the check would be vacuous).
 test("ios-sim-noise-sniffer", async () => {
   const t = "ios-sim-noise-sniffer";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const registered = query(`SELECT noise_pub AS pub FROM paired_devices WHERE id = ?`, deviceId);
   expect(registered[0]?.pub, "the phone registered its Noise static").toEqual(expect.stringMatching(/^[A-Za-z0-9_-]{43}$/));
 
