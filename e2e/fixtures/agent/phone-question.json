@@ -1,0 +1,35 @@
+{
+  "steps": [
+    { "type": "text", "text": "Before I change the hit areas, one choice for you." },
+    {
+      "type": "tool",
+      "name": "AskUserQuestion",
+      "input": {
+        "questions": [
+          {
+            "question": "Where should a card dropped on the gap go?",
+            "header": "",
+            "multiSelect": false,
+            "options": [
+              { "label": "Nearest lane", "description": "The lane whose center is closest" },
+              { "label": "The lane on the left", "description": "" },
+              { "label": "Cancel the drop", "description": "" }
+            ]
+          },
+          {
+            "question": "Which tests should run after the fix?",
+            "header": "",
+            "multiSelect": true,
+            "options": [
+              { "label": "lane-drag e2e", "description": "" },
+              { "label": "Board unit tests", "description": "" },
+              { "label": "Visual snapshots", "description": "" }
+            ]
+          }
+        ]
+      },
+      "output": "(no answers)"
+    },
+    { "type": "text", "text": "Thanks, starting now." }
+  ]
+}
