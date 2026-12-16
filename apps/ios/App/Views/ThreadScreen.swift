@@ -82,6 +82,7 @@ struct TurnSection: View {
     let turn: AftermathKit.TurnView
 
     var body: some View {
+        let _ = aft558Log.notice("AFT558 TurnSection body \(turn.turnId, privacy: .public) parts=\(turn.parts.count, privacy: .public) text=\(turn.parts.compactMap { if case let .text(_, t, _) = $0 { return t.count } else { return nil } }.last ?? -1, privacy: .public)")
         VStack(alignment: .leading, spacing: Theme.Space.s2) {
             if !turn.userText.isEmpty || !turn.userAttachments.isEmpty {
                 UserBubble(turn: turn)

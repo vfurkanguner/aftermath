@@ -158,6 +158,25 @@ export function push(sim: Sim, payload: unknown, dir: string): string {
   return file;
 }
 
+/** What a simulator log line about a push looks like: the extension, its host process, SpringBoard's banner. */
+const NOTIFICATION_LOG_LINE = /NotificationService|usernotification|UserNotifications|appex|pkd|extensionkit|co\.getaftermath/i;
+
+/**
+ * The simulator's whole log over the last `seconds` (from before a `simctl push`), kept in `file`;
+ * returns the lines about the push (the Notification Service Extension, `usernotificationsd`,
+ * SpringBoard), so a banner that stays Apple's placeholder says why.
+ */
+export function notificationLog(sim: Sim, seconds: number, file: string, lineRe = NOTIFICATION_LOG_LINE): string[] {
+  const log = execFileSync(XCRUN, ["simctl", "spawn", sim.udid, "log", "show", "--style", "compact", "--info", "--debug", "--last", `${Math.ceil(seconds)}s`], {
+    encoding: "utf8",
+    timeout: 180_000,
+    maxBuffer: 512 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  writeFileSync(file, log);
+  return log.split("\n").filter((l) => lineRe.test(l));
+}
+
 /** A PNG of the simulator's screen. */
 export const simScreenshot = (sim: Sim, file: string): void => void simctl(["io", sim.udid, "screenshot", "--type=png", file]);
 

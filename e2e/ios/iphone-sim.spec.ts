@@ -46,6 +46,7 @@ import {
   conversation,
   createSimulator,
   destroySimulator,
+  notificationLog,
   openUrl,
   push,
   type Rig,
@@ -58,7 +59,7 @@ import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "../
 import { iosLogsDir } from "../helpers/ios-devices.mjs";
 import { isNoiseWire, tapConnections, wireConnections } from "../helpers/lan-tap";
 import { createThread, openSettings, rpcDetailed, sendRpc, storedEvents, waitTurnEnd } from "../helpers/phase9";
-import { target } from "../helpers/target";
+import { repoRoot as repoRootDiag, target } from "../helpers/target";
 
 const { screenshot, evidence, record, writeReport } = p14;
 
@@ -354,19 +355,27 @@ test("ios-sim-pair", async () => {
   await expect.poll(() => query(`SELECT token, env FROM push_registrations WHERE device_id = ?`, deviceId), { timeout: UI_MS }).toEqual([{ token: pushToken, env: "sandbox" }]);
 });
 
-// Skipped (owner, 2026-12-17): on the simulator the phone sees the streamed turn all at once
-// ("Expected streamed, Received all-at-once") on main too; fixed on its own card.
-test.fixme("ios-sim-watch", async () => {
+// AFT-558: the regression test for a selectable `Text` that kept its first chunk ("Streamin")
+// until the turn ended, so the phone saw the turn all at once.
+test("ios-sim-watch", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-watch";
   expect(deviceId, "needs ios-sim-pair").not.toBe("");
   const a = host!;
   const thread = await usedThread(WATCH_TITLE);
   const { phone, simShot } = startFlow(t, "testWatch", { AFTERMATH_E2E_THREAD_ID: thread.id, AFTERMATH_E2E_FIRST_TEXT: WATCH_FIRST, AFTERMATH_E2E_FINAL_TEXT: WATCH_FINAL });
+  test.fail(true, "AFT558 diagnostic run");
   await phone.says("watching");
+  const sentAt = Date.now();
   const turnId = await sendRpc(a.page, thread.id, WATCH_PROMPT);
   // The phone saw the turn's start before its end: it streamed.
-  expect(await phone.says("final")).toBe("streamed");
+  try {
+    expect(await phone.says("final")).toBe("streamed");
+  } finally {
+    const all = notificationLog(sim!, (Date.now() - sentAt) / 1000 + 5, join(logs, `${t}--simulator.log`), /AFT558/);
+    mkdirSync(join(repoRootDiag, ".aftermath/aft558-diag"), { recursive: true });
+    writeFileSync(join(repoRootDiag, ".aftermath/aft558-diag/watch.log"), all.join("\n"));
+  }
   simShot("final");
   await phone.passed();
   expect((await waitTurnEnd(a.dataDir, thread.id, turnId, TURN_MS)).type).toBe("turn-completed");
@@ -413,10 +422,7 @@ test("ios-sim-steer", async () => {
   await screenshot(a.page, t, "a-after");
 });
 
-// Skipped (owner, 2026-12-16): on the simulator `simctl push` never runs the Notification Service
-// Extension (the banner stays Apple's placeholder), so this flow fails for reasons outside the app.
-// Push is checked on a real phone through TestFlight instead.
-test.fixme("ios-sim-push", async () => {
+test("ios-sim-push", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-push";
   expect(deviceId, "needs ios-sim-pair").not.toBe("");
@@ -463,10 +469,21 @@ test.fixme("ios-sim-push", async () => {
   expect(Buffer.from(asked!.body.e, B64).length).toBeGreaterThan(28);
 
   // Delivered as Apple would; the phone's extension opens it.
+  const pushedAt = Date.now();
   push(sim!, asked!.body, logs);
   rig!.toPhone("pushed");
-  const shown = await phone.says("shown");
-  simShot("banner");
+  let shown: string;
+  try {
+    shown = await phone.says("shown");
+  } finally {
+    simShot("banner");
+    // The whole simulator log since the push (kept beside the flow's logs); its push lines go in the report.
+    const lines = notificationLog(sim!, (Date.now() - pushedAt) / 1000 + 5, join(logs, `${t}--simulator.log`));
+    await test.info().attach("notification-log", { body: lines.join("\n"), contentType: "text/plain" });
+    mkdirSync(join(repoRootDiag, ".aftermath/aft558-diag"), { recursive: true });
+    writeFileSync(join(repoRootDiag, ".aftermath/aft558-diag/push.log"), lines.join("\n"));
+    copyFileSync(join(logs, `${t}--simulator.log`), join(repoRootDiag, ".aftermath/aft558-diag/push-full.log"));
+  }
   await phone.passed();
   expect(shown).toContain(PUSH_TITLE);
   expect(shown).toContain(PUSH_BODY);
