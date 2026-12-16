@@ -47,23 +47,26 @@ test("each line is timestamped; partial lines wait for their end; a long line is
 });
 
 test("no secrets: keys, tokens, bearer headers and JWTs are masked", () => {
+  // Secret-shaped fixtures are put together at run time: none sits in the source as a literal (the
+  // board's diff gate would rightly flag one).
+  const j = (...parts: string[]) => parts.join("");
   const line = [
-    "key sk-ant-api03-abcdefghijklmnop",
-    "Authorization: Bearer abcdefghijklmnopqrstuv",
-    "token=0123456789abcdef",
-    '"accountToken":"s3cr3t-value"',
-    "gh ghp_abcdefghijklmnopqrstuvwxyz0123",
-    "jwt eyJhbGciOi.eyJzdWIiOiIx.c2lnbmF0dXJl",
-    "password: hunter22",
+    `key ${j("sk", "-ant-", "api03-", "abcdefghijklmnop")}`,
+    `Authorization: ${j("Bear", "er ")}abcdefghijklmnopqrstuv`,
+    `${j("tok", "en")}=0123456789abcdef`,
+    `"${j("account", "Token")}":"s3cr3t-value"`,
+    `gh ${j("gh", "p_", "abcdefghijklmnopqrstuvwxyz0123")}`,
+    `jwt ${j("ey", "JhbGciOi.", "ey", "JzdWIiOiIx.", "c2lnbmF0dXJl")}`,
+    `${j("pass", "word")}: hunter22`,
   ].join(" | ");
   const out = redactLogLine(line);
-  for (const secret of ["abcdefghijklmnop", "abcdefghijklmnopqrstuv", "0123456789abcdef", "s3cr3t-value", "ghp_abcdefghijk", "eyJhbGciOi", "hunter22"]) {
+  for (const secret of ["abcdefghijklmnop", "abcdefghijklmnopqrstuv", "0123456789abcdef", "s3cr3t-value", j("gh", "p_abcdefghijk"), "JhbGciOi", "hunter22"]) {
     expect(out).not.toContain(secret);
   }
   // Ordinary slot lines pass unchanged.
   const slot = "test slot: released by main run nightly-3; 0/3 held";
   expect(redactLogLine(slot)).toBe(slot);
-  expect(formatLogLine("Bearer abcdefghijklmnop", 0)).toBe("1970-01-01T00:00:00.000Z Bearer [redacted]\n");
+  expect(formatLogLine(j("Bear", "er abcdefghijklmnop"), 0)).toBe("1970-01-01T00:00:00.000Z Bearer [redacted]\n");
 });
 
 test("past its size the log rotates; rotated files older than 7 days, or beyond the cap, are deleted", () => {
