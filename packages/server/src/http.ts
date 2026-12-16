@@ -23,7 +23,9 @@ import { teamHandlersLayer } from "./handlers/teams.js";
 import { boardSharingHandlersLayer } from "./handlers/board-sharing.js";
 import { remoteHandlersLayer } from "./handlers/remote.js";
 import { machineHandlersLayer, Machines } from "./handlers/machines.js";
+import { SshHosts, sshHostHandlersLayer } from "./handlers/ssh-hosts.js";
 import { followLocalActivity, makeMachinesService } from "./machines/machines-service.js";
+import { makeSshHostsService } from "./ssh/ssh-hosts-service.js";
 import type { DirectConfig } from "./machines/direct-config.js";
 import { claimCodeText, makeServerClaim } from "./machines/server-claim.js";
 import { RemoteService, remoteServiceLayer } from "./remote/remote-service.js";
@@ -1052,6 +1054,10 @@ export const startServer = (
       },
     });
     yield* followLocalActivity(machines).pipe(Effect.ignore, Effect.forkIn(scope));
+    // SSH hosts (AFT-525): this Mac's SSH setup as machines; saved hosts' tunnels come back now.
+    const sshHosts = makeSshHostsService({ dataDir: opts.dataDir, version: opts.version, addServer: machines.addServer });
+    sshHosts.resume();
+    yield* Scope.addFinalizer(scope, Effect.sync(sshHosts.stop));
     // Cloud 3: on a managed cloud host, report health to the control plane about once a minute:
     // whether anything runs here (so it sleeps when idle) and the next schedule (so it wakes for it).
     const hostControlToken = controlToken();
@@ -1277,6 +1283,7 @@ export const startServer = (
       teamHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(links))),
       boardSharingHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       machineHandlersLayer(opts.dataDir, () => Effect.runPromise(agentCredentials.summary)).pipe(Layer.provide(Layer.succeed(Machines, machines))),
+      sshHostHandlersLayer.pipe(Layer.provide(Layer.succeed(SshHosts, sshHosts))),
       remoteHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(kanban)),
         Layer.provide(Layer.succeedContext(remote)),

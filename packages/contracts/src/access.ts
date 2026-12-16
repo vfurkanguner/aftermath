@@ -536,6 +536,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetCloudLimit: HOST_ONLY,
   AddServer: HOST_ONLY,
   GetHostHealth: OPEN,
+  // SSH hosts (AFT-525): this Mac's own SSH setup; only its own renderer lists or connects them.
+  WatchSshHosts: HOST_ONLY,
+  ConnectSshHost: HOST_ONLY,
   // Settings › Organization: this Mac's account at the Worker (its teams, invites, members).
   GetTeams: HOST_ONLY,
   ListTeamProjects: HOST_ONLY,
