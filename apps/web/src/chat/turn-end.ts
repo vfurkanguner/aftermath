@@ -52,7 +52,7 @@ const isSlashCommand = (text: string): boolean => text.trimStart().startsWith("/
 
 type EndFields = Pick<
   TurnView,
-  "state" | "error" | "failureReason" | "failureResetsAt" | "interruptedBy" | "userText" | "parts"
+  "state" | "error" | "failureReason" | "failureResetsAt" | "interruptedBy" | "userText" | "userAttachments" | "parts"
 >;
 
 /** The marker a turn's end leaves; null while it runs, and for a turn that replied. */
@@ -82,9 +82,11 @@ export const turnEndMarker = (turn: EndFields, now: Date = new Date()): TurnEndM
           return { kind: "stopped", text: STOPPED_COPY, retry: false };
       }
     case "completed":
-      // An unprompted turn (no owner message) has no message to answer; its notice says why. A
-      // slash command (`/clear`, `/compact`) is answered by the session itself, with no reply.
-      if (turn.userText === "" || isSlashCommand(turn.userText) || replied(turn)) return null;
+      // An unprompted turn (no owner message: no text and no attachment) has no message to
+      // answer; its notice says why. A slash command (`/clear`, `/compact`) is answered by the
+      // session itself, with no reply.
+      if (turn.userText === "" && turn.userAttachments.length === 0) return null;
+      if (isSlashCommand(turn.userText) || replied(turn)) return null;
       return { kind: "no-reply", text: NO_REPLY_COPY, retry: true };
   }
 };
