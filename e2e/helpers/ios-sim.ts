@@ -158,6 +158,28 @@ export function push(sim: Sim, payload: unknown, dir: string): string {
   return file;
 }
 
+/**
+ * The simulator's log of the last `minutes` for push delivery: the Notification Service
+ * Extension, the notification daemon and anything naming the extension. Written to `file`; the
+ * last lines are returned (for a failure message). Best effort: an error is returned as text.
+ */
+export function notificationLog(sim: Sim, file: string, minutes = 5): string {
+  try {
+    const predicate =
+      'process == "NotificationService" OR process == "usernotificationsd" OR eventMessage CONTAINS "co.getaftermath.ios.NotificationService" OR (process == "SpringBoard" AND eventMessage CONTAINS[c] "extension")';
+    const out = execFileSync(XCRUN, ["simctl", "spawn", sim.udid, "log", "show", "--last", `${minutes}m`, "--style", "compact", "--predicate", predicate], {
+      encoding: "utf8",
+      timeout: 60_000,
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    writeFileSync(file, out);
+    return out.split("\n").slice(-40).join("\n");
+  } catch (error) {
+    return `the simulator's log could not be read: ${String(error)}`;
+  }
+}
+
 /** A PNG of the simulator's screen. */
 export const simScreenshot = (sim: Sim, file: string): void => void simctl(["io", sim.udid, "screenshot", "--type=png", file]);
 

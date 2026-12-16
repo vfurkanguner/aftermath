@@ -53,6 +53,7 @@ import {
   type Sim,
   simScreenshot,
   startRig,
+  notificationLog,
 } from "../helpers/ios-sim";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "../helpers/phase14";
 import { iosLogsDir } from "../helpers/ios-devices.mjs";
@@ -505,8 +506,11 @@ test("ios-sim-push", async () => {
   rig!.toPhone("pushed");
   const shown = await phone.says("shown");
   simShot("banner");
+  // The banner still says what Apple saw: the extension did not run (its own fallback would name
+  // the Mac). The simulator's push log says why; kept beside the flow's logs.
+  const extensionLog = shown.includes(PUSH_TITLE) ? "" : notificationLog(sim!, join(logs, `${t}--notification-log.txt`));
+  expect(shown, `the Notification Service Extension rewrote the banner; the simulator's push log ends:\n${extensionLog}`).toContain(PUSH_TITLE);
   await phone.passed();
-  expect(shown).toContain(PUSH_TITLE);
   expect(shown).toContain(PUSH_BODY);
   expect(shown).not.toContain("New activity");
 
