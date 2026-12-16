@@ -61,6 +61,13 @@ export const CardFooter = memo(function CardFooter({ card }: { card: BoardCard }
         <SourceGlyph source={source} />
         <span className="sr-only">{BOARD_SOURCE_NAME[source]}</span>
       </span>
+      {/* Card keys: the card's key ("AFT-12") in the footer's row, as Jira shows it, so the face
+          stays the title, one status row and the footer (ui-7-board e2e). */}
+      {card.key !== undefined ? (
+        <span data-testid="card-key" className="shrink-0 font-mono text-ui-sm text-text-muted">
+          {card.key}
+        </span>
+      ) : null}
       <span data-testid="card-ref" title={ref ?? undefined} className="min-w-0 flex-1 truncate font-mono text-ui-sm">
         {ref ?? ""}
       </span>
