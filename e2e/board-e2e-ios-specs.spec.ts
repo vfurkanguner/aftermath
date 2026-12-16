@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
@@ -132,7 +132,25 @@ test("Playwright's device lane takes the selected iPhone spec; the functional la
 
 test("the board-e2e unit tests pass (node --test scripts/board-e2e/)", () => {
   test.setTimeout(10 * 60_000);
-  const r = spawnSync(process.execPath, ["--test", "scripts/board-e2e/"], { cwd: ROOT, encoding: "utf8", timeout: 9 * 60_000, maxBuffer: 64 * 1024 * 1024 });
+  // The unit tests build fake checkouts in the temp dir and resolve packages from there: a temp dir
+  // inside this checkout (the Test stage's) finds its node_modules and fails them. So: a temp dir
+  // outside any checkout, and none of the board's or Playwright's own run settings.
+  const tmp = mkdtempSync(join(realpathSync("/tmp"), "board-e2e-unit-"));
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !/^(AFTERMATH_|E2E_|PLAYWRIGHT_|PW_|TEST_|NODE_OPTIONS$|NODE_PATH$)/.test(k)),
+  );
+  let r;
+  try {
+    r = spawnSync(process.execPath, ["--test", "scripts/board-e2e/"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      env: { ...env, TMPDIR: `${tmp}/` },
+      timeout: 9 * 60_000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
   const out = `${r.stdout ?? ""}${r.stderr ?? ""}`;
   const count = (label: string) => Number(new RegExp(`ℹ ${label} (\\d+)`).exec(out)?.[1] ?? "-1");
   expect(count("fail"), out.slice(-4000)).toBe(0);
