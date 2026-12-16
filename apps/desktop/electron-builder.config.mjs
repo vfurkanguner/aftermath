@@ -60,6 +60,13 @@ export const BONJOUR_SERVICES = ["_aftermath._tcp"];
 export const MICROPHONE_USAGE = "Aftermath turns what you say into text in the chat composer when you dictate.";
 export const SPEECH_RECOGNITION_USAGE = "Aftermath transcribes your dictation on this Mac; the audio never leaves it.";
 
+/**
+ * The app's URL scheme (CFBundleURLTypes), the iPhone app's name: the auth Worker's /done page
+ * opens `aftermath://signed-in` to bring the app to the front after a sign-in (`src/app-link.ts`
+ * acts on that one link only). package.mjs checks the built Info.plist against this.
+ */
+export const URL_SCHEMES = ["aftermath"];
+
 /** Ruling 4. package.mjs checks the built binary against this exact table. */
 export const ELECTRON_FUSES = {
   runAsNode: false,
@@ -198,6 +205,8 @@ export const builderConfig = (env = process.env) => ({
   ],
 
   extraResources: [{ from: EXTRA_RESOURCES_DIR, to: ".", filter: [DEVICE_HELPER_NAME, `${COMPUTER_USE_APP_NAME}/**`] }],
+
+  protocols: [{ name: PRODUCT_NAME, schemes: URL_SCHEMES }],
 
   asar: true,
   asarUnpack: [

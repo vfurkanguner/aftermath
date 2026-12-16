@@ -20,6 +20,7 @@ import { installBrowserIpc } from "./browser/install.js";
 import type { BrowserPanes } from "./browser/panes.js";
 import { BROWSER_COPY } from "./browser/panes.js";
 import { installRenderGuard } from "./browser/render-guard.js";
+import { installAppLinks } from "./app-link.js";
 import { installChromeImportIpc } from "./browser/chrome-import/install.js";
 
 // E2E hidden mode: no native alert, dialog or OS hand-off may reach the screen, even on a failure
@@ -261,6 +262,20 @@ if (!app.requestSingleInstanceLock()) {
   const stayInDock = (): boolean => process.platform === "darwin" && !e2eHidden();
   app.on("window-all-closed", () => {
     if (!stayInDock()) app.quit();
+  });
+  // `aftermath://` links (the Info.plist's CFBundleURLTypes): the auth Worker's /done page opens
+  // `aftermath://signed-in` after a sign-in. That one link brings the window to the front; every
+  // other link does nothing (`app-link.ts`). Before ready (a cold launch) the window opens anyway.
+  installAppLinks(app, () => {
+    if (e2eHidden() || server === undefined) return;
+    if (window !== undefined && !window.isDestroyed()) {
+      if (window.isMinimized()) window.restore();
+      window.show();
+      window.focus();
+      app.focus({ steal: true });
+      return;
+    }
+    void openWindow(server.endpoint).then(installWindow);
   });
   app.on("activate", () => {
     if (!stayInDock() || server === undefined) return;

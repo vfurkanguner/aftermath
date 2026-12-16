@@ -37,6 +37,22 @@ export const PASSKEY_COPY = {
 
 export type PasskeyMode = "register" | "add" | "authenticate";
 
+/**
+ * Where a sign-in through the auth Worker ends: the Worker's own branded page
+ * (`infra/auth-worker/src/done.ts`), not this loopback origin. `/auth/done` settles the attempt and
+ * clears the cookies here, then redirects there with one word of this list: never a token, a code,
+ * a name or an email (the page reads nothing from this Mac).
+ */
+export const WORKER_DONE_PATH = "/done";
+export const WORKER_DONE_RESULT_PARAM = "result";
+export type WorkerDoneResult = "signed-in" | "linked" | "pair-verified" | "refused" | "cancelled" | "failed";
+
+export const workerDoneUrl = (authUrl: string, result: WorkerDoneResult): string => {
+  const url = new URL(WORKER_DONE_PATH, authUrl);
+  url.searchParams.set(WORKER_DONE_RESULT_PARAM, result);
+  return url.toString();
+};
+
 export const HTTP_OK = 200;
 export const HTTP_FOUND = 302;
 export const HTTP_GONE = 410;

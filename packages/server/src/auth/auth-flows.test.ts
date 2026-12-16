@@ -234,10 +234,23 @@ const get = (rig: Rig, jar: Jar, target: string): Promise<Response> => {
 };
 
 /** Follows a loopback URL → … → a page the way a browser would; the Worker's authorize answers at once. */
-const follow = async (rig: Rig, jar: Jar, start: string): Promise<{ status: number; html: string; authorize: URL | undefined }> => {
+const follow = async (
+  rig: Rig,
+  jar: Jar,
+  start: string,
+  options: { deny?: boolean } = {},
+): Promise<{ status: number; html: string; authorize: URL | undefined; landed: URL | undefined }> => {
   let next: string | null = start;
   let authorize: URL | undefined;
   for (let hop = 0; hop < 10 && next !== null; hop++) {
+    // The Worker's own page, where a sign-in through it ends: the browser leaves this Mac here.
+    if (next.startsWith(`${WORKER}/done`)) return { status: 200, html: "", authorize, landed: new URL(next) };
+    if (next.startsWith(`${WORKER}/authorize`) && options.deny === true) {
+      // The person cancelled at the Worker: OAuth's access_denied goes back with the state.
+      authorize = new URL(next);
+      next = `${authorize.searchParams.get("redirect_uri")}?error=access_denied&state=${authorize.searchParams.get("state")}&iss=${encodeURIComponent(WORKER)}`;
+      continue;
+    }
     if (next.startsWith(`${WORKER}/authorize`)) {
       // The Worker: the account signs in, the code goes back to the loopback redirect with the state.
       authorize = new URL(next);
@@ -253,7 +266,7 @@ const follow = async (rig: Rig, jar: Jar, start: string): Promise<{ status: numb
     }
     const response = await get(rig, jar, next);
     jar.take(response);
-    if (response.status !== 302) return { status: response.status, html: await response.text(), authorize };
+    if (response.status !== 302) return { status: response.status, html: await response.text(), authorize, landed: undefined };
     next = response.headers.get("location");
   }
   throw new Error("no page");
@@ -305,7 +318,7 @@ describe("sign-in through the auth Worker", () => {
 
     const jar = new Jar();
     const done = await follow(rig, jar, await startUrl(rig, "account"));
-    expect(done.html).toContain("re signed in to Aftermath");
+    expect(done.landed?.toString()).toBe(`${WORKER}/done?result=signed-in`);
     const authorize = done.authorize!;
     expect(authorize.searchParams.get("client_id")).toBe("aftermath-desktop");
     expect(authorize.searchParams.get("redirect_uri")).toBe(CALLBACK);
@@ -396,14 +409,14 @@ describe("sign-in through the auth Worker", () => {
 
     rig.world.next = { sub: "acct-stranger", email: "stranger@example.com" };
     const refused = await follow(rig, jar, await startUrl(rig, "account"));
-    expect(refused.html).toContain("This Mac belongs to another account");
+    expect(refused.landed?.searchParams.get("result")).toBe("refused");
     expect(await signedIn(rig)).toBe(false);
     expect(rig.tokens.get()).toBeNull();
     expect(rig.posted.length).toBe(postedBefore);
 
     // The owner again: signed in, connected again.
     rig.world.next = { sub: "acct-owner", email: "owner@example.com" };
-    expect((await follow(rig, jar, await startUrl(rig, "account"))).html).toContain("re signed in to Aftermath");
+    expect((await follow(rig, jar, await startUrl(rig, "account"))).landed?.searchParams.get("result")).toBe("signed-in");
     expect(rig.tokens.get()).toMatch(/^rt-/);
   });
 
@@ -433,7 +446,7 @@ describe("an owner made before the auth Worker", () => {
     rig = await makeRig({ seed: legacyOwner() });
     expect(await options(rig)).toMatchObject({ ownerExists: true, accountLinked: false });
     const done = await follow(rig, new Jar(), await startUrl(rig, "account"));
-    expect(done.html).toContain("re signed in to Aftermath");
+    expect(done.landed?.searchParams.get("result")).toBe("signed-in");
     expect(await signedIn(rig)).toBe(true);
     expect((await Effect.runPromise(rig.auth.owner)).pipe((o) => (o._tag === "Some" ? o.value : undefined))).toMatchObject({ userId: "u-legacy", accountSub: "acct-owner" });
     expect(rig.tokens.get()).toMatch(/^rt-/);
@@ -442,15 +455,77 @@ describe("an owner made before the auth Worker", () => {
   it("whose email differs is refused (no second account), and so is any other email of a claimed owner", async () => {
     rig = await makeRig({ seed: legacyOwner() });
     rig.world.next = { sub: "acct-stranger", email: "stranger@example.com" };
-    expect((await follow(rig, new Jar(), await startUrl(rig, "account"))).html).toContain("This Mac belongs to another account");
+    expect((await follow(rig, new Jar(), await startUrl(rig, "account"))).landed?.searchParams.get("result")).toBe("refused");
     expect(await signedIn(rig)).toBe(false);
     expect(rig.tokens.get()).toBeNull();
   });
 
   it("with a passkey is not claimed by email: it signs in with its passkey and connects the account itself", async () => {
     rig = await makeRig({ seed: legacyOwner({ passkey: true }) });
-    expect((await follow(rig, new Jar(), await startUrl(rig, "account"))).html).toContain("This Mac belongs to another account");
+    expect((await follow(rig, new Jar(), await startUrl(rig, "account"))).landed?.searchParams.get("result")).toBe("refused");
     expect(await signedIn(rig)).toBe(false);
     expect(await options(rig)).toMatchObject({ accountLinked: false });
+  });
+});
+
+describe("the end of a sign-in through the Worker (its /done page)", () => {
+  it("success: /auth/done only redirects to the Worker's page, clears every cookie, and the URL carries one word", async () => {
+    rig = await makeRig();
+    const jar = new Jar();
+    const url = await startUrl(rig, "account");
+    // Walk it by hand to see /auth/done's own answer.
+    let next: string | null = url;
+    let doneAnswer: Response | undefined;
+    for (let hop = 0; hop < 10 && next !== null && !next.startsWith(`${WORKER}/done`); hop++) {
+      if (next.startsWith(`${WORKER}/authorize`)) {
+        const authorize: URL = new URL(next);
+        const code = randomBytes(8).toString("hex");
+        rig.world.codes.set(code, { ...rig.world.next, nonce: authorize.searchParams.get("nonce") ?? undefined, challenge: authorize.searchParams.get("code_challenge") ?? "", redirectUri: authorize.searchParams.get("redirect_uri") ?? "" });
+        next = `${authorize.searchParams.get("redirect_uri")}?code=${code}&state=${authorize.searchParams.get("state")}&iss=${encodeURIComponent(WORKER)}`;
+        continue;
+      }
+      const response = await get(rig, jar, next);
+      jar.take(response);
+      if (new URL(next, ORIGIN).pathname === "/auth/done") doneAnswer = response;
+      next = response.headers.get("location");
+    }
+    expect(doneAnswer!.status).toBe(302);
+    expect(await doneAnswer!.text()).toBe("");
+    expect(doneAnswer!.headers.get("location")).toBe(`${WORKER}/done?result=signed-in`);
+    expect(doneAnswer!.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(doneAnswer!.headers.getSetCookie().every((c) => /Max-Age=0/i.test(c))).toBe(true);
+    expect(jar.header("/auth/done")).toBe("");
+    // No token, code, email or name leaves this Mac in the URL.
+    const landed = next!;
+    for (const secret of [rig.tokens.get()!, rig.world.next.email, "owner", "code="]) expect(landed.includes(secret)).toBe(false);
+    expect(await signedIn(rig)).toBe(true);
+  });
+
+  it("a login cancelled at the Worker lands on its cancelled page; nobody is signed in", async () => {
+    rig = await makeRig();
+    const cancelled = await follow(rig, new Jar(), await startUrl(rig, "account"), { deny: true });
+    expect(cancelled.landed?.toString()).toBe(`${WORKER}/done?result=cancelled`);
+    expect(await signedIn(rig)).toBe(false);
+    expect(rig.tokens.get()).toBeNull();
+  });
+
+  it("a callback with the wrong state (or none) lands on the Worker's failed page", async () => {
+    rig = await makeRig();
+    const jar = new Jar();
+    const begin = await get(rig, jar, await startUrl(rig, "account"));
+    jar.take(begin);
+    const authorize = new URL(begin.headers.get("location")!);
+    const forged = await follow(rig, jar, `${authorize.searchParams.get("redirect_uri")}?code=nope&state=not-the-state`);
+    expect(forged.landed?.toString()).toBe(`${WORKER}/done?result=failed`);
+    expect(await signedIn(rig)).toBe(false);
+    // A second visit, with no attempt left: still the Worker's page, never "signed in".
+    expect((await follow(rig, new Jar(), "/auth/done")).landed?.toString()).toBe(`${WORKER}/done?result=failed`);
+  });
+
+  it("without a Worker, /auth/done stays this origin's own page", async () => {
+    rig = await makeRig({ worker: false });
+    const done = await follow(rig, new Jar(), "/auth/done");
+    expect(done.landed).toBeUndefined();
+    expect(done.html).toContain("This sign-in didn&#39;t finish");
   });
 });

@@ -43,6 +43,7 @@ import { type FakeHost, startFakeHost } from "./helpers/fake-host";
 import { type MacNames, macNameGuard, macNameGuardFile, macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { currentRunId, RUN_ID_ENV } from "./helpers/run-id";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { expectEndsOnWorkerDone } from "./helpers/worker-done";
 import { isNoiseWire, tapConnections, tapRequestHeads, wireConnections, wsTextMessages } from "./helpers/lan-tap";
 import { rawRpc, rpcSession } from "./helpers/observe";
 import {
@@ -173,7 +174,8 @@ const signInOwner = async (inst: Instance): Promise<void> => {
   await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(0);
   issuer!.setNextLogin("owner");
   const page = await browser!.follow((await capturedUrls(inst)).at(-1)!);
-  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  // The sign-in ends on the Worker's own /done page (it opens aftermath://signed-in), not on localhost.
+  await expectEndsOnWorkerDone(page, issuer!, "signed-in", PAGE_SIGNED_IN, UI_MS);
   await page.close();
   const owner = FAKE_ACCOUNTS.owner;
   await expect(section.getByTestId("sign-in-account")).toHaveText(`${owner.name} · ${owner.email}`, { timeout: UI_MS });
@@ -941,6 +943,11 @@ test("link-proxy-guard", async () => {
 const BACKOFF_MS = [250, 500, 1000, 2000, 5000] as const;
 const LINK_DEAD_AFTER_MS = 15_000;
 const LINK_LINGER_MS = 5_000;
+/**
+ * B's sockets to A once every window and proxied request is gone: the link's one control socket.
+ * B's main window keeps the link (its status bar's `WatchMachines` holds each paired Mac's link).
+ */
+const LINK_CONTROL_SOCKETS = 1;
 /** contracts `RECONNECT_JITTER`, `LINK_RESET_HINT_AFTER_DIALS`, `REMOTE_TS_SKEW_MS`, `REMOTE_NONCE_TTL_MS` (restated). */
 const BACKOFF_JITTER = 0.2;
 const RESET_HINT_AFTER_DIALS = 6;
@@ -1519,8 +1526,12 @@ test("remote-proxy-large-media", async () => {
   await expect.poll(() => tcpWith(bPid, r.host.port).length, { timeout: LINK_LINGER_MS / 2 }).toBe(1);
   const hostLegEndedMs = Date.now() - closedAt;
   expect(hostLegEndedMs).toBeLessThan(LINK_LINGER_MS);
-  await expect.poll(() => tcpWith(bPid, r.host.port).length, { timeout: LINK_LINGER_MS + UI_MS }).toBe(0);
-  await expect.poll(() => tcpWith(aPid, r.host.port).length, { timeout: UI_MS }).toBe(0);
+  // After the linger nothing of the closed window is left: only the link's own control socket, which
+  // B's main window keeps (its status bar watches Machines, `WatchMachines`, and holds each paired
+  // Mac's link while it is open). On A's side, that same one socket.
+  await sleep(LINK_LINGER_MS + UI_SLACK_MS);
+  expect(tcpWith(bPid, r.host.port)).toHaveLength(LINK_CONTROL_SOCKETS);
+  expect(tcpWith(aPid, r.host.port)).toHaveLength(LINK_CONTROL_SOCKETS);
   evidence(t, {
     fileBytes: LARGE_BYTES,
     readBytes: progress.read,
@@ -1532,7 +1543,7 @@ test("remote-proxy-large-media", async () => {
     windowLegEndedAfterMs: readerEndedMs,
     hostLegEndedAfterMs: hostLegEndedMs,
     lingerMs: LINK_LINGER_MS,
-    allClosedAfterMs: Date.now() - closedAt,
+    socketsAfterLinger: LINK_CONTROL_SOCKETS,
   });
 });
 
@@ -1707,12 +1718,14 @@ test("link-window-close-mid-wait", async () => {
   // Refused at once (never upgraded), well before the proxy's own wait for the link would end.
   expect(answer).toBe(HTTP_UNAVAILABLE);
   expect(answeredMs).toBeLessThan(UI_SLACK_MS * 2);
-  // A comes back: nothing of the closed window holds the link, so after the linger B keeps no socket to A.
+  // A comes back: nothing of the closed window holds a socket, so after the linger B keeps only the
+  // link's control socket to A (B's status bar watches Machines and holds the link while its window
+  // is open), never the waiting proxy socket or a leg of its own.
   await localValue(r.a.page, "SetRemoteAccess", { on: true });
   await remoteHostOn(r.a.page);
   await sleep(LINK_LINGER_MS + UI_SLACK_MS);
-  await expect.poll(() => tcpWith(bPid, r.host.port).length, { timeout: UI_MS }).toBe(0);
-  evidence(t, { waitingAnswer: answer, answeredAfterCloseMs: answeredMs, socketsToAAfterLinger: 0 });
+  await expect.poll(() => tcpWith(bPid, r.host.port).length, { timeout: UI_MS }).toBe(LINK_CONTROL_SOCKETS);
+  evidence(t, { waitingAnswer: answer, answeredAfterCloseMs: answeredMs, socketsToAAfterLinger: LINK_CONTROL_SOCKETS });
 });
 
 test("replay-after-window-and-restart", async () => {
