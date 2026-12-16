@@ -602,7 +602,9 @@ test("ios-sim-notification-switches", async () => {
 // by a row of the Chats tab, and New chat by the Chats header's "New" pill.
 // How this can fail: a screen's identifier lost in the restyle (the walk stops there), the splash
 // never giving way to the threads, the appearance switch not applying, the tab bar not answering.
-const SNAPSHOT_SCREENS = ["threads", "thread", "board", "new-chat", "settings", "hosts"];
+// Calm redesign 6: the new-card sheet (from the board's "Card" pill) and the new-chat project list
+// (from the new-chat sheet's project chip) are shot too.
+const SNAPSHOT_SCREENS = ["threads", "thread", "board", "new-card", "new-chat", "new-chat-project", "settings", "hosts"];
 test("ios-sim-ui-snapshots", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-ui-snapshots";
@@ -650,7 +652,9 @@ const CALM_DESIGN_SCREEN: Record<string, string> = {
   threads: "Chats",
   thread: "Thread",
   board: "Board",
+  "new-card": "NewCard",
   "new-chat": "NewChat",
+  "new-chat-project": "NewChatProject",
   settings: "Settings",
   hosts: "Macs",
 };
