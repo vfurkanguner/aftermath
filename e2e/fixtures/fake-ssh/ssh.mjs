@@ -1,0 +1,78 @@
+#!/usr/bin/env node
+/*
+ * AFT-525 e2e: a stand-in for the system `ssh`, so no test ever dials a real host. It takes the
+ * command line Aftermath builds (`-F`, `-o`, `-T`, `-N`, `-L`, `--`, alias, command) and:
+ *
+ * - alias `changed-*`: prints OpenSSH's changed-host-key warning and exits 255;
+ * - alias `unknown-*`: prints the strict-checking "no host key is known" failure, exits 255;
+ * - alias `denied-*`: prints "Permission denied (publickey)." and exits 255;
+ * - any other alias is a "remote" on this machine: the command runs in `sh -c` with HOME set to
+ *   `$FAKE_SSH_REMOTE_ROOT/<alias>` (stdin passed through), and `-N -L l:127.0.0.1:r` forwards
+ *   127.0.0.1:l to 127.0.0.1:r until it is stopped.
+ *
+ * Every call is appended to `$FAKE_SSH_LOG` (one JSON line: alias, options, whether it forwarded).
+ */
+import { spawn } from "node:child_process";
+import { appendFileSync, mkdirSync } from "node:fs";
+import { connect, createServer } from "node:net";
+import { join } from "node:path";
+
+const args = process.argv.slice(2);
+const options = [];
+let forward;
+let noCommand = false;
+let i = 0;
+for (; i < args.length; i++) {
+  const a = args[i];
+  if (a === "--") {
+    i++;
+    break;
+  }
+  if (a === "-F" || a === "-o") options.push(`${a} ${args[++i]}`);
+  else if (a === "-L") forward = args[++i];
+  else if (a === "-N") noCommand = true;
+  else if (a === "-T") continue;
+  else break;
+}
+const alias = args[i] ?? "";
+const command = args.slice(i + 1).join(" ");
+if (process.env.FAKE_SSH_LOG) appendFileSync(process.env.FAKE_SSH_LOG, `${JSON.stringify({ alias, options, forward: forward ?? null, command })}\n`);
+
+if (alias.startsWith("changed-")) {
+  process.stderr.write(
+    "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\nIT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!\nHost key for " +
+      alias +
+      " has changed and you have requested strict checking.\nHost key verification failed.\n",
+  );
+  process.exit(255);
+}
+if (alias.startsWith("unknown-")) {
+  process.stderr.write(`No ED25519 host key is known for ${alias} and you have requested strict checking.\nHost key verification failed.\n`);
+  process.exit(255);
+}
+if (alias.startsWith("denied-")) {
+  process.stderr.write(`me@${alias}: Permission denied (publickey).\n`);
+  process.exit(255);
+}
+
+const home = join(process.env.FAKE_SSH_REMOTE_ROOT ?? "/nonexistent", alias);
+mkdirSync(home, { recursive: true });
+
+if (noCommand && forward !== undefined) {
+  const [, localPort, , remotePort] = forward.split(":");
+  const server = createServer((c) => {
+    const r = connect({ host: "127.0.0.1", port: Number(remotePort) });
+    c.pipe(r).pipe(c);
+    c.on("error", () => r.destroy());
+    r.on("error", () => c.destroy());
+  });
+  server.on("error", (e) => {
+    process.stderr.write(`bind [127.0.0.1]:${localPort}: ${e.message}\nCould not request local forwarding.\n`);
+    process.exit(255);
+  });
+  server.listen(Number(localPort), "127.0.0.1");
+  for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => process.exit(0));
+} else {
+  const child = spawn("sh", ["-c", command], { env: { ...process.env, HOME: home }, stdio: "inherit" });
+  child.on("exit", (code) => process.exit(code ?? 255));
+}

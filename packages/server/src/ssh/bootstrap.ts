@@ -121,7 +121,8 @@ if ! alive || [ "$(cat "$R/run/version" 2>/dev/null || true)" != "$V" ]; then
   HP="$(free)"; DP="$(free)"
   echo "$HP" > "$R/run/http-port"; echo "$DP" > "$R/run/direct-port"; echo "$V" > "$R/run/version"
   ln -sfn "$V" "$R/server/current"
-  AFTERMATH_DIRECT_HOST=127.0.0.1 nohup "$NODE" "$CLI" serve --data-dir "$R/data" --port "$HP" --direct-port "$DP" --public "127.0.0.1:$DP" \\
+  # Outlives this SSH session: hangups ignored, no terminal, stdio to the log (nohup needs a tty on some systems).
+  ( trap '' HUP; AFTERMATH_DIRECT_HOST=127.0.0.1 exec "$NODE" "$CLI" serve --data-dir "$R/data" --port "$HP" --direct-port "$DP" --public "127.0.0.1:$DP" ) \\
     > "$R/run/server.log" 2>&1 < /dev/null &
   echo $! > "$R/run/pid"
 fi
