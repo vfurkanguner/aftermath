@@ -234,6 +234,11 @@ final class PhoneFlows: XCTestCase {
         let cards = element("settings-push-cards-\(hostId)")
         XCTAssertTrue(turns.waitForExistence(timeout: uiWait), "the Notifications group shows the switches")
         XCTAssertTrue(approvals.exists && cards.exists, "Approvals and Cards show beside Turns")
+        // Calm redesign 1: the Calm switch style draws its own track and knob, but VoiceOver and this
+        // test still see the system switch (its 0/1 value), not a button.
+        for id in ["approvals", "turns", "cards"] {
+            XCTAssertTrue(app.switches["settings-push-\(id)-\(hostId)"].exists, "\(id) is a switch to accessibility")
+        }
         XCTAssertTrue(waitValue(turns, "1"), "Turns starts on (the host's default)")
         XCTAssertEqual(approvals.value as? String, "1")
         XCTAssertEqual(cards.value as? String, "1")
