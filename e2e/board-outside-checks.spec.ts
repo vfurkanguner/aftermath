@@ -14,7 +14,8 @@
  *   notification extension carry the release ids (`co.getaftermath.ios…`): the build the
  *   release-identity card could not run in its sandbox.
  * The Docker tests skip themselves when the daemon does not answer (a sandboxed suite, no Docker);
- * the iPhone build without macOS and Xcode's simulator SDK.
+ * the iPhone build without macOS and Xcode's simulator SDK, and on a run whose change did not call
+ * for the iPhone check (`AFTERMATH_E2E_OUTSIDE_CHECKS`).
  */
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -165,6 +166,11 @@ test("outside-checks-the-iphone-app-builds-for-the-simulator-with-the-release-id
   const build = m.OUTSIDE_CHECKS.find((c) => c.id === "ios-simulator-build");
   expect(build).toBeDefined();
   const check = build as Check;
+  // Review: only on a run whose change called for the iPhone check (the board names its checks in
+  // `AFTERMATH_E2E_OUTSIDE_CHECKS`): elsewhere, a whole-suite run among them, it held a lane for up
+  // to 20 min for nothing the change touched.
+  const planned = (process.env.AFTERMATH_E2E_OUTSIDE_CHECKS ?? "").split(",");
+  test.skip(!planned.includes(check.id), "this run's change did not call for the iPhone check (nothing under apps/ios changed)");
   test.skip(process.platform !== "darwin" || !m.toolAvailable(check.needs), "needs macOS with Xcode's iphonesimulator SDK");
   test.setTimeout(check.limitMs + 60_000);
   const scratch = mkdtempSync(join(tmpdir(), "e2e-outside-ios-"));

@@ -683,16 +683,19 @@ export const grantBudget = async (
 
 /**
  * A stored report as a history sample: a whole-suite run that says its workers and its time
- * (`runMs`), less its main check. A run stopped on its time budget counts with the time it had,
- * marked `incomplete` (a lower bound): while no newer run finished, the next limit is at least
- * 1.3× it (`historyWholeSuiteMs`), so a budget that is too short grows until runs fit. Anything
- * else (an affected run, an older report without `runMs`) is no sample.
+ * (`runMs`), less its main check and the checks a card's sandbox blocks (`outsideChecksMs`: the
+ * iPhone build, the Docker smoke; the change's time, not the suite's). A run stopped on its time
+ * budget counts with the time it had, marked `incomplete` (a lower bound): while no newer run
+ * finished, the next limit is at least 1.3× it (`historyWholeSuiteMs`), so a budget that is too
+ * short grows until runs fit. Anything else (an affected run, an older report without `runMs`) is
+ * no sample.
  */
 export const suiteRunSampleOf = (report: {
   readonly slot?: string;
   readonly workers?: number;
   readonly runMs?: number;
   readonly mainCheckMs?: number;
+  readonly outsideChecksMs?: number;
   /** Counted all the same (see above). */
   readonly incomplete?: string;
 }): SuiteRunSample | null => {
@@ -700,7 +703,7 @@ export const suiteRunSampleOf = (report: {
   if (report.workers === undefined || report.runMs === undefined) return null;
   // Harness 2026-12-13: a hung runner's time says nothing about how long the suite takes.
   if (report.incomplete !== undefined && report.incomplete !== "time-budget") return null;
-  const ms = report.runMs - (report.mainCheckMs ?? 0);
+  const ms = report.runMs - (report.mainCheckMs ?? 0) - (report.outsideChecksMs ?? 0);
   if (!(ms > 0)) return null;
   return report.incomplete === undefined ? { workers: report.workers, ms } : { workers: report.workers, ms, incomplete: true };
 };

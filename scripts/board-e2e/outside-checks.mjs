@@ -16,7 +16,8 @@
 // card like a failed test. A check whose tool is missing here (no Docker running, no Xcode) or that
 // the suite's own sandbox blocks (the project runs its suite sandboxed) is listed as not run, with
 // the reason, and never counts against the card. Each runs within its own time limit, which the
-// board reserves up front (`outsideChecksReserveMs`), so the tests keep their time.
+// run asks the board to reserve up front (`outsideChecksReserveMs`). The board caps the reserve
+// (`RESERVE_MAX_MS`), so checks that ask for more than that shorten the tests' time.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -176,13 +177,36 @@ export const MISSING = {
 /**
  * What the suite's own sandbox refuses (a project that runs its suite sandboxed), as the tools
  * say it: such a run proves nothing about the change, so it is not run, never failed.
+ * `SEATBELT_REFUSED` says a seatbelt is there on its own (only a nested sandbox prints it).
+ * Review: the others are also printed with nothing sandboxed (CoreSimulator after an Xcode update,
+ * a broken macro, a user outside the docker group), so they count only when the suite is known to
+ * run sandboxed (`runsSandboxed`); else a failed build with that line stays failed.
  */
-const SANDBOX_REFUSED = [
-  /sandbox_apply: Operation not permitted/,
+const SEATBELT_REFUSED = /sandbox_apply: Operation not permitted/;
+const SANDBOX_REFUSED_WHEN_SANDBOXED = [
   /swift-plugin-server produced malformed response/,
   /CoreSimulatorService connection (became invalid|interrupted)/,
   /permission denied while trying to connect to the Docker daemon/,
 ];
+
+/** Whether the output says the suite's sandbox refused the check (`sandboxed`: the suite runs in one). */
+export const sandboxRefused = (text, sandboxed) =>
+  SEATBELT_REFUSED.test(text) || (sandboxed && SANDBOX_REFUSED_WHEN_SANDBOXED.some((re) => re.test(text)));
+
+/**
+ * Whether this process runs in a macOS seatbelt: `sandbox-exec` cannot apply a profile inside one
+ * ("sandbox_apply: Operation not permitted"), and applies the allow-all one outside. Elsewhere (no
+ * seatbelt) false.
+ */
+export function runsSandboxed({ platform = process.platform, run = spawnSync } = {}) {
+  if (platform !== "darwin") return false;
+  const r = run("/usr/bin/sandbox-exec", ["-p", "(version 1)(allow default)", "/usr/bin/true"], {
+    encoding: "utf8",
+    timeout: PROBE_MS,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  return r.status !== 0 && SEATBELT_REFUSED.test(`${r.stdout ?? ""}${r.stderr ?? ""}`);
+}
 export const SANDBOX_BLOCKED_REASON =
   "the suite's sandbox blocked it: turn on \"Run the test suite outside the sandbox\" (Board → Tests)";
 
@@ -190,15 +214,16 @@ const tailOf = (output) => String(output ?? "").trimEnd().split("\n").slice(-TAI
 
 /**
  * One `report-1` result for a check's outcome. `skipped`: why it could not run here (listed, never
- * counted); else `exit` (null: it could not start, or its time ran out: `timedOut`).
+ * counted); else `exit` (null: it could not start, or its time ran out: `timedOut`). `sandboxed`:
+ * the suite runs in a sandbox (`runsSandboxed`).
  */
-export function outsideCheckResult(check, { skipped = null, exit = null, output = "", timedOut = false }) {
+export function outsideCheckResult(check, { skipped = null, exit = null, output = "", timedOut = false, sandboxed = false }) {
   const base = { titlePath: [check.title], file: check.file, check: true };
   // Review: a check not run is a skipped result the Tests tab lists with its reason (never
   // `selected: false`: the board drops those), plus a report note (`notRunNote`).
   if (skipped !== null) return { ...base, status: "skipped", attempts: [{ error: { message: `not run: ${skipped}` } }] };
   const text = String(output ?? "");
-  if (exit !== 0 && SANDBOX_REFUSED.some((re) => re.test(text)))
+  if (exit !== 0 && sandboxRefused(text, sandboxed))
     return { ...base, status: "skipped", attempts: [{ error: { message: `not run: ${SANDBOX_BLOCKED_REASON}\n\n${tailOf(text)}` } }] };
   if (exit === 0) return { ...base, status: "passed", attempts: [{}] };
   const why = timedOut
@@ -223,6 +248,13 @@ export function notRunNote(result) {
  * leftovers e2e test looks at this run's own Docker names only.
  */
 export const SMOKE_RUNS_ENV = "AFTERMATH_E2E_SMOKE_RUNS";
+
+/**
+ * The env var the board's run tells its suite the outside checks' ids in (comma-separated): the
+ * iPhone build test runs only on a run whose change called for that check (review: a whole-suite
+ * run with no iOS change spent up to 20 min of a lane on it).
+ */
+export const OUTSIDE_CHECKS_ENV = "AFTERMATH_E2E_OUTSIDE_CHECKS";
 
 /** A fresh run id: lowercase letters, digits and dashes (a Docker tag and a name). */
 export const newRunId = () => `${process.pid}-${Date.now().toString(36)}`;

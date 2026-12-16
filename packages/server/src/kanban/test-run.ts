@@ -947,6 +947,8 @@ const ReportDocument = Schema.Struct({
     durationMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
     /** The adapter's re-run of failures at main's head took this long (scripts/board-e2e). */
     mainCheckMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+    /** The checks a card's sandbox blocks took this long, before the tests (scripts/board-e2e). */
+    outsideChecksMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
     /**
      * Harness 2026-12-13: what the adapter's main check saw at main's head (scripts/board-e2e
      * report.mjs `mainCheckResults`): main's sha, the re-run failures that pass there and those that
@@ -1277,6 +1279,7 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
     failed: Math.max(doc.run.summary.failed, failing.length),
     durationMs: Math.round(doc.run.durationMs ?? 0),
     ...(doc.run.mainCheckMs === undefined ? {} : { mainCheckMs: Math.round(doc.run.mainCheckMs) }),
+    ...(doc.run.outsideChecksMs === undefined ? {} : { outsideChecksMs: Math.round(doc.run.outsideChecksMs) }),
     ...(doc.run.incomplete?.reason === TIME_BUDGET ? { incomplete: TIME_BUDGET } : {}),
     failures,
     ...(omitted > 0 ? { failuresOmitted: omitted } : {}),
