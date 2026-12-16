@@ -303,11 +303,12 @@ test("the exact upstream sha read after the fetch is merged, not a newer @{u}", 
   expect(out(p.path, "rev-parse", "HEAD")).toBe(first);
 });
 
-test("an owner's own fetch is fast-forwarded with no network (paused project)", async () => {
+test("a failed fetch never fast-forwards to the local remote-tracking ref (a card turn can write it)", async () => {
   const p = behindProject();
+  // The remote-tracking ref points past main, as a sandboxed card turn could set it.
   git(p.path, "fetch", "-q");
   const h = harness({ p: p.path });
-  // A dispatcher-triggered sync with no remote reachable still fast-forwards to what is fetched.
+  // The remote is unreachable: the sync must not take refs/remotes/origin/main on trust.
   git(p.path, "remote", "set-url", "origin", "ssh://example.invalid/none.git");
   const script = join(dir, `ssh-deny-${n}.sh`);
   writeFileSync(script, "#!/bin/sh\necho 'Permission denied (publickey).' >&2\nexit 255\n");
@@ -319,8 +320,10 @@ test("an owner's own fetch is fast-forwarded with no network (paused project)", 
       return { first, paused: s.fetchPaused("p") };
     }),
   );
-  expect(result.first).toEqual({ kind: "synced", fetch: "auth", oldSha: p.before, newSha: p.next });
+  expect(result.first).toEqual({ kind: "skipped", fetch: "auth", reason: "the fetch did not succeed" });
   expect(result.paused).toBe(true);
+  expect(out(p.path, "rev-parse", "main")).toBe(p.before);
+  expect(h.moves).toEqual([]);
 });
 
 test("after an auth failure, background fetches stop until Fetch now", async () => {

@@ -447,3 +447,40 @@ test("git-sync-a-ref-lock-the-owner-holds-is-busy-never-a-half-moved-tree", asyn
   await screenshot(e.page, "git-sync-a-ref-lock-the-owner-holds-is-busy-never-a-half-moved-tree", "board");
   evidence("git-sync-a-ref-lock-the-owner-holds-is-busy-never-a-half-moved-tree", { before, next });
 });
+
+// Follow-up f8a39c4a1: a sync fast-forwards only to an upstream its own fetch brought in. A card
+// turn can write `refs/remotes/origin/main` (the common git dir is writable to it); when the fetch
+// then fails (the remote unreachable), the old sync fast-forwarded main onto the card's commit and
+// logged it as a trusted "sync" move. Now nothing moves until a fetch succeeds.
+test("git-sync-a-failed-fetch-never-fast-forwards-to-a-planted-tracking-ref", async () => {
+  test.setTimeout(SYNC_MS * 5);
+  const e = await setupP13(tr, LOOP_ENV, makeClonedRepo);
+  const before = git(e.repo, "rev-parse", "HEAD");
+  await expect.poll(async () => (await gitStatus(e.page, e.projectId)).state, { timeout: SYNC_MS, ...POLL }).toBe("branch");
+  if (remote === null) throw new Error("no remote");
+  const bare = remote.bare;
+
+  // The remote becomes unreachable, and a commit only this checkout has is planted as origin/main.
+  git(e.repo, "remote", "set-url", "origin", join(bare, "..", "gone.git"));
+  const planted = git(e.repo, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "card: planted");
+  git(e.repo, "update-ref", "refs/remotes/origin/main", planted);
+  await expect
+    .poll(async () => await gitStatus(e.page, e.projectId), { timeout: SYNC_MS, ...POLL })
+    .toMatchObject({ state: "branch", branch: "main", behind: 1, ahead: 0, dirty: 0 });
+  await sleep(PASSES_MS);
+  // Several passes with a failing fetch: main never moved, and nothing was logged as a sync.
+  expect(git(e.repo, "rev-parse", "HEAD")).toBe(before);
+  expect(git(e.repo, "status", "--porcelain")).toBe("");
+  expect(await undoLastSync(e.page, e.projectId)).toBe("nothing to undo");
+  await screenshot(e.page, "git-sync-a-failed-fetch-never-fast-forwards-to-a-planted-tracking-ref", "held");
+
+  // The remote is back: the fetch puts origin/main back where the remote has it, and a real new
+  // commit there is fast-forwarded to, never the planted one.
+  git(e.repo, "remote", "set-url", "origin", bare);
+  const next = pushCommit("remote-1.txt");
+  await expect.poll(() => git(e.repo, "rev-parse", "HEAD"), { timeout: SYNC_MS, ...POLL }).toBe(next);
+  expect(git(e.repo, "rev-parse", "HEAD^")).toBe(before);
+  expect(git(e.repo, "rev-parse", "refs/remotes/origin/main")).toBe(next);
+
+  evidence("git-sync-a-failed-fetch-never-fast-forwards-to-a-planted-tracking-ref", { before, planted, next });
+});

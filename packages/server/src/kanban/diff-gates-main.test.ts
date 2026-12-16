@@ -6,7 +6,8 @@ import { Effect } from "effect";
 import { afterEach, beforeEach, expect } from "vite-plus/test";
 import { gatesBase } from "../git/worktree.js";
 import { gitTest as test } from "../test-support/git-test.js";
-import { checkDiffGates, DIFF_GATES_UNREAD_COPY, readDiffGates } from "./diff-gates.js";
+import { checkDiffGates, DIFF_GATES_UNREAD_COPY, readDiffGates, withoutAcceptedRuleFiles } from "./diff-gates.js";
+import { ruleFileCopy } from "./pipeline.js";
 
 /**
  * Harness 2026-12-15: the gates judge only what the card itself changed. Files that reached the
@@ -135,4 +136,40 @@ test("a recorded base that no longer exists falls back to the merge base with ma
   // Neither a recorded base nor a recorded main (none, or gone too): the gates fail closed.
   expect(await Effect.runPromise(readDiffGates(tree, gone, null))).toEqual({ unread: DIFF_GATES_UNREAD_COPY });
   expect(await Effect.runPromise(readDiffGates(tree, gone, gone))).toEqual({ unread: DIFF_GATES_UNREAD_COPY });
+});
+
+// Follow-up finding f4166915e: the gate still holds main's unrecorded commits, and says why.
+test("rule files main changed in commits the harness never recorded are named for the owner", async () => {
+  const recorded = head(root);
+  mainMovesOnAndCardMergesIt();
+  write(tree, ".github/workflows/card.yml", "on: push\n");
+  commitAll(tree, "card: workflow");
+  const got = await Effect.runPromise(readDiffGates(tree, baseSha, recorded, "main"));
+  if ("unread" in got) throw new Error(got.unread);
+  expect(got.ruleFiles).toHaveLength(4);
+  // The card's own workflow is not main's: only main's three are named.
+  expect(got.unrecordedMain).toEqual([
+    ".github/workflows/deploy-auth-worker.yml",
+    ".github/workflows/deploy-landing.yml",
+    ".github/workflows/release-mac.yml",
+  ]);
+  const copy = ruleFileCopy(got.ruleFiles, got.unrecordedMain);
+  expect(copy).toContain("also changed on main in commits Aftermath has not recorded");
+  // Review finding: a card can move main, so the words send the owner to main's log, never vouch.
+  expect(copy).toContain("check main's log for who changed them before letting them through");
+  expect(copy).not.toMatch(/: let them through/);
+  // Once main is recorded, those files leave the gates and nothing unrecorded is left to name.
+  const later = await Effect.runPromise(readDiffGates(tree, baseSha, head(root), "refs/heads/main"));
+  expect(later).toEqual({
+    ruleFiles: [".github/workflows/card.yml"],
+    ruleFileStates: [expect.objectContaining({ path: ".github/workflows/card.yml" })],
+    secrets: [],
+  });
+  // Owner-accepted files drop out of the hint with the rule files.
+  const accepted = withoutAcceptedRuleFiles(
+    got,
+    got.ruleFileStates.filter((f) => f.path.endsWith("release-mac.yml")),
+  );
+  expect(accepted.unrecordedMain).toEqual([".github/workflows/deploy-auth-worker.yml", ".github/workflows/deploy-landing.yml"]);
+  expect(ruleFileCopy([".github/workflows/card.yml"])).not.toContain("main");
 });

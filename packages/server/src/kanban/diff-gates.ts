@@ -1,6 +1,6 @@
 import type { WorktreeError } from "@aftermath/contracts";
 import { Effect } from "effect";
-import { changedFiles, gatesBase, scanAddedLines, untrackedNestedRepos } from "../git/worktree.js";
+import { changedFiles, gatesBase, scanAddedLines, unrecordedMainChanges, untrackedNestedRepos } from "../git/worktree.js";
 import { isRuleFile } from "../sandbox/policy.js";
 import { type SecretFixture, secretFixture } from "./harness-failures.js";
 
@@ -42,6 +42,12 @@ export interface DiffGates {
   readonly ruleFileStates: ReadonlyArray<RuleFileState>;
   /** Secrets in its added lines, in diff order; at most `SECRET_HITS_MAX`. */
   readonly secrets: ReadonlyArray<SecretHit>;
+  /**
+   * Of `ruleFiles`, those main also changed in commits the harness has not recorded yet
+   * (`unrecordedMainChanges`): likely main's, still counted as the card's (fail closed). Only for
+   * the refusal's words. Absent: none.
+   */
+  readonly unrecordedMain?: ReadonlyArray<string>;
 }
 
 /** The most hits one check keeps: enough to fix, small enough for a report. */
@@ -133,6 +139,7 @@ export const checkDiffGates = (
   worktreePath: string,
   baseSha: string,
   trustedMain: string | null = null,
+  mainRef: string | null = null,
 ): Effect.Effect<DiffGates, WorktreeError> =>
   Effect.gen(function* () {
     const base = yield* gatesBase(worktreePath, baseSha, trustedMain);
@@ -152,7 +159,10 @@ export const checkDiffGates = (
         secrets.push({ file, line, kind: hit.kind, masked: hit.masked, ...(fixture === null ? {} : { fixture }) });
       }
     }, { base });
-    return { ruleFiles, ruleFileStates, secrets };
+    if (ruleFiles.length === 0) return { ruleFiles, ruleFileStates, secrets };
+    const onMain = new Set(yield* unrecordedMainChanges(worktreePath, trustedMain, mainRef));
+    const unrecordedMain = ruleFiles.filter((p) => onMain.has(p));
+    return unrecordedMain.length > 0 ? { ruleFiles, ruleFileStates, secrets, unrecordedMain } : { ruleFiles, ruleFileStates, secrets };
   });
 
 /** The gates could not be read (git failed): fail closed, nothing moves on. */
@@ -170,11 +180,12 @@ export const readDiffGates = (
   worktreePath: string,
   baseSha: string,
   trustedMain: string | null = null,
+  mainRef: string | null = null,
 ): Effect.Effect<GatesRead> =>
   untrackedNestedRepos(worktreePath).pipe(
     Effect.flatMap(
       (nested): Effect.Effect<GatesRead, WorktreeError> =>
-        nested.length > 0 ? Effect.succeed({ unread: nestedRepoCopy(nested) }) : checkDiffGates(worktreePath, baseSha, trustedMain),
+        nested.length > 0 ? Effect.succeed({ unread: nestedRepoCopy(nested) }) : checkDiffGates(worktreePath, baseSha, trustedMain, mainRef),
     ),
     Effect.catch(() => Effect.succeed({ unread: DIFF_GATES_UNREAD_COPY })),
   );
@@ -187,5 +198,8 @@ export const readDiffGates = (
 export const withoutAcceptedRuleFiles = (gates: DiffGates, accepted: ReadonlyArray<RuleFileState>): DiffGates => {
   const ok = new Set(accepted.map((f) => `${f.path}\0${f.sha256 ?? "-"}`));
   const ruleFileStates = gates.ruleFileStates.filter((f) => !ok.has(`${f.path}\0${f.sha256 ?? "-"}`));
-  return { ...gates, ruleFileStates, ruleFiles: ruleFileStates.map((f) => f.path) };
+  const ruleFiles = ruleFileStates.map((f) => f.path);
+  const unrecordedMain = gates.unrecordedMain?.filter((p) => ruleFiles.includes(p)) ?? [];
+  const { unrecordedMain: _, ...rest } = gates;
+  return unrecordedMain.length > 0 ? { ...rest, ruleFileStates, ruleFiles, unrecordedMain } : { ...rest, ruleFileStates, ruleFiles };
 };

@@ -429,6 +429,8 @@ import {
 } from "./risk-policy.js";
 import {
   bugApproveRefusal,
+  BUG_PROOF_MISSING_AT_DONE_LINE,
+  bugProofMissingAtDone,
   bugTestLine,
   choreRisk,
   parseStoredBugProof,
@@ -3090,7 +3092,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       Effect.gen(function* () {
         const w = worktree ?? Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
         if (w === null) return { unread: DIFF_GATES_UNREAD_COPY } as const;
-        const read = yield* readDiffGates(w.path, w.baseSha, yield* trustedMainOf(w));
+        const read = yield* readDiffGates(w.path, w.baseSha, yield* trustedMainOf(w), w.baseRef);
         if ("unread" in read) return read;
         return withoutAcceptedRuleFiles(read, yield* Cards.ruleFilesAccepted(cardId).pipe(withDb));
       });
@@ -3890,6 +3892,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           outcome.kind === "passed" && run.test !== null && mainRedOf(run) === "first"
             ? yield* changedFiles(run.test.root, run.test.baseSha).pipe(
                 Effect.map((files): ReadonlyArray<string> | null => files.map((f) => f.path)),
+                // Follow-up 2026-12-16: a failed read is tried once more before the proof is lost.
+                Effect.retry({ times: 1 }),
                 Effect.catchCause(() => Effect.succeed(null)),
               )
             : null;
@@ -3983,6 +3987,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   yield* logRun(run.id, "commit-refused");
                 } else if (outcome.kind === "passed") {
                   // Harness 2026-12-15: a red main's tests-only fix: this pass is its bug proof.
+                  let proofWritten = false;
                   if (
                     testStageProofApplies({
                       type: card.cardType,
@@ -4003,7 +4008,21 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     if (proof !== null) {
                       yield* Cards.setBugProof(card.id, JSON.stringify(proof));
                       yield* CardActivity.add(card.id, bugTestLine(proof));
+                      proofWritten = true;
                     }
+                  }
+                  // Follow-up 2026-12-16: a bug going on with no proof (approved on the shortcut, but
+                  // its change was unread here or the card is no longer the red main's) is said so.
+                  if (
+                    !retry &&
+                    bugProofMissingAtDone({
+                      type: card.cardType,
+                      proof: parseStoredBugProof(card.bugProof),
+                      written: proofWritten,
+                    })
+                  ) {
+                    yield* CardActivity.add(card.id, BUG_PROOF_MISSING_AT_DONE_LINE);
+                    yield* logRun(run.id, "bug-proof:missing");
                   }
                   // 2026-12-07: Done goes through Merge (the queue) when the project uses it.
                   // Risk policy: a strict change the policy holds waits in Merge for the owner.

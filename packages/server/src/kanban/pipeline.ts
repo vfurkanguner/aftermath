@@ -495,9 +495,17 @@ const named = (items: ReadonlyArray<string>): string =>
     ? items.join(", ")
     : `${items.slice(0, NAMED_MAX).join(", ")} and ${items.length - NAMED_MAX} more`;
 
-/** The card's `rule-file` message: the paths, for the owner. */
-export const ruleFileCopy = (paths: ReadonlyArray<string>): string =>
-  `The card changes rule files, which only the owner may let through: ${named(paths)}.`;
+/**
+ * The card's `rule-file` message: the paths, for the owner. `unrecordedMain`: those of them main
+ * also changed in commits the harness has not recorded (an owner's own commit): said, so the owner
+ * knows why main's change still counts as the card's. The live main ref is writable to a card
+ * turn, so the words never vouch for the files: they send the owner to main's log first.
+ */
+export const ruleFileCopy = (paths: ReadonlyArray<string>, unrecordedMain: ReadonlyArray<string> = []): string => {
+  const base = `The card changes rule files, which only the owner may let through: ${named(paths)}.`;
+  if (unrecordedMain.length === 0) return base;
+  return `${base} ${named(unrecordedMain)} also changed on main in commits Aftermath has not recorded (made outside the merge queue and sync), so they still count as the card's change. A card can move main too: check main's log for who changed them before letting them through, or update the card from main once a card merges or main syncs.`;
+};
 
 /** The card's `secret-found` message: where, which kind, masked. Never the secret. */
 export const secretFoundCopy = (hits: ReadonlyArray<SecretHit>): string =>
@@ -784,7 +792,7 @@ export const gateOutcome = (gates: DiffGates): GateOutcome => {
       ? { kind: "secret", reason: cls.reason, report: secretInTestReport(gates.secrets), message: secretInTestCopy(gates.secrets) }
       : { kind: "secret", reason: cls.reason, report: secretReport(gates.secrets), message: secretFoundCopy(gates.secrets) };
   }
-  if (gates.ruleFiles.length > 0) return { kind: "rule-file", message: ruleFileCopy(gates.ruleFiles) };
+  if (gates.ruleFiles.length > 0) return { kind: "rule-file", message: ruleFileCopy(gates.ruleFiles, gates.unrecordedMain) };
   return { kind: "clean" };
 };
 
@@ -807,7 +815,7 @@ export const agentMoveGateRefusal = (p: {
   if (p.gates !== null && "unread" in p.gates) return p.gates.unread;
   if (p.fingerprint === null || p.gates === null) return DIFF_GATES_UNREAD_COPY;
   if (p.gates.secrets.length > 0) return secretFoundCopy(p.gates.secrets);
-  if (p.gates.ruleFiles.length > 0) return ruleFileCopy(p.gates.ruleFiles);
+  if (p.gates.ruleFiles.length > 0) return ruleFileCopy(p.gates.ruleFiles, p.gates.unrecordedMain);
   if (p.approval === null) return MOVE_NEEDS_APPROVAL_COPY;
   const matches = p.approval.head === p.fingerprint.head && p.approval.treeSha256 === p.fingerprint.treeSha256;
   return matches ? null : MOVE_NEEDS_APPROVAL_COPY;
@@ -843,7 +851,7 @@ export const ownerMoveGateRefusal = (
   if (gates.secrets.length > 0) {
     return { reason: "secret-found", attention: "secret-found", message: secretFoundCopy(gates.secrets) };
   }
-  if (gates.ruleFiles.length > 0) return { reason: "rule-file", attention: "rule-file", message: ruleFileCopy(gates.ruleFiles) };
+  if (gates.ruleFiles.length > 0) return { reason: "rule-file", attention: "rule-file", message: ruleFileCopy(gates.ruleFiles, gates.unrecordedMain) };
   return null;
 };
 

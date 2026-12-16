@@ -55,6 +55,11 @@ describe("turnEndMarker: every way a turn ends without a reply says so (2026-12-
     expect(turnEndMarker(turn({ userText: "" }))).toBeNull();
   });
 
+  test("a message with attachments only is a prompt: no reply says so", () => {
+    const shot = { id: "a", name: "shot.png", mime: "image/png", kind: "image", size: 1 };
+    expect(turnEndMarker(turn({ userText: "", userAttachments: [shot] }))?.kind).toBe("no-reply");
+  });
+
   test("a slash command the session answered itself (/clear) is no error", () => {
     expect(turnEndMarker(turn({ userText: "/clear" }))).toBeNull();
   });

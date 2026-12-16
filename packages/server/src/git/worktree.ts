@@ -1608,6 +1608,30 @@ export const gatesBase = (
     return mainIsLater ? mergeBase : point;
   });
 
+/**
+ * Harness 2026-12-16: the files main changed in commits the harness has not recorded yet: between
+ * `trustedMain` (`gatesBase`'s recorded main) and the live `mainRef` (`main` or
+ * `refs/heads/main`), when the live one descends from it (an owner's own commit, which no
+ * `git_ref_moves` entry records). Only words for the owner: the live ref is the one a card turn can
+ * move, so it never lets a gate through. Empty when there is nothing unrecorded or git cannot say.
+ */
+export const unrecordedMainChanges = (
+  worktreePath: string,
+  trustedMain: string | null,
+  mainRef: string | null,
+): Effect.Effect<ReadonlyArray<string>> =>
+  Effect.gen(function* () {
+    if (trustedMain === null || !FULL_SHA.test(trustedMain) || mainRef === null || mainRef === "") return [];
+    const ref = mainRef.startsWith("refs/heads/") ? mainRef : `refs/heads/${mainRef}`;
+    const { dir, env } = yield* checkedWorktree(worktreePath);
+    const opts = { readOnly: true, notEngine: true } as const;
+    const live = (yield* runGit(dir, ["rev-parse", "--verify", "-q", `${ref}^{commit}`], env, opts)).trim();
+    if (!FULL_SHA.test(live) || live === trustedMain) return [];
+    yield* runGit(dir, ["merge-base", "--is-ancestor", trustedMain, live], env, opts);
+    const out = yield* runGit(dir, ["diff", "--name-only", "-z", "--no-renames", trustedMain, live, "--"], env, opts);
+    return out.split("\0").filter((p) => p !== "");
+  }).pipe(Effect.catch(() => Effect.succeed<ReadonlyArray<string>>([])));
+
 /** `branchState`'s answer. */
 export type BranchState = "reachable" | "unreachable" | "no-commits" | "gone";
 
