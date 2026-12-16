@@ -1,0 +1,8 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-browser", "tool": "browser_select", "input": { "ref": "{{promptWord.1}}", "option": "English (U.K.)" } },
+    { "type": "turnTool", "server": "aftermath-browser", "tool": "browser_select", "input": { "ref": "{{promptWord.2}}", "option": "com.example.drama" } },
+    { "type": "turnTool", "server": "aftermath-browser", "tool": "browser_snapshot", "input": {} },
+    { "type": "text", "text": "Done." }
+  ]
+}
