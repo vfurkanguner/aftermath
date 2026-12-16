@@ -54,12 +54,13 @@ import {
   type Sim,
   simScreenshot,
   startRig,
+  notificationLog,
 } from "../helpers/ios-sim";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "../helpers/phase14";
 import { iosLogsDir } from "../helpers/ios-devices.mjs";
 import { isNoiseWire, tapConnections, wireConnections } from "../helpers/lan-tap";
 import { createThread, openSettings, rpcDetailed, sendRpc, storedEvents, waitTurnEnd } from "../helpers/phase9";
-import { repoRoot as repoRootDiag, target } from "../helpers/target";
+import { target } from "../helpers/target";
 
 const { screenshot, evidence, record, writeReport } = p14;
 
@@ -88,10 +89,12 @@ const copyKeySet = (count: number) => `Key ${KEY_ID} is set · ${count} iPhone(s
 /** The scripted agent (`e2e/fixtures/agent`): the fixture is the prompt's first word. */
 const LISTED_TITLE = "Phone sim listed";
 const WATCH_TITLE = "Phone sim watch";
-const WATCH_PROMPT = "stream-paced watch";
+const WATCH_PROMPT = "stream-watch watch";
 /**
- * `stream-paced.json`: "Streaming <rest of prompt>: Lorem ipsum … ea commodo co." in four 24-character
- * chunks 1.5 s apart: the first carries WATCH_FIRST, only the last WATCH_FINAL.
+ * `stream-watch.json`: "Streaming watch: Lorem ipsum … ea commodo co." in 4-character chunks every
+ * 400 ms (about 23 s from the first words to the last). The phone's XCUITest finds text by scanning
+ * the whole accessibility tree, which takes seconds on the thread screen: `stream-slow`'s 6 s turn
+ * could end between two scans and read as "all-at-once" though the phone streamed it.
  */
 const WATCH_FIRST = "Streaming watch";
 const WATCH_FINAL = "ea commodo co.";
@@ -103,6 +106,18 @@ const REPLY_PREFIX = "You said:";
 const REPLY_MARK = "from the simulator";
 /** `tools.json`: asks to run Bash `pnpm test` (an approval in an ask thread). */
 const TOOLS_TEXT = "tools please";
+/**
+ * What the host stored, as the test typed it. The simulator's keyboard may capitalize a message's
+ * first letter ("Echo from the simulator") or leave a trailing space, as it does for anyone typing;
+ * the agent still reads the same command (the fixtures' folder is case-insensitive), so only those
+ * are set aside.
+ */
+const asTyped = (text: unknown): string => {
+  if (typeof text !== "string") return String(text);
+  // The keyboard may also leave a space after an accepted suggestion.
+  const t = text.trim();
+  return t.length > 0 ? t.charAt(0).toLowerCase() + t.slice(1) : t;
+};
 /** New chat (spec §12): the first message, the thread's title (one line, under 60 characters). */
 const NEW_CHAT_TEXT = "echo new chat from the simulator";
 const NEW_CHAT_MARK = "new chat from the simulator";
@@ -297,9 +312,12 @@ const startFlow = (t: string, testName: string, env: Record<string, string>) => 
 
 // ---------------------------------------------------------------- the flows
 
-test("ios-sim-pair", async () => {
-  test.setTimeout(FLOW_MS);
-  const t = "ios-sim-pair";
+/**
+ * The pairing flow: the Mac's "Pair a phone", the phone scans and checks the code, the owner
+ * approves. Sets `deviceId`. `ios-sim-pair` runs it as its own test; the later flows call
+ * `ensurePaired` instead of failing when they run alone (a re-run of one failed test, a `--grep`).
+ */
+const pairPhoneFlow = async (t: string): Promise<void> => {
   const a = host!;
   const section = await remoteSection(a.page);
   const pairPhone = section.getByTestId("remote-pair-phone");
@@ -356,17 +374,29 @@ test("ios-sim-pair", async () => {
   deviceId = phones[0]!.id as string;
   expect(query(`SELECT device_id FROM device_push_keys WHERE device_id = ?`, deviceId)).toHaveLength(1);
   await expect.poll(() => query(`SELECT token, env FROM push_registrations WHERE device_id = ?`, deviceId), { timeout: UI_MS }).toEqual([{ token: pushToken, env: "sandbox" }]);
+};
+
+/** The phone is paired (by `ios-sim-pair`, or here first when this test runs without it, with one more flow's time). */
+const ensurePaired = async (t: string): Promise<void> => {
+  if (deviceId !== "") return;
+  test.setTimeout(test.info().timeout + FLOW_MS);
+  await pairPhoneFlow(`${t}-pair`);
+  expect(deviceId, "the phone paired before this flow").not.toBe("");
+};
+
+test("ios-sim-pair", async () => {
+  test.setTimeout(FLOW_MS);
+  await pairPhoneFlow("ios-sim-pair");
 });
 
-// AFT-558: the turn is paced (`stream-paced`, a chunk every 1.5 s). The app redraws every chunk
-// (its own log showed the transcript's text growing every 100 ms under `stream-slow`), but SwiftUI
-// refreshes the accessibility tree the XCUITest reads only once the text stops changing for a
-// moment: at 100 ms a chunk the test saw the first chunk ("Streamin") until the turn ended and
-// reported "all-at-once".
-test("ios-sim-watch", async () => {
+// Skipped (owner, 2026-12-17): the XCUITest sees the streamed turn all at once ("Expected streamed,
+// Received all-at-once"). AFT-558 found the app is fine: its own log showed the transcript's text
+// redrawn with every chunk; the accessibility tree the XCUITest reads keeps the first chunk
+// ("Streamin") until the turn ends, even with chunks 1.5 s apart. Open on AFT-558.
+test.fixme("ios-sim-watch", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-watch";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const thread = await usedThread(WATCH_TITLE);
   const { phone, simShot } = startFlow(t, "testWatch", { AFTERMATH_E2E_THREAD_ID: thread.id, AFTERMATH_E2E_FIRST_TEXT: WATCH_FIRST, AFTERMATH_E2E_FINAL_TEXT: WATCH_FINAL });
@@ -383,7 +413,7 @@ test("ios-sim-watch", async () => {
 test("ios-sim-steer", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-steer";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const thread = await usedThread(STEER_TITLE, { permissionMode: "ask" });
   const { phone, simShot } = startFlow(t, "testSteer", {
@@ -398,9 +428,19 @@ test("ios-sim-steer", async () => {
   // The phone's message is the host thread's, and its turn ran.
   await phone.says("sent");
   let sent: ReturnType<typeof userMessages>[number] | undefined;
-  await expect
-    .poll(() => (sent = userMessages().find((e) => e.body.text === SEND_TEXT)) !== undefined, { timeout: UI_MS, message: "the phone's message reached the host's thread" })
-    .toBe(true);
+  const reached = await expect
+    .poll(() => (sent = userMessages().find((e) => asTyped(e.body.text) === SEND_TEXT)) !== undefined, { timeout: UI_MS })
+    .toBe(true)
+    .then(
+      () => true,
+      () => false,
+    );
+  // Not found: say what the host has, in this thread and in any thread holding the message's words.
+  expect(
+    reached,
+    `the phone's message reached the host's thread; its user messages: ${JSON.stringify(userMessages().map((e) => e.body.text))}; ` +
+      `stored anywhere with "${REPLY_MARK}": ${JSON.stringify(query(`SELECT thread_id AS threadId, type, body FROM messages WHERE body LIKE ?`, `%${REPLY_MARK}%`))}; this thread: ${thread.id}`,
+  ).toBe(true);
   expect((await waitTurnEnd(a.dataDir, thread.id, sent!.turnId, TURN_MS)).type).toBe("turn-completed");
   simShot("sent");
   rig!.toPhone("sent-checked");
@@ -415,15 +455,19 @@ test("ios-sim-steer", async () => {
   await expect
     .poll(() => storedEvents(a.dataDir, thread.id).find((e) => e.type === "approval-resolved")?.body, { timeout: UI_MS })
     .toMatchObject({ requestId: asked!.body.requestId, decision: "approve" });
-  expect(userMessages().map((e) => e.body.text)).toEqual([OPENER, SEND_TEXT, TOOLS_TEXT]);
+  expect(userMessages().map((e) => asTyped(e.body.text))).toEqual([OPENER, SEND_TEXT, TOOLS_TEXT]);
   await waitTurnEnd(a.dataDir, thread.id, asked!.turnId, TURN_MS);
   await screenshot(a.page, t, "a-after");
 });
 
-test("ios-sim-push", async () => {
+// Skipped (owner, 2026-12-16): on the simulator `simctl push` never runs the Notification Service
+// Extension (the banner stays Apple's placeholder), so this flow fails for reasons outside the app.
+// Push is checked on a real phone through TestFlight instead. A run attaches the simulator's log
+// lines about the push ("notification-log") to find out why; it has not run with them yet (AFT-558).
+test.fixme("ios-sim-push", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-push";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const thread = await createThread(a.page, projectId, PUSH_TITLE, { permissionMode: "ask" });
   // ios-sim-pair left this row: only a newer write shows the relaunched app registered again.
@@ -467,6 +511,7 @@ test("ios-sim-push", async () => {
   expect(Buffer.from(asked!.body.e, B64).length).toBeGreaterThan(28);
 
   // Delivered as Apple would; the phone's extension opens it.
+  const pushedAt = new Date(Date.now() - 5_000);
   const pushedAt = Date.now();
   push(sim!, asked!.body, logs);
   rig!.toPhone("pushed");
@@ -478,12 +523,12 @@ test("ios-sim-push", async () => {
     // The whole simulator log since the push (kept beside the flow's logs); its push lines go in the report.
     const lines = notificationLog(sim!, (Date.now() - pushedAt) / 1000 + 5, join(logs, `${t}--simulator.log`));
     await test.info().attach("notification-log", { body: lines.join("\n"), contentType: "text/plain" });
-    mkdirSync(join(repoRootDiag, ".aftermath/aft558-diag"), { recursive: true });
-    writeFileSync(join(repoRootDiag, ".aftermath/aft558-diag/push.log"), lines.join("\n"));
-    copyFileSync(join(logs, `${t}--simulator.log`), join(repoRootDiag, ".aftermath/aft558-diag/push-full.log"));
   }
+  // The banner still says what Apple saw: the extension did not run (its own fallback would name
+  // the Mac). The simulator's push log says why; kept beside the flow's logs.
+  const extensionLog = shown.includes(PUSH_TITLE) ? "" : notificationLog(sim!, join(logs, `${t}--notification-log.txt`), pushedAt);
+  expect(shown, `the Notification Service Extension rewrote the banner; the simulator's push log ends:\n${extensionLog}`).toContain(PUSH_TITLE);
   await phone.passed();
-  expect(shown).toContain(PUSH_TITLE);
   expect(shown).toContain(PUSH_BODY);
   expect(shown).not.toContain("New activity");
 
@@ -505,7 +550,7 @@ test("ios-sim-push", async () => {
 test("ios-sim-new-chat", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-new-chat";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const { phone, simShot } = startFlow(t, "testNewChat", {
     AFTERMATH_E2E_LISTED_THREAD_ID: listedId,
@@ -519,11 +564,11 @@ test("ios-sim-new-chat", async () => {
 
   // The thread the phone made: in this project, titled by its message, run on the Mac's defaults.
   type MadeThread = { id: string; title: string; projectId: string; permissionMode: string };
-  const made = ((await workspace(a.page)).projects.flatMap((p) => p.threads) as unknown as MadeThread[]).find((x) => x.title === NEW_CHAT_TEXT);
+  const made = ((await workspace(a.page)).projects.flatMap((p) => p.threads) as unknown as MadeThread[]).find((x) => asTyped(x.title) === NEW_CHAT_TEXT);
   expect(made, "the phone's new chat is in the host's workspace").toBeDefined();
   expect(made).toMatchObject({ projectId, permissionMode: "auto" });
   const userMessages = storedEvents(a.dataDir, made!.id).filter((e) => e.type === "user-message");
-  expect(userMessages.map((e) => e.body.text)).toEqual([NEW_CHAT_TEXT]);
+  expect(userMessages.map((e) => asTyped(e.body.text))).toEqual([NEW_CHAT_TEXT]);
   expect((await waitTurnEnd(a.dataDir, made!.id, userMessages[0]!.turnId, TURN_MS)).type).toBe("turn-completed");
   // And on the Mac: its sidebar lists it.
   await expect(a.page.locator(`[data-testid="thread-row"][data-thread-id="${made!.id}"]`)).toBeVisible({ timeout: UI_MS });
@@ -540,7 +585,7 @@ test("ios-sim-new-chat", async () => {
 test("ios-sim-attach-pdf", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-attach-pdf";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const dir = mkdtempSync(join(tmpdir(), "aftermath-phone-pdf-"));
   const pdfName = "Phone spec.pdf";
@@ -579,7 +624,7 @@ test("ios-sim-attach-pdf", async () => {
 test("ios-sim-notification-switches", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-notification-switches";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const { hostId, hostName } = await remoteHost(a.page, (h) => h.hostId !== null);
   const prefs = () => query(`SELECT approvals, turns, cards FROM push_prefs WHERE device_id = ?`, deviceId);
@@ -628,7 +673,7 @@ const SNAPSHOT_SCREENS = ["threads", "thread", "board", "new-card", "new-chat", 
 test("ios-sim-ui-snapshots", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-ui-snapshots";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const thread = await usedThread("Phone sim snapshots");
   const { phone, simShot } = startFlow(t, "testSnapshots", { AFTERMATH_E2E_LISTED_THREAD_ID: listedId, AFTERMATH_E2E_THREAD_ID: thread.id });
   for (const appearance of ["light", "dark"]) {
@@ -721,7 +766,7 @@ const REVISE_TEXT = "Cover the last lane too";
 test("ios-sim-approval-snapshots", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-approval-snapshots";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const asked = (threadId: string) => storedEvents(a.dataDir, threadId).find((e) => e.type === "approval-request");
   const resolved = (threadId: string) => storedEvents(a.dataDir, threadId).find((e) => e.type === "approval-resolved");
@@ -735,10 +780,12 @@ test("ios-sim-approval-snapshots", async () => {
   const tool = await waiting("Phone sim approval", TOOLS_TEXT);
   const question = await waiting("Phone sim question", "phone-question please");
   const plan = await waiting("Phone sim plan", "phone-plan please", "plan");
-  // Answered only: Always allow (an ask-mode Bash), Allow this folder (an Auto write outside the
-  // project, `write-outside.json`), Start with Auto, and Revise with words.
+  // Answered only: Always allow (an ask-mode Bash), Allow this folder (an Ask-mode write outside the
+  // project, `write-outside.json`), Start with Auto, and Revise with words. The folder thread asks in
+  // Ask mode: this spec's project sits in the temp dir, so `../outside.txt` is in a writable root,
+  // which Auto lets through unasked and Ask asks about with "Allow this folder" (`approval-gate.ts`).
   const always = await waiting("Phone sim always", TOOLS_TEXT);
-  const folder = await waiting("Phone sim folder", "write-outside", "auto");
+  const folder = await waiting("Phone sim folder", "write-outside", "ask");
   const planAuto = await waiting("Phone sim plan auto", "phone-plan please", "plan");
   const planRevise = await waiting("Phone sim plan revise", "phone-plan please", "plan");
   expect(asked(always.id)!.body, "an owner's ask-mode Bash offers Always").toMatchObject({ allowAlways: true });
@@ -798,7 +845,7 @@ const DRAFT_TEXT = "Also check the drag ghost on Safari";
 test("ios-sim-queue-snapshots", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-queue-snapshots";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const thread = await usedThread("Phone sim queue", { permissionMode: "ask" });
   await sendRpc(a.page, thread.id, TOOLS_TEXT);
@@ -824,9 +871,9 @@ test("ios-sim-queue-snapshots", async () => {
   await phone.says("done");
   await phone.passed();
   // Removed while paused: the queued words never became a message of the thread.
-  const texts = storedEvents(a.dataDir, thread.id).filter((e) => e.type === "user-message").map((e) => e.body.text);
-  expect(texts, "the removed message was never sent").not.toContain(QUEUE_TEXT);
-  expect(texts, "the draft stays a draft").not.toContain(DRAFT_TEXT);
+  const texts = storedEvents(a.dataDir, thread.id).filter((e) => e.type === "user-message").map((e) => asTyped(e.body.text));
+  expect(texts, "the removed message was never sent").not.toContain(asTyped(QUEUE_TEXT));
+  expect(texts, "the draft stays a draft").not.toContain(asTyped(DRAFT_TEXT));
   await pairWithDesign(t, { queue: "Queue" });
 });
 
@@ -839,7 +886,7 @@ test("ios-sim-queue-snapshots", async () => {
 // connections is not HTTP (the tap decrypts nothing: the check would be vacuous).
 test("ios-sim-noise-sniffer", async () => {
   const t = "ios-sim-noise-sniffer";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const registered = query(`SELECT noise_pub AS pub FROM paired_devices WHERE id = ?`, deviceId);
   expect(registered[0]?.pub, "the phone registered its Noise static").toEqual(expect.stringMatching(/^[A-Za-z0-9_-]{43}$/));
 
@@ -859,7 +906,8 @@ test("ios-sim-noise-sniffer", async () => {
   // The registration is the phone's only signed plaintext request.
   expect(signedPlain).toEqual(["POST /noise-key HTTP/1.1"]);
   expect(noiseConns.length).toBeGreaterThan(3);
-  const markers = [SEND_TEXT, NEW_CHAT_TEXT, TOOLS_TEXT, "aftermath-sig", "Aftermath-Sig", "/rpc", "SubscribeThread", "HTTP/1.1"];
+  // Typed texts without their first letter (the keyboard may capitalize it).
+  const markers = [SEND_TEXT.slice(1), NEW_CHAT_TEXT.slice(1), TOOLS_TEXT.slice(1), "aftermath-sig", "Aftermath-Sig", "/rpc", "SubscribeThread", "HTTP/1.1"];
   for (const conn of noiseConns) {
     const bytes = wire.get(conn)!;
     for (const m of markers) {
