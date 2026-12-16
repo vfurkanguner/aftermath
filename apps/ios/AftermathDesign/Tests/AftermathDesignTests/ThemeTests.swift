@@ -10,6 +10,7 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(Theme.Radius.all, [8, 12, 16, 22], "Calm radius sm/md/lg/xl")
         XCTAssertEqual([Theme.Radius.field, Theme.Radius.sheet], [14, 28])
         XCTAssertEqual([Theme.Size.buttonLarge, Theme.Size.buttonSmall], [50, 36], "pill buttons")
+        XCTAssertEqual([Theme.Size.tabBar, Theme.Size.tabBarSideInset, Theme.Size.tabBarBottomInset], [52, 40, 28], "the floating tab bar: height, side and bottom insets")
         XCTAssertEqual([Theme.Motion.fast, Theme.Motion.base, Theme.Motion.slow], [0.12, 0.18, 0.24])
         XCTAssertLessThanOrEqual(Theme.Motion.splash, 1.2, "the splash lasts at most 1.2 s")
     }

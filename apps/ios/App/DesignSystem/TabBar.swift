@@ -23,22 +23,17 @@ struct FloatingTabBar<Tab: Hashable>: View {
     let items: [TabBarItem<Tab>]
     @Binding var selection: Tab
 
-    static var height: CGFloat { 52 }
-    static var sideInset: CGFloat { 40 }
-    static var bottomInset: CGFloat { 28 }
-    private static var padding: CGFloat { 3 }
-
     var body: some View {
         HStack(spacing: 0) {
             ForEach(items) { item in
                 TabBarButton(item: item, selected: item.tab == selection) { selection = item.tab }
             }
         }
-        .padding(Self.padding)
-        .frame(height: Self.height)
+        .padding(Theme.Size.tabBarPadding)
+        .frame(height: Theme.Size.tabBar)
         .background(.thinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(Theme.border, lineWidth: Theme.hairline))
-        .shadow(color: Theme.shadow, radius: 16, y: 8)
+        .shadow(color: Theme.shadow, radius: Theme.Size.tabBarShadow, y: Theme.Size.tabBarShadow / 2)
         .accessibilityElement(children: .contain)
     }
 }
@@ -50,7 +45,7 @@ private struct TabBarButton<Tab: Hashable>: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 2) {
+            VStack(spacing: Theme.Size.tabBarLabelGap) {
                 // Fixed sizes, as the system tab bar's (the large content viewer carries Dynamic Type).
                 Icon(item.icon, size: .md, weight: selected ? .fill : .regular)
                     .dynamicTypeSize(.large)
@@ -60,11 +55,12 @@ private struct TabBarButton<Tab: Hashable>: View {
                             CountBadge(count: item.badge, label: item.badgeLabel)
                                 .dynamicTypeSize(.large)
                                 .fixedSize()
-                                .offset(x: IconSize.md.rawValue / 2 + 4, y: -6)
+                                // Its left edge just past the icon's middle, riding over its top.
+                                .offset(x: IconSize.md.rawValue / 2 + Theme.Space.s1, y: -Theme.Space.s1_5)
                         }
                     }
                 Text(item.title)
-                    .font(.system(size: 9, weight: .medium))
+                    .font(Theme.Typeface.tabLabel)
                     .lineLimit(1)
                     .dynamicTypeSize(.large)
             }

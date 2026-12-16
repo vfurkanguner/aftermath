@@ -55,12 +55,12 @@ struct RootView: View {
                 GeometryReader { proxy in
                     tabs
                         // The bar's top sits 28 + 52 pt above the screen's edge; a little air above it.
-                        .environment(\.tabBarClearance, max(0, FloatingTabBar<AppTab>.bottomInset + FloatingTabBar<AppTab>.height + Theme.Space.s2 - proxy.safeAreaInsets.bottom))
+                        .environment(\.tabBarClearance, max(0, Theme.Size.tabBarBottomInset + Theme.Size.tabBar + Theme.Space.s2 - proxy.safeAreaInsets.bottom))
                         .overlay(alignment: .bottom) {
                             if !model.tabBarHidden {
                                 FloatingTabBar(items: tabItems, selection: $model.tab)
-                                    .padding(.horizontal, FloatingTabBar<AppTab>.sideInset)
-                                    .padding(.bottom, FloatingTabBar<AppTab>.bottomInset - proxy.safeAreaInsets.bottom)
+                                    .padding(.horizontal, Theme.Size.tabBarSideInset)
+                                    .padding(.bottom, Theme.Size.tabBarBottomInset - proxy.safeAreaInsets.bottom)
                                     .transition(.move(edge: .bottom).combined(with: .opacity))
                             }
                         }

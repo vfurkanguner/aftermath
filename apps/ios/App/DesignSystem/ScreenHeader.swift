@@ -18,28 +18,24 @@ struct ScreenHeader<Action: View, Below: View>: View {
         self.below = below()
     }
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s4) {
-            HStack(alignment: .top, spacing: Theme.Space.s3) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(title)
-                        .foregroundStyle(Theme.text)
-                        .accessibilityAddTraits(.isHeader)
-                    if let detail {
-                        Text(detail)
-                            .foregroundStyle(Theme.textSecondary)
-                            .monospacedDigit()
-                            .accessibilityIdentifier("screen-header-detail")
-                    }
+            // At the accessibility sizes the pill goes under the title, so the title keeps the width.
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: Theme.Space.s3) {
+                    titles
+                    action
                 }
-                .font(Theme.Typeface.largeTitle)
-                .tracking(Theme.Tracking.largeTitle)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityElement(children: .combine)
-                Spacer(minLength: 0)
-                action
-                    .fixedSize()
-                    .padding(.top, Theme.Space.s1)
+            } else {
+                HStack(alignment: .top, spacing: Theme.Space.s3) {
+                    titles
+                    Spacer(minLength: 0)
+                    action
+                        .fixedSize()
+                        .padding(.top, Theme.Space.s1)
+                }
             }
             below
         }
@@ -48,6 +44,24 @@ struct ScreenHeader<Action: View, Below: View>: View {
         .padding(.trailing, Theme.Space.s4)
         .padding(.bottom, Theme.Space.s3)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The two-tone title: the screen's name, then what it holds in `textSecondary`.
+    private var titles: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .foregroundStyle(Theme.text)
+            if let detail {
+                Text(detail)
+                    .foregroundStyle(Theme.textSecondary)
+                    .monospacedDigit()
+            }
+        }
+        .font(Theme.Typeface.largeTitle)
+        .tracking(Theme.Tracking.largeTitle)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
