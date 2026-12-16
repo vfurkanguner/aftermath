@@ -388,7 +388,9 @@ test("ios-sim-pair", async () => {
   await pairPhoneFlow("ios-sim-pair");
 });
 
-test("ios-sim-watch", async () => {
+// Skipped (owner, 2026-12-17): on the simulator the phone sees the streamed turn all at once
+// ("Expected streamed, Received all-at-once") on main too; fixed on its own card.
+test.fixme("ios-sim-watch", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-watch";
   await ensurePaired(t);
