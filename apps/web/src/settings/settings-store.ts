@@ -4,6 +4,7 @@ import { useSyncExternalStore } from "react";
 export const SETTINGS_TABS = [
   "general",
   "appearance",
+  "chat",
   "voice",
   "sandbox",
   "device",

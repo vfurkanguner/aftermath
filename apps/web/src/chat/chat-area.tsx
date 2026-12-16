@@ -1,5 +1,5 @@
 import { type DockPanelParams, newChatMode } from "@aftermath/contracts";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ComponentProps, type ReactNode, useMemo, useState } from "react";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { ThreadEmpty } from "./thread-empty";
 import { cn } from "@/lib/utils";
@@ -10,6 +10,8 @@ import {
 } from "@/components/ai-elements/conversation";
 import { useAppSettings } from "@/data/accounts";
 import { useAgents, useProject, useThreadMeta } from "@/data/store";
+import { useThreadSnapshot } from "@/data/use-thread";
+import { composerSuggestion } from "./suggestion";
 import { HomeScreen } from "@/shell/home-screen";
 import { ChatHeader, type ReviewToggle } from "./chat-header";
 import { Composer, type DraftValues } from "./composer";
@@ -42,7 +44,9 @@ export function ChatArea({
 }) {
   const agents = useAgents();
   // Approvals (Settings › Sandbox, onboarding's Preferences): the mode a new chat starts in.
-  const startMode = newChatMode(useAppSettings()?.sandbox);
+  const appSettings = useAppSettings();
+  const startMode = newChatMode(appSettings?.sandbox);
+  const suggestNext = appSettings?.chat.suggestNext ?? true;
   const [draft, setDraft] = useState<DraftValues | null>(null);
   const threadId = params.kind === "thread" ? params.threadId : null;
   // Per-record selectors: a workspace emit that changes neither re-renders nothing here.
@@ -116,7 +120,9 @@ export function ChatArea({
       {threadId === null ? null : thread?.move !== undefined ? (
         <MoveBanner thread={thread} />
       ) : (
-        <Composer
+        <ThreadComposer
+          threadId={threadId}
+          suggestNext={suggestNext}
           agents={agents}
           fold={onComposerHidden === undefined ? undefined : { hidden: composerHidden, set: onComposerHidden }}
           above={<PendingApprovals threadId={threadId} agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"} />}
@@ -134,6 +140,26 @@ export function ChatArea({
       )}
     </div>
   );
+}
+
+/**
+ * AFT-530: the thread's composer with its suggested next message, read from the view the panel's
+ * turn list holds (`useThreadSnapshot`, no stream of its own).
+ */
+function ThreadComposer({
+  threadId,
+  suggestNext,
+  ...props
+}: ComponentProps<typeof Composer> & {
+  threadId: string;
+  suggestNext: boolean;
+}) {
+  const view = useThreadSnapshot(threadId);
+  const running = props.target.kind === "thread" && props.target.running;
+  const text = composerSuggestion(view, { enabled: suggestNext, running });
+  const turnId = view.turns.at(-1)?.turnId ?? "";
+  const suggestion = useMemo(() => (text === null ? null : { id: `${threadId}:${turnId}`, text }), [text, threadId, turnId]);
+  return <Composer {...props} suggestion={suggestion} />;
 }
 
 /**

@@ -246,6 +246,12 @@ export interface TurnContext {
    */
   readonly holdForBackground?: boolean;
   /**
+   * AFT-530: the owner wants a suggested next message after this turn (Settings › Chat, an
+   * owner chat's turn). The adapter reports it through its background listener's `suggestion`
+   * once the turn has ended, never holding the turn for it. Absent: none is asked for.
+   */
+  readonly suggestNext?: boolean;
+  /**
    * C1 §8: a card's thread (its implementation, review or test turns). When such a turn fails or
    * is cut from outside, the adapter ends the agent's whole process tree (its Bash children and
    * background tasks), not only its own child. Absent: an owner chat.
@@ -273,6 +279,18 @@ export interface AgentBackgroundListener {
    * subagent finished, and the agent answers it). The engine starts an unprompted turn for it.
    */
   readonly turn: (threadId: string) => void;
+  /**
+   * AFT-530: the agent's suggested next message for the turn `turnId` of `threadId`, after that
+   * turn ended (only for a turn with `suggestNext`). The raw text: the server cleans it. `usage`:
+   * what a separate small-model call for it cost (Codex), stored with it in the chat's usage;
+   * absent when the agent's own turn already counts it (Claude's rides its prompt cache).
+   */
+  readonly suggestion?: (
+    threadId: string,
+    turnId: string,
+    text: string,
+    usage?: Extract<AgentEvent, { readonly type: "usage" }>,
+  ) => void;
 }
 
 /**

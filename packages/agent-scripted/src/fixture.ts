@@ -304,6 +304,12 @@ export const Fixture = Schema.Struct({
   /** End the stream with no `turn-completed` (usage only): the engine must still close the turn. */
   omitTerminal: Schema.optionalKey(Schema.Boolean),
   /**
+   * AFT-530: the suggested next message this agent reports a moment after the turn completed (as
+   * Claude's CLI sends its `prompt_suggestion` after the result). Only for a turn with
+   * `suggestNext`, and only when the scripted agent stands in for one that suggests.
+   */
+  suggestion: Schema.optionalKey(Schema.String),
+  /**
    * Simulates a pruned transcript: a turn that resumes a session fails, before any
    * event, the way the Claude CLI does for a missing `--resume` id. A fresh turn
    * (no resume) plays the steps normally.

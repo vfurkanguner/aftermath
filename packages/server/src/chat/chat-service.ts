@@ -63,6 +63,8 @@ import { AccountService } from "../accounts/account-service.js";
 import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
+import { lastTurnOf } from "../db/events.js";
+import { suggestionToStore } from "./suggestions.js";
 import * as Cards from "../db/cards.js";
 import * as McpAppViews from "../db/mcp-app-views.js";
 import { mcpConnections } from "../mcp-apps/connections.js";
@@ -821,6 +823,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       });
     const callsByAccount = new Map<string, number>();
     const turns = new Map<string, RunningTurn>();
+    /**
+     * AFT-530: a suggestion that arrived while its own turn was still being released (its terminal
+     * stored, its status not yet idle); stored once the turn lets go.
+     */
+    const heldSuggestions = new Map<
+      string,
+      { readonly turnId: string; readonly raw: string; readonly usage: Extract<AgentEvent, { readonly type: "usage" }> | undefined }
+    >();
     /** Threads a delete or an account move holds: a send claiming one fails `ThreadBusy`, as a running one. */
     const held = new Set<string>();
     /** Thread move: threads frozen for a move, arriving from one, or moved away (read-only). */
@@ -1014,6 +1024,15 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           Effect.andThen(
             Effect.sync(() => {
               if (turns.get(threadId) === turn) turns.delete(threadId);
+            }),
+          ),
+          // AFT-530: its suggestion, if it came while the turn was letting go.
+          Effect.andThen(
+            Effect.suspend(() => {
+              const held = heldSuggestions.get(threadId);
+              if (held === undefined) return Effect.void;
+              heldSuggestions.delete(threadId);
+              return held.turnId === turn.turnId ? storeSuggestion(threadId, held.turnId, held.raw, held.usage) : Effect.void;
             }),
           ),
         );
@@ -1514,6 +1533,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...(holdsForBackground(turn.origin) ? { holdForBackground: true } : {}),
               // C1 §8: a card turn that fails or is cut takes its whole process tree with it.
               ...(cardTurn ? { cardTurn: true } : {}),
+              // AFT-530: a suggested next message, for a chat the owner types in (never a board run's).
+              // Never on a remote non-owner's turn: what the agent suggests is for the owner (review finding).
+              ...(!cardTurn && !nonOwnerTurn && turn.origin !== "board" && settings.get().chat.suggestNext ? { suggestNext: true } : {}),
               // Scheduled tasks §3: an unattended scheduled chat's turn cap.
               ...(turnMaxTurns === null ? {} : { maxTurns: turnMaxTurns }),
               // A board run's limit, timed on the clock the watchdog reads (sleep shifted out).
@@ -2290,6 +2312,42 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const subscribeThread = (threadId: string, afterSeq: number) =>
       Effect.map(getThread(threadId), () => hub.subscribe(threadId, afterSeq));
 
+    /**
+     * AFT-530: an agent's suggested next message, stored under its turn only while that turn is
+     * still the thread's last word: it completed (not failed or stopped), nothing came after it, no
+     * turn runs, and the owner has not turned suggestions off meanwhile. Anything else drops it.
+     */
+    const storeSuggestion = (
+      threadId: string,
+      turnId: string,
+      raw: string,
+      usage?: Extract<AgentEvent, { readonly type: "usage" }>,
+    ): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const enabled = settings.get().chat.suggestNext;
+        if (!enabled) return Effect.void;
+        // Its own turn is still letting go: held until it does.
+        if (turns.get(threadId)?.turnId === turnId) {
+          heldSuggestions.set(threadId, { turnId, raw, usage });
+          return Effect.void;
+        }
+        if (hub.status(threadId) !== "idle") return Effect.void;
+        return hub.serialize(threadId, (append) =>
+          lastTurnOf(threadId).pipe(
+            withDb,
+            Effect.flatMap((last) => {
+              const text = suggestionToStore({ raw, turnId, enabled, idle: hub.status(threadId) === "idle", last });
+              if (text === null) return Effect.void;
+              // A separate call's cost (Codex's small model) goes in the chat's usage, under the turn.
+              return (usage === undefined ? Effect.void : append(turnId, usage).pipe(Effect.asVoid)).pipe(
+                Effect.andThen(append(turnId, { type: "suggestion", text })),
+                Effect.asVoid,
+              );
+            }),
+          ),
+        );
+      }).pipe(Effect.catchCause(() => Effect.void));
+
     // Between turns, an agent's background subagents report to the sidebar, and its own work
     // (a background subagent's result) becomes an unprompted turn.
     for (const info of registry.list()) {
@@ -2299,6 +2357,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         },
         turn: (threadId) => {
           Effect.runFork(startUnprompted(threadId));
+        },
+        suggestion: (threadId, turnId, text, usage) => {
+          Effect.runFork(storeSuggestion(threadId, turnId, text, usage));
         },
       });
     }

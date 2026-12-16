@@ -29,6 +29,7 @@ import {
   useSettingsTab,
 } from "./settings-store";
 import { SignInSection } from "./sign-in-section";
+import { ChatSection } from "./chat-section";
 import { OrganizationSection } from "./organization-section";
 import { TeamPolicyProvider, UpdateRequiredNote } from "./managed";
 
@@ -42,6 +43,8 @@ type TabMeta = {
 const TAB_META: Record<SettingsTabId, TabMeta> = {
   general: { label: "General", icon: "settings", localOnly: false },
   appearance: { label: "Appearance", icon: "theme", localOnly: false },
+  // AFT-530: the suggested next message in the composer (a host's own setting).
+  chat: { label: "Chat", icon: "chat", localOnly: false },
   voice: { label: "Voice", icon: "mic", localOnly: true },
   sandbox: { label: "Sandbox", icon: "trusted", localOnly: false },
   device: { label: "Device", icon: "phone", localOnly: false },
@@ -131,6 +134,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
         </>
       ),
     appearance: () => <AppearanceSection />,
+    chat: () => (settings === null ? loading : <ChatSection chat={settings.chat} />),
     voice: () => <DictationSection />,
     sandbox: () =>
       settings === null ? loading : <SandboxSection sandbox={settings.sandbox} issues={settings.sandboxPathIssues} />,
