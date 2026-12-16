@@ -93,6 +93,18 @@ describe("board card spacing (BoardCard.dc.html)", () => {
   });
 });
 
+describe("a card's key keeps the face at three parts (ui-7-board e2e)", () => {
+  const html = renderToStaticMarkup(<CardFace card={{ ...CARDS.c1!, key: "AFT-12" } as BoardCard} />);
+
+  test("the key sits in the footer, before the branch, not on a line over the title", () => {
+    const footer = /<div[^>]*data-testid="card-footer"[\s\S]*$/.exec(html)?.[0] ?? "";
+    expect(footer).toContain('data-testid="card-key"');
+    expect(html.indexOf('data-testid="card-key"')).toBeGreaterThan(html.indexOf('data-testid="card-title"'));
+    expect(footer.indexOf('data-testid="card-key"')).toBeLessThan(footer.indexOf('data-testid="card-ref"'));
+    expect(classesOf(html, "card-key")).toEqual(expect.arrayContaining(["shrink-0", "font-mono", "text-ui-sm"]));
+  });
+});
+
 describe("goal card spacing (ParentCard.dc.html)", () => {
   const actions: BoardActions = { projectId: "p1", requestMove: () => {}, openDrawer: () => {}, justDragged: () => false, instructionsId: "i" };
   const html = renderToStaticMarkup(
