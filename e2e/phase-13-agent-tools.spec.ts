@@ -960,6 +960,34 @@ test("agent-tools-off", async () => {
   });
 });
 
+// AFT-524 (owner 2026-12-16): `board_slots` answers the e2e test slots now, read-only, so a waiting
+// test run or board_run_e2e can say what holds them. A quiet board: every slot free, nobody waits.
+test("agent-board-slots", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  const chat = await createThread(e.page, e.projectId, "slots chat");
+  const turn = await sendRpc(e.page, chat.id, "slots-check please");
+  await waitTurnEnd(e.dataDir, chat.id, turn);
+  const calls = boardCalls(e, chat.id);
+  expect(calls.map((c) => [c.name, c.isError])).toEqual([[toolName("board_slots"), false]]);
+  const slots = JSON.parse(calls[0]!.output) as {
+    limit: number;
+    holders: unknown[];
+    waiting: unknown[];
+    testRunsQueued: number;
+    wholeSuite: { holder: string | null; queued: number };
+    dispatchHeld: boolean;
+  };
+  expect(slots.limit).toBeGreaterThanOrEqual(1);
+  expect(slots).toMatchObject({ holders: [], waiting: [], testRunsQueued: 0, wholeSuite: { holder: null, queued: 0 }, dispatchHeld: false });
+  // The chat shows the turn's answer after the tool's.
+  await openThreadById(e.page, chat.id);
+  await expect(e.page.locator(`[data-testid="chat-panel"][data-thread-id="${chat.id}"]`)).toContainText("Slots read.", { timeout: UI_MS });
+  await screenshot(e.page, "agent-board-slots", "chat");
+  evidence("agent-board-slots", slots);
+});
+
 test("agent-tools-activity", async () => {
   test.setTimeout(TEST_RUN_MS);
   const e = await setupTools();
