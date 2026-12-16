@@ -427,6 +427,10 @@ export const makeGitSync = (deps: GitSyncDeps, scope: Scope.Scope): GitSync => {
       if (decision.kind === "skip") return { kind: "skipped", fetch, reason: decision.reason } as const;
       if (!(yield* deps.syncEnabled(projectId))) return { kind: "skipped", fetch, reason: "sync is off" } as const;
       if (status.state !== "branch") return { kind: "skipped", fetch, reason: "not on its upstream branch" } as const;
+      // Only an upstream this same sync fetched: a sandboxed card turn can write
+      // refs/remotes/<origin>/<main> (the common git dir is writable to it), and a fast-forward to
+      // it would put the card's unreviewed commits on main as a recorded (trusted) "sync" move.
+      if (fetch !== "ok") return { kind: "skipped", fetch, reason: "the fetch did not succeed" } as const;
       const context = yield* projectReadContext(root).pipe(Effect.option);
       if (Option.isNone(context)) return { kind: "skipped", fetch, reason: "not a git checkout" } as const;
       const heads = yield* readHeads(context.value.realRoot).pipe(Effect.option);

@@ -3090,7 +3090,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       Effect.gen(function* () {
         const w = worktree ?? Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
         if (w === null) return { unread: DIFF_GATES_UNREAD_COPY } as const;
-        const read = yield* readDiffGates(w.path, w.baseSha, yield* trustedMainOf(w));
+        const read = yield* readDiffGates(w.path, w.baseSha, yield* trustedMainOf(w), w.baseRef);
         if ("unread" in read) return read;
         return withoutAcceptedRuleFiles(read, yield* Cards.ruleFilesAccepted(cardId).pipe(withDb));
       });
