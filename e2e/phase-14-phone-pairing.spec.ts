@@ -853,7 +853,8 @@ test("phone-push-approval-capture-and-rpc-once", async () => {
 // signed in; the phone's prefs say push is off; the Mac still needs a key or sends to Apple itself;
 // the relayed payload carries the thread title or command in clear, or one the phone can't open;
 // the 410 leaves the registration in place and pushes keep going; a refused token is treated as
-// gone, or retried through a key the Mac doesn't have.
+// gone, or retried through a key the Mac doesn't have; with a key pasted, a Worker refusal does not
+// fall back to the key (owner mode broken for a phone the Worker does not serve).
 const WORKER_TOKEN = "cd".repeat(32);
 const STRANGER_TOKEN = "ef".repeat(32);
 const WORKER_THREAD_TITLE = "Phone push via the Worker";
@@ -966,6 +967,31 @@ test("phone-push-through-the-account-worker", async () => {
       .poll(() => query(db, `SELECT detail FROM remote_audit WHERE event = 'push' AND device_id = ?`, deviceId).map((r) => (JSON.parse(String(r.detail)) as { outcome: string }).outcome), { timeout: UI_MS })
       .toContain("failed");
     await screenshot(a.page, t, "a-after-worker-pushes");
+
+    // Owner mode stays whole: with a key pasted, the Worker's refusal falls back to the key, and the
+    // push goes to Apple directly (captured) for the production token the Worker would not serve.
+    await closeSettings(a.page);
+    const keyed = await remoteSection(a.page);
+    const keyForm = keyed.getByTestId("iphone-notifications");
+    const p8 = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    await keyForm.getByTestId("apns-key-id").fill(KEY_ID);
+    await keyForm.getByTestId("apns-team-id").fill(TEAM_ID);
+    await keyForm.getByTestId("apns-p8").fill(p8);
+    await keyForm.getByTestId("apns-save").click();
+    await expect(keyForm.getByTestId("iphone-notifications-status")).toHaveText(copyKeySet(1), { timeout: UI_MS });
+    await expect(keyForm.getByTestId("iphone-notifications-status")).toHaveAttribute("data-configured", "true");
+    const refusedBefore = issuer!.pushRefusals().length;
+    const keyedTurn = await sendRpc(a.page, thread.id, "echo with the owner's key");
+    await waitTurnEnd(a.dataDir, thread.id, keyedTurn);
+    await expect.poll(() => capturedPushes(capture).length, { timeout: PUSH_WAIT_MS }).toBeGreaterThanOrEqual(1);
+    expect(issuer!.pushRefusals().length).toBeGreaterThan(refusedBefore);
+    const direct = capturedPushes(capture)[0]!;
+    expect(direct.env).toBe("production");
+    expect(direct.path).toBe(`/3/device/${STRANGER_TOKEN}`);
+    expect(direct.headers).toMatchObject({ "apns-topic": APNS_TOPIC, "apns-push-type": "alert" });
+    expect(openEnvelope(pushKey, deviceId, direct.body.e).kind).toMatch(/^turn-(finished|failed)$/);
+    expect(issuer!.pushSends()).toHaveLength(afterGone);
+    await screenshot(a.page, t, "a-owner-key-fallback");
   } finally {
     rmSync(capture, { recursive: true, force: true });
   }

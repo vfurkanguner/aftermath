@@ -9,7 +9,7 @@ import { afterEach, expect, test } from "vite-plus/test";
 import { makeAccountClient, type PushSend } from "../auth/account-client.js";
 import { makeSealer } from "../auth/sealed.js";
 import { dbLayer } from "../db/client.js";
-import { contentFree } from "../../../../infra/auth-worker/src/push.js";
+import { contentFree } from "../../../../infra/auth-worker/src/push-payload.js";
 import { buildApnsRequest, captureTransport } from "./apns.js";
 import { type PushRelay, PushService, pushServiceLayer } from "./push-service.js";
 

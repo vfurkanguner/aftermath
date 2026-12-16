@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import Provider from "oidc-provider";
 import { DONE_PATH, donePageFor } from "../../infra/auth-worker/src/done";
-import { contentFree } from "../../infra/auth-worker/src/push";
+import { contentFree } from "../../infra/auth-worker/src/push-payload";
 import { type FakeTeams, startFakeTeams } from "./fake-teams";
 
 /*
