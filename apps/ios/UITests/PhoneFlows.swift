@@ -371,6 +371,7 @@ final class PhoneFlows: XCTestCase {
                 XCTAssertTrue(element(ready).waitForExistence(timeout: uiWait), "\(screen) opens")
                 // Past the splash and the cover's or sheet's slide.
                 try await Task.sleep(for: .seconds(2))
+                if screen == "setup-signIn" && scheme == "light" { try await checkSignInButtons() }
                 try await shot("\(screen)-\(scheme)")
             }
 
@@ -399,6 +400,23 @@ final class PhoneFlows: XCTestCase {
         app.terminate()
         app.launchArguments = base
         try await rig.say("done")
+    }
+
+    /// The sign-in step's provider buttons after the Calm restyle (a custom button style): each one
+    /// shown is still an enabled, hittable button under its identifier, at least 52 pt tall, and
+    /// "Pair with a QR code instead" stays. Which ones show depends on the account Worker's offer:
+    /// the phone tells the spec the list.
+    private func checkSignInButtons() async throws {
+        var shown: [String] = []
+        for provider in ["apple", "google", "email"] {
+            let button = app.buttons["signin-\(provider)"]
+            guard button.exists else { continue }
+            shown.append(provider)
+            XCTAssertTrue(button.isEnabled && button.isHittable, "signin-\(provider) is a button you can tap")
+            XCTAssertGreaterThanOrEqual(button.frame.height, 52, "signin-\(provider) is 52 pt tall")
+        }
+        XCTAssertTrue(element("signin-qr").exists, "the QR pairing stays on the sign-in step")
+        try await rig.say("signin-providers", shown.isEmpty ? "none" : shown.joined(separator: ","))
     }
 
     /// Calm redesign 5: a waiting tool approval, question and plan, each shot in light and dark,

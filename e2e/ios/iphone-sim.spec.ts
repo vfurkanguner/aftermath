@@ -661,12 +661,25 @@ test("ios-sim-calm-setup-snapshots", async () => {
       rig!.toPhone(`taken-${name}`);
     }
   }
+  // The restyled sign-in buttons the phone found (each checked there: a tappable button, ≥ 52 pt).
+  const providers = await phone.says("signin-providers");
+  test.info().annotations.push({ type: "signin-providers", description: providers === "none" ? "none offered: QR only" : providers });
   await phone.says("done");
   await phone.passed();
   // Cancel kept the pairing: the phone is still the host's.
   expect(query(`SELECT id FROM paired_devices WHERE id = ? AND revoked_at IS NULL`, deviceId)).toHaveLength(1);
   await pairWithDesign(t, CALM_SETUP_SCREENS);
   expectBothSchemes(t, Object.keys(CALM_SETUP_SCREENS));
+  // The review set: each screen's light and dark shot beside its design PNG.
+  const review = join(logs, "calm-review");
+  for (const design of Object.values(CALM_SETUP_SCREENS)) {
+    for (const appearance of ["dark", "light"]) {
+      expect(existsSync(join(review, `${design}-sim-${appearance}.png`)), `calm-review has ${design}-sim-${appearance}.png`).toBe(true);
+    }
+    if (existsSync(join(CALM_DESIGN_PNGS, `iOS-${design}.png`))) {
+      expect(existsSync(join(review, `iOS-${design}.png`)), `calm-review has iOS-${design}.png beside its shots`).toBe(true);
+    }
+  }
 });
 
 /**
