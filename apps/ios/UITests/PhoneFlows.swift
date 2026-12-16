@@ -322,6 +322,57 @@ final class PhoneFlows: XCTestCase {
         try await rig.say("done")
     }
 
+    /// Calm redesign 5: a waiting tool approval, question and plan, each shot in light and dark,
+    /// then answered here: Deny, an answer to each question then Send, Start with Ask.
+    func testApprovalSnapshots() async throws {
+        let listed = try Rig.env("AFTERMATH_E2E_LISTED_THREAD_ID")
+        let tool = try Rig.env("AFTERMATH_E2E_TOOL_THREAD_ID")
+        let question = try Rig.env("AFTERMATH_E2E_QUESTION_THREAD_ID")
+        let plan = try Rig.env("AFTERMATH_E2E_PLAN_THREAD_ID")
+        let screens = [(tool, "approval", "approval-approve"), (question, "question", "question-send"), (plan, "plan", "plan-approve-auto")]
+        for (appearance, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
+            XCUIDevice.shared.appearance = appearance
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+            try await Task.sleep(for: .seconds(2))
+            for (threadId, screen, ready) in screens {
+                try openThread(threadId)
+                XCTAssertTrue(element(ready).waitForExistence(timeout: uiWait), "the \(screen) card offers \(ready)")
+                try await Task.sleep(for: .seconds(1))
+                try await shot("\(screen)-\(name)")
+                goBack()
+            }
+        }
+        XCUIDevice.shared.appearance = .light
+
+        try openThread(tool)
+        let deny = element("approval-deny")
+        XCTAssertTrue(deny.waitForExistence(timeout: uiWait), "the tool approval offers Deny")
+        deny.tap()
+        XCTAssertTrue(waitGone(deny, timeout: uiWait), "a denied card no longer offers Deny")
+        goBack()
+
+        try openThread(question)
+        let send = element("question-send")
+        XCTAssertTrue(send.waitForExistence(timeout: uiWait), "the question offers Send")
+        XCTAssertFalse(send.isEnabled, "Send waits for an answer to every question")
+        element("question-0-Nearest lane").tap()
+        element("question-1-lane-drag e2e").tap()
+        element("question-1-Board unit tests").tap()
+        XCTAssertTrue(send.isEnabled, "every question answered: Send is on")
+        send.tap()
+        XCTAssertTrue(waitGone(send, timeout: uiWait), "an answered question no longer offers Send")
+        goBack()
+
+        try openThread(plan)
+        let ask = element("plan-approve-ask")
+        XCTAssertTrue(ask.waitForExistence(timeout: uiWait), "the plan offers Start with Ask")
+        ask.tap()
+        XCTAssertTrue(waitGone(ask, timeout: uiWait), "an approved plan no longer offers its buttons")
+        try await rig.say("done")
+    }
+
     /// One snapshot: attached here, and the spec's own `simctl io` shot before going on (the rig
     /// keeps each key's value, so each shot has its own pair of keys).
     private func shot(_ name: String) async throws {
