@@ -88,8 +88,11 @@ const copyKeySet = (count: number) => `Key ${KEY_ID} is set · ${count} iPhone(s
 /** The scripted agent (`e2e/fixtures/agent`): the fixture is the prompt's first word. */
 const LISTED_TITLE = "Phone sim listed";
 const WATCH_TITLE = "Phone sim watch";
-const WATCH_PROMPT = "stream-slow watch";
-/** `stream-slow.json`: "Streaming <rest of prompt>: Lorem ipsum … ea commodo co." in 4-character chunks. */
+const WATCH_PROMPT = "stream-paced watch";
+/**
+ * `stream-paced.json`: "Streaming <rest of prompt>: Lorem ipsum … ea commodo co." in four 24-character
+ * chunks 1.5 s apart: the first carries WATCH_FIRST, only the last WATCH_FINAL.
+ */
 const WATCH_FIRST = "Streaming watch";
 const WATCH_FINAL = "ea commodo co.";
 const STEER_TITLE = "Phone sim steer";
@@ -355,8 +358,11 @@ test("ios-sim-pair", async () => {
   await expect.poll(() => query(`SELECT token, env FROM push_registrations WHERE device_id = ?`, deviceId), { timeout: UI_MS }).toEqual([{ token: pushToken, env: "sandbox" }]);
 });
 
-// AFT-558: the regression test for a selectable `Text` that kept its first chunk ("Streamin")
-// until the turn ended, so the phone saw the turn all at once.
+// AFT-558: the turn is paced (`stream-paced`, a chunk every 1.5 s). The app redraws every chunk
+// (its own log showed the transcript's text growing every 100 ms under `stream-slow`), but SwiftUI
+// refreshes the accessibility tree the XCUITest reads only once the text stops changing for a
+// moment: at 100 ms a chunk the test saw the first chunk ("Streamin") until the turn ended and
+// reported "all-at-once".
 test("ios-sim-watch", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-watch";
@@ -364,18 +370,10 @@ test("ios-sim-watch", async () => {
   const a = host!;
   const thread = await usedThread(WATCH_TITLE);
   const { phone, simShot } = startFlow(t, "testWatch", { AFTERMATH_E2E_THREAD_ID: thread.id, AFTERMATH_E2E_FIRST_TEXT: WATCH_FIRST, AFTERMATH_E2E_FINAL_TEXT: WATCH_FINAL });
-  test.fail(true, "AFT558 diagnostic run");
   await phone.says("watching");
-  const sentAt = Date.now();
   const turnId = await sendRpc(a.page, thread.id, WATCH_PROMPT);
   // The phone saw the turn's start before its end: it streamed.
-  try {
-    expect(await phone.says("final")).toBe("streamed");
-  } finally {
-    const all = notificationLog(sim!, (Date.now() - sentAt) / 1000 + 5, join(logs, `${t}--simulator.log`), /AFT558/);
-    mkdirSync(join(repoRootDiag, ".aftermath/aft558-diag"), { recursive: true });
-    writeFileSync(join(repoRootDiag, ".aftermath/aft558-diag/watch.log"), all.join("\n"));
-  }
+  expect(await phone.says("final")).toBe("streamed");
   simShot("final");
   await phone.passed();
   expect((await waitTurnEnd(a.dataDir, thread.id, turnId, TURN_MS)).type).toBe("turn-completed");

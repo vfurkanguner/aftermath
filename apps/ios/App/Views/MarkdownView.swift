@@ -12,7 +12,6 @@ struct MarkdownView: View {
     var prose = false
 
     var body: some View {
-        let _ = aft558Log.notice("AFT558 MarkdownView body \(text.count, privacy: .public)")
         VStack(alignment: .leading, spacing: prose ? Theme.Space.s3 : Theme.Space.s2) {
             ForEach(Array(Markdown.blocks(text).enumerated()), id: \.offset) { _, block in
                 BlockView(block: block)

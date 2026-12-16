@@ -1,9 +1,6 @@
 import AftermathKit
 import Foundation
 import Observation
-import os
-
-let aft558Log = Logger(subsystem: "co.getaftermath.ios", category: "aft558")
 
 /// One open thread: its folded transcript, live from `SubscribeThread` (resumed by seq on every
 /// reconnect). Batches are folded at most 30 times a second (spec §7.4).
@@ -45,7 +42,6 @@ final class ThreadModel {
         error = nil
         buffer += events
         received = max(received, events.map(\.seq).max() ?? 0)
-        aft558Log.notice("AFT558 received \(events.count, privacy: .public) events to seq \(self.received, privacy: .public) scheduled=\(self.flushScheduled, privacy: .public)")
         guard !flushScheduled else { return }
         flushScheduled = true
         Task { @MainActor [weak self] in
@@ -59,7 +55,6 @@ final class ThreadModel {
         guard !buffer.isEmpty else { return }
         view.fold(buffer)
         buffer = []
-        aft558Log.notice("AFT558 folded to seq \(self.view.lastSeq, privacy: .public) lastText=\(self.view.turns.last?.parts.compactMap { if case let .text(_, t, _) = $0 { return t.count } else { return nil } }.last ?? -1, privacy: .public)")
         // An answer that landed (or was made elsewhere) frees its card.
         if !answering.isEmpty {
             var decided = Set<String>()
