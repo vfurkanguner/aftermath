@@ -63,7 +63,7 @@ import {
 import { RpcClient, RpcError, stdioTransport, type Transport } from "./rpc.js";
 import { aftermathUpstreams, type BridgeUpstream, type FetchLike, type StdioSpawner, type UpstreamChildHooks } from "./mcp-proxy.js";
 import { startToolBridge, type ToolBridge } from "./tool-bridge.js";
-import { pickSmallModel, runSuggestion, type SideCall, suggestPrompt } from "./suggest.js";
+import { pickSmallModel, runSuggestion, type SideCall, suggestionThreadParams, suggestPrompt } from "./suggest.js";
 
 export * from "./map.js";
 export * from "./protocol.js";
@@ -393,6 +393,13 @@ const mcpConfig = (bridged: Record<string, unknown>, disabled: ReadonlyArray<str
 /** A turn no owner watches: its agent may call only Aftermath's own MCP servers, all gated. */
 export const restrictedTurn = (ctx: Pick<TurnContext, "cardTurn" | "forceAsk">): boolean =>
   ctx.cardTurn === true || ctx.forceAsk === true;
+
+/**
+ * AFT-530 (review finding): a Codex chat gets a suggested next message only on an owner's own,
+ * unsandboxed turn; never a sandboxed, card, review or non-owner one.
+ */
+export const suggestionAllowed = (ctx: Pick<TurnContext, "suggestNext" | "sandbox" | "cardTurn" | "forceAsk">): boolean =>
+  ctx.suggestNext === true && ctx.sandbox === null && !restrictedTurn(ctx);
 
 export const threadParams = (
   ctx: TurnContext,
@@ -780,7 +787,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         else if (outcome.status === "failed") feed.push({ type: "turn-failed", message: outcome.message });
         // `interrupted`: the server already knows why it stopped the turn; the stream just ends.
         turn.end();
-        if (outcome.status === "completed" && ctx.suggestNext === true) void suggestAfter(s, ctx, reply);
+        if (outcome.status === "completed" && ctx.suggestNext === true) void suggestAfter(s, ctx, reply, key !== null);
       };
       s.turn = turn;
       starting.delete(ctx.threadId);
@@ -816,16 +823,24 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
    * on this same child (an ephemeral thread). Skipped, silently, without a small model in the
    * account's catalog, while another suggestion runs, or once a newer turn started.
    */
-  const suggestAfter = async (s: Session, ctx: TurnContext, reply: string): Promise<void> => {
+  const suggestAfter = async (s: Session, ctx: TurnContext, reply: string, apiKey: boolean): Promise<void> => {
     if (s.side !== null || reply.trim() === "") return;
+    // Never outside an owner's unsandboxed chat (review finding): a sandboxed turn's confinement is
+    // its permission profile and gate, a card or non-owner turn may reach only gated servers; the
+    // suggestion thread has neither, so those chats keep their placeholder.
+    if (!suggestionAllowed(ctx)) return;
     try {
       const catalog = typeof models === "string" || models === null ? await listCodexModels(s.client) : models;
       const model = pickSmallModel(catalog);
       if (model === null) return;
+      // The account's own Codex MCP servers, all turned off for it (names only; a failed read: none run).
+      const read = await s.client.request<{ config?: { mcp_servers?: unknown } }>("config/read", { cwd: ctx.cwd });
+      const servers = read?.config?.mcp_servers;
+      const ownServers = isRecord(servers) ? Object.keys(servers) : [];
       const result = await runSuggestion({
         client: s.client,
-        cwd: ctx.cwd,
-        model,
+        // The chat's own account: its API-key provider when it runs on a key.
+        params: suggestionThreadParams({ model, cwd: ctx.cwd, accountConfig: apiKey ? apiKeyConfig : {}, ownServers }),
         prompt: suggestPrompt(ctx.input.text, reply),
         attach: (call) => {
           s.side = call;

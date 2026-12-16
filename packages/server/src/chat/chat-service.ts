@@ -1534,7 +1534,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // C1 §8: a card turn that fails or is cut takes its whole process tree with it.
               ...(cardTurn ? { cardTurn: true } : {}),
               // AFT-530: a suggested next message, for a chat the owner types in (never a board run's).
-              ...(!cardTurn && turn.origin !== "board" && settings.get().chat.suggestNext ? { suggestNext: true } : {}),
+              // Never on a remote non-owner's turn: what the agent suggests is for the owner (review finding).
+              ...(!cardTurn && !nonOwnerTurn && turn.origin !== "board" && settings.get().chat.suggestNext ? { suggestNext: true } : {}),
               // Scheduled tasks §3: an unattended scheduled chat's turn cap.
               ...(turnMaxTurns === null ? {} : { maxTurns: turnMaxTurns }),
               // A board run's limit, timed on the clock the watchdog reads (sleep shifted out).
