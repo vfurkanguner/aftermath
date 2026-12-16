@@ -56,7 +56,6 @@ import {
   type Timing,
   type Workspace,
   modelNotAllowedNotice,
-  cleanSuggestion,
 } from "@aftermath/contracts";
 import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, type Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
@@ -65,6 +64,7 @@ import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import { lastEventOf } from "../db/events.js";
+import { suggestionToStore } from "./suggestions.js";
 import * as Cards from "../db/cards.js";
 import * as McpAppViews from "../db/mcp-app-views.js";
 import { mcpConnections } from "../mcp-apps/connections.js";
@@ -2301,16 +2301,15 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
      */
     const storeSuggestion = (threadId: string, turnId: string, raw: string): Effect.Effect<void> =>
       Effect.suspend(() => {
-        const text = cleanSuggestion(raw);
-        if (text === null || !settings.get().chat.suggestNext || hub.status(threadId) !== "idle") return Effect.void;
+        const enabled = settings.get().chat.suggestNext;
+        if (!enabled || hub.status(threadId) !== "idle") return Effect.void;
         return hub.serialize(threadId, (append) =>
           lastEventOf(threadId).pipe(
             withDb,
-            Effect.flatMap((last) =>
-              last !== null && last.turnId === turnId && last.type === "turn-completed"
-                ? append(turnId, { type: "suggestion", text }).pipe(Effect.asVoid)
-                : Effect.void,
-            ),
+            Effect.flatMap((last) => {
+              const text = suggestionToStore({ raw, turnId, enabled, idle: hub.status(threadId) === "idle", last });
+              return text === null ? Effect.void : append(turnId, { type: "suggestion", text }).pipe(Effect.asVoid);
+            }),
           ),
         );
       }).pipe(Effect.catchCause(() => Effect.void));

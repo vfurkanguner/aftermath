@@ -1,0 +1,4 @@
+{
+  "steps": [{ "type": "text", "text": "I added the tests for the parser. Want me to run them?" }],
+  "suggestion": "Run the tests"
+}

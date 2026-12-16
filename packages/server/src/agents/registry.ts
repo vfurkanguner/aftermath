@@ -227,6 +227,9 @@ export const agentRegistryLayer = (
           : makeScriptedAdapter(scriptedAgentDir, {
               info: { ...ANTIGRAVITY_INFO, scripted: true },
               accountRecipe: antigravityAccountRecipe,
+              // AFT-530: Antigravity has no clean way to suggest a next message (no suggestion in
+              // ACP, no small model reachable through its account): its chats keep the placeholder.
+              suggests: false,
             });
       const adapters: Record<AgentId, AgentAdapter> = { claude, codex, antigravity };
       return AgentRegistry.of({

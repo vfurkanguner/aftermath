@@ -23,6 +23,7 @@ const turn = (over: Partial<TurnView>): TurnView => ({
   failureResetsAt: null,
   interruptedBy: null,
   interruptActor: null,
+  suggestion: null,
   parts: [],
   usage: null,
   ...over,

@@ -1,3 +1,4 @@
+import { suggestionKey } from "./suggestion";
 import "./composer.css";
 import { accountLabel, type Account, type AgentInfo, type Note, type PermissionMode, type QueuedMessage } from "@aftermath/contracts";
 import {
@@ -325,6 +326,8 @@ function WorktreeToggle({
 
 const SCRIPTED_LABEL = "Scripted";
 const PLACEHOLDER = "Message Claude";
+const SUGGESTION_DESCRIPTION = "Suggested message";
+const SUGGESTION_KEYS_HINT = "Press Tab to use it, Escape to dismiss it.";
 /** The send button while a turn runs: the message waits in the thread's queue (on the server). */
 const QUEUE_LABEL = "Queue";
 const QUEUE_HINT = "Queue: sent when the current turn completes";
@@ -522,7 +525,13 @@ export function Composer({
   fold,
   className,
   blockedHint,
+  suggestion = null,
 }: {
+  /**
+   * AFT-530: the suggested next message, shown as ghost text while the input is empty (`id`: its
+   * turn, so a dismissed one stays dismissed). Tab or → fills it in; Esc dismisses; never sent.
+   */
+  suggestion?: { readonly id: string; readonly text: string } | null;
   /**
    * Why nothing can be written yet (Home with no project): the input and attach are disabled and
    * the send button says this on hover. Absent, the composer takes input.
@@ -574,6 +583,9 @@ export function Composer({
   /** A thread's account move in flight: the picker waits for it. */
   const [switchingAccount, setSwitchingAccount] = useState(false);
   const [text, setText] = useState(initial.text);
+  /** AFT-530: the suggestion (its turn) the owner dismissed with Esc. */
+  const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
+  const ghost = suggestion !== null && text === "" && dismissedSuggestion !== suggestion.id && blockedHint === undefined ? suggestion : null;
   const hasText = text !== "";
   useEffect(() => {
     if (!hasText) return;
@@ -1181,7 +1193,9 @@ export function Composer({
               // UI v2 (Composer.dc.html): 12 16 4 16, 44 on the right beside the hide button; 56 tall.
               className={cn("relative z-[1] min-h-14 pt-3 pr-4 pb-1 pl-4 [scrollbar-gutter:stable]", fold !== undefined && "pr-11")}
               style={{ anchorName: inputAnchor } as CSSProperties}
-              placeholder={PLACEHOLDER}
+              placeholder={ghost === null ? PLACEHOLDER : ""}
+              // AFT-530: the ghost text is a description, never the field's value or name.
+              aria-description={ghost === null ? undefined : `${SUGGESTION_DESCRIPTION}: ${ghost.text}. ${SUGGESTION_KEYS_HINT}`}
               value={text}
               // While the `@` menu is open the input points at it and at its active row. No
               // `role="combobox"`/`aria-expanded`: a textarea may carry no other role (ARIA in HTML;
@@ -1211,9 +1225,43 @@ export function Composer({
               // The @ menu takes its keys first, then ↑/↓ may walk the prompt history; Enter while a
               // turn runs queues (submit), never blocks.
               onKeyDown={(e) => {
+                if (ghost !== null && !e.nativeEvent.isComposing) {
+                  const action = suggestionKey(e);
+                  if (action === "accept") {
+                    e.preventDefault();
+                    setWalk(null);
+                    setText(ghost.text);
+                    return;
+                  }
+                  if (action === "dismiss") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDismissedSuggestion(ghost.id);
+                    return;
+                  }
+                }
                 if (!onMentionKey(e)) onHistoryKey(e);
               }}
             />
+            {ghost !== null ? (
+              // AFT-530: the suggestion as ghost text over the empty input, where its placeholder sits.
+              <div
+                aria-hidden="true"
+                data-testid="composer-suggestion"
+                className="pointer-events-none absolute z-[2] flex min-w-0 items-center gap-2 pt-3 pl-4 text-sm text-text-muted"
+                style={
+                  {
+                    positionAnchor: inputAnchor,
+                    top: "anchor(top)",
+                    left: "anchor(left)",
+                    right: `calc(anchor(right) + ${fold !== undefined ? 44 : 16}px)`,
+                  } as CSSProperties
+                }
+              >
+                <span className="truncate opacity-80">{ghost.text}</span>
+                <kbd className="shrink-0 rounded border border-border px-1 font-sans text-[11px] leading-4 text-text-muted">Tab</kbd>
+              </div>
+            ) : null}
             {fold !== undefined ? (
               <Tooltip>
                 <TooltipTrigger asChild>
