@@ -502,13 +502,14 @@ test("ios-sim-push", async () => {
   expect(Buffer.from(asked!.body.e, B64).length).toBeGreaterThan(28);
 
   // Delivered as Apple would; the phone's extension opens it.
+  const pushedAt = new Date(Date.now() - 5_000);
   push(sim!, asked!.body, logs);
   rig!.toPhone("pushed");
   const shown = await phone.says("shown");
   simShot("banner");
   // The banner still says what Apple saw: the extension did not run (its own fallback would name
   // the Mac). The simulator's push log says why; kept beside the flow's logs.
-  const extensionLog = shown.includes(PUSH_TITLE) ? "" : notificationLog(sim!, join(logs, `${t}--notification-log.txt`));
+  const extensionLog = shown.includes(PUSH_TITLE) ? "" : notificationLog(sim!, join(logs, `${t}--notification-log.txt`), pushedAt);
   expect(shown, `the Notification Service Extension rewrote the banner; the simulator's push log ends:\n${extensionLog}`).toContain(PUSH_TITLE);
   await phone.passed();
   expect(shown).toContain(PUSH_BODY);
