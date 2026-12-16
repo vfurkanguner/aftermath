@@ -152,6 +152,9 @@ test("relay-unit-suites-conformance-admission-coalescing-link", async () => {
       cwd,
       encoding: "utf8",
       timeout: 110_000,
+      // A hung run is killed, not waited on: it fails this test instead of stalling the suite.
+      killSignal: "SIGKILL",
+      stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0" },
     });
     // eslint-disable-next-line no-control-regex
