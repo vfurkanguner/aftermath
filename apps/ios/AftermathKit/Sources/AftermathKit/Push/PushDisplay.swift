@@ -4,6 +4,17 @@ import Foundation
 /// Push wire strings shared with `packages/contracts/src/push.ts` (iPhone spec §6.3, §6.4).
 public enum PushWire {
     public static let envelopeKey = "e"
+    /// The auth Worker's silent push to a newly registered token: a one-time code the app posts back
+    /// (`AccountService.verifyPush`) to prove this iPhone holds the token (AFT-552).
+    public static let challengeKey = "aftermath-push-challenge"
+
+    /// The code in a silent push from the Worker, if this is one.
+    public static func challengeCode(_ userInfo: [AnyHashable: Any]) -> String? {
+        guard let code = userInfo[challengeKey] as? String, !code.isEmpty, code.count <= 64,
+              code.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
+        else { return nil }
+        return code
+    }
     public static let categoryApproval = "APPROVAL"
     public static let categoryTurn = "TURN"
     public static let actionApprove = "APPROVE"

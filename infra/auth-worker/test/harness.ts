@@ -52,7 +52,7 @@ export const d1 = (db: DatabaseSync): D1Database => ({
 });
 
 export const ISSUER = "https://auth.example.test";
-export const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql", "0005_team_policy.sql", "0006_shared_boards.sql", "0007_shared_board_access.sql", "0008_relay_access.sql"];
+export const MIGRATIONS = ["0001_init.sql", "0002_cloud.sql", "0003_cloud_requests.sql", "0004_team_permissions.sql", "0005_team_policy.sql", "0006_shared_boards.sql", "0007_shared_board_access.sql", "0008_push_devices.sql", "0009_relay_access.sql"];
 export const DESKTOP_REDIRECT = "http://127.0.0.1:51234/api/auth/oauth2/callback/aftermath";
 export const START_MS = Date.UTC(2026, 11, 11, 12, 0, 0);
 
@@ -104,6 +104,9 @@ export const setup = async (overrides: Partial<Env> = {}) => {
   const google = { identity: { sub: "g-1", email: "ada@example.com", email_verified: true } as ProviderIdentity, nonce: "", challenge: "", seen: [] as URLSearchParams[] };
   const apple = { identity: { sub: "a-1", email: "ada@example.com", email_verified: "true" } as ProviderIdentity, nonce: "", seen: [] as URLSearchParams[], secretClaims: undefined as Record<string, unknown> | undefined };
 
+  /** Other outbound endpoints a test fakes (APNs). */
+  const fakes = { apns: undefined as ((url: string, init: RequestInit) => Promise<Response>) | undefined };
+
   const providerFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = String(input instanceof Request ? input.url : input);
     const body = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
@@ -132,6 +135,7 @@ export const setup = async (overrides: Partial<Env> = {}) => {
       return Response.json({ id_token: idToken });
     }
     if (url === APPLE_KEYS) return Response.json(appleJwks);
+    if (fakes.apns !== undefined && url.startsWith("https://api.push.apple.com/")) return fakes.apns(url, init ?? {});
     return new Response("unexpected fetch", { status: 599 });
   };
 
@@ -258,12 +262,19 @@ export const setup = async (overrides: Partial<Env> = {}) => {
     limiterKeys,
     signingJwk,
     cloud,
+    fakes,
     deferred,
     advance: (seconds: number) => {
       nowMs += seconds * 1000;
     },
     nowS,
   };
+};
+
+/** A fresh P-256 key as a `.p8` file holds it (PKCS#8 PEM), with its public half. */
+export const p8Key = async (): Promise<{ pem: string; publicKey: CryptoKey }> => {
+  const key = await crypto.subtle.generateKey(EC, true, ["sign", "verify"]);
+  return { pem: pem(await crypto.subtle.exportKey("pkcs8", key.privateKey)), publicKey: key.publicKey };
 };
 
 export const claims = (jwt: string): Record<string, unknown> => unverifiedPayload(jwt)!;

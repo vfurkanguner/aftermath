@@ -52,6 +52,8 @@ export const ACCOUNT_DIRECTORY_PATH = "/directory/macs";
 export const ACCOUNT_HOST_TOKEN_PATH = "/host-token";
 /** AFT-546: a one-minute relay ticket for a host Mac's relay room (`{ hostId, role }`). */
 export const ACCOUNT_RELAY_TICKET_PATH = "/relay/ticket";
+/** Push through the Worker (AFT-552): a signed-in Mac sends one APNs request; the Worker signs it. */
+export const ACCOUNT_PUSH_SEND_PATH = "/push/send";
 /** Cloud 3: the account's cloud hosts and their lifecycle (`GET`), and `/<id>/wake` (`POST`). */
 export const ACCOUNT_CLOUD_HOSTS_PATH = "/cloud/hosts";
 /** Cloud 3: usage (`GET`) and spend limits (`PUT`). */

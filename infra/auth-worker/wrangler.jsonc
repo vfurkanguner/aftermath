@@ -24,8 +24,11 @@
   "ratelimits": [
     { "name": "EMAIL_IP_LIMITER", "namespace_id": "4101", "simple": { "limit": 5, "period": 60 } },
     { "name": "TOKEN_LIMITER", "namespace_id": "4102", "simple": { "limit": 60, "period": 60 } },
+    // Push through the Worker (AFT-552): per account, and per device token.
+    { "name": "PUSH_ACCOUNT_LIMITER", "namespace_id": "4103", "simple": { "limit": 120, "period": 60 } },
+    { "name": "PUSH_DEVICE_LIMITER", "namespace_id": "4104", "simple": { "limit": 30, "period": 60 } },
     // AFT-546: relay tickets per account (a device reconnecting, a Mac reopening its control socket).
-    { "name": "RELAY_LIMITER", "namespace_id": "4103", "simple": { "limit": 60, "period": 60 } }
+    { "name": "RELAY_LIMITER", "namespace_id": "4105", "simple": { "limit": 60, "period": 60 } }
   ],
   // AFT-546: one relay room per host Mac. SQLite-backed, so it also runs on the Workers Free plan;
   // the WebSocket Hibernation API keeps an idle Mac's control socket free of duration charges.

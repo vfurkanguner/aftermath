@@ -187,6 +187,14 @@ export const APPLE_ISSUER = "https://appleid.apple.com";
 /** A minted Apple client secret lives this long: one sign-in needs seconds; Apple allows six months. */
 export const APPLE_SECRET_TTL_S = 300;
 
+/** An APNs provider token: `{ alg: ES256, kid }.{ iss: teamId, iat }`, signed with the APNs `.p8` key. Throws on a bad key. */
+export const apnsProviderToken = async (apns: { teamId: string; keyId: string; privateKey: string }, nowS: number): Promise<string> => {
+  const key = await crypto.subtle.importKey("pkcs8", pemBody(apns.privateKey), EC, false, ["sign"]);
+  const input = `${b64urlJson({ alg: "ES256", kid: apns.keyId })}.${b64urlJson({ iss: apns.teamId, iat: nowS })}`;
+  const signature = await crypto.subtle.sign(ES256, key, encoder.encode(input));
+  return `${input}.${b64url(signature)}`;
+};
+
 /** Sign in with Apple's client secret: an ES256 JWT signed with the `.p8` key. Throws when the key is not a P-256 PKCS#8 key. */
 export const appleClientSecret = async (
   apple: { teamId: string; servicesId: string; keyId: string; privateKey: string },

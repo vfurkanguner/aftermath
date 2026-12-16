@@ -831,6 +831,11 @@ export const startServer = (
       Layer.mergeAll(
         pushServiceLayer({
           sealer: opts.secrets?.sealer,
+          // Signed in: pushes go through the account's auth Worker (AFT-552); the owner's key stays for headless servers.
+          relay: {
+            ready: Context.get(auth, AuthService).pushRelayReady,
+            send: (push) => Context.get(auth, AuthService).pushSend(push),
+          },
           transport:
             opts.testApnsCaptureDir === undefined
               ? http2Transport()

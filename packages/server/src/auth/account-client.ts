@@ -8,6 +8,7 @@ import {
   ACCOUNT_DISCOVERY_PATH,
   ACCOUNT_HOST_TOKEN_PATH,
   ACCOUNT_RELAY_TICKET_PATH,
+  ACCOUNT_PUSH_SEND_PATH,
   CLOUD_HOST_STATES,
   type CloudHostState,
   type CloudLimitReached,
@@ -98,6 +99,16 @@ export const cloudHostOf = (x: unknown): CloudHostRow | undefined => {
   };
 };
 
+/** What `/push/send` takes: the sending host, the phone's APNs token, the APNs headers it may set and the body. */
+export interface PushSend {
+  readonly hostId: string;
+  readonly token: string;
+  readonly priority: 5 | 10;
+  readonly collapseId?: string | undefined;
+  /** The APNs JSON body (a placeholder alert and the envelope sealed to the phone). */
+  readonly payload: string;
+}
+
 export type Fetch = (input: string, init: RequestInit) => Promise<Response>;
 
 export interface AccountClient {
@@ -157,6 +168,12 @@ export interface AccountClient {
   readonly teamsRequest: (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<{ readonly status: number; readonly body: unknown } | undefined>;
   /** Cloud 3: sets or removes one of this account's spend limits. */
   readonly setCloudLimit: (period: "daily" | "weekly" | "monthly", usd: number | null) => Promise<{ readonly ok: true } | { readonly ok: false; readonly status: number; readonly message: string }>;
+  /**
+   * Push through the Worker (AFT-552): one APNs request for a phone's token, signed by the Worker.
+   * Apple's status and reason, or the Worker's own refusal (403 not this account's device, 429, 503);
+   * undefined when not signed in or the Worker did not answer. Never logs the token or payload.
+   */
+  readonly pushSend: (push: PushSend) => Promise<{ readonly status: number; readonly reason?: string | undefined; readonly relayRefused?: boolean | undefined } | undefined>;
   /** Revokes the stored refresh token at the Worker (best effort) and forgets it here. */
   readonly revoke: () => Promise<void>;
   /** A new refresh token came in (a sign-in): any cached access token belongs to the old one. */
@@ -408,6 +425,21 @@ export const makeAccountClient = (opts: {
       if (response?.ok === true) return { ok: true as const };
       const body = (await response?.json().catch(() => null)) as { error_description?: unknown } | null;
       return { ok: false as const, status: response?.status ?? 0, message: typeof body?.error_description === "string" ? body.error_description : "" };
+    },
+    pushSend: async (push) => {
+      const response = await withAccess((token) =>
+        call(`${opts.authUrl}${ACCOUNT_PUSH_SEND_PATH}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify(push),
+        }),
+      );
+      if (response === undefined) return undefined;
+      // The Worker's own refusal (not this account's device, rate limited, no APNs key): Apple never saw it.
+      if (!response.ok) return { status: response.status, relayRefused: true };
+      const body = (await response.json().catch(() => null)) as { status?: unknown; reason?: unknown } | null;
+      if (typeof body?.status !== "number") return { status: 0 };
+      return { status: body.status, ...(typeof body.reason === "string" ? { reason: body.reason } : {}) };
     },
     deleteMac: async (hostId) => {
       const response = await withAccess((token) => call(directory(hostId), { method: "DELETE", headers: { authorization: `Bearer ${token}` } }));
