@@ -2,7 +2,9 @@ import { type BoardCard, MAIN_RED_SLOT_WAIT_LONG_MS, needsYouOf, TEST_QUEUED_KIN
 import { expect, test } from "vite-plus/test";
 import {
   bugApproveRefusal,
+  BUG_PROOF_MISSING_AT_DONE_LINE,
   BUG_PROOF_MISSING_COPY,
+  bugProofMissingAtDone,
   redTestsOf,
   REVIEW_BUG_TEST_STAGE_SECTION,
   reviewBugSection,
@@ -105,6 +107,19 @@ test("shortcut: the proof a passed Test run records names the spec, the red-on-m
     recordedAt: "2026-12-15T02:00:00Z",
   });
   expect(testStageBugProof({ changedPaths: ["README.md"], description, runId: "r", passed: 1, nowIso: "x" })).toBeNull();
+});
+
+test("shortcut: a bug that passes its Test stage with no proof, stored or written by the run, is flagged", () => {
+  const proof = { testFile: "e2e/a.spec.ts", testName: "a", command: "c", failedBefore: "f", passedAfter: "p", recordedAt: "t" };
+  // The Test stage could not write the proof (change unread, or no longer the red main's card).
+  expect(bugProofMissingAtDone({ type: "bug", proof: null, written: false })).toBe(true);
+  expect(BUG_PROOF_MISSING_AT_DONE_LINE).toContain("No regression test recorded");
+  // Written by this run, or already recorded: nothing to flag.
+  expect(bugProofMissingAtDone({ type: "bug", proof: null, written: true })).toBe(false);
+  expect(bugProofMissingAtDone({ type: "bug", proof, written: false })).toBe(false);
+  // Not a bug: no proof is needed.
+  expect(bugProofMissingAtDone({ type: "feature", proof: null, written: false })).toBe(false);
+  expect(bugProofMissingAtDone({ type: null, proof: null, written: false })).toBe(false);
 });
 
 /*
