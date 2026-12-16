@@ -98,3 +98,17 @@ test("chat-turn-without-reply-says-so", async () => {
   await expect(failedGlyph(page)).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await screenshot(page, "chat-turn-without-reply-says-so", "no-reply");
 });
+
+test("chat-turn-no-response-requested-is-no-reply-in-chat-and-sidebar", async () => {
+  const page = await chatWithProject();
+  // The card's 2026-12-15 case: the turn completes with only the CLI's "No response requested."
+  // The chat and the sidebar row must agree: no reply, with Retry, and ⊗ (not a hollow dot).
+  await send(page, "turn-no-response");
+  await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "completed", { timeout: UI_TIMEOUT_MS });
+  const marker = page.getByTestId("turn-error");
+  await expect(marker).toHaveText(NO_REPLY, { timeout: UI_TIMEOUT_MS });
+  await expect(marker).toHaveAttribute("data-kind", "no-reply");
+  await expect(page.getByTestId("turn-retry")).toBeVisible();
+  await expect(failedGlyph(page)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "chat-turn-no-response-requested-is-no-reply-in-chat-and-sidebar", "no-response");
+});
