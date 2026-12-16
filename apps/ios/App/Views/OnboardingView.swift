@@ -427,7 +427,7 @@ struct DirectoryMacCard: View {
                         .lineLimit(2)
                     HStack(spacing: Theme.Space.s1_5) {
                         ForEach(kinds, id: \.self) { kind in
-                            Chip(text: kind == .tailnet ? "Tailscale" : "LAN", icon: kind == .tailnet ? .remote : .lan, compact: true)
+                            Chip(text: kind.label, icon: kind == .lan ? .lan : .remote, compact: true)
                         }
                     }
                     // At accessibility sizes the pill goes under the name, so neither clips.
