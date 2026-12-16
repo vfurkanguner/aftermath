@@ -29,6 +29,13 @@ export interface CardStatus {
   readonly column: CardDetail["card"]["column"];
   /** The card's live state as the board shows it (`running`, `queued`, an attention, …); null: idle. */
   readonly badge: CardDetail["card"]["badge"];
+  /**
+   * AFT-527: with the `queued` badge, what its run waits for (`BoardCard.waitingFor`: `agent-slot`,
+   * `rate-limit`, `retry`, `account-login`, `dispatch-hold`, `thread-busy`, `dispatcher`, ...) and,
+   * for a retry or a rate limit, until when. Absent otherwise.
+   */
+  readonly waitingFor?: NonNullable<CardDetail["card"]["waitingFor"]>;
+  readonly retryAt?: string;
   /** The stored attention flag (it may sit under a live badge); null: none. */
   readonly attention: CardAttention | null;
   /** The attention's message (`last_error`). */
@@ -92,6 +99,8 @@ export const cardStatusOf = (
     title: card.title,
     column: card.column,
     badge: card.badge,
+    ...(card.waitingFor === null ? {} : { waitingFor: card.waitingFor }),
+    ...(card.retryAt === null ? {} : { retryAt: card.retryAt }),
     attention: stored.attention,
     attentionMessage: stored.attention === null ? null : detail.lastError,
     needsYou: needs === null ? null : { kind: needs.kind, reason: needs.reason, action: needs.actionLabel },

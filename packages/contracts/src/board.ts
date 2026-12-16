@@ -451,6 +451,12 @@ export const WAITING_FOR_TEST_RUN_COPY = "Waiting for a test slot";
 export const WAITING_FOR_APP_URL_COPY = "Waiting for the App URL (another test run uses it)";
 /** A Test card whose test-writing turn waits for an agent slot. */
 export const WAITING_FOR_AGENT_SLOT_COPY = "Waiting for an agent slot";
+/** AFT-527: a queued agent run held by the release update's dispatcher hold. */
+export const WAITING_FOR_DISPATCH_HOLD_COPY = "Waiting for the app update";
+/** AFT-527: a queued agent run whose card chat runs a turn. */
+export const WAITING_FOR_THREAD_COPY = "Waiting for its chat's turn to end";
+/** AFT-527: a queued agent run nothing holds: the dispatcher starts it next. */
+export const WAITING_FOR_DISPATCHER_COPY = "Starting at the next dispatch";
 /** A Test card waiting for a test slot, with how many test runs hold one now. */
 export const waitingForTestSlotCopy = (running: number | null): string =>
   running === null ? WAITING_FOR_TEST_RUN_COPY : `${WAITING_FOR_TEST_RUN_COPY} (${running} running)`;
@@ -1274,10 +1280,23 @@ export const BoardCard = Schema.Struct({
    * card's account is rate limited until `retryAt` ("Rate limit until HH:MM"). `whole-suite`
    * (owner 2026-12-08; with the card's running badge, its suite past its selection): a whole-suite
    * run waits for the one whole-suite slot ("Waiting for the whole-suite slot (1 running)",
-   * `wholeSuiteRunning`). Null otherwise.
+   * `wholeSuiteRunning`). AFT-527: a queued agent run always says why: `agent-slot` (every agent
+   * slot is taken), `dispatch-hold` (the release update holds the dispatcher), `thread-busy` (its
+   * chat runs a turn), `dispatcher` (nothing holds it: the next promotion starts it). Null otherwise.
    */
   waitingFor: Schema.NullOr(
-    Schema.Literals(["account-login", "test-run", "app-url", "agent-slot", "retry", "rate-limit", "whole-suite"]),
+    Schema.Literals([
+      "account-login",
+      "test-run",
+      "app-url",
+      "agent-slot",
+      "retry",
+      "rate-limit",
+      "whole-suite",
+      "dispatch-hold",
+      "thread-busy",
+      "dispatcher",
+    ]),
   ),
   /** With `waitingFor: "whole-suite"` only: the whole-suite runs running now (0 or 1). */
   wholeSuiteRunning: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),

@@ -363,6 +363,9 @@ const RUN_WAITING_COPY: Readonly<Record<NonNullable<BoardCard["waitingFor"]>, st
   retry: "its run waits to retry",
   "rate-limit": "its run waits for a rate limit",
   "whole-suite": "its run waits for the whole-suite slot",
+  "dispatch-hold": "its run waits for the app update",
+  "thread-busy": "its run waits for its chat's turn to end",
+  dispatcher: "its run waits for the next dispatch",
 };
 
 /**

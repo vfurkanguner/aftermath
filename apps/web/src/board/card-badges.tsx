@@ -12,6 +12,9 @@ import {
   TESTS_PASSED_COPY,
   WAITING_FOR_AGENT_SLOT_COPY,
   WAITING_FOR_APP_URL_COPY,
+  WAITING_FOR_DISPATCH_HOLD_COPY,
+  WAITING_FOR_DISPATCHER_COPY,
+  WAITING_FOR_THREAD_COPY,
   waitingForTestSlotCopy,
 } from "@aftermath/contracts";
 import { Fragment, memo, type ReactNode, useCallback, useState } from "react";
@@ -163,6 +166,10 @@ export const CardStatusRow = memo(function CardStatusRow({ card, maxRounds }: { 
   if (badge === "queued" && (waitingFor === "app-url" || waitingFor === "agent-slot")) {
     waiting(waitingFor, waitingFor === "app-url" ? WAITING_FOR_APP_URL_COPY : WAITING_FOR_AGENT_SLOT_COPY);
   }
+  // AFT-527: a queued agent run says what else holds it.
+  if (badge === "queued" && waitingFor === "dispatch-hold") waiting(waitingFor, WAITING_FOR_DISPATCH_HOLD_COPY);
+  if (badge === "queued" && waitingFor === "thread-busy") waiting(waitingFor, WAITING_FOR_THREAD_COPY);
+  if (badge === "queued" && waitingFor === "dispatcher") waiting(waitingFor, WAITING_FOR_DISPATCHER_COPY);
   if (retrying !== null) waiting(waitingFor ?? "retry", retrying);
   if (badge === "failed" && failureReason === "account-login-required") {
     segments.push({

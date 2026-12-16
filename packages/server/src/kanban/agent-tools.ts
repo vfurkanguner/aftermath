@@ -41,7 +41,7 @@ import { PRECHECK_SLOT_WAIT_MS, PRECHECK_SUITE_STOP_MS, PRECHECK_TURN_MARGIN_MS 
 const PRECHECK_TURN_MARGIN_MIN = PRECHECK_TURN_MARGIN_MS / 60_000;
 const PRECHECK_SLOT_WAIT_MIN = PRECHECK_SLOT_WAIT_MS / 60_000;
 const PRECHECK_SUITE_STOP_MIN = (PRECHECK_TURN_MARGIN_MS + PRECHECK_SUITE_STOP_MS) / 60_000;
-import { parseCardKey } from "@aftermath/contracts";
+import { type BoardCard, parseCardKey } from "@aftermath/contracts";
 import { Cause, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import { AgentRegistry } from "../agents/registry.js";
@@ -161,6 +161,23 @@ const SINCE_INVALID = "since must be a number of days (like 30d) or a date (like
 export const RUN_STARTING = "The card's run is starting; try again in a moment. Nothing was changed.";
 /** `board_resume_card` on a card with no run waiting on a retry or a rate limit. */
 export const NOTHING_PAUSED = "Nothing of this card waits on a retry or a rate limit. Nothing was changed.";
+/** AFT-527: what a queued run that Resume now cannot start waits for, in words. */
+const QUEUED_WAIT_WORDS: Readonly<Record<NonNullable<BoardCard["waitingFor"]>, string>> = {
+  "account-login": "its account's login",
+  "test-run": "a test slot",
+  "app-url": "the App URL (another test run uses it)",
+  "agent-slot": "an agent slot (every one is taken)",
+  retry: "its retry time",
+  "rate-limit": "its account's rate limit",
+  "whole-suite": "the whole-suite slot",
+  "dispatch-hold": "the app update (the dispatcher is held)",
+  "thread-busy": "its chat's turn to end",
+  dispatcher: "the next dispatch",
+};
+export const nothingPausedCopy = (why: BoardCard["waitingFor"]): string =>
+  why === null
+    ? NOTHING_PAUSED
+    : `Nothing of this card waits on a retry or a rate limit: its queued run waits for ${QUEUED_WAIT_WORDS[why]}. Nothing was changed.`;
 /** `board_stop_card` with `cancel` and a column other than backlog. */
 const CANCEL_GOES_TO_BACKLOG = "A cancelled card goes to backlog: leave column out (or give backlog).";
 
@@ -1060,7 +1077,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (typeof target === "string") return refused(target);
         const resumed = yield* engine.resumeNow(target.id).pipe(Effect.catchTag("CardNotFound", () => Effect.succeed(null)));
         if (resumed === null) return refused(NO_CARD);
-        if (!resumed) return refused(NOTHING_PAUSED);
+        if (!resumed) return refused(nothingPausedCopy(engine.waitingForOf(target.id)));
         yield* addActivity(name, target.id, ownerResumeNowLine(caller.label, caller.thread.title));
         const now = yield* readBack(name, target);
         saw(turn, now);
