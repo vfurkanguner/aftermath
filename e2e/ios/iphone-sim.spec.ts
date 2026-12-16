@@ -41,7 +41,6 @@ import { captureBrowser, type CaptureBrowser } from "../helpers/auth-browser";
 import { streamValues, workspace } from "../helpers/board";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "../helpers/fake-oidc";
 import {
-  literalKeyboard,
   assertSimulatorReachable,
   buildForTesting,
   conversation,
@@ -144,7 +143,6 @@ test.beforeAll(async ({}, info) => {
   assertSimulatorReachable();
   xctestrun = await buildForTesting(join(logs, "build.log"));
   sim = createSimulator();
-  literalKeyboard(sim);
   rig = await startRig();
   capture = mkdtempSync(join(tmpdir(), "aftermath-apns-"));
   tap = join(capture, "lan.tap");

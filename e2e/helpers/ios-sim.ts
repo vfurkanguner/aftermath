@@ -121,17 +121,6 @@ export function createSimulator(): Sim {
   return { udid, name, runtime, deviceType };
 }
 
-/**
- * The keyboard types exactly what a test types: no auto-capitalisation, auto-correction, spell
- * check or smart punctuation on the device (a fresh one has them on, so "echo …" could reach the
- * host as "Echo …").
- */
-export function literalKeyboard(sim: Sim): void {
-  for (const key of ["KeyboardAutocapitalization", "KeyboardAutocorrection", "KeyboardCheckSpelling", "KeyboardPrediction", "SmartQuotesEnabled", "SmartDashesEnabled"]) {
-    simctl(["spawn", sim.udid, "defaults", "write", "com.apple.Preferences", key, "-bool", "NO"]);
-  }
-}
-
 const owned = new Set<string>();
 
 export function destroySimulator(sim: Sim | undefined): void {
