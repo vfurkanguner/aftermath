@@ -174,6 +174,8 @@ export interface ApnsAnswer {
   readonly status: number;
   /** Apple's `reason` (`BadDeviceToken`, `Unregistered`, …), when it sent one. */
   readonly reason?: string | undefined;
+  /** The auth Worker refused the push itself (403, 429, 503…): Apple never saw it. */
+  readonly relayRefused?: boolean | undefined;
 }
 
 export interface ApnsTransport {

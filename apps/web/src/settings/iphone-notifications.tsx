@@ -60,6 +60,7 @@ export function IphoneNotifications() {
   };
 
   const configured = status?.configured === true;
+  const relayed = status?.relay === true;
   return (
     <Section data-testid="iphone-notifications" title={PUSH_COPY.sectionTitle} description={PUSH_COPY.sectionNote}>
       <SettingRow
@@ -70,11 +71,14 @@ export function IphoneNotifications() {
               <StatusBadge
                 data-testid="iphone-notifications-status"
                 data-configured={configured ? "true" : "false"}
-                tone={configured ? "success" : "neutral"}
+                data-relay={relayed ? "true" : "false"}
+                tone={configured || relayed ? "success" : "neutral"}
               >
-                {status.configured
+                {configured
                   ? PUSH_COPY.configured.replace("{keyId}", status.keyId ?? "").replace("{count}", String(status.registered))
-                  : PUSH_COPY.notConfigured}
+                  : relayed
+                    ? PUSH_COPY.relayed.replace("{count}", String(status.registered))
+                    : PUSH_COPY.notConfigured}
               </StatusBadge>
             )}
             {configured ? (
