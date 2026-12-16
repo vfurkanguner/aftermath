@@ -148,6 +148,13 @@ test("owner-device-tools-open-install-launch", async () => {
   const options = await rpc!.ok<{ defaultChoice: { runtime: string; deviceType: string } }>("ListSimulatorOptions", {}, 60_000);
   sim = await rpc!.ok<{ udid: string; name: string }>("CreateSimulator", { ...options.defaultChoice, name: "aftermath-e2e-owner-tools" }, 120_000);
 
+  // Card AFT-548: the column starts closed; device_open opens it on the Device tab.
+  const columnOpen = async (): Promise<boolean> => (await P().getByTestId("side-panel").getAttribute("data-open")) === "true";
+  const selectedKind = async (): Promise<string | null> =>
+    P().locator('[data-testid="side-tab"][aria-selected="true"]').first().getAttribute("data-kind").catch(() => null);
+  if (await columnOpen()) await P().getByTestId("toggle-side-panel").click();
+  await expect.poll(columnOpen, { timeout: UI_MS }).toBe(false);
+
   // device_open boots it for this chat and the chat's Device tab shows it live, in front.
   const opened = await turn(`open ${sim.udid}`);
   expect(opened.map((c) => c.name)).toEqual([`mcp__${SERVER}__device_open`]);
@@ -159,6 +166,13 @@ test("owner-device-tools-open-install-launch", async () => {
   await expect(tab).toHaveAttribute("data-state", "live", { timeout: 60_000 });
   await expect.poll(async () => Number((await P().getByTestId("device-view").getAttribute("data-frames")) ?? "0"), { timeout: 60_000 }).toBeGreaterThan(0);
   expect(bootLines(), "booted once (the tab's open got the chat's session back)").toBe(1);
+  await expect.poll(columnOpen, { timeout: UI_MS }).toBe(true);
+  await expect.poll(selectedKind, { timeout: UI_MS }).toBe("device");
+
+  // The owner moves to another tab: the agent's install brings the Device tab back to the front.
+  await P().getByTestId("side-new-tab").click();
+  await P().locator('[data-testid="side-kind-card"][data-kind="tasks"]').click();
+  await expect.poll(selectedKind, { timeout: UI_MS }).toBe("tasks");
 
   // Install and launch in the same chat: they act on the device device_open opened.
   const build = join(repo, "build", "AftermathFlip.app");
@@ -167,6 +181,7 @@ test("owner-device-tools-open-install-launch", async () => {
   const installed = await turn(`install ${build}`);
   expect(installed[0]?.isError, installed[0]?.output).toBe(false);
   expect(installedIn(root!.set, sim.udid, FLIP_BUNDLE), "installed on the opened simulator").toBe(true);
+  await expect.poll(selectedKind, { timeout: UI_MS, message: "device_install_app shows the Device tab" }).toBe("device");
   const launched = await turn(`launch ${FLIP_BUNDLE}`);
   expect(launched[0]?.isError, launched[0]?.output).toBe(false);
   expect(defaultSetUdids().json, "the device is not in the default set").not.toContain(sim.udid);

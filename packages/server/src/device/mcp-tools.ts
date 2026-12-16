@@ -8,6 +8,7 @@ import {
   DEVICE_REF_PARAM,
   DEVICE_SANDBOXED_BUILD_COPY,
   DEVICE_SERVER_NAME,
+  withSideRevealParam,
   DEVICE_TOOL_SCREEN_MAX,
   type DeviceButton,
   DeviceInUse,
@@ -952,7 +953,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn, owner
       },
     );
   }
-  return { name: DEVICE_SERVER_NAME, tools };
+  return { name: DEVICE_SERVER_NAME, tools: withSideRevealParam(DEVICE_SERVER_NAME, tools) };
 };
 
 // ---------------------------------------------------------------- the UI tree as text

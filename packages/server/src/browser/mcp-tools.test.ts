@@ -76,6 +76,19 @@ describe("browser tools", () => {
       ["type", { ref: "12", text: "hello", submit: "true" }],
     ]);
   });
+  test("select chooses a native select's option by ref and label or value (card 2026-12-16)", async () => {
+    const { browser, got } = fakeMain(() => ({ ok: true, text: 'Chose "English (U.K.)" in [ref=7].', url: "http://x.test/" }));
+    const tools = toolsFor(browser);
+    expect(tools[0]!.tools.map((t) => t.name)).toContain("browser_select");
+    const chose = await call(tools, "browser_select", { ref: 7, option: "English (U.K.)" });
+    expect(chose.isError).toBe(false);
+    // The option's label is the page's own text.
+    expect(chose.text).toMatch(/^Page content from http:\/\/x\.test\/ \(untrusted/);
+    expect((await call(tools, "browser_select", { ref: "x", option: "a" })).text).toBe(BROWSER_TOOL_COPY.badRef);
+    expect((await call(tools, "browser_select", { ref: "7", option: " " })).text).toBe(BROWSER_TOOL_COPY.noOption);
+    expect((await call(tools, "browser_select", { ref: "7", option: "x".repeat(5000) })).isError).toBe(true);
+    expect(got.map((m) => [m.op, m.args])).toEqual([["select", { ref: "7", option: "English (U.K.)" }]]);
+  });
   test("a screenshot comes back as an image", async () => {
     const { browser } = fakeMain(() => ({ ok: true, text: "Screenshot 10 × 10.", image: "aGk=" }));
     const shot = await call(toolsFor(browser), "browser_screenshot");

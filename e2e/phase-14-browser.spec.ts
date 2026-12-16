@@ -20,6 +20,13 @@ import { makeGitRepo } from "./helpers/project";
  *    outline (`browser_snapshot`, marked untrusted, with refs), then reads the console, clicks the
  *    button and types into the field by ref (the fixture server sees both); the chat got a Browser
  *    tab in the background; `browser_screenshot` hands the agent a PNG.
+ *  - browser-open-reveals-panel (card AFT-548): `browser_open` opens the closed column on the
+ *    chat's Browser tab, switches to it from a Terminal tab; `show: false` leaves the column
+ *    alone; run while the owner is in another chat, only a hint shows: on the owner's toggle
+ *    naming the agent's chat, then on the agent's chat's own toggle.
+ *  - browser-agent-chooses-select (card 2026-12-16): `browser_select` chooses a native select's
+ *    option by label and an <optgroup>'d one by value; the page's input and change listeners fire
+ *    (its form error clears) and `browser_snapshot` shows the chosen values.
  *  - browser-allowlist-refuses: with an agent allowlist set, `browser_open` of another host is a
  *    tool error naming the allowlist, and the page is never requested; the setting off removes the
  *    server from the turn.
@@ -75,6 +82,45 @@ const TOOLS = `<!doctype html><html><head><meta charset="utf-8"><title>Browser t
 const DOWNLOAD_NAME = "AuthKey_E2E.p8";
 /** Plain fixture text (no key material): what the saved file must hold. */
 const DOWNLOAD_BODY = "aftermath e2e download fixture\nline two\n";
+/**
+ * App Store Connect's New App form, in small (card 2026-12-16): two native selects (one with
+ * <optgroup>s) whose own listeners record what fired, and a form error that clears only on a
+ * change event, as a framework's validation would.
+ */
+const FORM = `<!doctype html><html><head><meta charset="utf-8"><title>New App</title></head>
+<body>
+<form>
+<label for="lang">Primary Language</label>
+<select id="lang" required>
+  <option value="">Choose</option>
+  <option value="en-US">English (U.S.)</option>
+  <option value="en-GB">English (U.K.)</option>
+  <option value="tr">Turkish</option>
+</select>
+<p id="lang-error" role="alert">Primary Language is required.</p>
+<label for="bundle">Bundle ID</label>
+<select id="bundle">
+  <option value="">Choose</option>
+  <optgroup label="Explicit">
+    <option value="com.example.app">Example App - com.example.app</option>
+    <option value="com.example.drama">Drama - com.example.drama</option>
+  </optgroup>
+  <optgroup label="Wildcard"><option value="com.example.*">Wildcard - com.example.*</option></optgroup>
+</select>
+</form>
+<script>
+const seen = [];
+for (const id of ["lang", "bundle"]) {
+  const el = document.getElementById(id);
+  el.addEventListener("input", () => seen.push(id + ":input:" + el.value));
+  el.addEventListener("change", () => {
+    seen.push(id + ":change:" + el.value);
+    if (id === "lang" && el.value !== "") document.getElementById("lang-error").remove();
+    fetch("/hit?" + new URLSearchParams({ select: id, value: el.value, events: seen.filter((s) => s.startsWith(id + ":")).join(",") }));
+  });
+}
+</script>
+</body></html>`;
 const TYPED = `<!doctype html><html><head><title>Typed</title></head><body><p>Thanks</p></body></html>`;
 
 let apps: Launched[] = [];
@@ -97,6 +143,7 @@ test.beforeAll(async () => {
     if (url.pathname === "/second") return html(SECOND);
     if (url.pathname === "/typed") return html(TYPED);
     if (url.pathname === "/tools") return html(TOOLS);
+    if (url.pathname === "/form") return html(FORM);
     if (url.pathname === "/download") {
       res.setHeader("content-type", "application/octet-stream");
       res.setHeader("content-disposition", `attachment; filename="${DOWNLOAD_NAME}"`);
@@ -273,6 +320,116 @@ test("browser-agent-drives-page", async () => {
   expect(existsSync(join(repo, "browser-shot.png")), "the screenshot reached the agent as an image").toBe(true);
   const png = readFileSync(join(repo, "browser-shot.png"));
   expect(png.subarray(1, 4).toString("ascii")).toBe("PNG");
+});
+
+/** Whether the side column is open. */
+const columnOpen = async (page: Page): Promise<boolean> => (await page.getByTestId("side-panel").getAttribute("data-open")) === "true";
+
+const closeColumn = async (page: Page): Promise<void> => {
+  if (await columnOpen(page)) await page.getByTestId("toggle-side-panel").click();
+  await expect.poll(() => columnOpen(page), { timeout: UI_MS }).toBe(false);
+};
+
+/** The kind of the column's selected tab. */
+const selectedKind = async (page: Page): Promise<string | null> => (await sideTabsOf(page)).find((t) => t.selected)?.kind ?? null;
+
+test("browser-open-reveals-panel", async () => {
+  // Card AFT-548: on 2026-12-16 browser_open put a sign-in page in a Browser tab the owner could
+  // not see (the column closed). Now the column opens on that tab; show: false leaves it alone; in
+  // another chat only a hint shows.
+  const { launched, page, projectId } = await setup();
+  const thread = await threadOf(page, projectId, "Browser reveal");
+  await openThreadPanel(page, thread);
+  await closeColumn(page);
+
+  // Closed column: browser_open opens it on the Browser tab with the page.
+  const opened = await turn(launched, thread.id, `bonly ${siteUrl("/")}`);
+  expect(opened[0]!.isError, opened[0]!.output).toBe(false);
+  await expect.poll(() => columnOpen(page), { timeout: UI_MS }).toBe(true);
+  await expect.poll(() => selectedKind(page), { timeout: UI_MS }).toBe("browser");
+  await expect(page.getByTestId("browser-title")).toHaveText("Browser fixture", { timeout: UI_MS });
+  await screenshot(page, "browser-open-reveals-panel", "closed-opened");
+
+  // Open on another tab (a Terminal): browser_open switches back to Browser.
+  await page.getByTestId("side-new-tab").click();
+  await page.locator('[data-testid="side-kind-card"][data-kind="terminal"]').click();
+  await expect.poll(() => selectedKind(page), { timeout: UI_MS }).toBe("terminal");
+  await turn(launched, thread.id, `bonly ${siteUrl("/second")}`);
+  await expect.poll(() => selectedKind(page), { timeout: UI_MS }).toBe("browser");
+  await expect(page.getByTestId("browser-title")).toHaveText("Second", { timeout: UI_MS });
+  expect(await columnOpen(page)).toBe(true);
+
+  // show: false: the page loads, the panel stays as it is (closed here).
+  await closeColumn(page);
+  hits.length = 0;
+  const quiet = await turn(launched, thread.id, `bquiet ${siteUrl("/")}`);
+  expect(quiet[0]!.isError, quiet[0]!.output).toBe(false);
+  expect(hits).toContain("/");
+  await page.waitForTimeout(2_000);
+  expect(await columnOpen(page), "show: false leaves the column closed").toBe(false);
+  await expect(page.getByTestId("side-reveal-hint")).toHaveCount(0);
+
+  // The owner is in another chat: the column stays closed and nothing switches; the hint names the
+  // agent's chat; going back to the chat shows it on its side-panel toggle, which opens on Browser.
+  const other = await threadOf(page, projectId, "Owner typing here");
+  await openThreadPanel(page, other);
+  await turn(launched, thread.id, `bonly ${siteUrl("/second")}`);
+  await page.waitForTimeout(2_000);
+  expect(await columnOpen(page), "the owner's chat keeps its column").toBe(false);
+  const hint = page.getByTestId("side-reveal-hint");
+  // The owner's own toggle names the agent's chat, so they know to look.
+  await expect(hint).toHaveText("Agent opened Browser in Browser reveal", { timeout: UI_MS });
+  await expect(hint).toHaveAttribute("data-chat", thread.id);
+  await expect(hint).toHaveAttribute("data-kind", "browser");
+  await openThreadPanel(page, thread);
+  await expect(hint).toHaveText("Agent opened Browser", { timeout: UI_MS });
+  await screenshot(page, "browser-open-reveals-panel", "hint");
+  await hint.click();
+  await expect.poll(() => columnOpen(page), { timeout: UI_MS }).toBe(true);
+  await expect.poll(() => selectedKind(page), { timeout: UI_MS }).toBe("browser");
+  await expect(hint).toHaveCount(0);
+});
+
+test("browser-agent-chooses-select", async () => {
+  const { launched, page, projectId } = await setup();
+  const thread = await threadOf(page, projectId, "Browser select");
+  hits.length = 0;
+
+  const opened = await turn(launched, thread.id, `bopen ${siteUrl("/form")}`);
+  const outline = opened[1]!.output;
+  expect(opened[1]!.isError, outline).toBe(false);
+  expect(outline).toContain("Primary Language is required.");
+  const lang = /combobox "Primary Language".*\[ref=(\d+)\]/.exec(outline)?.[1];
+  const bundle = /combobox "Bundle ID".*\[ref=(\d+)\]/.exec(outline)?.[1];
+  expect(lang, outline).toBeDefined();
+  expect(bundle, outline).toBeDefined();
+
+  // By label (the first select), by value inside an <optgroup> (the second).
+  const chose = await turn(launched, thread.id, `bchoose ${lang} ${bundle}`);
+  expect(chose.map((c) => c.name)).toEqual([tool("browser_select"), tool("browser_select"), tool("browser_snapshot")]);
+  for (const c of chose) expect(c.isError, `${c.name}: ${c.output}`).toBe(false);
+  expect(chose[0]!.output).toContain('Chose "English (U.K.)" (value "en-GB")');
+  expect(chose[1]!.output).toContain('Chose "Drama - com.example.drama" (value "com.example.drama")');
+  // The page's own listeners saw a user's choice: input, then change.
+  await expect
+    .poll(() => hits, { timeout: UI_MS })
+    .toEqual(
+      expect.arrayContaining([
+        `/hit?${new URLSearchParams({ select: "lang", value: "en-GB", events: "lang:input:en-GB,lang:change:en-GB" })}`,
+        `/hit?${new URLSearchParams({ select: "bundle", value: "com.example.drama", events: "bundle:input:com.example.drama,bundle:change:com.example.drama" })}`,
+      ]),
+    );
+  // The snapshot shows the chosen values, and the form's error has cleared.
+  const after = chose[2]!.output;
+  expect(after).toMatch(/combobox "Primary Language".*value="English \(U\.K\.\)"/);
+  expect(after).toMatch(/combobox "Bundle ID".*value="Drama - com\.example\.drama"/);
+  expect(after).not.toContain("Primary Language is required.");
+
+  // An option the select does not have: refused, with the select's options listed.
+  const missing = await turn(launched, thread.id, `bchoose-missing ${lang}`);
+  expect(missing[0]!.isError).toBe(true);
+  expect(missing[0]!.output).toContain('has no option labelled or valued "Klingon"');
+  expect(missing[0]!.output).toContain('"Turkish" (value "tr")');
 });
 
 test("browser-allowlist-refuses", async () => {
