@@ -81,6 +81,8 @@ const when = (cond, then) => { const t = setInterval(() => { if (cond()) { clear
 when(() => fs.existsSync(go), () => {
   log({ ev: "go", slot: JSON.parse(fs.readFileSync(go, "utf8")).slot });
   when(() => fs.existsSync(path.join(process.env.FAKE_GATE, id)), () => {
+    // ERR=1: the suite errors (exits with no report), as an errored main batch does.
+    if (process.env.ERR === "1") process.exit(3);
     const fail = fs.existsSync(path.join(process.env.FAKE_GATE, id + ".fail"));
     fs.mkdirSync(out, { recursive: true });
     fs.writeFileSync(path.join(out, "report.json"), JSON.stringify({
@@ -412,7 +414,17 @@ gitTest(
           return yield* Effect.die(new Error("board_run_e2e did not return within 8 s of a 1.1 s turn deadline (the slot was busy)"));
         }
         const timedOut = answered;
-        expect(timedOut).toEqual({ result: { result: "timed-out", summary: precheckTimedOutCopy(1_000), runsLeftThisRound: 3, note: expect.any(String) } });
+        // Review of AFT-524: it says it was still waiting for a slot, and what held it.
+        const held = "every test slot (1) is held: main's whole-suite run m1 (for 0 min)";
+        expect(timedOut).toEqual({
+          result: {
+            result: "timed-out",
+            summary: precheckTimedOutCopy(1_000, { kind: "waiting", why: held }),
+            waitingFor: held,
+            runsLeftThisRound: 3,
+            note: expect.any(String),
+          },
+        });
         expect(Date.now() - startedAt).toBeLessThan(5_000);
         // Stopped before it ran anything; the nightly keeps its slot; the stopped run is not counted.
         expect(precheckIds()).toEqual([]);
@@ -543,7 +555,7 @@ gitTest(
             kanbanEngineLayer({
               dataDir: root,
               pipelineDefault: false,
-              precheckTimes: { marginMs: 100, minRunMs: 300, slotWaitMs: 800, slotPollMs: 100 },
+              precheckTimes: { marginMs: 100, minRunMs: 300, slotWaitMs: 3_000, slotPollMs: 100 },
             }).pipe(Layer.provide(services)),
           ),
           KanbanEngine,
@@ -563,7 +575,7 @@ gitTest(
             .runPrecheckFor({ runId: "run-1", cardId: "card-1", projectId: card.id, kind: "first", agentLabel: "Claude", turnLeftMs: null })
             .pipe(Effect.tap((out) => Effect.sync(() => (answered = out)))),
         );
-        for (let i = 0; i < 300 && answered === undefined; i++) yield* Effect.sleep(20);
+        for (let i = 0; i < 400 && answered === undefined; i++) yield* Effect.sleep(20);
         if (answered === undefined) {
           // Let both suites end, so the failure is reported rather than hanging the test.
           writeFileSync(join(gate, "m1"), "");
@@ -577,11 +589,11 @@ gitTest(
           yield* until(() => late() !== undefined, "the late pre-review run's go");
           writeFileSync(join(gate, late()!), "");
           yield* until(() => answered !== undefined, "the late answer");
-          return yield* Effect.die(new Error("board_run_e2e gave no answer within 6 s of an 0.8 s slot wait while main's run held the slot"));
+          return yield* Effect.die(new Error("board_run_e2e gave no answer within 8 s of a 3 s slot wait while main's run held the slot"));
         }
         const out = answered;
         if ("refused" in out) throw new Error(`refused: ${out.refused}`);
-        expect(Date.now() - startedAt).toBeLessThan(5_000);
+        expect(Date.now() - startedAt).toBeLessThan(7_000);
         expect(out.result.result).toBe("no-slot");
         // It names what holds the slot: main's run.
         expect(out.result.waitingFor).toMatch(/^every test slot \(1\) is held: main's whole-suite run m1 \(for \d+ min\)$/);
@@ -596,6 +608,49 @@ gitTest(
         expect(lines.some((l) => l.startsWith("board_run_e2e (asked by Claude) waits for a test slot") && l.includes("main's whole-suite run m1"))).toBe(true);
         writeFileSync(join(gate, "m1"), "");
         expect((yield* Fiber.join(m1)).kind).toBe("passed");
+        expect(engine.testRunsRunning()).toBe(0);
+
+        // The card's Done item: a main batch that errors gives its slot back, and the pre-review
+        // run waiting behind it then runs (no leak, no wait to the turn's end).
+        yield* Settings.set(projectKey(BOARD_E2E_COMMAND_KEY_PREFIX, nightly.id), `ERR=1 ${command}`);
+        const m2dir = join(root, "main-m2");
+        mkdirSync(m2dir);
+        const m2 = yield* Effect.forkChild(engine.runMainSuite({ projectId: nightly.id, id: "m2", dir: m2dir, onWaiting: () => Effect.void }));
+        yield* until(() => has("m2", "go"), "the erroring batch's go");
+        const behind = yield* Effect.forkChild(
+          engine.runPrecheckFor({ runId: "run-1", cardId: "card-1", projectId: card.id, kind: "first", agentLabel: "Claude", turnLeftMs: null }),
+        );
+        yield* Effect.sleep(200);
+        expect(engine.testRunsRunning()).toBe(1);
+        writeFileSync(join(gate, "m2"), "");
+        expect((yield* Fiber.join(m2)).kind).toBe("error");
+        const precheckGo = () =>
+          readFileSync(log, "utf8")
+            .split("\n")
+            .filter((l) => l !== "")
+            .map((l) => JSON.parse(l) as Event)
+            .filter((e) => e.id.startsWith("precheck-") && e.ev === "go")
+            .map((e) => e.id);
+        yield* until(() => precheckGo().length === 1, "the waiting pre-review run's go once the batch errored");
+        writeFileSync(join(gate, precheckGo()[0]!), "");
+        const ran = yield* Fiber.join(behind);
+        if ("refused" in ran) throw new Error(`refused: ${ran.refused}`);
+        expect(ran.result).toMatchObject({ result: "passed", passed: 1 });
+        expect(engine.testRunsRunning()).toBe(0);
+
+        // A run stopped at its turn's deadline while its suite runs says so (not "waiting for a slot").
+        const stopped = yield* engine.runPrecheckFor({
+          runId: "run-1",
+          cardId: "card-1",
+          projectId: card.id,
+          kind: "first",
+          agentLabel: "Claude",
+          turnLeftMs: 1_100,
+        });
+        if ("refused" in stopped) throw new Error(`refused: ${stopped.refused}`);
+        expect(stopped.result.result).toBe("timed-out");
+        expect(stopped.result.summary).toContain("It got a test slot after 0 min and its suite had been running for 0 min.");
+        expect(stopped.result.waitingFor).toBeUndefined();
         expect(engine.testRunsRunning()).toBe(0);
       }).pipe(Effect.provide(dbLayer(root)), Effect.scoped, Effect.orDie),
     );

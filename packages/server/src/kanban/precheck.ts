@@ -91,8 +91,22 @@ const minutesOf = (ms: number): number => Math.max(0, Math.floor(ms / 60_000));
 
 export const precheckNoTimeCopy = (deadlineMs: number, minRunMs: number = PRECHECK_MIN_RUN_MS): string =>
   `This turn has too little time left for an e2e run (${minutesOf(deadlineMs)} min before it must end; a run needs at least ${minutesOf(minRunMs)}). Hand the card in: the Test stage runs them after review.`;
-export const precheckTimedOutCopy = (deadlineMs: number): string =>
-  `The e2e run did not end within the ${minutesOf(deadlineMs)} min this turn had left (waiting for a free test slot included), so it was stopped and every process it started was closed. It does not count against this round's runs. Hand the card in: the Test stage runs them after review.`;
+/**
+ * Where a stopped pre-review run stood (harness 2026-12-16, review of AFT-524: "waiting for a free
+ * test slot included" never said which it was, so a night of timeouts could not be told apart):
+ * still waiting for a test slot (and why), or running since it got one.
+ */
+export type PrecheckStanding =
+  | { readonly kind: "waiting"; readonly why: string }
+  | { readonly kind: "running"; readonly waitedMs: number; readonly ranMs: number };
+
+export const precheckStandingCopy = (s: PrecheckStanding): string =>
+  s.kind === "waiting"
+    ? `It was still waiting for a test slot: ${s.why}.`
+    : `It got a test slot after ${minutesOf(s.waitedMs)} min and its suite had been running for ${minutesOf(s.ranMs)} min.`;
+
+export const precheckTimedOutCopy = (deadlineMs: number, standing?: PrecheckStanding): string =>
+  `The e2e run did not end within the ${minutesOf(deadlineMs)} min this turn had left (waiting for a free test slot included), so it was stopped and every process it started was closed.${standing === undefined ? "" : ` ${precheckStandingCopy(standing)}`} It does not count against this round's runs. Hand the card in: the Test stage runs them after review.`;
 
 /*
  * Harness 2026-12-16 (AFT-521 waited four whole turns for a test slot while nothing ran): a
@@ -267,9 +281,10 @@ export const precheckResultOf = (outcome: SuiteOutcome | null, runsLeft: number)
 };
 
 /** The tool's answer for a run stopped at its deadline (`precheckDeadlineMs`). */
-export const precheckTimedOutResult = (deadlineMs: number, runsLeft: number): PrecheckResult => ({
+export const precheckTimedOutResult = (deadlineMs: number, runsLeft: number, standing?: PrecheckStanding): PrecheckResult => ({
   result: "timed-out",
-  summary: precheckTimedOutCopy(deadlineMs),
+  summary: precheckTimedOutCopy(deadlineMs, standing),
+  ...(standing?.kind === "waiting" ? { waitingFor: standing.why } : {}),
   runsLeftThisRound: Math.max(0, runsLeft),
   note: NOTE,
 });

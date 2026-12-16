@@ -335,6 +335,7 @@ import {
   precheckRowOf,
   precheckRunsLeft,
   precheckSlotWhy,
+  type PrecheckStanding,
   precheckTimedOutResult,
   precheckTurnLeftMs,
   precheckWaitingLine,
@@ -7300,6 +7301,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             deadlineMs === null
               ? Option.some(yield* Fiber.await(fiber))
               : yield* Fiber.await(fiber).pipe(Effect.timeoutOption(Duration.millis(Math.max(0, deadlineMs - (Date.now() - calledAtMs)))));
+          // Review of AFT-524: a stop says where the run stood, read before the stop releases it:
+          // still waiting for a slot (and why), or running since it got one.
+          const stoppedAtMs = Date.now();
+          const standing: PrecheckStanding | undefined = Option.isSome(waited)
+            ? undefined
+            : holder.slotSinceMs === undefined
+              ? { kind: "waiting", why: slotWaitWhy(holder) }
+              : { kind: "running", waitedMs: holder.slotSinceMs - calledAtMs, ranMs: stoppedAtMs - holder.slotSinceMs };
+          if (standing !== undefined) {
+            yield* log(
+              `card run ${run.id} pre-review e2e run ${id} stopped at its turn's deadline: ${standing.kind === "waiting" ? `waiting for a test slot (${standing.why})` : `running for ${Math.round(standing.ranMs / 60_000)} min after a ${Math.round(standing.waitedMs / 60_000)} min wait`}`,
+            );
+          }
           if (Option.isNone(waited)) yield* Fiber.interrupt(fiber);
           const exit = Option.getOrNull(waited);
           // No slot came free in time: nothing ran, stored as stopped (not counted against the round).
@@ -7316,7 +7330,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             gaveUp !== null
               ? precheckNoSlotResult(slotWaitMs, gaveUp, runsLeft)
               : exit === null && deadlineMs !== null
-                ? precheckTimedOutResult(deadlineMs, runsLeft)
+                ? precheckTimedOutResult(deadlineMs, runsLeft, standing)
                 : precheckResultOf(outcome, runsLeft);
           yield* log(`card run ${run.id} pre-review e2e run ${id} ${result.result}`);
           yield* CardActivity.add(run.cardId, precheckActivityLine(agentLabel, result)).pipe(
