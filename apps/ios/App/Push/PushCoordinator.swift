@@ -99,6 +99,14 @@ final class PushCoordinator: NSObject, UNUserNotificationCenterDelegate {
         onToken?(token)
     }
 
+    /// The Worker's code for this iPhone's token; `onChallenge` posts it back with the account.
+    var onChallenge: ((Data, String) async -> Void)?
+
+    func challenged(code: String) async {
+        guard let token, let onChallenge else { return }
+        await onChallenge(token, code)
+    }
+
     func takePendingOpen() -> (hostId: String, threadId: String)? {
         defer { pendingOpen = nil }
         return pendingOpen
@@ -174,4 +182,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {}
+
+    /// The auth Worker's silent push to a newly registered token (AFT-552): its one-time code is
+    /// posted back with the account, which proves this iPhone holds the token.
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        guard let code = PushWire.challengeCode(userInfo) else { return .noData }
+        await PushCoordinator.shared.challenged(code: code)
+        return .newData
+    }
 }

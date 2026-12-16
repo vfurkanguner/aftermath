@@ -618,7 +618,8 @@ const TEAM_ID = "TEAM123456";
 const PUSH_THREAD_TITLE = "Phone push";
 /** The scripted agent's `tools` fixture asks to run Bash `pnpm test` (an approval in an ask thread). */
 const TOOLS_PROMPT = "tools please";
-const COPY_NO_KEY = "No key: iPhones paired with this Mac get no notifications.";
+/** Signed in, no key (AFT-552): pushes go through the account's auth Worker. */
+const copyRelayed = (count: number) => `Through your Aftermath account · ${count} iPhone(s) registered`;
 const COPY_BAD_KEY_ID = "The Key ID is 10 letters or digits.";
 const copyKeySet = (count: number) => `Key ${KEY_ID} is set · ${count} iPhone(s) registered`;
 const PUSH_WAIT_MS = 20_000;
@@ -709,12 +710,15 @@ test("phone-push-approval-capture-and-rpc-once", async () => {
     const hostId = host.hostId!;
     const pushKey = phonePushKey(phone, step2, clientNonce, hostId, deviceId);
 
-    // Settings → Remote access → iPhone notifications: no key yet; a bad Key ID is refused; a real
-    // P-256 .p8 (made here, never stored in the repo) is accepted and shown by its Key ID only.
+    // Settings → Remote access → iPhone notifications: no key yet (signed in, so pushes would go
+    // through the account: AFT-552); a bad Key ID is refused; a real P-256 .p8 (made here, never
+    // stored in the repo) is accepted and shown by its Key ID only.
     const notifications = section.getByTestId("iphone-notifications");
     await expect(notifications).toBeVisible({ timeout: UI_MS });
-    await expect(notifications.getByTestId("iphone-notifications-status")).toHaveText(COPY_NO_KEY, { timeout: UI_MS });
+    await expect(notifications.getByTestId("iphone-notifications-status")).toHaveText(copyRelayed(0), { timeout: UI_MS });
     await expect(notifications.getByTestId("iphone-notifications-status")).toHaveAttribute("data-configured", "false");
+    await expect(notifications.getByTestId("iphone-notifications-status")).toHaveAttribute("data-relay", "true");
+    await expect(notifications.getByTestId("iphone-notifications-clear")).toHaveCount(0);
     const p8 = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "pem", type: "pkcs8" }).toString();
     await notifications.getByTestId("apns-key-id").fill("short");
     await notifications.getByTestId("apns-team-id").fill(TEAM_ID);
@@ -834,6 +838,160 @@ test("phone-push-approval-capture-and-rpc-once", async () => {
     // Give the notifier the time a push would take, then: none.
     await a.page.waitForTimeout(2_000);
     expect(capturedPushes(capture)).toHaveLength(before);
+  } finally {
+    rmSync(capture, { recursive: true, force: true });
+  }
+});
+
+// AFT-552: push through the account's auth Worker. A Mac signed in to the account, with no APNs key
+// of its own, sends a production phone's pushes to the Worker's `POST /push/send` (the fake issuer
+// answers like the real route: same account, the real `contentFree` payload check, fake APNs behind
+// it). Nothing goes to Apple directly (the capture stays empty). A 410 from APNs drops the token on
+// the Worker and the phone's registration on the Mac. A token the Worker holds for another account
+// is refused there (403), and with no key the push fails without leaving the Mac.
+// How this can fail: Settings shows "No key" (or a blank "Key  is set" with a Remove button) while
+// signed in; the phone's prefs say push is off; the Mac still needs a key or sends to Apple itself;
+// the relayed payload carries the thread title or command in clear, or one the phone can't open;
+// the 410 leaves the registration in place and pushes keep going; a refused token is treated as
+// gone, or retried through a key the Mac doesn't have; with a key pasted, a Worker refusal does not
+// fall back to the key (owner mode broken for a phone the Worker does not serve).
+const WORKER_TOKEN = "cd".repeat(32);
+const STRANGER_TOKEN = "ef".repeat(32);
+const WORKER_THREAD_TITLE = "Phone push via the Worker";
+
+test("phone-push-through-the-account-worker", async () => {
+  const t = "phone-push-through-the-account-worker";
+  const capture = mkdtempSync(join(tmpdir(), "aftermath-apns-"));
+  try {
+    const { a, section, url, host } = await openPhoneWindow(t, { AFTERMATH_TEST_APNS: `capture:${capture}` });
+    const phone = makePhone();
+    const q = url.searchParams;
+    const { socket, step2, clientNonce } = await phoneReachesCode(url, phone, qrMac(q.get("t")!, q.get("h")!, phone.devicePub, phone.pushKexPub));
+    const prompt = a.page.getByTestId("pairing-prompt");
+    await expect(prompt).toBeVisible({ timeout: UI_MS });
+    socket.send({ confirm: "match" });
+    await expect(prompt.getByTestId("pairing-prompt-approve")).toBeEnabled({ timeout: UI_MS });
+    await prompt.getByTestId("pairing-prompt-approve").click();
+    const paired = await socket.next();
+    expect(paired).toMatchObject({ paired: true, pairedAs: "owner" });
+    socket.close();
+    await expect(prompt).toBeHidden({ timeout: UI_MS });
+    const deviceId = paired.deviceId as string;
+    const port = host.port!;
+    const hostId = host.hostId!;
+    const pushKey = phonePushKey(phone, step2, clientNonce, hostId, deviceId);
+    const db = join(a.dataDir, DB_FILE);
+
+    // Signed in, no key: Settings says pushes go through the account; there is no key to remove.
+    const notifications = section.getByTestId("iphone-notifications");
+    const status = notifications.getByTestId("iphone-notifications-status");
+    await expect(status).toHaveText(copyRelayed(0), { timeout: UI_MS });
+    await expect(status).toHaveAttribute("data-relay", "true");
+    await expect(status).toHaveAttribute("data-configured", "false");
+    await expect(notifications.getByTestId("iphone-notifications-clear")).toHaveCount(0);
+    expect(query(db, `SELECT value FROM settings WHERE key = 'push.apnsKey'`)).toEqual([]);
+
+    // The phone registers its token with the Worker under the owner's account (`POST /push/devices`)
+    // and with the Mac (a production build); the Mac tells it pushes reach it.
+    issuer!.registerPushDevice("owner", WORKER_TOKEN, [hostId]);
+    const session = await remoteSession({ port, hostId, device: { deviceId, deviceKey: phone.key } });
+    let projectId: string;
+    try {
+      expect((await session.call("RegisterPush", { token: WORKER_TOKEN, env: "production" })).ok).toBe(true);
+      expect(await session.call("GetPushPrefs", {})).toEqual({ ok: true, value: { prefs: { approvals: true, turns: true, cards: true }, registered: true, configured: true } });
+      const ws = session.stream("WatchWorkspace", {});
+      projectId = ((await ws.waitFor((v) => v.length > 0, UI_MS)).at(-1) as WireWorkspace).projects[0]!.project.id;
+      ws.interrupt();
+    } finally {
+      session.close();
+    }
+    await closeSettings(a.page);
+    const reopened = await remoteSection(a.page);
+    await expect(reopened.getByTestId("iphone-notifications-status")).toHaveText(copyRelayed(1), { timeout: UI_MS });
+    await screenshot(a.page, t, "a-push-through-account");
+
+    // An approval in an ask thread: one push through the Worker, none to Apple directly.
+    const thread = await createThread(a.page, projectId, WORKER_THREAD_TITLE, { permissionMode: "ask" });
+    const turnId = await sendRpc(a.page, thread.id, TOOLS_PROMPT);
+    await expect.poll(() => issuer!.pushSends().length, { timeout: PUSH_WAIT_MS }).toBeGreaterThanOrEqual(1);
+    const asked = issuer!.pushSends()[0]!;
+    expect(asked).toMatchObject({ sub: FAKE_ACCOUNTS.owner.sub, hostId, token: WORKER_TOKEN, priority: 10 });
+    expect(asked.collapseId).toHaveLength(32);
+    const body = JSON.parse(asked.payload) as { aps: Record<string, unknown>; e: string };
+    expect(body.aps).toMatchObject({ alert: { title: "Aftermath", body: "New activity" }, "mutable-content": 1, category: "APPROVAL", "interruption-level": "time-sensitive" });
+    // The Worker and Apple see no title, command or id in clear; the phone opens the real text.
+    for (const secret of [WORKER_THREAD_TITLE, "pnpm test", thread.id]) expect(asked.payload).not.toContain(secret);
+    await expect.poll(() => storedEvents(a.dataDir, thread.id).some((e) => e.type === "approval-request"), { timeout: UI_MS }).toBe(true);
+    const requestId = storedEvents(a.dataDir, thread.id).find((e) => e.type === "approval-request")!.body.requestId as string;
+    expect(openEnvelope(pushKey, deviceId, body.e)).toMatchObject({ v: 1, kind: "approval", hostId, threadId: thread.id, threadTitle: WORKER_THREAD_TITLE, requestId });
+    expect(capturedPushes(capture)).toEqual([]);
+    expect(issuer!.pushRefusals()).toEqual([]);
+    const sentRows = query(db, `SELECT detail FROM remote_audit WHERE event = 'push' AND device_id = ?`, deviceId);
+    expect(sentRows.map((r) => (JSON.parse(String(r.detail)) as { outcome: string }).outcome)).toContain("sent");
+
+    // APNs answers the next push 410: the Worker drops the token and the Mac the phone's registration;
+    // nothing more is sent to it.
+    issuer!.queueApnsAnswer({ status: 410, reason: "Unregistered" });
+    const deny = JSON.stringify({ tag: "RespondToApproval", payload: { threadId: thread.id, requestId, decision: "deny" } });
+    expect(await rpcOnce(port, hostId, deviceId, phone.key, deny)).toEqual({ status: 200, text: JSON.stringify({ ok: true }) });
+    await waitTurnEnd(a.dataDir, thread.id, turnId);
+    await expect.poll(() => query(db, `SELECT token FROM push_registrations WHERE device_id = ?`, deviceId), { timeout: PUSH_WAIT_MS }).toEqual([]);
+    expect(issuer!.pushDevices()).toEqual([]);
+    const kinds = issuer!.pushSends().map((p) => openEnvelope(pushKey, deviceId, (JSON.parse(p.payload) as { e: string }).e).kind);
+    expect(kinds[0]).toBe("approval");
+    expect(kinds.slice(1)).toContain("approval-resolved");
+    // Give the notifier the time a push would take, then: no more sends to the dropped token.
+    await a.page.waitForTimeout(2_000);
+    const afterGone = issuer!.pushSends().length;
+    await a.page.waitForTimeout(2_000);
+    expect(issuer!.pushSends()).toHaveLength(afterGone);
+    const goneRows = query(db, `SELECT detail FROM remote_audit WHERE event = 'push' AND device_id = ?`, deviceId);
+    expect(goneRows.map((r) => (JSON.parse(String(r.detail)) as { outcome: string }).outcome)).toContain("token-gone");
+
+    // A token the Worker holds for another account: the Worker refuses (403); with no key here the
+    // push fails, the registration stays (a refusal is not a dead token), nothing reaches Apple.
+    issuer!.registerPushDevice("stranger", STRANGER_TOKEN);
+    const again = await remoteSession({ port, hostId, device: { deviceId, deviceKey: phone.key } });
+    try {
+      expect((await again.call("RegisterPush", { token: STRANGER_TOKEN, env: "production" })).ok).toBe(true);
+    } finally {
+      again.close();
+    }
+    const strangerTurn = await sendRpc(a.page, thread.id, "echo to a stranger's token");
+    await waitTurnEnd(a.dataDir, thread.id, strangerTurn);
+    await expect.poll(() => issuer!.pushRefusals(), { timeout: PUSH_WAIT_MS }).toContain(403);
+    expect(issuer!.pushSends()).toHaveLength(afterGone);
+    expect(capturedPushes(capture)).toEqual([]);
+    expect(query(db, `SELECT token FROM push_registrations WHERE device_id = ?`, deviceId)).toEqual([{ token: STRANGER_TOKEN }]);
+    await expect
+      .poll(() => query(db, `SELECT detail FROM remote_audit WHERE event = 'push' AND device_id = ?`, deviceId).map((r) => (JSON.parse(String(r.detail)) as { outcome: string }).outcome), { timeout: UI_MS })
+      .toContain("failed");
+    await screenshot(a.page, t, "a-after-worker-pushes");
+
+    // Owner mode stays whole: with a key pasted, the Worker's refusal falls back to the key, and the
+    // push goes to Apple directly (captured) for the production token the Worker would not serve.
+    await closeSettings(a.page);
+    const keyed = await remoteSection(a.page);
+    const keyForm = keyed.getByTestId("iphone-notifications");
+    const p8 = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "pem", type: "pkcs8" }).toString();
+    await keyForm.getByTestId("apns-key-id").fill(KEY_ID);
+    await keyForm.getByTestId("apns-team-id").fill(TEAM_ID);
+    await keyForm.getByTestId("apns-p8").fill(p8);
+    await keyForm.getByTestId("apns-save").click();
+    await expect(keyForm.getByTestId("iphone-notifications-status")).toHaveText(copyKeySet(1), { timeout: UI_MS });
+    await expect(keyForm.getByTestId("iphone-notifications-status")).toHaveAttribute("data-configured", "true");
+    const refusedBefore = issuer!.pushRefusals().length;
+    const keyedTurn = await sendRpc(a.page, thread.id, "echo with the owner's key");
+    await waitTurnEnd(a.dataDir, thread.id, keyedTurn);
+    await expect.poll(() => capturedPushes(capture).length, { timeout: PUSH_WAIT_MS }).toBeGreaterThanOrEqual(1);
+    expect(issuer!.pushRefusals().length).toBeGreaterThan(refusedBefore);
+    const direct = capturedPushes(capture)[0]!;
+    expect(direct.env).toBe("production");
+    expect(direct.path).toBe(`/3/device/${STRANGER_TOKEN}`);
+    expect(direct.headers).toMatchObject({ "apns-topic": APNS_TOPIC, "apns-push-type": "alert" });
+    expect(openEnvelope(pushKey, deviceId, direct.body.e).kind).toMatch(/^turn-(finished|failed)$/);
+    expect(issuer!.pushSends()).toHaveLength(afterGone);
+    await screenshot(a.page, t, "a-owner-key-fallback");
   } finally {
     rmSync(capture, { recursive: true, force: true });
   }

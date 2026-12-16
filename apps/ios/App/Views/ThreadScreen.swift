@@ -44,6 +44,9 @@ struct ThreadScreen: View {
             .onChange(of: model.view.lastSeq) {
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
+            // On the transcript only: set on the whole screen, it also replaced the composer's own
+            // identifiers (`composer-input`, `composer-send`) in the bottom inset.
+            .accessibilityIdentifier("thread-screen")
         }
         .themedScreen()
         .navigationTitle(host.thread(threadId)?.title ?? "Thread")
@@ -74,7 +77,6 @@ struct ThreadScreen: View {
         .environment(host)
         .onAppear { model.follow(host.connection) }
         .onDisappear { model.stop() }
-        .accessibilityIdentifier("thread-screen")
     }
 }
 

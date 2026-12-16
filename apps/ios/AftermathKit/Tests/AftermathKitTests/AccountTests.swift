@@ -316,6 +316,61 @@ final class AccountServiceTests: XCTestCase {
         XCTAssertEqual(worker.requests.map { $0.url!.path }, ["/directory/macs", "/token", "/directory/macs"])
     }
 
+    func testPushRegistrationSendsTheHexTokenAndPairedHostsToTheWorker() async throws {
+        let clock = Clock()
+        let worker = FakeWorker { request in
+            if request.url?.path == "/token" { return (200, tokenBody(refresh: "rt-1", id: idClaims(exp: clock.now.addingTimeInterval(600)))) }
+            XCTAssertEqual(request.httpMethod, "POST")
+            if request.value(forHTTPHeaderField: "Authorization") == "Bearer at-rt-0" { return (401, Data(#"{"error":"invalid_token"}"#.utf8)) }
+            let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+            XCTAssertEqual(body?["token"] as? String, "00ab10ff")
+            XCTAssertEqual(body?["hostIds"] as? [String], ["host-aaaa", "host-bbbb"])
+            return (200, Data(#"{"registered":true}"#.utf8))
+        }
+        let (service, _) = try make(worker, clock: clock, stored: session(now: clock.now))
+        try await service.registerPush(token: Data([0x00, 0xab, 0x10, 0xff]), hostIds: ["host-bbbb", "host-aaaa", "host-bbbb"])
+        XCTAssertEqual(worker.requests.map { $0.url!.path }, ["/push/devices", "/token", "/push/devices"])
+    }
+
+    func testPushConfirmationPostsTheSilentPushCodeAndRetriesOnceWithAFreshToken() async throws {
+        let clock = Clock()
+        let worker = FakeWorker { request in
+            if request.url?.path == "/token" { return (200, tokenBody(refresh: "rt-1", id: idClaims(exp: clock.now.addingTimeInterval(600)))) }
+            XCTAssertEqual(request.httpMethod, "POST")
+            if request.value(forHTTPHeaderField: "Authorization") == "Bearer at-rt-0" { return (401, Data(#"{"error":"invalid_token"}"#.utf8)) }
+            let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+            XCTAssertEqual(body?["token"] as? String, "00ab10ff")
+            XCTAssertEqual(body?["code"] as? String, "one-time-code-0123456789")
+            return (200, Data(#"{"verified":true}"#.utf8))
+        }
+        let (service, _) = try make(worker, clock: clock, stored: session(now: clock.now))
+        try await service.verifyPush(token: Data([0x00, 0xab, 0x10, 0xff]), code: "one-time-code-0123456789")
+        XCTAssertEqual(worker.requests.map { $0.url!.path }, ["/push/devices/verify", "/token", "/push/devices/verify"])
+    }
+
+    func testSignOutRemovesThePushTokenFromTheAccountBeforeRevoking() async throws {
+        let clock = Clock()
+        let worker = FakeWorker { _ in (204, Data()) }
+        let (service, store) = try make(worker, clock: clock, stored: session(refresh: "rt-7", now: clock.now))
+        await service.signOut(pushToken: Data([0xab, 0xcd]))
+        XCTAssertNil(store.load(issuer: testConfig.issuer))
+        XCTAssertEqual(worker.requests.map { "\($0.httpMethod ?? "GET") \($0.url!.path)" }, ["DELETE /push/devices", "POST /revoke"])
+        let removed = worker.requests[0]
+        XCTAssertEqual(removed.value(forHTTPHeaderField: "Authorization"), "Bearer at-rt-7")
+        let body = try JSONSerialization.jsonObject(with: removed.httpBody ?? Data()) as? [String: Any]
+        XCTAssertEqual(body?["token"] as? String, "abcd")
+        XCTAssertEqual(FakeWorker.form(worker.requests[1])["token"], "rt-7")
+    }
+
+    func testOnlyAWellFormedChallengeCodeIsRead() {
+        XCTAssertEqual(PushWire.challengeCode([PushWire.challengeKey: "abc-DEF_123"]), "abc-DEF_123")
+        XCTAssertNil(PushWire.challengeCode([:]))
+        XCTAssertNil(PushWire.challengeCode([PushWire.challengeKey: ""]))
+        XCTAssertNil(PushWire.challengeCode([PushWire.challengeKey: "has space"]))
+        XCTAssertNil(PushWire.challengeCode([PushWire.challengeKey: String(repeating: "a", count: 65)]))
+        XCTAssertNil(PushWire.challengeCode([PushWire.challengeKey: 42]))
+    }
+
     func testSignOutRevokesAtTheWorkerAndForgets() async throws {
         let clock = Clock()
         let worker = FakeWorker { _ in (200, Data()) }

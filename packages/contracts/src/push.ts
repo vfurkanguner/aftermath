@@ -58,7 +58,7 @@ export const PUSH_PREFS_DEFAULT: PushPrefs = { approvals: true, turns: true, car
 
 /** What the phone's settings and the host's own Settings show about push on this host. */
 export const ApnsStatus = Schema.Struct({
-  /** A key is set: the host sends. */
+  /** The owner's APNs key is set (the host sends with it). */
   configured: Schema.Boolean,
   keyId: Schema.NullOr(Schema.String),
   teamId: Schema.NullOr(Schema.String),
@@ -66,6 +66,8 @@ export const ApnsStatus = Schema.Struct({
   bundleId: Schema.String,
   /** The host's own Settings only: phones registered for push (never their tokens). */
   registered: Schema.Number,
+  /** Signed in to an account: pushes go through the account's auth Worker (no key needed here). */
+  relay: Schema.optional(Schema.Boolean),
 });
 export type ApnsStatus = typeof ApnsStatus.Type;
 
@@ -171,6 +173,8 @@ export const PUSH_COPY = {
   clear: "Remove key",
   configured: "Key {keyId} is set · {count} iPhone(s) registered",
   notConfigured: "No key: iPhones paired with this Mac get no notifications.",
+  /** Signed in, no key: pushes go through the account's auth Worker (AFT-552). */
+  relayed: "Through your Aftermath account · {count} iPhone(s) registered",
   invalidKeyId: "The Key ID is 10 letters or digits.",
   invalidTeamId: "The Team ID is 10 letters or digits.",
   invalidP8: "That is not an APNs key (.p8).",
