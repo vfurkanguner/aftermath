@@ -24,6 +24,8 @@ const SHOTS = join(import.meta.dirname, "artifacts", "ui-4-settings");
 const TABS: ReadonlyArray<readonly [SettingsTab, string]> = [
   ["general", "General"],
   ["appearance", "Appearance"],
+  // AFT-530: Settings › Chat ("Suggest next message").
+  ["chat", "Chat"],
   ["voice", "Voice"],
   ["sandbox", "Sandbox"],
   ["device", "Device"],
