@@ -121,7 +121,8 @@ final class AccountModel {
     /// Signs out here and revokes at the Worker. Macs already on this iPhone stay (each keeps this
     /// iPhone until it is removed there).
     func signOut() async {
-        await service?.signOut()
+        // The account's Macs stop reaching this phone: its token leaves the account at the Worker.
+        await service?.signOut(pushToken: PushCoordinator.shared.token)
         apply(nil)
         directory = []
         macsState = .idle
@@ -160,6 +161,12 @@ final class AccountModel {
     func registerPush(token: Data, hostIds: [String]) async {
         guard let service, signedIn else { return }
         try? await service.registerPush(token: token, hostIds: hostIds)
+    }
+
+    /// The code the Worker's silent push carried: proves this iPhone holds the token. Best effort.
+    func verifyPush(token: Data, code: String) async {
+        guard let service, signedIn else { return }
+        try? await service.verifyPush(token: token, code: code)
     }
 
     // MARK: connecting

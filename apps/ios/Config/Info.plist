@@ -8,6 +8,12 @@
 	<!-- The app's own group (its device key; older builds' hosts and push keys, moved out on launch). -->
 	<key>AftermathKeychainOwnGroup</key>
 	<string>$(AppIdentifierPrefix)co.getaftermath.ios</string>
+	<!-- AFT-552: the auth Worker's silent push carries a one-time code that proves this iPhone holds
+	     its APNs token; remote-notification lets it arrive while the app is in the background. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
 	<!-- Account sign-in (spec 2026-12-11): the auth Worker's public URL, from AFTERMATH_AUTH_URL
 	     (Config/Aftermath.xcconfig). Empty: https://auth.getaftermath.co; none: QR pairing only. -->
 	<key>AftermathAuthURL</key>

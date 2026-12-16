@@ -2,7 +2,7 @@ import { DESKTOP_CLIENT, IOS_CLIENT } from "./clients.js";
 import type { Ctx } from "./context.js";
 import { MAC_STALE_S } from "./directory.js";
 import { json } from "./http.js";
-import { apnsProviderToken, sha256Hex } from "./jose.js";
+import { apnsProviderToken, randomToken, sameString, sha256Hex } from "./jose.js";
 import { bearer, unauthorized } from "./oidc.js";
 import { contentFree } from "./push-payload.js";
 
@@ -12,6 +12,11 @@ import { contentFree } from "./push-payload.js";
  *
  * - `POST /push/devices` (the iPhone app's token): `{ token, hostIds }` registers the phone's APNs
  *   device token under the account, with the host ids it is paired to. A later call replaces them.
+ *   A new row is unconfirmed: the Worker pushes a one-time code to the token (silent,
+ *   `aftermath-push-challenge`), and answers `{ registered, verified }`.
+ * - `POST /push/devices/verify` (the iPhone app's token): `{ token, code }` confirms the row, when the
+ *   code is the one pushed for this same account's row and is under 10 minutes old. Only the phone
+ *   holding the token receives the code, so a token learned elsewhere confirms nothing.
  * - `DELETE /push/devices` (the iPhone app's token): `{ token }` removes the account's own row.
  * - `POST /push/send` (a Mac's token): `{ hostId, token, priority, collapseId?, payload }`. Sent only
  *   when the device belongs to the same account, or lists `hostId` among its paired hosts and that
@@ -19,8 +24,10 @@ import { contentFree } from "./push-payload.js";
  *   a token is registered is never told). The payload must be the Mac's APNs body and nothing else:
  *   the fixed placeholder alert and an envelope sealed to the phone's own push key (`contentFree`),
  *   so neither Apple nor the Worker reads it, and no sender can put its own words on a phone.
- *   Rows are per (token, account): an account that learned a token (every paired Mac holds it) and
- *   registers it gets its own row; it never evicts the phone's own account. The Worker signs, sends to APNs production with `apns-topic` `co.getaftermath.ios`, and
+ *   Only confirmed rows count. Rows are per (token, account): an account that learned a token
+ *   (every paired Mac holds it) and registers it gets its own row, which stays unconfirmed (the
+ *   code goes to the phone, not to it); it never evicts the phone's own account. The Worker signs,
+ *   sends to APNs production with `apns-topic` `co.getaftermath.ios`, and
  *   answers Apple's status and reason. A dead token (410, `BadDeviceToken`, `Unregistered`) is
  *   deleted here.
  *
@@ -43,6 +50,13 @@ const HOST_ID = /^[A-Za-z0-9_-]{8,128}$/;
 const COLLAPSE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** APNs answers that mean the token will never work again. */
 const GONE_REASONS = new Set(["BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic"]);
+/** A registration's one-time code is good for this long after it was pushed. */
+export const CHALLENGE_TTL_S = 10 * 60;
+/** A row's code is pushed again only after this long (a re-registration in between reuses it). */
+export const CHALLENGE_RESEND_S = 60;
+/** The silent push's key for the code (the app answers `POST /push/devices/verify`). */
+export const CHALLENGE_KEY = "aftermath-push-challenge";
+const CODE = /^[A-Za-z0-9_-]{16,64}$/;
 
 const bad = (message: string): Response => json(400, { error: "invalid_request", error_description: message });
 const forbidden = (message: string): Response => json(403, { error: "forbidden", error_description: message });
@@ -94,7 +108,53 @@ export const registerDevice = async (ctx: Ctx): Promise<Response> => {
     )
     .bind(hash, token.toLowerCase(), who.sub, JSON.stringify([...new Set(hosts)]), ctx.nowS, ctx.nowS)
     .run();
-  return json(200, { registered: true });
+  const row = await db
+    .prepare("SELECT verified_at, challenge_sent_at FROM push_devices WHERE token_hash = ? AND account_id = ?")
+    .bind(hash, who.sub)
+    .first<{ verified_at: number | null; challenge_sent_at: number | null }>();
+  if (row?.verified_at != null) return json(200, { registered: true, verified: true });
+  // Not proven yet: a one-time code goes to the token by silent push; only the phone that holds the
+  // token gets it, and the row counts once this same account posts it back (`/push/devices/verify`).
+  // A token learned elsewhere (every paired Mac holds it) therefore never lets another account push.
+  if (row?.challenge_sent_at != null && ctx.nowS - row.challenge_sent_at < CHALLENGE_RESEND_S) return json(200, { registered: true, verified: false });
+  if (await limited(ctx.env.PUSH_DEVICE_LIMITER, `push-device:${hash}`)) return tooMany();
+  const code = randomToken(24);
+  const sent = await deliver(ctx, token.toLowerCase(), { pushType: "background", priority: 5 }, JSON.stringify({ aps: { "content-available": 1 }, [CHALLENGE_KEY]: code }));
+  if (sent === "unavailable") return json(200, { registered: true, verified: false });
+  if (sent === "unreachable") return json(502, { error: "apns_unreachable" });
+  if (sent.gone) {
+    await db.prepare("DELETE FROM push_devices WHERE token_hash = ?").bind(hash).run();
+    return json(410, { error: "token_gone" });
+  }
+  await db
+    .prepare("UPDATE push_devices SET challenge_hash = ?, challenge_sent_at = ? WHERE token_hash = ? AND account_id = ?")
+    .bind(await sha256Hex(code), ctx.nowS, hash, who.sub)
+    .run();
+  return json(200, { registered: true, verified: false });
+};
+
+/** `POST /push/devices/verify` (the iPhone app's token): `{ token, code }`, the code its silent push carried. */
+export const verifyDevice = async (ctx: Ctx): Promise<Response> => {
+  const who = await bearer(ctx);
+  if (who === null) return unauthorized();
+  if (who.clientId !== IOS_CLIENT) return forbidden("only the iPhone app confirms a device");
+  if (await limited(ctx.env.PUSH_ACCOUNT_LIMITER, `push-register:${who.sub}`)) return tooMany();
+  const body = await bodyOf(ctx);
+  if (body instanceof Response) return body;
+  const { token, code } = body;
+  if (typeof token !== "string" || !TOKEN.test(token)) return bad("token must be the APNs device token (hex)");
+  if (typeof code !== "string" || !CODE.test(code)) return bad("code is malformed");
+  const hash = await tokenHash(token);
+  const row = await ctx.env.DB.prepare("SELECT verified_at, challenge_hash, challenge_sent_at FROM push_devices WHERE token_hash = ? AND account_id = ?")
+    .bind(hash, who.sub)
+    .first<{ verified_at: number | null; challenge_hash: string | null; challenge_sent_at: number | null }>();
+  if (row?.verified_at != null) return json(200, { verified: true });
+  const fresh = row?.challenge_sent_at != null && ctx.nowS - row.challenge_sent_at <= CHALLENGE_TTL_S;
+  if (row === null || row.challenge_hash === null || !fresh || !sameString(row.challenge_hash, await sha256Hex(code))) return forbidden("this code does not confirm this account's device");
+  await ctx.env.DB.prepare("UPDATE push_devices SET verified_at = ?, challenge_hash = NULL, challenge_sent_at = NULL WHERE token_hash = ? AND account_id = ?")
+    .bind(ctx.nowS, hash, who.sub)
+    .run();
+  return json(200, { verified: true });
 };
 
 export const unregisterDevice = async (ctx: Ctx): Promise<Response> => {
@@ -116,6 +176,53 @@ const providerToken = async (apns: { teamId: string; keyId: string; privateKey: 
   const token = await apnsProviderToken(apns, nowS);
   provider = { for: id, token, at: nowS };
   return token;
+};
+
+type Delivered = { status: number; reason: string | undefined; gone: boolean } | "unavailable" | "unreachable";
+
+/** One request to APNs production, signed with the Worker's key. "unavailable": no key set up. */
+const deliver = async (
+  ctx: Ctx,
+  token: string,
+  opts: { pushType: "alert" | "background"; priority: 5 | 10; collapseId?: string | undefined },
+  payload: string,
+): Promise<Delivered> => {
+  const { APNS_PRIVATE_KEY: privateKey, APNS_KEY_ID: keyId, APNS_TEAM_ID: teamId } = ctx.env;
+  if (!apnsConfigured(ctx)) return "unavailable";
+  let auth: string;
+  try {
+    auth = await providerToken({ teamId: teamId!.trim(), keyId: keyId!.trim(), privateKey: privateKey! }, ctx.nowS);
+  } catch {
+    return "unavailable";
+  }
+  let status = 0;
+  let reason: string | undefined;
+  try {
+    const answer = await ctx.fetch(`${APNS_PRODUCTION}/3/device/${token}`, {
+      method: "POST",
+      headers: {
+        authorization: `bearer ${auth}`,
+        "content-type": "application/json",
+        "apns-topic": ctx.env.APNS_TOPIC?.trim() || APNS_TOPIC_DEFAULT,
+        "apns-push-type": opts.pushType,
+        "apns-priority": String(opts.priority),
+        ...(opts.collapseId === undefined ? {} : { "apns-collapse-id": opts.collapseId }),
+      },
+      body: payload,
+    });
+    status = answer.status;
+    const parsed = (await answer.json().catch(() => null)) as { reason?: unknown } | null;
+    reason = typeof parsed?.reason === "string" ? parsed.reason : undefined;
+  } catch {
+    return "unreachable";
+  }
+  if (status === 403 && reason === "ExpiredProviderToken") provider = undefined;
+  return { status, reason, gone: status === 410 || (status === 400 && GONE_REASONS.has(reason ?? "")) };
+};
+
+const apnsConfigured = (ctx: Ctx): boolean => {
+  const { APNS_PRIVATE_KEY: privateKey, APNS_KEY_ID: keyId, APNS_TEAM_ID: teamId } = ctx.env;
+  return [privateKey, keyId, teamId].every((v) => v !== undefined && v.trim() !== "");
 };
 
 interface DeviceRow {
@@ -143,10 +250,7 @@ export const sendPush = async (ctx: Ctx): Promise<Response> => {
   const who = await bearer(ctx);
   if (who === null) return unauthorized();
   if (who.clientId !== DESKTOP_CLIENT) return forbidden("only a Mac sends pushes");
-  const { APNS_PRIVATE_KEY: privateKey, APNS_KEY_ID: keyId, APNS_TEAM_ID: teamId } = ctx.env;
-  if (privateKey === undefined || privateKey.trim() === "" || keyId === undefined || keyId.trim() === "" || teamId === undefined || teamId.trim() === "") {
-    return json(503, { error: "push_unavailable" });
-  }
+  if (!apnsConfigured(ctx)) return json(503, { error: "push_unavailable" });
   const body = await bodyOf(ctx);
   if (body instanceof Response) return body;
   const { hostId, token, priority, collapseId, payload } = body;
@@ -159,43 +263,19 @@ export const sendPush = async (ctx: Ctx): Promise<Response> => {
 
   if (await limited(ctx.env.PUSH_ACCOUNT_LIMITER, `push:${who.sub}`)) return tooMany();
   const hash = await tokenHash(token);
-  const { results: rows } = await ctx.env.DB.prepare("SELECT token_hash, token, account_id, host_ids_json FROM push_devices WHERE token_hash = ?").bind(hash).all<DeviceRow>();
+  // Only rows the phone proved it holds the token for (`verified_at`): a learned token is useless.
+  const { results: rows } = await ctx.env.DB.prepare("SELECT token_hash, token, account_id, host_ids_json FROM push_devices WHERE token_hash = ? AND verified_at IS NOT NULL")
+    .bind(hash)
+    .all<DeviceRow>();
   let device: DeviceRow | undefined;
   for (const row of rows) if (device === undefined && (await mayNotify(ctx, who.sub, hostId, row))) device = row;
   if (device === undefined) return forbidden("this device is not this account's");
   if (await limited(ctx.env.PUSH_DEVICE_LIMITER, `push-device:${hash}`)) return tooMany();
 
-  const apns = { teamId: teamId.trim(), keyId: keyId.trim(), privateKey };
-  let auth: string;
-  try {
-    auth = await providerToken(apns, ctx.nowS);
-  } catch {
-    return json(503, { error: "push_unavailable" });
-  }
-  let status = 0;
-  let reason: string | undefined;
-  try {
-    const answer = await ctx.fetch(`${APNS_PRODUCTION}/3/device/${device.token}`, {
-      method: "POST",
-      headers: {
-        authorization: `bearer ${auth}`,
-        "content-type": "application/json",
-        "apns-topic": ctx.env.APNS_TOPIC?.trim() || APNS_TOPIC_DEFAULT,
-        "apns-push-type": "alert",
-        "apns-priority": String(priority ?? 10),
-        ...(typeof collapseId === "string" ? { "apns-collapse-id": collapseId } : {}),
-      },
-      body: payload,
-    });
-    status = answer.status;
-    const parsed = (await answer.json().catch(() => null)) as { reason?: unknown } | null;
-    reason = typeof parsed?.reason === "string" ? parsed.reason : undefined;
-  } catch {
-    return json(502, { error: "apns_unreachable" });
-  }
-  if (status === 403 && reason === "ExpiredProviderToken") provider = undefined;
-  const gone = status === 410 || (status === 400 && GONE_REASONS.has(reason ?? ""));
+  const sent = await deliver(ctx, device.token, { pushType: "alert", priority: priority === 5 ? 5 : 10, collapseId: typeof collapseId === "string" ? collapseId : undefined }, payload);
+  if (sent === "unavailable") return json(503, { error: "push_unavailable" });
+  if (sent === "unreachable") return json(502, { error: "apns_unreachable" });
   // Dead for Apple is dead for every account that registered it.
-  if (gone) await ctx.env.DB.prepare("DELETE FROM push_devices WHERE token_hash = ?").bind(hash).run();
-  return json(200, { status: gone ? 410 : status, ...(reason === undefined ? {} : { reason }) });
+  if (sent.gone) await ctx.env.DB.prepare("DELETE FROM push_devices WHERE token_hash = ?").bind(hash).run();
+  return json(200, { status: sent.gone ? 410 : sent.status, ...(sent.reason === undefined ? {} : { reason: sent.reason }) });
 };

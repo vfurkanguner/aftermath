@@ -119,8 +119,8 @@ export type FakeIssuer = {
   /** Every `remote` the app looked up with `GET /cloud/boards?remote=…`, in order. */
   boardLookups(): string[];
   /**
-   * Push through the Worker (AFT-552): `account`'s phone registered `token` (as `POST /push/devices`
-   * does), paired to `hostIds`. `/push/send` then relays to it like the real Worker: same account,
+   * Push through the Worker (AFT-552): `account`'s phone registered `token` and confirmed it (as
+   * `POST /push/devices` then `/push/devices/verify` with the silent push's code do), paired to `hostIds`. `/push/send` then relays to it like the real Worker: same account,
    * or a paired host of the sender's own; the real Worker's `contentFree` check on the payload.
    */
   registerPushDevice(account: FakeAccountName, token: string, hostIds?: readonly string[]): void;

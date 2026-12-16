@@ -25,6 +25,7 @@ else. Observability is off and the code never logs.
 | `PUT /directory/macs/<hostId>` | `{ "name", "noisePub", "routes": [...] }`. A host id belongs to the account that first wrote it; another account gets 403 until the row has gone 30 days unrefreshed. |
 | `DELETE /directory/macs/<hostId>` | Removes the account's own row (404 otherwise). |
 | `POST /push/devices` | iPhone app token only. `{ "token": "<APNs hex>", "hostIds": [...] }`: registers the phone's APNs device token under the account with the hosts it is paired to (a later call replaces them). |
+| `POST /push/devices/verify` | iPhone app token only. `{ "token", "code" }`: confirms the account's row with the one-time code the Worker pushed to the token (silent push, key `aftermath-push-challenge`, valid 10 minutes). Only confirmed rows can be pushed to. |
 | `DELETE /push/devices` | iPhone app token only. `{ "token" }`: removes the account's own row (404 otherwise). |
 | `POST /push/send` | Desktop app token only. `{ "hostId", "token", "priority": 5\|10, "collapseId"?, "payload": "<APNs JSON body: placeholder alert + sealed e>" }`. Sent when the device is the same account's, or lists `hostId` among its paired hosts and that host is the sender's own Mac; anything else (an unknown token too) is 403. The Worker signs with the one APNs key and sends to APNs production (`apns-topic` `co.getaftermath.ios`), answering `{ "status", "reason"? }` from Apple. A 410 (or `BadDeviceToken`, `Unregistered`) deletes the token and answers 410. Rate limited per account and per device (429). |
 
@@ -36,9 +37,12 @@ to the phone's own push key, so neither the Worker nor Apple reads what it says.
 payloads are never logged; tokens not registered again for 90 days are deleted by the daily cleanup.
 The Worker enforces this: it relays only that placeholder alert (`aps.alert` exactly "Aftermath" /
 "New activity" or "Answered", categories `APPROVAL`/`TURN`) and the sealed `e`, nothing else. A
-device token is no secret (every Mac a phone pairs with holds it), so registrations are one row per
+device token is no secret (every Mac a phone pairs with holds it), so a registration proves
+possession: the Worker pushes a one-time code to the token by silent push, and the row counts only
+once the same account posts that code back (`/push/devices/verify`). Registrations are one row per
 (token, account): an account that registers a token it learned gets its own row, never the phone's
-own account's, and can reach that phone only with the placeholder, at the per-device rate limit.
+own account's, and that row stays unconfirmed (the code goes to the phone, not to it), so it can
+push nothing.
 Owner mode stays in the app: a headless server not signed in uses a key pasted in its Settings.
 
 ### Clients

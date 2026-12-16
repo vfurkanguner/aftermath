@@ -11,6 +11,12 @@ CREATE TABLE push_devices (
   host_ids_json TEXT NOT NULL DEFAULT '[]',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
+  -- Proof that this account's phone holds the token: the Worker pushes a one-time code (silent) to
+  -- the token, and the row counts only once the same account posts the code back. Until then no
+  -- Mac can push through it. Only the code's SHA-256 is kept.
+  verified_at INTEGER,
+  challenge_hash TEXT,
+  challenge_sent_at INTEGER,
   PRIMARY KEY (token_hash, account_id)
 );
 CREATE INDEX push_devices_account ON push_devices(account_id);

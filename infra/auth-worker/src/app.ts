@@ -12,7 +12,7 @@ import { emailConfirm, emailForm, emailPage, emailStart, emailVerify } from "./e
 import type { Env } from "./env.js";
 import { clientIp, json, notFound, page } from "./http.js";
 import { signingKeys } from "./jose.js";
-import { PUSH_DEVICE_STALE_S, registerDevice, sendPush, unregisterDevice } from "./push.js";
+import { PUSH_DEVICE_STALE_S, registerDevice, sendPush, unregisterDevice, verifyDevice } from "./push.js";
 import { authorize, discovery, hostToken, jwks, revoke, token, userinfo } from "./oidc.js";
 import { appleCallback, googleCallback, nativeApple, start, startWeb } from "./providers.js";
 
@@ -79,6 +79,7 @@ const route = async (ctx: Ctx): Promise<Response> => {
 
   if (pathname === "/push/devices" && method === "POST") return registerDevice(ctx);
   if (pathname === "/push/devices" && method === "DELETE") return unregisterDevice(ctx);
+  if (pathname === "/push/devices/verify" && method === "POST") return verifyDevice(ctx);
   if (pathname === "/push/send" && method === "POST") return sendPush(ctx);
 
   if (pathname === "/directory/macs" && get) return listMacs(ctx);

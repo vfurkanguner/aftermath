@@ -60,6 +60,9 @@ final class AppModel {
             for host in self?.hosts ?? [] { host.registerPush(token: token) }
             self?.registerPushWithAccount()
         }
+        push.onChallenge = { [weak self] token, code in
+            await self?.account.verifyPush(token: token, code: code)
+        }
         push.onOpenThread = { [weak self] hostId, threadId in self?.show(thread: OpenThread(hostId: hostId, threadId: threadId)) }
         if let pending = push.takePendingOpen() { show(thread: OpenThread(hostId: pending.hostId, threadId: pending.threadId)) }
         if !hosts.isEmpty { push.requestPermission() }
