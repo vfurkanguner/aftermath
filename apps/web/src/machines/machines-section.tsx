@@ -15,6 +15,7 @@ import { AddDeviceDialog } from "@/remote/add-device-dialog";
 import type { DevicePath } from "@/remote/add-device-model";
 import { agentAuthLine } from "@/settings/agent-account-section";
 import { RowNote } from "@/settings/row-note";
+import { SshHostsSection } from "./ssh-hosts-section";
 import { canRemoveCloud, cloudFailureText, limitNotices, limitText, machineSubtitle, parseLimit, primaryAction, routeText, stageTone, stateBadge, usageTotals } from "./machine-words";
 
 /*
@@ -214,6 +215,8 @@ export function MachinesSection() {
         })
       )}
       {machines?.some((m) => m.kind === "cloud") ? <CloudUsageSection /> : null}
+      {/* AFT-525: the SSH hosts this Mac knows; a connected one is also a machine above. */}
+      <SshHostsSection />
       {machines !== null && machines.every((m) => m.kind === "this-mac") ? (
         // UI 9: only this Mac so far: the machines illustration and the way to add one.
         <EmptyState

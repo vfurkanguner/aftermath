@@ -148,7 +148,8 @@ export const serverEnvOf = (s: CliSettings, base: NodeJS.ProcessEnv): NodeJS.Pro
   const env: NodeJS.ProcessEnv = { ...base };
   // Never handed on: the token is read from the secrets folder by the entry itself.
   delete env.AFTERMATH_TOKEN;
-  for (const key of Object.keys(env)) if (key.startsWith("AFTERMATH_DIRECT_")) delete env[key];
+  // The endpoint comes from the settings; only its loopback bind (an SSH-tunnelled server, AFT-525) passes.
+  for (const key of Object.keys(env)) if (key.startsWith("AFTERMATH_DIRECT_") && key !== "AFTERMATH_DIRECT_HOST") delete env[key];
   env.AFTERMATH_DATA_DIR = s.dataDir;
   env.AFTERMATH_PORT = String(s.port);
   env.NODE_ENV = "production";

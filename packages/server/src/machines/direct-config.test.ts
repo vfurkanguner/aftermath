@@ -15,6 +15,10 @@ describe("the direct endpoint's environment", () => {
     const { direct } = directConfigOf({ AFTERMATH_DIRECT_PORT: "8443", AFTERMATH_DIRECT_PUBLIC: "[2001:db8::1]:9443", AFTERMATH_MACHINE_KIND: "cloud", AFTERMATH_DIRECT_TRUST_PROXY: "1" });
     expect(direct).toMatchObject({ publicAddress: "2001:db8::1", publicPort: 9443, machineKind: "cloud", trustProxy: true });
   });
+  test("AFTERMATH_DIRECT_HOST binds the endpoint to loopback only (the SSH-tunnelled server)", () => {
+    expect(directConfigOf({ AFTERMATH_DIRECT_PORT: "8443", AFTERMATH_DIRECT_PUBLIC: "127.0.0.1:8443", AFTERMATH_DIRECT_HOST: "127.0.0.1" }).direct?.host).toBe("127.0.0.1");
+    expect(directConfigOf({ AFTERMATH_DIRECT_PORT: "8443", AFTERMATH_DIRECT_PUBLIC: "x", AFTERMATH_DIRECT_HOST: "10.0.0.5" }).problem).toContain("AFTERMATH_DIRECT_HOST");
+  });
   test("wrong values name the variable and leave the endpoint off", () => {
     expect(directConfigOf({ AFTERMATH_DIRECT_PORT: "99999" }).problem).toContain("AFTERMATH_DIRECT_PORT");
     expect(directConfigOf({ AFTERMATH_DIRECT_PORT: "8443" }).problem).toContain("AFTERMATH_DIRECT_PUBLIC");
