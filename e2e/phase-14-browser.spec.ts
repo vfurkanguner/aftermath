@@ -379,6 +379,8 @@ test("browser-open-reveals-panel", async () => {
   const hint = page.getByTestId("side-reveal-hint");
   // The owner's own toggle names the agent's chat, so they know to look.
   await expect(hint).toHaveText("Agent opened Browser in Browser reveal", { timeout: UI_MS });
+  await expect(hint).toHaveAttribute("data-chat", thread.id);
+  await expect(hint).toHaveAttribute("data-kind", "browser");
   await openThreadPanel(page, thread);
   await expect(hint).toHaveText("Agent opened Browser", { timeout: UI_MS });
   await screenshot(page, "browser-open-reveals-panel", "hint");
