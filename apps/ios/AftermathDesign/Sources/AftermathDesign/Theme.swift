@@ -130,6 +130,11 @@ public enum Theme {
         public static let tile: CGFloat = 38
         /// A grouped list's row, at least.
         public static let row: CGFloat = 52
+        /// A thread row (Calm `.ios-row`): at least 56 pt tall, 10 pt in from top and bottom, with a
+        /// 14 pt column for its status mark (spinner or dot).
+        public static let threadRow: CGFloat = 56
+        public static let threadRowInset: CGFloat = 10
+        public static let statusMark: CGFloat = 14
         /// The switch: its track and its knob (2 pt in from the track's edge).
         public static let switchTrack = CGSize(width: 50, height: 30)
         public static let switchKnob: CGFloat = 26
