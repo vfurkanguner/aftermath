@@ -594,7 +594,7 @@ test("ios-sim-attach-pdf", async () => {
   await phone.passed();
 
   type MadeThread = { id: string; title: string };
-  const made = ((await workspace(a.page)).projects.flatMap((p) => p.threads) as unknown as MadeThread[]).find((x) => x.title === ATTACH_TEXT);
+  const made = ((await workspace(a.page)).projects.flatMap((p) => p.threads) as unknown as MadeThread[]).find((x) => asTyped(x.title) === ATTACH_TEXT);
   expect(made, "the phone's new chat is in the host's workspace").toBeDefined();
   const userMessages = storedEvents(a.dataDir, made!.id).filter((e) => e.type === "user-message");
   expect(userMessages).toHaveLength(1);
