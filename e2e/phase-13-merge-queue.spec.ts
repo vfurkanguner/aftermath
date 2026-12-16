@@ -391,9 +391,15 @@ function commitOnTarget(repo: string, name: string, content: string, message: st
 }
 
 /** The card seeded, queued and merged by the boot pass; the merge commit. */
-async function mergedCard(title: string, slug: string): Promise<{ e: P13Env; s: Seeded; merged: string; repo: string }> {
+async function mergedCard(
+  title: string,
+  slug: string,
+): Promise<{ e: P13Env; s: Seeded; merged: string; repo: string; key: string }> {
   let e = await setupP13(tr, QUEUE_ON);
   const card = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
+  // The card's key (PTU-1): the merge commit's subject carries it (migration 0081).
+  const key = (card as typeof card & { key?: string }).key ?? "";
+  expect(key).not.toBe("");
   await closeP13(tr, e);
   const s = seedQueuedCard(e, card.id, slug, { "src/feature.ts": "export const feature = 1;\n" });
   e = await relaunchP13(tr, e);
@@ -401,13 +407,13 @@ async function mergedCard(title: string, slug: string): Promise<{ e: P13Env; s: 
     .poll(async () => (await mergeOf(e.page, e.projectId)).get(title)?.state ?? null, { timeout: MERGE_MS, ...POLL })
     .toBe("merged");
   const merged = (await mergeOf(e.page, e.projectId)).get(title)!.mergedSha!;
-  return { e, s, merged, repo: realpathSync(e.repo) };
+  return { e, s, merged, repo: realpathSync(e.repo), key };
 }
 
 test("merge-queue-revert-lands-a-revert-commit-and-opens-a-fix-card", async () => {
   test.setTimeout(180_000);
   const title = "merge revert card";
-  const { e, s, merged, repo } = await mergedCard(title, "merge-revert");
+  const { e, s, merged, repo, key } = await mergedCard(title, "merge-revert");
   expect(git(repo, "rev-parse", "HEAD")).toBe(merged);
   // A later commit elsewhere on the target: the revert goes on top of it.
   const later = commitOnTarget(repo, "src/later.ts", "export const later = 1;\n", "later work");
@@ -422,7 +428,7 @@ test("merge-queue-revert-lands-a-revert-commit-and-opens-a-fix-card", async () =
   const head = git(repo, "rev-parse", "HEAD");
   expect(result.revertSha).toBe(head);
   expect(git(repo, "rev-list", "--parents", "-n", "1", head).split(" ").slice(1)).toEqual([later]);
-  expect(git(repo, "log", "-1", "--format=%s")).toBe(`Revert "Merge ${s.branch}: ${title}"`);
+  expect(git(repo, "log", "-1", "--format=%s")).toBe(`Revert "Merge ${s.branch}: ${key} ${title}"`);
   expect(git(repo, "symbolic-ref", "--short", "HEAD")).toBe(s.target);
   expect(existsSync(join(repo, "src/feature.ts"))).toBe(false);
   expect(readFileSync(join(repo, "src/later.ts"), "utf8")).toBe("export const later = 1;\n");
