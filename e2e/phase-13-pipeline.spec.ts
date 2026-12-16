@@ -182,6 +182,11 @@ test("pipeline-preset-reaches-run", async () => {
   expect(resetAppend).toContain("by design, not problems to report");
   expect(resetAppend).toContain("/bin/ps");
   expect(resetAppend).toContain("board_run_e2e");
+  // AFT-542: and the iOS Simulator build (board_run_e2e runs it), the read-denied data dir, and
+  // where the server's log is instead.
+  expect(resetAppend).toContain("the iOS Simulator is out of reach");
+  expect(resetAppend).toContain("~/Library/Application Support/Aftermath");
+  expect(resetAppend).toContain("~/Library/Logs/Aftermath/server.log");
 
   // A chat turn off any card thread gets no preset.
   const chat = await createThread(e.page, e.projectId, "plain chat");
@@ -284,6 +289,13 @@ test("pipeline-review-reads-only", async () => {
   expect(reviewEcho.sdkMcp?.["aftermath-board"]).toEqual(["board_report_problem", "board_comment"]);
   const presets = await getPresets(e.page, e.projectId);
   expect(reviewEcho.systemAppend).toBe(presets.defaults.review);
+  // AFT-542: the review's fixed instructions name the sandbox's by-design limits (the iOS Simulator
+  // build is the Test stage's), so a review stops reporting them as problems.
+  const reviewPrompt = prompts(e, d.review!.threadId!)[0] ?? "";
+  expect(reviewPrompt).toContain("by design, not problems to report");
+  expect(reviewPrompt).toContain("the iOS Simulator is out of reach");
+  expect(reviewPrompt).toContain("the Test stage runs those after the review");
+  expect(reviewPrompt).toContain("~/Library/Logs/Aftermath/server.log");
   // The implementer's own turn on the card's thread is never restricted.
   const implementEcho = echoOf(e, d.card.threadId!);
   expect(implementEcho.disallowedTools).toBeNull();
