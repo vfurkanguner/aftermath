@@ -23,6 +23,7 @@ test.afterEach(async () => {
 const TAB_SECTIONS: ReadonlyArray<readonly [SettingsTab, string]> = [
   ["general", "settings-notifications"],
   ["appearance", "settings-appearance"],
+  ["chat", "settings-chat"],
   ["voice", "settings-dictation"],
   ["sandbox", "settings-sandbox"],
   ["device", "settings-device"],

@@ -1,0 +1,25 @@
+/*
+ * The card sandbox's limits that are by design, told to every implement and review run so they are
+ * not reported as Harness problems (`board_report_problem`).
+ *
+ * Harness 2026-12-14: setuid tools and the app/Electron kept being reported. AFT-542 (2026-12-16):
+ * a review tried the iPhone app's simulator build (`xcodebuild -sdk iphonesimulator` needs
+ * CoreSimulator's XPC services, which the seatbelt does not reach, and opening them would let a
+ * sandboxed command run outside it), and a card looked for the server log and the board's database
+ * in the app's data dir, which is read denied whole (it holds credentials, R9-1). The server's log
+ * lives outside it since AFT-524, and the board's state is the board tools' to answer.
+ */
+
+/** What cannot run in the sandbox, by design. */
+const CANNOT_RUN =
+  "setuid tools such as /bin/ps cannot run (tests that need them skip themselves here: name the skipped ones in your summary); the app or Electron cannot launch; and the iOS Simulator is out of reach (xcodebuild for a simulator, simctl, the iPhone app's e2e)";
+
+/** What cannot be read, by design, and where the same facts are instead. */
+const CANNOT_READ =
+  "The app's data dir (~/Library/Application Support/Aftermath: the board's database, settings and accounts) cannot be read; the server's log is ~/Library/Logs/Aftermath/server.log, and the board's state comes from the board tools (board_card_status, board_slots).";
+
+/** The implement run's paragraph: `board_run_e2e` runs what cannot run here. */
+export const IMPLEMENT_SANDBOX_LIMITS = `These sandbox limits are by design, not problems to report: ${CANNOT_RUN}. Use board_run_e2e to run the e2e tests and checks your change affects outside the sandbox (the simulator build and swift test for apps/ios changes included). ${CANNOT_READ}`;
+
+/** The review run's paragraph: it has no `board_run_e2e`; the Test stage runs those after review. */
+export const REVIEW_SANDBOX_LIMITS = `These sandbox limits are by design, not problems to report: ${CANNOT_RUN}; the Test stage runs those after the review, so judge that part from the code. ${CANNOT_READ}`;

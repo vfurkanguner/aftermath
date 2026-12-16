@@ -20,6 +20,7 @@ import {
 } from "@aftermath/contracts";
 import type {
   AgentAdapter,
+  AgentBackgroundListener,
   AgentEvent,
   AgentInfo,
   TurnContext,
@@ -538,7 +539,15 @@ export interface ScriptedAdapterOptions {
    * info, so a Codex chat or card replays the same fixtures as a Claude one.
    */
   readonly info?: AgentInfo;
+  /**
+   * AFT-530: whether the agent stood in for makes suggested next messages (default true). False
+   * for one without a clean way to (Antigravity): a fixture's `suggestion` is then never reported.
+   */
+  readonly suggests?: boolean;
 }
+
+/** AFT-530: how long after a scripted turn completed its fixture's suggestion is reported. */
+export const SCRIPTED_SUGGESTION_DELAY_MS = 400;
 
 const NOW_PLACEHOLDER = /^\{\{now([+-]\d+)(s|ms)\}\}$/;
 const NEW_SESSION_SUFFIX = "-new";
@@ -573,6 +582,19 @@ const fillFrames = (
 
 export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOptions = {}): AgentAdapter => {
   const running = new Map<string, Deferred.Deferred<void>>();
+  let background: AgentBackgroundListener | undefined;
+  /** AFT-530: reports the fixture's suggestion once the turn's terminal has been stored. */
+  const suggestAfter = (ctx: TurnContext, suggestion: string | undefined): void => {
+    if (suggestion === undefined || ctx.suggestNext !== true || opts.suggests === false) return;
+    const timer = setTimeout(() => {
+      try {
+        background?.suggestion?.(ctx.threadId, ctx.turnId, suggestion);
+      } catch {
+        // A failing listener never fails anything.
+      }
+    }, SCRIPTED_SUGGESTION_DELAY_MS);
+    timer.unref?.();
+  };
 
   /** C1 §2: the `once` keys of `fail` steps that already failed a turn (they pass from then on). */
   const failedOnce = new Set<string>();
@@ -934,6 +956,12 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
           Stream.concat(steps),
           Stream.concat(tail),
           Stream.takeUntil((event) => event.type === "turn-failed"),
+          // AFT-530: only a turn that completed (a stop interrupts before this; a failure is seen).
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type === "turn-completed") suggestAfter(ctx, fixture.suggestion);
+            }),
+          ),
           Stream.interruptWhen(Deferred.await(stop)),
           Stream.ensuring(done),
         );
@@ -995,5 +1023,15 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
       };
     }));
 
-  return { info: opts.info ?? info, startTurn, interrupt, accountRecipe, draftText, planUsage };
+  return {
+    info: opts.info ?? info,
+    startTurn,
+    interrupt,
+    accountRecipe,
+    draftText,
+    planUsage,
+    onBackground: (listener) => {
+      background = listener;
+    },
+  };
 };

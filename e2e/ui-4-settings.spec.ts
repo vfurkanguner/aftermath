@@ -24,6 +24,8 @@ const SHOTS = join(import.meta.dirname, "artifacts", "ui-4-settings");
 const TABS: ReadonlyArray<readonly [SettingsTab, string]> = [
   ["general", "General"],
   ["appearance", "Appearance"],
+  // AFT-530: Settings › Chat ("Suggest next message").
+  ["chat", "Chat"],
   ["voice", "Voice"],
   ["sandbox", "Sandbox"],
   ["device", "Device"],
@@ -145,7 +147,7 @@ test("ui4-settings-primitives", async () => {
     await page.screenshot({ path: join(SHOTS, `${id}.png`) });
   }
   // The tabs this run can fill have rows (the others need a host or a project).
-  for (const id of ["general", "voice", "sandbox", "device", "browser", "computer", "sessionSearch"] as const) expect(counts[id]!.rows, id).toBeGreaterThan(0);
+  for (const id of ["general", "chat", "voice", "sandbox", "device", "browser", "computer", "sessionSearch"] as const) expect(counts[id]!.rows, id).toBeGreaterThan(0);
   await closeSettings(page);
 });
 

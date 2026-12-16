@@ -21,6 +21,7 @@ import {
   type AccountRecipe,
   AgentError,
   type AgentAdapter,
+  type AgentBackgroundListener,
   type AgentEvent,
   type AgentInfo,
   DEFAULT_MODEL_ID,
@@ -62,6 +63,7 @@ import {
 import { RpcClient, RpcError, stdioTransport, type Transport } from "./rpc.js";
 import { aftermathUpstreams, type BridgeUpstream, type FetchLike, type StdioSpawner, type UpstreamChildHooks } from "./mcp-proxy.js";
 import { startToolBridge, type ToolBridge } from "./tool-bridge.js";
+import { pickSmallModel, runSuggestion, type SideCall, suggestionThreadParams, suggestPrompt } from "./suggest.js";
 
 export * from "./map.js";
 export * from "./protocol.js";
@@ -253,6 +255,8 @@ export const CODEX_MISSING_MESSAGE = "The Codex CLI is not installed (install it
 
 interface Session {
   readonly client: RpcClient;
+  /** AFT-530: the suggestion call running on this child, if any; it hears its own thread only. */
+  side: SideCall | null;
   readonly accountId: string;
   readonly envKey: string;
   codexThreadId: string | null;
@@ -390,6 +394,13 @@ const mcpConfig = (bridged: Record<string, unknown>, disabled: ReadonlyArray<str
 export const restrictedTurn = (ctx: Pick<TurnContext, "cardTurn" | "forceAsk">): boolean =>
   ctx.cardTurn === true || ctx.forceAsk === true;
 
+/**
+ * AFT-530 (review finding): a Codex chat gets a suggested next message only on an owner's own,
+ * unsandboxed turn; never a sandboxed, card, review or non-owner one.
+ */
+export const suggestionAllowed = (ctx: Pick<TurnContext, "suggestNext" | "sandbox" | "cardTurn" | "forceAsk">): boolean =>
+  ctx.suggestNext === true && ctx.sandbox === null && !restrictedTurn(ctx);
+
 export const threadParams = (
   ctx: TurnContext,
   bridged: Record<string, unknown> = {},
@@ -484,8 +495,20 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
   };
 
   const wire = (threadId: string, session: Session): void => {
-    session.client.onNotification((method, params) => session.turn?.push(method, params));
+    session.client.onNotification((method, params) => {
+      // AFT-530: the suggestion's own thread is never the turn's.
+      const side = session.side;
+      if (side !== null && isRecord(params) && params["threadId"] === side.threadId() && side.threadId() !== null) {
+        side.push(method, params);
+        return;
+      }
+      session.turn?.push(method, params);
+    });
     session.client.onRequest(async (method, params) => {
+      // The suggestion's thread asks for nothing (no tools, never asks); if it did, it is declined.
+      if (session.side !== null && isRecord(params) && params["threadId"] === session.side.threadId()) {
+        return { decision: "decline" satisfies ApprovalDecision };
+      }
       const turn = session.turn;
       if (turn === null || !isRecord(params)) return { decision: "decline" satisfies ApprovalDecision };
       // C0 §2: a sandboxed turn's command runs inside its profile or not at all. A request to widen
@@ -548,6 +571,8 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
    * Threads whose turn is starting (connecting, starting or resuming its Codex thread) and a stop
    * that arrived meanwhile: the turn is then never sent (`turn/start`), its stream just ends.
    */
+  /** AFT-530: where a suggested next message goes (the server's background listener). */
+  let background: AgentBackgroundListener | undefined;
   const starting = new Set<string>();
   const stopped = new Set<string>();
 
@@ -639,6 +664,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
               );
         session = {
           client,
+          side: null,
           accountId: ctx.account.id,
           envKey,
           codexThreadId: null,
@@ -707,6 +733,8 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         s.ownServersNotice = null;
       }
       const mapper = new TurnMapper(codexThreadId, ctx.model);
+      /** The agent's reply, for the suggested next message (AFT-530). */
+      let reply = "";
       const turn: ActiveTurn = {
         ctx,
         codexTurnId: null,
@@ -739,7 +767,10 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
           if (method === "item/completed" && isRecord(raw) && isRecord(raw["item"]) && raw["item"]["type"] === "fileChange") {
             s.pendingPaths.delete(String(raw["item"]["id"]));
           }
-          for (const event of mapper.feed(method, raw)) feed.push(event);
+          for (const event of mapper.feed(method, raw)) {
+            if (event.type === "text-delta" && event.parentToolCallId === undefined) reply += event.text;
+            feed.push(event);
+          }
           if (mapper.outcome !== null) finish();
         },
         end: (error) => {
@@ -756,6 +787,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         else if (outcome.status === "failed") feed.push({ type: "turn-failed", message: outcome.message });
         // `interrupted`: the server already knows why it stopped the turn; the stream just ends.
         turn.end();
+        if (outcome.status === "completed" && ctx.suggestNext === true) void suggestAfter(s, ctx, reply, key !== null);
       };
       s.turn = turn;
       starting.delete(ctx.threadId);
@@ -784,6 +816,42 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       feed.end(error instanceof AgentError ? error : new AgentError({ message: error instanceof Error ? error.message : String(error) }));
     });
     return feed;
+  };
+
+  /**
+   * AFT-530: the suggested next message after a completed turn, from the account's own small model
+   * on this same child (an ephemeral thread). Skipped, silently, without a small model in the
+   * account's catalog, while another suggestion runs, or once a newer turn started.
+   */
+  const suggestAfter = async (s: Session, ctx: TurnContext, reply: string, apiKey: boolean): Promise<void> => {
+    if (s.side !== null || reply.trim() === "") return;
+    // Never outside an owner's unsandboxed chat (review finding): a sandboxed turn's confinement is
+    // its permission profile and gate, a card or non-owner turn may reach only gated servers; the
+    // suggestion thread has neither, so those chats keep their placeholder.
+    if (!suggestionAllowed(ctx)) return;
+    try {
+      const catalog = typeof models === "string" || models === null ? await listCodexModels(s.client) : models;
+      const model = pickSmallModel(catalog);
+      if (model === null) return;
+      // The account's own Codex MCP servers, all turned off for it (names only; a failed read: none run).
+      const read = await s.client.request<{ config?: { mcp_servers?: unknown } }>("config/read", { cwd: ctx.cwd });
+      const servers = read?.config?.mcp_servers;
+      const ownServers = isRecord(servers) ? Object.keys(servers) : [];
+      const result = await runSuggestion({
+        client: s.client,
+        // The chat's own account: its API-key provider when it runs on a key.
+        params: suggestionThreadParams({ model, cwd: ctx.cwd, accountConfig: apiKey ? apiKeyConfig : {}, ownServers }),
+        prompt: suggestPrompt(ctx.input.text, reply),
+        attach: (call) => {
+          s.side = call;
+        },
+      });
+      // A newer turn started meanwhile: this suggestion is stale (the server checks too).
+      if (result === null || s.turn !== null || sessions.get(ctx.threadId) !== s) return;
+      background?.suggestion?.(ctx.threadId, ctx.turnId, result.text, result.usage);
+    } catch {
+      // No suggestion; the chat keeps its placeholder.
+    }
   };
 
   const interruptTurn = async (s: Session, turn: ActiveTurn): Promise<void> => {
@@ -861,6 +929,9 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         await interruptTurn(session, session.turn);
       }),
     closeThread: closeSession,
+    onBackground: (listener) => {
+      background = listener;
+    },
     closeAll: () => {
       for (const threadId of [...sessions.keys()]) closeSession(threadId);
     },
