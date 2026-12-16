@@ -11,6 +11,7 @@ import {
   type TurnToolResult,
   type TurnToolServer,
   urlAllowed,
+  withSideRevealParam,
 } from "@aftermath/contracts";
 import { Effect } from "effect";
 import type { TurnCaller } from "../chat/chat-service.js";
@@ -107,7 +108,7 @@ export const browserToolServer = (opts: BrowserToolsOptions, turn: BrowserToolsT
     {
       name: "browser_open",
       description:
-        "Open a URL in this chat's browser (the selected Browser tab of Aftermath's side panel, which the owner sees). http(s) only. Use it for the project's dev server (http://localhost:<port>) or any web page. newTab: true opens it in a new browser tab, which becomes the selected one.",
+        "Open a URL in this chat's browser (the selected Browser tab of Aftermath's side panel). Aftermath shows it to the owner: it opens the side panel on that Browser tab (show: false keeps working in the background). http(s) only. Use it for the project's dev server (http://localhost:<port>) or any web page. newTab: true opens it in a new browser tab, which becomes the selected one.",
       params: [
         { name: "url", description: "The full http:// or https:// URL.", required: true },
         { name: "newTab", description: "true: open it in a new browser tab instead of the selected one.", required: false, values: ["true", "false"] },
@@ -238,5 +239,5 @@ export const browserToolServer = (opts: BrowserToolsOptions, turn: BrowserToolsT
       },
     },
   ];
-  return { name: BROWSER_SERVER_NAME, tools };
+  return { name: BROWSER_SERVER_NAME, tools: withSideRevealParam(BROWSER_SERVER_NAME, tools) };
 };

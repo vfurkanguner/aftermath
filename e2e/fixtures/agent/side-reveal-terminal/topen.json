@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-terminal", "tool": "terminal_open", "input": { "command": "echo AFTERMATH_$((6*7))" } },
+    { "type": "text", "text": "Done." }
+  ]
+}

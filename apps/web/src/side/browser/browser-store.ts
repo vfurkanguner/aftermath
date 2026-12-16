@@ -24,7 +24,8 @@ import {
  * chat key + side-tab id in renderer memory. The main owns the views; this mirrors them, registers
  * the chat's Browser side tabs with the main (`bridge.tabs`), and follows what the main opens,
  * selects or closes (the agent, a page's `window.open`, ⌘T / ⌘W in a page). An agent's tab is
- * added in the background (never activated over another tab, the column never opened).
+ * added in the background here; the shared side-panel reveal (`side-reveal.ts`, card AFT-548)
+ * brings it to the front once a call that shows (`browser_open` by default) has its result.
  *
  * The open browser tabs of every thread (their URLs and titles, and the selected one) persist in
  * `localStorage` with the side-panel layout, and come back at launch unloaded: a tab loads its page
@@ -455,6 +456,30 @@ export const chatBrowserPage = (chatKey: string): BrowserState | null => {
   const selected = selectedOf.get(chatKey);
   const tab = tabs.find((t) => t.id === selected) ?? tabs.at(-1);
   return tab === undefined ? null : (states.get(keyOf(chatKey, tab.id)) ?? null);
+};
+
+/** How long the reveal waits for the main's `tab-opened` of an agent's first tab (it comes over IPC, the result over the server). */
+const AGENT_TAB_WAIT_MS = 1500;
+
+/**
+ * The Browser tab a browser tool's call acted on (the side-panel reveal's target, card AFT-548):
+ * the chat's selected browser tab (the one the agent's tools act on), else its last one. The
+ * agent's first `browser_open` adds the tab: its `tab-opened` may land just after the result, so
+ * a call that shows waits for it a moment.
+ */
+export const browserRevealTarget = async (chatKey: string, c: { readonly show: boolean }): Promise<string | null> => {
+  const find = (): string | null => {
+    const tabs = browserTabsOf(chatKey);
+    const selected = selectedOf.get(chatKey);
+    return (tabs.find((t) => t.id === selected) ?? tabs.at(-1))?.id ?? null;
+  };
+  const deadline = Date.now() + (c.show ? AGENT_TAB_WAIT_MS : 0);
+  let found = find();
+  while (found === null && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+    found = find();
+  }
+  return found;
 };
 
 /** Whether a chat's set has a Browser tab (for the launcher's "already open" state). */
