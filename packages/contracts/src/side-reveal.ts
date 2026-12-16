@@ -35,6 +35,7 @@ export const SIDE_REVEAL_TOOLS: Readonly<Record<string, SideRevealTool>> = {
   [browser("browser_screenshot")]: { kind: "browser", defaultShow: false },
   [browser("browser_click")]: { kind: "browser", defaultShow: false },
   [browser("browser_type")]: { kind: "browser", defaultShow: false },
+  [browser("browser_select")]: { kind: "browser", defaultShow: false },
   [browser("browser_press")]: { kind: "browser", defaultShow: false },
   [browser("browser_console")]: { kind: "browser", defaultShow: false },
   [browser("browser_tabs")]: { kind: "browser", defaultShow: false },

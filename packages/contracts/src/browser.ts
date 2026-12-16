@@ -23,6 +23,7 @@ export const BROWSER_TOOL_NAMES = [
   "browser_screenshot",
   "browser_click",
   "browser_type",
+  "browser_select",
   "browser_press",
   "browser_console",
   "browser_tabs",
@@ -39,6 +40,7 @@ export const BROWSER_OPS = [
   "screenshot",
   "click",
   "type",
+  "select",
   "press",
   "console",
   "tabs",
@@ -77,6 +79,8 @@ export const BROWSER_SCREENSHOT_MAX = 1280;
 export const BROWSER_URL_MAX = 4096;
 /** The longest text `browser_type` takes. */
 export const BROWSER_TYPE_MAX = 4096;
+/** The longest option label or value `browser_select` takes. */
+export const BROWSER_OPTION_MAX = 1024;
 /** The most entries the agent allowlist holds. */
 export const BROWSER_ALLOWLIST_MAX = 64;
 
