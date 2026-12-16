@@ -360,7 +360,7 @@ final class PhoneFlows: XCTestCase {
             ("notifications", "notifications-allow"),
         ]
         for (appearance, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
-            XCUIDevice.shared.appearance = appearance
+            try await settle(appearance)
             for (step, ready) in steps {
                 app.terminate()
                 app.launchArguments = base + ["-AftermathTestOnboardingStep", step]
@@ -406,18 +406,46 @@ final class PhoneFlows: XCTestCase {
             XCTAssertTrue(waitGone(asks, timeout: uiWait), "the confirmation closes without unpairing")
             XCTAssertTrue(unpair.exists, "the Mac is still paired")
         }
-        XCUIDevice.shared.appearance = .light
+        try await settle(.light)
         try await rig.say("done")
     }
 
     /// The current screen in light, then in dark (the Calm review's pair), back to light after.
     private func shotBoth(_ screen: String) async throws {
         for (appearance, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
-            XCUIDevice.shared.appearance = appearance
-            try await Task.sleep(for: .seconds(1))
+            try await settle(appearance)
             try await shot("\(screen)-\(name)")
         }
-        XCUIDevice.shared.appearance = .light
+        try await settle(.light)
+    }
+
+    /// Switches the simulator's appearance and waits until the screen shows it: the switch lands
+    /// asynchronously, a second or more later, so a fixed pause can shoot the old scheme.
+    private func settle(_ appearance: XCUIDevice.Appearance) async throws {
+        guard XCUIDevice.shared.appearance != appearance else { return }
+        // A still corner of the screen (the status bar's backdrop), not the whole screen: a spinner
+        // changes the rest on its own.
+        let before = cornerPixel()
+        XCUIDevice.shared.appearance = appearance
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            try await Task.sleep(for: .milliseconds(500))
+            if cornerPixel() != before { break }
+        }
+        // The cross-fade between the schemes.
+        try await Task.sleep(for: .seconds(1))
+    }
+
+    /// The RGBA of the screen's pixel 8 points in from the top-left corner.
+    private func cornerPixel() -> [UInt8] {
+        let image = XCUIScreen.main.screenshot().image
+        guard let cg = image.cgImage else { return [] }
+        let x = Int(8 * image.scale), y = Int(8 * image.scale)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        guard let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
+        context.draw(cg, in: CGRect(x: -x, y: y + 1 - cg.height, width: cg.width, height: cg.height))
+        return pixel
     }
 
     /// Calm redesign 5: a waiting tool approval, question and plan, each shot in light and dark,

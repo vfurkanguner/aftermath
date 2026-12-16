@@ -236,6 +236,8 @@ struct CodeText: View {
             .padding(.horizontal, 28)
             .padding(.vertical, 14)
             .background(Theme.elevated, in: RoundedRectangle(cornerRadius: Theme.Space.s5, style: .continuous))
+            // The elevated tile on a light sheet is white on white: its hairline edge shows it.
+            .overlay(RoundedRectangle(cornerRadius: Theme.Space.s5, style: .continuous).strokeBorder(Theme.border, lineWidth: Theme.hairline))
             .accessibilityLabel(code.map(String.init).joined(separator: " "))
             .accessibilityIdentifier("pair-code")
     }
