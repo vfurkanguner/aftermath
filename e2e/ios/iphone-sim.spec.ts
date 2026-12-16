@@ -41,6 +41,7 @@ import { captureBrowser, type CaptureBrowser } from "../helpers/auth-browser";
 import { streamValues, workspace } from "../helpers/board";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "../helpers/fake-oidc";
 import {
+  literalKeyboard,
   assertSimulatorReachable,
   buildForTesting,
   conversation,
@@ -143,6 +144,7 @@ test.beforeAll(async ({}, info) => {
   assertSimulatorReachable();
   xctestrun = await buildForTesting(join(logs, "build.log"));
   sim = createSimulator();
+  literalKeyboard(sim);
   rig = await startRig();
   capture = mkdtempSync(join(tmpdir(), "aftermath-apns-"));
   tap = join(capture, "lan.tap");
@@ -388,10 +390,11 @@ test("ios-sim-steer", async () => {
 
   // The phone's message is the host thread's, and its turn ran.
   await phone.says("sent");
-  let sent: ReturnType<typeof userMessages>[number] | undefined;
+  // Polled as the list of texts, so a failure shows what the host stored instead.
   await expect
-    .poll(() => (sent = userMessages().find((e) => e.body.text === SEND_TEXT)) !== undefined, { timeout: UI_MS, message: "the phone's message reached the host's thread" })
-    .toBe(true);
+    .poll(() => userMessages().map((e) => e.body.text), { timeout: UI_MS, message: "the phone's message reached the host's thread, word for word" })
+    .toContain(SEND_TEXT);
+  const sent = userMessages().find((e) => e.body.text === SEND_TEXT);
   expect((await waitTurnEnd(a.dataDir, thread.id, sent!.turnId, TURN_MS)).type).toBe("turn-completed");
   simShot("sent");
   rig!.toPhone("sent-checked");

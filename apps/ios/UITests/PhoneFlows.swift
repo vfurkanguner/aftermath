@@ -626,6 +626,7 @@ final class PhoneFlows: XCTestCase {
         XCTAssertTrue(input.waitForExistence(timeout: uiWait), "the composer shows")
         input.tap()
         input.typeText(message)
+        XCTAssertEqual(input.value as? String, message, "the composer holds what was typed, word for word")
         let send = element("composer-send")
         XCTAssertTrue(send.isEnabled, "Send is enabled with text in the composer")
         send.tap()
