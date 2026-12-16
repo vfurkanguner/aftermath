@@ -155,6 +155,9 @@ test("rule files main changed in commits the harness never recorded are named fo
   ]);
   const copy = ruleFileCopy(got.ruleFiles, got.unrecordedMain);
   expect(copy).toContain("also changed on main in commits Aftermath has not recorded");
+  // Review finding: a card can move main, so the words send the owner to main's log, never vouch.
+  expect(copy).toContain("check main's log for who changed them before letting them through");
+  expect(copy).not.toMatch(/: let them through/);
   // Once main is recorded, those files leave the gates and nothing unrecorded is left to name.
   const later = await Effect.runPromise(readDiffGates(tree, baseSha, head(root), "refs/heads/main"));
   expect(later).toEqual({

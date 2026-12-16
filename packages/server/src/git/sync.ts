@@ -24,8 +24,9 @@ import { projectReadContext } from "./worktree.js";
  * - `makeGitSync`: the per-project loop. Fetch (network, never under a lock) every 5 min, on app
  *   focus, and before a dispatcher start (at most once a minute per project); then decide and
  *   fast-forward. After an auth failure or a timeout, background fetches of that project stop until
- *   the owner presses "Fetch now" (`fetchNow`); local fast-forwards (after the owner's own fetch)
- *   still happen. Setting `git.sync.<projectId>` (default on) turns the fast-forward off, not the
+ *   the owner presses "Fetch now" (`fetchNow`). A sync fast-forwards only to an upstream its own
+ *   fetch just brought in: while fetches are paused or failing, nothing moves, not even after the
+ *   owner's own `git fetch` (a sandboxed card turn can write the remote-tracking ref). Setting `git.sync.<projectId>` (default on) turns the fast-forward off, not the
  *   fetch. Logs carry reason tags only.
  * - `undoLastMove` (C2 §4): the owner's "Undo last sync", under the same lock: `git reset --keep`
  *   back to the sync's old sha, only if the ref still points where the sync left it and nothing is

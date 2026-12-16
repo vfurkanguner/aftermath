@@ -498,12 +498,13 @@ const named = (items: ReadonlyArray<string>): string =>
 /**
  * The card's `rule-file` message: the paths, for the owner. `unrecordedMain`: those of them main
  * also changed in commits the harness has not recorded (an owner's own commit): said, so the owner
- * knows why main's change still counts as the card's.
+ * knows why main's change still counts as the card's. The live main ref is writable to a card
+ * turn, so the words never vouch for the files: they send the owner to main's log first.
  */
 export const ruleFileCopy = (paths: ReadonlyArray<string>, unrecordedMain: ReadonlyArray<string> = []): string => {
   const base = `The card changes rule files, which only the owner may let through: ${named(paths)}.`;
   if (unrecordedMain.length === 0) return base;
-  return `${base} ${named(unrecordedMain)} also changed on main in commits Aftermath has not recorded (made outside the merge queue and sync), so they still count as the card's change: let them through, or update the card from main once a card merges or main syncs.`;
+  return `${base} ${named(unrecordedMain)} also changed on main in commits Aftermath has not recorded (made outside the merge queue and sync), so they still count as the card's change. A card can move main too: check main's log for who changed them before letting them through, or update the card from main once a card merges or main syncs.`;
 };
 
 /** The card's `secret-found` message: where, which kind, masked. Never the secret. */
