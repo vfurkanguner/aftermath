@@ -1,7 +1,7 @@
 import { Duplex } from "node:stream";
 import { makeCoalescer, parseRelayMessage, RELAY_CLOSE, RELAY_MAX_MESSAGE, relayRoomUrl } from "@aftermath/relay";
 import { REMOTE_DIAL_TIMEOUT_MS, RECONNECT_BACKOFF_MS } from "@aftermath/contracts";
-import { Effect, Queue, type Scope, Stream } from "effect";
+import { Effect, Exit, Queue, Scope, Stream } from "effect";
 import WebSocket from "ws";
 import type { RemoteAcceptor } from "./acceptor.js";
 import { DialError } from "./dialer.js";
@@ -186,3 +186,14 @@ export const RelayHostAcceptor = (o: RelayHostOptions): Effect.Effect<RemoteAcce
     );
     return { port: 0, accept: Stream.fromQueue(queue) } satisfies RemoteAcceptor;
   });
+
+/**
+ * `RelayHostAcceptor` for callers outside Effect (the e2e against a local Worker): each paired
+ * device goes to `onAccept`; the returned function stops the host side.
+ */
+export const startRelayHost = async (o: RelayHostOptions & { readonly onAccept: (duplex: Duplex) => void }): Promise<() => Promise<void>> => {
+  const scope = await Effect.runPromise(Scope.make());
+  const acceptor = await Effect.runPromise(RelayHostAcceptor(o).pipe(Scope.provide(scope)));
+  void Effect.runPromise(Stream.runForEach(acceptor.accept, (d) => Effect.sync(() => o.onAccept(d))).pipe(Scope.provide(scope))).catch(() => undefined);
+  return () => Effect.runPromise(Scope.close(scope, Exit.void));
+};
