@@ -71,41 +71,63 @@ struct HostsView: View {
     }
 }
 
-/// A Mac: its name, its connection as a badge, and how the phone reaches it (Tailscale or LAN,
-/// end-to-end encrypted with Noise) as chips.
+/// A Mac (Calm card, Calm redesign 3): its name, its connection as a StatePill ("Connected", or
+/// "Unreachable" with the warning dot), what that means in a line, and how the phone reaches it
+/// (Tailscale or LAN, end-to-end encrypted with Noise) as small neutral pills.
 struct HostCard: View {
     let host: HostModel
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Card {
-            VStack(alignment: .leading, spacing: Theme.Space.s3) {
-                HStack(spacing: Theme.Space.s3) {
-                    Icon(.computer, size: .lg)
-                        .foregroundStyle(Theme.text)
-                    Text(host.name)
-                        .font(Theme.Typeface.title)
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    StatusBadge(text: host.stateBadge, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting)
-                    if host.canOpen {
-                        Icon(.chevronRight, size: .sm).foregroundStyle(Theme.textMuted)
+            VStack(alignment: .leading, spacing: Theme.Space.s2) {
+                // At accessibility sizes the pill goes under the name, so neither clips.
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: Theme.Space.s2) {
+                        HStack(spacing: Theme.Space.s3) { title; chevron }
+                        pill
                     }
+                } else {
+                    HStack(spacing: Theme.Space.s3) { title; pill; chevron }
                 }
                 Text(host.stateText)
-                    .font(Theme.Typeface.base)
-                    .foregroundStyle(Theme.textMuted)
-                    .lineLimit(2)
+                    .font(Theme.Typeface.md)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(3)
                     .accessibilityIdentifier("host-state")
                 if host.isConnected {
-                    HStack(spacing: Theme.Space.s2) {
+                    HStack(spacing: Theme.Space.s1_5) {
                         if let route = host.routeKind {
-                            Chip(text: route == .tailnet ? "Tailscale" : "LAN", icon: route == .tailnet ? .remote : .lan)
+                            Chip(text: route == .tailnet ? "Tailscale" : "LAN", icon: route == .tailnet ? .remote : .lan, compact: true)
                         }
-                        Chip(text: "Encrypted", icon: .lock, tone: .success)
+                        Chip(text: "Encrypted", icon: .lock, compact: true)
                     }
+                    .padding(.top, Theme.Space.s0_5)
                 }
             }
+        }
+    }
+
+    private var title: some View {
+        HStack(spacing: Theme.Space.s3) {
+            Icon(.computer, size: .lg)
+                .foregroundStyle(Theme.text)
+            Text(host.name)
+                .font(Theme.Typeface.title)
+                .foregroundStyle(Theme.text)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var pill: some View {
+        StatusBadge(text: host.stateBadge, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting, quiet: true)
+            .fixedSize()
+    }
+
+    @ViewBuilder private var chevron: some View {
+        if host.canOpen {
+            Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
         }
     }
 }

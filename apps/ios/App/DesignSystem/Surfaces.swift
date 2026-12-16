@@ -66,8 +66,11 @@ struct Hairline: View {
 
 /// The rule between two rows of a `RowGroup`, inset to the text.
 struct RowDivider: View {
+    /// From the row's leading edge to its text (a row with a leading mark starts it further in).
+    var inset: CGFloat = Theme.Space.s4
+
     var body: some View {
-        Hairline().padding(.leading, Theme.Space.s4)
+        Hairline().padding(.leading, inset)
     }
 }
 
