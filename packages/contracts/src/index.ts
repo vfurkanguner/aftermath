@@ -27,6 +27,7 @@ export * from "./board-sharing.js";
 export * from "./notes.js";
 export * from "./guest.js";
 export * from "./device.js";
+export * from "./side-reveal.js";
 export * from "./auth.js";
 export * from "./remote.js";
 export * from "./machines.js";

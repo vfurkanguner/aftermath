@@ -33,7 +33,7 @@ vi.mock("@/data/connection", () => ({
 
 const tabs = await import("../side-tabs-store");
 const { deviceOf } = await import("./device-store");
-const { FOLLOWED_MAX, followDeviceTool, rememberOnce } = await import("./device-auto-open");
+const { deviceRevealTarget, followDeviceTool } = await import("./device-auto-open");
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 const deviceTabs = (key: string) => tabs.sideTabsOf(key).filter((t) => t.kind === "device");
@@ -104,13 +104,18 @@ test("a device the panel does not list opens nothing", async () => {
   expect(calls.map((c) => c.name)).toEqual(["ListDevices"]);
 });
 
-test("the followed tool calls stay bounded: the oldest are forgotten, a replay of a recent one is still caught", () => {
-  const seen = new Set<string>();
-  expect(rememberOnce(seen, "t:a", 3)).toBe(true);
-  expect(rememberOnce(seen, "t:a", 3), "a replay").toBe(false);
-  for (const k of ["t:b", "t:c", "t:d"]) rememberOnce(seen, k, 3);
-  expect([...seen]).toEqual(["t:b", "t:c", "t:d"]);
-  expect(rememberOnce(seen, "t:d", 3)).toBe(false);
-  for (let i = 0; i < FOLLOWED_MAX * 4; i += 1) rememberOnce(seen, `t:${i}`);
-  expect(seen.size).toBe(FOLLOWED_MAX);
+test("the reveal's target: device_open puts the device in a tab without bringing it forward; install / launch find the live tab", async () => {
+  const chat = "thread-target";
+  tabs.openBackgroundTab(chat, "tasks");
+  const active = tabs.activeTabId(chat);
+  const OPEN = "mcp__aftermath-device__device_open";
+  const tabId = await deviceRevealTarget(chat, { name: OPEN, input: { device: "AAAA-1111" }, show: true });
+  await settle();
+  expect(tabId).toBe(deviceTabs(chat)[0]!.id);
+  expect(tabs.activeTabId(chat), "the shared reveal brings it forward, not the target").toBe(active);
+  expect(toggleRight).not.toHaveBeenCalled();
+  const launch = await deviceRevealTarget(chat, { name: "mcp__aftermath-device__device_launch_app", input: { app: "x" }, show: true });
+  expect(launch).toBe(tabId);
+  expect(await deviceRevealTarget("thread-none", { name: "mcp__aftermath-device__device_launch_app", input: {}, show: true })).toBeNull();
+  expect(await deviceRevealTarget(chat, { name: OPEN, input: {}, show: true }), "no device argument").toBeNull();
 });

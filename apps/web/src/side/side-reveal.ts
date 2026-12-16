@@ -1,0 +1,155 @@
+import { type SideRevealDecision, type SideRevealKind, sideRevealDecision, sideRevealShow, sideRevealToolOf, type ThreadEvent } from "@aftermath/contracts";
+import { useSyncExternalStore } from "react";
+import { getThreadMeta } from "@/data/store";
+import type { ThreadView } from "@/data/thread-view";
+import { onThreadFold } from "@/data/use-thread";
+import { getActiveChat } from "@/dock/dock-store";
+import { getSideLayout, toggleRight } from "./side-layout-store";
+import { activateTab, activeTabId, appendBackgroundTab, sideTabsOf } from "./side-tabs-store";
+
+/*
+ * Card AFT-548 (2026-12-16): one "reveal in side panel" path for every agent tool that puts
+ * something in the right side panel (contracts `SIDE_REVEAL_TOOLS`). Once such a tool's result is
+ * in (a success, live, never history), the kind's target finds (or makes) the chat's tab that holds
+ * the item the agent just opened. Then, when the call shows (`show`, its default per tool):
+ *  - the chat is the one the side column follows: that tab becomes the active one and the column
+ *    opens when it is closed;
+ *  - the owner is in another chat: the tab is selected in that chat's own set (its column is not on
+ *    screen) and a hint ("Agent opened Browser") waits on the side-panel toggle for that chat,
+ *    so nothing takes the owner's focus.
+ * A kind with no target of its own gets its chat's tab of that kind (the active one, else the last,
+ * else a new one), so a future side-panel tool needs only its entry in `SIDE_REVEAL_TOOLS`.
+ */
+
+export interface RevealCall {
+  readonly name: string;
+  readonly input: unknown;
+  readonly show: boolean;
+}
+
+/** Finds (or makes) the chat's tab showing what the call opened; null when there is none. */
+export type RevealTarget = (chatKey: string, call: RevealCall) => Promise<string | null> | string | null;
+
+/** The chat's tab of `kind`: the active one, else the last, else (when `make`) a new one in the background. */
+export const tabOfKindFor = (chatKey: string, kind: SideRevealKind, make: boolean): string | null => {
+  const tabs = sideTabsOf(chatKey).filter((t) => t.kind === kind);
+  const active = activeTabId(chatKey);
+  const tab = tabs.find((t) => t.id === active) ?? tabs.at(-1);
+  if (tab !== undefined) return tab.id;
+  return make ? appendBackgroundTab(chatKey, kind) : null;
+};
+
+const defaultTarget =
+  (kind: SideRevealKind): RevealTarget =>
+  (chatKey, call) =>
+    tabOfKindFor(chatKey, kind, call.show);
+
+// ------------------------------------------------------------ the hints
+
+/** Per chat: the kind an agent revealed while the owner was in another chat. */
+const hints = new Map<string, SideRevealKind>();
+const listeners = new Set<() => void>();
+const emit = (): void => {
+  for (const l of listeners) l();
+};
+const subscribe = (cb: () => void): (() => void) => {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+};
+
+export const revealHintOf = (chatKey: string | null | undefined): SideRevealKind | null =>
+  chatKey === null || chatKey === undefined ? null : (hints.get(chatKey) ?? null);
+
+export const useRevealHint = (chatKey: string | null | undefined): SideRevealKind | null =>
+  useSyncExternalStore(subscribe, () => revealHintOf(chatKey));
+
+export const clearRevealHint = (chatKey: string | null | undefined): void => {
+  if (chatKey !== null && chatKey !== undefined && hints.delete(chatKey)) emit();
+};
+
+const setRevealHint = (chatKey: string, kind: SideRevealKind): void => {
+  hints.set(chatKey, kind);
+  emit();
+};
+
+// ------------------------------------------------------------ the reveal
+
+/**
+ * Follows one side-panel tool call's result in `chatKey`: its item goes in the chat's tab, which
+ * is revealed or hinted (see the header). Null for a tool that is not a side-panel one.
+ */
+export const revealSideTool = async (
+  chatKey: string,
+  name: string,
+  input: unknown,
+  targets: ReadonlyMap<SideRevealKind, RevealTarget>,
+): Promise<SideRevealDecision | null> => {
+  const tool = sideRevealToolOf(name);
+  if (tool === null) return null;
+  const show = sideRevealShow(tool, input);
+  const target = targets.get(tool.kind) ?? defaultTarget(tool.kind);
+  const tabId = await target(chatKey, { name, input, show });
+  if (!show || tabId === null || !sideTabsOf(chatKey).some((t) => t.id === tabId)) return "none";
+  const decision = sideRevealDecision({ show, chatKey, activeChatKey: getActiveChat()?.key ?? null });
+  activateTab(chatKey, tabId);
+  if (decision === "reveal") {
+    clearRevealHint(chatKey);
+    if (!getSideLayout().rightOpen) toggleRight();
+  } else {
+    setRevealHint(chatKey, tool.kind);
+  }
+  return decision;
+};
+
+// ------------------------------------------------------------ following results
+
+/** How many followed tool calls are remembered: a replay comes right after its batch, never hundreds later. */
+export const FOLLOWED_MAX = 256;
+
+/**
+ * Records `key` in `seen` (insertion-ordered), forgetting the oldest past `max`, so the set stays
+ * bounded for as long as the renderer runs. True when it was not there yet.
+ */
+export const rememberOnce = (seen: Set<string>, key: string, max = FOLLOWED_MAX): boolean => {
+  if (seen.has(key)) return false;
+  seen.add(key);
+  for (const old of seen) {
+    if (seen.size <= max) break;
+    seen.delete(old);
+  }
+  return true;
+};
+
+/** Tool calls already followed (a replay of the same batch must not reveal again). */
+const followed = new Set<string>();
+
+const liveResult = (threadId: string, e: ThreadEvent, view: ThreadView, heldSince: number): boolean => {
+  const at = Date.parse(e.at);
+  if (Number.isFinite(at) && at >= heldSince) return true;
+  const running = view.turns.findLast((t) => t.turnId === e.turnId)?.state === "running";
+  return running && (getThreadMeta(threadId)?.status ?? "idle") !== "idle";
+};
+
+/** The side-panel tool call a result answers: its name and input. */
+const callOf = (view: ThreadView, e: ThreadEvent): { name: string; input: unknown } | null => {
+  if (e.body.type !== "tool-result") return null;
+  const id = e.body.toolCallId;
+  const turn = view.turns.findLast((t) => t.turnId === e.turnId);
+  const part = turn?.parts.find((p) => p.kind === "tool" && p.toolCallId === id);
+  if (part === undefined || part.kind !== "tool" || sideRevealToolOf(part.name) === null) return null;
+  return { name: part.name, input: part.input };
+};
+
+/** Starts following the side-panel tools' results; returns the stop. */
+export const installSideReveal = (targets: ReadonlyMap<SideRevealKind, RevealTarget>): (() => void) =>
+  onThreadFold((threadId, events, view, heldSince) => {
+    for (const e of events) {
+      if (e.body.type !== "tool-result" || e.body.isError || e.body.parentToolCallId !== undefined) continue;
+      const key = `${threadId}:${e.body.toolCallId}`;
+      if (followed.has(key) || !liveResult(threadId, e, view, heldSince)) continue;
+      const c = callOf(view, e);
+      if (c === null) continue;
+      rememberOnce(followed, key);
+      void revealSideTool(threadId, c.name, c.input, targets);
+    }
+  });

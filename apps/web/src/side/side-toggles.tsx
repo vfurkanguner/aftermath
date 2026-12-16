@@ -2,7 +2,11 @@ import { formatShortcut } from "@/dock/shortcuts";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SIDEBAR_ID, SIDE_PANEL_ID, Z_SIDE_TOGGLE_CLASS } from "./ids";
+import { useEffect } from "react";
+import { useActiveChat } from "@/dock/dock-store";
 import { toggleLeft, toggleRight, useSideLayout } from "./side-layout-store";
+import { tabTitle } from "./side-kinds";
+import { clearRevealHint, useRevealHint } from "./side-reveal";
 import { Icon } from "@/components/ui/icon";
 
 /*
@@ -29,6 +33,12 @@ export function SideToggles() {
   const { leftOpen, rightOpen } = useSideLayout();
   const leftLabel = tooltipOf(leftOpen, "sidebar", formatShortcut("toggle-sidebar"));
   const rightLabel = tooltipOf(rightOpen, "side panel", formatShortcut("toggle-side-panel"));
+  // Card AFT-548: an agent revealed a side-panel tab in this chat while the owner was in another.
+  const chatKey = useActiveChat()?.key ?? null;
+  const hint = useRevealHint(chatKey);
+  useEffect(() => {
+    if (rightOpen && hint !== null) clearRevealHint(chatKey);
+  }, [rightOpen, hint, chatKey]);
   return (
     <>
       <div
@@ -55,8 +65,19 @@ export function SideToggles() {
         </Tooltip>
       </div>
       <div
-        className={`no-drag absolute top-0 right-2 ${Z_SIDE_TOGGLE_CLASS} flex h-7 items-center`}
+        className={`no-drag absolute top-0 right-2 ${Z_SIDE_TOGGLE_CLASS} flex h-7 items-center gap-1`}
       >
+        {hint !== null && !rightOpen ? (
+          <button
+            type="button"
+            data-testid="side-reveal-hint"
+            data-kind={hint}
+            onClick={toggleRight}
+            className="rounded-full bg-accent/15 px-2 py-0.5 text-xs text-text hover:bg-accent/25"
+          >
+            Agent opened {tabTitle(hint)}
+          </button>
+        ) : null}
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
