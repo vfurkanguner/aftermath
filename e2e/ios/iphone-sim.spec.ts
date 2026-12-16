@@ -593,8 +593,11 @@ test("ios-sim-notification-switches", async () => {
 // iPhone UI uplift (2026-12-08): a screenshot of each main screen in light and in dark, for the
 // report. The phone walks the screens (`testSnapshots`) and waits at each for the rig's own
 // `simctl io` shot (`<screen>-<appearance>`), kept in the flow's evidence beside the XCUITest's.
+// Calm redesign 2: Board, Settings and Macs are reached by their tabs in the floating tab bar (the
+// old `board-button`, `settings-button` and `hosts-button` identifiers name the tabs), the thread
+// by a row of the Chats tab, and New chat by the Chats header's "New" pill.
 // How this can fail: a screen's identifier lost in the restyle (the walk stops there), the splash
-// never giving way to the threads, the appearance switch not applying.
+// never giving way to the threads, the appearance switch not applying, the tab bar not answering.
 const SNAPSHOT_SCREENS = ["threads", "thread", "board", "new-chat", "settings", "hosts"];
 test("ios-sim-ui-snapshots", async () => {
   test.setTimeout(FLOW_MS);
