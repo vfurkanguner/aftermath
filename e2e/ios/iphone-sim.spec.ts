@@ -768,10 +768,12 @@ test("ios-sim-approval-snapshots", async () => {
   const tool = await waiting("Phone sim approval", TOOLS_TEXT);
   const question = await waiting("Phone sim question", "phone-question please");
   const plan = await waiting("Phone sim plan", "phone-plan please", "plan");
-  // Answered only: Always allow (an ask-mode Bash), Allow this folder (an Auto write outside the
-  // project, `write-outside.json`), Start with Auto, and Revise with words.
+  // Answered only: Always allow (an ask-mode Bash), Allow this folder (an Ask-mode write outside the
+  // project, `write-outside.json`), Start with Auto, and Revise with words. The folder thread asks in
+  // Ask mode: this spec's project sits in the temp dir, so `../outside.txt` is in a writable root,
+  // which Auto lets through unasked and Ask asks about with "Allow this folder" (`approval-gate.ts`).
   const always = await waiting("Phone sim always", TOOLS_TEXT);
-  const folder = await waiting("Phone sim folder", "write-outside", "auto");
+  const folder = await waiting("Phone sim folder", "write-outside", "ask");
   const planAuto = await waiting("Phone sim plan auto", "phone-plan please", "plan");
   const planRevise = await waiting("Phone sim plan revise", "phone-plan please", "plan");
   expect(asked(always.id)!.body, "an owner's ask-mode Bash offers Always").toMatchObject({ allowAlways: true });
