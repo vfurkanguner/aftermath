@@ -266,6 +266,11 @@ describe("the time budget", () => {
   test("history samples: whole-suite reports with their run time, less the main check; a budget stop counts as a lower bound", () => {
     expect(suiteRunSampleOf({ slot: "whole-suite", workers: 4, runMs: 50 * MIN, mainCheckMs: 8 * MIN })).toEqual({ workers: 4, ms: 42 * MIN });
     expect(suiteRunSampleOf({ slot: "whole-suite", workers: 4, runMs: 42 * MIN })).toEqual({ workers: 4, ms: 42 * MIN });
+    // Review: the checks a card's sandbox blocks (the iPhone build, the Docker smoke) are the change's time, not the suite's.
+    expect(suiteRunSampleOf({ slot: "whole-suite", workers: 4, runMs: 107 * MIN, mainCheckMs: 8 * MIN, outsideChecksMs: 57 * MIN })).toEqual({
+      workers: 4,
+      ms: 42 * MIN,
+    });
     expect(suiteRunSampleOf({ slot: "whole-suite", workers: 4, runMs: 42 * MIN, incomplete: "time-budget" })).toEqual({
       workers: 4,
       ms: 42 * MIN,

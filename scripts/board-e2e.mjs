@@ -159,8 +159,10 @@ import {
   SMOKE_RUNS_ENV,
   newRunId,
   notRunNote,
+  OUTSIDE_CHECKS_ENV,
   outsideCheckResult,
   outsideChecksFor,
+  runsSandboxed,
   outsideChecksReserveMs,
   runOutsideCheck,
 } from "./board-e2e/outside-checks.mjs";
@@ -488,7 +490,15 @@ function readRunLanes(since) {
 }
 
 /** Translates the lanes' reports, copies the screenshots and writes report.json and report.html. */
-function writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut = false, records: earlier = [], stashed = new Map() } = {}) {
+function writeReport(
+  lanes,
+  output,
+  selection,
+  notes,
+  runExit,
+  checks,
+  { budgetCut = false, records: earlier = [], stashed = new Map(), outsideChecksMs = 0 } = {},
+) {
   // No lane report: a harness error, unless a check beside the suite failed (follow-ups B): then
   // the report keeps that failure (the packaging externals check), with the missing report as one.
   // A run the time budget cut before any lane started reports what it has (marked incomplete).
@@ -516,6 +526,9 @@ function writeReport(lanes, output, selection, notes, runExit, checks, { budgetC
     }
   }
   if (process.env[KEEP_SCREENSHOTS_ENV] === KEEP_ALL_SCREENSHOTS) listAllScreenshots(translated.doc, records, output);
+  // Review: the outside checks' time is part of the run's but not the suite's; the board's
+  // whole-suite history takes it out (test-slots `suiteRunSampleOf`).
+  if (outsideChecksMs > 0) translated.doc.run.outsideChecksMs = outsideChecksMs;
   writeFileSync(join(output, "report.json"), `${JSON.stringify(translated.doc, null, 2)}\n`);
   writeFileSync(join(output, "report.html"), toHtml(translated.doc, { selected: selection.run }));
   return translated.doc;
@@ -746,10 +759,15 @@ if (packagingBecause.length > 0) {
   checks.push(packagingResult(runPackagingCheck({ root, built: opts.build })));
 }
 const smokeRuns = [];
+const outsideStartedAt = Date.now();
+/** Whether the suite runs in a sandbox: asked once, and only when a check failed. */
+let suiteSandboxed = null;
 for (const { check } of outsideChecks) {
   const runId = newRunId();
   if (check.env !== undefined) smokeRuns.push(runId);
-  const result = outsideCheckResult(check, await runOutsideCheck(check, { root, runId }));
+  const outcome = await runOutsideCheck(check, { root, runId });
+  if (outcome.skipped == null && outcome.exit !== 0 && suiteSandboxed === null) suiteSandboxed = runsSandboxed();
+  const result = outsideCheckResult(check, { ...outcome, sandboxed: suiteSandboxed === true });
   checks.push(result);
   // A check not run is said in the report's notes too, never only in its result.
   const notRun = notRunNote(result);
@@ -758,8 +776,11 @@ for (const { check } of outsideChecks) {
     console.log(`board-e2e: ${notRun}`);
   }
 }
+const outsideChecksMs = outsideChecks.length > 0 ? Date.now() - outsideStartedAt : 0;
 // The suite's leftovers test (e2e/board-outside-checks.spec.ts) looks at these runs' names only.
 if (smokeRuns.length > 0) process.env[SMOKE_RUNS_ENV] = smokeRuns.join(",");
+// Its iPhone build test runs only when this change called for the iPhone check.
+process.env[OUTSIDE_CHECKS_ENV] = outsideChecks.map(({ check }) => check.id).join(",");
 // Electron fetches its binary on first use: once, here, not in every parallel lane at once.
 const electronMissing = ensureElectron({ root });
 if (electronMissing !== null) fail(electronMissing);
@@ -880,7 +901,7 @@ if (repeated !== null) {
 const budgetCut = stopAt !== null && (budgetStopped(lanes) || budgetSkipped.length > 0);
 let doc;
 try {
-  doc = writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut, records: earlierRecords, stashed });
+  doc = writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut, records: earlierRecords, stashed, outsideChecksMs });
 } finally {
   // After the screenshots are copied out of the artifacts.
   cleanUp();
