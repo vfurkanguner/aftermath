@@ -94,6 +94,54 @@ export const precheckNoTimeCopy = (deadlineMs: number, minRunMs: number = PRECHE
 export const precheckTimedOutCopy = (deadlineMs: number): string =>
   `The e2e run did not end within the ${minutesOf(deadlineMs)} min this turn had left (waiting for a free test slot included), so it was stopped and every process it started was closed. It does not count against this round's runs. Hand the card in: the Test stage runs them after review.`;
 
+/*
+ * Harness 2026-12-16 (AFT-521 waited four whole turns for a test slot while nothing ran): a
+ * pre-review run waits for a test slot at most `PRECHECK_SLOT_WAIT_MS`, never a whole turn. When it
+ * has to wait, the card's activity says who holds the slots; when no slot came free in time, the
+ * tool answers at once with that reason (`no-slot`), not counted against the round. While it waits,
+ * every `PRECHECK_SLOT_POLL_MS` the engine releases slots leaked by runs that are gone
+ * (`leakedSlotHolders`) and lets the line move.
+ */
+
+/** The longest a pre-review run waits for a test slot before it answers `no-slot`. */
+export const PRECHECK_SLOT_WAIT_MS = 15 * 60_000;
+/** How often a waiting pre-review run has leaked slots swept and the line moved. */
+export const PRECHECK_SLOT_POLL_MS = 30_000;
+
+/** Why no test slot is free for a pre-review run now, in words (the holders, a paused board, its App URL). */
+export const precheckSlotWhy = (p: {
+  /** `slotHolderLabel` of each holder of a test slot. */
+  readonly holders: ReadonlyArray<string>;
+  readonly limit: number;
+  /** The board holds every start for an app update (`setDispatchHold`). */
+  readonly dispatchHeld: boolean;
+  /** The label of the run serving the project's App URL, when another one does. */
+  readonly appUrlHeldBy: string | null;
+  /** Other suites waiting before it in the line. */
+  readonly ahead: number;
+}): string => {
+  const parts: string[] = [];
+  if (p.dispatchHeld) parts.push("the board holds every new start while an app update installs");
+  if (p.holders.length >= p.limit) {
+    parts.push(
+      p.holders.length === 0
+        ? `the board allows no test runs (Board → Tests: at most ${p.limit} at once)`
+        : `every test slot (${p.limit}) is held: ${p.holders.join("; ")}`,
+    );
+  }
+  if (p.appUrlHeldBy !== null) parts.push(`the project's App URL is in use by ${p.appUrlHeldBy}`);
+  if (p.ahead > 0) parts.push(`${p.ahead} other ${p.ahead === 1 ? "suite waits" : "suites wait"} before it`);
+  if (parts.length === 0) parts.push(`a test slot is free (${p.holders.length} of ${p.limit} held), its turn in line is next`);
+  return parts.join("; ");
+};
+
+/** The card's activity line when its `board_run_e2e` has to wait for a test slot. */
+export const precheckWaitingLine = (agentLabel: string, why: string, waitMs: number): string =>
+  `board_run_e2e (asked by ${agentLabel}) waits for a test slot, at most ${minutesOf(waitMs)} min: ${why}`;
+
+export const precheckNoSlotCopy = (waitMs: number, why: string): string =>
+  `No test slot came free within ${minutesOf(waitMs)} min, so the e2e run did not start (${why}). It does not count against this round's runs. Ask again later, or hand the card in: the Test stage runs them after review.`;
+
 /**
  * Why a turn's `board_run_e2e` is refused before anything runs, or null: it runs. In order: the
  * caller is the card's live implement or fix turn; the card has no pre-review run going; the round
@@ -155,8 +203,10 @@ export const PRECHECK_FAILURES_SHOWN = 20;
 
 /** What the agent reads back: pass or fail, the failing tests with their messages, and where the report is. */
 export interface PrecheckResult {
-  readonly result: "passed" | "failed" | "incomplete" | "error" | "stopped" | "timed-out";
+  readonly result: "passed" | "failed" | "incomplete" | "error" | "stopped" | "timed-out" | "no-slot";
   readonly summary: string;
+  /** `no-slot`: who held the test slots (`precheckSlotWhy`). */
+  readonly waitingFor?: string;
   readonly passed?: number;
   readonly failed?: number;
   readonly scope?: "whole suite" | "affected tests";
@@ -220,6 +270,15 @@ export const precheckResultOf = (outcome: SuiteOutcome | null, runsLeft: number)
 export const precheckTimedOutResult = (deadlineMs: number, runsLeft: number): PrecheckResult => ({
   result: "timed-out",
   summary: precheckTimedOutCopy(deadlineMs),
+  runsLeftThisRound: Math.max(0, runsLeft),
+  note: NOTE,
+});
+
+/** The tool's answer when no test slot came free within `PRECHECK_SLOT_WAIT_MS` (harness 2026-12-16). */
+export const precheckNoSlotResult = (waitMs: number, why: string, runsLeft: number): PrecheckResult => ({
+  result: "no-slot",
+  summary: precheckNoSlotCopy(waitMs, why),
+  waitingFor: why,
   runsLeftThisRound: Math.max(0, runsLeft),
   note: NOTE,
 });

@@ -51,7 +51,85 @@ export class TestSlots<T> {
   release(run: T): void {
     this.held.delete(run);
   }
+
+  /** Every run holding a slot now (harness 2026-12-16: said to a waiting `board_run_e2e`, swept for leaks). */
+  holders(): T[] {
+    return [...this.held];
+  }
 }
+
+// ---------------------------------------------------------------- leaked slots (harness 2026-12-16)
+
+/*
+ * The night of 2026-12-16 a card's `board_run_e2e` waited four whole turns for a test slot while
+ * the machine was idle and no suite process ran: the slot accounting said every slot was held, by
+ * runs that no longer existed. A slot is held by a live run only: a card's Test run still in the
+ * engine (or its suite's tree still dying), a suite outside the Test stage (main's batch, a probe,
+ * a pre-review run) still in `mainSuites`. A holder that is none of those for longer than the grace
+ * (a run between two of those states for a moment is not a leak) has leaked its slot: it is
+ * released, and the next waiting run goes.
+ */
+
+/** How long a slot's holder may look gone before its slot is released as leaked. */
+export const SLOT_LEAK_GRACE_MS = 60_000;
+
+/**
+ * The holders whose run is gone (`alive` false) since at least `graceMs`. `deadSince` remembers when
+ * each was first seen gone (a holder seen alive again is forgotten); the leaked ones leave it.
+ */
+export const leakedSlotHolders = <T>(p: {
+  readonly held: Iterable<T>;
+  readonly alive: (holder: T) => boolean;
+  readonly deadSince: Map<T, number>;
+  readonly nowMs: number;
+  readonly graceMs?: number;
+}): T[] => {
+  const grace = p.graceMs ?? SLOT_LEAK_GRACE_MS;
+  const held = new Set(p.held);
+  // A holder no longer holding anything is forgotten.
+  for (const h of [...p.deadSince.keys()]) if (!held.has(h)) p.deadSince.delete(h);
+  const leaked: T[] = [];
+  for (const h of held) {
+    if (p.alive(h)) {
+      p.deadSince.delete(h);
+      continue;
+    }
+    const since = p.deadSince.get(h);
+    if (since === undefined) p.deadSince.set(h, p.nowMs);
+    else if (p.nowMs - since >= grace) {
+      p.deadSince.delete(h);
+      leaked.push(h);
+    }
+  }
+  return leaked;
+};
+
+/** What holds a test slot, as a waiting `board_run_e2e` reads it. */
+export interface SlotHolderView {
+  readonly kind: "test" | "main" | "probe" | "precheck" | "unknown";
+  readonly id: string;
+  /** Its card (a Test run's, a pre-review run's). */
+  readonly card?: string | undefined;
+  /** When it took its slot (epoch ms). */
+  readonly sinceMs?: number | undefined;
+}
+
+/** One holder in words: "main's whole-suite run nightly-12 (for 41 min)". */
+export const slotHolderLabel = (h: SlotHolderView, nowMs: number): string => {
+  const what =
+    h.kind === "test"
+      ? `card ${h.card ?? h.id}'s Test run`
+      : h.kind === "precheck"
+        ? `card ${h.card ?? h.id}'s board_run_e2e run`
+        : h.kind === "main"
+          ? `main's whole-suite run ${h.id}`
+          : h.kind === "probe"
+            ? `main's bisection probe ${h.id}`
+            : `run ${h.id}`;
+  if (h.sinceMs === undefined) return what;
+  const min = Math.max(0, Math.floor((nowMs - h.sinceMs) / 60_000));
+  return `${what} (for ${min} min)`;
+};
 
 /**
  * Named exclusive keys among test runs (review finding 1): what one run serves at a fixed place
@@ -75,6 +153,11 @@ export class ExclusiveKeys<T> {
   heldByOther(key: string, run: T): boolean {
     const holder = this.holders.get(key);
     return holder !== undefined && holder !== run;
+  }
+
+  /** The run holding `key`, or undefined. */
+  holderOf(key: string): T | undefined {
+    return this.holders.get(key);
   }
 
   /** Gives back every key `run` holds. */
@@ -282,6 +365,11 @@ export class WholeSuiteSlot<T> {
 
   holds(run: T): boolean {
     return this.holder === run;
+  }
+
+  /** The run holding the slot now, or null. */
+  current(): T | null {
+    return this.holder;
   }
 
   waiting(run: T): boolean {

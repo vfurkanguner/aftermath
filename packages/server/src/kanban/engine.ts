@@ -328,13 +328,18 @@ import {
   precheckCapOf,
   precheckDeadlineMs,
   precheckGateRefusal,
+  precheckNoSlotResult,
   precheckRefusal,
   type PrecheckResult,
   precheckResultOf,
   precheckRowOf,
   precheckRunsLeft,
+  precheckSlotWhy,
   precheckTimedOutResult,
   precheckTurnLeftMs,
+  precheckWaitingLine,
+  PRECHECK_SLOT_POLL_MS,
+  PRECHECK_SLOT_WAIT_MS,
 } from "./precheck.js";
 import {
   continuePrompt,
@@ -397,6 +402,9 @@ import {
   testQueueOrder,
   couldTakeSlot,
   MAIN_RED_READ_MS,
+  leakedSlotHolders,
+  type SlotHolderView,
+  slotHolderLabel,
 } from "./test-slots.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { GOAL_MOVE_REFUSED, goalMoveRefused, isGoal, openChildrenOf } from "./goals.js";
@@ -643,7 +651,17 @@ export interface KanbanEngineOptions {
    * Tests only: replace `PRECHECK_TURN_MARGIN_MS` and `PRECHECK_MIN_RUN_MS` (a pre-review run's
    * margin before its turn's limit, and the least time it needs) (harness 2026-12-14).
    */
-  readonly precheckTimes?: { readonly marginMs: number; readonly minRunMs: number } | undefined;
+  readonly precheckTimes?:
+    | {
+        readonly marginMs: number;
+        readonly minRunMs: number;
+        /** Replaces `PRECHECK_SLOT_WAIT_MS` and `PRECHECK_SLOT_POLL_MS` (harness 2026-12-16). */
+        readonly slotWaitMs?: number;
+        readonly slotPollMs?: number;
+      }
+    | undefined;
+  /** Tests only: replaces `SLOT_LEAK_GRACE_MS` (harness 2026-12-16). */
+  readonly slotLeakGraceMs?: number | undefined;
 }
 
 /** A review run's own state (pipeline), set when its start made its thread. */
@@ -758,6 +776,8 @@ export interface SuiteHolder {
   readonly projectId: string;
   workers?: number;
   wholeWait?: () => void;
+  /** Harness 2026-12-16: when a suite outside the Test stage took its test slot (epoch ms). */
+  slotSinceMs?: number;
 }
 
 /**
@@ -2013,6 +2033,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       if (h.appKey !== null && testKeys.heldByOther(h.appKey, h)) return false;
       if (!activeTests.take(h)) return false;
       if (h.appKey !== null) testKeys.take(h.appKey, h);
+      h.slotSinceMs = Date.now();
       return true;
     };
     const grantMainWaiting = (only?: (h: MainSuiteHolder) => boolean) => {
@@ -2087,6 +2108,64 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     };
     /** The fiber of each test run's suite phase: interrupting it kills the suite's process tree. */
     const suiteFibers = new Map<string, { readonly fiber: Fiber.Fiber<void>; readonly cardId: string }>();
+    /**
+     * Harness 2026-12-16: a test slot's holder is live while it is a run of the engine (or its
+     * suite's tree is still dying), or a suite outside the Test stage still running (`mainSuites`).
+     */
+    const slotHolderAlive = (h: SuiteHolder): boolean =>
+      runs.get(h.id) === h || mainSuites.get(h.id) === h || suiteFibers.has(h.id);
+    const slotDeadSince = new Map<SuiteHolder, number>();
+    /**
+     * Gives back every test slot (and the whole-suite slot, and App URL key) held by a run that is
+     * gone (`leakedSlotHolders`: gone for longer than the grace), and logs whose it was. The number
+     * released. Run at each promotion and while a pre-review run waits for a slot.
+     */
+    const sweepLeakedSlots = (): number => {
+      const nowMs = Date.now();
+      const whole = wholeSuite.current();
+      const held = whole === null || activeTests.has(whole) ? activeTests.holders() : [...activeTests.holders(), whole];
+      const leaked = leakedSlotHolders({
+        held,
+        alive: slotHolderAlive,
+        deadSince: slotDeadSince,
+        nowMs,
+        ...(opts.slotLeakGraceMs === undefined ? {} : { graceMs: opts.slotLeakGraceMs }),
+      });
+      for (const h of leaked) {
+        Effect.runFork(log(`test slot leaked by ${slotHolderLabel(slotHolderView(h), nowMs)} (its run is gone): released`));
+        activeTests.release(h);
+        testKeys.release(h);
+        wholeSuite.release(h);
+        h.wholeWait = undefined;
+      }
+      if (leaked.length > 0) grantWholeSuite();
+      return leaked.length;
+    };
+    /** A slot holder as a waiting `board_run_e2e` reads it. */
+    const slotHolderView = (h: SuiteHolder): SlotHolderView => {
+      const main = mainSuites.get(h.id);
+      if (main === h) {
+        const kind = main.kind === "precheck" ? "precheck" : main.id.includes("-bisect-") ? "probe" : "main";
+        return { kind, id: main.id, card: main.cardId, sinceMs: main.slotSinceMs };
+      }
+      const run = runs.get(h.id);
+      if (run === h) return { kind: "test", id: run.id, card: run.cardId, sinceMs: run.claimedAtMs };
+      return { kind: "unknown", id: h.id, sinceMs: h.slotSinceMs };
+    };
+    /** Why `h` (waiting outside the Test stage) has no test slot now, in words. */
+    const slotWaitWhy = (h: MainSuiteHolder): string => {
+      const nowMs = Date.now();
+      const label = (x: SuiteHolder) => slotHolderLabel(slotHolderView(x), nowMs);
+      const keyHolder = h.appKey === null ? undefined : testKeys.holderOf(h.appKey);
+      const at = mainWaiting.indexOf(h);
+      return precheckSlotWhy({
+        holders: activeTests.holders().map(label),
+        limit: activeTests.limit,
+        dispatchHeld,
+        appUrlHeldBy: keyHolder === undefined || keyHolder === h ? null : label(keyHolder),
+        ahead: at === -1 ? mainWaiting.length : at,
+      });
+    };
     /** The suite phases sharing the machine as `self`'s starts (itself included), without those waiting for the whole-suite slot. */
     const suitesRunning = (self: LiveRun): number =>
       // A fiber whose run is gone (being stopped) still counts, as before: its tree may still run.
@@ -4739,6 +4818,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const promoteQueue: Effect.Effect<void> = Semaphore.withPermit(
       promoteLock,
       Effect.gen(function* () {
+        // Harness 2026-12-16: a slot held by a run that is gone is given back first.
+        sweepLeakedSlots();
         // A whole-suite run waiting for its slot takes a freed test slot before any claim.
         // Harness 2026-12-15: whose main is red, read again while a test run waits (and while a
         // main is red, so a green one releases its held runs).
@@ -6957,14 +7038,39 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
         /** A card's pre-review run keeps every screenshot its tests saved (`SuiteSpec.keepScreenshots`). */
         readonly keepScreenshots?: SuiteSpec["keepScreenshots"];
+        /**
+         * Harness 2026-12-16 (a card's pre-review run): its wait for a test slot is bounded. While
+         * it waits, leaked slots are swept every `pollMs`; it is told why it waits (`onWait`) and,
+         * when no slot came free within `maxMs`, why it gave up (`onGiveUp`): it then ends at once
+         * with that reason as an error, nothing run.
+         */
+        readonly slotWait?: {
+          readonly maxMs: number;
+          readonly pollMs: number;
+          readonly onWait: (why: string) => Effect.Effect<void>;
+          readonly onGiveUp: (why: string) => void;
+        };
       },
     ): Effect.Effect<SuiteOutcome> =>
       Effect.gen(function* () {
         mainSuites.set(holder.id, holder);
+        // A slot leaked by a run that is gone is given back before this one asks.
+        if (p.slotWait !== undefined) sweepLeakedSlots();
         if (dispatchHeld || !takeMainSlot(holder)) {
           yield* p.onWaiting(true);
           yield* changed(ALL_PROJECTS);
-          yield* Effect.callback<void>((resume) => {
+          const sw = p.slotWait;
+          // Every `pollMs` while it waits: leaked slots released, the line moved.
+          const sweeping: Effect.Effect<void> =
+            sw === undefined
+              ? Effect.void
+              : Effect.sleep(Duration.millis(sw.pollMs)).pipe(
+                  Effect.andThen(Effect.sync(sweepLeakedSlots)),
+                  Effect.andThen(promote),
+                  Effect.andThen(Effect.suspend(() => sweeping)),
+                );
+          const sweeper = sw === undefined ? null : yield* Effect.forkChild(sweeping);
+          const waitForSlot = Effect.callback<void>((resume) => {
             holder.slotGo = () => {
               holder.slotGo = undefined;
               resume(Effect.void);
@@ -6982,6 +7088,21 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               if (at !== -1) mainWaiting.splice(at, 1);
             });
           });
+          if (sw === undefined) yield* waitForSlot;
+          else {
+            yield* sw.onWait(slotWaitWhy(holder));
+            const got = yield* waitForSlot.pipe(
+              Effect.timeoutOption(Duration.millis(sw.maxMs)),
+              Effect.ensuring(sweeper === null ? Effect.void : Fiber.interrupt(sweeper)),
+            );
+            if (Option.isNone(got)) {
+              // Why, read while it is still out of a slot (its line place included).
+              const why = slotWaitWhy(holder);
+              sw.onGiveUp(why);
+              yield* p.onWaiting(false);
+              return { kind: "error", message: why } satisfies SuiteOutcome;
+            }
+          }
           yield* p.onWaiting(false);
         }
         yield* changed(ALL_PROJECTS);
@@ -7118,6 +7239,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             cardId: run.cardId,
             ...(mainRedOf(run) === "first" ? { mainRed: true } : {}),
           };
+          // Harness 2026-12-16: the wait for a test slot is bounded, and says who holds the slots.
+          const slotWaitMs = opts.precheckTimes?.slotWaitMs ?? PRECHECK_SLOT_WAIT_MS;
+          const noSlot: { why: string | null } = { why: null };
+          const slotWait = {
+            maxMs: slotWaitMs,
+            pollMs: opts.precheckTimes?.slotPollMs ?? PRECHECK_SLOT_POLL_MS,
+            onWait: (why: string) =>
+              log(`card run ${run.id} pre-review e2e run ${id} waits for a test slot: ${why}`).pipe(
+                Effect.andThen(CardActivity.add(run.cardId, precheckWaitingLine(agentLabel, why, slotWaitMs)).pipe(withDb)),
+                Effect.asVoid,
+                Effect.catchCause(() => Effect.void),
+              ),
+            onGiveUp: (why: string) => {
+              noSlot.why = why;
+            },
+          };
           const fiber = yield* FiberSet.run(
             starts,
             runHeldSuite(holder, {
@@ -7131,6 +7268,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               onWaiting: () => Effect.void,
               // The agent reads its tests' screenshots, passing ones included (not the Test stage's).
               keepScreenshots: KEEP_ALL_SCREENSHOTS,
+              slotWait,
             }),
           );
           entry.fiber = fiber;
@@ -7145,7 +7283,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               : yield* Fiber.await(fiber).pipe(Effect.timeoutOption(Duration.millis(Math.max(0, deadlineMs - (Date.now() - calledAtMs)))));
           if (Option.isNone(waited)) yield* Fiber.interrupt(fiber);
           const exit = Option.getOrNull(waited);
-          const outcome = exit !== null && Exit.isSuccess(exit) ? exit.value : null;
+          // No slot came free in time: nothing ran, stored as stopped (not counted against the round).
+          const gaveUp = noSlot.why;
+          const outcome = gaveUp === null && exit !== null && Exit.isSuccess(exit) ? exit.value : null;
           entry.finished = true;
           yield* CardPrechecks.finish(id, { at: now(), ...precheckRowOf(outcome) }).pipe(withDb);
           const runsLeft = precheckRunsLeft({
@@ -7154,7 +7294,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             cap,
           });
           const result =
-            exit === null && deadlineMs !== null ? precheckTimedOutResult(deadlineMs, runsLeft) : precheckResultOf(outcome, runsLeft);
+            gaveUp !== null
+              ? precheckNoSlotResult(slotWaitMs, gaveUp, runsLeft)
+              : exit === null && deadlineMs !== null
+                ? precheckTimedOutResult(deadlineMs, runsLeft)
+                : precheckResultOf(outcome, runsLeft);
           yield* log(`card run ${run.id} pre-review e2e run ${id} ${result.result}`);
           yield* CardActivity.add(run.cardId, precheckActivityLine(agentLabel, result)).pipe(
             withDb,
