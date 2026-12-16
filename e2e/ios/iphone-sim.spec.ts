@@ -461,6 +461,10 @@ test("ios-sim-push", async () => {
   // Delivered as Apple would; the phone's extension opens it.
   push(sim!, asked!.body, logs);
   rig!.toPhone("pushed");
+  // Evidence for the report whatever the phone finds: the screen a few seconds after delivery.
+  await new Promise((done) => setTimeout(done, 6_000));
+  simShot("delivered");
+  await test.info().attach("push-delivered.png", { path: join(logs, `${t}--sim-delivered.png`), contentType: "image/png" });
   const shown = await phone.says("shown");
   simShot("banner");
   await phone.passed();

@@ -680,7 +680,12 @@ final class PhoneFlows: XCTestCase {
         let top = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.005))
         top.press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.7)))
         let listed = springboard.descendants(matching: .any).matching(predicate).firstMatch
-        XCTAssertTrue(listed.waitForExistence(timeout: uiWait), "a notification saying \"\(s)\" shows")
+        if !listed.waitForExistence(timeout: uiWait) {
+            // Say what is there instead: Apple's placeholder means the extension didn't decrypt it.
+            let placeholder = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "New activity")).firstMatch
+            XCTAssertFalse(placeholder.exists, "the notification shows Apple's placeholder, not \"\(s)\": \(placeholder.label)")
+            XCTFail("a notification saying \"\(s)\" shows (none listed)")
+        }
         return listed
     }
 
