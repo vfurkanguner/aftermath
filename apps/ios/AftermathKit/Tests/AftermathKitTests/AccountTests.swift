@@ -316,6 +316,22 @@ final class AccountServiceTests: XCTestCase {
         XCTAssertEqual(worker.requests.map { $0.url!.path }, ["/directory/macs", "/token", "/directory/macs"])
     }
 
+    func testPushRegistrationSendsTheHexTokenAndPairedHostsToTheWorker() async throws {
+        let clock = Clock()
+        let worker = FakeWorker { request in
+            if request.url?.path == "/token" { return (200, tokenBody(refresh: "rt-1", id: idClaims(exp: clock.now.addingTimeInterval(600)))) }
+            XCTAssertEqual(request.httpMethod, "POST")
+            if request.value(forHTTPHeaderField: "Authorization") == "Bearer at-rt-0" { return (401, Data(#"{"error":"invalid_token"}"#.utf8)) }
+            let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+            XCTAssertEqual(body?["token"] as? String, "00ab10ff")
+            XCTAssertEqual(body?["hostIds"] as? [String], ["host-aaaa", "host-bbbb"])
+            return (200, Data(#"{"registered":true}"#.utf8))
+        }
+        let (service, _) = try make(worker, clock: clock, stored: session(now: clock.now))
+        try await service.registerPush(token: Data([0x00, 0xab, 0x10, 0xff]), hostIds: ["host-bbbb", "host-aaaa", "host-bbbb"])
+        XCTAssertEqual(worker.requests.map { $0.url!.path }, ["/push/devices", "/token", "/push/devices"])
+    }
+
     func testSignOutRevokesAtTheWorkerAndForgets() async throws {
         let clock = Clock()
         let worker = FakeWorker { _ in (200, Data()) }

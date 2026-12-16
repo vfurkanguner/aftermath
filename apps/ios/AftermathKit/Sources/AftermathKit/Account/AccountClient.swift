@@ -86,6 +86,23 @@ public struct AccountClient: Sendable {
         return try MacDirectory.parse(data)
     }
 
+    /// Registers this iPhone's APNs token with the Worker (`POST /push/devices`) under the account,
+    /// with the hosts it is paired to: Macs of the account (or a paired Mac) push through the
+    /// Worker, which holds the APNs key. `unauthorized` when the access token is refused.
+    public func registerPush(accessToken: String, token: Data, hostIds: [String]) async throws {
+        var request = URLRequest(url: config.pushDevicesURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.timeout)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["token": Self.hex(token), "hostIds": Array(Set(hostIds)).sorted()])
+        let (_, response) = try await send(request)
+        if response.statusCode == 401 { throw AccountError.unauthorized }
+        guard response.statusCode == 200 else { throw AccountError.refused("push registration answered \(response.statusCode)") }
+    }
+
+    /// An APNs token as the Worker takes it: lowercase hex.
+    static func hex(_ token: Data) -> String { token.map { String(format: "%02x", $0) }.joined() }
+
     /// Which ways to sign in the Worker offers (its discovery's `aftermath_providers`, and whether
     /// native Sign in with Apple's grant is set up). A provider with missing secrets is not offered.
     public func offered() async throws -> AccountOffer {

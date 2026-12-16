@@ -58,6 +58,7 @@ final class AppModel {
         let push = PushCoordinator.shared
         push.onToken = { [weak self] token in
             for host in self?.hosts ?? [] { host.registerPush(token: token) }
+            self?.registerPushWithAccount()
         }
         push.onOpenThread = { [weak self] hostId, threadId in self?.show(thread: OpenThread(hostId: hostId, threadId: threadId)) }
         if let pending = push.takePendingOpen() { show(thread: OpenThread(hostId: pending.hostId, threadId: pending.threadId)) }
@@ -83,6 +84,15 @@ final class AppModel {
     /// On launch: the account's session and Mac list.
     func launchAccount() async {
         await account.launch()
+        registerPushWithAccount()
+    }
+
+    /// The APNs token with the account's Worker (AFT-552), once iOS handed it over and an account is signed in.
+    func registerPushWithAccount() {
+        guard let token = PushCoordinator.shared.token else { return }
+        let hostIds = hosts.map(\.id)
+        let account = account
+        Task { await account.registerPush(token: token, hostIds: hostIds) }
     }
 
     /// Pull-to-refresh on the host list: the account's Macs again, and every connection redialed.
@@ -168,6 +178,7 @@ final class AppModel {
         // Spec §5.3 step 4: after pairing, ask for notifications and register for push. During
         // the setup its own last step asks instead.
         if onboarding == nil { PushCoordinator.shared.requestPermission() }
+        registerPushWithAccount()
     }
 
     // MARK: tabs

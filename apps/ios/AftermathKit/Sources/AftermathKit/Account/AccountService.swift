@@ -82,6 +82,16 @@ public actor AccountService {
         }
     }
 
+    /// Registers this iPhone's APNs token with the Worker (AFT-552); a refused access token is refreshed once.
+    public func registerPush(token: Data, hostIds: [String]) async throws {
+        do {
+            try await client.registerPush(accessToken: try await accessToken(), token: token, hostIds: hostIds)
+        } catch AccountError.unauthorized {
+            guard let next = try await refresh() else { throw AccountError.signedOut }
+            try await client.registerPush(accessToken: next.accessToken, token: token, hostIds: hostIds)
+        }
+    }
+
     /// Signs out here at once, then revokes the refresh token's line at the Worker.
     public func signOut() async {
         guard let s = session else { return }

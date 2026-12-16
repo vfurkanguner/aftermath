@@ -153,6 +153,15 @@ final class AccountModel {
         }
     }
 
+    // MARK: push
+
+    /// Push through the Worker (AFT-552): this iPhone's APNs token under the account, with the
+    /// Macs it is paired to, so a signed-in Mac pushes without an APNs key of its own. Best effort.
+    func registerPush(token: Data, hostIds: [String]) async {
+        guard let service, signedIn else { return }
+        try? await service.registerPush(token: token, hostIds: hostIds)
+    }
+
     // MARK: connecting
 
     /// Admits this iPhone to `mac` with the account's ID token, over Noise pinned to the
