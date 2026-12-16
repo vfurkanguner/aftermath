@@ -23,6 +23,8 @@ struct AftermathApp: App {
                 }
             }
             .tint(Theme.tint)
+            // Calm: every switch is the monochrome switch (on: the primary track, a dark knob).
+            .toggleStyle(.calm)
             .environment(model)
             .onOpenURL { model.open($0) }
             .onChange(of: scenePhase) { old, new in

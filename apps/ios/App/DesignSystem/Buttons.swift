@@ -19,48 +19,97 @@ struct ButtonLabel: View {
     }
 }
 
-/// The one thing to do: the accent fill with white text, or the danger fill for a destructive one.
+/// A pill button's size (Calm §10): `large` 50 pt (16/500, a screen's main action, full width),
+/// `small` 36 pt (15/500, inline). Heights are minimums, so Dynamic Type grows them instead of
+/// clipping; a small pill still takes a 44 pt touch.
+enum ButtonSize {
+    case large, small
+
+    /// Full-width buttons are large, inline ones small, unless a call site says otherwise.
+    static func `default`(fullWidth: Bool) -> ButtonSize { fullWidth ? .large : .small }
+
+    var height: CGFloat { self == .large ? Theme.Size.buttonLarge : Theme.Size.buttonSmall }
+    var font: Font { (self == .large ? Theme.Typeface.callout : Theme.Typeface.md).weight(.medium) }
+    var padding: CGFloat { self == .large ? Theme.Space.s5 : Theme.Space.s4 }
+}
+
+/// The frame every pill shares: its size's height and padding, full width or not, a 44 pt touch.
+private struct PillFrame: ViewModifier {
+    let size: ButtonSize
+    let fullWidth: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .font(size.font)
+            .padding(.horizontal, size.padding)
+            .padding(.vertical, Theme.Space.s1)
+            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: size.height)
+    }
+}
+
+/// The one thing to do (Calm primary): the inverse pill, `tint` with `onTint` text; or the danger
+/// solid for a destructive one. Disabled: the `hover` fill with the disabled label.
 struct PrimaryButtonStyle: ButtonStyle {
     var destructive = false
     var fullWidth = false
+    var size: ButtonSize?
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(Theme.Typeface.md.weight(.semibold))
-            .foregroundStyle(Theme.onTint)
-            .padding(.horizontal, Theme.Space.s4)
-            .padding(.vertical, Theme.Space.s2)
-            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: Theme.Size.touch)
-            .background(Capsule().fill(destructive ? Theme.dangerFill : Theme.tintFill))
-            .saturation(isEnabled ? 1 : 0)
-            .brightness(configuration.isPressed ? Theme.pressedBrightness : 0)
-            .contentShape(Capsule())
+            .modifier(PillFrame(size: size ?? .default(fullWidth: fullWidth), fullWidth: fullWidth))
+            .foregroundStyle(isEnabled ? Theme.onTint : Theme.textDisabled)
+            .background(Capsule().fill(fill(pressed: configuration.isPressed)))
+            .frame(minHeight: Theme.Size.touch)
+            .contentShape(Rectangle())
             .themeAnimation(Theme.Motion.ease(Theme.Motion.fast), value: configuration.isPressed)
+    }
+
+    private func fill(pressed: Bool) -> Color {
+        if !isEnabled { return Theme.hover }
+        if destructive { return Theme.dangerFill }
+        return pressed ? Theme.tintPressed : Theme.tint
     }
 }
 
-/// Every other action: `surface-2` with a hairline; a status tone colours its text (Deny: danger).
+/// Every other action (Calm secondary): the `hover` pill, `pressed` while held, no edge. A status
+/// tone colours its words (Deny, Unpair: danger).
 struct SecondaryButtonStyle: ButtonStyle {
     var tone: StatusTone?
     var fullWidth = false
+    var size: ButtonSize?
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(Theme.Typeface.md.weight(.medium))
-            .foregroundStyle(isEnabled ? (tone.map { Theme.status($0).fg } ?? Theme.text) : Theme.textMuted)
-            .padding(.horizontal, Theme.Space.s4)
-            .padding(.vertical, Theme.Space.s2)
-            .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: Theme.Size.touch)
-            .background(Capsule().fill(configuration.isPressed ? Theme.border : Theme.surface2))
-            .overlay(Capsule().strokeBorder(tone.map { Theme.status($0).border } ?? Theme.border, lineWidth: Theme.hairline))
-            .contentShape(Capsule())
+            .modifier(PillFrame(size: size ?? .default(fullWidth: fullWidth), fullWidth: fullWidth))
+            .foregroundStyle(isEnabled ? (tone.map { Theme.status($0).fg } ?? Theme.text) : Theme.textDisabled)
+            .background(Capsule().fill(configuration.isPressed ? Theme.pressed : Theme.hover))
+            .frame(minHeight: Theme.Size.touch)
+            .contentShape(Rectangle())
             .themeAnimation(Theme.Motion.ease(Theme.Motion.fast), value: configuration.isPressed)
     }
 }
 
-/// Text only, in the accent: a quiet action inside a row ("Send now", "Open iOS Settings").
+/// A quiet pill (Calm ghost): no fill at rest, `hover` while held; primary words, or a tone's.
+struct GhostButtonStyle: ButtonStyle {
+    var tone: StatusTone?
+    var fullWidth = false
+    var size: ButtonSize?
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .modifier(PillFrame(size: size ?? .default(fullWidth: fullWidth), fullWidth: fullWidth))
+            .foregroundStyle(isEnabled ? (tone.map { Theme.status($0).fg } ?? Theme.text) : Theme.textDisabled)
+            .background(Capsule().fill(configuration.isPressed ? Theme.hover : Color.clear))
+            .frame(minHeight: Theme.Size.touch)
+            .contentShape(Rectangle())
+            .themeAnimation(Theme.Motion.ease(Theme.Motion.fast), value: configuration.isPressed)
+    }
+}
+
+/// Text only, in the link blue: a quiet action inside a row ("Send now", "Open iOS Settings").
 struct TextButtonStyle: ButtonStyle {
     var tone: StatusTone?
 
@@ -83,6 +132,10 @@ extension ButtonStyle where Self == SecondaryButtonStyle {
     static func secondary(_ tone: StatusTone) -> SecondaryButtonStyle { SecondaryButtonStyle(tone: tone) }
 }
 
+extension ButtonStyle where Self == GhostButtonStyle {
+    static var ghost: GhostButtonStyle { GhostButtonStyle() }
+}
+
 extension ButtonStyle where Self == TextButtonStyle {
     static var text: TextButtonStyle { TextButtonStyle() }
 }
@@ -93,19 +146,21 @@ struct PrimaryButton: View {
     var icon: IconName?
     var destructive = false
     var fullWidth = false
+    var size: ButtonSize?
     let action: () -> Void
 
-    init(_ title: String, icon: IconName? = nil, destructive: Bool = false, fullWidth: Bool = false, action: @escaping () -> Void) {
+    init(_ title: String, icon: IconName? = nil, destructive: Bool = false, fullWidth: Bool = false, size: ButtonSize? = nil, action: @escaping () -> Void) {
         self.title = title
         self.icon = icon
         self.destructive = destructive
         self.fullWidth = fullWidth
+        self.size = size
         self.action = action
     }
 
     var body: some View {
         Button(action: action) { ButtonLabel(title, icon: icon) }
-            .buttonStyle(PrimaryButtonStyle(destructive: destructive, fullWidth: fullWidth))
+            .buttonStyle(PrimaryButtonStyle(destructive: destructive, fullWidth: fullWidth, size: size))
     }
 }
 
@@ -115,24 +170,51 @@ struct SecondaryButton: View {
     var icon: IconName?
     var tone: StatusTone?
     var fullWidth = false
+    var size: ButtonSize?
     let action: () -> Void
 
-    init(_ title: String, icon: IconName? = nil, tone: StatusTone? = nil, fullWidth: Bool = false, action: @escaping () -> Void) {
+    init(_ title: String, icon: IconName? = nil, tone: StatusTone? = nil, fullWidth: Bool = false, size: ButtonSize? = nil, action: @escaping () -> Void) {
         self.title = title
         self.icon = icon
         self.tone = tone
         self.fullWidth = fullWidth
+        self.size = size
         self.action = action
     }
 
     var body: some View {
         Button(action: action) { ButtonLabel(title, icon: icon) }
-            .buttonStyle(SecondaryButtonStyle(tone: tone, fullWidth: fullWidth))
+            .buttonStyle(SecondaryButtonStyle(tone: tone, fullWidth: fullWidth, size: size))
     }
 }
 
-/// An icon-only button. The label is required: it is what VoiceOver reads. The touch target is at
-/// least 44 pt whatever the glyph's size.
+/// The ghost button as a view: `GhostButton("Not now") { … }`.
+struct GhostButton: View {
+    let title: String
+    var icon: IconName?
+    var tone: StatusTone?
+    var fullWidth = false
+    var size: ButtonSize?
+    let action: () -> Void
+
+    init(_ title: String, icon: IconName? = nil, tone: StatusTone? = nil, fullWidth: Bool = false, size: ButtonSize? = nil, action: @escaping () -> Void) {
+        self.title = title
+        self.icon = icon
+        self.tone = tone
+        self.fullWidth = fullWidth
+        self.size = size
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) { ButtonLabel(title, icon: icon) }
+            .buttonStyle(GhostButtonStyle(tone: tone, fullWidth: fullWidth, size: size))
+    }
+}
+
+/// An icon-only button (Calm ghost IconButton): the glyph in `textSecondary`, or a tone's. The label
+/// is required: it is what VoiceOver reads. The touch target is at least 44 pt whatever the glyph's
+/// size.
 struct IconButton: View {
     let icon: IconName
     let label: String
@@ -151,7 +233,7 @@ struct IconButton: View {
     var body: some View {
         Button(action: action) {
             Icon(icon, size: size)
-                .foregroundStyle(tone.map { Theme.status($0).fg } ?? Theme.textMuted)
+                .foregroundStyle(tone.map { Theme.status($0).fg } ?? Theme.textSecondary)
                 .frame(minWidth: Theme.Size.touch, minHeight: Theme.Size.touch)
                 .contentShape(Rectangle())
         }
@@ -175,7 +257,8 @@ struct ToolbarLabel: View {
     }
 }
 
-/// A round composer action (send, queue, stop): the accent or danger fill, or a spinner while busy.
+/// A round composer action (Calm composer): Send and Queue are the inverse circle; Stop is the danger
+/// glyph on the `hover` circle; disabled is `hover` with the muted glyph; a spinner while busy.
 struct RoundAction: View {
     let icon: IconName
     let label: String
@@ -191,10 +274,10 @@ struct RoundAction: View {
                 if busy {
                     // Disabled while busy (the composer's send): the grey fill needs the muted tint,
                     // or Daylight shows a white spinner on light grey.
-                    ProgressView().controlSize(.small).tint(isEnabled ? Theme.onTint : Theme.textMuted)
+                    ProgressView().controlSize(.small).tint(glyph)
                 } else {
                     Icon(icon, size: .md, weight: destructive ? .fill : .regular)
-                        .foregroundStyle(isEnabled ? Theme.onTint : Theme.textMuted)
+                        .foregroundStyle(glyph)
                 }
             }
             .frame(width: Theme.Size.action, height: Theme.Size.action)
@@ -206,7 +289,12 @@ struct RoundAction: View {
     }
 
     private var fill: Color {
-        if !isEnabled { return Theme.surface2 }
-        return destructive ? Theme.dangerFill : Theme.tintFill
+        if !isEnabled || destructive { return Theme.hover }
+        return Theme.tint
+    }
+
+    private var glyph: Color {
+        if !isEnabled { return Theme.iconMuted }
+        return destructive ? Theme.status(.danger).fg : Theme.onTint
     }
 }

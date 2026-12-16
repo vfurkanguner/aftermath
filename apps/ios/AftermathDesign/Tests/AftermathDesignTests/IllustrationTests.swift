@@ -76,11 +76,14 @@ final class IllustrationTests: XCTestCase {
     }
 
     func testHuesAreTheCSSInksAndReadOnTheirTint() {
-        XCTAssertEqual(Palette.graphite.hue(.violet).fg, RGB(hex: 0xC4B5FD))
-        XCTAssertEqual(Palette.daylight.hue(.teal).fg, RGB(hex: 0x0F6B64))
-        // The status tones are aliases of hues (UI 8).
+        // Calm's category accents (Design System §3.6), by hue.
+        XCTAssertEqual(Palette.graphite.hue(.violet).fg, RGB(hex: 0xC4B0FF))
+        XCTAssertEqual(Palette.daylight.hue(.teal).fg, RGB(hex: 0x0F6E66))
+        // Green and red are the success and danger inks; running is monochrome (Calm: a neutral
+        // pill with a dot), no longer the violet.
         XCTAssertEqual(Palette.graphite.hue(.green).fg, Palette.graphite.status(.success).fg)
-        XCTAssertEqual(Palette.daylight.hue(.violet).fg, Palette.daylight.status(.running).fg)
+        XCTAssertEqual(Palette.daylight.hue(.red).fg, Palette.daylight.status(.danger).fg)
+        XCTAssertEqual(Palette.daylight.status(.running).fg, Palette.daylight.textSecondary)
         for palette in [Palette.graphite, .daylight] {
             let inks = Set(Hue.allCases.map { "\(palette.hue($0).fg)" })
             XCTAssertEqual(inks.count, Hue.allCases.count, "eight distinct inks")
