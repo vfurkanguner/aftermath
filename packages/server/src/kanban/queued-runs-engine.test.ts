@@ -59,7 +59,7 @@ const services = Layer.mergeAll(
 type Engine = KanbanEngine["Service"];
 
 /**
- * One auto-pull project with `card-1` In progress (interrupted, so Resume starts it) and `card-2`
+ * One auto-pull project with `card-1` and `card-3` In progress (interrupted, so Resume starts them) and `card-2`
  * in To do flagged (the dispatcher looks at the project and reads the account limits, but never
  * starts it); one agent slot. Then `body`.
  */
@@ -73,6 +73,8 @@ const withEngine = <A>(body: (engine: Engine) => Effect.Effect<A, unknown, SqlCl
       const base = { projectId: project.id, description: "", agent: "claude" as const, model: "m", permissionMode: "auto" as const, accountId: ACCOUNT };
       yield* Cards.insert({ ...base, id: "card-1", column: "in_progress", rank: "a0", title: "AFT-456" });
       yield* Cards.setAttention("card-1", "interrupted", null);
+      yield* Cards.insert({ ...base, id: "card-3", column: "in_progress", rank: "a1", title: "AFT-457" });
+      yield* Cards.setAttention("card-3", "interrupted", null);
       yield* Cards.insert({ ...base, id: "card-2", column: "todo", rank: "a0", title: "held in To do" });
       yield* Cards.setAttention("card-2", "failed", "x");
       yield* Settings.set(BOARD_MAX_RUNNING_KEY, "1");
@@ -103,9 +105,9 @@ const stateOf = (runId: string) => CardRuns.get(runId).pipe(Effect.map((r) => Op
  * The run's phase in the engine: `queued` while it waits; once dispatched it is `starting` (its DB
  * row stays `queued` until its turn is claimed) or gone (its start failed).
  */
-const phaseOf = (engine: Engine, runId: string) =>
+const phaseOf = (engine: Engine, runId: string, cardId = "card-1") =>
   Effect.sync(() => {
-    const live = engine.liveRunOf("card-1");
+    const live = engine.liveRunOf(cardId);
     return live === undefined || live.id !== runId ? "gone" : live.phase;
   });
 
@@ -184,6 +186,40 @@ describe("AFT-527: a queued card run starts once nothing holds it", () => {
     );
   });
 
+  test("review: a run failing while a model's own window is used up never holds the account's other runs", async () => {
+    await withEngine((engine) =>
+      Effect.gen(function* () {
+        yield* planCheck("seven_day_model:Fable", 100);
+        // card-1 starts (a free slot) and its start fails (no git repository here).
+        const first = yield* engine.resume("card-1", "local");
+        expect(first).toMatchObject({ queued: false });
+        expect(yield* until(phaseOf(engine, first!.runId), (p) => p === "gone")).toBe("gone");
+        // Its failure is no account-wide rate limit: card-3 on the same account starts at once.
+        const other = yield* engine.resume("card-3", "local");
+        expect(engine.waitingForOf("card-3")).not.toBe("rate-limit");
+        expect(other).toMatchObject({ queued: false });
+      }),
+    );
+  });
+
+  test("review: a queued run whose card is not in its run's column says so, and Resume now does not claim it", async () => {
+    await withEngine((engine) =>
+      Effect.gen(function* () {
+        const runId = yield* queueBehindFullSlots(engine);
+        // The card leaves In progress behind the engine's back (no move stops its run).
+        yield* Cards.move("card-1", "review", "a0");
+        yield* engine.releaseExternalSlot("outside");
+        expect(yield* until(Effect.sync(() => engine.waitingForOf("card-1")), (w) => w === "card-moved")).toBe("card-moved");
+        expect(yield* phaseOf(engine, runId)).toBe("queued");
+        expect(yield* engine.resumeNow("card-1")).toBe(false);
+        // Back in its column: the next promotion starts it.
+        yield* Cards.move("card-1", "in_progress", "a0");
+        yield* engine.promoteQueued;
+        expect(yield* until(phaseOf(engine, runId), (p) => p !== "queued")).not.toBe("queued");
+      }),
+    );
+  });
+
   test("Resume now starts a queued run its account's limit holds; on a run that only waits for a slot it changes nothing", async () => {
     await withEngine((engine) =>
       Effect.gen(function* () {
@@ -235,7 +271,7 @@ describe("account-limits", () => {
   });
 
   test("a queued agent run's reason, in the order the promotion checks", () => {
-    const free = { retryWaiting: false, needsLogin: false, limited: false, dispatchHeld: false, threadBusy: false, agentSlotFree: true };
+    const free = { cardMoved: false, retryWaiting: false, needsLogin: false, limited: false, dispatchHeld: false, threadBusy: false, agentSlotFree: true };
     expect(queuedAgentWhy(free)).toBe("dispatcher");
     expect(queuedAgentWhy({ ...free, agentSlotFree: false })).toBe("agent-slot");
     expect(queuedAgentWhy({ ...free, agentSlotFree: false, threadBusy: true })).toBe("thread-busy");
@@ -243,5 +279,6 @@ describe("account-limits", () => {
     expect(queuedAgentWhy({ ...free, agentSlotFree: false, limited: true })).toBe("rate-limit");
     expect(queuedAgentWhy({ ...free, limited: true, needsLogin: true })).toBe("account-login");
     expect(queuedAgentWhy({ ...free, limited: true, retryWaiting: true })).toBe("retry");
+    expect(queuedAgentWhy({ ...free, retryWaiting: true, agentSlotFree: false, cardMoved: true })).toBe("card-moved");
   });
 });

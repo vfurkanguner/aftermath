@@ -172,6 +172,7 @@ const QUEUED_WAIT_WORDS: Readonly<Record<NonNullable<BoardCard["waitingFor"]>, s
   "whole-suite": "the whole-suite slot",
   "dispatch-hold": "the app update (the dispatcher is held)",
   "thread-busy": "its chat's turn to end",
+  "card-moved": "its card to be back in its run's column",
   dispatcher: "the next dispatch",
 };
 export const nothingPausedCopy = (why: BoardCard["waitingFor"]): string =>

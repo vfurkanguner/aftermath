@@ -218,7 +218,7 @@ import {
   retryWaiting,
   runColumn,
 } from "./retry.js";
-import { observedAccountLimits, queuedAgentWhy } from "./account-limits.js";
+import { accountWideWindow, observedAccountLimits, queuedAgentWhy } from "./account-limits.js";
 import { type PowerWindow, restartKind, resumeOnBoot, retriesToWake, wakeRetryNotBefore } from "./resume.js";
 import {
   earlierWatchdogHit,
@@ -2381,9 +2381,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /** The release update's hold (`setDispatchHold`): no slot is free while it is on. */
     let dispatchHeld = false;
     const slotFree = (except?: LiveRun) => !dispatchHeld && usedSlots() + queuedIdle(except) < maxRunning;
+    /** AFT-527 (review): queued agent runs the last promotion left out (card not in the run's column). */
+    const promoteSkipped = new Set<string>();
     /** AFT-527: what holds a queued agent run, in the order `promoteQueue` checks it. */
     const queuedWhy = (run: LiveRun) =>
       queuedAgentWhy({
+        cardMoved: promoteSkipped.has(run.id),
         retryWaiting: retryWaiting(run.notBeforeMs, Date.now()),
         needsLogin: accountNeedsLogin(run.accountId),
         limited: runLimited(run),
@@ -2576,7 +2579,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     : Effect.succeed<ReadonlyArray<RateLimitStatus>>([]),
                 ),
               );
-        const limit = accountRateLimit(limits, nowMs);
+        // AFT-527 (review): a model's own window never makes a failure the whole account's rate
+        // limit (its reset would hold every run of the account); the CLI's text still may.
+        const limit = accountRateLimit(
+          limits.filter((l) => accountWideWindow(l.window)),
+          nowMs,
+        );
         const cls = classifyFailure(text, reason, limit, nowMs);
         if (cls === "rate-limit" && accountId !== null) {
           // C1 §3: the status's future reset, else the CLI's "resets 12:40am (Europe/Istanbul)".
@@ -4979,6 +4987,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const order = yield* CardRuns.live().pipe(withDb);
         const queues = new Map<string, LiveRun[]>();
         const tests = new Map<string, LiveRun[]>();
+        // AFT-527 (review): the queued agent runs this pass leaves out (no live row, or their card
+        // is not in their run's column) wait as `card-moved`, never as `dispatcher`.
+        promoteSkipped.clear();
+        const placed = new Set<string>();
         for (const row of order) {
           const run = runs.get(row.id);
           if (run === undefined) continue;
@@ -4993,9 +5005,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // other agent run in In Progress. All go through the agent queue (a set-up is no test:
           // one-per-project does not apply).
           if (row.column !== (run.kind === "setup" ? "test" : run.kind === "review" ? "review" : "in_progress")) continue;
+          placed.add(run.id);
           const list = queues.get(row.projectId) ?? [];
           list.push(run);
           queues.set(row.projectId, list);
+        }
+        for (const run of runs.values()) {
+          if (run.kind !== "test" && run.phase === "queued" && !placed.has(run.id)) promoteSkipped.add(run.id);
         }
         // Card fields: the test queue serves higher priority first, then the oldest request.
         const priorityOfRun = new Map<string, number>();

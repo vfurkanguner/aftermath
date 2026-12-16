@@ -39,13 +39,24 @@ export const observedAccountLimits = (
 };
 
 /** Why a queued agent run (not a test run) has not started (`BoardCard.waitingFor`). */
-export type QueuedAgentWhy = "retry" | "account-login" | "rate-limit" | "dispatch-hold" | "thread-busy" | "agent-slot" | "dispatcher";
+export type QueuedAgentWhy =
+  | "retry"
+  | "account-login"
+  | "rate-limit"
+  | "dispatch-hold"
+  | "thread-busy"
+  | "agent-slot"
+  | "card-moved"
+  | "dispatcher";
 
 /**
  * The first thing that holds a queued agent run, in the order the promotion checks them. Nothing
- * holds it: `dispatcher` (it starts at the next promotion; the watchdog's tick runs one).
+ * holds it: `dispatcher` (it starts at the next promotion; the watchdog's tick runs one). A run the
+ * last promotion left out (its card is not in its run's column, or it has no live row) is
+ * `card-moved`: no promotion starts it until its card is back.
  */
 export const queuedAgentWhy = (s: {
+  readonly cardMoved: boolean;
   readonly retryWaiting: boolean;
   readonly needsLogin: boolean;
   readonly limited: boolean;
@@ -53,6 +64,7 @@ export const queuedAgentWhy = (s: {
   readonly threadBusy: boolean;
   readonly agentSlotFree: boolean;
 }): QueuedAgentWhy => {
+  if (s.cardMoved) return "card-moved";
   if (s.retryWaiting) return "retry";
   if (s.needsLogin) return "account-login";
   if (s.limited) return "rate-limit";
