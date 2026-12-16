@@ -162,6 +162,12 @@ export function push(sim: Sim, payload: unknown, dir: string): string {
 export const simScreenshot = (sim: Sim, file: string): void => void simctl(["io", sim.udid, "screenshot", "--type=png", file]);
 
 /**
+ * `simctl ui <udid> appearance`: the simulator's light or dark mode, applied system-wide and live.
+ * (XCUITest's `XCUIDevice.appearance` was seen to leave the screen as it was, 2026-12-16.)
+ */
+export const simAppearance = (sim: Sim, mode: "light" | "dark"): void => void simctl(["ui", sim.udid, "appearance", mode]);
+
+/**
  * One XCUITest of `PhoneFlows` against the simulator; `env` reaches the test as its environment.
  * The run is killed if it outlives `ms`.
  */

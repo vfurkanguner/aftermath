@@ -51,6 +51,7 @@ import {
   type Rig,
   runUiTest,
   type Sim,
+  simAppearance,
   simScreenshot,
   startRig,
 } from "../helpers/ios-sim";
@@ -318,12 +319,13 @@ test("ios-sim-pair", async () => {
   openUrl(sim!, phoneUrl);
   // The Calm review's pairs (card 7): the code, the wait and the done step in light and dark.
   const calmPair = async (screen: string) => {
-    for (const appearance of ["light", "dark"]) {
+    for (const appearance of ["light", "dark"] as const) {
       const name = `${screen}-${appearance}`;
       await phone.says(`shot-${name}`);
-      simShot(name);
+      await calmShot(appearance, () => simShot(name));
       rig!.toPhone(`taken-${name}`);
     }
+    simAppearance(sim!, "light");
   };
   await calmPair("pair-code");
   const code = await phone.says("code");
@@ -658,20 +660,31 @@ test("ios-sim-calm-setup-snapshots", async () => {
   expect(deviceId, "needs ios-sim-pair").not.toBe("");
   const { hostId } = await remoteHost(host!.page, (h) => h.hostId !== null);
   const { phone, simShot } = startFlow(t, "testCalmSetupSnapshots", { AFTERMATH_E2E_HOST_ID: hostId! });
-  for (const appearance of ["light", "dark"]) {
+  for (const appearance of ["light", "dark"] as const) {
     for (const screen of Object.keys(CALM_SETUP_SCREENS)) {
       const name = `${screen}-${appearance}`;
       await phone.says(`shot-${name}`);
-      simShot(name);
+      await calmShot(appearance, () => simShot(name));
       rig!.toPhone(`taken-${name}`);
     }
   }
+  simAppearance(sim!, "light");
   await phone.says("done");
   await phone.passed();
   // Cancel kept the pairing: the phone is still the host's.
   expect(query(`SELECT id FROM paired_devices WHERE id = ? AND revoked_at IS NULL`, deviceId)).toHaveLength(1);
   await pairWithDesign(t, CALM_SETUP_SCREENS);
 });
+
+/**
+ * A Calm review shot in one scheme: the simulator switched with `simctl ui` (the phone's own
+ * `XCUIDevice.appearance` left the screen light), a pause for the cross-fade, then the shot.
+ */
+const calmShot = async (appearance: "light" | "dark", take: () => void) => {
+  simAppearance(sim!, appearance);
+  await new Promise((done) => setTimeout(done, 2_000));
+  take();
+};
 
 /** The design's screen name (`iOS-<Screen>.png`) for each snapshot screen. */
 const CALM_DESIGN_SCREEN: Record<string, string> = {
