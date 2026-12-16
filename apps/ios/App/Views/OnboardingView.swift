@@ -491,6 +491,9 @@ private struct NoAnswerStep: View {
                 .buttonStyle(.text)
                 .frame(minHeight: Theme.Size.touch)
         }
+        // A container of its own, so "no-answer" doesn't override its children's identifiers
+        // ("no-answer-retry" was read as "no-answer").
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("no-answer")
     }
 
