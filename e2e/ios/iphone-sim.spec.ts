@@ -88,8 +88,8 @@ const copyKeySet = (count: number) => `Key ${KEY_ID} is set · ${count} iPhone(s
 const LISTED_TITLE = "Phone sim listed";
 const WATCH_TITLE = "Phone sim watch";
 const WATCH_PROMPT = "stream-slow watch";
-/** `stream-slow.json`: "Streaming <rest of prompt>: Lorem ipsum … ea commodo co." in 4-character chunks. */
-const WATCH_FIRST = "Streaming watch";
+/** `stream-slow.json`: "Streaming {{prompt}}: Lorem ipsum … ea commodo co." (the whole prompt) in 4-character chunks. */
+const WATCH_FIRST = `Streaming ${WATCH_PROMPT}:`;
 const WATCH_FINAL = "ea commodo co.";
 const STEER_TITLE = "Phone sim steer";
 const SEND_TEXT = "echo from the simulator";
