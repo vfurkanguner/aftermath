@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-browser", "tool": "browser_select", "input": { "ref": "{{promptWord.1}}", "option": "Klingon" } },
+    { "type": "text", "text": "Done." }
+  ]
+}

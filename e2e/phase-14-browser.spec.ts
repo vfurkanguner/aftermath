@@ -20,6 +20,9 @@ import { makeGitRepo } from "./helpers/project";
  *    outline (`browser_snapshot`, marked untrusted, with refs), then reads the console, clicks the
  *    button and types into the field by ref (the fixture server sees both); the chat got a Browser
  *    tab in the background; `browser_screenshot` hands the agent a PNG.
+ *  - browser-agent-chooses-select (card 2026-12-16): `browser_select` chooses a native select's
+ *    option by label and an <optgroup>'d one by value; the page's input and change listeners fire
+ *    (its form error clears) and `browser_snapshot` shows the chosen values.
  *  - browser-allowlist-refuses: with an agent allowlist set, `browser_open` of another host is a
  *    tool error naming the allowlist, and the page is never requested; the setting off removes the
  *    server from the turn.
@@ -75,6 +78,45 @@ const TOOLS = `<!doctype html><html><head><meta charset="utf-8"><title>Browser t
 const DOWNLOAD_NAME = "AuthKey_E2E.p8";
 /** Plain fixture text (no key material): what the saved file must hold. */
 const DOWNLOAD_BODY = "aftermath e2e download fixture\nline two\n";
+/**
+ * App Store Connect's New App form, in small (card 2026-12-16): two native selects (one with
+ * <optgroup>s) whose own listeners record what fired, and a form error that clears only on a
+ * change event, as a framework's validation would.
+ */
+const FORM = `<!doctype html><html><head><meta charset="utf-8"><title>New App</title></head>
+<body>
+<form>
+<label for="lang">Primary Language</label>
+<select id="lang" required>
+  <option value="">Choose</option>
+  <option value="en-US">English (U.S.)</option>
+  <option value="en-GB">English (U.K.)</option>
+  <option value="tr">Turkish</option>
+</select>
+<p id="lang-error" role="alert">Primary Language is required.</p>
+<label for="bundle">Bundle ID</label>
+<select id="bundle">
+  <option value="">Choose</option>
+  <optgroup label="Explicit">
+    <option value="com.example.app">Example App - com.example.app</option>
+    <option value="com.example.drama">Drama - com.example.drama</option>
+  </optgroup>
+  <optgroup label="Wildcard"><option value="com.example.*">Wildcard - com.example.*</option></optgroup>
+</select>
+</form>
+<script>
+const seen = [];
+for (const id of ["lang", "bundle"]) {
+  const el = document.getElementById(id);
+  el.addEventListener("input", () => seen.push(id + ":input:" + el.value));
+  el.addEventListener("change", () => {
+    seen.push(id + ":change:" + el.value);
+    if (id === "lang" && el.value !== "") document.getElementById("lang-error").remove();
+    fetch("/hit?" + new URLSearchParams({ select: id, value: el.value, events: seen.filter((s) => s.startsWith(id + ":")).join(",") }));
+  });
+}
+</script>
+</body></html>`;
 const TYPED = `<!doctype html><html><head><title>Typed</title></head><body><p>Thanks</p></body></html>`;
 
 let apps: Launched[] = [];
@@ -97,6 +139,7 @@ test.beforeAll(async () => {
     if (url.pathname === "/second") return html(SECOND);
     if (url.pathname === "/typed") return html(TYPED);
     if (url.pathname === "/tools") return html(TOOLS);
+    if (url.pathname === "/form") return html(FORM);
     if (url.pathname === "/download") {
       res.setHeader("content-type", "application/octet-stream");
       res.setHeader("content-disposition", `attachment; filename="${DOWNLOAD_NAME}"`);
@@ -273,6 +316,48 @@ test("browser-agent-drives-page", async () => {
   expect(existsSync(join(repo, "browser-shot.png")), "the screenshot reached the agent as an image").toBe(true);
   const png = readFileSync(join(repo, "browser-shot.png"));
   expect(png.subarray(1, 4).toString("ascii")).toBe("PNG");
+});
+
+test("browser-agent-chooses-select", async () => {
+  const { launched, page, projectId } = await setup();
+  const thread = await threadOf(page, projectId, "Browser select");
+  hits.length = 0;
+
+  const opened = await turn(launched, thread.id, `bopen ${siteUrl("/form")}`);
+  const outline = opened[1]!.output;
+  expect(opened[1]!.isError, outline).toBe(false);
+  expect(outline).toContain("Primary Language is required.");
+  const lang = /combobox "Primary Language".*\[ref=(\d+)\]/.exec(outline)?.[1];
+  const bundle = /combobox "Bundle ID".*\[ref=(\d+)\]/.exec(outline)?.[1];
+  expect(lang, outline).toBeDefined();
+  expect(bundle, outline).toBeDefined();
+
+  // By label (the first select), by value inside an <optgroup> (the second).
+  const chose = await turn(launched, thread.id, `bchoose ${lang} ${bundle}`);
+  expect(chose.map((c) => c.name)).toEqual([tool("browser_select"), tool("browser_select"), tool("browser_snapshot")]);
+  for (const c of chose) expect(c.isError, `${c.name}: ${c.output}`).toBe(false);
+  expect(chose[0]!.output).toContain('Chose "English (U.K.)" (value "en-GB")');
+  expect(chose[1]!.output).toContain('Chose "Drama - com.example.drama" (value "com.example.drama")');
+  // The page's own listeners saw a user's choice: input, then change.
+  await expect
+    .poll(() => hits, { timeout: UI_MS })
+    .toEqual(
+      expect.arrayContaining([
+        `/hit?${new URLSearchParams({ select: "lang", value: "en-GB", events: "lang:input:en-GB,lang:change:en-GB" })}`,
+        `/hit?${new URLSearchParams({ select: "bundle", value: "com.example.drama", events: "bundle:input:com.example.drama,bundle:change:com.example.drama" })}`,
+      ]),
+    );
+  // The snapshot shows the chosen values, and the form's error has cleared.
+  const after = chose[2]!.output;
+  expect(after).toMatch(/combobox "Primary Language".*value="English \(U\.K\.\)"/);
+  expect(after).toMatch(/combobox "Bundle ID".*value="Drama - com\.example\.drama"/);
+  expect(after).not.toContain("Primary Language is required.");
+
+  // An option the select does not have: refused, with the select's options listed.
+  const missing = await turn(launched, thread.id, `bchoose-missing ${lang}`);
+  expect(missing[0]!.isError).toBe(true);
+  expect(missing[0]!.output).toContain('has no option labelled or valued "Klingon"');
+  expect(missing[0]!.output).toContain('"Turkish" (value "tr")');
 });
 
 test("browser-allowlist-refuses", async () => {
