@@ -31,8 +31,20 @@ export interface RateLimit {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
+/** A Durable Object namespace (`durable_objects.bindings`): only what the relay uses. */
+export interface DurableObjectNamespace {
+  idFromName(name: string): unknown;
+  get(id: unknown): { fetch(request: Request): Promise<Response> };
+}
+
 export interface Env {
   DB: D1Database;
+  /** AFT-546: one relay room (`RelayObject`) per host Mac. Absent: the relay routes answer 503. */
+  RELAY?: DurableObjectNamespace;
+  /** Relay tickets minted per account (wrangler.jsonc `ratelimits`). */
+  RELAY_LIMITER?: RateLimit;
+  /** Where devices reach relay rooms when the relay runs elsewhere (our own server); unset: this Worker. */
+  RELAY_URL?: string;
   EMAIL?: SendEmail;
   /** Email links started per client IP (wrangler.jsonc `ratelimits`). */
   EMAIL_IP_LIMITER?: RateLimit;

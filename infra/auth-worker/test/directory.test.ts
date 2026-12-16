@@ -29,7 +29,7 @@ describe("/directory/macs", () => {
     const t = await w.tokensFor();
     const written = await put(w, t.access_token, "host-0001");
     expect(written.status).toBe(200);
-    expect(await list(w, t.access_token)).toEqual([{ hostId: "host-0001", ...mac, updatedAt: w.nowS() }]);
+    expect(await list(w, t.access_token)).toEqual([{ hostId: "host-0001", ...mac, updatedAt: w.nowS(), relay: { url: "https://auth.example.test" } }]);
     w.advance(60);
     expect((await put(w, t.access_token, "host-0001", { ...mac, name: "Renamed" })).status).toBe(200);
     expect((await list(w, t.access_token)).map((m) => m.name)).toEqual(["Renamed"]);

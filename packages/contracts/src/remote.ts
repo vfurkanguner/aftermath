@@ -338,7 +338,7 @@ export const ADD_DEVICE_COPY = {
   whoAsking: "Who is asking",
   remove: "Remove",
   lastSeen: "Last seen {date}",
-  route: { lan: "LAN", tailnet: "Tailscale", direct: "Direct" },
+  route: { lan: "LAN", tailnet: "Tailscale", direct: "Direct", relay: "Relayed" },
 } as const;
 
 export const pairingCopy = (template: string, values: Record<string, string>): string =>
@@ -392,7 +392,12 @@ export const TAILSCALE_WHOIS_TTL_MS = 60 * 1000;
  * (Cloud 2: a cloud host's or own server's public wss endpoint; the TLS is transport only, Noise IK
  * with the host's pinned static runs inside, as on the other two).
  */
-export const ROUTE_KINDS = ["lan", "tailnet", "direct"] as const;
+/*
+ * Remote access without Tailscale (AFT-546): `relay`, the host Mac's relay object on the auth Worker
+ * (a WebSocket both ends open), which forwards only the Noise IK bytes, shown as "Relayed". LAN and
+ * the tailnet are tried first when they answer.
+ */
+export const ROUTE_KINDS = ["lan", "tailnet", "direct", "relay"] as const;
 export const RouteKind = Schema.Literals(ROUTE_KINDS);
 export type RouteKind = typeof RouteKind.Type;
 
@@ -762,6 +767,8 @@ export const LINK_COPY = {
   chip: "LAN · not encrypted",
   /** Cloud 2: a direct route (plan-chosen). */
   directChip: "Direct · encrypted by Noise",
+  /** AFT-546: the relay room forwards only ciphertext (plan-chosen). */
+  relayChip: "Relayed · encrypted by Noise",
   reconnecting: "Reconnecting to {hostName}…",
   versionMismatch: "Update Aftermath on both Macs",
   // plan-chosen
