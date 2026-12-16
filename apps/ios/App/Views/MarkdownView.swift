@@ -5,16 +5,20 @@ import UIKit
 
 /// Markdown as blocks (spec §7.4): inline runs through `AttributedString(markdown:)`, code blocks
 /// in SF Mono with Copy, horizontally scrollable, tables as monospaced text.
+/// `prose`: the agent's words in a thread (Calm `.prose`), plain on the canvas at 16/24; otherwise
+/// the body size (a plan inside its card).
 struct MarkdownView: View {
     let text: String
+    var prose = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s2) {
+        VStack(alignment: .leading, spacing: prose ? Theme.Space.s3 : Theme.Space.s2) {
             ForEach(Array(Markdown.blocks(text).enumerated()), id: \.offset) { _, block in
                 BlockView(block: block)
             }
         }
-        .font(Theme.Typeface.body)
+        .font(prose ? Theme.Typeface.callout : Theme.Typeface.body)
+        .lineSpacing(prose ? Theme.Size.proseLineSpacing : 0)
         .foregroundStyle(Theme.text)
         .tint(Theme.link)
         .frame(maxWidth: .infinity, alignment: .leading)

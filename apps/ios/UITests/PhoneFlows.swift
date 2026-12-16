@@ -403,6 +403,55 @@ final class PhoneFlows: XCTestCase {
         try await rig.say("done")
     }
 
+    /// Calm redesign 4: the queue. A message sent while the turn waits on an approval is queued
+    /// (an outlined bubble, "Queued", its remove button); Stop pauses the queue ("Paused: …" with
+    /// Send now). Shot in light and dark with words typed in the composer, as the design, then the
+    /// queued message is removed here.
+    func testQueueSnapshots() async throws {
+        let listed = try Rig.env("AFTERMATH_E2E_LISTED_THREAD_ID")
+        let threadId = try Rig.env("AFTERMATH_E2E_THREAD_ID")
+        let queued = try Rig.env("AFTERMATH_E2E_QUEUE_TEXT")
+        let draft = try Rig.env("AFTERMATH_E2E_DRAFT_TEXT")
+        app.launch()
+        try openThread(threadId)
+        XCTAssertTrue(element("approval-approve").waitForExistence(timeout: turnWait), "the turn waits on its approval")
+        try send(queued)
+        let bubble = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "queued-")).firstMatch
+        XCTAssertTrue(bubble.waitForExistence(timeout: uiWait), "the message waits in the queue while the turn runs")
+        XCTAssertTrue(bubble.label.contains(queued) || text(containing: queued).exists, "the queued bubble shows its words")
+        let stop = element("composer-stop")
+        XCTAssertTrue(stop.waitForExistence(timeout: uiWait), "Stop shows while the turn runs")
+        stop.tap()
+        XCTAssertTrue(element("queue-send-now").waitForExistence(timeout: turnWait), "a stopped turn pauses the queue: Send now")
+        try await rig.say("paused")
+
+        for (appearance, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
+            XCUIDevice.shared.appearance = appearance
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+            try await Task.sleep(for: .seconds(2))
+            try openThread(threadId)
+            XCTAssertTrue(element("queue-send-now").waitForExistence(timeout: uiWait), "the paused queue offers Send now")
+            let input = element("composer-input")
+            XCTAssertTrue(input.waitForExistence(timeout: uiWait), "the composer shows")
+            input.tap()
+            input.typeText(draft)
+            XCTAssertTrue(element("composer-send").isEnabled, "with words, Send is on")
+            try await Task.sleep(for: .seconds(1))
+            try await shot("queue-\(name)")
+            goBack()
+        }
+        XCUIDevice.shared.appearance = .light
+
+        try openThread(threadId)
+        let remove = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "queue-remove-")).firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: uiWait), "the queued message offers its remove button")
+        remove.tap()
+        XCTAssertTrue(waitGone(remove, timeout: uiWait), "a removed message leaves the queue")
+        try await rig.say("done")
+    }
+
     /// A thread row's status mark for a thread waiting on the phone: the warning dot's VoiceOver
     /// label, read on the row (a button merges its children's labels) or on the dot inside it.
     private func waitingMark(on row: XCUIElement) -> Bool {

@@ -16,7 +16,9 @@
 //    only inside Noise: its one signed plaintext request is `POST /noise-key`, and no Noise
 //    connection carries a plaintext marker (its message, the RPC path, the signing headers);
 // 8. approval snapshots (Calm redesign 5): a waiting tool approval, question and plan shot in light
-//    and dark beside their design PNGs, then answered on the phone (Deny, answers, Start with Ask).
+//    and dark beside their design PNGs, then answered on the phone (Deny, answers, Start with Ask);
+// 9. queue snapshots (Calm redesign 4): a message queued on the phone while the turn waits, the turn
+//    stopped there (the queue pauses), shot in light and dark beside `iOS-Queue.png`, then removed.
 //
 // How this can fail (written before the code): the build or the simulator never comes up (said in
 // words: CoreSimulatorService denied in a sandbox); the pair link opens nothing or no code; the
@@ -759,6 +761,49 @@ test("ios-sim-approval-snapshots", async () => {
   await expectDecided(planAuto.id, "Start with Auto", { decision: "approve", mode: "auto" });
   await expectDecided(planRevise.id, "Revise", { decision: "deny", feedback: REVISE_TEXT });
   await pairWithDesign(t, WAITING_SCREENS);
+});
+
+// Calm redesign 4 (the queue): a thread waiting on an approval; the phone queues a message, stops
+// the turn (the queue pauses: "Paused: the last turn was stopped" with Send now), and is shot in
+// light and dark with words typed in the composer beside `iOS-Queue.png`; then it removes the
+// queued message, and the host's queue never sent it.
+// How this can fail: Send doesn't queue while the turn runs; Stop leaves the queue unpaused; the
+// restyle lost `composer-stop`, `queue-send-now` or `queue-remove-*`; Remove leaves the message.
+const QUEUE_TEXT = "Then run the visual snapshots too";
+const DRAFT_TEXT = "Also check the drag ghost on Safari";
+test("ios-sim-queue-snapshots", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-queue-snapshots";
+  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  const a = host!;
+  const thread = await usedThread("Phone sim queue", { permissionMode: "ask" });
+  await sendRpc(a.page, thread.id, TOOLS_TEXT);
+  await expect
+    .poll(() => storedEvents(a.dataDir, thread.id).some((e) => e.type === "approval-request"), { timeout: TURN_MS, message: "the turn waits on its approval" })
+    .toBe(true);
+  const { phone, simShot } = startFlow(t, "testQueueSnapshots", {
+    AFTERMATH_E2E_LISTED_THREAD_ID: listedId,
+    AFTERMATH_E2E_THREAD_ID: thread.id,
+    AFTERMATH_E2E_QUEUE_TEXT: QUEUE_TEXT,
+    AFTERMATH_E2E_DRAFT_TEXT: DRAFT_TEXT,
+  });
+  await phone.says("paused");
+  await expect
+    .poll(() => storedEvents(a.dataDir, thread.id).some((e) => e.type === "turn-interrupted"), { timeout: UI_MS, message: "the phone's Stop interrupted the turn" })
+    .toBe(true);
+  for (const appearance of ["light", "dark"]) {
+    const name = `queue-${appearance}`;
+    await phone.says(`shot-${name}`);
+    simShot(name);
+    rig!.toPhone(`taken-${name}`);
+  }
+  await phone.says("done");
+  await phone.passed();
+  // Removed while paused: the queued words never became a message of the thread.
+  const texts = storedEvents(a.dataDir, thread.id).filter((e) => e.type === "user-message").map((e) => e.body.text);
+  expect(texts, "the removed message was never sent").not.toContain(QUEUE_TEXT);
+  expect(texts, "the draft stays a draft").not.toContain(DRAFT_TEXT);
+  await pairWithDesign(t, { queue: "Queue" });
 });
 
 // The phone's Noise initiator (follow-up of the Noise spec): the phone paired in plaintext (`/pair`,
