@@ -1259,7 +1259,7 @@ export function Composer({
                 }
               >
                 <span className="truncate opacity-80">{ghost.text}</span>
-                <kbd className="shrink-0 rounded border border-border px-1 font-sans text-[11px] leading-4 text-text-muted">Tab</kbd>
+                <kbd className="shrink-0 rounded border border-border px-1 font-sans text-ui-xs text-text-muted">Tab</kbd>
               </div>
             ) : null}
             {fold !== undefined ? (

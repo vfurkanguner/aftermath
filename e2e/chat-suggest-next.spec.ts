@@ -8,6 +8,8 @@
 // - the ghost text is the input's value (a screen reader reads it as typed text), Tab does not fill
 //   it, filling it sends the message, typing does not replace it, or Esc does not clear it;
 // - Settings › Chat › "Suggest next message" off still shows one, or a later turn still stores one.
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test, type Locator } from "@playwright/test";
 import { openThreadById } from "./helpers/audit";
 import { rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
@@ -17,6 +19,9 @@ import { createReporter } from "./helpers/report";
 const { screenshot, record, writeReport } = createReporter("chat-suggest-next");
 const tr = newP13Tracker();
 const TURN_MS = 30_000;
+/** The chat fixtures (e2e/fixtures/agent), not the board's own (`P13_FIXTURES_DIR`): `suggest.json` lives there. */
+const AGENT_FIXTURES_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/agent");
+const launchEnv = () => e2eLaunchEnv({ AFTERMATH_TEST_SCRIPTED_AGENT: AGENT_FIXTURES_DIR });
 /** e2e/fixtures/agent/suggest.json: its reply, and the suggestion the agent reports after it. */
 const PROMPT = "suggest the next step";
 const SUGGESTION = "Run the tests";
@@ -65,7 +70,7 @@ const ghost = (panel: Locator) => panel.getByTestId("composer-suggestion");
 
 test("chat-suggest-next-per-provider", async () => {
   test.setTimeout(TURN_MS * 4);
-  const e = await setupP13(tr, e2eLaunchEnv());
+  const e = await setupP13(tr, launchEnv());
   const claude = await turnOf(e, "claude");
   const codex = await turnOf(e, "codex");
   const antigravity = await turnOf(e, "antigravity");
@@ -86,7 +91,7 @@ test("chat-suggest-next-per-provider", async () => {
 
 test("chat-suggest-next-ghost-text-keys", async () => {
   test.setTimeout(TURN_MS * 3);
-  const e = await setupP13(tr, e2eLaunchEnv());
+  const e = await setupP13(tr, launchEnv());
   const threadId = await turnOf(e, "claude");
   await expect.poll(() => suggestionsOf(e, threadId), { timeout: SUGGEST_MS }).toEqual([SUGGESTION]);
   const panel = await openThreadById(e.page, threadId);
@@ -133,7 +138,7 @@ test("chat-suggest-next-ghost-text-keys", async () => {
 
 test("chat-suggest-next-setting-off", async () => {
   test.setTimeout(TURN_MS * 3);
-  const e = await setupP13(tr, e2eLaunchEnv());
+  const e = await setupP13(tr, launchEnv());
   const threadId = await turnOf(e, "claude");
   await expect.poll(() => suggestionsOf(e, threadId), { timeout: SUGGEST_MS }).toEqual([SUGGESTION]);
   const panel = await openThreadById(e.page, threadId);
