@@ -10,6 +10,9 @@
  *   `$FAKE_SSH_REMOTE_ROOT/<alias>` (stdin passed through), and `-N -L l:127.0.0.1:r` forwards
  *   127.0.0.1:l to 127.0.0.1:r until it is stopped.
  *
+ * The remote's own environment (what its login would set) is `$FAKE_SSH_REMOTE_ENV`, a JSON object
+ * added to the command's env: the app's own test switches do not reach a "remote".
+ *
  * Every call is appended to `$FAKE_SSH_LOG` (one JSON line: alias, options, whether it forwarded).
  */
 import { spawn } from "node:child_process";
@@ -73,6 +76,7 @@ if (noCommand && forward !== undefined) {
   server.listen(Number(localPort), "127.0.0.1");
   for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => process.exit(0));
 } else {
-  const child = spawn("sh", ["-c", command], { env: { ...process.env, HOME: home }, stdio: "inherit" });
+  const remoteEnv = process.env.FAKE_SSH_REMOTE_ENV ? JSON.parse(process.env.FAKE_SSH_REMOTE_ENV) : {};
+  const child = spawn("sh", ["-c", command], { env: { ...process.env, ...remoteEnv, HOME: home }, stdio: "inherit" });
   child.on("exit", (code) => process.exit(code ?? 255));
 }

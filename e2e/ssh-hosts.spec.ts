@@ -166,6 +166,9 @@ const sshRig = (): Record<string, string> => {
     AFTERMATH_SSH_SERVER_TARBALL: join(root, "server-{platform}.tar.gz"),
     FAKE_SSH_REMOTE_ROOT: join(root, "remote"),
     FAKE_SSH_LOG: join(root, "ssh.log"),
+    // The remote's own setup: its agent is the scripted one (a real remote user signs in to Claude
+    // Code there; Aftermath copies no credentials, and the app's switches do not cross ssh).
+    FAKE_SSH_REMOTE_ENV: JSON.stringify({ AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR }),
   };
 };
 
