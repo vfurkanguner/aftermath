@@ -18,56 +18,41 @@ struct BoardView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let check = host.updateNeeded {
-                UpdateBanner(hostName: host.name, check: check, contract: host.contract)
-                    .padding(Theme.Space.s4)
-            }
-            if let board = model?.board {
-                let shown = column ?? board.suggestedColumn
-                if !board.goals.isEmpty { GoalsHeader(goals: board.goals) }
-                ColumnPicker(board: board, selected: shown) { column = $0 }
-                CardList(host: host, board: board, cards: board.cards(in: shown), column: shown)
-            } else if host.updateNeeded == nil {
-                Spacer()
-                VStack(spacing: Theme.Space.s3) {
-                    if model?.error == nil, host.isConnected || host.state == .connecting { Spinner(tone: .running) }
-                    Text(model?.error ?? (host.projects.isEmpty && host.isConnected ? "No projects on \(host.name)." : host.stateText))
-                        .font(Theme.Typeface.md)
-                        .foregroundStyle(Theme.textMuted)
-                        .multilineTextAlignment(.center)
-                        .accessibilityIdentifier("board-state")
+        // Calm redesign 2: the header scrolls away; the goals and the column picker stay pinned.
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                header
+                if let check = host.updateNeeded {
+                    UpdateBanner(hostName: host.name, check: check, contract: host.contract)
+                        .padding(Theme.Space.s4)
                 }
-                .padding(Theme.Space.s4)
-                Spacer()
-            } else {
-                Spacer()
+                if let board = model?.board {
+                    let shown = column ?? board.suggestedColumn
+                    Section {
+                        CardList(host: host, board: board, cards: board.cards(in: shown), column: shown)
+                    } header: {
+                        VStack(spacing: 0) {
+                            if !board.goals.isEmpty { GoalsHeader(goals: board.goals) }
+                            ColumnPicker(board: board, selected: shown) { column = $0 }
+                        }
+                    }
+                } else if host.updateNeeded == nil {
+                    VStack(spacing: Theme.Space.s3) {
+                        if model?.error == nil, host.isConnected || host.state == .connecting { Spinner(tone: .running) }
+                        Text(model?.error ?? (host.projects.isEmpty && host.isConnected ? "No projects on \(host.name)." : host.stateText))
+                            .font(Theme.Typeface.md)
+                            .foregroundStyle(Theme.textMuted)
+                            .multilineTextAlignment(.center)
+                            .accessibilityIdentifier("board-state")
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(Theme.Space.s4)
+                    .padding(.top, Theme.Space.s8)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .themedScreen()
-        .navigationTitle(projectName ?? "Board")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if host.offersNewChat, projectId != nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { addingCard = true } label: { ToolbarLabel("New card", icon: .add) }
-                        .accessibilityIdentifier("new-card-button")
-                }
-            }
-            if host.projects.count > 1 {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Picker("Project", selection: Binding(get: { projectId ?? "" }, set: { projectId = $0 })) {
-                            ForEach(host.projects) { p in Text(p.name).tag(p.id) }
-                        }
-                    } label: {
-                        ToolbarLabel("Project", icon: .folder)
-                    }
-                    .accessibilityIdentifier("board-project-picker")
-                }
-            }
-        }
         .sheet(isPresented: $addingCard) {
             if let projectId {
                 NewCardSheet(host: host, projectId: projectId, column: shownColumn.flatMap { NewCardColumn(rawValue: $0.rawValue) }) { card in
@@ -85,6 +70,24 @@ struct BoardView: View {
         .onDisappear {
             model?.stop()
             model = nil
+        }
+    }
+
+    /// "Board / 7 open cards", the "Card" pill (a new card), and the project picker with the Mac's name.
+    private var header: some View {
+        ScreenHeader("Board", detail: model?.board.map(\.openCount).map { "\($0) open \($0 == 1 ? "card" : "cards")" }) {
+            if host.offersNewChat, projectId != nil {
+                HeaderPill("Card", icon: .add) { addingCard = true }
+                    .accessibilityIdentifier("new-card-button")
+            }
+        } below: {
+            if !host.projects.isEmpty {
+                HeaderPicker(projectName ?? "Project", note: host.name, choosable: host.projects.count > 1, identifier: "board-project-picker") {
+                    Picker("Project", selection: Binding(get: { projectId ?? "" }, set: { projectId = $0 })) {
+                        ForEach(host.projects) { p in Text(p.name).tag(p.id) }
+                    }
+                }
+            }
         }
     }
 
@@ -207,16 +210,19 @@ struct CardList: View {
     let column: BoardColumn
 
     var body: some View {
+        // Inside the board's own scroll (Calm redesign 2), under the pinned column picker.
         if cards.isEmpty {
             EmptyState(icon: column.icon, title: "Nothing in \(column.label)")
-                .frame(maxHeight: .infinity)
+                .frame(maxWidth: .infinity)
+                .padding(.top, Theme.Space.s8)
         } else {
-            ScrollView {
+            Group {
                 LazyVStack(spacing: Theme.Space.s2) {
                     ForEach(cards) { card in
                         if let threadId = card.threadId {
                             NavigationLink {
                                 ThreadScreen(host: host, threadId: threadId, cardKey: card.key)
+                                    .hidesTabBar()
                             } label: {
                                 CardRow(card: card, goalTitle: board.goal(of: card)?.title)
                             }
@@ -322,5 +328,37 @@ extension BadgeTone {
         case .needsYou: return .warning
         case .failed: return .danger
         }
+    }
+}
+
+/// The Board tab (Calm redesign 2): the chosen Mac's board, or, with no Mac yet, a word on where
+/// one comes from.
+struct BoardTab: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Group {
+            if let host = model.chosenHost {
+                BoardView(host: host).id(host.id)
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ScreenHeader("Board")
+                        EmptyState(illustration: .machines, title: "No Mac yet", message: "Add a Mac running Aftermath to see its boards here.")
+                            .padding(.top, Theme.Space.s8)
+                    }
+                }
+                .themedScreen()
+            }
+        }
+        .navigationTitle("Board")
+        .tabRoot()
+    }
+}
+
+extension BoardSnapshot {
+    /// Cards not done yet (the Board header's "7 open cards"); goals and archived cards aside.
+    var openCount: Int {
+        cards.filter { !$0.isGoal && !$0.isArchived && $0.column != BoardColumn.done.rawValue }.count
     }
 }

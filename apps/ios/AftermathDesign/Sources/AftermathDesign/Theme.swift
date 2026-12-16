@@ -153,6 +153,16 @@ public enum Theme {
         public static let mark: CGFloat = 132
         /// A meter's track.
         public static let meter: CGFloat = 6
+        /// The floating tab bar (Calm redesign 2): 52 pt tall, inset 40 pt from the sides and 28 pt
+        /// from the screen's bottom edge, its items 3 pt inside it.
+        public static let tabBar: CGFloat = 52
+        public static let tabBarSideInset: CGFloat = 40
+        public static let tabBarBottomInset: CGFloat = 28
+        public static let tabBarPadding: CGFloat = 3
+        /// Between a tab's icon and its label.
+        public static let tabBarLabelGap: CGFloat = 2
+        /// The tab bar's floating shadow.
+        public static let tabBarShadow: CGFloat = 16
     }
 
     // MARK: type (SF Pro; SF Mono for code). Text styles, so Dynamic Type scales them.
@@ -184,6 +194,9 @@ public enum Theme {
         public static let monoSmall = Font.system(.caption, design: .monospaced)
         /// The pairing comparison code.
         public static let code = Font.system(.largeTitle, design: .monospaced).weight(.semibold)
+        /// 9 pt medium: a tab bar item's label. Fixed, as the system tab bar's (its large content
+        /// viewer carries Dynamic Type).
+        public static let tabLabel = Font.system(size: 9, weight: .medium)
     }
 
     /// Letter spacing in points (em × size, Calm §5).

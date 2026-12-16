@@ -14,19 +14,6 @@ struct OpenedThread: Hashable, Identifiable {
     var id: String { "\(hostId)/\(threadId)" }
 }
 
-/// The compose button that opens a new chat (spec §12). Hidden when no host
-/// offers it (contract < 1.2).
-struct NewChatButton: View {
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            ToolbarLabel("New chat", icon: .compose)
-        }
-        .accessibilityIdentifier("new-chat-button")
-    }
-}
-
 /// The new-chat sheet (spec §12): the message first, focused with the keyboard up; photos and any
 /// file (the document picker); a compact
 /// row of the Mac's choices (model, account, mode, Worktree) with its defaults; Send creates the

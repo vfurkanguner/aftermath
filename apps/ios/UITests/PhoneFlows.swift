@@ -293,12 +293,13 @@ final class PhoneFlows: XCTestCase {
             try await shot("thread-\(name)")
             goBack()
 
+            // Calm redesign 2: Board, Macs and Settings are tabs; the old identifiers name the tabs.
             let board = element("board-button")
-            XCTAssertTrue(board.waitForExistence(timeout: uiWait), "the Board button shows")
+            XCTAssertTrue(board.waitForExistence(timeout: uiWait), "the Board tab shows")
             board.tap()
             XCTAssertTrue(element("board-column-backlog").waitForExistence(timeout: uiWait), "the board's columns show")
             try await shot("board-\(name)")
-            goBack()
+            showChats()
 
             let compose = element("new-chat-button")
             XCTAssertTrue(compose.waitForExistence(timeout: uiWait), "a 1.2 host offers New chat")
@@ -310,10 +311,9 @@ final class PhoneFlows: XCTestCase {
             openSettings()
             XCTAssertTrue(element("settings-app-version").waitForExistence(timeout: uiWait), "Settings opens")
             try await shot("settings-\(name)")
-            element("settings-done").tap()
 
             let hosts = element("hosts-button")
-            XCTAssertTrue(hosts.waitForExistence(timeout: uiWait), "the Macs button shows with one host")
+            XCTAssertTrue(hosts.waitForExistence(timeout: uiWait), "the Macs tab shows")
             hosts.tap()
             XCTAssertTrue(element("add-mac").waitForExistence(timeout: uiWait), "the hosts list shows")
             try await shot("hosts-\(name)")
@@ -419,23 +419,38 @@ final class PhoneFlows: XCTestCase {
 
     // MARK: helpers
 
+    /// Calm redesign 2: Settings is a tab; `settings-button` is its tab bar item.
     private func openSettings() {
         let gear = element("settings-button")
-        XCTAssertTrue(gear.waitForExistence(timeout: uiWait), "the Settings gear shows")
+        XCTAssertTrue(gear.waitForExistence(timeout: uiWait), "the Settings tab shows")
         gear.tap()
     }
 
+    /// Settings left for Chats and opened again, so it reads the host's state afresh.
     private func reopenSettings() {
-        let done = element("settings-done")
-        if done.exists {
-            done.tap()
-            XCTAssertTrue(waitGone(done, timeout: uiWait), "Settings closes")
+        let version = element("settings-app-version")
+        if version.exists {
+            showChats()
+            XCTAssertTrue(waitGone(version, timeout: uiWait), "Settings closes")
         }
         openSettings()
     }
 
+    private func showChats() {
+        let chats = element("tab-chats")
+        XCTAssertTrue(chats.waitForExistence(timeout: uiWait), "the Chats tab shows")
+        chats.tap()
+    }
+
     /// A SwiftUI Toggle row: tapping its middle hits the label, so tap the switch at the trailing edge.
+    /// Calm redesign 2: the floating tab bar may cover the row; it is scrolled above the bar first.
     private func flip(_ toggle: XCUIElement) {
+        let bar = element("tab-chats")
+        var tries = 0
+        while bar.exists, toggle.frame.maxY > bar.frame.minY - 8, tries < 4 {
+            app.swipeUp(velocity: .slow)
+            tries += 1
+        }
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
     }
 
