@@ -12,7 +12,16 @@ import {
 } from "@aftermath/contracts";
 import { type BrowserWindow, type NavigationEntry, nativeImage, shell, WebContentsView, type WebContents } from "electron";
 import type { BrowserAction, BrowserEvent, BrowserRect, BrowserState, BrowserTabHint } from "../ipc.js";
-import { type AxNode, formatAxTree, formatConsole, KEY_TABLE, makeConsoleRing } from "./ax-outline.js";
+import {
+  type AxNode,
+  formatAxTree,
+  formatConsole,
+  formatSelectOutcome,
+  KEY_TABLE,
+  makeConsoleRing,
+  SELECT_OPTION_FN,
+  type SelectOutcome,
+} from "./ax-outline.js";
 import { browserSession, onBrowserDownload } from "./session.js";
 
 /*
@@ -859,6 +868,37 @@ export class BrowserPanes {
         if (args["submit"] === "true") await this.settle(wc, () => this.press(wc, "Enter"));
         else await sleep(SETTLE_MS / 2);
         return { ok: true, text: `Typed into [ref=${ref}]${args["submit"] === "true" ? " and pressed Enter" : ""}. ${where()}` };
+      }
+      case "select": {
+        // A native <select>'s popup is not part of the page (a click or a key cannot reach its
+        // options): the choice is made in the page, as a user's would be, events included.
+        const ref = args["ref"] ?? "";
+        const want = args["option"] ?? "";
+        const node = await this.node(wc, ref);
+        if (node === null) return { ok: false, text: BROWSER_COPY.staleRef(ref) };
+        const resolved = (await this.cdp(wc, "DOM.resolveNode", { backendNodeId: node })) as { object?: { objectId?: string } };
+        const objectId = resolved.object?.objectId;
+        if (objectId === undefined) return { ok: false, text: BROWSER_COPY.staleRef(ref) };
+        await this.cdp(wc, "DOM.scrollIntoViewIfNeeded", { backendNodeId: node }).catch(() => undefined);
+        let outcome: SelectOutcome | undefined;
+        try {
+          await this.settle(wc, async () => {
+            const called = (await this.cdp(wc, "Runtime.callFunctionOn", {
+              objectId,
+              functionDeclaration: SELECT_OPTION_FN,
+              arguments: [{ value: want }],
+              returnByValue: true,
+              userGesture: true,
+            })) as { result?: { value?: unknown }; exceptionDetails?: { text?: string } };
+            if (called.exceptionDetails !== undefined) throw new Error(called.exceptionDetails.text ?? "the page threw");
+            outcome = called.result?.value as SelectOutcome | undefined;
+          });
+        } finally {
+          await this.cdp(wc, "Runtime.releaseObject", { objectId }).catch(() => undefined);
+        }
+        if (outcome === undefined || typeof outcome !== "object") return { ok: false, text: BROWSER_COPY.staleRef(ref) };
+        const done = formatSelectOutcome(ref, want, outcome);
+        return done.ok ? { ok: true, text: `${done.text} ${where()}` } : done;
       }
       case "press": {
         const key = args["key"] ?? "";

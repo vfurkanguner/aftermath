@@ -1,5 +1,23 @@
 import { describe, expect, test } from "vite-plus/test";
-import { type AxNode, formatAxTree, formatConsole, makeConsoleRing } from "./ax-outline.js";
+import { type AxNode, formatAxTree, formatConsole, formatSelectOutcome, makeConsoleRing, SELECT_OPTION_FN } from "./ax-outline.js";
+
+describe("browser_select", () => {
+  test("the page function parses", () => {
+    expect(() => new Function(`return (${SELECT_OPTION_FN});`)()).not.toThrow();
+  });
+  test("its outcomes as the agent reads them", () => {
+    expect(formatSelectOutcome("7", "en-GB", { label: "English (U.K.)", value: "en-GB", changed: true })).toEqual({
+      ok: true,
+      text: 'Chose "English (U.K.)" (value "en-GB") in [ref=7]; the page\'s input and change events fired.',
+    });
+    expect(formatSelectOutcome("7", "x", { error: "notSelect", tag: "div", role: "combobox" })).toMatchObject({ ok: false });
+    expect(formatSelectOutcome("7", "x", { error: "notSelect", tag: "div", role: "combobox" }).text).toContain("browser_click it to open it");
+    const missing = formatSelectOutcome("7", "Klingon", { error: "noOption", count: 3, options: [{ label: "English", value: "en" }, { label: "German", value: "German" }] });
+    expect(missing.ok).toBe(false);
+    expect(missing.text).toContain('- "English" (value "en")\n- "German"\n… and 1 more');
+    expect(missing.text).toMatch(/untrusted/);
+  });
+});
 
 const node = (nodeId: string, role: string, name: string, childIds: string[] = [], extra: Partial<AxNode> = {}): AxNode => ({
   nodeId,
