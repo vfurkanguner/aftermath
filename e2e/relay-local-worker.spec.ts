@@ -21,7 +21,8 @@ import { expect, test } from "@playwright/test";
 import WebSocket from "ws";
 import { x25519Generate } from "../packages/server/src/remote/noise";
 import { initiate, noiseDeviceOf, noisePrologue, respond } from "../packages/server/src/remote/noise-duplex";
-import { dialRelay, type RelayTickets, startRelayHost } from "../packages/server/src/remote/relay-link";
+import { ADD_DEVICE_COPY, LINK_COPY, MACHINES_COPY } from "../packages/contracts/src/index";
+import { dialRelay, RELAY_REMOTE_ADDRESS, type RelayTickets, startRelayHost } from "../packages/server/src/remote/relay-link";
 import { type LocalWorker, startLocalWorker } from "./helpers/local-worker";
 
 const NOISE_PUB = Buffer.alloc(32, 7).toString("base64");
@@ -116,6 +117,13 @@ test("a signed-in device reaches the Mac through its relay room on a local Worke
     const secure = await initiate(raw, { prologue, s: deviceKey, rs: hostKey.publicKey, timeoutMs: 5000 });
     const hostSide = await responded;
     expect(noiseDeviceOf(hostSide)).toBe("phone-1");
+    // The route shows as Relayed: the Mac's side of the session carries the relay's mark (its
+    // remote-access presence lists the device "via relay"), and that kind's words on every surface
+    // are "Relayed": the Mac's devices list, Machines, and the remote window's chip.
+    expect((accepted[0] as Duplex & { remoteAddress?: string }).remoteAddress).toBe(RELAY_REMOTE_ADDRESS);
+    expect(ADD_DEVICE_COPY.route.relay).toBe("Relayed");
+    expect(MACHINES_COPY.routes.relay).toBe("Relayed · Noise");
+    expect(LINK_COPY.relayChip).toBe("Relayed · encrypted by Noise");
     hostSide.pipe(hostSide);
     const payload = randomBytes(300_000);
     const echoed = readBytes(secure, payload.length);
@@ -149,7 +157,7 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
  * Worker's anonymous data path, and the Mac's relay link and its fallback behind LAN/Tailscale.
  */
 test("relay-unit-suites-conformance-admission-coalescing-link", async () => {
-  test.setTimeout(240_000);
+  test.setTimeout(360_000);
   // The server's suites run from packages/server: its vite config resolves the app's virtual
   // modules (a root run cannot load remote-service's imports).
   const vitest = (cwd: string, files: string[]) => {
@@ -170,6 +178,8 @@ test("relay-unit-suites-conformance-admission-coalescing-link", async () => {
   const out = [
     vitest(ROOT, ["packages/relay", "infra/auth-worker/test/relay.test.ts"]),
     vitest(join(ROOT, "packages", "server"), ["src/remote/relay-link.test.ts", "src/remote/relay-route.test.ts"]),
+    // The Machines view's route words (its `@/` alias resolves from apps/web).
+    vitest(join(ROOT, "apps", "web"), ["src/machines/machine-words.test.ts"]),
   ].join("\n");
   const passed = (name: string) => out.split("\n").some((line) => line.includes("✓") && line.includes(name));
   const conformance = [
@@ -202,6 +212,8 @@ test("relay-unit-suites-conformance-admission-coalescing-link", async () => {
     "frames written together cross the relay as few messages",
     "a device without a ticket gets nothing; the Mac's control socket comes back after the relay restarts",
     "a refused host ticket is asked for again only after the long backoff, not every few seconds",
+    // The route in use is shown: "Relayed · Noise" in Machines.
+    "the route chip names the route in use, or says it is not connected",
     // LAN/Tailscale first, the relay once they do not answer.
     "the link uses the host's own address while it answers, and the relay once it does not",
   ]) {
