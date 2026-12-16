@@ -50,21 +50,18 @@ final class PhoneFlows: XCTestCase {
         let digits = String(code.label.filter(\.isNumber))
         XCTAssertEqual(digits.count, 6, "the code is six digits: \(code.label)")
         attach("pair-code")
-        try await shotBoth("pair-code")
         try await rig.say("code", digits)
 
         // The host showed the same code; the phone says so, then waits for the owner's Approve.
         _ = try await rig.hear("code-checked")
         element("codes-match").tap()
         XCTAssertTrue(element("approve-on-host").waitForExistence(timeout: uiWait), "after Codes match the phone waits for the host")
-        try await shotBoth("pair-wait")
         try await rig.say("waiting-approval")
 
         XCTAssertTrue(element("paired").waitForExistence(timeout: turnWait), "the host's Approve reaches the phone")
         // Spec §5.3 step 4: paired, it asks for notifications (the push flow needs them).
         allowNotifications()
         attach("paired")
-        try await shotBoth("pair-done")
         element("pair-close").tap()
 
         let threadId = try Rig.env("AFTERMATH_E2E_THREAD_ID")
@@ -347,46 +344,39 @@ final class PhoneFlows: XCTestCase {
     }
 
     /// The Calm redesign's onboarding, pairing and Settings screens (card 7) in light and in dark, for
-    /// the review beside their design PNGs: each setup step (opened on it with the Debug-only
-    /// `-AftermathTestOnboardingStep`), the scanner sheet, and the Unpair confirmation (cancelled).
-    /// The code, wait and done steps are shot in `testPair`, the only flow that reaches them.
+    /// the review beside their design PNGs. Each screen is a fresh launch with the Debug-only
+    /// `-AftermathTestAppearance <scheme>` (the simulator's own appearance switch was seen not to
+    /// reach the screen): each setup step (`-AftermathTestOnboardingStep`), each Add a Mac step
+    /// (`-AftermathTestPairPhase`, a stand-in flow that pairs nothing), and the Unpair confirmation,
+    /// cancelled.
     func testCalmSetupSnapshots() async throws {
         let hostId = try Rig.env("AFTERMATH_E2E_HOST_ID")
         let base = app.launchArguments
-        let steps: [(step: String, ready: String)] = [
-            ("welcome", "onboarding-start"),
-            ("signIn", "signin-qr"),
-            ("noAnswer", "no-answer-retry"),
-            ("notifications", "notifications-allow"),
+        let screens: [(name: String, args: [String], ready: String)] = [
+            ("setup-welcome", ["-AftermathTestOnboardingStep", "welcome"], "onboarding-start"),
+            ("setup-signIn", ["-AftermathTestOnboardingStep", "signIn"], "signin-qr"),
+            ("setup-noAnswer", ["-AftermathTestOnboardingStep", "noAnswer"], "no-answer-retry"),
+            ("setup-notifications", ["-AftermathTestOnboardingStep", "notifications"], "notifications-allow"),
+            ("pair-scan", ["-AftermathTestPairPhase", "scan"], "pair-link-field"),
+            ("pair-code", ["-AftermathTestPairPhase", "code"], "codes-match"),
+            ("pair-wait", ["-AftermathTestPairPhase", "wait"], "approve-on-host"),
+            ("pair-done", ["-AftermathTestPairPhase", "done"], "paired"),
         ]
-        for (appearance, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
-            try await settle(appearance)
-            for (step, ready) in steps {
+        for scheme in ["light", "dark"] {
+            let forced = ["-AftermathTestAppearance", scheme]
+            for (screen, args, ready) in screens {
                 app.terminate()
-                app.launchArguments = base + ["-AftermathTestOnboardingStep", step]
+                app.launchArguments = base + forced + args
                 app.launch()
-                XCTAssertTrue(element(ready).waitForExistence(timeout: uiWait), "the setup opens on \(step)")
-                // Past the splash and the cover's slide.
+                XCTAssertTrue(element(ready).waitForExistence(timeout: uiWait), "\(screen) opens")
+                // Past the splash and the cover's or sheet's slide.
                 try await Task.sleep(for: .seconds(2))
-                try await shot("setup-\(step)-\(name)")
+                try await shot("\(screen)-\(scheme)")
             }
 
+            // Settings → Unpair → its confirmation, cancelled.
             app.terminate()
-            app.launchArguments = base
-            app.launch()
-            let hosts = element("hosts-button")
-            XCTAssertTrue(hosts.waitForExistence(timeout: uiWait), "the Macs button shows with one host")
-            hosts.tap()
-            let add = element("add-mac")
-            XCTAssertTrue(add.waitForExistence(timeout: uiWait), "the hosts list shows")
-            add.tap()
-            XCTAssertTrue(element("pair-link-field").waitForExistence(timeout: uiWait), "Add a Mac opens on the scanner")
-            try await Task.sleep(for: .seconds(1))
-            try await shot("pair-scan-\(name)")
-            element("pair-close").tap()
-
-            // Back on the threads (a fresh launch), Settings → Unpair → its confirmation, cancelled.
-            app.terminate()
+            app.launchArguments = base + forced
             app.launch()
             openSettings()
             let unpair = element("settings-unpair-\(hostId)")
@@ -395,7 +385,7 @@ final class PhoneFlows: XCTestCase {
             let asks = text(containing: "Unpair this iPhone from")
             XCTAssertTrue(asks.waitForExistence(timeout: uiWait), "Unpair asks first")
             try await Task.sleep(for: .seconds(1))
-            try await shot("unpair-\(name)")
+            try await shot("unpair-\(scheme)")
             let cancel = app.buttons["Cancel"]
             if cancel.exists {
                 cancel.tap()
@@ -406,25 +396,9 @@ final class PhoneFlows: XCTestCase {
             XCTAssertTrue(waitGone(asks, timeout: uiWait), "the confirmation closes without unpairing")
             XCTAssertTrue(unpair.exists, "the Mac is still paired")
         }
-        try await settle(.light)
+        app.terminate()
+        app.launchArguments = base
         try await rig.say("done")
-    }
-
-    /// The current screen in light, then in dark (the Calm review's pair), back to light after.
-    private func shotBoth(_ screen: String) async throws {
-        for (appearance, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
-            try await settle(appearance)
-            try await shot("\(screen)-\(name)")
-        }
-        try await settle(.light)
-    }
-
-    /// Switches the simulator's appearance for this test's own attachments. The spec's `simctl io`
-    /// shots (the review set) switch it themselves with `simctl ui`: this switch was seen to leave
-    /// the screen as it was.
-    private func settle(_ appearance: XCUIDevice.Appearance) async throws {
-        XCUIDevice.shared.appearance = appearance
-        try await Task.sleep(for: .seconds(1))
     }
 
     /// Calm redesign 5: a waiting tool approval, question and plan, each shot in light and dark,

@@ -90,6 +90,8 @@ struct OnboardingView: View {
             PairView(flow: flow)
         }
         .interactiveDismissDisabled()
+        // Debug only: the design snapshots' forced scheme reaches this cover too.
+        .preferredColorScheme(AftermathApp.testColorScheme)
         .onAppear { model.setupShowing = true }
         .onDisappear { model.setupShowing = false }
     }

@@ -51,7 +51,6 @@ import {
   type Rig,
   runUiTest,
   type Sim,
-  simAppearance,
   simScreenshot,
   startRig,
 } from "../helpers/ios-sim";
@@ -317,17 +316,6 @@ test("ios-sim-pair", async () => {
   simShot("hosts");
   // What the system Camera does with the QR.
   openUrl(sim!, phoneUrl);
-  // The Calm review's pairs (card 7): the code, the wait and the done step in light and dark.
-  const calmPair = async (screen: string) => {
-    for (const appearance of ["light", "dark"] as const) {
-      const name = `${screen}-${appearance}`;
-      await phone.says(`shot-${name}`);
-      await calmShot(appearance, () => simShot(name));
-      rig!.toPhone(`taken-${name}`);
-    }
-    simAppearance(sim!, "light");
-  };
-  await calmPair("pair-code");
   const code = await phone.says("code");
   expect(code).toMatch(/^\d{6}$/);
 
@@ -343,7 +331,6 @@ test("ios-sim-pair", async () => {
   rig!.toPhone("code-checked");
 
   // The phone's "Codes match" enables Approve; the owner approves.
-  await calmPair("pair-wait");
   await phone.says("waiting-approval");
   await expect(approve).toBeEnabled({ timeout: UI_MS });
   await approve.click();
@@ -352,12 +339,9 @@ test("ios-sim-pair", async () => {
   await expect(dialog).toHaveAttribute("data-step", "done", { timeout: UI_MS });
   await dialog.getByTestId("add-device-close").click();
   await expect(dialog).toHaveCount(0);
-  await calmPair("pair-done");
   await phone.says("threads");
   simShot("threads");
   await phone.passed();
-  await pairWithDesign(t, { "pair-code": "PairCode", "pair-wait": "PairWait", "pair-done": "PairDone" });
-  expectBothSchemes(t, ["pair-code", "pair-wait", "pair-done"]);
 
   // Stored as the owner's phone, P-256, with a push key; registered with the stand-in token.
   const phones = query(
@@ -642,9 +626,11 @@ test("ios-sim-ui-snapshots", async () => {
   await pairWithDesign(t, Object.fromEntries(SNAPSHOT_SCREENS.map((screen) => [screen, CALM_DESIGN_SCREEN[screen]!])));
 });
 
-// Calm redesign card 7 (2026-12-16): the setup's steps (opened on each with the Debug-only
-// `-AftermathTestOnboardingStep`), the scanner sheet and the Unpair confirmation, light and dark,
-// each beside its design PNG. The code, wait and done steps come from ios-sim-pair.
+// Calm redesign card 7 (2026-12-16): the setup's steps, Add a Mac's steps and the Unpair
+// confirmation, light and dark, each beside its design PNG. The phone opens each on a fresh launch
+// with Debug-only arguments (`-AftermathTestOnboardingStep`, `-AftermathTestPairPhase`, a stand-in
+// flow that pairs nothing) and forces the scheme with `-AftermathTestAppearance`: the simulator's
+// own appearance switch (XCUIDevice, `simctl ui`) left the screen light.
 // How this can fail: a step's identifier lost in the restyle (the walk stops there), the test step
 // argument not opening the setup on a paired phone, the Unpair dialog's Cancel unpairing.
 const CALM_SETUP_SCREENS: Record<string, string> = {
@@ -653,6 +639,9 @@ const CALM_SETUP_SCREENS: Record<string, string> = {
   "setup-noAnswer": "NoAnswer",
   "setup-notifications": "Notifications",
   "pair-scan": "PairScan",
+  "pair-code": "PairCode",
+  "pair-wait": "PairWait",
+  "pair-done": "PairDone",
   unpair: "Unpair",
 };
 test("ios-sim-calm-setup-snapshots", async () => {
@@ -661,15 +650,14 @@ test("ios-sim-calm-setup-snapshots", async () => {
   expect(deviceId, "needs ios-sim-pair").not.toBe("");
   const { hostId } = await remoteHost(host!.page, (h) => h.hostId !== null);
   const { phone, simShot } = startFlow(t, "testCalmSetupSnapshots", { AFTERMATH_E2E_HOST_ID: hostId! });
-  for (const appearance of ["light", "dark"] as const) {
+  for (const appearance of ["light", "dark"]) {
     for (const screen of Object.keys(CALM_SETUP_SCREENS)) {
       const name = `${screen}-${appearance}`;
       await phone.says(`shot-${name}`);
-      await calmShot(appearance, () => simShot(name));
+      simShot(name);
       rig!.toPhone(`taken-${name}`);
     }
   }
-  simAppearance(sim!, "light");
   await phone.says("done");
   await phone.passed();
   // Cancel kept the pairing: the phone is still the host's.
@@ -688,16 +676,6 @@ const expectBothSchemes = (t: string, screens: string[]) => {
     const dark = readFileSync(join(logs, `${t}--sim-${screen}-dark.png`));
     expect(dark.equals(light), `the ${screen} dark shot differs from the light one`).toBe(false);
   }
-};
-
-/**
- * A Calm review shot in one scheme: the simulator switched with `simctl ui` (the phone's own
- * `XCUIDevice.appearance` left the screen light), a pause for the cross-fade, then the shot.
- */
-const calmShot = async (appearance: "light" | "dark", take: () => void) => {
-  simAppearance(sim!, appearance);
-  await new Promise((done) => setTimeout(done, 2_000));
-  take();
 };
 
 /** The design's screen name (`iOS-<Screen>.png`) for each snapshot screen. */

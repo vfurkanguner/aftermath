@@ -30,6 +30,8 @@ struct PairView: View {
                 }
         }
         .interactiveDismissDisabled(isBusy)
+        // Debug only: the design snapshots' forced scheme reaches this sheet too.
+        .preferredColorScheme(AftermathApp.testColorScheme)
     }
 
     var isBusy: Bool {
