@@ -1,3 +1,4 @@
+import { generateKeyPairSync, sign as signBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import Provider from "oidc-provider";
@@ -142,7 +143,13 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
   const bySub = new Map(Object.values(FAKE_ACCOUNTS).map((a) => [a.sub, a]));
   const teams = opts.teams === true ? await startFakeTeams(issuer, Object.values(FAKE_ACCOUNTS)) : undefined;
 
+  // A signing key of our own (in the provider's JWKS), so `/host-token` can mint host admission
+  // tokens the hosts verify against this issuer, as the Worker's own `hostToken` does.
+  const signing = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const SIGNING_KID = "fake-worker-1";
+  const signingJwk = { ...signing.privateKey.export({ format: "jwk" }), kid: SIGNING_KID, alg: "RS256", use: "sig" };
   const provider = new Provider(issuer, {
+    jwks: { keys: [signingJwk] },
     clients: [
       {
         client_id: DESKTOP_CLIENT_ID,
@@ -358,6 +365,35 @@ export async function startFakeIssuer(opts: { readonly teams?: boolean } = {}): 
     }
     if (path === DIRECTORY_PREFIX || path.startsWith(`${DIRECTORY_PREFIX}/`)) {
       directory(req, res, path).catch(() => {
+        if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
+        res.end();
+      });
+      return;
+    }
+    // The Worker's `POST /host-token` (Cloud 2): a token for one host and one Noise static (`nonce`),
+    // `typ` aftermath-host+jwt, `aud` aftermath-host:<hostId>, signed with this issuer's key.
+    if (req.method === "POST" && path === "/host-token") {
+      void (async () => {
+        const body = JSON.parse((await bodyOf(req)) || "{}") as { hostId?: unknown; nonce?: unknown };
+        const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+        const token = bearer === undefined ? undefined : await provider.AccessToken.find(bearer);
+        const account = token?.accountId === undefined ? undefined : bySub.get(token.accountId);
+        if (account === undefined) return json(res, 401, { error: "invalid_token" });
+        if (typeof body.hostId !== "string" || typeof body.nonce !== "string") return json(res, 400, { error: "invalid_request" });
+        const now = Math.floor(Date.now() / 1000);
+        const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+        const head = `${b64({ alg: "RS256", typ: "aftermath-host+jwt", kid: SIGNING_KID })}.${b64({
+          iss: issuer,
+          aud: `aftermath-host:${body.hostId}`,
+          sub: account.sub,
+          email: account.email,
+          client_id: token!.clientId,
+          nonce: body.nonce,
+          iat: now,
+          exp: now + 300,
+        })}`;
+        json(res, 200, { token: `${head}.${signBytes("sha256", Buffer.from(head), signing.privateKey).toString("base64url")}` });
+      })().catch(() => {
         if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
         res.end();
       });

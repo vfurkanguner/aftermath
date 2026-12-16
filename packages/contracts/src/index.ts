@@ -30,6 +30,7 @@ export * from "./device.js";
 export * from "./auth.js";
 export * from "./remote.js";
 export * from "./machines.js";
+export * from "./ssh-hosts.js";
 export * from "./access.js";
 export * from "./team-permissions.js";
 export * from "./team-policy.js";
