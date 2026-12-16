@@ -671,6 +671,12 @@ export const TestReport = Schema.Struct({
    */
   mainCheckMs: Schema.optionalKey(NonNegativeInt),
   /**
+   * The part of `runMs` the adapter spent on the checks a card's sandbox blocks (the iPhone build,
+   * the Docker smoke: scripts/board-e2e/outside-checks.mjs), before the tests. The whole-suite
+   * history subtracts it too: it is the change's time, not the suite's.
+   */
+  outsideChecksMs: Schema.optionalKey(NonNegativeInt),
+  /**
    * The run stopped starting tests near its time limit and ended with what it had (`time-budget`):
    * a harness failure, never the card's (no automatic round spent).
    */

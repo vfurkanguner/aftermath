@@ -13,8 +13,8 @@ import * as Worktrees from "../db/worktrees.js";
 import { onlyGenerated } from "../git/generated-paths.js";
 import { type ChangedFile, changedFiles, uncommittedPaths } from "../git/worktree.js";
 import type { BoardServiceShape } from "./board-service.js";
-import { projectKey, readTestSettings } from "./e2e-config.js";
-import { flakyFixProofWrite, flakyFixTests } from "./flaky-quarantine.js";
+import { projectKey } from "./e2e-config.js";
+import { flakyFixMergedWrite } from "./flaky-quarantine.js";
 import { ALL_PROJECTS, type KanbanEngineShape, landMergedWrite, parkRevertedWrite } from "./engine.js";
 import { clearHarnessStreak, harnessFailureWrite, type HarnessOutcome } from "./harness-write.js";
 import { MAIN_RED_STALL, recordStewardStall } from "../db/card-metrics.js";
@@ -192,15 +192,7 @@ export const startMergeQueue = (
             yield* CardActivity.add(cardId, "Merged").pipe(withDb, Effect.asVoid, orElse<void>(undefined));
             // Harness 2026-12-15: a "Flaky: …" fix card's proof (its newest test run repeated its
             // test N times, every one passing first time) counts toward the release once merged.
-            if (flakyFixTests(card.value.followUpKeys).length > 0) {
-              const fix = card.value;
-              yield* Effect.gen(function* () {
-                const report = yield* CardRuns.latestTestReport(cardId);
-                if (Option.isNone(report)) return;
-                const settings = yield* readTestSettings(fix.projectId);
-                yield* flakyFixProofWrite(fix, report.value, { each: settings.flakyRepeat, releaseAfter: settings.quarantineReleaseAfter });
-              }).pipe(withDb, Effect.asVoid, orElse<void>(undefined));
-            }
+            yield* flakyFixMergedWrite(cardId).pipe(withDb, Effect.asVoid, orElse<void>(undefined));
             yield* board.reachabilityChanged(card.value.projectId);
             yield* board.changed(card.value.projectId);
           }

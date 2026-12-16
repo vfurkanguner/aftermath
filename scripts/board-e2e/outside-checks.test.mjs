@@ -15,6 +15,7 @@ import {
   outsideChecksReserveMs,
   notRunNote,
   runOutsideCheck,
+  runsSandboxed,
   smokeNames,
   toolAvailable,
   ACTIONLINT_IMAGE,
@@ -98,6 +99,40 @@ test("a check's outcome is one result: a failure fails the card, a missing tool 
   const { doc } = toReportDocument([], { checks: [failed, noDocker, sandboxed, passed] });
   assert.deepEqual(doc.run.summary, { selected: 2, passed: 1, failed: 1, flaky: 0 });
   assert.equal(doc.run.results.length, 4);
+});
+
+test("review: a CoreSimulator or plugin-server line means the sandbox only when the suite runs in one; a real build failure stays failed", () => {
+  const build = byId("ios-simulator-build");
+  const output =
+    "Aftermath/BoardView.swift:12:5: error: cannot find 'Foo' in scope\nCoreSimulatorService connection became invalid.\n** BUILD FAILED **\n";
+  // Nothing sandboxed (after an Xcode update CoreSimulator prints this anyway): the compile error counts.
+  const unsandboxed = outsideCheckResult(build, { exit: 65, output });
+  assert.equal(unsandboxed.status, "failed");
+  assert.match(unsandboxed.attempts[0].error.message, /cannot find 'Foo'/);
+  assert.equal(outsideCheckResult(build, { exit: 1, output: "swift-plugin-server produced malformed response\n" }).status, "failed");
+  assert.equal(
+    outsideCheckResult(byId("cloud-host-smoke"), { exit: 1, output: "permission denied while trying to connect to the Docker daemon socket\n" }).status,
+    "failed",
+  );
+  // The suite runs sandboxed: the same output proves nothing about the change.
+  assert.equal(outsideCheckResult(build, { exit: 65, output, sandboxed: true }).status, "skipped");
+  // The seatbelt's own refusal says it on its own.
+  assert.equal(outsideCheckResult(build, { exit: 74, output: "sandbox_apply: Operation not permitted\n", sandboxed: false }).status, "skipped");
+  // A pass is a pass, sandboxed or not.
+  assert.equal(outsideCheckResult(build, { exit: 0, output, sandboxed: true }).status, "passed");
+});
+
+test("runsSandboxed: sandbox-exec refused with sandbox_apply inside a seatbelt; never off macOS", () => {
+  const asked = [];
+  const refused = (c, a) => (asked.push([c, ...a]), { status: 71, stdout: "", stderr: "sandbox-exec: sandbox_apply: Operation not permitted\n" });
+  assert.equal(runsSandboxed({ platform: "darwin", run: refused }), true);
+  assert.deepEqual(asked, [["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"]]);
+  assert.equal(runsSandboxed({ platform: "darwin", run: () => ({ status: 0, stdout: "", stderr: "" }) }), false);
+  // Another failure (no sandbox-exec at all) is no sign of a seatbelt.
+  assert.equal(runsSandboxed({ platform: "darwin", run: () => ({ status: null, error: new Error("ENOENT"), stdout: "", stderr: "" }) }), false);
+  assert.equal(runsSandboxed({ platform: "linux", run: refused }), false);
+  // This very test, run in a card's seatbelt, is sandboxed; outside one it is not: both are fine.
+  if (process.platform === "darwin") assert.equal(typeof runsSandboxed(), "boolean");
 });
 
 test("tool probes: Xcode only on macOS with the simulator SDK, Docker when its daemon answers", () => {
