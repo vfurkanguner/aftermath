@@ -12,7 +12,10 @@
 //   state kept in memory instead of the sockets' attachments);
 // - bytes are altered, reordered or lost through the relay, or the relay sees plaintext;
 // - coalescing merges frames so the Noise stream breaks.
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Duplex } from "node:stream";
 import { expect, test } from "@playwright/test";
 import WebSocket from "ws";
@@ -128,5 +131,70 @@ test("a signed-in device reaches the Mac through its relay room on a local Worke
   } finally {
     await stopHost?.();
     await worker.stop();
+  }
+});
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+
+/**
+ * The relay's unit and conformance suites (review note: run them where node_modules exists). The same
+ * conformance cases must pass on both hosts of the protocol: the standalone Node relay and the
+ * Worker's Durable Object (re-created on every event, as after hibernation), the malformed-path
+ * case included. Then admission (a stranger is refused, a ticket expires), frame coalescing, the
+ * Worker's anonymous data path, and the Mac's relay link and its fallback behind LAN/Tailscale.
+ */
+test("relay-unit-suites-conformance-admission-coalescing-link", async () => {
+  test.setTimeout(240_000);
+  const run = spawnSync(
+    join(ROOT, "node_modules", ".bin", "vp"),
+    [
+      "test",
+      "run",
+      "packages/relay",
+      "infra/auth-worker/test/relay.test.ts",
+      "packages/server/src/remote/relay-link.test.ts",
+      "packages/server/src/remote/relay-route.test.ts",
+      "--reporter=verbose",
+    ],
+    { cwd: ROOT, encoding: "utf8", timeout: 210_000, env: { ...process.env, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0" } },
+  );
+  // eslint-disable-next-line no-control-regex
+  const out = `${run.stdout}\n${run.stderr}`.replace(/\u001b\[[0-9;]*m/g, "");
+  expect(run.status, out.slice(-4000)).toBe(0);
+  const passed = (name: string) => out.split("\n").some((line) => line.includes("✓") && line.includes(name));
+  const conformance = [
+    "pairs a device with the Mac and forwards bytes both ways, untouched",
+    "rejects a stranger: no ticket, a forged one, another Mac's, an expired one",
+    "a malformed room path or data socket is refused, and the relay stays up",
+    "a wrong data key is refused and leaves the device waiting",
+    "a device finds the Mac offline when its control socket is not connected",
+    "binary before ready, or text on a data path, ends the socket",
+    "one end leaving closes the other; the Mac can refuse a device",
+    "a newer control socket replaces the older one",
+  ];
+  for (const host of ["relay conformance: standalone Node service", "relay conformance: Durable Object on the auth Worker"]) {
+    for (const name of conformance) expect(passed(`${host} > ${name}`), `passed on ${host}: ${name}`).toBe(true);
+  }
+  for (const name of [
+    // Coalescing and ticket claims (packages/relay).
+    "frames written within the window go out as one message, in order",
+    "a batch that reaches the size cap goes at once; a larger chunk is split",
+    "a token stream of 1000 small frames over one second costs about 25 messages, not 1000",
+    "refuses an expired ticket, another room's, an unknown role, a missing subject",
+    // The Worker's tickets and data path.
+    "a stranger gets nothing: another account, an unknown Mac, no token",
+    "an account the Mac lists (a paired device, an invited guest) gets a client ticket",
+    "a minted ticket opens the room through the Worker, and expires after a minute",
+    "the owner reads the room's counters; nobody else does",
+    "an anonymous data socket never makes a room: bad shapes, an unknown Mac, too many from one IP",
+    // The Mac's relay link.
+    "a device reaches the Mac through the relay, and Noise IK runs end to end over it",
+    "frames written together cross the relay as few messages",
+    "a device without a ticket gets nothing; the Mac's control socket comes back after the relay restarts",
+    "a refused host ticket is asked for again only after the long backoff, not every few seconds",
+    // LAN/Tailscale first, the relay once they do not answer.
+    "the link uses the host's own address while it answers, and the relay once it does not",
+  ]) {
+    expect(passed(name), `unit test ran and passed: ${name}`).toBe(true);
   }
 });
