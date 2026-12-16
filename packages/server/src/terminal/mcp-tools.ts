@@ -37,6 +37,8 @@ export const TERMINAL_TOOL_COPY = {
 export interface TerminalToolsOptions {
   readonly open: (input: { readonly projectId: string; readonly threadId: string; readonly cols: number; readonly rows: number }) => Effect.Effect<TerminalInfo, unknown>;
   readonly write: (terminalId: string, data: string) => Effect.Effect<void, unknown>;
+  /** Tests: the wait before typing (default `PROMPT_DELAY_MS`). */
+  readonly promptDelayMs?: number;
 }
 
 export interface TerminalToolsTurn {
@@ -49,6 +51,12 @@ export interface TerminalToolsTurn {
 
 export const terminalToolsAllowedFor = (turn: TerminalToolsTurn): boolean =>
   turn.caller !== "remote-non-owner" && !turn.cardTurn && !turn.unattended;
+
+/**
+ * How long a new shell gets to start and print its prompt before the command is typed: typed
+ * earlier, the terminal echoes it once above the prompt too.
+ */
+const PROMPT_DELAY_MS = 600;
 
 /** The size a new terminal opens at, until its tab's view sends its own. */
 const START = { cols: 100, rows: 30 } as const;
@@ -72,7 +80,7 @@ export const terminalToolServer = (opts: TerminalToolsOptions, turn: TerminalToo
         if (command.length > TERMINAL_TOOL_COMMAND_MAX) return Effect.succeed(refused(TERMINAL_TOOL_COPY.tooLong(TERMINAL_TOOL_COMMAND_MAX)));
         return opts.open({ projectId: turn.projectId, threadId: turn.threadId, ...START }).pipe(
           Effect.flatMap((info) =>
-            (command === "" ? Effect.void : opts.write(info.terminalId, command).pipe(Effect.ignore)).pipe(
+            (command === "" ? Effect.void : Effect.sleep(opts.promptDelayMs ?? PROMPT_DELAY_MS).pipe(Effect.andThen(opts.write(info.terminalId, command)), Effect.ignore)).pipe(
               Effect.as<TurnToolResult>({ text: TERMINAL_TOOL_COPY.opened(info.terminalId, command !== ""), isError: false }),
             ),
           ),

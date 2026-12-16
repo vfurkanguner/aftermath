@@ -16,6 +16,7 @@ const make = (fail = false) => {
         : Effect.succeed({ terminalId: "term-1", projectId: input.projectId, threadId: input.threadId, pid: 42, shell: "zsh" });
     },
     write: (id, data) => Effect.sync(() => void written.push([id, data])),
+    promptDelayMs: 0,
   });
   return { provider, opened, written };
 };
