@@ -455,7 +455,10 @@ test("ios-sim-steer", async () => {
   await screenshot(a.page, t, "a-after");
 });
 
-test("ios-sim-push", async () => {
+// Skipped (owner, 2026-12-16): on the simulator `simctl push` never runs the Notification Service
+// Extension (the banner stays Apple's placeholder), so this flow fails for reasons outside the app.
+// Push is checked on a real phone through TestFlight instead.
+test.fixme("ios-sim-push", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-push";
   await ensurePaired(t);
