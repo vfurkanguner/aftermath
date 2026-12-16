@@ -103,7 +103,7 @@ test("chat-suggest-next-ghost-text-keys", async () => {
   await expect(input).toHaveValue("");
   await expect(input).toHaveAttribute("aria-description", new RegExp(SUGGESTION));
   // Never a part of the turn: the log shows the reply only.
-  await expect(panel.getByText(SUGGESTION, { exact: true })).toHaveCount(0);
+  await expect(panel.locator('[role="log"]').getByText(SUGGESTION, { exact: true })).toHaveCount(0);
 
   await setScheme(e, false);
   await input.focus();
