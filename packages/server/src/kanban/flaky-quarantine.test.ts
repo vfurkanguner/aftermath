@@ -1,14 +1,17 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FLAKY_FIX_CARD_PREFIX, type TestReport } from "@aftermath/contracts";
+import { BOARD_FLAKY_REPEAT_KEY_PREFIX, BOARD_QUARANTINE_RELEASE_KEY_PREFIX, FLAKY_FIX_CARD_PREFIX, type TestReport } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import * as CardActivity from "../db/card-activity.js";
+import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
+import * as Settings from "../db/settings.js";
+import { projectKey } from "./e2e-config.js";
 import type { TestFlake } from "../db/test-flakes.js";
 import * as TestQuarantine from "../db/test-quarantine.js";
 import { SuiteRuns } from "../test-support/fake-suite.js";
@@ -19,6 +22,7 @@ import {
   FIX_CARD_OPENED_LINE,
   fixCardDescription,
   fixKey,
+  flakyFixMergedWrite,
   flakyFixProofLine,
   flakyFixProofWrite,
   flakyFixProven,
@@ -221,6 +225,40 @@ describe("quarantine and fix cards", () => {
         expect(yield* TestQuarantine.list(projectId)).toEqual([]);
         // Another card (no flaky-fix key) never feeds it.
         expect(yield* flakyFixProofWrite(yield* card("card-1"), ran(20, 20), { each: 20, releaseAfter: 3 })).toEqual([]);
+      }),
+    );
+  });
+
+  test("harness 2026-12-15 (review): at the merge, the card's stored newest test report and the project's settings feed the proof", async () => {
+    await boot(
+      Effect.gen(function* () {
+        yield* Settings.set(projectKey(BOARD_QUARANTINE_RELEASE_KEY_PREFIX, projectId), "4");
+        yield* Settings.set(projectKey(BOARD_FLAKY_REPEAT_KEY_PREFIX, projectId), "10");
+        const opened = yield* mainQuarantineWrite({ projectId, runId: "n1", flaky: [{ name: WOBBLY }], quarantine: [], releaseAfter: 4, template });
+        const fixId = opened.opened[0] ?? "";
+        const testRun = (runId: string, runs: number, passed: number) =>
+          Effect.gen(function* () {
+            yield* CardRuns.insert({ id: runId, cardId: fixId, kind: "test", state: "completed", fromColumn: "test", fromRank: null, titleSnapshot: "t", descriptionSnapshot: "", contentRev: 0 });
+            yield* CardRuns.setTestReport(runId, { passed, failed: runs - passed, durationMs: 1, failures: [], repeated: [{ name: Q_WOBBLY, runs, passed }] });
+          });
+        const cleanOnMain = () => TestQuarantine.list(projectId).pipe(Effect.map((rows) => rows.map((r) => r.cleanOnMain)));
+        // No test run yet: nothing counted.
+        expect(yield* flakyFixMergedWrite(fixId)).toEqual([]);
+        // The newest run (a repeat failed) decides, not an older passing one.
+        yield* testRun("t1", 10, 10);
+        yield* testRun("t2", 10, 9);
+        expect(yield* flakyFixMergedWrite(fixId)).toEqual([]);
+        expect(yield* cleanOnMain()).toEqual([0]);
+        // Fewer repeats than the project's setting (10) prove nothing.
+        yield* testRun("t3", 5, 5);
+        expect(yield* flakyFixMergedWrite(fixId)).toEqual([]);
+        // The newest run repeated it 10 times, all passing: one clean main run short of the project's release (4).
+        yield* testRun("t4", 10, 10);
+        expect(yield* flakyFixMergedWrite(fixId)).toEqual([Q_WOBBLY]);
+        expect(yield* cleanOnMain()).toEqual([3]);
+        // A card with no flaky-fix key, and an unknown card, count nothing.
+        expect(yield* flakyFixMergedWrite("card-1")).toEqual([]);
+        expect(yield* flakyFixMergedWrite("missing")).toEqual([]);
       }),
     );
   });

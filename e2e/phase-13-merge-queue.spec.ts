@@ -22,7 +22,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpat
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { boardSnapshot, card, cardDetail, column, dragCard, git, rpcCard, rpcDetailed, rpcMove } from "./helpers/board";
+import { boardSnapshot, card, cardDetail, column, dragCard, drawerTab, git, rpcCard, rpcDetailed, rpcMove } from "./helpers/board";
 import { pipelineDetail } from "./helpers/pipeline";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, sleep, UI_MS, waitColumn } from "./helpers/phase13";
 
@@ -301,6 +301,95 @@ test("merge-queue-merges-a-queued-card-fast-forward-and-cleans-up", async () => 
     logged: `merge:${s.cardId}`,
     worktreeRemoved: true,
   });
+});
+
+// Harness 2026-12-15 (review): a "Flaky: <spec › test>" fix card's proof (its newest test run
+// repeated its test N times, every one passing first time) counts toward the quarantine release
+// only once the card merges: the merge queue reads the card's stored report and the project's
+// settings, and leaves the test one clean main run short of release.
+//
+// How this can fail: the merged callback never reads the report (or reads an older one), its
+// `repeated` counts are lost on the way, the project's release setting is ignored, or a failure in
+// that step is swallowed and nothing is counted.
+const FLAKY_NAME = "flaky.spec.ts › the drag lands";
+
+/** The app closed: a quarantine row for `name` (no clean runs yet) and the card's `flaky-fix:` key. */
+function seedFlakyFix(dataDir: string, projectId: string, cardId: string, name: string): void {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare("INSERT INTO test_quarantine (project_id, name, reason, source, run_ids, since, clean_on_main) VALUES (?, ?, ?, ?, ?, ?, 0)")
+      .run(projectId, name, "failed on main, passed when re-run", "main", JSON.stringify(["n1"]), new Date(Date.now() - 60_000).toISOString());
+    db.prepare("UPDATE cards SET follow_up_keys = ? WHERE id = ?").run(JSON.stringify([`flaky-fix:${name}`]), cardId);
+  } finally {
+    db.close();
+  }
+}
+
+/** The app closed: a finished test run of the card with `report` stored, as the Test stage leaves it. */
+function seedTestRun(dataDir: string, cardId: string, runId: string, seq: number, report: unknown): void {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO card_runs (id, card_id, seq, kind, state, from_column, from_rank, title_snapshot, description_snapshot, content_rev,
+         requested_at, started_at, ended_at, test_report)
+       VALUES (?, ?, ?, 'test', 'completed', 'test', NULL, 't', '', 0, ?, ?, ?, ?)`,
+    ).run(runId, cardId, seq, now, now, now, JSON.stringify(report));
+  } finally {
+    db.close();
+  }
+}
+
+function cleanOnMain(dataDir: string, name: string): number | null {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const row = db.prepare("SELECT clean_on_main FROM test_quarantine WHERE name = ?").get(name) as { clean_on_main: number } | undefined;
+    return row?.clean_on_main ?? null;
+  } finally {
+    db.close();
+  }
+}
+
+test("merge-queue-merged-flaky-fix-card-counts-its-proof", async () => {
+  test.setTimeout(150_000);
+  const title = "Flaky: flaky.spec.ts › the drag lands";
+  let e = await setupP13(tr, QUEUE_ON);
+  const fix = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
+  await closeP13(tr, e);
+  seedQueuedCard(e, fix.id, "merge-flaky-fix", { "src/drag.ts": "export const settle = true;\n" });
+  seedFlakyFix(e.dataDir, e.projectId, fix.id, FLAKY_NAME);
+  // The project's settings, not the defaults (20 repeats, release after 5): 10 repeats, release after 3.
+  writeSetting(e.dataDir, `board.flakyRepeat.${e.projectId}`, "10");
+  writeSetting(e.dataDir, `board.quarantineReleaseAfter.${e.projectId}`, "3");
+  // An older run whose repeat failed, then the newest: its test ran 10 times, every one passing.
+  seedTestRun(e.dataDir, fix.id, "run-flaky-old", 1, { passed: 9, failed: 1, durationMs: 1, failures: [{ name: FLAKY_NAME, message: "timeout" }], repeated: [{ name: FLAKY_NAME, runs: 10, passed: 9 }] });
+  seedTestRun(e.dataDir, fix.id, "run-flaky-new", 2, { passed: 11, failed: 0, durationMs: 1, failures: [], repeated: [{ name: FLAKY_NAME, runs: 10, passed: 10 }] });
+  expect(cleanOnMain(e.dataDir, FLAKY_NAME)).toBe(0);
+  e = await relaunchP13(tr, e);
+
+  // The boot pass merges it, and the merge counts the proof: one clean run on main short of 3.
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get(title)?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("merged");
+  await expect.poll(() => cleanOnMain(e.dataDir, FLAKY_NAME), { timeout: MERGE_MS, ...POLL }).toBe(2);
+  // Still quarantined until that clean run on main.
+  expect(cleanOnMain(e.dataDir, FLAKY_NAME)).not.toBeNull();
+
+  // What the owner sees: the card in Done, its activity saying the fix was merged with its proof.
+  await expect(column(e.page, "done").getByText(title)).toBeVisible({ timeout: UI_MS });
+  await card(e.page, title).getByTestId("board-card-handle").click();
+  const drawer = e.page.getByTestId("card-drawer");
+  await expect(drawer).toBeVisible({ timeout: UI_MS });
+  await drawerTab(e.page, "activity");
+  await expect(drawer.getByTestId("drawer-activity-line").filter({ hasText: /^Flaky test fix merged: / })).toHaveText(
+    [`Flaky test fix merged: ${FLAKY_NAME} passed 10 times in a row here; it leaves quarantine after its next clean run on main`],
+    { timeout: UI_MS },
+  );
+  await expect(drawer.getByTestId("drawer-activity-line").filter({ hasText: /^Merged$/ })).toHaveCount(1);
+  await screenshot(e.page, "merge-queue-merged-flaky-fix-card-counts-its-proof", "activity");
+  evidence("merge-queue-merged-flaky-fix-card-counts-its-proof", { state: "merged", cleanOnMain: 2, releaseAfter: 3, repeats: 10 });
 });
 
 test("merge-queue-conflict-sends-the-card-back-with-markers", async () => {
