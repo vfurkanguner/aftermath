@@ -4,6 +4,10 @@ import SwiftUI
 
 /// The bottom of a thread (spec §7.3): messages waiting in the queue, the composer (Send, or Queue
 /// while a turn runs), and Stop while a turn runs.
+/// Calm redesign 4: a floating pill; Send is the inverse circle, the queue glyph while a turn runs.
+/// The design's + attach, mic, model and mode chips are left out: a thread's send carries text only
+/// (`Composer.send`), the phone has no dictation of its own, and the contract can't change a
+/// thread's model or mode mid-thread.
 struct ComposerBar: View {
     let host: HostModel
     let model: ThreadModel
@@ -29,8 +33,8 @@ struct ComposerBar: View {
                     Icon(.clock, size: .sm)
                     Text("Queued: it's sent when the running turn ends")
                 }
-                .font(Theme.Typeface.sm)
-                .foregroundStyle(Theme.textMuted)
+                .font(Theme.Typeface.base)
+                .foregroundStyle(Theme.textTertiary)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("composer-queued")
             }
@@ -59,39 +63,50 @@ struct QueueList: View {
 
     var body: some View {
         if let summary = host.thread(model.threadId), !summary.queue.isEmpty {
-            VStack(alignment: .trailing, spacing: Theme.Space.s1) {
+            VStack(alignment: .trailing, spacing: Theme.Space.s1_5) {
                 if let paused = summary.queuePaused {
-                    HStack {
-                        Text(pausedText(paused)).font(Theme.Typeface.sm).foregroundStyle(Theme.status(.warning).fg)
-                        Spacer()
-                        Button("Send now") { model.sendQueuedNow(on: host.connection) }
-                            .buttonStyle(.text)
-                            .accessibilityIdentifier("queue-send-now")
+                    // Calm Queue: the reason in tertiary with its pause glyph, Send now in the primary.
+                    HStack(spacing: Theme.Space.s2) {
+                        HStack(spacing: Theme.Space.s1) {
+                            Icon(.pause, size: .sm)
+                            Text(pausedText(paused))
+                        }
+                        .font(Theme.Typeface.base)
+                        .foregroundStyle(Theme.textTertiary)
+                        .accessibilityElement(children: .combine)
+                        Spacer(minLength: Theme.Space.s2)
+                        Button { model.sendQueuedNow(on: host.connection) } label: {
+                            Text("Send now")
+                                .font(Theme.Typeface.md.weight(.medium))
+                                .foregroundStyle(Theme.tint)
+                                .frame(minHeight: Theme.Size.touch)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("queue-send-now")
                     }
                 }
                 ForEach(summary.queue) { q in
-                    HStack(alignment: .top, spacing: Theme.Space.s1) {
-                        Spacer(minLength: Theme.Size.bubbleGutter)
-                        VStack(alignment: .trailing, spacing: Theme.Space.s0_5) {
-                            Text(q.text).lineLimit(3)
-                                .font(Theme.Typeface.md)
-                                .foregroundStyle(Theme.text)
-                                .padding(.horizontal, Theme.Space.s3)
-                                .padding(.vertical, Theme.Space.s1_5)
-                                .background(Theme.selection, in: RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
-                                        .strokeBorder(Theme.tint, style: StrokeStyle(lineWidth: Theme.hairline, dash: [Theme.Space.s1, Theme.Space.s1]))
-                                )
-                            HStack(spacing: Theme.Space.s1) {
-                                Icon(.clock, size: .sm)
-                                Text("Queued")
+                    VStack(alignment: .trailing, spacing: 0) {
+                        HStack(spacing: Theme.Space.s1) {
+                            // An outlined bubble (Calm `.qmsg`): the user bubble's shape, no fill.
+                            TrailingFraction {
+                                Text(q.text).lineLimit(3)
+                                    .font(Theme.Typeface.body)
+                                    .foregroundStyle(Theme.text)
+                                    .padding(.horizontal, Theme.Space.s4)
+                                    .padding(.vertical, Theme.Space.s2)
+                                    .overlay(BubbleShape().stroke(Theme.hairlineStrong, lineWidth: Theme.hairline))
                             }
-                            .font(Theme.Typeface.xs)
-                            .foregroundStyle(Theme.textMuted)
+                            IconButton(.close, label: "Remove queued message", size: .sm) { model.removeQueued(q.id, on: host.connection) }
+                                .accessibilityIdentifier("queue-remove-\(q.id)")
                         }
-                        IconButton(.close, label: "Remove queued message", size: .sm) { model.removeQueued(q.id, on: host.connection) }
-                            .accessibilityIdentifier("queue-remove-\(q.id)")
+                        HStack(spacing: Theme.Space.s1) {
+                            Icon(.clock, size: .sm)
+                            Text("Queued")
+                        }
+                        .font(Theme.Typeface.base)
+                        .foregroundStyle(Theme.textTertiary)
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("queued-\(q.id)")

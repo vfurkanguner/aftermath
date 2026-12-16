@@ -24,7 +24,7 @@ struct ThreadScreen: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.s6) {
+                LazyVStack(alignment: .leading, spacing: Theme.Space.s4) {
                     if !model.loaded {
                         HStack { Spacer(); Spinner(tone: .running); Spacer() }.padding(.top, Theme.Space.s10)
                     } else if model.view.turns.isEmpty {
@@ -82,7 +82,7 @@ struct TurnSection: View {
     let turn: AftermathKit.TurnView
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s3) {
+        VStack(alignment: .leading, spacing: Theme.Space.s2) {
             if !turn.userText.isEmpty || !turn.userAttachments.isEmpty {
                 UserBubble(turn: turn)
             }
@@ -103,18 +103,19 @@ struct TurnSection: View {
                     Text(activity)
                 }
                 .font(Theme.Typeface.base)
-                .foregroundStyle(Theme.textMuted)
+                .foregroundStyle(Theme.textTertiary)
                 .accessibilityIdentifier("turn-activity")
             }
         case .failed:
             InlineNotice(text: turn.error ?? "The turn failed.", tone: .danger)
         case .interrupted:
-            HStack(spacing: Theme.Space.s1_5) {
+            // One quiet line, as a tool row (Calm `.trow`).
+            HStack(spacing: Theme.Space.s3) {
                 Icon(.stop, size: .sm)
                 Text(interruptedText)
             }
             .font(Theme.Typeface.base)
-            .foregroundStyle(Theme.textMuted)
+            .foregroundStyle(Theme.textTertiary)
         case .completed:
             EmptyView()
         }
@@ -131,22 +132,59 @@ struct TurnSection: View {
     }
 }
 
-/// The owner's message: a bubble on the right, `surface-2`, the body size.
+/// A message bubble's shape (Calm `.bub`, `.qmsg`): radius 22 with a 6 pt tail corner at the bottom
+/// trailing edge.
+struct BubbleShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        UnevenRoundedRectangle(
+            topLeadingRadius: Theme.Radius.xl,
+            bottomLeadingRadius: Theme.Radius.xl,
+            bottomTrailingRadius: Theme.Radius.bubbleTail,
+            topTrailingRadius: Theme.Radius.xl,
+            style: .continuous
+        ).path(in: rect)
+    }
+}
+
+/// Lays its one view at the trailing edge, at most `fraction` of the width it is offered (a bubble
+/// at most 72% wide that still wraps its words, whatever the Dynamic Type size).
+struct TrailingFraction: Layout {
+    var fraction: CGFloat = Theme.Size.bubbleMaxFraction
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let size = child.sizeThatFits(childProposal(proposal))
+        return CGSize(width: proposal.width ?? size.width, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        let p = childProposal(ProposedViewSize(width: bounds.width, height: proposal.height))
+        let size = child.sizeThatFits(p)
+        child.place(at: CGPoint(x: bounds.maxX - size.width, y: bounds.minY), proposal: ProposedViewSize(size))
+    }
+
+    private func childProposal(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        ProposedViewSize(width: proposal.width.map { $0 * fraction }, height: nil)
+    }
+}
+
+/// The owner's message (Calm `.bub`): a soft `hover` bubble on the right, 15/21, radius 22 with its
+/// tail corner, at most 72% of the width.
 struct UserBubble: View {
     let turn: AftermathKit.TurnView
 
     var body: some View {
-        HStack {
-            Spacer(minLength: Theme.Size.bubbleGutter)
+        TrailingFraction {
             VStack(alignment: .trailing, spacing: Theme.Space.s1) {
                 if !turn.userText.isEmpty {
                     Text(turn.userText)
                         .font(Theme.Typeface.body)
                         .foregroundStyle(Theme.text)
                         .textSelection(.enabled)
-                        .padding(.horizontal, Theme.Space.s3)
-                        .padding(.vertical, Theme.Space.s2)
-                        .background(Theme.surface2, in: RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
+                        .padding(.horizontal, Theme.Space.s4)
+                        .padding(.vertical, Theme.Space.s3)
+                        .background(Theme.hover, in: BubbleShape())
                 }
                 ForEach(turn.userAttachments, id: \.id) { a in
                     if a.kind == "image" {
@@ -158,7 +196,7 @@ struct UserBubble: View {
                     }
                 }
                 if let actor = turn.userActor {
-                    Text("by \(actor.name) (remote)").font(Theme.Typeface.xs).foregroundStyle(Theme.textMuted)
+                    Text("by \(actor.name) (remote)").font(Theme.Typeface.xs).foregroundStyle(Theme.textTertiary)
                 }
             }
         }
@@ -186,7 +224,7 @@ struct SegmentView: View {
                     CollapsibleTitle(icon: .agent, text: call.input["description"]?.stringValue ?? "Subagent")
                     Spacer(minLength: 0)
                     if call.output == nil { Spinner(tone: .running) }
-                    Text(steps == 1 ? "1 step" : "\(steps) steps").font(Theme.Typeface.sm).foregroundStyle(Theme.textMuted)
+                    Text(steps == 1 ? "1 step" : "\(steps) steps").font(Theme.Typeface.sm).monospacedDigit().foregroundStyle(Theme.textTertiary)
                 }
             } accessory: {
                 SubagentStopButton(runId: call.toolCallId)
@@ -194,7 +232,7 @@ struct SegmentView: View {
                 VStack(alignment: .leading, spacing: Theme.Space.s2) {
                     ForEach(children, id: \.id) { SegmentView(segment: $0) }
                     if let report = call.output, !report.isEmpty, !repeatsLastText(report, children) {
-                        MarkdownView(text: report)
+                        MarkdownView(text: report, prose: true)
                     }
                 }
             }
@@ -212,7 +250,8 @@ struct SegmentView: View {
     }
 }
 
-/// A collapsible row's title: its icon and words, muted.
+/// A collapsible row's title (Calm `.trow`): its icon and words on one quiet line, 13 pt in
+/// `textTertiary` (a tone's colour for a failed tool).
 struct CollapsibleTitle: View {
     let icon: IconName
     let text: String
@@ -220,14 +259,13 @@ struct CollapsibleTitle: View {
     var tone: StatusTone?
 
     var body: some View {
-        HStack(spacing: Theme.Space.s2) {
+        HStack(spacing: Theme.Space.s3) {
             Icon(icon, size: .sm)
-                .foregroundStyle(tone.map { Theme.status($0).fg } ?? Theme.textMuted)
             Text(text)
-                .font(mono ? Theme.Typeface.mono : Theme.Typeface.md)
-                .foregroundStyle(Theme.text)
+                .font(mono ? Theme.Typeface.mono : Theme.Typeface.base)
                 .lineLimit(1)
         }
+        .foregroundStyle(tone.map { Theme.status($0).fg } ?? Theme.textTertiary)
     }
 }
 
@@ -237,19 +275,20 @@ struct PartRow: View {
     var body: some View {
         switch part {
         case let .text(_, text, _):
-            MarkdownView(text: text)
+            // The agent's words: plain on the canvas, 16/24, no bubble (Calm `.prose`).
+            MarkdownView(text: text, prose: true)
         case let .reasoning(_, text, _):
             Collapsible {
                 CollapsibleTitle(icon: .thinking, text: "Thinking")
             } content: {
-                Text(text).font(Theme.Typeface.md).foregroundStyle(Theme.textMuted).textSelection(.enabled)
+                Text(text).font(Theme.Typeface.md).foregroundStyle(Theme.textSecondary).textSelection(.enabled)
             }
         case let .tool(tool):
             ToolRow(tool: tool)
         case let .approval(approval):
             ApprovalCard(approval: approval)
         case let .notice(_, text):
-            Text(text).font(Theme.Typeface.sm).foregroundStyle(Theme.textMuted).frame(maxWidth: .infinity)
+            Text(text).font(Theme.Typeface.sm).foregroundStyle(Theme.textTertiary).frame(maxWidth: .infinity)
         }
     }
 }
@@ -269,7 +308,7 @@ struct ToolRow: View {
             if let output = tool.output, !output.isEmpty {
                 CodeBlock(text: String(output.prefix(4000)), language: nil, tone: tool.isError ? .danger : nil)
             } else {
-                Text(tool.output == nil ? "Running…" : "No output").font(Theme.Typeface.sm).foregroundStyle(Theme.textMuted)
+                Text(tool.output == nil ? "Running…" : "No output").font(Theme.Typeface.sm).foregroundStyle(Theme.textTertiary)
             }
         }
     }

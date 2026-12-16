@@ -90,6 +90,10 @@ public enum Theme {
         public static let field: CGFloat = 14
         /// A sheet's top corners, a modal, the scanner frame.
         public static let sheet: CGFloat = 28
+        /// A message bubble's tail corner (bottom trailing; the others are `xl`).
+        public static let bubbleTail: CGFloat = 6
+        /// The thread's composer pill (Calm `.cmp`).
+        public static let composer: CGFloat = 26
     }
 
     /// A card's padding: 16 top and bottom, 18 at the sides (Calm `.ios-card`).
@@ -163,6 +167,18 @@ public enum Theme {
         public static let tabBarLabelGap: CGFloat = 2
         /// The tab bar's floating shadow.
         public static let tabBarShadow: CGFloat = 16
+        /// A floating surface's shadow (the thread's composer pill), as the tab bar's.
+        public static let floatingShadow: CGFloat = 16
+        /// The owner's message bubble, at most this share of the transcript's width (Calm `.bub`).
+        public static let bubbleMaxFraction: CGFloat = 0.72
+        /// The fade from the transcript into the composer's canvas (Calm `.composer`).
+        public static let composerFade: CGFloat = 22
+        /// The composer pill's insets (Calm `.cmp`: 12 top, 16 leading, 8 bottom and trailing).
+        public static let composerInsets = EdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 8)
+        /// The composer's room at the screen's sides (Calm `.composer`: 10).
+        public static let composerSide: CGFloat = 10
+        /// Added to the agent's 16/21 prose so it reads 16/24 (Calm `.prose`).
+        public static let proseLineSpacing: CGFloat = 3
     }
 
     // MARK: type (SF Pro; SF Mono for code). Text styles, so Dynamic Type scales them.
