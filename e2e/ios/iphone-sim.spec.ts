@@ -675,10 +675,13 @@ const pairWithDesign = async (t: string, screens: Record<string, string>) => {
 // Calm redesign 5 (the approval card, the question, the plan): three ask threads each waiting on
 // the phone (a Bash approval, an `AskUserQuestion`, an `ExitPlanMode`), shot in light and dark
 // beside `iOS-Thread.png`, `iOS-Question.png` and `iOS-Plan.png`; then the phone answers each
-// (Deny, two answers and Send, Start with Ask) and the host resolves them as decided.
+// (Deny, two answers and Send, Start with Ask), plus four more waiting threads answered with
+// Always allow, Allow this folder, Start with Auto and Revise; the host resolves each as decided.
 // How this can fail: a card never shows its action (the redesign lost an identifier); a tap
 // resolves nothing or the wrong decision; a waiting card stays after it is answered.
 const APPROVAL_SCREENS: Record<string, string> = { approval: "Thread", question: "Question", plan: "Plan" };
+/** What the phone's Revise sends back to the plan. */
+const REVISE_TEXT = "Cover the last lane too";
 
 test("ios-sim-approval-snapshots", async () => {
   test.setTimeout(FLOW_MS);
@@ -687,20 +690,34 @@ test("ios-sim-approval-snapshots", async () => {
   const a = host!;
   const asked = (threadId: string) => storedEvents(a.dataDir, threadId).find((e) => e.type === "approval-request");
   const resolved = (threadId: string) => storedEvents(a.dataDir, threadId).find((e) => e.type === "approval-resolved");
-  const waiting = async (title: string, prompt: string, permissionMode: "ask" | "plan" = "ask") => {
+  const waiting = async (title: string, prompt: string, permissionMode: "auto" | "ask" | "plan" = "ask") => {
     const thread = await usedThread(title, { permissionMode });
     await sendRpc(a.page, thread.id, prompt);
     await expect.poll(() => asked(thread.id) !== undefined, { timeout: TURN_MS, message: `${title} asks the phone` }).toBe(true);
     return thread;
   };
+  // Shot, then answered: Deny, two answers and Send, Start with Ask.
   const tool = await waiting("Phone sim approval", TOOLS_TEXT);
   const question = await waiting("Phone sim question", "phone-question please");
   const plan = await waiting("Phone sim plan", "phone-plan please", "plan");
+  // Answered only: Always allow (an ask-mode Bash), Allow this folder (an Auto write outside the
+  // project, `write-outside.json`), Start with Auto, and Revise with words.
+  const always = await waiting("Phone sim always", TOOLS_TEXT);
+  const folder = await waiting("Phone sim folder", "write-outside", "auto");
+  const planAuto = await waiting("Phone sim plan auto", "phone-plan please", "plan");
+  const planRevise = await waiting("Phone sim plan revise", "phone-plan please", "plan");
+  expect(asked(always.id)!.body, "an owner's ask-mode Bash offers Always").toMatchObject({ allowAlways: true });
+  expect(asked(folder.id)!.body, "a write outside the project offers its folder").toMatchObject({ reason: "outside-cwd", allowAlways: "folder" });
   const { phone, simShot } = startFlow(t, "testApprovalSnapshots", {
     AFTERMATH_E2E_LISTED_THREAD_ID: listedId,
     AFTERMATH_E2E_TOOL_THREAD_ID: tool.id,
     AFTERMATH_E2E_QUESTION_THREAD_ID: question.id,
     AFTERMATH_E2E_PLAN_THREAD_ID: plan.id,
+    AFTERMATH_E2E_ALWAYS_THREAD_ID: always.id,
+    AFTERMATH_E2E_FOLDER_THREAD_ID: folder.id,
+    AFTERMATH_E2E_PLAN_AUTO_THREAD_ID: planAuto.id,
+    AFTERMATH_E2E_PLAN_REVISE_THREAD_ID: planRevise.id,
+    AFTERMATH_E2E_REVISE_TEXT: REVISE_TEXT,
   });
   for (const appearance of ["light", "dark"]) {
     for (const screen of Object.keys(APPROVAL_SCREENS)) {
@@ -713,11 +730,24 @@ test("ios-sim-approval-snapshots", async () => {
   await phone.says("done");
   await phone.passed();
 
-  const decided = (id: string) => resolved(id)?.body as { requestId?: string; decision?: string } | undefined;
-  await expect.poll(() => decided(tool.id)?.decision, { timeout: UI_MS, message: "the phone's Deny resolved the tool approval" }).toBe("deny");
-  await expect.poll(() => decided(question.id)?.decision, { timeout: UI_MS, message: "the phone's answers resolved the question" }).toBe("approve");
-  await expect.poll(() => decided(plan.id)?.decision, { timeout: UI_MS, message: "the phone's Start with Ask resolved the plan" }).toBe("approve");
-  expect(decided(tool.id)?.requestId).toBe(asked(tool.id)!.body.requestId);
+  const decided = (id: string) => resolved(id)?.body as Record<string, unknown> | undefined;
+  const expectDecided = async (id: string, what: string, body: Record<string, unknown>) => {
+    await expect.poll(() => decided(id) !== undefined, { timeout: UI_MS, message: `the phone's ${what} resolved its request` }).toBe(true);
+    expect(decided(id), what).toMatchObject({ requestId: asked(id)!.body.requestId, ...body });
+  };
+  await expectDecided(tool.id, "Deny", { decision: "deny" });
+  await expectDecided(always.id, "Always allow", { decision: "approve-always" });
+  await expectDecided(folder.id, "Allow this folder", { decision: "approve-folder" });
+  await expectDecided(question.id, "answers", {
+    decision: "approve",
+    answers: {
+      "Where should a card dropped on the gap go?": "Nearest lane",
+      "Which tests should run after the fix?": "lane-drag e2e, Board unit tests",
+    },
+  });
+  await expectDecided(plan.id, "Start with Ask", { decision: "approve", mode: "ask" });
+  await expectDecided(planAuto.id, "Start with Auto", { decision: "approve", mode: "auto" });
+  await expectDecided(planRevise.id, "Revise", { decision: "deny", feedback: REVISE_TEXT });
   await pairWithDesign(t, APPROVAL_SCREENS);
 });
 
