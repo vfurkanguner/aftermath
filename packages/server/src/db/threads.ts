@@ -23,18 +23,27 @@ export type ThreadRow = Omit<Thread, "status" | "queue" | "queuePaused"> & {
 /**
  * 1 when the thread's last ended turn ended without a reply because of an error (the sidebar's
  * ⊗), as the chat's `turnEndMarker` reads it: it failed, a restart or the watchdog cut it, or it
- * completed on an owner's message (not a slash command) with no text and no tool call from the
- * agent. The owner's own
+ * completed on an owner's message (text or attachments, not a slash command) with no reply from
+ * the agent: no tool call, no ask, and no text part other than blank or the CLI's
+ * "No response requested." (the whole part, its deltas joined in order). The owner's own
  * Stop (`reason: user`) is not an error. NULL (no ended turn) and 0 read as not errored.
  */
 const LAST_TURN_ERRORED = `(SELECT CASE
     WHEN e.type = 'turn-failed' THEN 1
     WHEN e.type = 'turn-interrupted' THEN COALESCE(json_extract(e.body, '$.reason'), 'user') <> 'user'
     ELSE EXISTS (SELECT 1 FROM messages u WHERE u.thread_id = e.thread_id AND u.turn_id = e.turn_id
-        AND u.type = 'user-message' AND json_extract(u.body, '$.text') <> ''
+        AND u.type = 'user-message'
+        AND (json_extract(u.body, '$.text') <> '' OR COALESCE(json_array_length(u.body, '$.attachments'), 0) > 0)
         AND substr(ltrim(json_extract(u.body, '$.text')), 1, 1) <> '/')
       AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.thread_id = e.thread_id AND x.turn_id = e.turn_id
-        AND x.type IN ('text-delta', 'tool-call', 'approval-request'))
+        AND x.type IN ('tool-call', 'approval-request'))
+      AND NOT EXISTS (SELECT 1 FROM (
+          SELECT group_concat(t, '') AS part FROM (
+            SELECT json_extract(d.body, '$.partId') AS pid, json_extract(d.body, '$.text') AS t
+            FROM messages d WHERE d.thread_id = e.thread_id AND d.turn_id = e.turn_id
+              AND d.type = 'text-delta' ORDER BY d.seq)
+          GROUP BY pid)
+        WHERE trim(part, ' ' || char(9, 10, 13)) NOT IN ('', 'No response requested.'))
   END FROM messages e WHERE e.thread_id = threads.id
     AND e.type IN ('turn-completed', 'turn-failed', 'turn-interrupted')
   ORDER BY e.seq DESC LIMIT 1)`;
