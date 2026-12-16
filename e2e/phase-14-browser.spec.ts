@@ -22,7 +22,8 @@ import { makeGitRepo } from "./helpers/project";
  *    tab in the background; `browser_screenshot` hands the agent a PNG.
  *  - browser-open-reveals-panel (card AFT-548): `browser_open` opens the closed column on the
  *    chat's Browser tab, switches to it from a Terminal tab; `show: false` leaves the column
- *    alone; run while the owner is in another chat, only a hint shows on the chat's toggle.
+ *    alone; run while the owner is in another chat, only a hint shows: on the owner's toggle
+ *    naming the agent's chat, then on the agent's chat's own toggle.
  *  - browser-allowlist-refuses: with an agent allowlist set, `browser_open` of another host is a
  *    tool error naming the allowlist, and the page is never requested; the setting off removes the
  *    server from the turn.
@@ -325,16 +326,17 @@ test("browser-open-reveals-panel", async () => {
   expect(await columnOpen(page), "show: false leaves the column closed").toBe(false);
   await expect(page.getByTestId("side-reveal-hint")).toHaveCount(0);
 
-  // The owner is in another chat: the column stays closed and nothing switches; going back to the
-  // chat shows the hint on its side-panel toggle, and the toggle opens on the Browser tab.
+  // The owner is in another chat: the column stays closed and nothing switches; the hint names the
+  // agent's chat; going back to the chat shows it on its side-panel toggle, which opens on Browser.
   const other = await threadOf(page, projectId, "Owner typing here");
   await openThreadPanel(page, other);
   await turn(launched, thread.id, `bonly ${siteUrl("/second")}`);
   await page.waitForTimeout(2_000);
   expect(await columnOpen(page), "the owner's chat keeps its column").toBe(false);
-  await expect(page.getByTestId("side-reveal-hint")).toHaveCount(0);
-  await openThreadPanel(page, thread);
   const hint = page.getByTestId("side-reveal-hint");
+  // The owner's own toggle names the agent's chat, so they know to look.
+  await expect(hint).toHaveText("Agent opened Browser in Browser reveal", { timeout: UI_MS });
+  await openThreadPanel(page, thread);
   await expect(hint).toHaveText("Agent opened Browser", { timeout: UI_MS });
   await screenshot(page, "browser-open-reveals-panel", "hint");
   await hint.click();

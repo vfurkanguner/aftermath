@@ -109,13 +109,13 @@ test("the reveal's target: device_open puts the device in a tab without bringing
   tabs.openBackgroundTab(chat, "tasks");
   const active = tabs.activeTabId(chat);
   const OPEN = "mcp__aftermath-device__device_open";
-  const tabId = await deviceRevealTarget(chat, { name: OPEN, input: { device: "AAAA-1111" }, show: true });
+  const tabId = await deviceRevealTarget(chat, { name: OPEN, input: { device: "AAAA-1111" }, show: true, output: "" });
   await settle();
   expect(tabId).toBe(deviceTabs(chat)[0]!.id);
   expect(tabs.activeTabId(chat), "the shared reveal brings it forward, not the target").toBe(active);
   expect(toggleRight).not.toHaveBeenCalled();
-  const launch = await deviceRevealTarget(chat, { name: "mcp__aftermath-device__device_launch_app", input: { app: "x" }, show: true });
+  const launch = await deviceRevealTarget(chat, { name: "mcp__aftermath-device__device_launch_app", input: { app: "x" }, show: true, output: "" });
   expect(launch).toBe(tabId);
-  expect(await deviceRevealTarget("thread-none", { name: "mcp__aftermath-device__device_launch_app", input: {}, show: true })).toBeNull();
-  expect(await deviceRevealTarget(chat, { name: OPEN, input: {}, show: true }), "no device argument").toBeNull();
+  expect(await deviceRevealTarget("thread-none", { name: "mcp__aftermath-device__device_launch_app", input: {}, show: true, output: "" })).toBeNull();
+  expect(await deviceRevealTarget(chat, { name: OPEN, input: {}, show: true, output: "" }), "no device argument").toBeNull();
 });

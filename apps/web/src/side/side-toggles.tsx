@@ -3,10 +3,11 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SIDEBAR_ID, SIDE_PANEL_ID, Z_SIDE_TOGGLE_CLASS } from "./ids";
 import { useEffect } from "react";
-import { useActiveChat } from "@/dock/dock-store";
+import { getThreadMeta } from "@/data/store";
+import { openThread, useActiveChat } from "@/dock/dock-store";
 import { toggleLeft, toggleRight, useSideLayout } from "./side-layout-store";
 import { tabTitle } from "./side-kinds";
-import { clearRevealHint, useRevealHint } from "./side-reveal";
+import { clearRevealHint, useRevealHint, useRevealHintElsewhere } from "./side-reveal";
 import { Icon } from "@/components/ui/icon";
 
 /*
@@ -36,9 +37,18 @@ export function SideToggles() {
   // Card AFT-548: an agent revealed a side-panel tab in this chat while the owner was in another.
   const chatKey = useActiveChat()?.key ?? null;
   const hint = useRevealHint(chatKey);
+  // ... or in another chat while the owner is in this one: named, a click goes there.
+  const elsewhere = useRevealHintElsewhere(chatKey);
   useEffect(() => {
     if (rightOpen && hint !== null) clearRevealHint(chatKey);
   }, [rightOpen, hint, chatKey]);
+  const goElsewhere = (): void => {
+    if (elsewhere === null) return;
+    const meta = getThreadMeta(elsewhere.chatKey);
+    if (meta !== undefined) openThread(elsewhere.chatKey, meta.projectId);
+    if (!rightOpen) toggleRight();
+  };
+  const elsewhereTitle = elsewhere === null ? "" : (getThreadMeta(elsewhere.chatKey)?.title.trim() || "another chat");
   return (
     <>
       <div
@@ -76,6 +86,18 @@ export function SideToggles() {
             className="rounded-full bg-accent/15 px-2 py-0.5 text-xs text-text hover:bg-accent/25"
           >
             Agent opened {tabTitle(hint)}
+          </button>
+        ) : elsewhere !== null ? (
+          <button
+            type="button"
+            data-testid="side-reveal-hint"
+            data-kind={elsewhere.kind}
+            data-chat={elsewhere.chatKey}
+            onClick={goElsewhere}
+            title={`Go to ${elsewhereTitle}`}
+            className="max-w-80 truncate rounded-full bg-accent/15 px-2 py-0.5 text-xs text-text hover:bg-accent/25"
+          >
+            Agent opened {tabTitle(elsewhere.kind)} in {elsewhereTitle}
           </button>
         ) : null}
         <Tooltip>

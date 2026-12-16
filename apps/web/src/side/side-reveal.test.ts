@@ -16,7 +16,8 @@ vi.mock("@/data/store", () => ({ getThreadMeta: () => undefined }));
 vi.mock("@/data/use-thread", () => ({ onThreadFold: () => () => undefined }));
 
 const tabs = await import("./side-tabs-store");
-const { FOLLOWED_MAX, revealHintOf, rememberOnce, revealSideTool } = await import("./side-reveal");
+const { FOLLOWED_MAX, clearRevealHint, revealHintElsewhere, revealHintOf, rememberOnce, revealSideTool } = await import("./side-reveal");
+const { terminalRevealTarget } = await import("./terminal-reveal");
 
 const BROWSER_OPEN = "mcp__aftermath-browser__browser_open";
 const BROWSER_SNAPSHOT = "mcp__aftermath-browser__browser_snapshot";
@@ -95,9 +96,53 @@ test("every kind goes through the same path: a kind's own target picks the item"
   const device = tabs.appendBackgroundTab(chat, "device");
   const target = vi.fn(() => device);
   expect(await revealSideTool(chat, LAUNCH, { app: "com.x" }, new Map([["device", target]]))).toBe("reveal");
-  expect(target).toHaveBeenCalledWith(chat, { name: LAUNCH, input: { app: "com.x" }, show: true });
+  expect(target).toHaveBeenCalledWith(chat, { name: LAUNCH, input: { app: "com.x" }, show: true, output: "" });
   expect(tabs.activeTabId(chat)).toBe(device);
   expect(await revealSideTool(chat, "mcp__aftermath-board__board_list_cards", {}, NONE), "not a side-panel tool").toBeNull();
+});
+
+const TERMINAL_OPEN = "mcp__aftermath-terminal__terminal_open";
+const TERMINALS = new Map([["terminal" as const, terminalRevealTarget]]);
+const opened = (id: string) => `Opened a terminal in this chat's folder [terminal:${id}]. The command is typed at its prompt, not run.`;
+
+test("terminal_open (a password / 2FA / ssh prompt): the closed column opens on a Terminal tab attached to that shell", async () => {
+  const chat = "t-term";
+  activeChat = chat;
+  tabs.openBackgroundTab(chat, "browser");
+  expect(await revealSideTool(chat, TERMINAL_OPEN, { command: "ssh host" }, TERMINALS, opened("term-a"))).toBe("reveal");
+  expect(rightOpen).toBe(true);
+  const term = tabs.sideTabsOf(chat).find((t) => t.kind === "terminal");
+  expect(term?.terminalId, "the tab shows the agent's shell, never a new one").toBe("term-a");
+  expect(tabs.activeTabId(chat)).toBe(term!.id);
+
+  // Open on another tab: it switches back to the same Terminal tab (no second tab for that shell).
+  tabs.activateTab(chat, tabs.sideTabsOf(chat)[0]!.id);
+  expect(await revealSideTool(chat, TERMINAL_OPEN, {}, TERMINALS, opened("term-a"))).toBe("reveal");
+  expect(tabs.activeTabId(chat)).toBe(term!.id);
+  expect(tabs.sideTabsOf(chat).filter((t) => t.kind === "terminal")).toHaveLength(1);
+
+  // show: false: the shell gets its tab in the background, the panel stays as it is.
+  rightOpen = false;
+  tabs.activateTab(chat, tabs.sideTabsOf(chat)[0]!.id);
+  expect(await revealSideTool(chat, TERMINAL_OPEN, { show: "false" }, TERMINALS, opened("term-b"))).toBe("none");
+  expect(rightOpen).toBe(false);
+  expect(tabs.activeTabId(chat)).toBe(tabs.sideTabsOf(chat)[0]!.id);
+  expect(tabs.sideTabsOf(chat).some((t) => t.terminalId === "term-b")).toBe(true);
+
+  // A result that names no terminal reveals nothing.
+  expect(await revealSideTool(chat, TERMINAL_OPEN, {}, TERMINALS, "Could not open a terminal")).toBe("none");
+});
+
+test("terminal_open while the owner types in another chat: only a hint, which the owner's chat sees naming the agent's", async () => {
+  const chat = "t-term-bg";
+  activeChat = "t-owner";
+  expect(await revealSideTool(chat, TERMINAL_OPEN, {}, TERMINALS, opened("term-c"))).toBe("hint");
+  expect(toggleRight).not.toHaveBeenCalled();
+  expect(revealHintElsewhere("t-owner")).toEqual({ chatKey: chat, kind: "terminal" });
+  expect(revealHintElsewhere(chat), "in the agent's chat itself it is that chat's own hint").not.toEqual({ chatKey: chat, kind: "terminal" });
+  expect(revealHintElsewhere("t-owner"), "a stable snapshot").toBe(revealHintElsewhere("t-owner"));
+  clearRevealHint(chat);
+  expect(revealHintElsewhere("t-owner")?.chatKey).not.toBe(chat);
 });
 
 test("the followed tool calls stay bounded: the oldest are forgotten, a replay of a recent one is still caught", () => {

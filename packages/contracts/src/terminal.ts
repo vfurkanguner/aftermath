@@ -167,3 +167,21 @@ export const TerminalRpcs = RpcGroup.make(
   /** Live PTYs only. A remote non-owner gets none (remote final wave I3). */
   Rpc.make("ListTerminals", { payload: {}, success: Schema.Array(TerminalInfo) }),
 );
+
+/*
+ * Card AFT-548: Claude's terminal tool, an in-process MCP server on an owner chat's turn. Its one
+ * tool, `terminal_open`, opens a shell in the chat's folder in the chat's Terminal tab (side panel)
+ * for the owner to watch or type into (a password, a 2FA code, an ssh host-key prompt). A command
+ * it is given is typed at the prompt, never run: the owner reads it and presses Return. The agent
+ * never reads the shell's output nor types into it afterwards.
+ */
+export const TERMINAL_SERVER_NAME = "aftermath-terminal";
+export const TERMINAL_TOOL_NAMES = ["terminal_open"] as const;
+/** The longest command `terminal_open` types at the prompt. */
+export const TERMINAL_TOOL_COMMAND_MAX = 2000;
+/** How a `terminal_open` result names its terminal, for the side panel to show it: `[terminal:<id>]`. */
+export const terminalToolMarker = (terminalId: string): string => `[terminal:${terminalId}]`;
+/** The terminal a `terminal_open` result names, or null. */
+export const terminalIdOfToolResult = (text: string): string | null => /\[terminal:([A-Za-z0-9_-]{1,100})\]/.exec(text)?.[1] ?? null;
+/** Text that may be typed at a prompt without running anything: no control characters at all (no Return, no escape). */
+export const typeableAtPrompt = (text: string): boolean => !/[\u0000-\u001f\u007f-\u009f]/.test(text);

@@ -154,6 +154,7 @@ import { startReleaseUpdate } from "./release-update/release-update-boot.js";
 import type { AppLaunch } from "./config.js";
 import { keepAwakeLoop } from "./power/keep-awake.js";
 import { TerminalService, terminalServiceLayer } from "./terminal/terminal-service.js";
+import { terminalToolsProvider } from "./terminal/mcp-tools.js";
 import { usageServiceLayer } from "./usage/usage-service.js";
 import { worktreeChatServiceLayer } from "./worktree-chats/service.js";
 
@@ -755,6 +756,9 @@ export const startServer = (
     // owner's own Claude subscription signed in to the official CLI here (its own login, in a
     // terminal). On a managed host the subscription waits for the control plane's switch.
     const terminalService = Context.get(terminals, TerminalService);
+    // Card AFT-548: `aftermath-terminal` on an owner chat's turn: a shell in the chat's Terminal tab
+    // for what the owner must type (a command only typed at its prompt, never run by the agent).
+    chatService.addTurnTools(terminalToolsProvider({ open: terminalService.open, write: (id, data) => terminalService.write(id, data) }));
     // The control plane's last answer (a managed host's heartbeat, set below); none elsewhere.
     let controlAnswer: () => ControlAnswer | undefined = () => undefined;
     const defaultClaude = accountService.defaultFor("claude");

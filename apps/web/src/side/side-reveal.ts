@@ -15,8 +15,9 @@ import { activateTab, activeTabId, appendBackgroundTab, sideTabsOf } from "./sid
  *  - the chat is the one the side column follows: that tab becomes the active one and the column
  *    opens when it is closed;
  *  - the owner is in another chat: the tab is selected in that chat's own set (its column is not on
- *    screen) and a hint ("Agent opened Browser") waits on the side-panel toggle for that chat,
- *    so nothing takes the owner's focus.
+ *    screen) and a hint shows on the side-panel toggle, so nothing takes the owner's focus: in
+ *    the owner's chat it names the agent's ("Agent opened Browser in <chat>", a click goes there
+ *    with the column open); back in the agent's chat with the column closed, "Agent opened Browser".
  * A kind with no target of its own gets its chat's tab of that kind (the active one, else the last,
  * else a new one), so a future side-panel tool needs only its entry in `SIDE_REVEAL_TOOLS`.
  */
@@ -25,6 +26,8 @@ export interface RevealCall {
   readonly name: string;
   readonly input: unknown;
   readonly show: boolean;
+  /** The tool's result text (`terminal_open` names its terminal there). */
+  readonly output: string;
 }
 
 /** Finds (or makes) the chat's tab showing what the call opened; null when there is none. */
@@ -68,9 +71,31 @@ export const clearRevealHint = (chatKey: string | null | undefined): void => {
 };
 
 const setRevealHint = (chatKey: string, kind: SideRevealKind): void => {
+  // The newest last: the toggle names the latest chat an agent revealed in.
+  hints.delete(chatKey);
   hints.set(chatKey, kind);
   emit();
 };
+
+export interface ElsewhereHint {
+  readonly chatKey: string;
+  readonly kind: SideRevealKind;
+}
+
+let elsewhereCache: ElsewhereHint | null = null;
+
+/** The latest hint of a chat other than `activeKey` (the owner is typing there), or null. */
+export const revealHintElsewhere = (activeKey: string | null | undefined): ElsewhereHint | null => {
+  let found: ElsewhereHint | null = null;
+  for (const [chatKey, kind] of hints) if (chatKey !== activeKey) found = { chatKey, kind };
+  // The same object while nothing changed (a stable snapshot for useSyncExternalStore).
+  if (found !== null && elsewhereCache?.chatKey === found.chatKey && elsewhereCache.kind === found.kind) return elsewhereCache;
+  elsewhereCache = found;
+  return found;
+};
+
+export const useRevealHintElsewhere = (activeKey: string | null | undefined): ElsewhereHint | null =>
+  useSyncExternalStore(subscribe, () => revealHintElsewhere(activeKey));
 
 // ------------------------------------------------------------ the reveal
 
@@ -83,12 +108,13 @@ export const revealSideTool = async (
   name: string,
   input: unknown,
   targets: ReadonlyMap<SideRevealKind, RevealTarget>,
+  output = "",
 ): Promise<SideRevealDecision | null> => {
   const tool = sideRevealToolOf(name);
   if (tool === null) return null;
   const show = sideRevealShow(tool, input);
   const target = targets.get(tool.kind) ?? defaultTarget(tool.kind);
-  const tabId = await target(chatKey, { name, input, show });
+  const tabId = await target(chatKey, { name, input, show, output });
   if (!show || tabId === null || !sideTabsOf(chatKey).some((t) => t.id === tabId)) return "none";
   const decision = sideRevealDecision({ show, chatKey, activeChatKey: getActiveChat()?.key ?? null });
   activateTab(chatKey, tabId);
@@ -150,6 +176,6 @@ export const installSideReveal = (targets: ReadonlyMap<SideRevealKind, RevealTar
       const c = callOf(view, e);
       if (c === null) continue;
       rememberOnce(followed, key);
-      void revealSideTool(threadId, c.name, c.input, targets);
+      void revealSideTool(threadId, c.name, c.input, targets, e.body.output);
     }
   });

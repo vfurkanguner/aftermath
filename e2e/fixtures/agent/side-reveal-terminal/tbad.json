@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-terminal", "tool": "terminal_open", "input": { "command": "touch REVEAL_RAN\n" } },
+    { "type": "text", "text": "Done." }
+  ]
+}

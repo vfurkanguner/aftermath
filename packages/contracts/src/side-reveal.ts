@@ -1,6 +1,7 @@
 import type { TurnToolParam } from "./agent.js";
 import { BROWSER_SERVER_NAME } from "./browser.js";
 import { DEVICE_SERVER_NAME } from "./device.js";
+import { TERMINAL_SERVER_NAME } from "./terminal.js";
 
 /*
  * Card AFT-548 (2026-12-16): one "reveal in side panel" path for every agent tool that puts
@@ -24,6 +25,7 @@ export interface SideRevealTool {
 
 const browser = (tool: string): string => `mcp__${BROWSER_SERVER_NAME}__${tool}`;
 const device = (tool: string): string => `mcp__${DEVICE_SERVER_NAME}__${tool}`;
+const terminal = (tool: string): string => `mcp__${TERMINAL_SERVER_NAME}__${tool}`;
 
 /** Every side-panel tool, by its full name, with its kind and whether it shows by default. */
 export const SIDE_REVEAL_TOOLS: Readonly<Record<string, SideRevealTool>> = {
@@ -48,6 +50,7 @@ export const SIDE_REVEAL_TOOLS: Readonly<Record<string, SideRevealTool>> = {
   [device("device_type")]: { kind: "device", defaultShow: false },
   [device("device_press")]: { kind: "device", defaultShow: false },
   [device("device_ui_tree")]: { kind: "device", defaultShow: false },
+  [terminal("terminal_open")]: { kind: "terminal", defaultShow: true },
 };
 
 /** The side-panel tool a full tool name is, or null. */

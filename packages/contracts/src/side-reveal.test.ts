@@ -13,6 +13,7 @@ test("open and launch actions show by default; background reads do not", () => {
   for (const name of ["device_open", "device_install_app", "device_launch_app"]) expect(tool("aftermath-device", name)?.defaultShow).toBe(true);
   expect(tool("aftermath-device", "device_boot")?.defaultShow).toBe(false);
   expect(tool("aftermath-device", "device_screenshot")?.defaultShow).toBe(false);
+  expect(tool("aftermath-terminal", "terminal_open")).toEqual({ kind: "terminal", defaultShow: true });
   expect(tool("aftermath-board", "board_list_cards")).toBeNull();
 });
 
