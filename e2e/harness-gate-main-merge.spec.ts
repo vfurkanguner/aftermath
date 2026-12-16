@@ -30,6 +30,9 @@ const MAIN_WORKFLOW = ".github/workflows/deploy-landing.yml";
 const CARD_WORKFLOW = ".github/workflows/card.yml";
 const CARD_RULE_COPY = `The card changes rule files, which only the owner may let through: ${CARD_WORKFLOW}.`;
 const UNREAD_COPY = "The card's changes could not be checked for rule files and secrets.";
+/** Follow-up f4166915e: the rule files main also changed in commits the harness has not recorded. */
+const unrecordedHint = (paths: string) =>
+  `${paths} also changed on main in commits Aftermath has not recorded (made outside the merge queue and sync), so they still count as the card's change. A card can move main too: check main's log for who changed them before letting them through, or update the card from main once a card merges or main syncs.`;
 
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
@@ -147,8 +150,11 @@ test("gate-main-merge-cards-own-workflow-still-held", async () => {
 
   const d = await reenterReview(e, c.id);
   expect([d.card.column, d.card.badge]).toEqual(["review", "rule-file"]);
-  // Only the card's own workflow is named, never main's.
-  expect(d.lastError).toBe(CARD_RULE_COPY);
+  // Only the card's own workflow is named, never main's. The live main it moved now "changed" the
+  // workflow too, so the hint is there, and it never vouches for the file: it sends the owner to
+  // main's log first (review round 2).
+  expect(d.lastError).toBe(`${CARD_RULE_COPY} ${unrecordedHint(CARD_WORKFLOW)}`);
+  expect(d.lastError).not.toContain(": let them through");
   await expect(card(e.page, "pipe-approve ownworkflow")).toHaveAttribute("data-badge", "rule-file", { timeout: UI_MS });
   // The owner's own move to Done is held for the go-ahead.
   const moved = await rawRpc(e.page, "MoveCard", { cardId: c.id, toColumn: "done", toIndex: 0 });
@@ -174,4 +180,53 @@ test("gate-missing-base-falls-back-to-merge-base", async () => {
   expect(d.lastError ?? "").not.toContain(MAIN_WORKFLOW);
   await screenshot(e.page, "gate-missing-base", "review-clean");
   evidence("gate-missing-base-falls-back-to-merge-base", { cardId: c.id, recordedBase: gone, badge: d.card.badge });
+});
+
+// Follow-up f4166915e: an owner's own commit on main (the owner chat, straight onto main) gets no
+// `git_ref_moves` entry. A card that merged it is still held (fail closed), and the refusal says
+// why: main changed that workflow in commits Aftermath has not recorded. Once main is recorded (a
+// landing or a sync), the same card passes.
+test("gate-main-merge-unrecorded-owner-commit-is-named", async () => {
+  test.setTimeout(PIPELINE_TURN_MS * 8);
+  const e = await setupP13(tr, NO_PIPELINE_ENV);
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
+  const c = await parkedCard(e, "pipe-approve unrecorded");
+  const tree = worktreeOf(e, c.id);
+  const branch = git(e.repo, "rev-parse", "--abbrev-ref", "HEAD");
+  // The harness knows main where it is now (as a landing would have left it)...
+  const recorded = git(e.repo, "rev-parse", "HEAD");
+  withDb(e, (db) =>
+    db
+      .prepare("INSERT INTO git_ref_moves (project_id, ref, old_sha, new_sha, reason, at) VALUES (?, ?, ?, ?, 'pull', ?)")
+      .run(e.projectId, `refs/heads/${branch}`, recorded, recorded, Date.now()),
+  );
+  // ...then the owner commits a workflow on main, unrecorded, and the card merges main.
+  writeFile(e.repo, MAIN_WORKFLOW, "on: push\n");
+  git(e.repo, "add", MAIN_WORKFLOW);
+  git(e.repo, "commit", "-q", "-m", "owner: deploy workflow");
+  const mainSha = git(e.repo, "rev-parse", "HEAD");
+  git(tree, "merge", "-q", "--no-edit", branch);
+
+  const held = await reenterReview(e, c.id);
+  expect([held.card.column, held.card.badge]).toEqual(["review", "rule-file"]);
+  const copy = `The card changes rule files, which only the owner may let through: ${MAIN_WORKFLOW}. ${unrecordedHint(MAIN_WORKFLOW)}`;
+  expect(held.lastError).toBe(copy);
+  await expect(card(e.page, "pipe-approve unrecorded")).toHaveAttribute("data-badge", "rule-file", { timeout: UI_MS });
+  // The owner's move to Done is still refused (fail closed).
+  expect((await rawRpc(e.page, "MoveCard", { cardId: c.id, toColumn: "done", toIndex: 0 })).ok).toBe(false);
+  expect((await pipelineDetail(e, c.id)).card.column).toBe("review");
+  await screenshot(e.page, "gate-main-merge-unrecorded", "held-with-hint");
+
+  // Main is recorded at the owner's commit (a sync or a landing): the workflow is main's, not the card's.
+  withDb(e, (db) =>
+    db
+      .prepare("INSERT INTO git_ref_moves (project_id, ref, old_sha, new_sha, reason, at) VALUES (?, ?, ?, ?, 'pull', ?)")
+      .run(e.projectId, `refs/heads/${branch}`, recorded, mainSha, Date.now()),
+  );
+  const clean = await reenterReview(e, c.id);
+  expect([clean.card.column, clean.card.badge]).toEqual(["review", null]);
+  await expect(card(e.page, "pipe-approve unrecorded")).not.toHaveAttribute("data-badge", "rule-file", { timeout: UI_MS });
+  expect((await rawRpc(e.page, "MoveCard", { cardId: c.id, toColumn: "done", toIndex: 0 })).ok).toBe(true);
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: UI_MS, ...POLL }).toBe("done");
+  evidence("gate-main-merge-unrecorded-owner-commit-is-named", { cardId: c.id, mainWorkflow: MAIN_WORKFLOW, held: copy });
 });
