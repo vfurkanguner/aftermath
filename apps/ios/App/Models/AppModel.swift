@@ -48,6 +48,10 @@ final class AppModel {
         account.learnedRoutes = { [weak self] hostId, routes in self?.learn(routes: routes, hostId: hostId) }
         // First launch: the setup, unless this iPhone already has a Mac (an older build paired it).
         if !Self.onboardingDone, hosts.isEmpty, keyFailure == nil { onboarding = .welcome }
+        #if DEBUG
+        // The UI tests' design snapshots open the setup on one step, paired or not.
+        if UserDefaults.standard.string(forKey: Self.testOnboardingStepKey)?.isEmpty == false { onboarding = .welcome }
+        #endif
         let push = PushCoordinator.shared
         push.onToken = { [weak self] token in
             for host in self?.hosts ?? [] { host.registerPush(token: token) }
@@ -60,6 +64,9 @@ final class AppModel {
     // MARK: onboarding
 
     static let onboardingDoneKey = "AftermathOnboardingDone"
+    /// Debug only: `-AftermathTestOnboardingStep <step>` opens the setup on that step (see
+    /// `OnboardingView`), for the UI tests' design snapshots.
+    static let testOnboardingStepKey = "AftermathTestOnboardingStep"
 
     /// Whether the first-launch setup was finished or skipped (the UI tests pass
     /// `-AftermathOnboardingDone YES`).

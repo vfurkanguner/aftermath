@@ -312,6 +312,16 @@ test("ios-sim-pair", async () => {
   simShot("hosts");
   // What the system Camera does with the QR.
   openUrl(sim!, phoneUrl);
+  // The Calm review's pairs (card 7): the code, the wait and the done step in light and dark.
+  const calmPair = async (screen: string) => {
+    for (const appearance of ["light", "dark"]) {
+      const name = `${screen}-${appearance}`;
+      await phone.says(`shot-${name}`);
+      simShot(name);
+      rig!.toPhone(`taken-${name}`);
+    }
+  };
+  await calmPair("pair-code");
   const code = await phone.says("code");
   expect(code).toMatch(/^\d{6}$/);
 
@@ -327,6 +337,7 @@ test("ios-sim-pair", async () => {
   rig!.toPhone("code-checked");
 
   // The phone's "Codes match" enables Approve; the owner approves.
+  await calmPair("pair-wait");
   await phone.says("waiting-approval");
   await expect(approve).toBeEnabled({ timeout: UI_MS });
   await approve.click();
@@ -335,9 +346,11 @@ test("ios-sim-pair", async () => {
   await expect(dialog).toHaveAttribute("data-step", "done", { timeout: UI_MS });
   await dialog.getByTestId("add-device-close").click();
   await expect(dialog).toHaveCount(0);
+  await calmPair("pair-done");
   await phone.says("threads");
   simShot("threads");
   await phone.passed();
+  await calmReview(t, { "pair-code": "PairCode", "pair-wait": "PairWait", "pair-done": "PairDone" });
 
   // Stored as the owner's phone, P-256, with a push key; registered with the stand-in token.
   const phones = query(
@@ -614,14 +627,53 @@ test("ios-sim-ui-snapshots", async () => {
   await phone.passed();
   expect(phoneEvidence.get(t)!.screenshots).toHaveLength(SNAPSHOT_SCREENS.length * 2);
 
-  // Calm redesign (2026-12-16): each shot beside its design PNG for the review, named
-  // `<Screen>-sim-<dark|light>.png` next to `iOS-<Screen>.png`, in a `calm-review` folder of the
-  // logs and in the report. The design PNGs live outside the repo, on the owner's Mac: when they
-  // are missing, the simulator shots are still paired by name.
+  await calmReview(t, Object.fromEntries(SNAPSHOT_SCREENS.map((screen) => [screen, CALM_DESIGN_SCREEN[screen]!])));
+});
+
+// Calm redesign card 7 (2026-12-16): the setup's steps (opened on each with the Debug-only
+// `-AftermathTestOnboardingStep`), the scanner sheet and the Unpair confirmation, light and dark,
+// each beside its design PNG. The code, wait and done steps come from ios-sim-pair.
+// How this can fail: a step's identifier lost in the restyle (the walk stops there), the test step
+// argument not opening the setup on a paired phone, the Unpair dialog's Cancel unpairing.
+const CALM_SETUP_SCREENS: Record<string, string> = {
+  "setup-welcome": "Welcome",
+  "setup-signIn": "SignIn",
+  "setup-noAnswer": "NoAnswer",
+  "setup-notifications": "Notifications",
+  "pair-scan": "PairScan",
+  unpair: "Unpair",
+};
+test("ios-sim-calm-setup-snapshots", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-calm-setup-snapshots";
+  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  const { hostId } = await remoteHost(host!.page, (h) => h.hostId !== null);
+  const { phone, simShot } = startFlow(t, "testCalmSetupSnapshots", { AFTERMATH_E2E_HOST_ID: hostId! });
+  for (const appearance of ["light", "dark"]) {
+    for (const screen of Object.keys(CALM_SETUP_SCREENS)) {
+      const name = `${screen}-${appearance}`;
+      await phone.says(`shot-${name}`);
+      simShot(name);
+      rig!.toPhone(`taken-${name}`);
+    }
+  }
+  await phone.says("done");
+  await phone.passed();
+  // Cancel kept the pairing: the phone is still the host's.
+  expect(query(`SELECT id FROM paired_devices WHERE id = ? AND revoked_at IS NULL`, deviceId)).toHaveLength(1);
+  await calmReview(t, CALM_SETUP_SCREENS);
+});
+
+/**
+ * The Calm redesign's review set: each of a flow's light and dark shots (`<t>--sim-<screen>-<appearance>.png`)
+ * copied as `<Design>-sim-<dark|light>.png` beside `iOS-<Design>.png` in the logs' `calm-review` folder,
+ * and both attached to the report. The design PNGs live outside the repo, on the owner's Mac: when they
+ * are missing, the simulator shots are still paired by name.
+ */
+const calmReview = async (t: string, screens: Record<string, string>) => {
   const review = join(logs, "calm-review");
   mkdirSync(review, { recursive: true });
-  for (const screen of SNAPSHOT_SCREENS) {
-    const design = CALM_DESIGN_SCREEN[screen];
+  for (const [screen, design] of Object.entries(screens)) {
     const png = join(CALM_DESIGN_PNGS, `iOS-${design}.png`);
     if (existsSync(png)) {
       copyFileSync(png, join(review, `iOS-${design}.png`));
@@ -636,7 +688,7 @@ test("ios-sim-ui-snapshots", async () => {
       await test.info().attach(`${design}-sim-${appearance}.png`, { path: named, contentType: "image/png" });
     }
   }
-});
+};
 
 /** The design's screen name (`iOS-<Screen>.png`) for each snapshot screen. */
 const CALM_DESIGN_SCREEN: Record<string, string> = {

@@ -50,18 +50,21 @@ final class PhoneFlows: XCTestCase {
         let digits = String(code.label.filter(\.isNumber))
         XCTAssertEqual(digits.count, 6, "the code is six digits: \(code.label)")
         attach("pair-code")
+        try await shotBoth("pair-code")
         try await rig.say("code", digits)
 
         // The host showed the same code; the phone says so, then waits for the owner's Approve.
         _ = try await rig.hear("code-checked")
         element("codes-match").tap()
         XCTAssertTrue(element("approve-on-host").waitForExistence(timeout: uiWait), "after Codes match the phone waits for the host")
+        try await shotBoth("pair-wait")
         try await rig.say("waiting-approval")
 
         XCTAssertTrue(element("paired").waitForExistence(timeout: turnWait), "the host's Approve reaches the phone")
         // Spec §5.3 step 4: paired, it asks for notifications (the push flow needs them).
         allowNotifications()
         attach("paired")
+        try await shotBoth("pair-done")
         element("pair-close").tap()
 
         let threadId = try Rig.env("AFTERMATH_E2E_THREAD_ID")
@@ -320,6 +323,80 @@ final class PhoneFlows: XCTestCase {
         }
         XCUIDevice.shared.appearance = .light
         try await rig.say("done")
+    }
+
+    /// The Calm redesign's onboarding, pairing and Settings screens (card 7) in light and in dark, for
+    /// the review beside their design PNGs: each setup step (opened on it with the Debug-only
+    /// `-AftermathTestOnboardingStep`), the scanner sheet, and the Unpair confirmation (cancelled).
+    /// The code, wait and done steps are shot in `testPair`, the only flow that reaches them.
+    func testCalmSetupSnapshots() async throws {
+        let hostId = try Rig.env("AFTERMATH_E2E_HOST_ID")
+        let base = app.launchArguments
+        let steps: [(step: String, ready: String)] = [
+            ("welcome", "onboarding-start"),
+            ("signIn", "signin-qr"),
+            ("noAnswer", "no-answer-retry"),
+            ("notifications", "notifications-allow"),
+        ]
+        for (appearance, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
+            XCUIDevice.shared.appearance = appearance
+            for (step, ready) in steps {
+                app.terminate()
+                app.launchArguments = base + ["-AftermathTestOnboardingStep", step]
+                app.launch()
+                XCTAssertTrue(element(ready).waitForExistence(timeout: uiWait), "the setup opens on \(step)")
+                // Past the splash and the cover's slide.
+                try await Task.sleep(for: .seconds(2))
+                try await shot("setup-\(step)-\(name)")
+            }
+
+            app.terminate()
+            app.launchArguments = base
+            app.launch()
+            let hosts = element("hosts-button")
+            XCTAssertTrue(hosts.waitForExistence(timeout: uiWait), "the Macs button shows with one host")
+            hosts.tap()
+            let add = element("add-mac")
+            XCTAssertTrue(add.waitForExistence(timeout: uiWait), "the hosts list shows")
+            add.tap()
+            XCTAssertTrue(element("pair-link-field").waitForExistence(timeout: uiWait), "Add a Mac opens on the scanner")
+            try await Task.sleep(for: .seconds(1))
+            try await shot("pair-scan-\(name)")
+            element("pair-close").tap()
+
+            // Back on the threads (a fresh launch), Settings → Unpair → its confirmation, cancelled.
+            app.terminate()
+            app.launch()
+            openSettings()
+            let unpair = element("settings-unpair-\(hostId)")
+            XCTAssertTrue(unpair.waitForExistence(timeout: uiWait), "Settings offers Unpair")
+            unpair.tap()
+            let asks = text(containing: "Unpair this iPhone from")
+            XCTAssertTrue(asks.waitForExistence(timeout: uiWait), "Unpair asks first")
+            try await Task.sleep(for: .seconds(1))
+            try await shot("unpair-\(name)")
+            let cancel = app.buttons["Cancel"]
+            if cancel.exists {
+                cancel.tap()
+            } else {
+                // A popover-style dialog has no Cancel: a tap outside it closes it.
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+            }
+            XCTAssertTrue(waitGone(asks, timeout: uiWait), "the confirmation closes without unpairing")
+            XCTAssertTrue(unpair.exists, "the Mac is still paired")
+        }
+        XCUIDevice.shared.appearance = .light
+        try await rig.say("done")
+    }
+
+    /// The current screen in light, then in dark (the Calm review's pair), back to light after.
+    private func shotBoth(_ screen: String) async throws {
+        for (appearance, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
+            XCUIDevice.shared.appearance = appearance
+            try await Task.sleep(for: .seconds(1))
+            try await shot("\(screen)-\(name)")
+        }
+        XCUIDevice.shared.appearance = .light
     }
 
     /// One snapshot: attached here, and the spec's own `simctl io` shot before going on (the rig

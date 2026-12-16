@@ -64,6 +64,53 @@ struct SettingsGroup<Content: View, Footer: View>: View {
     }
 }
 
+/// A Settings action row (Calm inset grouped list, `iOS-Settings.html`): its icon on a 38 pt tile,
+/// the title, then a trailing view (a chevron, a spinner). A destructive row (Sign out, Unpair) is
+/// all in the danger colour, its tile's glyph too.
+struct SettingsRow<Trailing: View>: View {
+    let icon: IconName
+    let title: String
+    var tone: StatusTone?
+    let trailing: Trailing
+
+    init(icon: IconName, title: String, tone: StatusTone? = nil, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
+        self.icon = icon
+        self.title = title
+        self.tone = tone
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s3) {
+            RowTile(icon: icon, tone: tone)
+            Text(title)
+                .font(Theme.Typeface.body)
+                .foregroundStyle(tone.map { Theme.status($0).fg } ?? Theme.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            trailing
+        }
+        .padding(.horizontal, Theme.Space.s4)
+        .padding(.vertical, SettingsMetrics.verticalPadding)
+        .frame(minHeight: Theme.Size.row)
+        .contentShape(Rectangle())
+    }
+}
+
+/// The numbers of a tiled Settings row.
+enum SettingsMetrics {
+    /// 6 pt above and below the tile: a 50 pt row, more with Dynamic Type.
+    static let verticalPadding: CGFloat = Theme.Space.s1_5
+    /// Where the rule between two tiled rows starts: past the tile, at their titles.
+    static let dividerInset: CGFloat = Theme.Space.s4 + Theme.Size.tile + Theme.Space.s3
+}
+
+/// The rule between two tiled rows, inset to their titles.
+struct TiledRowDivider: View {
+    var body: some View {
+        Hairline().padding(.leading, SettingsMetrics.dividerInset)
+    }
+}
+
 /// A label and its value on one row (one VoiceOver element).
 struct ValueRow: View {
     let title: String
@@ -78,7 +125,7 @@ struct ValueRow: View {
         .font(Theme.Typeface.body)
         .padding(.horizontal, Theme.Space.s4)
         .padding(.vertical, Theme.Space.s3)
-        .frame(minHeight: Theme.Size.touch)
+        .frame(minHeight: Theme.Size.row)
         .accessibilityElement(children: .combine)
     }
 }
@@ -116,7 +163,7 @@ struct AccountSettingsSection: View {
                     Button(role: .destructive) {
                         confirming = true
                     } label: {
-                        ListRow(icon: .signOut, iconTone: .danger, title: "Sign out") {
+                        SettingsRow(icon: .signOut, title: "Sign out", tone: .danger) {
                             if working { Spinner(tone: .danger) }
                         }
                     }
@@ -127,7 +174,7 @@ struct AccountSettingsSection: View {
                     Button {
                         signingIn = true
                     } label: {
-                        ListRow(icon: .account, title: "Sign in") {
+                        SettingsRow(icon: .account, title: "Sign in") {
                             Icon(.chevronRight, size: .sm).foregroundStyle(Theme.textMuted)
                         }
                     }
@@ -177,7 +224,7 @@ struct HostSettingsSection: View {
                 RowDivider()
                 if host.state == .unpaired {
                     Button(role: .destructive) { model.forget(host) } label: {
-                        ListRow(icon: .delete, iconTone: .danger, title: "Remove from this iPhone")
+                        SettingsRow(icon: .delete, title: "Remove from this iPhone", tone: .danger)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-forget-\(host.id)")
@@ -185,7 +232,7 @@ struct HostSettingsSection: View {
                     Button(role: .destructive) {
                         confirming = true
                     } label: {
-                        ListRow(icon: .unpair, iconTone: .danger, title: "Unpair this iPhone") {
+                        SettingsRow(icon: .unpair, title: "Unpair this iPhone", tone: .danger) {
                             if working { Spinner(tone: .danger) }
                         }
                     }
@@ -272,9 +319,9 @@ struct HostNotificationsSection: View {
                     RowDivider()
                 }
                 toggle("Approvals", icon: .ask, \.approvals, prefs, id: "approvals")
-                RowDivider()
+                TiledRowDivider()
                 toggle("Turns", icon: .chat, \.turns, prefs, id: "turns")
-                RowDivider()
+                TiledRowDivider()
                 toggle("Cards", icon: .card, \.cards, prefs, id: "cards")
             }
         } footer: {
@@ -303,15 +350,15 @@ struct HostNotificationsSection: View {
             }
         )) {
             HStack(spacing: Theme.Space.s3) {
-                Icon(icon).foregroundStyle(Theme.textMuted)
+                RowTile(icon: icon)
                 Text(title).font(Theme.Typeface.body).foregroundStyle(Theme.text)
             }
         }
-        .tint(Theme.tint)
         .accessibilityLabel(title)
         .accessibilityIdentifier("settings-push-\(id)-\(host.id)")
         .padding(.horizontal, Theme.Space.s4)
-        .frame(minHeight: Theme.Size.touch)
+        .padding(.vertical, SettingsMetrics.verticalPadding)
+        .frame(minHeight: Theme.Size.row)
     }
 }
 
