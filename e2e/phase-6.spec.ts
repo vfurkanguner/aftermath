@@ -736,13 +736,13 @@ test("approval-holds-slot", async () => {
   const { page, projectId } = await setup();
   await setMaxRunning(page, 1);
   await rpcCard(page, projectId, "hang y");
-  await rpcCard(page, projectId, "write-outside x");
+  await rpcCard(page, projectId, "write-main-aftermath x");
   await expect(card(page, "hang y")).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  const xId = await idOf(page, "write-outside x");
-  await dragCard(page, "write-outside x", "in_progress", 0);
+  const xId = await idOf(page, "write-main-aftermath x");
+  await dragCard(page, "write-main-aftermath x", "in_progress", 0);
   await dragCard(page, "hang y", "in_progress", 1);
   await expect(startToast(page, "hang y")).toHaveText(/^Queued/, { timeout: UI_TIMEOUT_MS });
-  await waitBadge(page, "write-outside x", "needs-approval", WITHIN_START_MS + UI_TIMEOUT_MS);
+  await waitBadge(page, "write-main-aftermath x", "needs-approval", WITHIN_START_MS + UI_TIMEOUT_MS);
   await expect(boardTabs(page).getByTestId("dock-tab-needs-approval")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await screenshot(page, "approval-holds-slot", "needs-approval");
 
@@ -759,7 +759,7 @@ test("approval-holds-slot", async () => {
   const chat = panelOf(page, xThread);
   await expect(chat.getByTestId("approval-approve")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await chat.getByTestId("approval-approve").click();
-  await waitColumn(page, "write-outside x", "review");
+  await waitColumn(page, "write-main-aftermath x", "review");
   const reviewAt = Date.now();
   await expect
     .poll(async () => ["starting", "running"].includes(await badgeOf(page, "hang y")), { timeout: PROMOTE_MS + PROMOTE_SLACK_MS })
@@ -768,7 +768,7 @@ test("approval-holds-slot", async () => {
   await screenshot(page, "approval-holds-slot", "promoted");
   await stopAll(page, [await idOf(page, "hang y")]);
   evidence("approval-holds-slot", {
-    timeline: { "write-outside x": await cardTimeline(page, "write-outside x"), "hang y": await cardTimeline(page, "hang y") },
+    timeline: { "write-main-aftermath x": await cardTimeline(page, "write-main-aftermath x"), "hang y": await cardTimeline(page, "hang y") },
     heldMs,
     promotedMs,
   });
@@ -1454,13 +1454,13 @@ test("gate-media-terminal-in-worktree", async () => {
   // A worktree thread writing into the repo root (outside its worktree) is asked.
   const aChat = panelOf(page, aThread);
   await expect(aChat).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  await aChat.getByTestId("composer-input").fill("write-outside");
+  await aChat.getByTestId("composer-input").fill("write-main-aftermath");
   await aChat.getByTestId("composer-send").click();
   await expect(aChat.getByTestId("approval-approve")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   const aAsk = (await threadEvents(page, aThread)).filter((e) => e.body.type === "approval-request").at(-1)!.body;
   expect(aAsk.reason).toBe("outside-cwd");
-  // AFT-584: `../outside.txt` from the worktree lands beside it, outside the repo.
-  expect(String(aAsk.path)).toBe(join(dirname(wtA), "outside.txt"));
+  // AFT-584: the worktree is outside the repo, so the fixture names the main checkout's `.aftermath/`.
+  expect(String(aAsk.path)).toBe(join(realPath(r), ".aftermath/outside.txt"));
   await screenshot(page, "gate-media-terminal-in-worktree", "worktree-asks");
   await aChat.getByTestId("approval-approve").click();
   await waitColumn(page, "card-write target", "review");
@@ -2081,12 +2081,12 @@ test("narrow-board-needs-approval", async () => {
   );
   await expect.poll(() => page.evaluate(() => window.innerWidth), { timeout: UI_TIMEOUT_MS }).toBe(NARROW_BOARD_WINDOW.width);
   for (const t of ["echo filler one", "echo filler two"]) await rpcCard(page, projectId, t);
-  await rpcCard(page, projectId, "write-outside narrow");
-  await expect(card(page, "write-outside narrow")).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  const id = await idOf(page, "write-outside narrow");
+  await rpcCard(page, projectId, "write-main-aftermath narrow");
+  await expect(card(page, "write-main-aftermath narrow")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const id = await idOf(page, "write-main-aftermath narrow");
   // A first run from this window opens its chat beside the board: the board gets narrow.
-  await dragCard(page, "write-outside narrow", "in_progress", 0);
-  await waitBadge(page, "write-outside narrow", "needs-approval", WITHIN_START_MS + UI_TIMEOUT_MS);
+  await dragCard(page, "write-main-aftermath narrow", "in_progress", 0);
+  await waitBadge(page, "write-main-aftermath narrow", "needs-approval", WITHIN_START_MS + UI_TIMEOUT_MS);
   const threadId = (await cardDetail(page, id)).card.threadId!;
   await expect(panelOf(page, threadId)).toBeVisible({ timeout: UI_TIMEOUT_MS });
   // Move the strip away from In Progress, as an owner looking at Done would have it.
