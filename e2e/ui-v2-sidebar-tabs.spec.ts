@@ -9,6 +9,8 @@
 //    chosen survives a relaunch. Screenshots of both tabs in the dark theme (Graphite, the one the
 //    owner's reference `owner-refs/2026-12-15-sidebar-recents-projects-tabs.png` shows), and of
 //    Projects after the relaunch.
+//    AFT-577 (UI audit): exactly one landmark named "Projects" (the rail's), and a Tab into the tab
+//    list after a stray mouse-down in it lands on the chosen tab, never on the bare list (no ring).
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent.
 import { randomUUID } from "node:crypto";
