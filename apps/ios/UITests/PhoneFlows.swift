@@ -353,8 +353,8 @@ final class PhoneFlows: XCTestCase {
         let base = app.launchArguments
         let screens: [(name: String, args: [String], ready: String)] = [
             ("setup-welcome", ["-AftermathTestOnboardingStep", "welcome"], "onboarding-start"),
-            ("setup-signIn", ["-AftermathTestOnboardingStep", "signIn"], "signin-qr"),
-            ("setup-noAnswer", ["-AftermathTestOnboardingStep", "noAnswer"], "no-answer-retry"),
+            ("setup-sign-in", ["-AftermathTestOnboardingStep", "signIn"], "signin-qr"),
+            ("setup-no-answer", ["-AftermathTestOnboardingStep", "noAnswer"], "no-answer-retry"),
             ("setup-notifications", ["-AftermathTestOnboardingStep", "notifications"], "notifications-allow"),
             ("pair-scan", ["-AftermathTestPairPhase", "scan"], "pair-link-field"),
             ("pair-code", ["-AftermathTestPairPhase", "code"], "codes-match"),
@@ -370,7 +370,7 @@ final class PhoneFlows: XCTestCase {
                 XCTAssertTrue(element(ready).waitForExistence(timeout: uiWait), "\(screen) opens")
                 // Past the splash and the cover's or sheet's slide.
                 try await Task.sleep(for: .seconds(2))
-                if screen == "setup-signIn" && scheme == "light" { try await checkSignInButtons() }
+                if screen == "setup-sign-in" && scheme == "light" { try await checkSignInButtons() }
                 try await shot("\(screen)-\(scheme)")
             }
 

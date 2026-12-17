@@ -712,8 +712,8 @@ test("ios-sim-ui-snapshots", async () => {
 // argument not opening the setup on a paired phone, the Unpair dialog's Cancel unpairing.
 const CALM_SETUP_SCREENS: Record<string, string> = {
   "setup-welcome": "Welcome",
-  "setup-signIn": "SignIn",
-  "setup-noAnswer": "NoAnswer",
+  "setup-sign-in": "SignIn",
+  "setup-no-answer": "NoAnswer",
   "setup-notifications": "Notifications",
   "pair-scan": "PairScan",
   "pair-code": "PairCode",
