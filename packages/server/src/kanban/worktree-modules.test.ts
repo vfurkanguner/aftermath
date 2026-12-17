@@ -443,6 +443,54 @@ describe("refreshMainInstall: after a merge", () => {
   });
 });
 
+describe("syncWorktreeModules: main's install behind its lockfile (a hand merge)", () => {
+  /**
+   * AFT-566: a workspace package merged on main by hand (no post-merge install): main's lockfile
+   * named it, main's node_modules did not, and every card's mirror copied main's stale install
+   * (`@aftermath/agent-muse` missing; tsc and the server tests failed to load it).
+   */
+  const handMerge = () => {
+    const { root, wt } = setup();
+    const lock2 = `${LOCK}# agent-muse\n`;
+    for (const base of [root, wt]) {
+      write(join(base, "pnpm-lock.yaml"), lock2);
+      write(join(base, "packages/agent-muse/package.json"), '{"name":"@aftermath/agent-muse"}\n');
+      write(
+        join(base, "apps/web/package.json"),
+        '{"name":"web","dependencies":{"react":"1","@aftermath/agent-muse":"workspace:*"}}\n',
+      );
+    }
+    return { root, wt, lock2 };
+  };
+
+  test("brings main's install up to its lockfile, then mirrors the package it gained", async () => {
+    const { root, wt, lock2 } = handMerge();
+    const calls: string[] = [];
+    const mainInstall = (cwd: string) =>
+      Effect.sync((): CheckOutcome => {
+        calls.push(cwd);
+        write(join(cwd, "node_modules/.pnpm/lock.yaml"), lock2);
+        symlinkSync("../../../../packages/agent-muse", join(cwd, "apps/web/node_modules/@aftermath/agent-muse"));
+        return { kind: "passed" };
+      });
+    const out = await Effect.runPromise(syncWorktreeModules({ root, worktree: wt, mainInstall }));
+    expect(out.kind).toBe("mirrored");
+    expect(calls).toEqual([root]);
+    expect(realpathSync(join(wt, "apps/web/node_modules/@aftermath/agent-muse"))).toBe(join(wt, "packages/agent-muse"));
+    // Current now: no second install.
+    expect((await Effect.runPromise(syncWorktreeModules({ root, worktree: wt, mainInstall }))).kind).toBe("current");
+    expect(calls).toEqual([root]);
+  });
+
+  test("main's install failing is the harness's failure, named", async () => {
+    const { root, wt } = handMerge();
+    const mainInstall = () => Effect.succeed<CheckOutcome>({ kind: "failed", exitCode: 1, timedOut: false, tail: "boom" });
+    const out = await Effect.runPromise(syncWorktreeModules({ root, worktree: wt, mainInstall }));
+    expect(out.kind === "failed" && out.reason).toContain("boom");
+    expect(out.kind === "failed" && out.reason).toContain("main checkout");
+  });
+});
+
 describe("missingDependencyFailure: the e2e build's classification", () => {
   test("package names from the build output", () => {
     expect(packageOf("@lezer/highlight/dist/x.js")).toBe("@lezer/highlight");
