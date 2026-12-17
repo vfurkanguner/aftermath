@@ -13,10 +13,7 @@
 // - a symmetric NAT stalls the dial instead of falling back to the relay;
 // - Noise IK breaks over the UDP stream (lost, reordered or duplicated bytes);
 // - the route is shown with the wrong words.
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { Duplex } from "node:stream";
 import { expect, test } from "@playwright/test";
 import { x25519Generate } from "../packages/server/src/remote/noise";
@@ -64,9 +61,19 @@ const addressOf = (d: Duplex) => (d as Duplex & { remoteAddress?: string }).remo
  * room (with a direct-path attempt), Noise IK runs over whatever the dial returned, 300 KB echo
  * across it. Returns what the device got and what the room counted.
  */
+const ADA = `acct-ada-${randomBytes(4).toString("hex")}`;
+// One local Worker for the file's tests (each test uses its own Mac id, so its own room).
+let worker: LocalWorker;
+test.beforeAll(async () => {
+  test.setTimeout(120_000);
+  worker = await startLocalWorker([ADA]);
+});
+test.afterAll(async () => {
+  await worker?.stop();
+});
+
 const meet = async (deviceNat: NatMode, hostNat: NatMode) => {
-  const ada = `acct-ada-${randomBytes(4).toString("hex")}`;
-  const worker = await startLocalWorker([ada]);
+  const ada = ADA;
   let stopHost: (() => Promise<void>) | undefined;
   try {
     const hostId = `host-${randomBytes(8).toString("hex")}`;
@@ -126,7 +133,6 @@ const meet = async (deviceNat: NatMode, hostNat: NatMode) => {
     return { direct, relayClosed, rawAddress: addressOf(raw), hostAddress: addressOf(hostRaw), dialMs, failed, hostId, counted };
   } finally {
     await stopHost?.();
-    await worker.stop();
   }
 };
 
@@ -159,91 +165,4 @@ test("a symmetric NAT falls back to the relay within the punch budget: the route
   expect(r.failed.has(r.hostId)).toBe(true);
   // This time the room carried the whole echo.
   expect(r.counted.bytes).toBeGreaterThan(600_000);
-});
-
-const ROOT = fileURLToPath(new URL("..", import.meta.url));
-
-/**
- * One command, run without blocking the test runner (a blocking spawnSync kept Playwright's own
- * timeout from firing: a hung child then hung the whole run with no output). It is killed, with
- * every process it started, after `ms`; its output is printed as it comes so a stall is visible.
- */
-const run = (cmd: string, args: string[], cwd: string, ms: number) =>
-  new Promise<string>((resolve) => {
-    const child = spawn(cmd, args, {
-      cwd,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0" },
-    });
-    let out = "";
-    const take = (chunk: Buffer) => {
-      out += chunk.toString("utf8");
-      process.stdout.write(chunk);
-    };
-    child.stdout.on("data", take);
-    child.stderr.on("data", take);
-    let timedOut = false;
-    const kill = () => {
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
-      }
-    };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      kill();
-    }, ms);
-    child.once("close", (code) => {
-      clearTimeout(timer);
-      // eslint-disable-next-line no-control-regex
-      const clean = out.replace(/\u001b\[[0-9;]*m/g, "");
-      expect(timedOut, `${cmd} ${args.join(" ")} ran past ${ms} ms:\n${clean.slice(-4000)}`).toBe(false);
-      expect(code, clean.slice(-4000)).toBe(0);
-      resolve(clean);
-    });
-    child.once("error", (e) => {
-      clearTimeout(timer);
-      expect(String(e), "the command could not start").toBe("");
-      resolve("");
-    });
-  });
-
-/**
- * The direct path's unit suites: the STUN codec, the UDP stream under loss, the punch on cone and
- * symmetric fake NATs with Noise over it, and the room's signalling on both relay hosts (the
- * standalone Node relay and the Worker's Durable Object). The iPhone's side (AftermathKit
- * DirectPathTests) runs with the package's own swift test, not here: a second SwiftPM on the same
- * build directory waits on the first one's lock without a word.
- */
-test("direct-path-unit-suites-stun-stream-punch-signalling", async () => {
-  test.setTimeout(300_000);
-  const vp = join(ROOT, "node_modules", ".bin", "vp");
-  const out = [
-    await run(vp, ["test", "run", "packages/relay", "infra/auth-worker/test/relay.test.ts", "--reporter=verbose"], ROOT, 120_000),
-    await run(vp, ["test", "run", "src/remote/direct", "src/remote/direct-path.test.ts", "--reporter=verbose"], join(ROOT, "packages", "server"), 120_000),
-  ].join("\n");
-  const passed = (name: string) => out.split("\n").some((line) => line.includes("✓") && line.includes(name));
-  for (const host of ["relay conformance: standalone Node service", "relay conformance: Durable Object on the auth Worker"]) {
-    for (const name of [
-      "AFT-551: ready offers signalling; a paired session's signal text crosses both ways, an oversized one ends it",
-      "AFT-551: a socket sending more signals than the exchange needs ends the session",
-    ]) {
-      expect(passed(`${host} > ${name}`), `passed on ${host}: ${name}`).toBe(true);
-    }
-  }
-  for (const name of [
-    "STUN: a Binding answer gives back the mapped address; another transaction's is ignored",
-    "the UDP stream delivers every byte in order both ways over a path that drops 15% of datagrams",
-    "cone NAT ⇄ cone NAT: the device reaches the host directly; candidates carry what STUN saw",
-    "one end going away ends the other's stream cleanly (an end, no error), as a closed relay socket does",
-    "a symmetric NAT on either side: no direct path within the timeout (the relay stays)",
-    "Noise IK runs end to end over the direct path: the host knows the device, bytes cross encrypted",
-    "two NATed homes (cone NATs): the device connects directly, the route says Direct, Noise IK runs end to end",
-    "a symmetric NAT: the punch times out, the same dial goes on over the relay (Relayed), Noise IK runs end to end",
-    "a host whose punch failed is not punched again for a while: the next dial goes straight to the relay",
-  ]) {
-    expect(passed(name), `unit test ran and passed: ${name}`).toBe(true);
-  }
 });
