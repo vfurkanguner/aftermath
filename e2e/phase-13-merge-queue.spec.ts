@@ -803,6 +803,121 @@ test("merge-queue-pnpm-config-change-fails-for-the-owner", async () => {
   evidence("merge-queue-pnpm-config-change-fails-for-the-owner", { state: failed.state });
 });
 
+// AFT-580 (bug): `affected-unit-tests` ran Aftermath's own `npx vp test --run` in every touched
+// package of every project; on a project without vp, npx tried to download vp in the merge
+// sandbox (`npm error ENOTFOUND`) and the failure was retried as a network blip. Now each touched
+// package runs its own test script through the project's package manager, a package with no test
+// script is skipped with a note, and a sandboxed check that tries to download is the owner's.
+//
+// How this can fail: the check still runs `npx vp` (no vp here: the merge never lands), the
+// package's own script is not the one run (no marker in the merge worktree), the package without a
+// test script fails the merge or is dropped silently (no note), or a lookup failure in the sandbox
+// waits as transient (no "tried to download" for the owner).
+
+/** The app closed: a committed pnpm workspace (no vp) with `packages/a` (a test script) and `packages/b` (none). */
+function makePnpmWorkspace(e: P13Env): void {
+  const repo = realpathSync(e.repo);
+  const files: Record<string, string> = {
+    "package.json": '{"name":"p13-ws","version":"1.0.0","private":true}\n',
+    "pnpm-lock.yaml": LOCKFILE,
+    "pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n",
+    "packages/a/package.json": '{"name":"@p13/a","version":"1.0.0","scripts":{"test":"node test.js"}}\n',
+    // The package's own test: proves it ran (a marker in the merge worktree), in its own folder.
+    "packages/a/test.js": "require('fs').writeFileSync('ran-by-merge-check.txt', 'ran in ' + require('path').basename(process.cwd()));\n",
+    "packages/b/package.json": '{"name":"@p13/b","version":"1.0.0","scripts":{"build":"node -e 0"}}\n',
+  };
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo, name)), { recursive: true });
+    writeFileSync(join(repo, name), content);
+    git(repo, "add", name);
+  }
+  git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "pnpm workspace");
+  mkdirSync(join(repo, "node_modules", ".pnpm"), { recursive: true });
+  writeFileSync(join(repo, "node_modules", ".pnpm", "lock.yaml"), LOCKFILE);
+}
+
+test("merge-queue-affected-unit-tests-run-each-package-s-own-test-script", async () => {
+  test.setTimeout(150_000);
+  const title = "merge affected unit tests card";
+  let e = await setupP13(tr, QUEUE_ON);
+  const c = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
+  await closeP13(tr, e);
+  makePnpmWorkspace(e);
+  // No vp anywhere in the project: `npx vp` would have to download it.
+  expect(existsSync(join(realpathSync(e.repo), "node_modules", ".bin", "vp"))).toBe(false);
+  seedQueuedCard(
+    e,
+    c.id,
+    "merge-affected-unit",
+    { "packages/a/src/feature.js": "module.exports = 2;\n", "packages/b/src/other.js": "module.exports = 3;\n" },
+    ["affected-unit-tests"],
+  );
+  e = await relaunchP13(tr, e);
+
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get(title)?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("merged");
+  expect(readFileSync(join(realpathSync(e.repo), "packages/a/src/feature.js"), "utf8")).toBe("module.exports = 2;\n");
+  // packages/a's own test script ran (`pnpm -C packages/a run test`), in its own folder.
+  expect(readFileSync(join(mergeDirOf(e), "packages", "a", "ran-by-merge-check.txt"), "utf8")).toBe("ran in a");
+
+  // What the owner sees: the card in Done, its activity saying packages/b had no test script.
+  await expect(column(e.page, "done").getByText(title)).toBeVisible({ timeout: UI_MS });
+  await card(e.page, title).getByTestId("board-card-handle").click();
+  const drawer = e.page.getByTestId("card-drawer");
+  await expect(drawer).toBeVisible({ timeout: UI_MS });
+  await drawerTab(e.page, "activity");
+  await expect(drawer.getByTestId("drawer-activity-line").filter({ hasText: /^Merge check skipped: / })).toHaveText(
+    ["Merge check skipped: unit tests: packages/b (packages/b/package.json has no test script)"],
+    { timeout: UI_MS },
+  );
+  await expect(drawer.getByTestId("drawer-activity-line").filter({ hasText: /^Merged$/ })).toHaveCount(1);
+  await screenshot(e.page, "merge-queue-affected-unit-tests-run-each-package-s-own-test-script", "activity");
+  evidence("merge-queue-affected-unit-tests-run-each-package-s-own-test-script", {
+    state: "merged",
+    ran: "packages/a",
+    skipped: "packages/b",
+  });
+});
+
+test("merge-queue-sandboxed-check-that-tries-to-download-fails-for-the-owner", async () => {
+  test.setTimeout(150_000);
+  const title = "merge download attempt card";
+  let e = await setupP13(tr, QUEUE_ON);
+  const c = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
+  await closeP13(tr, e);
+  // A check that fails as npx does in the network-less sandbox (a registry lookup that fails).
+  const check = "echo 'npm error code ENOTFOUND' >&2; exit 1";
+  const s = seedQueuedCard(e, c.id, "merge-download", { "src/feature.ts": "export const feature = 1;\n" }, [check]);
+  e = await relaunchP13(tr, e);
+
+  // The owner's at once (failed), never a transient wait the queue retries.
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get(title)?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("failed");
+  const failed = (await mergeOf(e.page, e.projectId)).get(title)!;
+  const reason = `${check}: the merge check tried to download something: ${check} (npm error code ENOTFOUND)`;
+  expect(failed.reason).toBe(reason);
+  expect(failed.reason).not.toContain("the network failed");
+  // Never sent back, nothing merged.
+  await expect(column(e.page, "merge").getByText(title)).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "in_progress").getByText(title)).toHaveCount(0);
+  expect(git(realpathSync(e.repo), "rev-parse", "HEAD")).toBe(s.base);
+  expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
+
+  // What the owner sees: the refusal naming the download attempt and its command.
+  await card(e.page, title).getByTestId("board-card-handle").click();
+  const drawer = e.page.getByTestId("card-drawer");
+  await expect(drawer).toBeVisible({ timeout: UI_MS });
+  await drawerTab(e.page, "activity");
+  await expect(drawer.getByTestId("drawer-activity-line").filter({ hasText: /tried to download something/ })).toHaveText(
+    [`Merge refused: ${reason}`],
+    { timeout: UI_MS },
+  );
+  await screenshot(e.page, "merge-queue-sandboxed-check-that-tries-to-download-fails-for-the-owner", "activity");
+  evidence("merge-queue-sandboxed-check-that-tries-to-download-fails-for-the-owner", { state: failed.state, reason });
+});
+
 // ---------------------------------------------------------------------------------------------
 // Task 4: the board shows the queue and acts on it. Badges on the cards ("Queued for merge (2nd)",
 // "Merged as <sha7>", "Conflict — back to work", "Reverted"), the header's `merge queue N` with

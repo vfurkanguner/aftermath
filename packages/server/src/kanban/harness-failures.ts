@@ -134,6 +134,29 @@ export const classifyCheckFailure = (f: CheckFailure): Classified => {
   return { origin: "card" };
 };
 
+/**
+ * AFT-580: a name lookup or route failing inside the merge check's sandbox. The project's own
+ * checks run offline after the harness installed the dependencies, so a check that reaches for the
+ * network is trying to download something (`npx` fetching a bin the repo lacks): no retry clears
+ * it. Not `ECONNRESET` / `ETIMEDOUT` (a connection that was made: still transient).
+ */
+const DOWNLOAD_ATTEMPT = [/\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b/, /\bnetwork is unreachable\b/i];
+
+/**
+ * The line that says a sandboxed merge check tried to download something, or null: never when the
+ * check never ran or the runner reported a failure of its own (`classifyCheckFailure`'s order: the
+ * card's test may resolve a host itself).
+ */
+export const downloadAttemptLine = (f: CheckFailure): string | null => {
+  if (f.timedOut || f.exitCode === 127 || f.exitCode === 126) return null;
+  if (lineMatching(f.tail, RUNNER_FAILED) !== null) return null;
+  return lineMatching(f.tail, DOWNLOAD_ATTEMPT);
+};
+
+/** AFT-580: the owner's reason for a merge check that tried to download (`downloadAttemptLine`). */
+export const downloadAttemptReason = (label: string, command: string, line: string): string =>
+  `${label}: the merge check tried to download something: ${command} (${line})`;
+
 /** The key two failures must share to be "identical": where (the check) and why. */
 export const harnessKey = (where: string, reason: HarnessReason): string => `${where}: ${reason}`;
 

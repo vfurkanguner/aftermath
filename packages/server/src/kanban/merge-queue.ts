@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   MERGE_CHECK_MAX_CHARS,
@@ -33,9 +33,15 @@ import { type ChangedFile, type HarnessGit, harnessGit } from "../git/worktree.j
 import { type CheckOutcome, checkCacheEnv, runCheck } from "./merge-checks.js";
 import { DEPS_STEP_LABEL, type DepsOutcome, type DepsSpec, isInstallCheck, prepareDependencies } from "./merge-deps.js";
 import { resolveProjectManager, sandboxedPinnedEnv } from "./package-manager-pin.js";
-import { classifyCheckFailure, HARNESS_REASON_COPY, mergeSandboxSkips } from "./harness-failures.js";
+import {
+  classifyCheckFailure,
+  downloadAttemptLine,
+  downloadAttemptReason,
+  HARNESS_REASON_COPY,
+  mergeSandboxSkips,
+} from "./harness-failures.js";
 import type { HarnessFailure, HarnessOutcome } from "./harness-write.js";
-import { profileChecks, VP_TYPECHECK } from "./project-profile.js";
+import { profileChecks, unitTestCheck, unitTestPackage, VP_TYPECHECK } from "./project-profile.js";
 import { productChangesSince } from "./test-paths.js";
 import { reportResultNames } from "./test-run.js";
 import { MAIN_INSTALL_STEP, type MainInstall, refreshMainInstall } from "./worktree-modules.js";
@@ -330,8 +336,38 @@ const skippedCheck = (label: string, token: string, script: string): ResolvedChe
   skip: `Merge check skipped: ${token} (this project has no ${script})`,
 });
 
-const UNIT_TEST_COMMAND = "npx vp test --run --passWithNoTests";
+/** Aftermath's own package folders (Vite+): `packages/*`, `apps/*`. */
 const PACKAGE_DIR = /^((?:packages|apps)\/[^/]+)\//;
+/** AFT-580: another project's workspace package folder: `<top>/<name>` (any top folder). */
+const WORKSPACE_DIR = /^((?!node_modules\/)[^/.][^/]*\/[^/.][^/]*)\//;
+
+/**
+ * AFT-580: how `affected-unit-tests` resolves for the project: its profile, and its packages'
+ * package.json (`readPackage`, relative to the merged tree's root; null when unreadable). Absent:
+ * Aftermath's own (Vite+) profile.
+ */
+export interface UnitTestSource {
+  readonly profile: ProjectProfile;
+  readonly readPackage: (rel: string) => unknown;
+}
+
+/** The `UnitTestSource` of the tree checked out at `root` (null: the project's profile is not given). */
+export const unitTestSourceAt = (profile: ProjectProfile | null, root: string): UnitTestSource | null =>
+  profile === null
+    ? null
+    : {
+        profile,
+        readPackage: (rel) => {
+          try {
+            return JSON.parse(readFileSync(join(root, rel), "utf8")) as unknown;
+          } catch {
+            return null;
+          }
+        },
+      };
+
+/** Aftermath's own repository's profile, for a merge whose project profile is not given. */
+const AFTERMATH_PROFILE: ProjectProfile = { packageManager: "pnpm", taskRunner: "vp", workspaces: true, scripts: [], workspaceScripts: [] };
 
 /** Where the affected e2e check writes its report, relative to the merge worktree. */
 const MERGE_E2E_OUTPUT = ".aftermath/merge-e2e";
@@ -343,7 +379,10 @@ const NOT_TESTED = (path: string) => path.startsWith("docs/") || path.endsWith("
  * The checks to run, in order: each configured command at the root (a `pnpm install` entry
  * dropped: the harness installs). `exists` answers for a path relative to the merged tree's root.
  * - `AFFECTED_UNIT_TESTS` becomes the unit tests of every package (`packages/*`, `apps/*` with a
- *   `package.json` in the merged tree) a path of the merge touches, by name.
+ *   `package.json` in the merged tree; for a project not on Vite+, any `<top>/<name>`) a path of
+ *   the merge touches, by name. AFT-580: each through the project's own tools (`unit`, its profile:
+ *   `unitTestCheck`), never a command that can download; a package with no test script is skipped
+ *   with a note. Absent `unit`: Aftermath's own (`vp test --run` through the installed vp).
  * - `PACKAGING_EXTERNALS` becomes its script when the merged tree has it.
  * - `AFFECTED_E2E_TESTS` becomes the project's e2e selector against `base` (the merge's target).
  * - AFT-562: either of those two (Aftermath-only) on a tree without its script is skipped with a
@@ -358,12 +397,21 @@ export const resolveChecks = (
   paths: ReadonlyArray<string>,
   exists: (path: string) => boolean,
   base: string | null = null,
+  unit: UnitTestSource | null = null,
 ): ReadonlyArray<ResolvedCheck> => {
-  const dirs = [...new Set(paths.flatMap((p) => PACKAGE_DIR.exec(p)?.[1] ?? []))]
+  const profile = unit?.profile ?? AFTERMATH_PROFILE;
+  const packageDir = profile.taskRunner === "vp" ? PACKAGE_DIR : WORKSPACE_DIR;
+  const dirs = [...new Set(paths.flatMap((p) => packageDir.exec(p)?.[1] ?? []))]
     .filter((dir) => exists(`${dir}/package.json`))
     .sort();
   const unitTests = (note: string) =>
-    dirs.map((dir) => ({ label: `unit tests: ${dir}${note}`, dir, command: UNIT_TEST_COMMAND }));
+    dirs.map((dir): ResolvedCheck => {
+      const label = `unit tests: ${dir}${note}`;
+      const check = unitTestCheck(profile, dir, unitTestPackage(unit?.readPackage(`${dir}/package.json`) ?? null));
+      return check.kind === "run"
+        ? { label, dir: check.dir, command: check.command }
+        : { label, dir: "", command: "", skip: `Merge check skipped: ${label} (${check.why})` };
+    });
   const hasSelector = base !== null && exists(E2E_SELECTOR);
   const e2eTests = (note: string): ResolvedCheck => ({
     label: `e2e tests: affected${note}`,
@@ -555,6 +603,11 @@ export interface MergeDeps {
   readonly checks: (projectId: string) => Effect.Effect<ReadonlyArray<string>>;
   /** AFT-562: the project profile's package manager (the dependency step's). Absent: pnpm. */
   readonly packageManager?: (projectId: string) => Effect.Effect<ProjectPackageManager>;
+  /**
+   * AFT-580: the project profile, which `affected-unit-tests` resolves from (each package's own
+   * test script through the project's tools). Absent, or null (unreadable): Aftermath's own (Vite+).
+   */
+  readonly profile?: (projectId: string) => Effect.Effect<ProjectProfile | null>;
   /** AFT-562: a configured check skipped (its script is missing): the note, on the card. Absent: logged. */
   readonly checkSkipped?: (cardId: string, note: string) => Effect.Effect<void>;
   /** The suite sandbox policy for a check in `cwd`; undefined: unavailable (the card waits). */
@@ -1026,7 +1079,8 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         const path = Option.getOrNull(yield* prepareMergeWorktree(git, projectId, merged).pipe(Effect.option));
         if (path === null) return yield* gitFailed("merge worktree");
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, merged).pipe(Effect.option), () => [] as string[]);
-        const all = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha);
+        const profile = deps.profile === undefined ? null : yield* deps.profile(projectId);
+        const all = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha, unitTestSourceAt(profile, path));
         for (const check of all) {
           if (check.skip === undefined) continue;
           yield* log(`merge ${cardId}: ${check.skip}`);
@@ -1215,7 +1269,12 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
           if (policy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
           const outcome = yield* run({ cwd, command: check.command, sandbox: policy, env: { ...checkCacheEnv(path), ...pinEnv } });
           if (outcome.kind === "failed") {
-            const cls = classifyCheckFailure({ label: check.label, exitCode: outcome.exitCode, tail: outcome.tail, timedOut: outcome.timedOut });
+            const failure = { label: check.label, exitCode: outcome.exitCode, tail: outcome.tail, timedOut: outcome.timedOut };
+            const cls = classifyCheckFailure(failure);
+            // AFT-580: in the sandbox a failed name lookup is the check downloading something (npx
+            // fetching a bin): no retry clears it, so it is the owner's at once, never transient.
+            const download = policy === null || cls.origin === "harness" ? null : downloadAttemptLine(failure);
+            if (download !== null) return yield* refuseForOwner(downloadAttemptReason(check.label, check.command, download));
             if (cls.origin === "card") {
               const red = yield* mainRedWhy(check);
               if (red !== null) return yield* holdForMain(red);
@@ -1367,6 +1426,7 @@ export interface RevertDeps
     | "setMerge"
     | "checks"
     | "packageManager"
+    | "profile"
     | "sandbox"
     | "runCheck"
     | "installDeps"
@@ -1470,7 +1530,10 @@ export const revertMerge = (deps: RevertDeps, cardId: string, reason: string): E
       const commands = yield* deps.checks(projectId);
       if (commands.length > 0) {
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, revertSha).pipe(Effect.option), () => [] as string[]);
-        const resolved = runnableChecks(resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha));
+        const profile = deps.profile === undefined ? null : yield* deps.profile(projectId);
+        const resolved = runnableChecks(
+          resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha, unitTestSourceAt(profile, path)),
+        );
         const packageManager = deps.packageManager === undefined ? undefined : yield* deps.packageManager(projectId);
         if (resolved.length > 0) {
           // The dependencies, as for a merge: the harness's step, outside the sandbox. A harness
