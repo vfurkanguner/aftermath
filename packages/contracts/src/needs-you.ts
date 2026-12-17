@@ -23,6 +23,7 @@ export const NEEDS_YOU_KINDS = [
   "interrupted",
   "merge",
   "main-conflict",
+  "needs-decision",
 ] as const;
 /**
  * Harness 2026-12-13: a Test card whose test run has waited in the queue `TEST_QUEUED_LONG_MS` or
@@ -76,7 +77,7 @@ export interface NeedsYou {
 export const NEEDS_YOU_TITLE = "Needs you";
 export const needsYouHeading = (n: number): string => `${NEEDS_YOU_TITLE} (${n})`;
 
-const REASON: Readonly<Record<Exclude<NeedsYouKind, "rounds-exhausted" | "merge" | typeof TEST_QUEUED_KIND>, string>> = {
+const REASON: Readonly<Record<Exclude<NeedsYouKind, "rounds-exhausted" | "merge" | "needs-decision" | typeof TEST_QUEUED_KIND>, string>> = {
   "rule-file": "Changes rule files: needs your go-ahead",
   "review-error": "The review ended without a verdict",
   "harness-error": "Harness error (not the card's code)",
@@ -97,6 +98,13 @@ export const MERGE_AGAIN = "Merge again";
 export const STRICT_APPROVAL_REASON = "Strict change: needs your approval to merge";
 export const APPROVE_AND_MERGE = "Approve & merge";
 export const OPEN_CARD = "Open";
+/**
+ * AFT-565: a card whose agent stopped for the owner's decision. The row's reason is the agent's
+ * question (the attention's message), or this when it has none; its action opens the card, whose
+ * chat takes the owner's answer (the reply starts a run with it).
+ */
+export const NEEDS_DECISION_REASON = "Waits for your decision";
+export const ANSWER_LABEL = "Answer";
 
 /** `2/3`: the rounds a card used of the automatic rounds per card. */
 export const roundsText = (used: number, max: number): string => `${used}/${max}`;
@@ -145,6 +153,10 @@ export const needsYouOf = (card: BoardCard, maxRounds: number = AUTO_ROUNDS_DEFA
   const badge = card.badge;
   if (badge !== null && ATTENTION_BADGES.has(badge)) {
     const kind = badge as Exclude<NeedsYouKind, "merge" | typeof TEST_QUEUED_KIND>;
+    if (kind === "needs-decision") {
+      const question = card.attentionNote?.trim() ?? "";
+      return { kind, reason: question === "" ? NEEDS_DECISION_REASON : question, action: "open", actionLabel: ANSWER_LABEL };
+    }
     if (kind === "main-conflict") {
       return { kind, reason: REASON["main-conflict"], action: "move-to-in-progress", actionLabel: MOVE_TO_IN_PROGRESS };
     }

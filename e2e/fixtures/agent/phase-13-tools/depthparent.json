@@ -1,6 +1,13 @@
 {
   "steps": [
     {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "card.txt" },
+      "output": "Wrote card.txt",
+      "apply": [{ "op": "write", "path": "card.txt", "text": "the card's change\n" }]
+    },
+    {
       "type": "turnTool",
       "server": "aftermath-board",
       "tool": "board_create_card",

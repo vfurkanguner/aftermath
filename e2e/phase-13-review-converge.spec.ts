@@ -295,7 +295,10 @@ test("converge-carried-anchored-unchanged-skip", async () => {
 });
 
 // A previous major the re-review finds not fixed: the approve is refused, `changes` stands with the
-// stored major (the harness's severity), and no follow-up card is opened for it.
+// stored major (the harness's severity), and no follow-up card is opened for it. AFT-565: `pipe-block`
+// writes card.txt (a run with no change waits for the owner instead of Review) and submits its
+// first review's major first; a re-review refuses that one (it checks no previous finding), then
+// the approve past the open major, and records the `changes` that checks it.
 test("converge-open-major-still-blocks", async () => {
   test.setTimeout(PIPELINE_MS * 4);
   const e = await setupP13(tr, PIPELINE_ENV);
@@ -328,6 +331,12 @@ test("converge-open-major-still-blocks", async () => {
   expect(lines).not.toContain(REVIEW_APPROVED_LINE);
   expect(count(lines, REVIEW_STARTED_LINE)).toBe(2);
   expect(count(lines, UNCHANGED_LINE)).toBe(2);
+  // AFT-565: the card has a change of its own, so no review is cancelled as "already on main",
+  // and it never stops for the owner's decision.
+  const runs = await runsOf(e, c.id);
+  expect(runs).not.toContain("review:cancelled");
+  expect(lines.some((t) => t.startsWith("Already on "))).toBe(false);
+  await expect(cardLoc).not.toHaveAttribute("data-badge", "needs-decision");
   await expect(card(e.page, `Follow-ups: ${title}`)).toHaveCount(0);
   await screenshot(e.page, "converge-open-major-still-blocks", "blocked");
   evidence("converge-open-major-still-blocks", { cardId: c.id, runs: await runsOf(e, c.id), verdict: "changes" });

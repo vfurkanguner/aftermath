@@ -1905,6 +1905,23 @@ export const changedFiles = (
     );
   });
 
+/**
+ * AFT-565: whether the card has done nothing at all: no path changed against its branch point
+ * (committed, staged or not, untracked: what `changedFiles` lists) and no commit of its own since
+ * it. Read only; fails when git cannot be read (the caller counts that as "not known").
+ */
+export const cardHasNoChange = (worktreePath: string, baseSha: string): Effect.Effect<boolean, WorktreeError> =>
+  Effect.gen(function* () {
+    const base = yield* diffBaseOf(worktreePath, baseSha);
+    const { dir, env } = yield* checkedWorktree(worktreePath);
+    const changed = yield* gitRecords(dir, ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", base, "--"], env);
+    if (changed.some((p) => p !== "")) return false;
+    const untracked = yield* gitRecords(dir, ["ls-files", "--others", "--exclude-standard", "-z"], env);
+    if (untracked.some((p) => p !== "")) return false;
+    const own = yield* gitRecords(dir, ["rev-list", "--count", "HEAD", `^${base}`], env);
+    return Number.parseInt((own[0] ?? "").trim(), 10) === 0;
+  });
+
 /** One line the card added since its base: its file (as git spells it), 1-based line, text. */
 export interface AddedLine {
   readonly file: string;

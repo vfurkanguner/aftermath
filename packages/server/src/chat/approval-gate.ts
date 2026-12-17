@@ -17,6 +17,7 @@ import {
   PROGRESS_TOOL,
   FINDING_OUTCOME_TOOL,
   PROBLEM_TOOL,
+  ASK_OWNER_TOOL,
   COMMENT_TOOL,
   TYPE_TOOL,
   BUG_TEST_TOOL,
@@ -143,7 +144,7 @@ export const ruleFileDenyMessage = (path: string): string =>
 
 /** C1 §6: what a card turn reads when it asks a question (`AskUserQuestion`): nobody is there to answer. */
 export const CARD_QUESTION_DENY_MESSAGE =
-  "No human is available. Decide yourself from the card, the spec and the repo, and state the assumption you made in your final message.";
+  "No human is available. Decide yourself from the card, the spec and the repo, and state the assumption you made in your final message. Only when the card's own rule says to wait for the owner, or the choice is one only the owner can make, ask with board_ask_owner and end your turn: the card waits for the owner's answer.";
 
 /** The plan an `ExitPlanMode` call hands over (its `plan` field), or "". */
 export const planText = (input: unknown): string => {
@@ -689,6 +690,8 @@ export const decide = (d: DecideInput): Decision => {
   if (d.cardTurn === true && d.toolName === FINDING_OUTCOME_TOOL) return { kind: "allow" };
   // 2026-12-12: and its problem reports (they only add a line, a Metrics row, at most a harness card).
   if (d.cardTurn === true && d.toolName === PROBLEM_TOOL) return { kind: "allow" };
+  // AFT-565: and its question for the owner (it only stops its own card at the run's end).
+  if (d.cardTurn === true && d.toolName === ASK_OWNER_TOOL) return { kind: "allow" };
   // 2026-12-13: and its comments on its own card (the tool checks the card).
   if (d.cardTurn === true && d.toolName === COMMENT_TOOL) return { kind: "allow" };
   // Card fields: its own card's type, and a bug card's regression test record (the tools check the card).

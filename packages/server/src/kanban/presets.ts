@@ -27,6 +27,8 @@ export const DEFAULT_PRESETS: Readonly<Record<PresetKind, string>> = {
     "When you are done, commit your work with a clear commit message, then summarise what changed and how you verified it.",
     "Before you end your turn, update the card's progress note with board_set_progress (the decisions you made, what is done, what comes next): every later run of this card, after a retry, a restart or a review, starts from it.",
     "When something outside your change keeps you from doing or checking the work (the app or browser cannot launch, an MCP server did not connect, dependencies or a tool are missing, the sandbox blocks it), or the task is unclear or impossible as written, report it with board_report_problem: the owner sees it on the card and in Metrics, where a note alone gets lost.",
+    // AFT-565: an agent that must stop for the owner says so, instead of ending with no change.
+    "When you must stop for the owner's decision (the card's own rule says to wait for the owner, or a choice only the owner can make blocks the work), ask with board_ask_owner and end your turn: the card waits in In progress with your question in the owner's \"Needs you\", and their answer starts your next run. Never end a run silently with no change: it cannot pass review.",
     // Harness 2026-12-14 and AFT-542: the sandbox's by-design limits, which kept being reported.
     IMPLEMENT_SANDBOX_LIMITS,
   ].join("\n"),

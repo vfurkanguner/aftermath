@@ -76,6 +76,10 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
  * archived in Backlog (`isArchived`), never pulled or merged, until the owner restores it. `main-conflict` (0049): a Review or Test run
  * found the card's branch behind main and merging main conflicts, so it did not run on the old
  * main: the card waits for the owner (In progress lets its agent resolve the conflicts).
+ * `needs-decision` (0084, AFT-565): the card's agent stopped for the owner's decision
+ * (`board_ask_owner`, a `task` problem report, or an implement or fix run that changed nothing):
+ * the card stays in In progress, no review starts and no round is spent; the message is the
+ * question. The owner's reply in the card's chat clears it and starts a run with the answer.
  */
 export const CARD_ATTENTIONS = [
   "interrupted",
@@ -89,6 +93,7 @@ export const CARD_ATTENTIONS = [
   "harness-error",
   "cancelled",
   "main-conflict",
+  "needs-decision",
 ] as const;
 export const CardAttention = Schema.Literals(CARD_ATTENTIONS);
 export type CardAttention = typeof CardAttention.Type;
@@ -189,6 +194,8 @@ export const BOARD_TOOL_NAMES = [
   "board_record_bug_test",
   // 2026-12-13: a card's agent (or its reviewer) comments on the card.
   "board_comment",
+  // AFT-565: a card's implement or fix run stops for the owner's decision.
+  "board_ask_owner",
 ] as const;
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 /**
@@ -240,6 +247,14 @@ export const FINDING_OUTCOMES = ["fixed", "skipped"] as const;
 export const PROBLEM_TOOL_NAME = "board_report_problem";
 /** Its full tool name, as the approval gate sees it. */
 export const PROBLEM_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${PROBLEM_TOOL_NAME}`;
+/**
+ * AFT-565: a card's implement or fix run stops for the owner's decision. Its question is kept on
+ * the live run; at the run's end the card stays in In progress with `needs-decision` (no review,
+ * no round spent) and the question reaches the owner through "Needs you".
+ */
+export const ASK_OWNER_TOOL_NAME = "board_ask_owner";
+/** Its full tool name, as the approval gate sees it. */
+export const ASK_OWNER_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${ASK_OWNER_TOOL_NAME}`;
 /** Comments on cards (2026-12-13): a card's agent or its reviewer comments on the card. */
 export const COMMENT_TOOL_NAME = "board_comment";
 export const COMMENT_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${COMMENT_TOOL_NAME}`;
@@ -1036,6 +1051,8 @@ export const CardBadge = Schema.Literals([
   "harness-error",
   "cancelled",
   "main-conflict",
+  /** AFT-565: the card's agent stopped for the owner's decision (`board_ask_owner`, or a run that changed nothing). */
+  "needs-decision",
 ]);
 export type CardBadge = typeof CardBadge.Type;
 
