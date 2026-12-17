@@ -1131,8 +1131,11 @@ test("merge-queue-card-buttons-remove-from-queue-and-mark-merged-and-close", asy
   await unqueue.click();
   await waitColumn(e.page, "unqueue card", "review", UI_MS);
   await expect(column(e.page, "merge").getByText("unqueue card", { exact: true })).toHaveCount(0);
-  const left = (await mergeOf(e.page, e.projectId)).get("unqueue card") ?? null;
-  expect(left === null || !["queued", "merging", "waiting"].includes(left.state)).toBe(true);
+  // The board shows the move at once (optimistic); the server's snapshot follows: polled.
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get("unqueue card")?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBeNull();
+  await waitColumn(e.page, "unqueue card", "review", UI_MS);
   await screenshot(e.page, "merge-queue-card-buttons-remove-from-queue-and-mark-merged-and-close", "after");
   evidence("merge-queue-card-buttons-remove-from-queue-and-mark-merged-and-close", {
     closeRefusedBeforeMerge: true,
