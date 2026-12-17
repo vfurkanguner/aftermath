@@ -150,7 +150,8 @@ type Repo = { readonly proj: string; readonly repo: string; readonly baseSha: st
 /** A project with a card worktree (`aftermath/t`); `prepare` shapes main and the card's branch. */
 const scenario = async (
   name: string,
-  prepare: (r: Repo) => void,
+  /** Returns the base the card's row records, when not the branch's start (an update moved it). */
+  prepare: (r: Repo) => string | void,
   toColumn: "review" | "test",
   check: (r: {
     readonly repo: Repo;
@@ -172,7 +173,7 @@ const scenario = async (
   writeFileSync(join(proj, ".git", "info", "exclude"), ".aftermath/\n");
   git(proj, "worktree", "add", "-q", ".aftermath/worktrees/t", "-b", "aftermath/t");
   const repo: Repo = { proj, repo: join(proj, ".aftermath", "worktrees", "t"), baseSha };
-  prepare(repo);
+  const recorded = prepare(repo) ?? baseSha;
 
   const db = dbLayer(root);
   await Effect.runPromise(
@@ -211,7 +212,7 @@ const scenario = async (
         path: repo.repo,
         branch: "aftermath/t",
         baseRef: "main",
-        baseSha,
+        baseSha: recorded,
         baseDirty: false,
         state: "active",
       });
@@ -273,17 +274,32 @@ gitTest("AFT-581: a card in Review whose branch was merged into main by hand clo
   );
 });
 
-gitTest("AFT-581: a card in Review whose branch main fast-forwarded onto closes as merged, naming its own commit", { timeout: 60_000 }, async () => {
-  let fix = "";
+/**
+ * The card that locks today (review): its branch merged into main by hand, then an update from main
+ * merged main into the branch and moved its recorded base onto main's tip (which already holds the
+ * card's commit). The card's diff is empty; its own commit is still found.
+ */
+const handMergedThenUpdated = (r: Repo): string => {
+  cardFix(r);
+  writeFileSync(join(r.proj, "other.ts"), "export const o = 1;\n");
+  git(r.proj, "add", ".");
+  git(r.proj, "commit", "-qm", "unrelated work on main");
+  git(r.proj, "merge", "--no-ff", "-q", "-m", "merge the card by hand", "aftermath/t");
+  const merge = git(r.proj, "rev-parse", "HEAD");
+  git(r.repo, "merge", "--no-ff", "-q", "-m", "Merge main into aftermath/t", "main");
+  return merge;
+};
+
+gitTest("AFT-581: a card whose branch was merged by hand and then updated from main (its base on main) closes as merged", { timeout: 60_000 }, async () => {
+  let merge = "";
   await scenario(
-    "ff",
+    "hand-updated",
     (r) => {
-      cardFix(r);
-      fix = git(r.repo, "rev-parse", "HEAD");
-      git(r.proj, "merge", "--ff-only", "-q", "aftermath/t");
+      merge = handMergedThenUpdated(r);
+      return merge;
     },
     "review",
-    closedAsMerged("review", () => fix),
+    closedAsMerged("review", () => merge),
     isDone,
   );
 });
@@ -321,6 +337,26 @@ gitTest("AFT-581: a card in Test whose branch was merged by hand closes as merge
   );
 });
 
+gitTest("AFT-581: a branch with nothing of its own fast-forwarded onto main is never closed as merged", { timeout: 60_000 }, async () => {
+  await scenario(
+    "ff-none",
+    (r) => {
+      // Main moved on; the agent ran `git merge main` on its empty branch (a fast-forward).
+      writeFileSync(join(r.proj, "other.ts"), "export const o = 1;\n");
+      git(r.proj, "add", ".");
+      git(r.proj, "commit", "-qm", "unrelated work on main");
+      git(r.repo, "merge", "--ff-only", "-q", "main");
+    },
+    "review",
+    (r) => {
+      expect(r.card?.column).toBe("review");
+      expect(r.lines.some((l) => l.startsWith("Already on"))).toBe(false);
+      expect(r.runs.filter((x) => x.kind === "review").map((x) => x.state)).not.toContain("cancelled");
+    },
+    (_card, runs) => runs.some((x) => x.kind === "review" && x.state !== "pending" && x.state !== "queued"),
+  );
+});
+
 gitTest("AFT-581: a card with no commit of its own is never closed as merged", { timeout: 60_000 }, async () => {
   await scenario(
     "none",
@@ -344,7 +380,7 @@ gitTest("AFT-581: a card with no commit of its own is never closed as merged", {
 /** A card already sitting in Code Review (its review ended asking for changes), then `act`. */
 const inReview = async (
   name: string,
-  prepare: (r: Repo) => void,
+  prepare: (r: Repo) => string | void,
   act: (engine: KanbanEngine["Service"], r: Repo) => Effect.Effect<void, unknown, unknown>,
 ) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), `already-merged-${name}-`)));
@@ -359,7 +395,7 @@ const inReview = async (
   writeFileSync(join(proj, ".git", "info", "exclude"), ".aftermath/\n");
   git(proj, "worktree", "add", "-q", ".aftermath/worktrees/t", "-b", "aftermath/t");
   const repo: Repo = { proj, repo: join(proj, ".aftermath", "worktrees", "t"), baseSha };
-  prepare(repo);
+  const recorded = prepare(repo) ?? baseSha;
   const db = dbLayer(root);
   await Effect.runPromise(
     Effect.gen(function* () {
@@ -386,7 +422,7 @@ const inReview = async (
         path: repo.repo,
         branch: "aftermath/t",
         baseRef: "main",
-        baseSha,
+        baseSha: recorded,
         baseDirty: false,
         state: "active",
       });
@@ -425,6 +461,24 @@ gitTest("AFT-581: the owner's chat moves a card in Review whose branch was merge
   );
 });
 
+gitTest("AFT-581: Mark merged and close closes the locked card (merged by hand, then updated from main)", { timeout: 60_000 }, async () => {
+  let merge = "";
+  await inReview(
+    "owner-updated",
+    (r) => {
+      merge = handMergedThenUpdated(r);
+      return merge;
+    },
+    (engine) =>
+      Effect.gen(function* () {
+        expect(yield* engine.closeAlreadyMerged("card-1")).toEqual({ kind: "closed", base: "main" });
+        expect(Option.getOrNull(yield* Cards.get("card-1"))?.column).toBe("done");
+        const lines = (yield* CardActivity.list("card-1", 50)).map((l) => l.text);
+        expect(lines).toContain(`Already on main in ${merge.slice(0, 9)}: moved to Done (not merged by this card)`);
+      }),
+  );
+});
+
 gitTest("AFT-581: Mark merged and close is refused for a card in Review whose work is not in its base", { timeout: 60_000 }, async () => {
   await inReview("owner-refused", cardFix, (engine) =>
     Effect.gen(function* () {
@@ -440,6 +494,9 @@ gitTest("AFT-581: Mark merged and close closes a card in Review whose commit was
     "owner-pick",
     (r) => {
       cardFix(r);
+      writeFileSync(join(r.proj, "other.ts"), "export const o = 1;\n");
+      git(r.proj, "add", ".");
+      git(r.proj, "commit", "-qm", "unrelated work on main");
       git(r.proj, "cherry-pick", "aftermath/t");
     },
     (engine) =>

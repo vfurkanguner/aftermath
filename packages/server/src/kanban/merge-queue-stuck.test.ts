@@ -185,6 +185,24 @@ describe("AFT-561: a branch already on its base", () => {
     expect(f.mergedCalls).toEqual([f.card.id]);
   });
 
+  test("AFT-581: a branch merged by hand and then updated from main (main merged into it) closes as merged", async () => {
+    const f = fixture();
+    const cardHead = head(f.cardPath);
+    git(f.root, "merge", "-q", "--no-ff", "-m", "merged by hand", f.branch);
+    const handMerge = head(f.root);
+    // The update from main after it: the branch's head is a merge no longer on the base.
+    git(f.cardPath, "merge", "-q", "--no-ff", "-m", "Merge main into the card", handMerge);
+    const updated = head(f.cardPath);
+    expect(updated).not.toBe(cardHead);
+    const result = await Effect.runPromise(mergeOne(depsOf(f), f.card.id));
+    expect(result).toMatchObject({ kind: "already-merged", base: "main" });
+    expect(f.checkRuns).toEqual([]);
+    expect(f.moves).toEqual([]);
+    expect(head(f.root)).toBe(handMerge);
+    expect(f.card).toMatchObject({ column: "done", mergeState: null, mergedSha: null });
+    expect(f.activity).toEqual([alreadyMergedLine("main", handMerge)]);
+  });
+
   test("AFT-581: a branch whose commits were cherry-picked onto the base closes as merged too", async () => {
     const f = fixture();
     const cardHead = head(f.cardPath);

@@ -3513,7 +3513,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     const readCardAlreadyOnMain = (
       cardId: string,
-      worktree: { readonly path: string; readonly baseRef: string | null; readonly baseSha?: string },
+      worktree: { readonly path: string; readonly baseRef: string | null },
       texts: ReadonlyArray<string> = [],
       runTest = true,
     ): Effect.Effect<AlreadyOnMainOutcome | { readonly kind: "recheck" }> =>
@@ -3529,7 +3529,6 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           worktreePath: worktree.path,
           baseRef: worktree.baseRef,
           named,
-          ...(worktree.baseSha === undefined ? {} : { baseSha: worktree.baseSha }),
         });
         const proof = parseStoredBugProof(card.bugProof);
         const checked = needsBugTestCheck(card.cardType, proof) ? proof : null;
@@ -3602,7 +3601,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const w = Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
         if (w === null || w.state !== "active") return refused(`${WORKTREE_GONE_REASON}: its branch cannot be checked`);
         yield* syncBase(card.projectId);
-        const outcome = yield* readCardAlreadyOnMain(cardId, { path: w.path, baseRef: w.baseRef, baseSha: w.baseSha });
+        const outcome = yield* readCardAlreadyOnMain(cardId, { path: w.path, baseRef: w.baseRef });
         const base = w.baseRef === null ? "its base" : w.baseRef.replace(/^refs\/heads\//, "");
         if (outcome.kind === "no" || outcome.kind === "recheck") return refused(alreadyMergedRefusal(base));
         if (outcome.kind === "owner") return refused(outcome.message);
@@ -4777,9 +4776,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (worktree === null || !stillStarting(run)) return;
         // Harness 2026-12-14: a Review or Test run of a card whose work is already on main (it
         // landed through another card): no turn, the card closes as already on main. AFT-581: its
-        // own commits count from its base before that update (the update moves the base to main).
+        // own commits are read from git alone (`ownCommits`), never from the base the update moved.
         if (run.kind === "review" || run.kind === "test") {
-          const onMain = yield* readCardAlreadyOnMain(run.cardId, { ...worktree, baseSha: ensured.baseSha });
+          const onMain = yield* readCardAlreadyOnMain(run.cardId, worktree);
           if (onMain.kind === "close" || onMain.kind === "owner") {
             yield* stopAlreadyOnMain(run, onMain);
             return;
