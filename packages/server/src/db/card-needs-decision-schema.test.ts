@@ -11,7 +11,7 @@ import { dbLayer } from "./client.js";
 import { migrations } from "./migrations.js";
 
 /*
- * AFT-565: migration 0083 (`cards.attention` gains `needs-decision`) rebuilds `cards`. Its
+ * AFT-565: migration 0084 (`cards.attention` gains `needs-decision`) rebuilds `cards`. Its
  * `DROP TABLE cards` runs with foreign keys on, so every table that depends on `cards` would lose
  * its rows to `ON DELETE CASCADE` (or `SET NULL`): card comments, goal plans, prechecks, the card
  * transitions Metrics reads, runs, activity, attachments and worktree links must all survive it,
@@ -23,8 +23,8 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-const bootBefore0083 = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlClient.SqlClient>): Promise<A> => {
-  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < "0083"));
+const bootBefore0084 = <A>(dataDir: string, body: Effect.Effect<A, unknown, SqlClient.SqlClient>): Promise<A> => {
+  const earlier = Object.fromEntries(Object.entries(migrations).filter(([key]) => key < "0084"));
   const layer = Layer.provideMerge(
     SqliteMigrator.layer({ loader: Migrator.fromRecord(earlier) }),
     SqliteClient.layer({ filename: join(dataDir, DB_FILE) }),
@@ -59,10 +59,10 @@ const snapshot = Effect.gen(function* () {
   return { rows, objects };
 });
 
-test("0083 keeps every row that depends on a card, and the cards table's indexes and triggers", async () => {
+test("0084 keeps every row that depends on a card, and the cards table's indexes and triggers", async () => {
   const dir = mkdtempSync(join(tmpdir(), "card-needs-decision-schema-"));
   dirs.push(dir);
-  const before = await bootBefore0083(
+  const before = await bootBefore0084(
     dir,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -102,7 +102,7 @@ test("0083 keeps every row that depends on a card, and the cards table's indexes
         SELECT value FROM card_transitions WHERE card_id = 'card-1' AND field = 'attention' ORDER BY rowid DESC LIMIT 1`;
       expect(logged[0]?.value).toBe("needs-decision");
       // Run again: nothing changes.
-      yield* migrations["0083_card_needs_decision"];
+      yield* migrations["0084_card_needs_decision"];
       expect((yield* snapshot).rows.card_comments).toEqual(before.rows.card_comments);
     }),
   );

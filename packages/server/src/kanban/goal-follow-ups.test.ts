@@ -191,7 +191,7 @@ test("the goal is Done only once its follow-up child is Done or archived", async
       yield* moveTo(waiting.id, "done");
       const status = () => all().pipe(Effect.map((cards) => goalStatusOf(childrenOf(cards, goal.id))));
       expect((yield* status()).column).toBe("in_progress");
-      expect((yield* status()).progress).toEqual({ done: 3, total: 4 });
+      expect((yield* status()).progress).toMatchObject({ done: 3, total: 4 });
       yield* moveTo(id, "done");
       expect((yield* status()).column).toBe("done");
       yield* moveTo(id, "backlog");

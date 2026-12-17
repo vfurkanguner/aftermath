@@ -264,10 +264,12 @@ describe("Stop", () => {
     // The launcher's worker (its own child, same process group) dies with it.
     const pidFile = join(dir, "worker.pid");
     const launcher = join(dir, "launcher.sh");
-    writeFileSync(launcher, `#!/bin/sh\nsleep 30 &\necho $! > "${pidFile}"\nwait\n`);
+    // Written whole (a temp file renamed in place), so it is never read before the pid is in it.
+    writeFileSync(launcher, `#!/bin/sh\nsleep 30 &\necho $! > "${pidFile}.tmp"\nmv "${pidFile}.tmp" "${pidFile}"\nwait\n`);
     chmodSync(launcher, 0o755);
     const pending2 = makeComputerHelper(() => launcher, 25_000).run(TURN.threadId, { op: "screenshot" });
-    for (let i = 0; i < 50 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 50));
+    // Under the full suite's load the launcher can take seconds to start (merge check): up to 15 s.
+    for (let i = 0; i < 300 && !existsSync(pidFile); i += 1) await new Promise((r) => setTimeout(r, 50));
     const worker = Number(readFileSync(pidFile, "utf8").trim());
     stopComputer(TURN.threadId);
     expect(await pending2).toEqual({ ok: false, error: "stopped" });
@@ -280,7 +282,7 @@ describe("Stop", () => {
     writeFileSync(fast, '#!/bin/sh\ncat >/dev/null\necho \'{"ok":true,"apps":[]}\'\n');
     chmodSync(fast, 0o755);
     expect(await makeComputerHelper(() => fast).run(TURN.threadId, { op: "apps" })).toEqual({ ok: true, apps: [] });
-  });
+  }, 30_000);
 });
 
 describe("the handshake (review round 5)", () => {

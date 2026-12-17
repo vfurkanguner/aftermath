@@ -6,7 +6,8 @@ import { branchState as gitBranchState, type BranchState } from "../git/worktree
  * C1 dispatcher: is a dependency's code reachable from where the dependent card starts?
  *
  * A new worktree branches from the root checkout's HEAD; a card that already has a worktree
- * re-attaches its own branch. So dependency D is met for card C when D is Done and D's branch
+ * re-attaches its own branch. So dependency D is met for card C when D is Done (or in Merge,
+ * AFT-564: merged but not yet closed) and D's branch
  * (a tip beyond its `baseSha`) is an ancestor of C's start point. Git runs only in `refresh` —
  * outside the project lock and any transaction — and its answers land in an in-memory map that
  * the picker reads through `satisfied`.
@@ -23,13 +24,16 @@ export interface DependencyFacts {
 /**
  * Whether dependency `dep` is met for a card that has (or has not) a worktree of its own.
  *
- * - Not Done: never.
+ * - In Merge (AFT-564): met only when its branch is `reachable` — its code merged into the
+ *   dependent's start point while the card itself is not yet closed. Nothing else counts there.
+ * - Otherwise not Done: never.
  * - Never had a worktree (a non-git project): Done suffices.
  * - Branch gone: met only if the dependent has no worktree — Aftermath deletes a card branch
  *   only with `git branch -d`, i.e. once merged into the root's HEAD, the dependent's start point.
  * - Otherwise only `reachable`; `no-commits`, `unreachable` and unknown fail closed.
  */
 export const dependencySatisfied = (dep: DependencyFacts, dependentHasWorktree: boolean): boolean => {
+  if (dep.column === "merge") return dep.worktree !== null && dep.state === "reachable";
   if (dep.column !== "done") return false;
   if (dep.worktree === null) return true;
   switch (dep.state) {
@@ -76,11 +80,13 @@ export interface ReachabilitySource {
 export interface ReachabilityShape {
   /**
    * Recomputes the project's answers (git runs here) and replaces its part of the map. A project
-   * with auto-pull off gets no git call and an empty map. Never call it under the project lock.
-   * Succeeds with false when a git call failed (that dependency counts as unmet), so the caller
-   * retries on its next pass instead of trusting the answer until something changes.
+   * with auto-pull off gets no git call and an empty map, unless `whenOff` (AFT-564: the board's
+   * "Ready, auto-pull is off" hint needs the answers without starting anything). Never call it
+   * under the project lock. Succeeds with false when a git call failed (that dependency counts as
+   * unmet), so the caller retries on its next pass instead of trusting the answer until something
+   * changes.
    */
-  readonly refresh: (projectId: string) => Effect.Effect<boolean>;
+  readonly refresh: (projectId: string, opts?: { readonly whenOff?: boolean }) => Effect.Effect<boolean>;
   /** The last refresh's answer; false for anything it never saw. */
   readonly satisfied: (cardId: string, depId: string) => boolean;
 }
@@ -124,12 +130,12 @@ export const makeReachability = (source: ReachabilitySource): ReachabilityShape 
     for (const cardId of met.keys()) projectOf.set(cardId, projectId);
   };
 
-  const compute = (projectId: string) =>
+  const compute = (projectId: string, whenOff: boolean) =>
     Effect.gen(function* () {
       const met = new Map<string, ReadonlySet<string>>();
       /** False once a git call failed: the answer is incomplete. */
       let complete = true;
-      if (!(yield* source.autoPull(projectId))) return { met, complete };
+      if (!whenOff && !(yield* source.autoPull(projectId))) return { met, complete };
       const cards = yield* source.cards(projectId);
       const waiting = cards.filter((c) => c.dependsOn.length > 0);
       if (waiting.length === 0) return { met, complete };
@@ -170,8 +176,8 @@ export const makeReachability = (source: ReachabilitySource): ReachabilityShape 
           // A dependency deleted meanwhile (its id not yet stripped) is never met here.
           if (dep === undefined) continue;
           const w = worktrees.get(depId) ?? null;
-          // Git only for a Done dependency with a branch: nothing else can be met by it.
-          const state = dep.column === "done" && w !== null ? yield* stateOf(w, into) : null;
+          // Git only for a Done or Merge dependency with a branch: nothing else can be met by it.
+          const state = (dep.column === "done" || dep.column === "merge") && w !== null ? yield* stateOf(w, into) : null;
           const facts: DependencyFacts = {
             column: dep.column,
             worktree: w === null ? null : { branch: w.branch, baseSha: w.baseSha },
@@ -185,10 +191,10 @@ export const makeReachability = (source: ReachabilitySource): ReachabilityShape 
     });
 
   return {
-    refresh: (projectId) =>
+    refresh: (projectId, opts) =>
       Effect.suspend(() => {
         const generation = nextGeneration++;
-        return compute(projectId).pipe(
+        return compute(projectId, opts?.whenOff === true).pipe(
           Effect.tap(({ met }) => Effect.sync(() => replace(projectId, generation, met))),
           Effect.map(({ complete }) => complete),
         );

@@ -12,6 +12,8 @@ import {
   readInstructions,
   REPEAT_MAX,
   repeatArgs,
+  repeatsCutNote,
+  repeatsWithinTime,
   repeatTestsArgs,
   repeatTestsGrep,
   splitRepeatTests,
@@ -130,7 +132,27 @@ test("a flaky card's env: its tests and their repeat count, clamped; other cards
   assert.equal(flakyEnv({ repeatTestsEach: 10_000 }).repeatTestsEach, FLAKY_REPEAT_MAX);
   assert.equal(flakyEnv({ repeatTestsEach: undefined }).repeatTestsEach, FLAKY_REPEAT_DEFAULT);
   assert.equal(flakyEnv({ repeatTests: ["not a name", 3] }).repeatTests, undefined);
-  assert.deepEqual(repeatTestsArgs(20), ["--repeat-each", "20", "--retries", "0"]);
+  assert.deepEqual(repeatTestsArgs(20), ["--repeat-each", "20", "--retries", "0", "--max-failures=1"]);
+});
+
+test("AFT-559: a flaky card's repeats stop at the first failure and fit the time left", () => {
+  // One failed repeat decides the card: the run stops there (e2e/run.mjs keeps a caller's --max-failures).
+  assert.ok(repeatTestsArgs(20).includes("--max-failures=1"));
+  const MIN = 60_000;
+  // AFT-448: ui-audit takes ~29 min; 19 more repeats in the ~55 min left fit once, not 19 times.
+  assert.equal(repeatsWithinTime({ asked: 19, firstMs: 29 * MIN, leftMs: 55 * MIN }), 1);
+  // A short test (AFT-447's goals-ui, ~40 s) keeps every repeat asked.
+  assert.equal(repeatsWithinTime({ asked: 19, firstMs: 40_000, leftMs: 60 * MIN }), 19);
+  // No time left, or a first run longer than the time left: no more repeats.
+  assert.equal(repeatsWithinTime({ asked: 19, firstMs: 29 * MIN, leftMs: 20 * MIN }), 0);
+  assert.equal(repeatsWithinTime({ asked: 19, firstMs: MIN, leftMs: -1 }), 0);
+  // No stop time (a run by hand): every repeat asked.
+  assert.equal(repeatsWithinTime({ asked: 19, firstMs: 29 * MIN, leftMs: null }), 19);
+  assert.match(
+    repeatsCutNote({ name: "phase-10-audit.spec.ts › ui-audit", asked: 20, ran: 2, firstMs: 29 * MIN }),
+    /^Ran phase-10-audit\.spec\.ts › ui-audit 2 of the 20 times asked: one run took 29 min/,
+  );
+  assert.equal(repeatsCutNote({ name: "x", asked: 20, ran: 20, firstMs: MIN }), null);
 });
 
 test("a flaky card plans N×1 test plus its affected tests once, never N× the selection", () => {

@@ -82,7 +82,7 @@ export function notRunOf(lanes) {
  * out waiting …") are no failures of the card's and leave the results, `run.incomplete` says why and
  * how many tests did not run, and the first note says so.
  */
-export function markIncomplete(doc, lanes, skippedLanes = []) {
+export function markIncomplete(doc, lanes, skippedLanes = [], steps = []) {
   const notRun = notRunOf(lanes);
   let dropped = 0;
   const results = doc.run.results.filter((r) => {
@@ -98,11 +98,45 @@ export function markIncomplete(doc, lanes, skippedLanes = []) {
     selected: Math.max(0, doc.run.summary.selected - dropped),
     failed: Math.max(0, doc.run.summary.failed - dropped),
   };
+  const timed = timedSteps(steps);
+  const used = timeUsedNote(timed);
   return {
     ...doc,
-    notes: [incompleteNote(notRun, skippedLanes), ...(doc.notes ?? [])],
-    run: { ...doc.run, results, summary, incomplete: { reason: TIME_BUDGET, notRun } },
+    notes: [incompleteNote(notRun, skippedLanes), ...(used === null ? [] : [used]), ...(doc.notes ?? [])],
+    run: {
+      ...doc.run,
+      results,
+      summary,
+      incomplete: { reason: TIME_BUDGET, notRun, ...(timed.length > 0 ? { steps: timed } : {}) },
+    },
   };
+}
+
+/**
+ * AFT-559: the run's steps and their time (`{ step, ms }`, in order): which one used the budget is
+ * said, not left to guess (the build, the checks beside the suite, the selection, the flaky test's
+ * timed run, its repeats). A step with no name or a bad time is left out.
+ */
+export function timedSteps(steps) {
+  return (steps ?? [])
+    .filter((s) => typeof s?.step === "string" && s.step !== "" && Number.isFinite(s.ms) && s.ms >= 0)
+    .map((s) => ({ step: s.step, ms: Math.round(s.ms) }));
+}
+
+/** The step that took the longest (the first of equals), or null. */
+export function usedMostOf(steps) {
+  let most = null;
+  for (const s of steps) if (most === null || s.ms > most.ms) most = s;
+  return most === null ? null : most.step;
+}
+
+const minutesOf = (ms) => (ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`);
+
+/** The note naming each step's time and the one that used the most; null with no steps. */
+export function timeUsedNote(steps) {
+  if (steps.length === 0) return null;
+  const most = usedMostOf(steps);
+  return `Time used: ${steps.map((s) => `${s.step} ${minutesOf(s.ms)}`).join("; ")}. Most of it: ${most}.`;
 }
 
 /** The report's note (and the adapter's ERROR line) for a run stopped on its time budget. */

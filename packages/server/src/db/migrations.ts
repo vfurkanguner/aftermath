@@ -16,6 +16,7 @@ import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
 import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
+import { backgroundJobsMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
 import { guestLinksMigration } from "./guest-links.js";
 import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
@@ -1181,7 +1182,7 @@ const cardMainConflictMigration = rebuildCardsAttention({
 });
 
 /**
- * 0083 (AFT-565): `cards.attention` gains `needs-decision` (the card's agent stopped for the
+ * 0084 (AFT-565): `cards.attention` gains `needs-decision` (the card's agent stopped for the
  * owner's decision: the card waits in In progress with the question). Idempotent.
  *
  * The rebuild's `DROP TABLE cards` runs with foreign keys on, so SQLite's implicit delete fires
@@ -1199,13 +1200,13 @@ const cardNeedsDecisionMigration = Effect.gen(function* () {
   const kept = yield* sql<{ readonly name: string; readonly sql: string }>`
     SELECT name, sql FROM sqlite_master WHERE tbl_name = 'cards' AND type IN ('index', 'trigger') AND sql IS NOT NULL`;
   const dependents = yield* cardDependents;
-  const stash = (i: number) => `m83_dependent_${i}`;
+  const stash = (i: number) => `m84_dependent_${i}`;
   const quoted = (name: string) => `"${name.replace(/"/g, '""')}"`;
   for (const [i, table] of dependents.entries()) {
     yield* sql.unsafe(`CREATE TEMP TABLE ${stash(i)} AS SELECT * FROM ${quoted(table)}`);
   }
   yield* rebuildCardsAttention({
-    tag: "0083",
+    tag: "0084",
     present: "'needs-decision'",
     anchor: `${ATTENTIONS_0024},'rule-file','secret-found','harness-error','cancelled','main-conflict'`,
     added: "'needs-decision'",
@@ -1528,5 +1529,6 @@ export const migrations = {
   "0080_session_search": sessionSearchMigration,
   "0081_card_keys": cardKeysMigration,
   "0082_muse_default": museDefaultAccountMigration,
-  "0083_card_needs_decision": cardNeedsDecisionMigration,
+  "0083_background_jobs": backgroundJobsMigration,
+  "0084_card_needs_decision": cardNeedsDecisionMigration,
 };

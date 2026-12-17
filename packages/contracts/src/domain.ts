@@ -153,6 +153,28 @@ export const SubagentRun = Schema.Struct({
 });
 export type SubagentRun = typeof SubagentRun.Type;
 
+/**
+ * AFT-571: a background job of a thread. `shell`: a Bash command the agent ran in the background;
+ * `subagent`: a background subagent; `board`: a `board_run_job` the server runs itself (it outlives
+ * the agent's session). `cut`: still running when the session that owned it ended (its `reason`).
+ */
+export const BACKGROUND_JOB_KINDS = ["shell", "subagent", "board"] as const;
+export const BACKGROUND_JOB_STATES = ["running", "done", "failed", "cut", "stopped"] as const;
+export type BackgroundJobState = (typeof BACKGROUND_JOB_STATES)[number];
+export const BackgroundJob = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literals(BACKGROUND_JOB_KINDS),
+  /** The command (a shell or board job), or what a subagent was asked, one line. */
+  command: Schema.String,
+  startedAt: Schema.String,
+  state: Schema.Literals(BACKGROUND_JOB_STATES),
+  /** Why it was cut, in words ("the chat was closed"); absent unless `cut`. */
+  reason: Schema.optionalKey(Schema.String),
+  /** A finished board job's exit code. */
+  exitCode: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+});
+export type BackgroundJob = typeof BackgroundJob.Type;
+
 /** Thread move: the other machine of a move (its host id when it has one, so its window can open). */
 export const MovePeer = Schema.Struct({
   name: Schema.String,
@@ -216,6 +238,8 @@ export const Thread = Schema.Struct({
   pinnedAt: Schema.optionalKey(Schema.String),
   /** The running turn's subagents, oldest first (in-memory, gone when the turn ends); absent when none. */
   subagents: Schema.optionalKey(Schema.Array(SubagentRun)),
+  /** AFT-571: the thread's background jobs still running, oldest first; absent when none. */
+  backgroundJobs: Schema.optionalKey(Schema.Array(BackgroundJob)),
   /**
    * The root chat this thread hangs under in the sidebar (a card's chat, or a card's review chat,
    * made from that chat or one of its sub-chats); null for a root. A parent is always a root.

@@ -107,7 +107,7 @@ export function splitRepeatTests(selection, instructions, { specs, titlesOf, cap
   // The smoke set exists to run something: the repeated test is that something.
   const rest = selection.smoke ? [] : run;
   notes.push(
-    `Ran ${tests.map((t) => `${t.spec} › ${t.title}`).join("; ")} ${each} times on its own (--repeat-each ${each}, no retry): the card fixes this flaky test, so every run must pass on its first attempt.`,
+    `Ran ${tests.map((t) => `${t.spec} › ${t.title}`).join("; ")} up to ${each} times on its own (--repeat-each, no retry, stopped at the first failure): the card fixes this flaky test, so every run must pass on its first attempt.`,
   );
   if (instructions.repeatEach > 1)
     notes.push(`The review asked to run the tests ${instructions.repeatEach} times; on a flaky test's card only that test is repeated, the other selected tests run once.`);
@@ -130,8 +130,37 @@ export function repeatTestsGrep(tests) {
   return tests.map((t) => `(?:^| )${escapeRegExp(t.spec)} (?:.* )?${escapeRegExp(t.title)}(?= @|$)`).join("|");
 }
 
-/** The Playwright args of the flaky test's own run: every repeat counts, none retried. */
-export const repeatTestsArgs = (each) => ["--repeat-each", String(each), "--retries", "0"];
+/**
+ * The Playwright args of the flaky test's own run: every repeat counts, none retried, and the run
+ * stops at its first failed repeat (AFT-559: one failure already decides the card; the repeats left
+ * only used the time, a 30-min test's 20 repeats ran until the budget cut them).
+ */
+export const repeatTestsArgs = (each) => ["--repeat-each", String(each), "--retries", "0", "--max-failures=1"];
+
+/** The margin on one timed run's time when fitting the repeats left into the time left. */
+export const REPEAT_FIT_MARGIN = 1.25;
+
+/**
+ * AFT-559: how many more times the flaky test runs after its first, timed run (`firstMs`), within
+ * the time left before the stop time (`leftMs`): at most the `asked` repeats left, each counted at
+ * `firstMs` × `REPEAT_FIT_MARGIN` (one after the other: a serial or heavy test gets no help from the
+ * workers). No stop time (`leftMs` null, a run by hand): every repeat asked.
+ */
+export function repeatsWithinTime({ asked, firstMs, leftMs }) {
+  const want = Math.max(0, Math.floor(asked));
+  if (leftMs === null || leftMs === undefined || !Number.isFinite(leftMs)) return want;
+  if (leftMs <= 0) return 0;
+  const per = Math.max(1, firstMs) * REPEAT_FIT_MARGIN;
+  return Math.min(want, Math.max(0, Math.floor(leftMs / per)));
+}
+
+const minutes = (ms) => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))} s` : `${Math.round(ms / 60_000)} min`);
+
+/** The report's note when the repeats were cut to the time left (null: every repeat asked ran). */
+export function repeatsCutNote({ name, asked, ran, firstMs }) {
+  if (ran >= asked) return null;
+  return `Ran ${name} ${ran} of the ${asked} times asked: one run took ${minutes(firstMs)}, and more would pass the run's time limit.`;
+}
 
 /** A requested path as a spec name of `e2e/` (`e2e/a.spec.ts`, `./e2e/a.spec.ts`, `a.spec.ts`). */
 const specNameOf = (path) => path.replace(/^\.\//, "").replace(/^e2e\//, "");

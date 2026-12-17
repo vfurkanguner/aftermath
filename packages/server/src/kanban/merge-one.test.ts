@@ -1247,7 +1247,8 @@ test("the checks' skipped tests reach the card when they pass; none is null", as
   expect(none).toEqual([null]);
 });
 
-test("a network blip is transient: the card waits (the sync cycle tries again), no streak, never stopped", async () => {
+// AFT-561: below `MERGE_RETRY_LIMIT` (merge-queue-stuck.test.ts covers the limit itself).
+test("a network blip is transient: the card waits (the sync cycle tries again), no harness streak, the error kept", async () => {
   const f = fixture();
   await approve(f);
   const recorded: HarnessFailure[] = [];
@@ -1260,7 +1261,7 @@ test("a network blip is transient: the card waits (the sync cycle tries again), 
         return { stopped: true, harnessCardId: "x", message: "" };
       }),
   });
-  const reason = "npx vp test run: the network failed";
+  const reason = "npx vp test run: the network failed (Error: getaddrinfo ENOTFOUND registry.npmjs.org)";
   expect(await run(deps, f.card.id)).toEqual({ kind: "waiting", reason });
   f.card.mergeState = "queued";
   expect(await run(deps, f.card.id)).toEqual({ kind: "waiting", reason });
@@ -1275,7 +1276,7 @@ test("a network blip is transient: the card waits (the sync cycle tries again), 
 
 /** `land` as the engine does it: Merge → Done; a merged landing needs `merged` and its sha. */
 const landing = (f: Fixture, calls: Array<{ id: string; how: string; state: MergeState | null; sha: string | null }>) =>
-  (id: string, how: "merged" | "nothing") =>
+  (id: string, how: "merged" | "nothing" | "already") =>
     Effect.sync(() => {
       calls.push({ id, how, state: f.card.mergeState, sha: f.card.mergedSha });
       if (f.card.column !== "merge") return false;

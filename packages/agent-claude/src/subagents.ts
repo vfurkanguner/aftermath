@@ -1,4 +1,4 @@
-import type { SubagentSignal } from "@aftermath/contracts";
+import type { BackgroundShellSignal, SubagentSignal } from "@aftermath/contracts";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 
 /*
@@ -93,6 +93,54 @@ export const subagentSignalOf = (msg: SDKMessage, tasks: TaskTracker): SubagentS
     default:
       return null;
   }
+};
+
+/**
+ * AFT-571: the session's background shells (`Bash` with `run_in_background`: task type
+ * `local_bash`, backgrounded), by task id. They keep the session's child alive like a background
+ * subagent, but never get a subagent line nor hold a turn.
+ */
+export type ShellTracker = Map<string, { readonly toolCallId: string; running: boolean }>;
+
+export const makeShellTracker = (): ShellTracker => new Map();
+
+/** The background shell signal one SDK frame carries, or null. Updates `shells`. */
+export const shellSignalOf = (msg: SDKMessage, shells: ShellTracker): BackgroundShellSignal | null => {
+  if (msg.type !== "system") return null;
+  if (msg.subtype === "task_started") {
+    if (msg.task_type !== "local_bash" || msg.is_backgrounded !== true || msg.ambient === true) return null;
+    const shell = { toolCallId: msg.tool_use_id ?? msg.task_id, running: true };
+    shells.set(msg.task_id, shell);
+    return { toolCallId: shell.toolCallId, taskId: msg.task_id, state: "running" };
+  }
+  if (msg.subtype === "task_updated") {
+    const shell = shells.get(msg.task_id);
+    if (shell === undefined || !shell.running || msg.patch.status === undefined) return null;
+    const ended = endedState(msg.patch.status, undefined);
+    if (ended === null) return null;
+    shell.running = false;
+    return { toolCallId: shell.toolCallId, taskId: msg.task_id, state: ended };
+  }
+  if (msg.subtype === "task_notification") {
+    const shell = shells.get(msg.task_id);
+    if (shell === undefined || !shell.running) return null;
+    const ended = endedState(msg.status, msg.reason);
+    if (ended === null) return null;
+    shell.running = false;
+    return {
+      toolCallId: shell.toolCallId,
+      taskId: msg.task_id,
+      state: ended,
+      ...(msg.output_file === "" ? {} : { outputFile: msg.output_file }),
+    };
+  }
+  return null;
+};
+
+/** Whether a background shell of the session is still running. */
+export const anyShellRunning = (shells: ShellTracker): boolean => {
+  for (const shell of shells.values()) if (shell.running) return true;
+  return false;
 };
 
 /** Whether any subagent of the session is still running. */
