@@ -137,6 +137,8 @@ import {
   applyInstructions,
   readInstructions,
   repeatArgs,
+  repeatsCutNote,
+  repeatsWithinTime,
   repeatTestsArgs,
   repeatTestsGrep,
   splitRepeatTests,
@@ -761,6 +763,9 @@ if (opts.mainCheck) {
   if (swept.length > 0) console.log(`board-e2e: removed ${swept.length} leftover main-check worktree(s): ${swept.join(", ")}`);
 }
 
+/** AFT-559: each step's time (`{ step, ms }`): a run cut by its budget names the one that used it. */
+const steps = [];
+const setupStartedAt = Date.now();
 // A fresh card worktree has no node_modules.
 if (!existsSync(join(root, "node_modules", ".bin", "playwright"))) {
   if ((await run("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"])) !== 0)
@@ -774,6 +779,7 @@ if (packagingBecause.length > 0) {
   console.log(`\n$ node scripts/check-packaging-externals.mjs${opts.build ? " --no-build" : ""}`);
   checks.push(packagingResult(runPackagingCheck({ root, built: opts.build })));
 }
+steps.push({ step: "install and build", ms: Date.now() - setupStartedAt });
 const smokeRuns = [];
 const outsideStartedAt = Date.now();
 /** Whether the suite runs in a sandbox: asked once, and only when a check failed. */
@@ -793,6 +799,7 @@ for (const { check } of outsideChecks) {
   }
 }
 const outsideChecksMs = outsideChecks.length > 0 ? Date.now() - outsideStartedAt : 0;
+if (outsideChecks.length > 0) steps.push({ step: "the checks beside the suite", ms: outsideChecksMs });
 // The suite's leftovers test (e2e/board-outside-checks.spec.ts) looks at these runs' names only.
 if (smokeRuns.length > 0) process.env[SMOKE_RUNS_ENV] = smokeRuns.join(",");
 // Its iPhone build test runs only when this change called for the iPhone check.
@@ -883,6 +890,7 @@ if (selection.run.length > 0) {
     {},
     stopEnv,
   );
+  steps.push({ step: `the selected tests (${testCount(selection)})`, ms: Date.now() - suiteStartedAt });
   lanes = readLaneReports(jsonDir);
   // The lanes e2e/run.mjs did not start past the stop time (its lanes.json, written by this run).
   budgetSkipped = stopAt === null ? [] : budgetSkippedLanes(readRunLanes(suiteStartedAt));
@@ -900,19 +908,40 @@ if (repeated !== null) {
       mkdir: (dir) => mkdirSync(dir, { recursive: true }),
     });
   }
-  const repeatDir = join(jsonDir, "repeat");
-  const repeatStartedAt = Date.now();
-  const repeatExit = await runSuite(
-    [...new Set(repeated.tests.map((t) => t.spec))],
-    repeatTestsGrep(repeated.tests),
-    repeatDir,
-    {},
-    stopEnv,
-    { extraArgs: repeatTestsArgs(repeated.each), invert: null },
-  );
+  const repeatSpecs = [...new Set(repeated.tests.map((t) => t.spec))];
+  const repeatGrep = repeatTestsGrep(repeated.tests);
+  const repeatName = repeated.tests.map((t) => `${t.spec} › ${t.title}`).join("; ");
+  /** One Playwright run of the flaky test, `each` times (stopped at its first failure): its exit. */
+  const repeatRun = async (dir, each, label) => {
+    const startedAt = Date.now();
+    const exit = await runSuite(repeatSpecs, repeatGrep, dir, {}, stopEnv, { extraArgs: repeatTestsArgs(each), invert: null });
+    steps.push({ step: label, ms: Date.now() - startedAt });
+    lanes = [...lanes, ...readLaneReports(dir).map((l) => ({ ...l, lane: `${l.lane} (flaky test repeated)` }))];
+    if (stopAt !== null) budgetSkipped = [...budgetSkipped, ...budgetSkippedLanes(readRunLanes(startedAt))];
+    return exit;
+  };
+  // AFT-559: with a stop time, the test runs once first, timed; then only as many more times as fit
+  // before the stop time (a 30-min test's 20 repeats never fit, and the run always ran out of time).
+  // A failed or cut first run decides: nothing more runs.
+  const timed = stopAt !== null && repeated.each > 1;
+  const firstEach = timed ? 1 : repeated.each;
+  const firstStartedAt = Date.now();
+  let repeatExit = await repeatRun(join(jsonDir, "repeat"), firstEach, timed ? `${repeatName} once (timed)` : `${repeatName} ×${firstEach}`);
+  const firstMs = Date.now() - firstStartedAt;
+  let ran = firstEach;
+  if (timed && repeatExit === 0 && !budgetStopped(lanes) && budgetSkipped.length === 0) {
+    const more = repeatsWithinTime({ asked: repeated.each - 1, firstMs, leftMs: stopAt - Date.now() });
+    if (more > 0) {
+      repeatExit = await repeatRun(join(jsonDir, "repeat-more"), more, `${repeatName} ×${more} more`);
+      ran += more;
+    }
+    const cut = repeatsCutNote({ name: repeatName, asked: repeated.each, ran, firstMs });
+    if (cut !== null) {
+      notes.push(cut);
+      console.log(`board-e2e: ${cut}`);
+    }
+  }
   if (runExit === 0) runExit = repeatExit;
-  lanes = [...lanes, ...readLaneReports(repeatDir).map((l) => ({ ...l, lane: `${l.lane} (flaky test repeated)` }))];
-  if (stopAt !== null) budgetSkipped = [...budgetSkipped, ...budgetSkippedLanes(readRunLanes(repeatStartedAt))];
 }
 const budgetCut = stopAt !== null && (budgetStopped(lanes) || budgetSkipped.length > 0);
 let doc;
@@ -929,7 +958,7 @@ try {
 // report it has, marked incomplete. No main check (there is no time for it, and an incomplete run
 // is the harness's, not the card's).
 if (budgetCut) {
-  doc = markIncomplete(doc, lanes, budgetSkipped);
+  doc = markIncomplete(doc, lanes, budgetSkipped, steps);
   writeFileSync(join(output, "report.json"), `${JSON.stringify(doc, null, 2)}\n`);
   writeFileSync(join(output, "report.html"), toHtml(doc, { selected: selection.run }));
   const { summary } = doc.run;
