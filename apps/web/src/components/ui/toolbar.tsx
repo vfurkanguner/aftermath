@@ -3,6 +3,7 @@ import { Toolbar as ToolbarPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "./dropdown-menu";
 import { Icon } from "./icon";
+import { enterRovingGroup } from "./roving-entry";
 
 /*
  * A row of actions over a panel or list: a start group and an end group, 8 px between items.
@@ -10,11 +11,15 @@ import { Icon } from "./icon";
  * Actions that do not fit go in `ToolbarOverflow` (a "More" menu at the end), not in a second row.
  */
 
-function Toolbar({ className, ...props }: React.ComponentProps<typeof ToolbarPrimitive.Root>) {
+function Toolbar({ className, onFocus, ...props }: React.ComponentProps<typeof ToolbarPrimitive.Root>) {
   return (
     <ToolbarPrimitive.Root
       data-slot="toolbar"
       className={cn("flex h-10 min-w-0 shrink-0 items-center gap-2 px-2", className)}
+      onFocus={(e) => {
+        onFocus?.(e);
+        enterRovingGroup(e);
+      }}
       {...props}
     />
   );

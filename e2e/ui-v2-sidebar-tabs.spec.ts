@@ -9,6 +9,8 @@
 //    chosen survives a relaunch. Screenshots of both tabs in the dark theme (Graphite, the one the
 //    owner's reference `owner-refs/2026-12-15-sidebar-recents-projects-tabs.png` shows), and of
 //    Projects after the relaunch.
+//    AFT-577 (UI audit): exactly one landmark named "Projects" (the rail's), and a Tab into the tab
+//    list after a stray mouse-down in it lands on the chosen tab, never on the bare list (no ring).
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent.
 import { randomUUID } from "node:crypto";
@@ -149,5 +151,36 @@ test("sidebar-tabs-recents-and-projects", async () => {
   await again.page.keyboard.press("ArrowLeft");
   await expect(again.page.getByTestId("sidebar-tabs")).toHaveAttribute("data-tab", "recents");
   await expect(again.page.locator(`[data-testid="thread-row"][data-thread-id="${failed}"]`)).toBeVisible();
+
+  // AFT-577 (UI audit, axe landmark-unique): one landmark named "Projects", the rail; the Projects
+  // tab's section names none of its own.
+  await showSidebarTab(again.page, "projects");
+  const projectsLandmarks = await again.page.evaluate(() =>
+    Array.from(document.querySelectorAll<HTMLElement>('nav, aside, section, [role="region"], [role="navigation"], [role="complementary"]')).filter(
+      (el) => el.getAttribute("aria-label") === "Projects" && el.getClientRects().length > 0,
+    ).length,
+  );
+  expect.soft(projectsLandmarks, "landmarks named Projects").toBe(1);
+
+  // AFT-577 (UI audit, focus-invisible): a mouse-down in the tab list whose focus never reached a tab
+  // left Radix thinking the next focus was a click, and Tab then stopped on the bare list (no ring).
+  // Tabbing in now lands on the chosen tab. A stop placed just before the list (the walk from the
+  // top of the window passes the rail's every tile first) is where the Tab starts.
+  const list = again.page.locator('[data-testid="sidebar-tabs"] [role="tablist"]');
+  await list.dispatchEvent("mousedown", { button: 0 });
+  await list.evaluate((el) => {
+    const before = document.createElement("button");
+    before.dataset.testid = "aft577-before-tabs";
+    before.textContent = "before";
+    el.before(before);
+    before.focus();
+  });
+  await again.page.keyboard.press("Tab");
+  const reached = await again.page.evaluate(() => {
+    const el = document.activeElement;
+    document.querySelector('[data-testid="aft577-before-tabs"]')?.remove();
+    return { role: el?.getAttribute("role") ?? el?.tagName ?? null, testId: el?.getAttribute("data-testid") ?? null };
+  });
+  expect(reached, "where Tab lands in the tab list").toEqual({ role: "tab", testId: "sidebar-tab-projects" });
   evidence("sidebar-tabs-recents-and-projects", { pinned, failed, projects: Object.keys(seed.projectIds).length, rememberedAcrossRelaunch: true });
 });

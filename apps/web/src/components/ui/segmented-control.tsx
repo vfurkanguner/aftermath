@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Tabs as TabsPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
+import { enterRovingGroup } from "./roving-entry";
 
 /*
  * Two looks of one control: a row of options on a sunken track, the chosen one raised.
@@ -133,6 +134,7 @@ type TabsVariant = "segmented" | "underline";
 function TabsList({
   className,
   variant = "segmented",
+  onFocus,
   ...props
 }: React.ComponentProps<typeof TabsPrimitive.List> & { readonly variant?: TabsVariant }) {
   return (
@@ -140,6 +142,10 @@ function TabsList({
       data-slot="tabs-list"
       data-variant={variant}
       className={cn(variant === "underline" ? LINE_TRACK : TRACK, className)}
+      onFocus={(e) => {
+        onFocus?.(e);
+        enterRovingGroup(e);
+      }}
       {...props}
     />
   );

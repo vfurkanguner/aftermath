@@ -1489,8 +1489,9 @@ export function Sidebar({ app }: { app: AppInfoState }) {
               className="mt-0 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
             >
               <ThreadListScroller testId="sidebar-projects-list">
-                {/* One accordion per board of the workspace, "+" adds one. */}
-                <section data-testid="sidebar-projects" aria-label="Projects" className="flex flex-col gap-0.5">
+                {/* One accordion per board of the workspace, "+" adds one. No landmark name of its
+                    own: the rail is the "Projects" landmark (axe landmark-unique, AFT-577). */}
+                <section data-testid="sidebar-projects" className="flex flex-col gap-0.5">
                   <PanelSection title="Projects" testId="sidebar-projects-header">
                     <AddProjectButton />
                   </PanelSection>
