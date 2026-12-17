@@ -179,7 +179,7 @@ import {
 import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { makeCardThreadSync } from "./card-threads.js";
 import { readDiffGates, withoutAcceptedRuleFiles } from "./diff-gates.js";
-import { mergeButtonRefusal, parseMergeAuto, type RevertResult, type SendBack } from "./merge-queue.js";
+import { type CloseMergedResult, mergeButtonRefusal, parseMergeAuto, type RevertResult, type SendBack } from "./merge-queue.js";
 import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
 import { loginPathReady } from "../login-path.js";
 import {
@@ -426,6 +426,7 @@ import {
   suiteHarnessFailure,
   syncWorktreeModules,
 } from "./worktree-modules.js";
+import { runWorktreeSetup, worktreeSetupHarnessFailure } from "./worktree-setup.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
 import { autoQuarantineJson, flakyFixTests, mainQuarantineWrite, withoutFixedBy } from "./flaky-quarantine.js";
 import * as TestQuarantine from "../db/test-quarantine.js";
@@ -1051,7 +1052,21 @@ export interface MergeHooks {
   readonly kick: (projectId: string, retryWaiting: boolean) => Effect.Effect<void>;
   /** §3: the owner's Revert (`MergeQueue.revert`). */
   readonly revert: (cardId: string, reason: string) => Effect.Effect<RevertResult>;
+  /** AFT-561: the owner's "Mark merged and close" (`MergeQueue.closeMerged`). Absent (tests): refused. */
+  readonly closeMerged?: (cardId: string) => Effect.Effect<CloseMergedResult>;
 }
+
+/**
+ * AFT-561: a move of a card in Merge to Done that is not the owner's (or the queue is off): only
+ * the queue moves it on, once its branch is on the base. What to do instead.
+ */
+export const MERGE_TO_DONE_REFUSED_COPY =
+  "The card is in the merge queue: it moves to Done only once its branch is on the base. " +
+  "To take it out, move it to Code Review or Backlog (\"Remove from merge queue\"); if its branch is already on the base, " +
+  "the owner can \"Mark merged and close\" (move it to Done from the owner's chat, or the card's menu).";
+
+/** AFT-561: the owner's "Mark merged and close" was refused: why, and what to do instead. */
+export const closeMergedRefusedCopy = (reason: string): string => `Not closed as merged: ${reason}.`;
 
 export interface KanbanEngineShape {
   /** Runs `effect` under the project's card lock (every card mutation of that project). */
@@ -1613,7 +1628,7 @@ export const placeHeadedDone = (
  * lock. Returns whether it moved. Room left for C3's later post-merge step ("watch main, auto-revert
  * on red"): it would follow this landing, on Done cards, and leave Done by `parkRevertedWrite`.
  */
-export const landMergedWrite = (cardId: string, how: "merged" | "nothing") =>
+export const landMergedWrite = (cardId: string, how: "merged" | "nothing" | "already") =>
   Effect.gen(function* () {
     const found = yield* Cards.get(cardId);
     if (Option.isNone(found) || found.value.column !== "merge") return false;
@@ -1623,6 +1638,13 @@ export const landMergedWrite = (cardId: string, how: "merged" | "nothing") =>
     if (how === "nothing") {
       yield* Cards.clearMerge(card.id);
       yield* CardActivity.add(card.id, NOTHING_TO_MERGE_LINE);
+    }
+    // AFT-561: its branch was already on the base (merged by other means). The queue made no merge
+    // commit, so no merge state is kept (as `alreadyOnMainWrite`): Revert, which undoes a queue
+    // merge commit with `-m 1`, is never offered for it. Its earlier flag (a failed merge) goes too.
+    if (how === "already") {
+      yield* Cards.clearMerge(card.id);
+      if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
     }
     return true;
   });
@@ -4654,6 +4676,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             return;
           }
           if (!stillStarting(run)) return;
+          // AFT-564: the project's worktree setup command, once, in a tree still at its base (an
+          // implement, fix or test run; a review reviews what the worktree has). A failure stops the
+          // run as a harness error with the command's output: never a turn on a half-built tree.
+          if (run.kind !== "review") {
+            const command = (yield* readTestSettings(run.projectId).pipe(
+              withDb,
+              Effect.map((s) => s.worktreeSetup),
+              Effect.catch(() => Effect.succeed("")),
+            )).trim();
+            if (command !== "") {
+              const setup = yield* runWorktreeSetup({ worktree: worktree.path, command, baseSha: worktree.baseSha });
+              yield* logRun(run.id, `worktree-setup:${setup.kind}`);
+              const setupFailure = worktreeSetupHarnessFailure(setup);
+              if (setupFailure !== null) {
+                yield* failRunOnModules(run, setupFailure.detail, setupFailure);
+                yield* promote;
+                return;
+              }
+              if (!stillStarting(run)) return;
+            }
+          }
         }
         /** Review convergence: the last `changes` verdict this review checks first (set below). */
         let anchor: ReviewAnchor | null = null;
@@ -5266,10 +5309,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       // until the move ends, and a committed move deletes the card under it.
       const moveFrozen = yield* ThreadMoves.frozenThreadIds().pipe(withDb);
       for (const project of projects) {
-        if (!(yield* autoPullOf(project.id))) {
-          if (todoWaiting.delete(project.id)) yield* changed(project.id);
-          continue;
-        }
+        const autoPull = yield* autoPullOf(project.id);
         const cards = yield* Cards.listByProject(project.id).pipe(withDb);
         // 2026-12-08: a follow-up card is never auto-pulled (the weekly batch collects it), even
         // when the owner moved it into To do; the weekly card (`follow-up-batch`) is.
@@ -5279,7 +5319,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             !heldFromDispatch.has(c.id) &&
             (c.threadId === null || !moveFrozen.has(c.threadId)),
         );
-        if (todo.length === 0) {
+        // AFT-564: auto-pull off, the pass still reads the dependencies of Todo cards that have
+        // some, so the board can say which are ready ("Ready, auto-pull is off: start"); it never
+        // starts them (`pickNext` skips a project with auto-pull off).
+        if (todo.length === 0 || (!autoPull && !todo.some((c) => c.dependsOn.length > 0))) {
           if (todoWaiting.delete(project.id)) yield* changed(project.id);
           continue;
         }
@@ -5288,11 +5331,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (c.column === "done") doneCards.add(c.id);
         }
         if (todo.some((c) => c.dependsOn.length > 0)) {
-          const key = reachabilityKey(todo, cards);
+          const key = `${autoPull ? "on" : "off"}|${reachabilityKey(todo, cards)}`;
           const last = lastRefresh.get(project.id);
           if (refreshDue(last, key, nowMs)) {
             // A failed git call is not stamped: the next dispatch retries it.
-            if (yield* reachability.refresh(project.id)) lastRefresh.set(project.id, { atMs: nowMs, key });
+            if (yield* reachability.refresh(project.id, { whenOff: !autoPull })) lastRefresh.set(project.id, { atMs: nowMs, key });
             else lastRefresh.delete(project.id);
           }
         }
@@ -5315,11 +5358,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             waitingSinceMs: since.get(c.id) ?? null,
           });
         }
-        inputs.push({ id: project.id, autoPull: true, lastDispatchedAt: lastDispatchedAt.get(project.id) ?? null, todo: entries });
+        inputs.push({ id: project.id, autoPull, lastDispatchedAt: lastDispatchedAt.get(project.id) ?? null, todo: entries });
       }
       // Card fields: what aging raised, for the board (only a change is signalled).
       const aged = new Map<string, CardPriority>();
       for (const project of inputs) {
+        // Aging raises only what the dispatcher picks from (an auto-pull project's To do).
+        if (!project.autoPull) continue;
         for (const t of project.todo) {
           const p = pickPriority(t, nowMs);
           if (p !== (t.priority ?? DEFAULT_CARD_PRIORITY)) aged.set(t.id, p);
@@ -5407,7 +5452,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         );
         autoPullCache.set(projectId, on);
         yield* changed(projectId);
-        if (on) yield* requestDispatch();
+        // Off too (AFT-564): the pass works out which Todo cards are ready while auto-pull is off.
+        yield* requestDispatch();
       });
 
     /** The undo window closed: start (a reserved slot, idle thread) or queue. */
@@ -6096,6 +6142,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // A merged card (on main) moved to Merge or Done lands in Done: never stuck in Merge.
         const mergeInUse = yield* mergeColumnInUse(first.projectId, mergeHooks !== null).pipe(withDb);
         const toColumn = landingColumn(asked, mergeInUse, first.column, first.mergeState === "merged");
+        // AFT-561: an agent's move of a card in Merge to Done (which lands back in Merge) was
+        // refused as "already in Merge", leaving the owner no way out. For the owner's own chat it
+        // is "Mark merged and close" (only when the branch is on its base); anyone else is told
+        // what to do instead. Moving it to Code Review or Backlog takes it out of the queue.
+        if (agent !== undefined && first.column === "merge" && asked === "done" && toColumn === "merge" && agent.expectFrom === "merge") {
+          const close = mergeHooks?.closeMerged;
+          if (agent.forOwner !== true || close === undefined) {
+            return yield* Effect.fail(new AgentMoveRefused({ message: MERGE_TO_DONE_REFUSED_COPY }));
+          }
+          const closed = yield* close(cardId);
+          if (closed.kind === "refused") return yield* Effect.fail(new AgentMoveRefused({ message: closeMergedRefusedCopy(closed.reason) }));
+          return null;
+        }
         /** Merge or Done: the agent's work is handed in (its chats end, its work is committed). */
         const handedIn = (c: BoardColumn) => c === "merge" || c === "done";
         /** The column the card left, as read under the project lock. */
@@ -6220,7 +6279,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               }
               if (toColumn === from) {
                 return yield* Effect.fail(
-                  new AgentMoveRefused({ message: `The card is already in ${BOARD_COLUMN_LABELS[from]}.` }),
+                  new AgentMoveRefused({
+                    message: from === "merge" ? MERGE_TO_DONE_REFUSED_COPY : `The card is already in ${BOARD_COLUMN_LABELS[from]}.`,
+                  }),
                 );
               }
               // 2026-12-07: a card the owner cancelled waits for the owner's own move.

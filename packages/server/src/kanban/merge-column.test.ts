@@ -267,10 +267,11 @@ describe("revert", () => {
   });
 });
 
-describe("dependencies: met only in Done", () => {
+describe("dependencies: met in Done, or in Merge once merged (AFT-564)", () => {
   const reachable = { worktree: { branch: "b", baseSha: "a".repeat(40) }, state: "reachable" as const };
-  test("a dependency in Merge is not met, even reachable; in Done it is", () => {
-    expect(dependencySatisfied({ column: "merge", ...reachable }, true)).toBe(false);
+  test("a dependency in Merge is met once its code is reachable (merged); not before; in Done it is", () => {
+    expect(dependencySatisfied({ column: "merge", ...reachable }, true)).toBe(true);
+    expect(dependencySatisfied({ column: "merge", worktree: reachable.worktree, state: "unreachable" }, true)).toBe(false);
     expect(dependencySatisfied({ column: "done", ...reachable }, true)).toBe(true);
   });
   test("the reachability check stays as a safety net: Done but unreachable is not met", () => {

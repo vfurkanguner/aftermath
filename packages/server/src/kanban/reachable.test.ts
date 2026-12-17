@@ -33,6 +33,17 @@ describe("dependencySatisfied", () => {
   test("In progress + reachable → false", () => {
     expect(dependencySatisfied({ column: "in_progress", worktree: wt, state: "reachable" }, false)).toBe(false);
   });
+  // AFT-564: a dependency whose code merged while the card still sits in Merge is met.
+  test("Merge + reachable (merged, not closed) → true", () => {
+    expect(dependencySatisfied({ column: "merge", worktree: wt, state: "reachable" }, false)).toBe(true);
+    expect(dependencySatisfied({ column: "merge", worktree: wt, state: "reachable" }, true)).toBe(true);
+  });
+  test("Merge + anything else (not merged yet, branch gone, no worktree, unknown) → false", () => {
+    for (const state of ["unreachable", "no-commits", "gone", null] as const) {
+      expect(dependencySatisfied({ column: "merge", worktree: wt, state }, false)).toBe(false);
+    }
+    expect(dependencySatisfied({ column: "merge", worktree: null, state: null }, false)).toBe(false);
+  });
 });
 
 describe("Reachability", () => {
@@ -169,6 +180,37 @@ describe("Reachability", () => {
     // A later refresh still lands.
     done = true;
     await Effect.runPromise(reach.refresh("p"));
+    expect(reach.satisfied("b", "a")).toBe(true);
+  });
+
+  // AFT-564: the dependency's code is on main (merged) but its card still sits in Merge.
+  test("a dependency in Merge whose branch is merged unblocks its dependent; one not merged does not", async () => {
+    const { reach, calls } = setup({
+      cards: () =>
+        Effect.succeed([
+          { id: "a", column: "merge", dependsOn: [] },
+          { id: "e", column: "merge", dependsOn: [] },
+          { id: "b", column: "todo", dependsOn: ["a"] },
+          { id: "d", column: "todo", dependsOn: ["e"] },
+        ]),
+      branchState: (_root, branch, _base, into) =>
+        Effect.sync(() => {
+          calls.push({ branch, into });
+          return branch === "aftermath/a" ? "reachable" : "unreachable";
+        }),
+    });
+    await Effect.runPromise(reach.refresh("p"));
+    expect(reach.satisfied("b", "a")).toBe(true);
+    expect(reach.satisfied("d", "e")).toBe(false);
+    expect(calls).toContainEqual({ branch: "aftermath/a", into: "HEAD" });
+  });
+
+  test("auto-pull off: a refresh `whenOff` still computes the answers (for the board's ready hint)", async () => {
+    const { reach, calls } = setup({ autoPull: () => Effect.succeed(false) });
+    await Effect.runPromise(reach.refresh("p"));
+    expect(reach.satisfied("b", "a")).toBe(false);
+    expect(calls).toEqual([]);
+    await Effect.runPromise(reach.refresh("p", { whenOff: true }));
     expect(reach.satisfied("b", "a")).toBe(true);
   });
 

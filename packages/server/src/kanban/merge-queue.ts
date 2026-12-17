@@ -581,7 +581,7 @@ export interface MergeDeps {
    * commits beyond the base, not a git checkout). Called under `withProject` (it must not take it).
    * Absent (older tests): the card stays where it is.
    */
-  readonly land?: (cardId: string, how: "merged" | "nothing") => Effect.Effect<boolean>;
+  readonly land?: (cardId: string, how: "merged" | "nothing" | "already") => Effect.Effect<boolean>;
   /** The board changed (badges). */
   readonly changed: (projectId: string) => Effect.Effect<void>;
   /** TEST seam: runs between the checks and the move (outside every lock). */
@@ -617,10 +617,22 @@ export interface MergeDeps {
    * before): its activity and its Metrics stall. Called under `withProject`. Absent: nothing more.
    */
   readonly held?: (cardId: string, why: string, mainSha: string) => Effect.Effect<void>;
+  /**
+   * AFT-561: before every merge attempt, the project's base fetched and fast-forwarded (the git
+   * sync's own step, `syncBeforeMerge`: a sync already in flight is waited for; only a clean
+   * checkout on its upstream branch with `git.sync` on moves, otherwise the base is fetched but the
+   * local branch is used as it is; a project with no remote is skipped quietly). Never fails.
+   * Absent (tests): the local branch as it is.
+   */
+  readonly syncBase?: (projectId: string) => Effect.Effect<void>;
+  /** AFT-561: a line on the card's activity. Absent (tests): none. */
+  readonly activity?: (cardId: string, line: string) => Effect.Effect<void>;
 }
 
 export type MergeResult =
   | { readonly kind: "merged"; readonly sha: string }
+  /** AFT-561: the card's head was already on its base: marked merged and moved to Done, no merge made. */
+  | { readonly kind: "already-merged"; readonly sha: string; readonly base: string }
   | { readonly kind: "waiting"; readonly reason: string }
   | { readonly kind: "refused"; readonly reason: string }
   | { readonly kind: "failed"; readonly reason: string }
@@ -634,16 +646,170 @@ export type MergeResult =
 const inQueueState = (s: MergeState | null) => s !== null && inQueue.has(s);
 
 /**
- * C3 §2: merges one card. Pins the card's head `H` (under `withProject`), merges `H` (never the
+ * AFT-561: the sha of the card's base branch as it is now (`refs/heads/<base>`, local only: a
+ * remote-tracking ref is writable by a sandboxed card turn, so it never proves a merge), or null.
+ */
+export const currentBaseSha = (git: HarnessGit, baseRef: string | null): Effect.Effect<string | null> =>
+  baseRef === null || baseRef === ""
+    ? Effect.succeed(null)
+    : git.run(git.realRoot, ["rev-parse", "--verify", "-q", `refs/heads/${branchName(baseRef)}^{commit}`], { readOnly: true }).pipe(
+        Effect.map((out) => {
+          const sha = out.trim();
+          return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha) ? sha : null;
+        }),
+        Effect.orElseSucceed(() => null),
+      );
+
+/** AFT-561: the activity line of a card whose branch was already on its base. */
+export const alreadyMergedLine = (base: string): string => `Already on ${base}: closed as merged, no merge made`;
+
+/** AFT-561: a waiting merge the queue retries on its own gives up after this many attempts in a row… */
+export const MERGE_RETRY_LIMIT = 3;
+/** …or once the first of them is this old. */
+export const MERGE_RETRY_MAX_MS = 30 * 60_000;
+/** Per card: the retried waits in a row, and when the first one was (epoch ms). */
+const retryStreaks = new Map<string, { readonly count: number; readonly since: number }>();
+/** TEST seam: forgets every retry streak. */
+export const clearMergeRetryStreaks = () => retryStreaks.clear();
+
+/** AFT-561: the network failing a merge check (its line of output kept as the last error). */
+const networkWaitReason = (label: string, detail: string) => `${label}: ${HARNESS_REASON_COPY.network} (${detail})`;
+
+/**
+ * AFT-561: a `waiting` reason the queue retries by itself, with no one told (git busy or failing,
+ * git failing to merge the target into the card, the network failing a check): counted toward
+ * `MERGE_RETRY_LIMIT`. Not the card's own live run, nor a red-main hold, nor what already waits
+ * for the owner (local changes, the checkout on another branch).
+ */
+export const retriedMergeWait = (reason: string): boolean =>
+  (transientMergeWait(reason) && reason !== RUN_LIVE_REASON && heldAtSha(reason) === null) ||
+  reason.startsWith("git failed (") ||
+  reason.includes(`: ${HARNESS_REASON_COPY.network}`);
+
+/** AFT-561: the reason a card stops with once its retries ran out: the last error and what to do. */
+export const mergeRetryLimitReason = (last: string, attempts: number, ms: number): string =>
+  `${attempts} merge attempts failed over ${Math.max(1, Math.round(ms / 60_000))} min (last: ${last}). ` +
+  "Check the network and git in the project's checkout, then press Merge again, or move the card to Code Review or Backlog to take it out of the queue";
+
+/**
+ * C3 §2: merges one card (`mergeAttempt`). AFT-561: a wait the queue retries silently
+ * (`retriedMergeWait`) counts toward a streak; at `MERGE_RETRY_LIMIT` attempts in a row, or
+ * `MERGE_RETRY_MAX_MS` after the first, the card stops (`failed`, an attention) with the last
+ * error and what to do: it needs the owner. Any other outcome ends the streak.
+ */
+export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResult> =>
+  Effect.gen(function* () {
+    const result = yield* mergeAttempt(deps, cardId);
+    if (result.kind !== "waiting" || !retriedMergeWait(result.reason)) {
+      retryStreaks.delete(cardId);
+      return result;
+    }
+    const now = Date.now();
+    const prev = retryStreaks.get(cardId);
+    const streak = { count: (prev?.count ?? 0) + 1, since: prev?.since ?? now };
+    if (streak.count < MERGE_RETRY_LIMIT && now - streak.since < MERGE_RETRY_MAX_MS) {
+      retryStreaks.set(cardId, streak);
+      return result;
+    }
+    retryStreaks.delete(cardId);
+    const card = yield* deps.card(cardId);
+    if (card === null) return result;
+    const reason = mergeRetryLimitReason(result.reason, streak.count, now - streak.since);
+    const stopped = yield* deps.withProject(
+      card.projectId,
+      Effect.gen(function* () {
+        const still = yield* deps.card(cardId);
+        if (still === null || still.column !== MERGE_COLUMN || still.mergeState !== "waiting") return false;
+        yield* deps.refuse(cardId, reason);
+        return true;
+      }),
+    );
+    if (!stopped) return result;
+    yield* deps.changed(card.projectId);
+    return { kind: "failed", reason } as const;
+  });
+
+/**
+ * AFT-561: closes a card whose branch is already on its base: `merged` (its head as the merged
+ * sha), into Done, then the cleanup (`merged`). Under `withProject`, the card still in Merge; the
+ * cleanup is the caller's, after the lock. Null when its head is not on the base.
+ */
+const closeIfOnBase = (
+  deps: Pick<MergeDeps, "setMerge" | "land" | "activity">,
+  git: HarnessGit,
+  cardId: string,
+  worktree: NonNullable<MergeCard["worktree"]>,
+  head: string,
+) =>
+  Effect.gen(function* () {
+    const base = yield* currentBaseSha(git, worktree.baseRef);
+    if (base === null || !(yield* isAncestor(git, head, base).pipe(Effect.orElseSucceed(() => false)))) return null;
+    const name = branchName(worktree.baseRef ?? "");
+    // No `merged` state with a merged sha: the queue made no merge commit, and Revert (`-m 1` on
+    // that sha) would undo the wrong side of the card's own head, a `--no-ff` merge of main into
+    // the card after an update from main. Into Done with its merge state cleared (`already`).
+    if (deps.land !== undefined) yield* deps.land(cardId, "already");
+    else yield* deps.setMerge(cardId, { state: "merged", reason: null });
+    if (deps.activity !== undefined) yield* deps.activity(cardId, alreadyMergedLine(name));
+    return name;
+  });
+
+export type CloseMergedResult = { readonly kind: "closed"; readonly base: string } | { readonly kind: "refused"; readonly reason: string };
+
+/** AFT-561: why "Mark merged and close" did nothing, for the owner (with what to do instead). */
+export const notOnBaseReason = (base: string): string =>
+  `its branch is not on ${base} yet. Let the merge queue merge it (Merge again), or move it to Code Review or Backlog to take it out of the queue`;
+
+/**
+ * AFT-561: the owner's "Mark merged and close" of a card in Merge: allowed only when the card's
+ * branch head is an ancestor of its base (fetched and fast-forwarded first). Then it is `merged`
+ * and goes to Done, its worktree and branch removed, as if the queue had merged it.
+ */
+export const closeMerged = (deps: MergeDeps, cardId: string): Effect.Effect<CloseMergedResult> =>
+  Effect.gen(function* () {
+    const refused = (reason: string) => ({ kind: "refused", reason }) as CloseMergedResult;
+    const first = yield* deps.card(cardId);
+    if (first === null) return refused("card gone");
+    if (first.column !== MERGE_COLUMN) return refused("the card is not in Merge");
+    if (first.mergeState === "merging") return refused("the merge queue is merging it right now: wait for it to finish");
+    const root = yield* deps.root(first.projectId);
+    const git = root === null ? null : Option.getOrNull(yield* harnessGit(root).pipe(Effect.option));
+    if (git === null) return refused("the project is not a git checkout");
+    if (deps.syncBase !== undefined) yield* deps.syncBase(first.projectId);
+    const result = yield* deps.withProject(
+      first.projectId,
+      Effect.gen(function* () {
+        const card = yield* deps.card(cardId);
+        if (card === null || card.column !== MERGE_COLUMN) return refused("the card is not in Merge");
+        if (card.mergeState === "merging") return refused("the merge queue is merging it right now: wait for it to finish");
+        const w = card.worktree;
+        if (w === null) return refused(`${WORKTREE_GONE_REASON}: its branch cannot be checked. Move it to Backlog instead`);
+        const facts = Option.getOrNull(yield* cardTreeFacts(git, w.path, w.baseSha).pipe(Effect.option));
+        if (facts === null) return refused("the card's worktree could not be read");
+        const base = yield* closeIfOnBase(deps, git, cardId, w, facts.head);
+        return base === null ? refused(notOnBaseReason(branchName(w.baseRef ?? "its base"))) : ({ kind: "closed", base } as CloseMergedResult);
+      }),
+    );
+    yield* deps.changed(first.projectId);
+    if (result.kind === "closed") yield* deps.merged(cardId);
+    return result;
+  });
+
+/**
+ * C3 §2: one merge attempt. Pins the card's head `H` (under `withProject`), merges `H` (never the
  * branch name) with the target `M` in core, verifies the exact merge commit `S` with the checks in
  * the merge worktree, then (under `withProject` → `withGit`, everything re-checked) moves the
  * checkout's branch only by `git merge --ff-only S`, logged first as `merge:<cardId>`.
+ * AFT-561: the base is fetched and fast-forwarded first (`syncBase`), and a card whose head is
+ * already on its base is closed as merged without a merge.
  */
-export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResult> =>
+const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResult> =>
   Effect.gen(function* () {
     const first = yield* deps.card(cardId);
     if (first === null) return { kind: "skipped", reason: "card gone" } as const;
     const projectId = first.projectId;
+    // AFT-561: never merge onto a stale base: fetch and fast-forward it first.
+    if (deps.syncBase !== undefined) yield* deps.syncBase(projectId);
     const root = yield* deps.root(projectId);
     const git = root === null ? null : Option.getOrNull(yield* harnessGit(root).pipe(Effect.option));
     /** A state written only while the card is still in Merge and in the queue (a move out cleared it). */
@@ -686,7 +852,8 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
       | { readonly kind: "skip"; readonly reason: string }
       | { readonly kind: "nothing"; readonly reason: string }
       | { readonly kind: "refuse"; readonly reason: string }
-      | { readonly kind: "held"; readonly reason: string };
+      | { readonly kind: "held"; readonly reason: string }
+      | { readonly kind: "already"; readonly sha: string; readonly base: string };
     const pinned: Pinned = yield* deps.withProject(
       projectId,
       Effect.gen(function* () {
@@ -714,8 +881,16 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
             ? yield* refuse(WORKTREE_GONE_REASON)
             : yield* landNothing("the card has no worktree");
         }
-        const facts = Option.getOrNull(yield* cardTreeFacts(git, w.path, w.baseSha).pipe(Effect.option));
+        // AFT-561: `ahead` counts against the base as it is now (fetched just before), not the
+        // sha the card started from: a branch merged by other means (a pull request, by hand) is
+        // not ahead. One with commits of its own that is on the base is closed as merged.
+        const base = yield* currentBaseSha(git, w.baseRef);
+        const facts = Option.getOrNull(yield* cardTreeFacts(git, w.path, base ?? w.baseSha).pipe(Effect.option));
         if (facts === null) return yield* refuse("the card's worktree could not be read");
+        if (base !== null && facts.ahead <= 0 && facts.head !== w.baseSha) {
+          const on = yield* closeIfOnBase(deps, git, cardId, w, facts.head);
+          if (on !== null) return { kind: "already", sha: facts.head, base: on } as Pinned;
+        }
         const queuedBy = card.queuedBy ?? "pipeline";
         const covers =
           queuedBy === "owner"
@@ -733,6 +908,11 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
     if (pinned.kind === "refuse") return { kind: "refused", reason: pinned.reason } as const;
     if (pinned.kind === "nothing") return { kind: "nothing", reason: pinned.reason } as const;
     if (pinned.kind === "held") return { kind: "waiting", reason: pinned.reason } as const;
+    if (pinned.kind === "already") {
+      // After the locks, as after a merge: the worktree and branch go, dependents start.
+      yield* deps.merged(cardId);
+      return { kind: "already-merged", sha: pinned.sha, base: pinned.base } as const;
+    }
     const { card, worktree, head } = pinned;
     const waiting = (reason: string) => mark("waiting", reason).pipe(Effect.as({ kind: "waiting", reason } as MergeResult));
     const gitFailed = (step: string) => waiting(`git failed (${step})`);
@@ -1005,8 +1185,9 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
               if (red !== null) return yield* holdForMain(red);
               return yield* failCheck(check.label, checkFailedNote(check.label, outcome));
             }
-            // The network: no streak, no attention, never a stop; the sync cycle tries it again.
-            if (cls.origin === "transient") return yield* waiting(`${check.label}: ${HARNESS_REASON_COPY[cls.reason]}`);
+            // The network: no round, no harness streak; the sync cycle tries it again, and after
+            // `MERGE_RETRY_LIMIT` such waits in a row the card needs the owner (`mergeOne`).
+            if (cls.origin === "transient") return yield* waiting(networkWaitReason(check.label, cls.detail));
             return yield* harnessCheck({ origin: "harness", where: check.label, reason: cls.reason, detail: cls.detail, retried: true });
           }
           skips = mergeSandboxSkips(skips, outcome.skips ?? null);
@@ -1431,6 +1612,13 @@ export interface MergeQueue {
    * project (it waits for the merge in flight: they share the merge worktree).
    */
   readonly revert: (cardId: string, reason: string) => Effect.Effect<RevertResult>;
+  /**
+   * AFT-561: the owner's "Mark merged and close" (`closeMerged`), never alongside a merge of the
+   * same project.
+   */
+  readonly closeMerged: (cardId: string) => Effect.Effect<CloseMergedResult>;
+  /** AFT-561: the base sync before each merge attempt (`MergeDeps.syncBase`), set once git sync started. */
+  readonly setSyncBase: (sync: (projectId: string) => Effect.Effect<void>) => void;
   /** Boot: reconcile every project, then a full pass of each. */
   readonly start: Effect.Effect<void>;
   /** Release updates: a pass (or the boot reconcile) is running in some project. */
@@ -1439,7 +1627,12 @@ export interface MergeQueue {
 
 const log = (line: string) => Effect.logInfo(line);
 
-export const makeMergeQueue = (deps: MergeQueueDeps, scope: Scope.Scope): MergeQueue => {
+export const makeMergeQueue = (given: MergeQueueDeps, scope: Scope.Scope): MergeQueue => {
+  let syncBase = given.syncBase;
+  const deps: MergeQueueDeps = {
+    ...given,
+    syncBase: (projectId) => (syncBase === undefined ? Effect.void : syncBase(projectId)),
+  };
   /** Per project: a pass is running; and what the next pass must cover. */
   const running = new Set<string>();
   const pending = new Map<string, boolean>();
@@ -1507,10 +1700,23 @@ export const makeMergeQueue = (deps: MergeQueueDeps, scope: Scope.Scope): MergeQ
       return result;
     });
 
+  const closeMergedCard: MergeQueue["closeMerged"] = (cardId) =>
+    Effect.gen(function* () {
+      const card = yield* deps.card(cardId);
+      if (card === null) return { kind: "refused", reason: "card gone" } as CloseMergedResult;
+      const result = yield* withWorktree(card.projectId, closeMerged(deps, cardId));
+      yield* log(`merge queue: close merged ${result.kind}`);
+      return result;
+    });
+
   let booting = false;
   return {
     kick,
     revert,
+    closeMerged: closeMergedCard,
+    setSyncBase: (sync) => {
+      syncBase = sync;
+    },
     busy: () => booting || reverting > 0 || running.size > 0,
     start: Effect.gen(function* () {
       booting = true;

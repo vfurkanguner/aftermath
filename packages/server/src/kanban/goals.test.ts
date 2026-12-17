@@ -82,7 +82,8 @@ describe("derived status: a goal's column follows its cards", () => {
   test("progress counts resolved cards (Done or archived) of all; counts per column; needs-you", () => {
     const children = [kid("done"), ARCHIVED, kid("backlog"), kid("review", "tests-failed"), kid("todo")];
     const status = goalStatusOf(children, (c) => c.attention === "tests-failed");
-    expect(status.progress).toEqual({ done: 2, total: 5 });
+    // AFT-564: `merged` counts the Done card only (an archived card's code never merged).
+    expect(status.progress).toEqual({ done: 2, total: 5, merged: 1 });
     expect(status.childCounts).toEqual({
       backlog: 1,
       todo: 1,
@@ -94,7 +95,21 @@ describe("derived status: a goal's column follows its cards", () => {
       archived: 1,
       needsYou: 1,
     });
-    expect(goalStatusOf([]).progress).toEqual({ done: 0, total: 0 });
+    expect(goalStatusOf([]).progress).toEqual({ done: 0, total: 0, merged: 0 });
+  });
+
+  // AFT-564: a goal whose cards all merged but still sit in Merge read "0/3" (nothing closed).
+  test("progress counts merged cards apart: merged in Merge counts as merged, not as closed", () => {
+    const inMerge = (mergeState: string | null) => ({ column: "merge" as const, attention: null, mergeState });
+    const status = goalStatusOf([inMerge("merged"), inMerge("merged"), inMerge("merged")]);
+    expect(status.progress).toEqual({ done: 0, total: 3, merged: 3 });
+    expect(status.column).toBe("in_progress");
+    // Queued or conflicting in Merge: not merged.
+    expect(goalStatusOf([inMerge("queued"), inMerge("conflict"), { column: "done" as const, attention: null }]).progress).toEqual({
+      done: 1,
+      total: 3,
+      merged: 1,
+    });
   });
 
   test("the column shown for a goal is derived; an archived goal stays archived in Backlog", () => {
@@ -292,7 +307,7 @@ describe("BoardService: goals and their cards", () => {
         const goal = yield* board.create({ projectId, column: "todo", title: "Ship goals", kind: "goal" });
         expect(goal.kind).toBe("goal");
         expect(goal.column).toBe("backlog");
-        expect(goal.progress).toEqual({ done: 0, total: 0 });
+        expect(goal.progress).toEqual({ done: 0, total: 0, merged: 0 });
         const child = yield* board.create({ projectId, column: "todo", title: "Model", parentId: goal.id });
         expect(child.parentId).toBe(goal.id);
         expect(child.kind).toBeUndefined();
@@ -390,7 +405,7 @@ describe("BoardService: goals and their cards", () => {
         yield* Cards.setAttention(b.id, "cancelled", "archived");
         const done = yield* shown();
         expect(done.column).toBe("done");
-        expect(done.progress).toEqual({ done: 2, total: 2 });
+        expect(done.progress).toEqual({ done: 2, total: 2, merged: 1 });
         // The single-card view agrees with the board.
         expect((yield* board.cardView(goal.id)).column).toBe("done");
       }),

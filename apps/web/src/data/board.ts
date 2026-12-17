@@ -1550,6 +1550,19 @@ export const mergeCard = async (cardId: string): Promise<boolean> => {
 };
 
 /**
+ * AFT-561 `CloseMergedCard` (owner only): "Mark merged and close" on a card in Merge whose branch
+ * is already on its base. False on a refusal (the reason, with what to do instead, as a toast).
+ */
+export const closeMergedCard = async (cardId: string): Promise<boolean> => {
+  const r = await call((c) => c.CloseMergedCard({ cardId }));
+  if (!r.ok) {
+    pushNoticeToast(mergeErrorCopy("close it as merged", r.error));
+    return false;
+  }
+  return true;
+};
+
+/**
  * C3 §3 `RevertCardMerge` (owner only): true when the server acted (reverted, or opened a fix card
  * to revert by hand: said in a toast); false on a refusal (shown as a toast).
  */
