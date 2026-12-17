@@ -389,7 +389,15 @@ export const BOARD_SUITE_UNSANDBOXED_KEY_PREFIX = "board.suiteUnsandboxed";
  * Test settings only the owner may change (Task 5b fix round 5): what a suite runs, where, and
  * whether it leaves the sandbox. A remote non-owner sending any of them gets `OwnerOnlySetting`.
  */
-export const OWNER_ONLY_TEST_SETTINGS = ["e2eCommand", "appStartCommand", "projectFolder", "suiteUnsandboxed", "requireE2e"] as const;
+export const OWNER_ONLY_TEST_SETTINGS = [
+  "e2eCommand",
+  "appStartCommand",
+  "projectFolder",
+  "suiteUnsandboxed",
+  "requireE2e",
+  /** AFT-563: the owner's once-per-project question; a non-owner never answers it for them. */
+  "e2eScriptAsked",
+] as const;
 export const touchesOwnerOnlyTestSettings = (payload: Readonly<Record<string, unknown>>): boolean =>
   OWNER_ONLY_TEST_SETTINGS.some((key) => payload[key] !== undefined);
 export const SUITE_UNSANDBOXED_COPY = "Run the test suite outside the sandbox";

@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import {
@@ -414,16 +415,46 @@ export const readTestSettings = (projectId: string) =>
   });
 
 /**
- * AFT-563: whether the project has any e2e in `worktree` (a config file in its e2e folder, or an
- * E2E command) and whether the owner requires it. A folder setting that leaves the worktree counts
- * as set up: Test then says what is wrong. Needs the SQL client.
+ * AFT-563: whether a config file of `E2E_CONFIG_FILES` is at `folder` in the commit `sha` of the
+ * repository at `repo` (`git cat-file -e`, read-only). Null when git cannot tell (no such commit,
+ * no git): the caller fails closed.
  */
-export const e2ePresence = (projectId: string, worktree: string) =>
+export const configAtCommit = async (repo: string, sha: string, folder: string): Promise<boolean | null> => {
+  const run = (spec: string) =>
+    new Promise<number | null>((done) => {
+      execFile("git", ["cat-file", "-e", spec], { cwd: repo, timeout: 10_000 }, (error) =>
+        done(error === null ? 0 : typeof (error as { code?: unknown }).code === "number" ? ((error as { code: number }).code) : null),
+      );
+    });
+  // The commit itself must be readable, else nothing below says "absent".
+  if ((await run(`${sha}^{commit}`)) !== 0) return null;
+  for (const name of E2E_CONFIG_FILES) {
+    const path = folder === "" ? name : `${folder.split(sep).join("/")}/${name}`;
+    if ((await run(`${sha}:${path}`)) === 0) return true;
+  }
+  return false;
+};
+
+/**
+ * AFT-563: whether the project has any e2e for a card (an E2E command, or a config file in its e2e
+ * folder in the card's worktree OR at the card's base `baseSha`) and whether the owner requires it.
+ * The base is read so a card cannot switch its own Test off by deleting or renaming the config (as
+ * the risk policy is read at the base); a config the card adds counts too. A base git cannot read,
+ * or a folder setting that leaves the worktree, counts as set up: Test then runs or says what is
+ * wrong. Needs the SQL client.
+ */
+export const e2ePresence = (projectId: string, worktree: string, baseSha?: string) =>
   Effect.gen(function* () {
     const settings = yield* readTestSettings(projectId);
     const folder = safeProjectFolder(settings.projectFolder);
+    const inWorktree = () => detectConfig(folder === "" || folder === null ? worktree : join(worktree, folder));
+    const atBase = () =>
+      baseSha === undefined || folder === null ? Effect.succeed(false) : Effect.promise(() => configAtCommit(worktree, baseSha, folder));
     const hasE2e =
-      settings.e2eCommand !== "" || folder === null || (yield* detectConfig(folder === "" ? worktree : join(worktree, folder))) !== null;
+      settings.e2eCommand !== "" ||
+      folder === null ||
+      (yield* inWorktree()) !== null ||
+      (yield* atBase()) !== false;
     return { hasE2e, requireE2e: settings.requireE2e };
   });
 

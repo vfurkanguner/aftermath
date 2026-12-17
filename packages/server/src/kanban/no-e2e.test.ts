@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -6,6 +7,7 @@ import {
   BOARD_REQUIRE_E2E_KEY_PREFIX,
   NO_E2E_TEST_SKIPPED_LINE,
   SET_UP_E2E_COPY,
+  touchesOwnerOnlyTestSettings,
 } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { afterEach, expect, test } from "vite-plus/test";
@@ -14,7 +16,7 @@ import * as Cards from "../db/cards.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
-import { discoverE2eScripts, e2ePresence, isE2eScriptName, projectKey, testSkipOf } from "./e2e-config.js";
+import { configAtCommit, discoverE2eScripts, e2ePresence, isE2eScriptName, projectKey, testSkipOf } from "./e2e-config.js";
 import { skipTestWrite } from "./engine.js";
 
 /*
@@ -149,4 +151,55 @@ test("a no-e2e project's normal card goes Review → Merge with the note; a stri
       expect((yield* e2ePresence(project.id, worktree)).hasE2e).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(dbLayer(root))),
   );
+});
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], {
+    cwd,
+    encoding: "utf8",
+  }).trim();
+
+test("a card that deletes its project's e2e config at the base does not skip Test (read at the base too)", async () => {
+  const root = tempDir("no-e2e-base-");
+  const proj = join(root, "proj");
+  const wt = join(root, "wt");
+  mkdirSync(wt);
+  git(wt, "init", "-q", "-b", "main");
+  writeFileSync(join(wt, "e2e.config.ts"), "export default {};\n");
+  writeFileSync(join(wt, "app.ts"), "export const a = 1;\n");
+  git(wt, "add", ".");
+  git(wt, "commit", "-q", "-m", "base with e2e config");
+  const baseSha = git(wt, "rev-parse", "HEAD");
+  // The card's change deletes the config (committed, as lightCommit would).
+  unlinkSync(join(wt, "e2e.config.ts"));
+  git(wt, "commit", "-qam", "card: drop e2e config");
+  mkdirSync(proj);
+
+  expect(await configAtCommit(wt, baseSha, "")).toBe(true);
+  expect(await configAtCommit(wt, "HEAD", "")).toBe(false);
+  // An unreadable base: git cannot tell (the caller fails closed).
+  expect(await configAtCommit(wt, "0".repeat(40), "")).toBeNull();
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const project = yield* Projects.insertOrGet({ name: "p", path: proj });
+      // The worktree alone has no config any more…
+      expect((yield* e2ePresence(project.id, wt)).hasE2e).toBe(false);
+      // …but its base had one: the project has e2e, the normal card goes to Test.
+      const presence = yield* e2ePresence(project.id, wt, baseSha);
+      expect(presence).toEqual({ hasE2e: true, requireE2e: false });
+      expect(testSkipOf({ level: "normal", ...presence })).toBeNull();
+      // A base git cannot read counts as set up (fail closed).
+      expect((yield* e2ePresence(project.id, wt, "0".repeat(40))).hasE2e).toBe(true);
+      // A base with no config and a worktree with none: no e2e, the card skips Test.
+      const bare = git(wt, "rev-parse", "HEAD");
+      expect(testSkipOf({ level: "normal", ...(yield* e2ePresence(project.id, wt, bare)) })).toBe("no-e2e");
+    }).pipe(Effect.scoped, Effect.provide(dbLayer(root))),
+  );
+});
+
+test("Require e2e and the once-per-project question are the owner's: a paired non-owner is refused", () => {
+  expect(touchesOwnerOnlyTestSettings({ requireE2e: false })).toBe(true);
+  expect(touchesOwnerOnlyTestSettings({ e2eScriptAsked: true })).toBe(true);
+  expect(touchesOwnerOnlyTestSettings({ timeoutMin: 20 })).toBe(false);
 });

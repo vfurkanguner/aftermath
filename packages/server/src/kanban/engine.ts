@@ -3406,7 +3406,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const level = effectiveRisk(cardRiskOfRow(row));
         // AFT-563: a normal card of a project with no e2e skips Test too (its worktree is read: a
         // config file the card's own change adds counts).
-        const presence = level === "normal" ? yield* e2ePresence(row.projectId, review.worktreePath).pipe(withDb) : null;
+        const presence = level === "normal" ? yield* e2ePresence(row.projectId, review.worktreePath, review.baseSha).pipe(withDb) : null;
         const skip = testSkipOf({ level, hasE2e: presence?.hasE2e ?? true, requireE2e: presence?.requireE2e ?? false });
         if (skip === null) return;
         const orNull = <A, E>(e: Effect.Effect<A, E>) =>
