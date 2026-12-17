@@ -281,6 +281,7 @@ struct HostNotificationsSection: View {
     let host: HostModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
+    @Environment(\.tabShown) private var tabShown
 
     var body: some View {
         SettingsGroup("Notifications") {
@@ -329,9 +330,12 @@ struct HostNotificationsSection: View {
                 Text("Approvals: a tool waits for you. Turns: a turn ends while you're not looking. Cards: a card needs attention.")
             }
         }
-        // Re-read on every connection-state change: connecting → connected reads, connecting →
-        // unreachable says why.
-        .task(id: host.state) { await host.loadPush() }
+        // Re-read on every connection-state change (connecting → connected reads, connecting →
+        // unreachable says why) and each time the Settings tab shows again: the tabs stay alive,
+        // so leaving and reopening Settings no longer rebuilds this section.
+        .task(id: PushLoad(state: host.state, shown: tabShown)) {
+            if tabShown { await host.loadPush() }
+        }
         .onChange(of: scenePhase) { _, phase in
             // Back from iOS Settings: the permission may have changed.
             if phase == .active { Task { await host.loadPush() } }
@@ -393,4 +397,10 @@ struct UpdateBanner: View {
             ? "\(hostName) runs a newer Aftermath (\(theirs)) than this app understands (\(Wire.contractMajor).x)."
             : "\(hostName) runs an older Aftermath (\(theirs)); this app needs \(Wire.contractMajor).x."
     }
+}
+
+/// What re-reads a host's notification settings: its connection state and whether Settings shows.
+private struct PushLoad: Equatable {
+    let state: ConnectionState
+    let shown: Bool
 }
