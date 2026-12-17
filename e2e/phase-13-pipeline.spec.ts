@@ -1145,6 +1145,11 @@ test("pipeline-changes-path", async () => {
       { timeout: PIPELINE_MS, ...POLL },
     )
     .toEqual(["in_progress", "fix"]);
+  // AFT-565: the implement run wrote card.txt, so it went to Review (a review ran), never to
+  // the owner's-decision stop a run with no change gets.
+  const reviewed = await pipelineDetail(e, c.id);
+  expect(reviewed.runs.map((r) => `${r.kind}:${r.state}`)).toContain("review:completed");
+  expect(reviewed.activity.map((a) => a.text).some((t) => t.startsWith("Waiting for the owner's decision"))).toBe(false);
   // The fix's prompt is the review's findings.
   await expect.poll(() => newestPrompt(e, c.id), { timeout: PIPELINE_TURN_MS, ...POLL }).toMatch(/^Review requested changes:/);
   expect(await newestPrompt(e, c.id)).toContain("FINDING-ALPHA");
