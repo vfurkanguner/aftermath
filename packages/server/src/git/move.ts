@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { BRANCH_PREFIX, type MoveRefusal, WORKTREES_DIR } from "@aftermath/contracts";
+import { BRANCH_PREFIX, type MoveRefusal } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { ensureExcluded, harnessGit, reattach, removeWorktree, repoFacts } from "./worktree.js";
+import { cardWorktreePath, legacyCardWorktreesDir } from "./worktree-location.js";
 
 /*
  * Thread move (spec 2026-12-07-thread-move-design §Git), through `harnessGit`: hooks, filters and
@@ -142,8 +143,8 @@ export const applyBundle = (p: {
     const root = git.realRoot;
     const branchRef = BRANCH_REF(p.slug);
     const branch = `${BRANCH_PREFIX}${p.slug}`;
-    const path = join(root, WORKTREES_DIR, p.slug);
-    if (existsSync(path)) return yield* refuse("slug-taken");
+    const path = cardWorktreePath(root, p.slug);
+    if (existsSync(path) || existsSync(join(legacyCardWorktreesDir(root), p.slug))) return yield* refuse("slug-taken");
     const has = (rev: string) => git.test(root, ["cat-file", "-e", rev]).pipe(Effect.map((r) => r.ok), Effect.orElseSucceed(() => false));
     // The base first: a checkout without it gets the one refusal the owner can act on (pull).
     if (!(yield* has(`${p.baseSha}^{commit}`))) return yield* refuse("missing-base");

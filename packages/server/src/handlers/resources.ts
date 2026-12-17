@@ -20,6 +20,8 @@ import { attributeProcesses, type OwnedTree, type ResourceRow, sampleProcesses }
 import { KanbanEngine } from "../kanban/engine.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { dbBoundary, isRemoteNonOwner } from "./chat.js";
+import { cardWorktreesDir } from "../git/worktree-location.js";
+import { realpathOrSelf } from "../sandbox/policy.js";
 
 /*
  * The status bar's Resources (contract: `@aftermath/contracts` resources.ts). Sampling runs only
@@ -372,7 +374,9 @@ export const resourceHandlersLayer = ResourceRpcs.toLayer(
               const wanted: Array<Omit<SpaceItem, "bytes">> = [];
               for (const p of projects) {
                 const base = { projectId: p.id, projectName: p.name };
-                wanted.push({ ...base, kind: "worktrees", label: "Card worktrees", path: join(p.path, WORKTREES_DIR) });
+                wanted.push({ ...base, kind: "worktrees", label: "Card worktrees", path: cardWorktreesDir(realpathOrSelf(p.path)) });
+                // AFT-584: worktrees not yet moved out of the project.
+                wanted.push({ ...base, kind: "worktrees", label: "Card worktrees (old location)", path: join(p.path, WORKTREES_DIR) });
                 wanted.push({ ...base, kind: "e2e", label: "E2e artifacts", path: join(p.path, E2E_DIR) });
                 for (const dir of CACHE_DIRS) wanted.push({ ...base, kind: "cache", label: "Build caches", path: join(p.path, dir) });
               }

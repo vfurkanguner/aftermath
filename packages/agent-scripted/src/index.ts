@@ -338,6 +338,21 @@ const TURN_TOOLS_CALL_NAME = "turn_tools";
 const BARRIER_TIMEOUT_MS = 60_000;
 const SAVED_PLACEHOLDER = /\{\{saved\.([A-Za-z0-9_-]+)((?:\.[A-Za-z0-9_-]+)*)\}\}/g;
 
+/**
+ * AFT-584: the main checkout of the repo the turn runs in: for a worktree (its `.git` a
+ * `gitdir: <root>/.git/worktrees/<name>` file) that `<root>`, else the cwd itself. Fixtures reach
+ * the project root through it, since a worktree no longer sits inside the project folder.
+ */
+export const mainCheckoutOf = (cwd: string): string => {
+  try {
+    const line = readFileSync(join(cwd, ".git"), "utf8").split(/\r?\n/)[0] ?? "";
+    const gitdir = line.startsWith("gitdir:") ? line.slice("gitdir:".length).trim() : "";
+    return isAbsolute(gitdir) ? dirname(dirname(dirname(gitdir))) : cwd;
+  } catch {
+    return cwd;
+  }
+};
+
 /** A `turnTool` step's input string with `{{promptLast}}` and `{{saved.<key>.<path>}}` filled. */
 const fillToolInput = (text: string, prompt: string, saved: ReadonlyMap<string, unknown>): string =>
   text
@@ -964,7 +979,8 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
           sessionId,
           resumedFrom: ctx.resumeSessionId ?? NO_RESUME,
         };
-        const saved = new Map<string, unknown>();
+        // AFT-584: `{{saved.mainCheckout}}`, the project's main checkout, wherever the worktree is.
+        const saved = new Map<string, unknown>([["mainCheckout", mainCheckoutOf(ctx.cwd)]]);
         const steps = Stream.fromIterable(fixture.steps).pipe(
           Stream.zipWithIndex,
           Stream.flatMap(([step, index]) => stepStream(ctx, step, index, vars, saved)),

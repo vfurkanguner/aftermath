@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { cardWorktreeInCommand } from "../git/worktree-location.js";
 
 /*
  * The status bar's Resources: one `ps` sample of the machine, and which owner each process tree
@@ -75,7 +76,7 @@ export const parseArgsRows = (stdout: string): Map<number, string> => {
 /** A command line that names a place only Aftermath's runs use (see the orphan sweep). */
 const ORPHAN_PLACE = /\/ae2e-[A-Za-z0-9-]|\/\.aftermath\/worktrees\/[A-Za-z0-9._-]|\/\.aftermath\/e2e\/[A-Za-z0-9._-]|\/whole-suite-[A-Za-z0-9]{6}\//;
 
-export const namesAftermathPlace = (command: string): boolean => ORPHAN_PLACE.test(command);
+export const namesAftermathPlace = (command: string): boolean => ORPHAN_PLACE.test(command) || cardWorktreeInCommand(command) !== null;
 
 /**
  * An app launched through LaunchServices (`open`) is reparented to launchd too: a dev build of
