@@ -330,7 +330,8 @@ export const undoneSync = (last: GitRefMoveRow | null, heads: { readonly head: s
 // The loop.
 // ---------------------------------------------------------------------------------------------
 
-export type SyncTrigger = "interval" | "focus" | "dispatch" | "manual";
+/** `merge` (AFT-561): the merge queue, before each merge attempt. */
+export type SyncTrigger = "interval" | "focus" | "dispatch" | "manual" | "merge";
 
 /** How the fetch went: `ok`; `skipped` (throttled, or paused after an auth failure); else its reason. */
 export type FetchOutcome = "ok" | "skipped" | "paused" | RemoteErrorReason;

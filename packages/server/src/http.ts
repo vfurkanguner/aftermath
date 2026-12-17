@@ -1455,6 +1455,8 @@ export const startServer = (
         },
         mergeQueue === null ? undefined : (projectId) => mergeQueue.kick(projectId, true),
       );
+      // AFT-561: every merge attempt fetches and fast-forwards the base first (never a stale base).
+      mergeQueue?.setSyncBase((projectId) => gitSync.syncProject(projectId, "merge").pipe(Effect.asVoid));
       yield* board.resumeAfterRestart(restartedRuns).pipe(Effect.forkIn(scope));
       // "Needs you" (2026-12-07): stuck cards, merges and a paused or stuck merge queue notify,
       // coalesced per card and state. Background: its first pass reads every board.
