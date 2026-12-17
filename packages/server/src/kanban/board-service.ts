@@ -48,6 +48,8 @@ import {
   BOARD_E2E_COMMAND_KEY_PREFIX,
   BOARD_E2E_FOLDER_KEY_PREFIX,
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
+  BOARD_REQUIRE_E2E_KEY_PREFIX,
+  BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX,
   BOARD_TEST_TURN_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
   BOARD_QUARANTINE_RELEASE_KEY_PREFIX,
@@ -81,6 +83,7 @@ import { readBoardAgents, writeBoardAgents } from "./board-agents.js";
 import {
   defaultSuiteCommand,
   detectConfig,
+  discoverE2eScripts,
   projectKey,
   readTestSettings,
   safeProjectFolder,
@@ -393,6 +396,8 @@ export interface BoardServiceShape {
     readonly flakyRepeat?: number;
     readonly mainBatchHours?: number;
     readonly suiteUnsandboxed?: boolean;
+    readonly requireE2e?: boolean;
+    readonly e2eScriptAsked?: boolean;
     readonly testTurn?: TestTurnMode;
     readonly worktreeSetup?: string;
   }) => Effect.Effect<TestSettings, NotFound | CardInvalid>;
@@ -1787,11 +1792,14 @@ export const boardServiceLayer = (
         const dir = folder === "" ? root : join(root, folder);
         // Review 2026-12-14: the main batch runs only as a run of an enabled nightly task.
         const nightlyOn = yield* ScheduledStore.hasEnabledActionTask(projectId, "main-e2e").pipe(withDb);
+        // AFT-563: the package.json e2e scripts (root and workspaces), offered as the project's e2e.
+        const scripts = root === "" ? [] : yield* Effect.promise(() => discoverE2eScripts(root).catch(() => []));
         return {
           ...values,
           mainBatchOn: values.suiteUnsandboxed && nightlyOn,
           detected: yield* detectConfig(dir),
           defaultCommand: yield* defaultSuiteCommand(dir),
+          scripts,
           suggestedWorktreeSetup: yield* suggestedWorktreeSetup(root),
         };
       });
@@ -1852,6 +1860,12 @@ export const boardServiceLayer = (
           yield* Settings.set(projectKey(BOARD_FLAKY_REPEAT_KEY_PREFIX, p.projectId), String(flakyRepeat)).pipe(withDb);
         if (batchHours !== undefined)
           yield* Settings.set(projectKey(BOARD_MAIN_BATCH_HOURS_KEY_PREFIX, p.projectId), String(batchHours)).pipe(withDb);
+        if (p.requireE2e !== undefined)
+          yield* Settings.set(projectKey(BOARD_REQUIRE_E2E_KEY_PREFIX, p.projectId), suiteUnsandboxedValue(p.requireE2e)).pipe(withDb);
+        if (p.e2eScriptAsked !== undefined)
+          yield* Settings.set(projectKey(BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX, p.projectId), suiteUnsandboxedValue(p.e2eScriptAsked)).pipe(
+            withDb,
+          );
         if (p.suiteUnsandboxed !== undefined) {
           yield* Settings.set(
             projectKey(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX, p.projectId),

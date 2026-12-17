@@ -160,6 +160,9 @@ const makeNormalRiskRepo = (): string => {
 test("review-evidence-unmarked-blocker-refused", async () => {
   test.setTimeout(PIPELINE_MS * 2);
   const e = await setupP13(tr, PIPELINE_ENV, makeNormalRiskRepo);
+  // AFT-563: this repo has no e2e, so a normal approve would skip Test unless e2e is required;
+  // this test checks the approve's Test instructions on its way into Test.
+  expect((await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, requireE2e: true })).ok).toBe(true);
   const title = "pipe-evrefuse one";
   const c = await rpcCard(e.page, e.projectId, title);
   await rpcMove(e.page, c.id, "in_progress", 0);
