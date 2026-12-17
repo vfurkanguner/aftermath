@@ -336,10 +336,9 @@ final class PhoneFlows: XCTestCase {
             XCTAssertTrue(hosts.waitForExistence(timeout: uiWait), "the Macs tab shows")
             hosts.tap()
             XCTAssertTrue(element("add-mac").waitForExistence(timeout: uiWait), "the hosts list shows")
-            // Calm redesign 3: the Mac card's StatePill and its Encrypted pill (read by label: the
-            // card's button may merge them into its own).
-            XCTAssertTrue(text(containing: "Connected").waitForExistence(timeout: uiWait), "the Mac card's pill says Connected")
-            XCTAssertTrue(text(containing: "Encrypted").waitForExistence(timeout: uiWait), "the Mac card shows the Encrypted pill")
+            // Calm v2: one row per Mac with its state (read by label: the row's button may merge it
+            // into its own). The Encrypted pill is gone from the design.
+            XCTAssertTrue(text(containing: "Connected").waitForExistence(timeout: uiWait), "the Mac row says Connected")
             try await shot("hosts-\(name)")
         }
         XCUIDevice.shared.appearance = .light
@@ -363,7 +362,7 @@ final class PhoneFlows: XCTestCase {
             ("setup-sign-in", ["-AftermathTestOnboardingStep", "signIn"], "signin-qr"),
             ("setup-no-answer", ["-AftermathTestOnboardingStep", "noAnswer"], "no-answer-retry"),
             ("setup-notifications", ["-AftermathTestOnboardingStep", "notifications"], "notifications-allow"),
-            ("pair-scan", ["-AftermathTestPairPhase", "scan"], "pair-link-field"),
+            ("pair-scan", ["-AftermathTestPairPhase", "scan"], "pair-enter-code"),
             ("pair-code", ["-AftermathTestPairPhase", "code"], "codes-match"),
             ("pair-wait", ["-AftermathTestPairPhase", "wait"], "approve-on-host"),
             ("pair-done", ["-AftermathTestPairPhase", "done"], "paired"),

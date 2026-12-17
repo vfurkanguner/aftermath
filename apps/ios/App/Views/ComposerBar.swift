@@ -153,13 +153,13 @@ struct ComposerBar: View {
     @ViewBuilder private func sendButton(queues: Bool) -> some View {
         if empty, !queues, !model.sending, host.isConnected, VoiceSupport.available {
             // Idle and empty: Send becomes the voice button (Calm 4c).
-            SendCircle(icon: .waveform, label: "Voice") {
+            ComposerSendCircle(icon: .waveform, label: "Voice") {
                 stopDictation()
                 showVoice = true
             }
             .accessibilityIdentifier("composer-voice")
         } else {
-            SendCircle(icon: queues ? .queue : .arrowUp, label: queues ? "Queue" : "Send", busy: model.sending) {
+            ComposerSendCircle(icon: queues ? .queue : .arrowUp, label: queues ? "Queue" : "Send", busy: model.sending) {
                 stopDictation()
                 model.send(on: host.connection, summary: summary)
             }
@@ -219,7 +219,7 @@ struct ComposerBar: View {
 
 /// The composer's send circle (Calm 4b): white with the primary's sheen and a dark glyph; the
 /// `hover` circle with a muted glyph while disabled; a spinner while busy.
-private struct SendCircle: View {
+private struct ComposerSendCircle: View {
     let icon: IconName
     let label: String
     var busy = false
