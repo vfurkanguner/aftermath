@@ -8,8 +8,8 @@ import { resumable } from "./badge-view";
 import { CardChips, CardResume, CardStatusRow } from "./card-badges";
 import { CardFooter } from "./card-footer";
 import { useCardMatches } from "./board-ui-store";
-import { CardMergeButton, CardRevertButton } from "./merge-actions";
-import { canMerge, canRevert } from "./merge-view";
+import { CardLeaveMergeQueueButtons, CardMergeButton, CardRevertButton } from "./merge-actions";
+import { canLeaveMergeQueue, canMerge, canRevert } from "./merge-view";
 import { MoveMenu } from "./move-menu";
 import { undoRun } from "./toast-store";
 
@@ -215,6 +215,7 @@ export const BoardCard = memo(function BoardCard({
 
   if (card === undefined) return null;
   const mergeable = canMerge(card.column, card.merge, mergeAuto);
+  const leavable = canLeaveMergeQueue(card.column, card.merge);
   return (
     <div
       ref={cardRef}
@@ -260,11 +261,13 @@ export const BoardCard = memo(function BoardCard({
       {/* The card's next step, when it has one: a compact row of its own under the face. */}
       {resumable(card.column, card.badge) ||
       mergeable ||
+      leavable ||
       (card.merge !== null && canRevert(card.merge)) ||
       (card.undoRunId !== null && card.undoRemainingMs !== null && card.undoRemainingMs > 0) ? (
         <div data-testid="card-actions" className="flex flex-wrap gap-2 px-3.5 pb-3.5">
           {resumable(card.column, card.badge) ? <CardResume cardId={id} test={card.column === "test"} /> : null}
           {mergeable ? <CardMergeButton cardId={id} /> : null}
+          {leavable ? <CardLeaveMergeQueueButtons cardId={id} /> : null}
           {card.merge !== null && canRevert(card.merge) ? <CardRevertButton cardId={id} merge={card.merge} /> : null}
           {card.undoRunId !== null && card.undoRemainingMs !== null && card.undoRemainingMs > 0 ? (
             <CardUndo cardId={id} runId={card.undoRunId} remainingMs={card.undoRemainingMs} />

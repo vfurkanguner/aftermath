@@ -119,5 +119,17 @@ export const nextMergeableId = (
   }) ?? null;
 
 /** Revert (owner): a merged card whose revert has not already fallen to a fix card. */
+/** AFT-561: a card in Merge the owner can take out of the queue (to Code Review). */
+export const REMOVE_FROM_MERGE_QUEUE = "Remove from merge queue";
+/** AFT-561: a card in Merge whose branch is already on its base, closed as merged (to Done). */
+export const MARK_MERGED_AND_CLOSE = "Mark merged and close";
+
+/**
+ * AFT-561: whether a card in Merge gets "Remove from merge queue" and "Mark merged and close":
+ * anything in Merge but a card being merged right now (or already merged, on its way to Done).
+ */
+export const canLeaveMergeQueue = (column: BoardCard["column"], merge: CardMerge | null): boolean =>
+  column === "merge" && (merge === null || (merge.state !== "merging" && merge.state !== "merged"));
+
 export const canRevert = (merge: CardMerge | null): boolean =>
   merge !== null && merge.state === "merged" && merge.reason !== REVERT_NEEDS_CARD;

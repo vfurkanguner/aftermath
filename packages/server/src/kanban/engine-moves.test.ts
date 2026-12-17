@@ -11,7 +11,15 @@ import * as CardActivity from "../db/card-activity.js";
 import * as Cards from "../db/cards.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
-import { ARCHIVED_MOVE_COPY, archiveWrite, KanbanEngine, kanbanEngineLayer } from "./engine.js";
+import {
+  ARCHIVED_MOVE_COPY,
+  archiveWrite,
+  closeMergedRefusedCopy,
+  KanbanEngine,
+  kanbanEngineLayer,
+  landMergedWrite,
+  MERGE_TO_DONE_REFUSED_COPY,
+} from "./engine.js";
 import { GOAL_MOVE_REFUSED } from "./goals.js";
 
 /*
@@ -195,6 +203,103 @@ describe("Follow-ups A: the queue lands the card Merge → Done while the owner'
         yield* engine.move({ cardId: "card-1", toColumn: "done", toIndex: 0, confirmInterrupt: false });
         yield* Fiber.join(queue);
         expect(yield* card()).toMatchObject({ column: "done", mergeState: "merged" });
+      }),
+    );
+  });
+});
+
+describe("AFT-561: a card stuck in Merge can be taken out from the owner's chat", () => {
+  const agentMove = (forOwner: boolean, toColumn: "done" | "review" | "backlog") =>
+    ({
+      cardId: "card-1",
+      toColumn,
+      toIndex: 0,
+      confirmInterrupt: false,
+      agent: { expectFrom: "merge", forOwner, stopsLive: forOwner, callerThreadId: "t-owner", callerTurnId: "turn-1", caller: "local", depth: 0, label: "Claude" } as never,
+    }) as const;
+
+  test("Done from the owner's chat is \"Mark merged and close\": closed when the queue says the branch is on the base", async () => {
+    await withEngine("merge", (engine) =>
+      Effect.gen(function* () {
+        const asked: string[] = [];
+        const ctx = yield* Effect.context<SqlClient.SqlClient>();
+        engine.setMergeHooks({
+          kick: () => Effect.void,
+          revert: () => Effect.die("unused"),
+          closeMerged: (cardId) =>
+            Effect.gen(function* () {
+              asked.push(cardId);
+              yield* Cards.setMerge(cardId, { state: "merged", reason: null, mergedSha: "c".repeat(40) });
+              yield* Cards.move(cardId, "done", (yield* card()).rank);
+              return { kind: "closed", base: "main" } as const;
+            }).pipe(Effect.orDie, Effect.provideContext(ctx)),
+        });
+        yield* Cards.enqueueMerge("card-1", "pipeline");
+        yield* Cards.setMerge("card-1", { state: "waiting", reason: "git is busy in the checkout" });
+        expect(yield* engine.move(agentMove(true, "done"))).toBeNull();
+        expect(asked).toEqual(["card-1"]);
+        expect(yield* card()).toMatchObject({ column: "done", mergeState: "merged" });
+      }),
+    );
+  });
+
+  test("Done from the owner's chat while the branch is not on the base: refused with what to do", async () => {
+    await withEngine("merge", (engine) =>
+      Effect.gen(function* () {
+        engine.setMergeHooks({
+          kick: () => Effect.void,
+          revert: () => Effect.die("unused"),
+          closeMerged: () => Effect.succeed({ kind: "refused", reason: "its branch is not on main yet" } as const),
+        });
+        yield* Cards.enqueueMerge("card-1", "pipeline");
+        const err = yield* engine.move(agentMove(true, "done")).pipe(Effect.flip);
+        expect(err).toMatchObject({ _tag: "AgentMoveRefused", message: closeMergedRefusedCopy("its branch is not on main yet") });
+        expect((yield* card()).column).toBe("merge");
+      }),
+    );
+  });
+
+  test("another agent's Done is refused with what to do instead (no more \"already in Merge\")", async () => {
+    await withEngine("merge", (engine) =>
+      Effect.gen(function* () {
+        let closed = 0;
+        engine.setMergeHooks({
+          kick: () => Effect.void,
+          revert: () => Effect.die("unused"),
+          closeMerged: () => Effect.sync(() => (closed += 1)).pipe(Effect.as({ kind: "closed", base: "main" } as const)),
+        });
+        yield* Cards.enqueueMerge("card-1", "pipeline");
+        const err = yield* engine.move(agentMove(false, "done")).pipe(Effect.flip);
+        expect(err).toMatchObject({ _tag: "AgentMoveRefused", message: MERGE_TO_DONE_REFUSED_COPY });
+        expect(closed).toBe(0);
+      }),
+    );
+  });
+
+  test("\"Remove from merge queue\": the owner's chat moves it back to Code Review, out of the queue", async () => {
+    await withEngine("merge", (engine) =>
+      Effect.gen(function* () {
+        engine.setMergeHooks({ kick: () => Effect.void, revert: () => Effect.die("unused") });
+        yield* Cards.enqueueMerge("card-1", "pipeline");
+        yield* Cards.setMerge("card-1", { state: "waiting", reason: "git is busy in the checkout" });
+        yield* engine.move(agentMove(true, "backlog"));
+        const now = yield* card();
+        expect(now.column).toBe("backlog");
+        expect(now.mergeState === null || !["queued", "merging", "waiting"].includes(now.mergeState)).toBe(true);
+      }),
+    );
+  });
+});
+
+describe("AFT-561: a card already on its base lands in Done with no merge state", () => {
+  test("landMergedWrite(already): Done, merge state and the failed flag cleared, so Revert is never offered", async () => {
+    await withEngine("merge", () =>
+      Effect.gen(function* () {
+        yield* Cards.enqueueMerge("card-1", "owner");
+        yield* Cards.setMerge("card-1", { state: "failed", reason: "git is busy in the checkout" });
+        yield* Cards.setAttention("card-1", "failed", "Not merged: git is busy in the checkout.");
+        expect(yield* landMergedWrite("card-1", "already")).toBe(true);
+        expect(yield* card()).toMatchObject({ column: "done", mergeState: null, mergedSha: null, attention: null });
       }),
     );
   });

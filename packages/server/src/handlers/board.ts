@@ -22,14 +22,8 @@ import { actionTask } from "../scheduled/store.js";
 import { taskWords } from "../scheduled/scheduler.js";
 import * as Settings from "../db/settings.js";
 import { projectKey } from "../kanban/e2e-config.js";
-import {
-  cleanMergeChecks,
-  DEFAULT_MERGE_CHECKS,
-  parseMergeAuto,
-  parseMergeChecks,
-  serializeMergeChecks,
-  parseMergePaused,
-} from "../kanban/merge-queue.js";
+import { DEFAULT_MERGE_CHECKS, parseMergeAuto, parseMergeChecks, parseMergePaused } from "../kanban/merge-queue.js";
+import { saveMergeSettings } from "../kanban/merge-settings.js";
 import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import * as AllowedPaths from "../db/allowed-paths.js";
@@ -360,6 +354,16 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           const hooks = engine.mergeHooks();
           if (hooks !== null) yield* hooks.kick(projectId, false);
         }).pipe(Effect.provideContext(db), dbBoundary("MergeCard")),
+      // AFT-561 (owner only): "Mark merged and close", serialised with the project's merges.
+      CloseMergedCard: ({ cardId }) =>
+        Effect.gen(function* () {
+          const row = yield* Cards.get(cardId);
+          if (Option.isNone(row)) return yield* Effect.fail(new CardNotFound({ cardId }));
+          const close = engine.mergeHooks()?.closeMerged;
+          if (close === undefined) return yield* Effect.fail(new MergeRefused({ reason: "the merge queue is off" }));
+          const result = yield* close(cardId);
+          if (result.kind === "refused") return yield* Effect.fail(new MergeRefused({ reason: result.reason }));
+        }).pipe(Effect.provideContext(db), dbBoundary("CloseMergedCard")),
       // C3 §3 (owner only): Revert, serialised with the project's merges by the queue.
       RevertCardMerge: ({ cardId, reason }) =>
         Effect.gen(function* () {
@@ -393,15 +397,9 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       SetMergeSettings: ({ projectId, auto, checks }) =>
         Effect.gen(function* () {
           yield* requireProject(projectId);
-          // Checked before anything is written: a bad list writes nothing.
-          const cleaned = checks === undefined ? undefined : cleanMergeChecks(checks);
-          if (cleaned === null) return yield* Effect.fail(new CardInvalid({ reason: "merge-checks" }));
-          if (auto !== undefined) {
-            yield* Settings.set(projectKey(MERGE_AUTO_KEY_PREFIX, projectId), auto ? "true" : "false").pipe(Effect.provideContext(db));
-          }
-          if (cleaned !== undefined) {
-            yield* Settings.set(projectKey(MERGE_CHECKS_KEY_PREFIX, projectId), serializeMergeChecks(cleaned)).pipe(Effect.provideContext(db));
-          }
+          // AFT-561: saved, then a pass that retries the project's waiting cards.
+          const saved = yield* saveMergeSettings(engine.mergeHooks, { projectId, auto, checks }).pipe(Effect.provideContext(db));
+          if (!saved) return yield* Effect.fail(new CardInvalid({ reason: "merge-checks" }));
           return yield* mergeSettingsOf(projectId);
         }).pipe(dbBoundary("SetMergeSettings")),
       SetBoardSettings: ({ maxRunning, maxTestRuns, agentsManageCards, agentRunDepth, autoPipeline, updateFromMain, autoRounds, watchdog }) =>

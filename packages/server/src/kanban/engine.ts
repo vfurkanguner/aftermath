@@ -179,7 +179,7 @@ import {
 import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { makeCardThreadSync } from "./card-threads.js";
 import { readDiffGates, withoutAcceptedRuleFiles } from "./diff-gates.js";
-import { mergeButtonRefusal, parseMergeAuto, type RevertResult, type SendBack } from "./merge-queue.js";
+import { type CloseMergedResult, mergeButtonRefusal, parseMergeAuto, type RevertResult, type SendBack } from "./merge-queue.js";
 import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
 import { loginPathReady } from "../login-path.js";
 import {
@@ -1051,7 +1051,21 @@ export interface MergeHooks {
   readonly kick: (projectId: string, retryWaiting: boolean) => Effect.Effect<void>;
   /** §3: the owner's Revert (`MergeQueue.revert`). */
   readonly revert: (cardId: string, reason: string) => Effect.Effect<RevertResult>;
+  /** AFT-561: the owner's "Mark merged and close" (`MergeQueue.closeMerged`). Absent (tests): refused. */
+  readonly closeMerged?: (cardId: string) => Effect.Effect<CloseMergedResult>;
 }
+
+/**
+ * AFT-561: a move of a card in Merge to Done that is not the owner's (or the queue is off): only
+ * the queue moves it on, once its branch is on the base. What to do instead.
+ */
+export const MERGE_TO_DONE_REFUSED_COPY =
+  "The card is in the merge queue: it moves to Done only once its branch is on the base. " +
+  "To take it out, move it to Code Review or Backlog (\"Remove from merge queue\"); if its branch is already on the base, " +
+  "the owner can \"Mark merged and close\" (move it to Done from the owner's chat, or the card's menu).";
+
+/** AFT-561: the owner's "Mark merged and close" was refused: why, and what to do instead. */
+export const closeMergedRefusedCopy = (reason: string): string => `Not closed as merged: ${reason}.`;
 
 export interface KanbanEngineShape {
   /** Runs `effect` under the project's card lock (every card mutation of that project). */
@@ -1613,7 +1627,7 @@ export const placeHeadedDone = (
  * lock. Returns whether it moved. Room left for C3's later post-merge step ("watch main, auto-revert
  * on red"): it would follow this landing, on Done cards, and leave Done by `parkRevertedWrite`.
  */
-export const landMergedWrite = (cardId: string, how: "merged" | "nothing") =>
+export const landMergedWrite = (cardId: string, how: "merged" | "nothing" | "already") =>
   Effect.gen(function* () {
     const found = yield* Cards.get(cardId);
     if (Option.isNone(found) || found.value.column !== "merge") return false;
@@ -1623,6 +1637,13 @@ export const landMergedWrite = (cardId: string, how: "merged" | "nothing") =>
     if (how === "nothing") {
       yield* Cards.clearMerge(card.id);
       yield* CardActivity.add(card.id, NOTHING_TO_MERGE_LINE);
+    }
+    // AFT-561: its branch was already on the base (merged by other means). The queue made no merge
+    // commit, so no merge state is kept (as `alreadyOnMainWrite`): Revert, which undoes a queue
+    // merge commit with `-m 1`, is never offered for it. Its earlier flag (a failed merge) goes too.
+    if (how === "already") {
+      yield* Cards.clearMerge(card.id);
+      if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
     }
     return true;
   });
@@ -6096,6 +6117,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // A merged card (on main) moved to Merge or Done lands in Done: never stuck in Merge.
         const mergeInUse = yield* mergeColumnInUse(first.projectId, mergeHooks !== null).pipe(withDb);
         const toColumn = landingColumn(asked, mergeInUse, first.column, first.mergeState === "merged");
+        // AFT-561: an agent's move of a card in Merge to Done (which lands back in Merge) was
+        // refused as "already in Merge", leaving the owner no way out. For the owner's own chat it
+        // is "Mark merged and close" (only when the branch is on its base); anyone else is told
+        // what to do instead. Moving it to Code Review or Backlog takes it out of the queue.
+        if (agent !== undefined && first.column === "merge" && asked === "done" && toColumn === "merge" && agent.expectFrom === "merge") {
+          const close = mergeHooks?.closeMerged;
+          if (agent.forOwner !== true || close === undefined) {
+            return yield* Effect.fail(new AgentMoveRefused({ message: MERGE_TO_DONE_REFUSED_COPY }));
+          }
+          const closed = yield* close(cardId);
+          if (closed.kind === "refused") return yield* Effect.fail(new AgentMoveRefused({ message: closeMergedRefusedCopy(closed.reason) }));
+          return null;
+        }
         /** Merge or Done: the agent's work is handed in (its chats end, its work is committed). */
         const handedIn = (c: BoardColumn) => c === "merge" || c === "done";
         /** The column the card left, as read under the project lock. */
@@ -6220,7 +6254,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               }
               if (toColumn === from) {
                 return yield* Effect.fail(
-                  new AgentMoveRefused({ message: `The card is already in ${BOARD_COLUMN_LABELS[from]}.` }),
+                  new AgentMoveRefused({
+                    message: from === "merge" ? MERGE_TO_DONE_REFUSED_COPY : `The card is already in ${BOARD_COLUMN_LABELS[from]}.`,
+                  }),
                 );
               }
               // 2026-12-07: a card the owner cancelled waits for the owner's own move.

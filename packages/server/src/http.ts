@@ -91,6 +91,7 @@ import { chatHandlersLayer } from "./handlers/chat.js";
 import { makeDiagnosticsHandlers } from "./handlers/diagnostics.js";
 import { dockHandlersLayer } from "./handlers/dock.js";
 import { startGitSync } from "./git/sync-boot.js";
+import { syncBeforeMerge } from "./git/sync.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
 import { frameHandlersLayer } from "./handlers/frames.js";
 import { frameRoute } from "./frames/frame-route.js";
@@ -1455,6 +1456,9 @@ export const startServer = (
         },
         mergeQueue === null ? undefined : (projectId) => mergeQueue.kick(projectId, true),
       );
+      // AFT-561: every merge attempt fetches and fast-forwards the base first (never a stale base),
+      // waiting for a sync of the project already in flight (`syncBeforeMerge`).
+      mergeQueue?.setSyncBase((projectId) => syncBeforeMerge(gitSync.syncProject, projectId));
       yield* board.resumeAfterRestart(restartedRuns).pipe(Effect.forkIn(scope));
       // "Needs you" (2026-12-07): stuck cards, merges and a paused or stuck merge queue notify,
       // coalesced per card and state. Background: its first pass reads every board.
