@@ -1,0 +1,168 @@
+import AftermathDesign
+import AftermathKit
+import SwiftUI
+
+/// What the composer's chip and the Mode sheet show for a thread, read only from what the host
+/// reports: the agent (`Thread.agent`, its label from `GetNewChatOptions`), the model's label, and
+/// the mode (`Thread.permissionMode`).
+///
+/// Only the mode can change mid-thread (`SetPermissionMode`). The contract has no call to change a
+/// thread's model or effort for its next turn, so the sheet has no Model or effort section (spec
+/// 4b: with nothing to choose a section hides).
+/// TODO(contract): Model chips and the Thinking / Reasoning segment once the host can change them.
+struct ThreadAgent: Equatable {
+    let name: String
+    let model: String?
+    /// nil: a host that doesn't send the thread's mode (the chip shows the model only, no sheet).
+    let mode: ChatMode?
+
+    init(summary: ThreadSummary?, options: NewChatOptions?, mode: ChatMode?) {
+        let agent = summary?.agent.flatMap { options?.agent($0) }
+        name = agent?.label ?? AgentName.from(model: summary?.model)
+        let id = summary?.model
+        model = id.map { m in agent?.models.first { $0.id == m }?.label ?? options?.agents.lazy.flatMap(\.models).first { $0.id == m }?.label ?? m }
+        self.mode = mode
+    }
+
+    /// The modes the sheet lists: the contract's `PermissionMode`, in the design's order.
+    static let modes: [ChatMode] = [.ask, .auto, .plan]
+}
+
+/// The composer's one chip (Calm 4b): the mode's icon and name, the model muted, a chevron that
+/// opens the Mode sheet. Without a mode it is the model alone and opens nothing.
+struct ModeChip: View {
+    let agent: ThreadAgent
+    let open: () -> Void
+
+    var body: some View {
+        if agent.mode != nil {
+            Button(action: open) { label }
+                .buttonStyle(.plain)
+                .accessibilityLabel(accessibilityText)
+                .accessibilityHint("Changes the mode")
+                .accessibilityIdentifier("composer-mode")
+        } else if agent.model != nil {
+            label
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibilityText)
+                .accessibilityIdentifier("composer-mode")
+        }
+    }
+
+    private var label: some View {
+        HStack(spacing: Theme.Space.s1_5) {
+            if let mode = agent.mode {
+                Icon(mode.icon, size: .sm).foregroundStyle(Theme.text)
+                Text(mode.label).foregroundStyle(Theme.text)
+                if agent.model != nil {
+                    Text("·").foregroundStyle(Theme.textTertiary)
+                }
+            }
+            if let model = agent.model {
+                Text(model).foregroundStyle(Theme.textSecondary).truncationMode(.tail)
+            }
+            if agent.mode != nil {
+                Icon(.chevronDown, size: .sm).foregroundStyle(Theme.textTertiary)
+            }
+        }
+        .font(Theme.Typeface.md.weight(.medium))
+        .lineLimit(1)
+        .padding(.horizontal, Theme.Space.s3)
+        .frame(minHeight: Theme.Size.action)
+        .background(Capsule().fill(Theme.hover))
+        .frame(minHeight: Theme.Size.touch)
+        .contentShape(Rectangle())
+    }
+
+    private var accessibilityText: String {
+        [agent.mode.map { "\($0.label) mode" }, agent.model].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+/// The Mode sheet (Calm 4b, `iOS-Mode.png`): Cancel / Mode / Done, the thread's agent ("This
+/// chat"), then the Mode list. Done sets the mode; it takes effect on the next tool decision.
+struct ModeSheet: View {
+    let agent: ThreadAgent
+    let done: (ChatMode) -> Void
+    @State private var picked: ChatMode
+    @Environment(\.dismiss) private var dismiss
+
+    init(agent: ThreadAgent, done: @escaping (ChatMode) -> Void) {
+        self.agent = agent
+        self.done = done
+        _picked = State(initialValue: agent.mode ?? .ask)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.Layout.sectionGap) {
+                header
+                HStack(spacing: Theme.Space.s4) {
+                    RowTile(icon: .agent)
+                    VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
+                        Text(agent.name).font(Theme.Typeface.title).foregroundStyle(Theme.text)
+                        Text("This chat").font(Theme.Typeface.base).foregroundStyle(Theme.textSecondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(Theme.Layout.cardPadding)
+                .raisedSurface(in: CardShape())
+                .accessibilityElement(children: .combine)
+
+                VStack(alignment: .leading, spacing: Theme.Space.s3) {
+                    SectionHeader("Mode")
+                    VStack(spacing: 0) {
+                        ForEach(Array(ThreadAgent.modes.enumerated()), id: \.element) { i, mode in
+                            if i > 0 { RowDivider() }
+                            modeRow(mode)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Layout.groupRadius, style: .continuous))
+                    .raisedSurface(in: RoundedRectangle(cornerRadius: Theme.Layout.groupRadius, style: .continuous))
+                }
+            }
+            .padding(.horizontal, Theme.Layout.screenEdge)
+            .padding(.top, Theme.Space.s4)
+            .padding(.bottom, Theme.Space.s8)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(Theme.elevated)
+        .accessibilityIdentifier("mode-sheet")
+    }
+
+    private var header: some View {
+        ZStack {
+            Text("Mode").font(Theme.Typeface.title).foregroundStyle(Theme.text).accessibilityAddTraits(.isHeader)
+            HStack {
+                SecondaryButton("Cancel") { dismiss() }
+                    .accessibilityIdentifier("mode-cancel")
+                Spacer()
+                PrimaryButton("Done") {
+                    done(picked)
+                    dismiss()
+                }
+                .accessibilityIdentifier("mode-done")
+            }
+        }
+    }
+
+    private func modeRow(_ mode: ChatMode) -> some View {
+        let on = mode == picked
+        return Button { picked = mode } label: {
+            HStack(spacing: Theme.Space.s4) {
+                Icon(mode.icon, weight: on ? .fill : .regular).foregroundStyle(on ? Theme.text : Theme.textSecondary)
+                Text(mode.label).font(Theme.Typeface.rowTitle).foregroundStyle(Theme.text)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Theme.Layout.rowHorizontal)
+            .frame(maxWidth: .infinity, minHeight: Theme.Layout.rowMin, alignment: .leading)
+            .background(on ? Theme.hover : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityIdentifier("mode-\(mode.rawValue)")
+    }
+}

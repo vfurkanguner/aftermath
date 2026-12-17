@@ -376,6 +376,8 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Aftermath scans the pairing code your Mac shows, and takes the photos you attach to a new chat.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Aftermath connects to the Macs you pair with on your network.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Aftermath hears what you say to a chat when you dictate or talk in voice mode.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Aftermath turns what you say into the message it sends to your chat.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = NO;
@@ -409,6 +411,8 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "Aftermath scans the pairing code your Mac shows, and takes the photos you attach to a new chat.";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Aftermath connects to the Macs you pair with on your network.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Aftermath hears what you say to a chat when you dictate or talk in voice mode.";
+				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Aftermath turns what you say into the message it sends to your chat.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = NO;

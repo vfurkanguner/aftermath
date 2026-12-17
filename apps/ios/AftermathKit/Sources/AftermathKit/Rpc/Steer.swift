@@ -41,6 +41,8 @@ public enum SteerCall: Equatable, Sendable {
     case respond(threadId: String, requestId: String, ApprovalAnswer)
     case interrupt(threadId: String)
     case stopSubagent(threadId: String, runId: String)
+    /// `SetPermissionMode`: the thread's mode, from its next tool decision.
+    case setMode(threadId: String, mode: ChatMode)
 
     public var tag: String {
         switch self {
@@ -51,6 +53,7 @@ public enum SteerCall: Equatable, Sendable {
         case .respond: return RpcTag.respondToApproval
         case .interrupt: return RpcTag.interruptTurn
         case .stopSubagent: return RpcTag.stopSubagent
+        case .setMode: return RpcTag.setPermissionMode
         }
     }
 
@@ -64,6 +67,8 @@ public enum SteerCall: Equatable, Sendable {
             return .object(["threadId": .string(threadId)])
         case let .stopSubagent(threadId, runId):
             return .object(["threadId": .string(threadId), "runId": .string(runId)])
+        case let .setMode(threadId, mode):
+            return .object(["threadId": .string(threadId), "mode": .string(mode.rawValue)])
         case let .respond(threadId, requestId, answer):
             var o: [String: JSONValue] = ["threadId": .string(threadId), "requestId": .string(requestId)]
             switch answer {

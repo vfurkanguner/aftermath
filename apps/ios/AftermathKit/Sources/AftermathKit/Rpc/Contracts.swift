@@ -26,6 +26,8 @@ public enum RpcTag {
     public static let getPushPrefs = "GetPushPrefs"
     /// AFT-539: the host's app settings (owner only); the phone reads `chat.suggestNext`.
     public static let watchSettings = "WatchSettings"
+    /// A thread's mode (`{ threadId, mode }`), from its next tool decision.
+    public static let setPermissionMode = "SetPermissionMode"
 }
 
 /// `RegisterPush`'s payload (iPhone spec §6.5): the APNs token (hex) and its gateway.
@@ -152,6 +154,10 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
     public let projectId: String
     public let title: String
     public let model: String?
+    /// The agent the thread runs (`AgentId`: `claude`, `codex`); nil from a payload without it.
+    public let agent: String?
+    /// The thread's `PermissionMode` (`SetPermissionMode` changes it); nil from a payload without it.
+    public let permissionMode: ChatMode?
     public let status: ThreadStatus
     public let createdAt: String?
     public let updatedAt: String
@@ -168,7 +174,7 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
     public let subagents: [SubagentRun]
 
     enum CodingKeys: String, CodingKey {
-        case id, projectId, title, model, status, createdAt, updatedAt, lastSeq, pinnedAt, parentThreadId, hidden, card, queue, queuePaused, subagents
+        case id, projectId, title, model, agent, permissionMode, status, createdAt, updatedAt, lastSeq, pinnedAt, parentThreadId, hidden, card, queue, queuePaused, subagents
     }
 
     public init(from decoder: Decoder) throws {
@@ -177,6 +183,8 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
         projectId = try c.decode(String.self, forKey: .projectId)
         title = (try? c.decode(String.self, forKey: .title)) ?? ""
         model = try? c.decodeIfPresent(String.self, forKey: .model)
+        agent = try? c.decodeIfPresent(String.self, forKey: .agent)
+        permissionMode = try? c.decodeIfPresent(ChatMode.self, forKey: .permissionMode)
         status = (try? c.decode(ThreadStatus.self, forKey: .status)) ?? .other
         createdAt = try? c.decodeIfPresent(String.self, forKey: .createdAt)
         updatedAt = (try? c.decode(String.self, forKey: .updatedAt)) ?? ""
@@ -199,6 +207,8 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
         self.projectId = projectId
         self.title = title
         model = nil
+        agent = nil
+        permissionMode = nil
         self.status = status
         createdAt = nil
         self.updatedAt = updatedAt
