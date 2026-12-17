@@ -53,6 +53,7 @@ import {
   revokeAccountRow,
   revokeDeviceRow,
   touchLastSeen,
+  relayAccessSubs,
 } from "../db/remote-accounts.js";
 import { appendAudit, listAudit, pruneAll } from "./audit.js";
 import type { RemoteAccessRegistryShape } from "./registry.js";
@@ -70,6 +71,7 @@ import { watchNonceSet } from "./remote-stats.js";
 import { makeAccountAdmission, type ServerClaim } from "./account-admission.js";
 import type { TeamMember } from "../cloud-host/team-roster.js";
 import { DirectAcceptor, type DirectEndpointOptions } from "./direct-endpoint.js";
+import { RELAY_REMOTE_ADDRESS, RelayHostAcceptor, type RelayTickets } from "./relay-link.js";
 import { type GuestReach, guestReach } from "./guest-links.js";
 import { makePairingHost, type PairingHost } from "./pairing-host.js";
 import { makeVerifier, type RemoteCaller } from "./signing.js";
@@ -180,6 +182,13 @@ export interface RemoteServiceConfig {
   readonly minAppVersion?: (() => string | null) | undefined;
   /** Cloud 2: the direct endpoint is up (its host id and Noise static): the server prints its pair link. */
   readonly announceDirect?: ((host: { readonly hostId: string; readonly noisePub: string }) => void) | undefined;
+  /**
+   * AFT-546: relay tickets from the auth Worker. Set, this Mac keeps a control socket open to its
+   * relay room while remote access is on, and the devices the room pairs join the same app as the
+   * LAN's, Noise only (no plaintext route): a device away from home reaches it with no setup.
+   * Without a Worker token the tickets are refused and the socket waits for the next sign-in.
+   */
+  readonly relayTickets?: RelayTickets | undefined;
 }
 
 export interface RemoteServiceShape {
@@ -383,7 +392,19 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       const stateRef = yield* SubscriptionRef.make<RemoteHostState>(snapshot());
       // Every change of the state may change this Mac's directory row (on/off, routes, name): the
       // auth service writes it again only when it did.
-      const publish = Effect.suspend(() => SubscriptionRef.set(stateRef, snapshot())).pipe(Effect.tap(() => Effect.sync(() => auth.directoryChanged?.())));
+      /** AFT-546: the verified accounts this host admits, as last read (the directory row's `relayAccess`). */
+      let relayAccess: readonly string[] = [];
+      const publish = Effect.suspend(() => SubscriptionRef.set(stateRef, snapshot())).pipe(
+        Effect.tap(() =>
+          config.relayTickets === undefined
+            ? Effect.void
+            : withSql(relayAccessSubs).pipe(
+                Effect.tap((subs) => Effect.sync(() => (relayAccess = subs))),
+                Effect.catchCause(() => Effect.void),
+              ),
+        ),
+        Effect.tap(() => Effect.sync(() => auth.directoryChanged?.())),
+      );
 
       /**
        * A step that must not stop what follows it (fix round 1, I2): a failure or a defect is logged
@@ -431,7 +452,8 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         });
       const presence: LanPresence = {
         up: (deviceId, address, local) => {
-          const via: RouteKind = tailscale.isLocalTailnet(local) ? "tailnet" : "lan";
+          // AFT-546: a relayed device's socket carries the relay's label, not an address of its own.
+          const via: RouteKind = address === RELAY_REMOTE_ADDRESS ? "relay" : tailscale.isLocalTailnet(local) ? "tailnet" : "lan";
           const entry = present.get(deviceId);
           if (entry !== undefined) {
             // Back within the grace: the same connection, as far as anyone is told.
@@ -498,7 +520,14 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         const id = identity;
         if (running === null || id === undefined) return undefined;
         // Cloud 2: a host with a direct endpoint is reached there (its LAN listener is on loopback).
-        return { hostId: id.hostId, name: hostName, noisePub: id.noise.publicKey.toString("base64url"), routes: directoryRoutes(config.direct, phoneRoutes) };
+        return {
+          hostId: id.hostId,
+          name: hostName,
+          noisePub: id.noise.publicKey.toString("base64url"),
+          routes: directoryRoutes(config.direct, phoneRoutes),
+          // AFT-546: who besides this account may ask the Worker for a ticket to this Mac's relay room.
+          ...(config.relayTickets === undefined ? {} : { relayAccess }),
+        };
       });
 
       // The advert carries the Computer Name: an On waits for it (≤ the `scutil` timeout).
@@ -683,7 +712,16 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
             config.direct === undefined
               ? undefined
               : secureAcceptor(yield* DirectAcceptor(config.direct).pipe(Scope.provide(scope)), { ...noiseOptions, maxPending: DIRECT_PENDING_MAX, noiseOnly: true });
-          const acceptor = direct === undefined ? lanAcceptor : { port: lanAcceptor.port, accept: Stream.merge(lanAcceptor.accept, direct.accept) };
+          const relayed =
+            config.relayTickets === undefined
+              ? undefined
+              : secureAcceptor(yield* RelayHostAcceptor({ hostId: id.hostId, tickets: config.relayTickets, log }).pipe(Scope.provide(scope)), {
+                  ...noiseOptions,
+                  maxPending: DIRECT_PENDING_MAX,
+                  noiseOnly: true,
+                });
+          const remotes = [direct, relayed].flatMap((a) => (a === undefined ? [] : [a.accept]));
+          const acceptor = remotes.length === 0 ? lanAcceptor : { port: lanAcceptor.port, accept: Stream.mergeAll([lanAcceptor.accept, ...remotes], { concurrency: "unbounded" }) };
           if (acceptor.port !== port) {
             port = acceptor.port;
             yield* withSql(setHostPort(acceptor.port));

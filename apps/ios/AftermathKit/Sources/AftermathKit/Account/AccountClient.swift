@@ -86,6 +86,22 @@ public struct AccountClient: Sendable {
         return try MacDirectory.parse(data)
     }
 
+    /// AFT-546: a one-minute ticket for `hostId`'s relay room (`POST /relay/ticket`, role client).
+    /// Nil when the Worker refuses it (not this account's Mac, nor one it listed); `unauthorized` when
+    /// the access token is refused.
+    public func relayTicket(accessToken: String, hostId: String) async throws -> RelayTicket? {
+        var request = URLRequest(url: config.endpoint("/relay/ticket"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.timeout)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["hostId": hostId, "role": "client"])
+        let (data, response) = try await send(request)
+        if response.statusCode == 401 { throw AccountError.unauthorized }
+        guard response.statusCode == 200 else { return nil }
+        return RelayTicket.parse(data)
+    }
+
     /// Registers this iPhone's APNs token with the Worker (`POST /push/devices`) under the account,
     /// with the hosts it is paired to: Macs of the account (or a paired Mac) push through the
     /// Worker, which holds the APNs key. `unauthorized` when the access token is refused.

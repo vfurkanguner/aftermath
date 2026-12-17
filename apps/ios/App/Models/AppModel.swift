@@ -167,7 +167,7 @@ final class AppModel {
     }
 
     private func makeHost(_ paired: PairedHost) -> HostModel {
-        let host = HostModel(paired: paired, key: deviceKey ?? SoftDeviceKey(), transport: transport, noise: .tcp(statics: store)) { [store] updated in
+        let host = HostModel(paired: paired, key: deviceKey ?? SoftDeviceKey(), transport: transport, noise: .tcp(statics: store, relayTickets: account.relayTickets)) { [store] updated in
             try? store.update(updated.hostId) { $0 = updated }
         }
         if deviceKey != nil { host.start() }

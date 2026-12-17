@@ -4,6 +4,7 @@ import type { Duplex } from "node:stream";
 import { DIRECT_NOISE_PATH, DIRECT_WS_MAX_PAYLOAD, REMOTE_DIAL_TIMEOUT_MS } from "@aftermath/contracts";
 import WebSocket, { createWebSocketStream } from "ws";
 import { Context, Data, Effect, Exit, Layer, Scope } from "effect";
+import { dialRelay, type RelayTickets } from "./relay-link.js";
 
 /*
  * The client's dial seam (remote-access spec, "The relay seam and its encryption rule"):
@@ -14,11 +15,10 @@ import { Context, Data, Effect, Exit, Layer, Scope } from "effect";
  * MagicDNS name, also encrypted by WireGuard). The kind drives the dial order and the window's chip.
  * Noise spec (2026-12-07): the link wraps every dialed socket in Noise IK (`noise-duplex.ts`
  * `initiate`) before any HTTP, on both kinds; the dialer itself stays plain TCP.
- * A later `relay` route (`{ kind: "relay", url, hostId }`) must return `EncryptedDuplex`, whose only
- * constructor is `initiate`, so plaintext over a relay does not compile:
- *
- *   type RemoteRoute = LanRoute | { kind: "relay"; url: string; hostId: string }  // relay: later
- *   dial(route: RelayRoute): Effect<EncryptedDuplex, DialError, Scope>
+ * AFT-546: a `relay` route reaches the host's relay room (`relay-link.ts`); the relay origin comes
+ * with each ticket from the auth Worker, so the route names only the host. The link runs Noise IK
+ * over it like any route (`secure`), and the host's relay acceptor is Noise-only, so no plaintext
+ * ever crosses the relay.
  *
  * The LAN listener binds IPv4 only (`0.0.0.0`), while a host's mDNS name also resolves to IPv6
  * (Task 4 note M13): a name is resolved to every address, IPv4 first, and each is tried in turn.
@@ -46,7 +46,16 @@ export interface DirectRoute {
   readonly address: string;
   readonly port: number;
 }
-export type RemoteRoute = LanRoute | TailnetRoute | DirectRoute;
+/** AFT-546: the host's relay room. `address` is a label ("relay") and `port` 0: the ticket says where. */
+export interface RelayRoute {
+  readonly kind: "relay";
+  readonly address: string;
+  readonly port: number;
+  readonly hostId: string;
+}
+export const RELAY_ROUTE_ADDRESS = "relay";
+export const relayRouteOf = (hostId: string): RelayRoute => ({ kind: "relay", address: RELAY_ROUTE_ADDRESS, port: 0, hostId });
+export type RemoteRoute = LanRoute | TailnetRoute | DirectRoute | RelayRoute;
 
 /** The only duplex a relay route may return (relay phase): made by `noise-duplex.ts` `initiate` alone. */
 export type { EncryptedDuplex } from "./noise-duplex.js";
@@ -132,20 +141,51 @@ export const dialDirect = (route: DirectRoute): Promise<Duplex> =>
     });
   });
 
-/** Dials any route kind: TCP for the LAN and the tailnet, a WebSocket for a direct route. */
-export const dialRoute = (route: RemoteRoute): Promise<Duplex> => (route.kind === "direct" ? dialDirect(route) : dialLan(route));
+/**
+ * Dials any route kind: TCP for the LAN and the tailnet, a WebSocket for a direct route, a relay
+ * session for a relay route (only with `relayTickets`: this Mac signed in).
+ */
+export const dialRoute = (route: RemoteRoute, relayTickets?: RelayTickets): Promise<Duplex> => {
+  if (route.kind === "relay") return relayTickets === undefined ? Promise.reject(new DialError({ reason: "unresolved" })) : dialRelay(route.hostId, relayTickets);
+  return route.kind === "direct" ? dialDirect(route) : dialLan(route);
+};
 
-/** The dialer: plain TCP on the LAN or the tailnet; a WebSocket to a direct route (Cloud 2). */
-export const LanTcpDialer: RemoteDialerShape = {
+/** A host the Worker refused a relay ticket for is not asked again for this long (the per-account ticket limit). */
+export const RELAY_REFUSED_TTL_MS = 60 * 1000;
+
+/**
+ * Tickets, with refusals remembered per host for `RELAY_REFUSED_TTL_MS`: a link redialing a host
+ * this account may not reach (or a Worker without a relay) does not spend the account's tickets.
+ */
+export const rememberRefusals = (tickets: RelayTickets, now: () => number = Date.now): RelayTickets => {
+  const refused = new Map<string, number>();
+  return async (hostId, role) => {
+    const key = `${role}|${hostId}`;
+    const at = refused.get(key);
+    if (at !== undefined && now() - at < RELAY_REFUSED_TTL_MS) return undefined;
+    const ticket = await tickets(hostId, role);
+    if (ticket === undefined) refused.set(key, now());
+    else refused.delete(key);
+    return ticket;
+  };
+};
+
+/** The dialer: plain TCP on the LAN or the tailnet; a WebSocket to a direct route (Cloud 2) or a relay room (AFT-546). */
+export const makeRemoteDialer = (o: { readonly relayTickets?: RelayTickets | undefined; readonly now?: () => number } = {}): RemoteDialerShape => {
+  const tickets = o.relayTickets === undefined ? undefined : rememberRefusals(o.relayTickets, o.now);
+  return {
   dial: (route) =>
     Effect.acquireRelease(
       Effect.tryPromise({
-        try: () => dialRoute(route),
+        try: () => dialRoute(route, tickets),
         catch: (e) => (e instanceof DialError ? e : new DialError({ reason: "refused" })),
       }),
       (socket) => Effect.sync(() => socket.destroy()),
     ),
+  };
 };
+
+export const LanTcpDialer: RemoteDialerShape = makeRemoteDialer();
 
 export const lanTcpDialerLayer = Layer.succeed(RemoteDialer, LanTcpDialer);
 

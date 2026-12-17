@@ -98,7 +98,8 @@ struct HostCard: View {
                 if host.isConnected {
                     HStack(spacing: Theme.Space.s1_5) {
                         if let route = host.routeKind {
-                            Chip(text: route == .tailnet ? "Tailscale" : "LAN", icon: route == .tailnet ? .remote : .lan, compact: true)
+                            Chip(text: route.label, icon: route == .lan ? .lan : .remote, compact: true)
+                                .accessibilityIdentifier("host-route")
                         }
                         Chip(text: "Encrypted", icon: .lock, compact: true)
                     }

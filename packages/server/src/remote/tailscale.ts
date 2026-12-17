@@ -71,7 +71,7 @@ const expandV6 = (ip: string): string[] | undefined => {
 };
 
 /** A route's kind from its address: a Tailscale-range literal or a MagicDNS (`*.ts.net`) name is `tailnet`. */
-export const routeKindOf = (address: string): RouteKind => (isTailnetAddress(address) || TS_NET.test(address) ? "tailnet" : "lan");
+export const routeKindOf = (address: string): Extract<RouteKind, "tailnet" | "lan"> => (isTailnetAddress(address) || TS_NET.test(address) ? "tailnet" : "lan");
 
 /** This Mac's tailnet addresses in `interfaces`, IPv4 first (each once). */
 export const scanTailnet = (interfaces: NodeJS.Dict<NetworkInterfaceInfo[]>): string[] => {

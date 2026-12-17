@@ -82,6 +82,17 @@ public actor AccountService {
         }
     }
 
+    /// AFT-546: a relay ticket for `hostId` (nil when signed out or refused).
+    public func relayTicket(hostId: String) async throws -> RelayTicket? {
+        guard session != nil else { return nil }
+        do {
+            return try await client.relayTicket(accessToken: try await accessToken(), hostId: hostId)
+        } catch AccountError.unauthorized {
+            guard let next = try await refresh() else { return nil }
+            return try await client.relayTicket(accessToken: next.accessToken, hostId: hostId)
+        }
+    }
+
     /// Registers this iPhone's APNs token with the Worker (AFT-552); a refused access token is refreshed once.
     public func registerPush(token: Data, hostIds: [String]) async throws {
         do {
