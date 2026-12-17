@@ -98,6 +98,13 @@ const meet = async (deviceNat: NatMode, hostNat: NatMode) => {
     const wanted = direct ? DIRECT_PATH_ADDRESS : RELAY_REMOTE_ADDRESS;
     await until(() => accepted.some((d) => addressOf(d) === wanted));
     const hostRaw = accepted.find((d) => addressOf(d) === wanted)!;
+    // Gone direct, the device closes the relay session it signalled on: the Mac's relayed side ends.
+    let relayClosed = false;
+    if (direct) {
+      const relayed = accepted.find((d) => addressOf(d) === RELAY_REMOTE_ADDRESS);
+      await until(() => relayed === undefined || relayed.destroyed);
+      relayClosed = relayed === undefined || relayed.destroyed;
+    }
 
     const hostKey = x25519Generate();
     const deviceKey = x25519Generate();
@@ -116,7 +123,7 @@ const meet = async (deviceNat: NatMode, hostNat: NatMode) => {
     expect(stats.status).toBe(200);
     const counted = (await stats.json()) as { messages: number; bytes: number; hostOnline: boolean; paired: number };
     secure.destroy();
-    return { direct, rawAddress: addressOf(raw), hostAddress: addressOf(hostRaw), dialMs, failed, hostId, counted };
+    return { direct, relayClosed, rawAddress: addressOf(raw), hostAddress: addressOf(hostRaw), dialMs, failed, hostId, counted };
   } finally {
     await stopHost?.();
     await worker.stop();
@@ -128,6 +135,7 @@ test("two NATed homes connect directly through the deployed relay room's signall
   const r = await meet("cone", "cone");
   expect(r.direct).toBe(true);
   expect(r.rawAddress).toBe(DIRECT_PATH_ADDRESS);
+  expect(r.relayClosed).toBe(true);
   // The Mac's presence lists the device "via direct"; that kind's words on every surface say Direct.
   expect(r.hostAddress).toBe(DIRECT_PATH_ADDRESS);
   expect(ADD_DEVICE_COPY.route.direct).toBe("Direct");
