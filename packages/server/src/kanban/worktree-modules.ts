@@ -34,6 +34,8 @@ import { childEnv, SUITE_HARNESS_WHERE, type SuiteOutcome } from "./test-run.js"
  *      `INSTALL_COMMAND`: no lifecycle scripts, no pnpmfile), only with main's pnpm config and no
  *      workspace folder leading out of the worktree; otherwise, or when the install fails, a
  *      harness error that says so ("this card adds dependencies; install outside the sandbox").
+ *    A mirror first brings main's install up to main's lockfile (`refreshMainInstall`, AFT-566):
+ *    a merge made by hand runs no post-merge install, and a mirror of a stale main lacks what it added.
  *    Cheap: a stamp (`node_modules/.aftermath-modules`) records the hash of main's lockfile and
  *    install (a mirror) or of the card's dependency inputs (its own install); unchanged, only the links are checked (a link a
  *    card's own install attempt broke is repaired), nothing is rewritten.
@@ -88,6 +90,8 @@ export interface ModulesSpec {
   readonly baseSha?: string;
   /** TEST seam: the card's own install; defaults to `INSTALL_COMMAND`, unsandboxed. */
   readonly install?: (cwd: string) => Effect.Effect<CheckOutcome>;
+  /** TEST seam: main's install when it is behind main's lockfile (`refreshMainInstall`'s default). */
+  readonly mainInstall?: (cwd: string) => Effect.Effect<CheckOutcome>;
   /**
    * Follow-ups 5.3: runs `read` under the project's git lock (main's post-merge install and every
    * merge take it). Everything that reads main's checkout runs in it (the mirror included); the
@@ -474,6 +478,18 @@ const prepareModules = async (
 
   if (changed.length === 0) {
     // The card's dependencies are main's (its lockfile may lag behind: main's install is the source).
+    // AFT-566: main's install brought up to its lockfile first. A merge made by hand (not through
+    // the merge queue, so no `refreshMainInstall`) left main's node_modules without the packages
+    // it added, and every card's mirror copied that stale install. Under main's lock, as after a merge.
+    // Only a pnpm install that is behind (pnpm's record of it differs): a `node_modules` with no
+    // such record (not pnpm's, or hand-made) is mirrored as it is, never installed over per run.
+    const record = await readFile(join(root, "node_modules", ".pnpm", "lock.yaml"), "utf8").catch(() => null);
+    if (record !== null && !installIsCurrent(mainLock.toString("utf8"), record)) {
+      const refreshed = await Effect.runPromise(
+        refreshMainInstall({ root, ...(spec.mainInstall === undefined ? {} : { install: spec.mainInstall }) }),
+      );
+      if (refreshed.kind === "failed") return { kind: "failed", reason: refreshed.reason };
+    }
     const installed = await readOrNull(join(root, "node_modules", ".pnpm", "lock.yaml"));
     const key = sha([mainLock, installed]);
     const nms = mainDirs.filter((d) => d === "" || wtDirs.includes(d));
