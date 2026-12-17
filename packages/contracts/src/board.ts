@@ -386,10 +386,20 @@ export const BOARD_E2E_FOLDER_KEY_PREFIX = "board.e2eFolder";
  */
 export const BOARD_SUITE_UNSANDBOXED_KEY_PREFIX = "board.suiteUnsandboxed";
 /**
+ * AFT-564: "Worktree setup", a shell command run in a card's new worktree before its agent starts
+ * (empty: none, the default). It builds what git does not carry (a workspace package's `dist/`), so
+ * the agent's typecheck and tests start from a built tree; a failure stops the run as a harness
+ * error. It runs with the owner's rights, only on a tree that is still its base commit's.
+ */
+export const BOARD_WORKTREE_SETUP_KEY_PREFIX = "board.worktreeSetup";
+export const WORKTREE_SETUP_COPY = "Worktree setup command";
+export const WORKTREE_SETUP_HINT_COPY =
+  "Runs in each card's new worktree before its agent starts (for example a build of the workspace packages). If it fails, the card stops with its output. Empty: no setup.";
+/**
  * Test settings only the owner may change (Task 5b fix round 5): what a suite runs, where, and
  * whether it leaves the sandbox. A remote non-owner sending any of them gets `OwnerOnlySetting`.
  */
-export const OWNER_ONLY_TEST_SETTINGS = ["e2eCommand", "appStartCommand", "projectFolder", "suiteUnsandboxed"] as const;
+export const OWNER_ONLY_TEST_SETTINGS = ["e2eCommand", "appStartCommand", "projectFolder", "suiteUnsandboxed", "worktreeSetup"] as const;
 export const touchesOwnerOnlyTestSettings = (payload: Readonly<Record<string, unknown>>): boolean =>
   OWNER_ONLY_TEST_SETTINGS.some((key) => payload[key] !== undefined);
 export const SUITE_UNSANDBOXED_COPY = "Run the test suite outside the sandbox";
@@ -864,6 +874,10 @@ export const TestSettings = Schema.Struct({
   mainBatchOn: Schema.Boolean,
   /** `BOARD_TEST_TURN_KEY_PREFIX`: whether a test run first writes tests. */
   testTurn: TestTurnMode,
+  /** AFT-564 `BOARD_WORKTREE_SETUP_KEY_PREFIX`: the command run in a card's new worktree (empty: none). */
+  worktreeSetup: Schema.String,
+  /** AFT-564 (read only): the setup the project's files suggest (its lockfiles, its build script); empty: none. */
+  suggestedWorktreeSetup: Schema.String,
   detected: Schema.NullOr(Schema.String),
   defaultCommand: Schema.String,
 });
@@ -1034,7 +1048,8 @@ export const TodoWaiting = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("rate-limit"), resetsAt: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("login") }),
   Schema.Struct({ kind: Schema.Literal("attention") }),
-  Schema.Struct({ kind: Schema.Literal("auto-pull-off") }),
+  /** AFT-564: `ready`: its dependencies are all met (and it needs nothing of the owner): the board offers its start. */
+  Schema.Struct({ kind: Schema.Literal("auto-pull-off"), ready: Schema.optionalKey(Schema.Literal(true)) }),
   Schema.Struct({ kind: Schema.Literal("depth") }),
   Schema.Struct({ kind: Schema.Literal("follow-up") }),
 ]);
@@ -1100,8 +1115,12 @@ export const parseGoalChildrenMax = (raw: string | null | undefined): number => 
   return Number.isInteger(n) && n >= GOAL_CHILDREN_MAX_MIN && n <= GOAL_CHILDREN_MAX_MAX ? n : GOAL_CHILDREN_MAX_DEFAULT;
 };
 
-/** A goal's progress: its resolved children (Done, or archived) of all of them. */
-export const GoalProgress = Schema.Struct({ done: NonNegativeInt, total: NonNegativeInt });
+/**
+ * A goal's progress: its resolved children (Done, or archived) of all of them. AFT-564: `merged`,
+ * its children whose code reached the base branch (Done, or merged while the card still sits in
+ * Merge), so a goal whose cards all merged but are not closed says so (absent: unknown, as `done`).
+ */
+export const GoalProgress = Schema.Struct({ done: NonNegativeInt, total: NonNegativeInt, merged: Schema.optionalKey(NonNegativeInt) });
 export type GoalProgress = typeof GoalProgress.Type;
 
 /**
@@ -2703,11 +2722,12 @@ export const BoardRpcs = RpcGroup.make(
       mainBatchHours: Schema.optionalKey(Schema.Int),
       suiteUnsandboxed: Schema.optionalKey(Schema.Boolean),
       testTurn: Schema.optionalKey(TestTurnMode),
+      worktreeSetup: Schema.optionalKey(Schema.String),
     },
     success: TestSettings,
     /**
      * `OwnerOnlySetting` (Task 5b fix round 5): a remote non-owner's `e2eCommand`,
-     * `appStartCommand`, `projectFolder` or `suiteUnsandboxed`.
+     * `appStartCommand`, `projectFolder`, `suiteUnsandboxed` or `worktreeSetup`.
      */
     error: Schema.Union([NotFound, CardInvalid, OwnerOnlySetting, DbError]),
   }),

@@ -426,6 +426,7 @@ import {
   suiteHarnessFailure,
   syncWorktreeModules,
 } from "./worktree-modules.js";
+import { runWorktreeSetup, worktreeSetupHarnessFailure } from "./worktree-setup.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
 import { autoQuarantineJson, flakyFixTests, mainQuarantineWrite, withoutFixedBy } from "./flaky-quarantine.js";
 import * as TestQuarantine from "../db/test-quarantine.js";
@@ -4675,6 +4676,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             return;
           }
           if (!stillStarting(run)) return;
+          // AFT-564: the project's worktree setup command, once, in a tree still at its base (an
+          // implement, fix or test run; a review reviews what the worktree has). A failure stops the
+          // run as a harness error with the command's output: never a turn on a half-built tree.
+          if (run.kind !== "review") {
+            const command = (yield* readTestSettings(run.projectId).pipe(
+              withDb,
+              Effect.map((s) => s.worktreeSetup),
+              Effect.catch(() => Effect.succeed("")),
+            )).trim();
+            if (command !== "") {
+              const setup = yield* runWorktreeSetup({ worktree: worktree.path, command, baseSha: worktree.baseSha });
+              yield* logRun(run.id, `worktree-setup:${setup.kind}`);
+              const setupFailure = worktreeSetupHarnessFailure(setup);
+              if (setupFailure !== null) {
+                yield* failRunOnModules(run, setupFailure.detail, setupFailure);
+                yield* promote;
+                return;
+              }
+              if (!stillStarting(run)) return;
+            }
+          }
         }
         /** Review convergence: the last `changes` verdict this review checks first (set below). */
         let anchor: ReviewAnchor | null = null;
@@ -5287,10 +5309,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       // until the move ends, and a committed move deletes the card under it.
       const moveFrozen = yield* ThreadMoves.frozenThreadIds().pipe(withDb);
       for (const project of projects) {
-        if (!(yield* autoPullOf(project.id))) {
-          if (todoWaiting.delete(project.id)) yield* changed(project.id);
-          continue;
-        }
+        const autoPull = yield* autoPullOf(project.id);
         const cards = yield* Cards.listByProject(project.id).pipe(withDb);
         // 2026-12-08: a follow-up card is never auto-pulled (the weekly batch collects it), even
         // when the owner moved it into To do; the weekly card (`follow-up-batch`) is.
@@ -5300,7 +5319,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             !heldFromDispatch.has(c.id) &&
             (c.threadId === null || !moveFrozen.has(c.threadId)),
         );
-        if (todo.length === 0) {
+        // AFT-564: auto-pull off, the pass still reads the dependencies of Todo cards that have
+        // some, so the board can say which are ready ("Ready, auto-pull is off: start"); it never
+        // starts them (`pickNext` skips a project with auto-pull off).
+        if (todo.length === 0 || (!autoPull && !todo.some((c) => c.dependsOn.length > 0))) {
           if (todoWaiting.delete(project.id)) yield* changed(project.id);
           continue;
         }
@@ -5309,11 +5331,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (c.column === "done") doneCards.add(c.id);
         }
         if (todo.some((c) => c.dependsOn.length > 0)) {
-          const key = reachabilityKey(todo, cards);
+          const key = `${autoPull ? "on" : "off"}|${reachabilityKey(todo, cards)}`;
           const last = lastRefresh.get(project.id);
           if (refreshDue(last, key, nowMs)) {
             // A failed git call is not stamped: the next dispatch retries it.
-            if (yield* reachability.refresh(project.id)) lastRefresh.set(project.id, { atMs: nowMs, key });
+            if (yield* reachability.refresh(project.id, { whenOff: !autoPull })) lastRefresh.set(project.id, { atMs: nowMs, key });
             else lastRefresh.delete(project.id);
           }
         }
@@ -5336,11 +5358,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             waitingSinceMs: since.get(c.id) ?? null,
           });
         }
-        inputs.push({ id: project.id, autoPull: true, lastDispatchedAt: lastDispatchedAt.get(project.id) ?? null, todo: entries });
+        inputs.push({ id: project.id, autoPull, lastDispatchedAt: lastDispatchedAt.get(project.id) ?? null, todo: entries });
       }
       // Card fields: what aging raised, for the board (only a change is signalled).
       const aged = new Map<string, CardPriority>();
       for (const project of inputs) {
+        // Aging raises only what the dispatcher picks from (an auto-pull project's To do).
+        if (!project.autoPull) continue;
         for (const t of project.todo) {
           const p = pickPriority(t, nowMs);
           if (p !== (t.priority ?? DEFAULT_CARD_PRIORITY)) aged.set(t.id, p);
@@ -5428,7 +5452,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         );
         autoPullCache.set(projectId, on);
         yield* changed(projectId);
-        if (on) yield* requestDispatch();
+        // Off too (AFT-564): the pass works out which Todo cards are ready while auto-pull is off.
+        yield* requestDispatch();
       });
 
     /** The undo window closed: start (a reserved slot, idle thread) or queue. */

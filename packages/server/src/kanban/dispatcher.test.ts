@@ -25,6 +25,12 @@ describe("todoWaitingFor (a Todo card's 'why it waits')", () => {
     expect(todoWaitingFor({ column: "todo", kind: null }, false, live)).toEqual({ kind: "auto-pull-off" });
     expect(todoWaitingFor({ column: "backlog", kind: "follow-up" }, true, live)).toBeNull();
   });
+  // AFT-564: the pass's "ready while auto-pull is off" reaches the board; any other stale answer does not.
+  test("auto-pull off: the last pass's ready answer is kept, anything else is plain auto-pull-off", () => {
+    const ready = () => ({ kind: "auto-pull-off", ready: true }) as const;
+    expect(todoWaitingFor({ column: "todo", kind: null }, false, ready)).toEqual({ kind: "auto-pull-off", ready: true });
+    expect(todoWaitingFor({ column: "todo", kind: null }, false, () => null)).toEqual({ kind: "auto-pull-off" });
+  });
 });
 
 describe("startStillAllowed (the re-check under the project lock)", () => {
@@ -271,6 +277,32 @@ describe("pickNext", () => {
     expect(out.start).toEqual([]);
     expect(out.waiting.get("a")).toEqual({ kind: "auto-pull-off" });
     expect(out.waiting.get("b")).toEqual({ kind: "auto-pull-off" });
+  });
+
+  // AFT-564: with auto-pull off, a Todo card whose dependencies are all met is marked ready (the
+  // board offers "Ready, auto-pull is off: Start"); none of them starts.
+  test("auto-pull off: a card with every dependency met is ready; unmet, none, or needing the owner is not", () => {
+    const out = pickNext(
+      input({
+        satisfied: (_card, dep) => dep !== "unmerged",
+        projects: [
+          project(
+            "p",
+            [
+              card("ready", { dependsOn: ["merged"] }),
+              card("blocked", { dependsOn: ["merged", "unmerged"] }),
+              card("free"),
+              card("failed", { dependsOn: ["merged"], attention: "failed" }),
+              card("deep", { dependsOn: ["merged"], overDepth: true }),
+            ],
+            { autoPull: false },
+          ),
+        ],
+      }),
+    );
+    expect(out.start).toEqual([]);
+    expect(out.waiting.get("ready")).toEqual({ kind: "auto-pull-off", ready: true });
+    for (const id of ["blocked", "free", "failed", "deep"]) expect(out.waiting.get(id)).toEqual({ kind: "auto-pull-off" });
   });
 
   test("auto-pull off is reported even with no free slots", () => {

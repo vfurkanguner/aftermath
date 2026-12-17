@@ -8,6 +8,7 @@ import {
   BOARD_MAIN_BATCH_HOURS_KEY_PREFIX,
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
+  BOARD_WORKTREE_SETUP_KEY_PREFIX,
   BOARD_QUARANTINE_RELEASE_KEY_PREFIX,
   BOARD_FLAKY_REPEAT_KEY_PREFIX,
   FLAKY_REPEAT_DEFAULT,
@@ -173,6 +174,8 @@ export interface TestSettingValues {
   readonly suiteUnsandboxed: boolean;
   /** Whether a test run first writes tests (`BOARD_TEST_TURN_KEY_PREFIX`). */
   readonly testTurn: TestTurnMode;
+  /** AFT-564: the command run in a card's new worktree before its agent starts (empty: none). */
+  readonly worktreeSetup: string;
 }
 
 /** A stored test-turn mode; the default when unset or unknown. */
@@ -273,6 +276,7 @@ export const readTestSettings = (projectId: string) =>
       mainBatchHours: parseMainBatchHours(yield* text(BOARD_MAIN_BATCH_HOURS_KEY_PREFIX)),
       suiteUnsandboxed: parseSuiteUnsandboxed(yield* text(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX)),
       testTurn: parseTestTurn(yield* text(BOARD_TEST_TURN_KEY_PREFIX)),
+      worktreeSetup: yield* text(BOARD_WORKTREE_SETUP_KEY_PREFIX),
     } satisfies TestSettingValues;
   });
 
