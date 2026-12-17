@@ -198,6 +198,7 @@ export const startMergeQueue = (
           }
         }),
       changed: (projectId) => board.changed(projectId),
+      activity: (cardId, line) => CardActivity.add(cardId, line).pipe(withDb, Effect.asVoid, orElse<void>(undefined)),
       // 2026-12-07: Merge → Done once the merge landed (or nothing to merge); dependents may start.
       land: (cardId, how) =>
         landMergedWrite(cardId, how).pipe(
@@ -267,6 +268,15 @@ export const startMergeQueue = (
     // The owner's Merge, Revert and Pause RPCs reach the queue through the engine.
     board.setMergeHooks({
       kick: queue.kick,
+      // AFT-561: the owner's "Mark merged and close"; the header's git line follows the fetch.
+      closeMerged: (cardId) =>
+        queue.closeMerged(cardId).pipe(
+          Effect.tap((result) =>
+            result.kind === "closed"
+              ? deps.card(cardId).pipe(Effect.flatMap((c) => (c === null ? Effect.void : board.refreshGit(c.projectId))))
+              : Effect.void,
+          ),
+        ),
       revert: (cardId, reason) =>
         queue.revert(cardId, reason).pipe(
           Effect.tap((result) =>
