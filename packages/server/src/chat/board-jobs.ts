@@ -6,6 +6,7 @@ import type { BackgroundJob, TurnToolResult, TurnToolServer } from "@aftermath/c
 import { Effect } from "effect";
 import type { SqlClient } from "effect/sql";
 import * as Jobs from "../db/background-jobs.js";
+import { AFTERMATH_DIR } from "../workdir.js";
 import { sandboxedArgv, type SuiteSandbox } from "../sandbox/suite-sandbox.js";
 import { openPidRecord, type PidRecordStore } from "../terminal/pid-record.js";
 import { type BackgroundJobs, formatDuration, readLogTail, shortCommand } from "./background-jobs.js";
@@ -13,14 +14,19 @@ import { type BackgroundJobs, formatDuration, readLogTail, shortCommand } from "
 /*
  * AFT-571: `board_run_job`. A long job (a build, a suite, a release) the server runs itself, not
  * as a child of the agent's CLI: its own process group (detached), its output in a log file under
- * the data dir, its pid in a record the next boot sweeps (`job-pids`, as the agent and terminal
- * records). Ending the agent's session (a turn's end, the chat's idle close, a card run's sweep)
+ * the chat's folder (`.aftermath/jobs/<id>.log`, where the agent may read it, sandboxed or not),
+ * its pid in a record the next boot sweeps (`job-pids`, as the agent and terminal records). Its
+ * env is the turn's agent env (C0 trust §2), never the server's. Ending the agent's session (a turn's end, the chat's idle close, a card run's sweep)
  * never ends it. A sandboxed thread's job runs in the thread's sandbox. When it ends, its result
  * (exit code, how long, its log's tail) is written in its thread, and the thread's next turn is
  * told. The chat lists it while it runs and can stop it (its whole process group).
  */
 
 export const RUN_JOB_TOOL_NAME = "board_run_job";
+/** AFT-571: the message of the short turn that reports a finished job (before its result line). */
+export const JOB_REPORT_PREFIX =
+  "[Aftermath] A board_run_job job of this chat ended while no turn was running. Report its result to the owner in a few lines " +
+  "(and what to do next if it failed); do not rerun it unless the owner asked for that.";
 /** AFT-571: what every turn's system prompt says about long work. */
 export const RUN_JOB_GUIDANCE =
   "Long-running work: for builds, test suites and anything else that may take more than a few minutes, use the " +
@@ -44,7 +50,6 @@ export interface BoardJobsDeps {
   /** The job ended (not stopped): the server may start a short turn to report it. */
   readonly ended?: (threadId: string, text: string) => Effect.Effect<void>;
   readonly log: (line: string) => Effect.Effect<void>;
-  readonly env?: () => Record<string, string>;
   readonly now?: () => number;
 }
 
@@ -56,11 +61,29 @@ export interface BoardJobs {
     readonly command: string;
     readonly cwd: string;
     readonly sandbox?: SuiteSandbox | undefined;
+    /**
+     * The job's whole env, built as the turn's agent env is (C0 trust §2: an allowlist for a
+     * sandboxed card or non-owner turn, the denylist for an owner chat, plus the project's env).
+     * Never the server's own env.
+     */
+    readonly env: Readonly<Record<string, string | undefined>>;
+    /** Where its log goes: a folder the thread's agent can read (`<cwd>/.aftermath/jobs`). */
+    readonly logDir: string;
   }) => Effect.Effect<BackgroundJob, unknown>;
   /** Stops a running board job of the thread (its whole process group); false when none runs. */
   readonly stop: (threadId: string, jobId: string) => Effect.Effect<boolean>;
-  /** The tool a turn gets: `cwd` is the turn's, `sandbox` the thread's (undefined: unsandboxed). */
-  readonly toolServer: (turn: { readonly threadId: string; readonly cwd: string; readonly sandbox: SuiteSandbox | undefined }) => TurnToolServer;
+  /** Stops every board job of the thread, silently (the chat is closed, or its card is done). */
+  readonly stopThread: (threadId: string) => Effect.Effect<number>;
+  /**
+   * The tool a turn gets: `cwd` is the turn's, `sandbox` the thread's (undefined: unsandboxed),
+   * `env` what its jobs run with (see `start`).
+   */
+  readonly toolServer: (turn: {
+    readonly threadId: string;
+    readonly cwd: string;
+    readonly sandbox: SuiteSandbox | undefined;
+    readonly env: Readonly<Record<string, string | undefined>>;
+  }) => TurnToolServer;
   /** The server is closing: every job's group goes (the next boot sweeps what is left). */
   readonly closeAll: () => void;
 }
@@ -81,7 +104,8 @@ const killGroup = (pid: number, signal: NodeJS.Signals): boolean => {
 
 export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
   const now = deps.now ?? Date.now;
-  const running = new Map<string, { readonly child: ChildProcess; readonly threadId: string; stopping: boolean }>();
+  /** `silent`: stopped with its thread (closed chat, done card): nothing is posted to it. */
+  const running = new Map<string, { readonly child: ChildProcess; readonly threadId: string; stopping: boolean; silent: boolean }>();
   let record: PidRecordStore | undefined;
 
   const open: BoardJobs["open"] = Effect.gen(function* () {
@@ -102,6 +126,11 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
       const entry = running.get(id);
       running.delete(id);
       const stopped = entry?.stopping === true;
+      if (entry?.silent === true) {
+        yield* deps.withDb(Jobs.end(id, { state: "stopped", at: new Date(now()).toISOString(), exitCode: code }));
+        yield* deps.jobs.untrack(threadId, id);
+        return;
+      }
       const state = stopped ? "stopped" : code === 0 ? "done" : "failed";
       yield* deps.withDb(Jobs.end(id, { state, at: new Date(now()).toISOString(), exitCode: code }));
       yield* deps.jobs.untrack(threadId, id);
@@ -113,12 +142,11 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
       if (!stopped && deps.ended !== undefined) yield* deps.ended(threadId, line);
     }).pipe(Effect.catchCause(() => deps.log(`board job ${id} end not recorded`)));
 
-  const start: BoardJobs["start"] = ({ threadId, command, cwd, sandbox }) =>
+  const start: BoardJobs["start"] = ({ threadId, command, cwd, sandbox, env, logDir }) =>
     Effect.gen(function* () {
       const id = randomUUID();
-      const dir = join(deps.dataDir, JOBS_DIR);
-      mkdirSync(dir, { recursive: true });
-      const logFile = join(dir, `${id}.log`);
+      mkdirSync(logDir, { recursive: true });
+      const logFile = join(logDir, `${id}.log`);
       const fd = openSync(logFile, "a");
       const startedAtMs = now();
       const startedAt = new Date(startedAtMs).toISOString();
@@ -126,13 +154,13 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
       const [file, argv] = sandboxedArgv(sandbox, SHELL, ["-c", command]);
       let child: ChildProcess;
       try {
-        child = spawn(file, argv, { cwd, env: deps.env?.() ?? process.env, detached: true, stdio: ["ignore", fd, fd] });
+        child = spawn(file, argv, { cwd, env: { ...env }, detached: true, stdio: ["ignore", fd, fd] });
       } finally {
         closeSync(fd);
       }
       const pid = child.pid ?? null;
       if (pid !== null) void record?.add(pid);
-      running.set(id, { child, threadId, stopping: false });
+      running.set(id, { child, threadId, stopping: false, silent: false });
       yield* deps.withDb(Jobs.insert({ id, threadId, kind: "board", toolCallId: null, command: named, cwd, outputFile: logFile, pid, startedAt }));
       const job: BackgroundJob = { id, kind: "board", command: named, startedAt, state: "running" };
       yield* deps.jobs.track(threadId, job);
@@ -164,6 +192,17 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
       return true;
     });
 
+  const stopThread: BoardJobs["stopThread"] = (threadId) =>
+    Effect.gen(function* () {
+      let n = 0;
+      for (const [id, entry] of running) {
+        if (entry.threadId !== threadId) continue;
+        entry.silent = true;
+        if (yield* stop(threadId, id)) n += 1;
+      }
+      return n;
+    });
+
   const result = (text: string, isError = false): TurnToolResult => ({ text, isError });
 
   const toolServer: BoardJobs["toolServer"] = (turn) => ({
@@ -175,7 +214,7 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
           "Runs a long shell command (a build, a test suite, a release, anything over a few minutes) as a job Aftermath runs itself, " +
           "not as a child of this session: ending this turn or session (the chat closed or idle, the card's run ended, the app's chat " +
           "restarted) does not end it. Use it instead of a background Bash command for such work. It returns at once with the job's " +
-          "id and its log file (Read it to follow the output). When the job ends, its exit code and the tail of its log are posted to " +
+          "id and its log file (under this chat's folder, in .aftermath/jobs: Read it to follow the output). When the job ends, its exit code and the tail of its log are posted to " +
           "this chat, and your next turn is told. The owner sees it running in the chat and can stop it. A sandboxed chat's job runs " +
           "in the same sandbox.",
         params: [
@@ -188,7 +227,14 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
             if (command === "") return result("A command is required.", true);
             const rawCwd = typeof input.cwd === "string" && input.cwd.trim() !== "" ? input.cwd.trim() : turn.cwd;
             const cwd = isAbsolute(rawCwd) ? rawCwd : join(turn.cwd, rawCwd);
-            const job = yield* start({ threadId: turn.threadId, command, cwd, sandbox: turn.sandbox });
+            const job = yield* start({
+              threadId: turn.threadId,
+              command,
+              cwd,
+              sandbox: turn.sandbox,
+              env: turn.env,
+              logDir: join(turn.cwd, AFTERMATH_DIR, JOBS_DIR),
+            });
             const row = yield* deps.withDb(Jobs.get(job.id));
             return result(
               `Started job ${job.id}: ${job.command}\nLog: ${row?.output_file ?? "(none)"}\nIt runs on its own; its result is posted to this chat when it ends.`,
@@ -202,6 +248,7 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
     open,
     start,
     stop,
+    stopThread,
     toolServer,
     closeAll: () => {
       for (const entry of running.values()) {

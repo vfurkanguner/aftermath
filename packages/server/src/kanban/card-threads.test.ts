@@ -85,6 +85,7 @@ const withSync = <A>(
         }),
       // AFT-571: the sweep's reason for the chat's background jobs.
       backgroundJobs: { expectEnd: () => {} },
+      stopThreadJobs: () => Effect.void,
     } as unknown as ChatServiceShape;
     const hub = {
       status: (threadId: string) => (fakes.busy.has(threadId) ? "running" : "idle"),

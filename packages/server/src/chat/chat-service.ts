@@ -3,7 +3,13 @@ import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { performance } from "node:perf_hooks";
-import { LOGIN_REQUIRED_MESSAGE, projectEnvFor, SANDBOX_UNAVAILABLE_MESSAGE } from "@aftermath/agent-claude";
+import {
+  childEnvFor,
+  childEnvOptionsFor,
+  LOGIN_REQUIRED_MESSAGE,
+  projectEnvFor,
+  SANDBOX_UNAVAILABLE_MESSAGE,
+} from "@aftermath/agent-claude";
 
 import {
   type AccountContext,
@@ -67,7 +73,7 @@ import * as AllowedPaths from "../db/allowed-paths.js";
 import { lastTurnOf } from "../db/events.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
-import { type BoardJobs, makeBoardJobs, RUN_JOB_GUIDANCE } from "./board-jobs.js";
+import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs, RUN_JOB_GUIDANCE } from "./board-jobs.js";
 import { suiteSandboxFor } from "../kanban/test-run.js";
 import { suggestionToStore } from "./suggestions.js";
 import * as Cards from "../db/cards.js";
@@ -669,6 +675,8 @@ export interface ChatServiceShape {
   readonly boardJobs: BoardJobs;
   /** AFT-571: stops one of the thread's running board jobs (its process group); false when none. */
   readonly stopBackgroundJob: (threadId: string, jobId: string) => Effect.Effect<boolean>;
+  /** AFT-571: stops every board job of the thread, silently (its card is done). */
+  readonly stopThreadJobs: (threadId: string) => Effect.Effect<void>;
   /**
    * Internal (MCP servers, Settings per project): the project's enabled Aftermath-managed servers
    * an owner chat's turn gets (`TurnContext.projectMcpServers`, asked on each attempt), and where
@@ -846,7 +854,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         if (Option.isSome(card)) yield* CardActivity.add(card.value.cardId, text.split("\n")[0] ?? text).pipe(withDb);
       }).pipe(Effect.catchCause(() => log(`thread ${threadId} job line not written`)));
     // AFT-571: `board_run_job`: jobs the server runs itself, which outlive the agent's session.
-    const boardJobs = makeBoardJobs({ dataDir: opts.dataDir, jobs, withDb, chatLine: jobChatLine, log });
+    const boardJobs = makeBoardJobs({
+      dataDir: opts.dataDir,
+      jobs,
+      withDb,
+      chatLine: jobChatLine,
+      log,
+      ended: (threadId, text) => Effect.suspend(() => reportJobEnd(threadId, text)),
+    });
 
     const setupTiming = makeTimingRing();
     const nestedScanTiming = makeTimingRing();
@@ -879,6 +894,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const turnToolsProviders: TurnToolsProvider[] = [];
     /** Ruling K-R13: each thread's newest turn and the sandbox policy it ran under (one entry per thread). */
     const turnSandboxes = new Map<string, { readonly turnId: string; readonly policy: SandboxPolicy | null }>();
+    /**
+     * AFT-571: each thread's newest turn's env for its `board_run_job` jobs: the agent's own env
+     * rules (C0 trust §2: the allowlist for a sandboxed card or non-owner turn, else the
+     * denylist), with no account login and no host credential, plus the project's env.
+     */
+    const turnJobEnvs = new Map<string, Readonly<Record<string, string | undefined>>>();
     /** The turn's in-process tool servers as a `TurnContext` field (none: no field). */
     const turnToolsFor = (turn: Parameters<TurnToolsProvider>[0]): { turnToolServers?: ReadonlyArray<TurnToolServer> } => {
       const servers: TurnToolServer[] = [];
@@ -895,7 +916,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     turnToolsProviders.push((t) => {
       if (t.caller === "remote-non-owner") return [];
       const policy = turnSandboxes.get(t.threadId)?.policy ?? null;
-      return [boardJobs.toolServer({ threadId: t.threadId, cwd: t.cwd, sandbox: policy === null ? undefined : suiteSandboxFor(policy) })];
+      const env = turnJobEnvs.get(t.threadId);
+      // No env recorded for the turn: no tool (a job never falls back to the server's env).
+      if (env === undefined) return [];
+      return [
+        boardJobs.toolServer({ threadId: t.threadId, cwd: t.cwd, sandbox: policy === null ? undefined : suiteSandboxFor(policy), env }),
+      ];
     });
     const turnPromptProviders: TurnPromptProvider[] = [];
     const inputPrefixProviders: Array<(threadId: string) => string> = [];
@@ -1519,6 +1545,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               resumeSessionId === null ? null : yield* usage.baselineFor(threadId, resumeSessionId);
             // Ruling K-R13 (read back by a test run's suite): the policy this turn runs under.
             turnSandboxes.set(threadId, { turnId, policy: ready.sandbox });
+            turnJobEnvs.set(threadId, {
+              ...childEnvFor({ ...ready.account, configDir: null }, undefined, childEnvOptionsFor(agentEnvAllow)),
+              ...projectEnvFor(projectEnv, undefined),
+              ...E2E_TELEMETRY_ENV,
+            });
             const turnTools = turnToolsFor({
               threadId,
               turnId,
@@ -2049,6 +2080,19 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       log,
     });
     const startUnprompted = background.startUnprompted;
+    /**
+     * AFT-571: a board job of the chat ended: with Settings › Chat › "Report finished jobs" on
+     * (default), an idle chat gets a short turn for its agent to report it. A card's chat is the
+     * board's to run: its next run is told (the turn note). Never a busy, held or moving chat.
+     */
+    const reportJobEnd = (threadId: string, text: string) =>
+      Effect.gen(function* () {
+        if (settings.get().chat.reportJobs === false) return;
+        if (turns.has(threadId) || held.has(threadId) || moveHeld.has(threadId) || hub.status(threadId) !== "idle") return;
+        if (yield* Threads.isCardThread(threadId).pipe(withDb)) return;
+        yield* sendMessage(threadId, `${JOB_REPORT_PREFIX}\n\n${text}`, [], "owner");
+        yield* log(`thread ${threadId} job report turn started`);
+      }).pipe(Effect.catchCause(() => log(`thread ${threadId} job report turn not started`)));
     const stopSubagent = background.stopSubagent;
 
     /** Ends a hold (a delete or an account move): work the agent started meanwhile may run now. */
@@ -2356,7 +2400,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           yield* gate.cancelAppAsks(threadId);
           mcpConnections.forgetThread(threadId);
           // AFT-571: what the chat still runs in the background goes with it: said, before it goes.
+          // Its board jobs are stopped (their whole process group): no Stop is left for them.
           yield* jobs.cut(threadId, "chat-closed");
+          yield* boardJobs.stopThread(threadId);
           yield* Threads.remove(threadId).pipe(withDb);
           // Computer use: the chat's app grants end with it (Settings stops listing them).
           revokeComputerChat(threadId);
@@ -2365,6 +2411,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // A delete refused (an active card) keeps the session: its waiting work may run now.
         }).pipe(Effect.ensuring(releaseHold(threadId)));
         turnSandboxes.delete(threadId);
+        turnJobEnvs.delete(threadId);
         background.forget(threadId);
         yield* jobs.forget(threadId);
         yield* hub.forgetSubagents(threadId);
@@ -2517,6 +2564,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       backgroundJobs: jobs,
       boardJobs,
       stopBackgroundJob: (threadId, jobId) => boardJobs.stop(threadId, jobId),
+      stopThreadJobs: (threadId) => boardJobs.stopThread(threadId).pipe(Effect.asVoid),
       setJobCutNotice: (notice) => {
         jobCutNotice = notice;
       },

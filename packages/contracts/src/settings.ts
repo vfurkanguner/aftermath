@@ -143,6 +143,11 @@ export const DEVICE_DEFAULTS: DevicePrefs = { claudeUsesDevice: true };
 export const CHAT_SETTINGS_KEY = "chat";
 export const ChatPrefs = Schema.Struct({
   suggestNext: Schema.Boolean,
+  /**
+   * AFT-571: when a `board_run_job` job of a chat ends and no turn is running there, a short turn
+   * starts for the agent to report it (absent: on). Off, the result is only posted to the chat.
+   */
+  reportJobs: Schema.optionalKey(Schema.Boolean),
 });
 export type ChatPrefs = typeof ChatPrefs.Type;
 export const CHAT_DEFAULTS: ChatPrefs = { suggestNext: true };

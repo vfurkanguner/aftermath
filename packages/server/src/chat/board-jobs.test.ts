@@ -52,24 +52,34 @@ const withJobs = <A>(dataDir: string, body: (h: ReturnType<typeof harness>) => E
 
 const harness = (dataDir: string, db: import("effect").Context.Context<SqlClient.SqlClient>) => {
   const lines: string[] = [];
+  const reported: string[] = [];
   const withDb = Effect.provideContext(db);
   const chatLine = (threadId: string, text: string) => Effect.sync(() => void lines.push(`${threadId}: ${text}`));
   const jobs = makeBackgroundJobs({ withDb, chatLine, notify: () => Effect.void, changed: Effect.void, log: () => Effect.void });
-  const board = makeBoardJobs({ dataDir, jobs, withDb, chatLine, log: () => Effect.void });
-  return { lines, jobs, board };
+  const board = makeBoardJobs({
+    dataDir,
+    jobs,
+    withDb,
+    chatLine,
+    log: () => Effect.void,
+    ended: (threadId, text) => Effect.sync(() => void reported.push(`${threadId}: ${text}`)),
+  });
+  return { lines, reported, jobs, board };
 };
 
 test("a board_run_job job survives its session ending and posts its result to its thread", async () => {
   const dir = freshDir();
-  await withJobs(dir, ({ lines, jobs, board }) =>
+  await withJobs(dir, ({ lines, reported, jobs, board }) =>
     Effect.gen(function* () {
       yield* board.open;
-      const server = board.toolServer({ threadId: "t1", cwd: dir, sandbox: undefined });
+      const server = board.toolServer({ threadId: "t1", cwd: dir, sandbox: undefined, env: { PATH: process.env.PATH } });
       expect(server.name).toBe(JOBS_SERVER_NAME);
       const tool = server.tools.find((t) => t.name === RUN_JOB_TOOL_NAME);
       const started = yield* tool!.call({ command: "sleep 0.4; echo compiled 42 files; echo built" });
       expect(started.isError).toBe(false);
       expect(started.text).toMatch(/^Started job /);
+      // The log is under the chat's folder, where its (sandboxed) agent may read it.
+      expect(started.text).toContain(join(dir, ".aftermath", "jobs"));
       expect(jobs.running("t1").map((j) => [j.kind, j.state])).toEqual([["board", "running"]]);
 
       // The agent's session ends (the card's run, the chat closed): the board job goes on.
@@ -86,6 +96,8 @@ test("a board_run_job job survives its session ending and posts its result to it
       expect(row?.state).toBe("done");
       expect(row?.exit_code).toBe(0);
       expect(jobs.running("t1")).toEqual([]);
+      // The server is told it ended (a short report turn, when the chat is idle).
+      expect(reported).toEqual([lines[0]]);
       // The next turn is told, once.
       const note = yield* jobs.turnNote("t1");
       expect(note).toContain("exit code 0");
@@ -97,11 +109,17 @@ test("a board_run_job job survives its session ending and posts its result to it
 
 test("stopping a board job from the chat ends its whole process group", async () => {
   const dir = freshDir();
-  await withJobs(dir, ({ lines, jobs, board }) =>
+  await withJobs(dir, ({ lines, reported, jobs, board }) =>
     Effect.gen(function* () {
       yield* board.open;
       // The shell starts a grandchild: it must go too.
-      const job = yield* board.start({ threadId: "t2", command: "sleep 60 & echo $! > grandchild.pid; wait", cwd: dir });
+      const job = yield* board.start({
+        threadId: "t2",
+        command: "sleep 60 & echo $! > grandchild.pid; wait",
+        cwd: dir,
+        env: { PATH: process.env.PATH },
+        logDir: join(dir, "logs"),
+      });
       const row = yield* Jobs.get(job.id);
       const pid = row!.pid!;
       const { readFileSync, existsSync } = yield* Effect.promise(() => import("node:fs"));
@@ -118,6 +136,51 @@ test("stopping a board job from the chat ends its whole process group", async ()
       expect(lines[0]).toMatch(/^t2: Background job '.*' was stopped after \d+s\./);
       expect((yield* Jobs.get(job.id))?.state).toBe("stopped");
       expect(jobs.running("t2")).toEqual([]);
+      // A stop is the owner's: no report turn for it.
+      expect(reported).toEqual([]);
+    }),
+  );
+});
+
+test("a board job runs with the env it is given, never the server's own", async () => {
+  const dir = freshDir();
+  process.env.AFT571_SERVER_SECRET = "server-only-value";
+  try {
+    await withJobs(dir, ({ lines, board }) =>
+      Effect.gen(function* () {
+        yield* board.open;
+        yield* board.start({
+          threadId: "t3",
+          command: 'echo "secret=[$AFT571_SERVER_SECRET] project=[$PROJECT_VAR]"',
+          cwd: dir,
+          env: { PATH: process.env.PATH, PROJECT_VAR: "from-project" },
+          logDir: join(dir, "logs"),
+        });
+        yield* Effect.promise(() => until(() => lines.length > 0));
+        expect(lines[0]).toContain("secret=[] project=[from-project]");
+        expect(lines[0]).not.toContain("server-only-value");
+      }),
+    );
+  } finally {
+    delete process.env.AFT571_SERVER_SECRET;
+  }
+});
+
+test("closing a chat stops its board jobs' process groups silently", async () => {
+  const dir = freshDir();
+  await withJobs(dir, ({ lines, reported, jobs, board }) =>
+    Effect.gen(function* () {
+      yield* board.open;
+      const job = yield* board.start({ threadId: "t4", command: "sleep 60", cwd: dir, env: { PATH: process.env.PATH }, logDir: join(dir, "logs") });
+      const pid = (yield* Jobs.get(job.id))!.pid!;
+      expect(alive(pid)).toBe(true);
+      expect(yield* board.stopThread("t4")).toBe(1);
+      yield* Effect.promise(() => until(() => !alive(pid)));
+      yield* Effect.promise(() => until(() => jobs.running("t4").length === 0));
+      expect((yield* Jobs.get(job.id))?.state).toBe("stopped");
+      // The chat is gone: nothing is posted to it, and no report turn.
+      expect(lines).toEqual([]);
+      expect(reported).toEqual([]);
     }),
   );
 });
