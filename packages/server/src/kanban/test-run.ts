@@ -896,10 +896,27 @@ export const REPORT_UNSAVED_COPY = "The test report could not be saved.";
 /** Where a test run's harness failure happened (its "Harness: …" card names it). */
 export const SUITE_HARNESS_WHERE = "Test run";
 /** A suite that stopped near its time limit (`incomplete: time-budget`), with the tests it left unrun. */
-export const incompleteTimeBudgetCopy = (notRun: number | null) =>
+export const incompleteTimeBudgetCopy = (notRun: number | null, usedMost: { readonly step: string; readonly ms: number } | null = null) =>
   `Incomplete: time budget. The test run stopped starting tests near its time limit${
     notRun === null || notRun === 0 ? "" : ` (${notRun} ${notRun === 1 ? "test" : "tests"} not run)`
-  } and ended with the report it had.`;
+  } and ended with the report it had.${
+    usedMost === null ? "" : ` Most of the time went to ${usedMost.step} (${Math.max(1, Math.round(usedMost.ms / MS_PER_MINUTE))} min).`
+  }`;
+
+/**
+ * AFT-559: the adapter's step that used the most of the run's time (`run.incomplete.steps`, read
+ * leniently: a bad entry is ignored), or null.
+ */
+export const usedMostStepOf = (steps: ReadonlyArray<unknown> | undefined): { readonly step: string; readonly ms: number } | null => {
+  let most: { step: string; ms: number } | null = null;
+  for (const s of steps ?? []) {
+    if (typeof s !== "object" || s === null) continue;
+    const { step, ms } = s as { step?: unknown; ms?: unknown };
+    if (typeof step !== "string" || step.trim() === "" || typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) continue;
+    if (most === null || ms > most.ms) most = { step: clip(step.trim(), 200), ms };
+  }
+  return most;
+};
 const exitedCopy = (code: number | null, line: string | null) =>
   `e2e could not run the suite (exit ${code ?? "signal"})${line === null ? "." : `: ${line}`}`;
 
@@ -959,7 +976,12 @@ const ReportDocument = Schema.Struct({
     ),
     /** The adapter stopped starting tests near the run's deadline (scripts/board-e2e/budget.mjs). */
     incomplete: Schema.optionalKey(
-      Schema.Struct({ reason: Schema.String, notRun: Schema.optionalKey(NonNegativeInt) }),
+      Schema.Struct({
+        reason: Schema.String,
+        notRun: Schema.optionalKey(NonNegativeInt),
+        /** AFT-559: each step's time (`{ step, ms }`), read leniently (`usedMostStepOf`). */
+        steps: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+      }),
     ),
     results: Schema.Array(ReportResult),
     summary: Schema.Struct({
@@ -1511,7 +1533,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
           kind: "incomplete",
           report,
           ...(await shotsOf(doc.value)),
-          message: incompleteTimeBudgetCopy(doc.value.run.incomplete.notRun ?? null),
+          message: incompleteTimeBudgetCopy(doc.value.run.incomplete.notRun ?? null, usedMostStepOf(doc.value.run.incomplete.steps)),
           flakyAll: reportFlakyAll(doc.value),
         };
       }

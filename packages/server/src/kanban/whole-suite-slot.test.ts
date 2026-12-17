@@ -479,6 +479,33 @@ wait();`,
     expect(outcome.report.runMs).toBeGreaterThanOrEqual(0);
   }, 15_000);
 
+  test("AFT-559: a run stopped on its time budget names the step that used the time", async () => {
+    const plan: SuitePlan = { wholeSuite: false, tests: 20, suiteTests: 900, reserveMs: 0 };
+    const report = {
+      schemaVersion: "report-1",
+      run: {
+        incomplete: {
+          reason: "time-budget",
+          notRun: 17,
+          steps: [
+            { step: "install and build", ms: 240_000 },
+            { step: "phase-10-audit.spec.ts › ui-audit ×20", ms: 4_620_000 },
+            { step: 3, ms: "bad" },
+          ],
+        },
+        results: [{ titlePath: ["ui-audit"], file: "phase-10-audit.spec.ts", status: "failed", attempts: [{ error: { message: "boom" } }] }],
+        summary: { selected: 1, passed: 0, failed: 1 },
+      },
+    };
+    const run = planned(plan, () => Promise.resolve({ slot: "test", workers: 4, timeoutMs: 60_000 }), 60_000, 50, { report, exit: 2 });
+    const outcome = await run.outcome;
+    expect(outcome.kind).toBe("incomplete");
+    if (outcome.kind !== "incomplete") return;
+    expect(outcome.message).toBe(
+      "Incomplete: time budget. The test run stopped starting tests near its time limit (17 tests not run) and ended with the report it had. Most of the time went to phase-10-audit.spec.ts › ui-audit ×20 (77 min).",
+    );
+  }, 15_000);
+
   test("exit 2 without an incomplete report is still an error", async () => {
     const plan: SuitePlan = { wholeSuite: false, tests: 1, suiteTests: 1, reserveMs: 0 };
     const run = planned(plan, () => Promise.resolve({ slot: "test", workers: 4, timeoutMs: 60_000 }), 60_000, 50, {
