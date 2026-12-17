@@ -560,9 +560,12 @@ final class PhoneFlows: XCTestCase {
         let threadId = try Rig.env("AFTERMATH_E2E_THREAD_ID")
         let suggestion = try Rig.env("AFTERMATH_E2E_SUGGESTION")
         let chip = element("composer-suggestion")
-        for (appearance, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
-            XCUIDevice.shared.appearance = appearance
+        // The scheme is forced with the Debug-only `-AftermathTestAppearance` (the simulator's own
+        // appearance switch was seen not to reach the screen).
+        let base = app.launchArguments
+        for name in ["light", "dark"] {
             app.terminate()
+            app.launchArguments = base + ["-AftermathTestAppearance", name]
             app.launch()
             XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
             try await Task.sleep(for: .seconds(2))
@@ -571,9 +574,12 @@ final class PhoneFlows: XCTestCase {
             XCTAssertTrue(chip.label.contains(suggestion), "the chip carries the suggestion's words")
             try await Task.sleep(for: .seconds(1))
             try await shot("suggestion-\(name)")
-            goBack()
         }
-        XCUIDevice.shared.appearance = .light
+        // Back to the launch without a forced scheme for the checks.
+        app.terminate()
+        app.launchArguments = base
+        app.launch()
+        XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
 
         try openThread(threadId)
         let input = element("composer-input")
