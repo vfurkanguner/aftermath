@@ -95,3 +95,48 @@ final class IllustrationTests: XCTestCase {
         }
     }
 }
+
+/// Calm v2's monochrome empty-state drawings (`ill.py`): on their 240 × 180 canvas, in the
+/// palette's greys and one bright ink only, with loops that rest under Reduce Motion.
+final class CalmIllustrationTests: XCTestCase {
+    func testEveryDrawingStaysOnItsCanvas() {
+        let canvas = CGRect(x: 0, y: 0, width: CalmIlloGeometry.width, height: CalmIlloGeometry.height)
+        for name in CalmIllustration.Name.allCases {
+            let marks = CalmIllustration.marks(name)
+            XCTAssertGreaterThan(marks.count, 4, "\(name)")
+            for mark in marks {
+                XCTAssertTrue(canvas.insetBy(dx: -1, dy: -1).contains(mark.bounds), "\(name): \(mark.bounds) leaves the canvas")
+            }
+        }
+    }
+
+    func testDrawingsAreMonochromeWithOneBrightInk() {
+        for palette in [Palette.carbon, .daylight] {
+            let c = palette.chrome
+            let allowed = [c.ill0, c.ill1, c.ill2, c.ill3, c.illHi, c.illLine, c.illOnHi]
+            for name in CalmIllustration.Name.allCases {
+                let colours = CalmIllustration.colors(name, palette: palette)
+                for rgb in colours {
+                    XCTAssertTrue(allowed.contains(rgb), "\(name): \(rgb) is not an illustration grey")
+                    XCTAssertEqual(rgb.r, rgb.g, accuracy: 1e-9, "\(name): no hue")
+                    XCTAssertEqual(rgb.g, rgb.b, accuracy: 1e-9, "\(name): no hue")
+                }
+                XCTAssertTrue(colours.contains(c.illHi), "\(name) has its one bright element")
+            }
+        }
+    }
+
+    func testLoopsRestWithoutTime() {
+        for motion: CalmIlloMotion in [.none, .float, .blink, .drift(delay: 0.6)] {
+            let rest = motion.pose(at: nil)
+            XCTAssertEqual(rest.dy, 0)
+            XCTAssertEqual(rest.opacity, 1)
+        }
+        // The lifted card floats at most 4 pt.
+        for t in stride(from: 0.0, through: 3.2, by: 0.1) {
+            let dy = CalmIlloMotion.float.pose(at: t).dy
+            XCTAssertLessThanOrEqual(dy, 0.0001)
+            XCTAssertGreaterThanOrEqual(dy, -4.0001)
+        }
+    }
+}
