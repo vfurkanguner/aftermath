@@ -4,8 +4,8 @@ import { type KeyboardEvent, type MouseEvent, memo, useCallback, useEffect, useR
 import { countCardRender, useBoardAutoRounds, useBoardCard, useBoardMergeAuto, useCardIndex } from "@/data/board";
 import { cn } from "@/lib/utils";
 import { useBoardActions } from "./board-context";
-import { resumable } from "./badge-view";
-import { CardChips, CardResume, CardStatusRow } from "./card-badges";
+import { readyWhileAutoPullOff, resumable } from "./badge-view";
+import { CardChips, CardResume, CardStartReady, CardStatusRow } from "./card-badges";
 import { CardFooter } from "./card-footer";
 import { useCardMatches } from "./board-ui-store";
 import { CardMergeButton, CardRevertButton } from "./merge-actions";
@@ -259,11 +259,13 @@ export const BoardCard = memo(function BoardCard({
       </div>
       {/* The card's next step, when it has one: a compact row of its own under the face. */}
       {resumable(card.column, card.badge) ||
+      readyWhileAutoPullOff(card.column, card.todoWaiting) ||
       mergeable ||
       (card.merge !== null && canRevert(card.merge)) ||
       (card.undoRunId !== null && card.undoRemainingMs !== null && card.undoRemainingMs > 0) ? (
         <div data-testid="card-actions" className="flex flex-wrap gap-2 px-3.5 pb-3.5">
           {resumable(card.column, card.badge) ? <CardResume cardId={id} test={card.column === "test"} /> : null}
+          {readyWhileAutoPullOff(card.column, card.todoWaiting) ? <CardStartReady cardId={id} /> : null}
           {mergeable ? <CardMergeButton cardId={id} /> : null}
           {card.merge !== null && canRevert(card.merge) ? <CardRevertButton cardId={id} merge={card.merge} /> : null}
           {card.undoRunId !== null && card.undoRemainingMs !== null && card.undoRemainingMs > 0 ? (

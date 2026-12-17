@@ -20,12 +20,23 @@ import {
 } from "@aftermath/contracts";
 import { Fragment, memo, type ReactNode, useCallback, useState } from "react";
 import { RunLamp, type RunLampState } from "@/components/run-lamp";
-import { resumeCard, useBoardCard, useBoardGitBranch } from "@/data/board";
+import { moveCard, resumeCard, useBoardCard, useBoardGitBranch } from "@/data/board";
 import { useCardViewers } from "@/data/viewers";
 import { Avatar } from "@/components/ui/avatar";
 import { cn } from "@/lib/utils";
 import { baseBehindText } from "./git-line";
-import { BADGE_LAMP, badgeText, failedTone, RESUME, retryText, RUN_TESTS_AGAIN, todoWaitingText, wholeSuiteWaitingText } from "./badge-view";
+import {
+  BADGE_LAMP,
+  badgeText,
+  failedTone,
+  READY_AUTO_PULL_OFF,
+  RESUME,
+  retryText,
+  RUN_TESTS_AGAIN,
+  START_READY,
+  todoWaitingText,
+  wholeSuiteWaitingText,
+} from "./badge-view";
 import { passedMeta } from "./card-tests";
 import { MERGE_LAMP, mergeBadgeText, mergeTone } from "./merge-view";
 import { Icon } from "@/components/ui/icon";
@@ -33,6 +44,34 @@ import { HUE_TEXT, HUE_TINT } from "@/components/ui/hue";
 import { goalHue } from "./goal-view";
 import { riskChipText } from "./card-drawer/risk-view";
 import { FIELDS_COPY, typeTitle } from "./card-drawer/fields-view";
+
+/**
+ * AFT-564: "Ready, auto-pull is off: Start" on a Todo card whose dependencies are all met while
+ * the project's auto-pull is off (`readyWhileAutoPullOff`): Start moves it into In progress, as a
+ * drag there would.
+ */
+export function CardStartReady({ cardId }: { cardId: string }) {
+  const [busy, setBusy] = useState(false);
+  const onClick = useCallback(() => {
+    if (busy) return;
+    setBusy(true);
+    void moveCard(cardId, "in_progress", 0).finally(() => setBusy(false));
+  }, [cardId, busy]);
+  return (
+    <span data-testid="card-ready-hint" className="flex items-center gap-2 text-ui-xs text-text-muted">
+      {READY_AUTO_PULL_OFF}
+      <button
+        type="button"
+        data-testid="card-start-ready"
+        disabled={busy}
+        onClick={onClick}
+        className="h-6 min-w-6 rounded-md border border-border px-2 text-ui-xs text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+      >
+        {START_READY}
+      </button>
+    </span>
+  );
+}
 
 /**
  * Resume of an interrupted or failed card (`card-resume`); a sibling of the card's handle. In

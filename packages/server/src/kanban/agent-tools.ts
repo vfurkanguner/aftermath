@@ -1458,7 +1458,7 @@ export const agentToolsLayer = Layer.effectDiscard(
     } as const;
     const DEPENDS_ON_PARAM = {
       name: "dependsOn",
-      description: `Ids or keys (AFT-12) of cards of this board (from board_list_cards) this card waits on, separated by commas; at most ${DEPENDS_ON_MAX}, no loops. With auto-pull on, a Todo card starts only once those are done.`,
+      description: `Ids or keys (AFT-12) of cards of this board (from board_list_cards) this card waits on, separated by commas; at most ${DEPENDS_ON_MAX}, no loops. With auto-pull on, a Todo card starts only once those are done (or merged while still in Merge).`,
       required: false,
     } as const;
 
