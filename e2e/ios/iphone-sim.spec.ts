@@ -750,9 +750,6 @@ test("ios-sim-calm-setup-snapshots", async () => {
     if (results !== undefined && existsSync(results)) cpSync(results, join(kept, "phone.xcresult"), { recursive: true });
     throw error;
   }
-  // The restyled sign-in buttons the phone found (each checked there: a tappable button, ≥ 52 pt).
-  const providers = await phone.says("signin-providers");
-  test.info().annotations.push({ type: "signin-providers", description: providers === "none" ? "none offered: QR only" : providers });
   await phone.says("done");
   await phone.passed();
   // Cancel kept the pairing: the phone is still the host's.

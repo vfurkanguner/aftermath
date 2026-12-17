@@ -415,7 +415,12 @@ final class PhoneFlows: XCTestCase {
             XCTAssertGreaterThanOrEqual(button.frame.height, 52, "signin-\(provider) is 52 pt tall")
         }
         XCTAssertTrue(element("signin-qr").exists, "the QR pairing stays on the sign-in step")
-        try await rig.say("signin-providers", shown.isEmpty ? "none" : shown.joined(separator: ","))
+        // Kept in the result bundle, not said to the rig: the spec waits on the shots in order, and
+        // an extra key it hasn't read makes the rig refuse the next one (404).
+        let note = XCTAttachment(string: shown.isEmpty ? "none: QR only" : shown.joined(separator: ","))
+        note.name = "signin-providers"
+        note.lifetime = .keepAlways
+        add(note)
     }
 
     /// Calm redesign 5: a waiting tool approval, question and plan, each shot in light and dark,
