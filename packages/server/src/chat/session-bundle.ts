@@ -69,6 +69,34 @@ export const findSessionFiles = async (
   return [];
 };
 
+/**
+ * AFT-584: a worktree moved from `fromCwd` to `toCwd` keeps its chats' sessions: every regular
+ * file of the CLI's folder for `fromCwd` is copied (transcripts with their `cwd` rewritten, as a
+ * thread move writes them) into the folder for `toCwd`, which `--resume` reads from now on. The old
+ * folder is left as it is. Returns how many files were written; 0 when there was no folder.
+ */
+export const copySessionFolder = async (configDir: string | null, fromCwd: string, toCwd: string): Promise<number> => {
+  const from = join(configRoot(configDir), cliProjectFolderName(fromCwd));
+  const files: { rel: string; from: string }[] = [];
+  const walk = async (dir: string, rel: string, depth: number): Promise<void> => {
+    if (depth > DEPTH_MAX || files.length >= FILES_MAX) return;
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      const childRel = rel === "" ? e.name : `${rel}/${e.name}`;
+      if (e.isDirectory()) await walk(join(dir, e.name), childRel, depth + 1);
+      else if (e.isFile() && files.length < FILES_MAX) files.push({ rel: childRel, from: join(dir, e.name) });
+    }
+  };
+  await walk(from, "", 0);
+  if (files.length > 0) await writeSessionFiles(configDir, toCwd, files);
+  return files.length;
+};
+
 /** One transcript line with its top-level `cwd` (when it has one) set to `cwd`. */
 export const rewriteCwdLine = (line: string, cwd: string): string => {
   if (line.trim() === "") return line;

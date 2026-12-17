@@ -1,9 +1,10 @@
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { WORKTREES_DIR as CARD_WORKTREES_DIR, WorktreeError } from "@aftermath/contracts";
+import { WorktreeError } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { CACHE_WRITE_DIRS, fold, TEMP_WRITE_DIRS } from "../sandbox/policy.js";
+import { rootOfCardWorktree } from "./worktree-location.js";
 
 /*
  * Rulings R9-8 / R9-8b: the project's git dir, decided WITHOUT asking git. Git follows a
@@ -703,13 +704,14 @@ export const nestedRepoIssue = (
 
 /**
  * The check for git run IN `workdir`: a project root (its `.git` a real dir), or a card worktree
- * at `<root>/.aftermath/worktrees/<slug>` (its links into the project `.git`). Anything else is
- * refused. For callers that know only the workdir (the dock header, the review diff).
+ * at `cardWorktreePath(root, slug)` (AFT-584: outside the project) or, until it is moved, the
+ * legacy `<root>/.aftermath/worktrees/<slug>`, with its links into the project `.git`. Anything
+ * else is refused. For callers that know only the workdir (the dock header, the review diff).
  */
 export const workdirGitCheck = (workdir: string): ProjectGitCheck => {
   if (isRealDir(join(workdir, GIT_DIR))) return projectGitDir(workdir);
-  const root = dirname(dirname(dirname(workdir)));
-  if (join(root, CARD_WORKTREES_DIR, basename(workdir)) !== workdir) return refused("worktree-pointer");
+  const root = rootOfCardWorktree(workdir);
+  if (root === null) return refused("worktree-pointer");
   return worktreeGitDir(root, workdir);
 };
 
