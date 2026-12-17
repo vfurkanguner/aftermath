@@ -20,7 +20,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { Schema } from "effect";
 import { SANDBOX_UNAVAILABLE_MESSAGE } from "./sandbox-option.js";
-import { makeTaskTracker, subagentSignalOf, type TaskTracker } from "./subagents.js";
+import { makeShellTracker, makeTaskTracker, subagentSignalOf, type ShellTracker, type TaskTracker } from "./subagents.js";
 
 /** Tool results longer than this many UTF-8 bytes are cut. */
 export const TOOL_RESULT_MAX_BYTES = 64 * 1024;
@@ -70,6 +70,8 @@ export interface MapState {
   failedWith: TurnFailureReason | null;
   /** The subagent tasks seen so far (a long-lived session keeps them across turns). */
   readonly tasks: TaskTracker;
+  /** AFT-571: the session's background shells (they keep its child alive between turns). */
+  readonly shells: ShellTracker;
   /**
    * Task frames whose signal was already taken as they arrived (a long-lived session tracks
    * tasks then): mapped from here, never read into `tasks` a second time.
@@ -93,6 +95,7 @@ export const makeMapState = (opts: MapStateOptions): MapState => ({
   conversationReset: false,
   failedWith: null,
   tasks: makeTaskTracker(),
+  shells: makeShellTracker(),
   routed: new WeakMap(),
 });
 

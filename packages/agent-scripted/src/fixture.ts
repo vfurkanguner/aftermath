@@ -100,6 +100,15 @@ const NoticeStep = Schema.Struct({
   text: Schema.String,
 });
 /**
+ * AFT-571: a background `Bash` command as Claude runs one (`run_in_background`): its call and
+ * launch result, and the adapter's `job` signal. It keeps running until the agent's session ends
+ * (a Stop of the turn ends it here, as the CLI's session closes): then `sessionEnded` is said.
+ */
+const BackgroundBashStep = Schema.Struct({
+  type: Schema.Literal("backgroundBash"),
+  command: Schema.String,
+});
+/**
  * Phase 13: starts the turn's own MCP server `server` (`TurnContext.turnMcpServers`) the way the
  * agent CLI does (stdio, the turn's cwd, the server's env without `AFTERMATH_*` plus the server's
  * `env`), runs the MCP handshake, lists its tools and calls `call` (no arguments) when given,
@@ -198,6 +207,7 @@ export const Step = Schema.Union([
   CrashStep,
   HangStep,
   NoticeStep,
+  BackgroundBashStep,
   McpProbeStep,
   McpAppStep,
   BashEnvStep,

@@ -863,6 +863,37 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
         return Stream.never;
       case "notice":
         return Stream.make({ type: "notice", text: step.text } as AgentEvent);
+      case "backgroundBash": {
+        const toolCallId = `bg-${ctx.turnId}-${index}`;
+        const taskId = `task-${toolCallId}`;
+        return Stream.make(
+          { type: "tool-call", toolCallId, name: "Bash", input: { command: step.command, run_in_background: true } } as AgentEvent,
+          {
+            type: "tool-result",
+            toolCallId,
+            output: `Command running in background with ID: ${taskId}. Output is being written to: ${join(ctx.cwd, ".no-such-output")}`,
+            isError: false,
+          } as AgentEvent,
+        ).pipe(
+          Stream.tap((event) =>
+            Effect.sync(() => {
+              if (event.type !== "tool-result") return;
+              shells.add(ctx.threadId);
+              background?.job?.(ctx.threadId, { toolCallId, taskId, state: "running" });
+            }),
+          ),
+        );
+      }
+    }
+  };
+  /** AFT-571: threads whose (scripted) session runs a background shell: their session's end cuts it. */
+  const shells = new Set<string>();
+  const endSession = (threadId: string): void => {
+    if (!shells.delete(threadId)) return;
+    try {
+      background?.sessionEnded?.(threadId);
+    } catch {
+      // A failing listener never fails anything.
     }
   };
 
@@ -971,6 +1002,8 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
   const interrupt: AgentAdapter["interrupt"] = (threadId) =>
     Effect.suspend(() => {
       const stop = running.get(threadId);
+      // AFT-571: a stopped turn's session ends (as the Claude adapter's does), its shells with it.
+      endSession(threadId);
       return stop === undefined ? Effect.void : Deferred.succeed(stop, undefined).pipe(Effect.asVoid);
     });
 

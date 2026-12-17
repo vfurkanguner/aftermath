@@ -76,6 +76,7 @@ import { secretWarning, useAttachmentTray, type RestoredAttachments, type TrayIt
 import { MODE_LABEL } from "./chat-header";
 import { ChatDropOverlay } from "./drop-overlay";
 import { QueuedMessages } from "./queued-messages";
+import { BackgroundJobs } from "./background-jobs";
 import { HeldGuestMessages } from "./guest-links";
 import { recordPrompt, shownText, stepHistory, walksHistory, type HistoryWalk } from "./prompt-history";
 import { TagHighlight } from "./tag-highlight";
@@ -1129,6 +1130,8 @@ export function Composer({
           </Tooltip>
         </FoldButtonSpot>
       ) : null}
+      {/* AFT-571: what the agent left running in the background (a board job can be stopped). */}
+      {target.kind === "thread" ? <BackgroundJobs threadId={target.threadId} jobs={threadMeta?.backgroundJobs ?? []} /> : null}
       {target.kind === "thread" ? (
         <QueuedMessages
           threadId={target.threadId}
