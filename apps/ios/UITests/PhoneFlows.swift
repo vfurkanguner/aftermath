@@ -206,8 +206,7 @@ final class PhoneFlows: XCTestCase {
         XCTAssertTrue(chip.label.contains(try Rig.env("AFTERMATH_E2E_PDF_SIZE")), "the chip shows its size: \(chip.label)")
         attach("attach-file-chip")
 
-        input.tap()
-        input.typeText(try Rig.env("AFTERMATH_E2E_ATTACH_TEXT"))
+        try typeSettled(try Rig.env("AFTERMATH_E2E_ATTACH_TEXT"), into: input)
         element("new-chat-send").tap()
 
         XCTAssertTrue(element("thread-screen").waitForExistence(timeout: uiWait), "the new thread opens")
@@ -648,6 +647,21 @@ final class PhoneFlows: XCTestCase {
         let send = element("composer-send")
         XCTAssertTrue(send.isEnabled, "Send is enabled with text in the composer")
         send.tap()
+    }
+
+    /// Types `text` into `field` once its keyboard is up, then checks what the field holds (case
+    /// aside: the keyboard capitalises). A key typed while the keyboard still slides in can land
+    /// twice ("eecho …"): then the field is cleared and the text typed again, once.
+    private func typeSettled(_ text: String, into field: XCUIElement) throws {
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: uiWait), "the keyboard shows")
+        field.typeText(text)
+        let held = (field.value as? String) ?? ""
+        if held.lowercased() != text.lowercased() {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: held.count))
+            field.typeText(text)
+        }
+        XCTAssertEqual(((field.value as? String) ?? "").lowercased(), text.lowercased(), "the field holds what was typed")
     }
 
     private func waitGone(_ e: XCUIElement, timeout: TimeInterval) -> Bool {
