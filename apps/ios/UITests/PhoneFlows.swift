@@ -690,8 +690,13 @@ final class PhoneFlows: XCTestCase {
         return XCTWaiter().wait(for: [match], timeout: uiWait) == .completed
     }
 
+    /// Calm v2: the tabs are the system tab bar's buttons (icons only, named by their label), so the
+    /// old tab identifiers resolve to those buttons.
+    private static let tabLabels = ["tab-chats": "Chats", "board-button": "Board", "hosts-button": "Macs", "settings-button": "Settings"]
+
     private func element(_ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
+        if let label = Self.tabLabels[id] { return app.tabBars.buttons[label].firstMatch }
+        return app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
     private func text(containing s: String) -> XCUIElement {

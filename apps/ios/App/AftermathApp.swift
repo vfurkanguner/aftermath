@@ -61,6 +61,8 @@ struct AftermathApp: App {
 struct RootView: View {
     @Environment(AppModel.self) private var model
 
+    init() { NativeTabIcon.styleBadges() }
+
     var body: some View {
         @Bindable var model = model
         Group {
@@ -70,25 +72,21 @@ struct RootView: View {
                         .themedScreen()
                 }
             } else {
-                GeometryReader { proxy in
-                    tabs
-                        // The bar's top sits 28 + 58 pt above the screen's edge; a little air above it.
-                        .environment(\.tabBarClearance, max(0, Theme.Size.tabBarBottomInset + Theme.Size.tabBar + Theme.Space.s2 - proxy.safeAreaInsets.bottom))
-                        .overlay(alignment: .bottom) {
-                            if !model.tabBarHidden {
-                                FloatingTabBar(items: tabItems, selection: $model.tab)
-                                    .padding(.horizontal, Theme.Size.tabBarSideInset)
-                                    .padding(.bottom, Theme.Size.tabBarBottomInset - proxy.safeAreaInsets.bottom)
-                                    .background(alignment: .bottom) {
-                                        // Content fades into the canvas under the glass bar.
-                                        TabBarFade()
-                                            .padding(.bottom, -proxy.safeAreaInsets.bottom)
-                                    }
-                                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                // Calm v2: the system tab bar (Liquid Glass on iOS 26), icons only. The native bar
+                // keeps content clear of itself, so no extra clearance is added.
+                TabView(selection: $model.tab) {
+                    ForEach(tabItems) { item in
+                        tabRoot(item.tab)
+                            .environment(\.tabBarClearance, 0)
+                            .tabItem {
+                                NativeTabIcon(name: item.icon, selected: model.tab == item.tab)
+                                    .accessibilityLabel(item.title)
                             }
-                        }
-                        .animation(Theme.Motion.ease(), value: model.tabBarHidden)
+                            .badge(item.badge)
+                            .tag(item.tab)
+                    }
                 }
+                .tint(Theme.text)
             }
         }
         // While the setup shows, it presents the QR pairing itself (over its own cover).
@@ -113,10 +111,9 @@ struct RootView: View {
         }
     }
 
-    /// Each tab's root in its own navigation stack. Only the shown tab is built: the bar hides
-    /// whenever something is pushed, so a tab is always left from its root.
-    @ViewBuilder private var tabs: some View {
-        switch model.tab {
+    /// Each tab's root in its own navigation stack; a pushed screen hides the system bar itself.
+    @ViewBuilder private func tabRoot(_ tab: AppTab) -> some View {
+        switch tab {
         case .chats: NavigationStack { ChatsTab() }
         case .board: NavigationStack { BoardTab() }
         case .macs: NavigationStack { HostsView().tabRoot() }
@@ -153,6 +150,7 @@ private struct HidesTabBar: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .toolbar(.hidden, for: .tabBar)
             .onAppear { model.tabBarHiders.insert(token) }
             .onDisappear { model.tabBarHiders.remove(token) }
     }

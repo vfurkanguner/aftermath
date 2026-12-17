@@ -127,3 +127,45 @@ extension View {
     /// A tab's root screen: its content stays clear of the floating tab bar.
     func clearsTabBar() -> some View { modifier(TabBarClearance()) }
 }
+
+/// Calm v2: a Phosphor icon drawn for the system tab bar. `tabItem` takes a plain image, so the
+/// glyph is rendered once to a template image at the tab-icon size (filled when selected), and the
+/// system bar tints it (`Theme.text` when selected, its own muted grey otherwise).
+struct NativeTabIcon: View {
+    let name: IconName
+    let selected: Bool
+
+    var body: some View {
+        Image(uiImage: Self.render(name, selected: selected))
+    }
+
+    @MainActor private static var cache: [String: UIImage] = [:]
+
+    @MainActor static func render(_ name: IconName, selected: Bool) -> UIImage {
+        let key = "\(name)-\(selected)"
+        if let hit = cache[key] { return hit }
+        let side = Theme.Size.nativeTabIcon
+        let renderer = ImageRenderer(content: name.glyph.weight(selected ? .fill : .regular)
+            .renderingMode(.template)
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .frame(width: side, height: side)
+            .foregroundStyle(Color.black))
+        renderer.scale = UIScreen.main.scale
+        let image = (renderer.uiImage ?? UIImage()).withRenderingMode(.alwaysTemplate)
+        cache[key] = image
+        return image
+    }
+
+    /// The count badge follows the design: text-primary fill with dark text, not the system red.
+    @MainActor static func styleBadges() {
+        let appearance = UITabBarAppearance()
+        appearance.configureWithDefaultBackground()
+        for item in [appearance.stackedLayoutAppearance, appearance.inlineLayoutAppearance, appearance.compactInlineLayoutAppearance] {
+            item.normal.badgeBackgroundColor = UIColor(Theme.text)
+            item.normal.badgeTextAttributes = [.foregroundColor: UIColor(Theme.bg)]
+        }
+        UITabBar.appearance().standardAppearance = appearance
+        UITabBar.appearance().scrollEdgeAppearance = appearance
+    }
+}

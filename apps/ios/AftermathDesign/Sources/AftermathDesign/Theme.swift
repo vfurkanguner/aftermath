@@ -229,6 +229,8 @@ public enum Theme {
         /// The floating tab bar (Calm v2): icon-only glass capsule, 58 pt tall, inset 40 pt from the
         /// sides and 28 pt from the screen's bottom edge, its items 4 pt inside it on a 50 pt tile.
         public static let tabBar: CGFloat = 58
+        /// The icon in the system tab bar (Calm v2, icons only).
+        public static let nativeTabIcon: CGFloat = 26
         public static let tabBarSideInset: CGFloat = 40
         public static let tabBarBottomInset: CGFloat = 28
         public static let tabBarPadding: CGFloat = 4
