@@ -254,7 +254,8 @@ export const makeUdpStream = (o: UdpStreamOptions): UdpStream => {
         sendAck();
         return;
       case PacketType.rst:
-        duplex.destroy(new Error("the other end reset the direct path"));
+        // Like the relay's socket closing: the stream ends (no error for nobody to catch).
+        hangUp();
         return;
       default:
         // A late PROBE or PROBE_ACK from the punch: harmless.
@@ -266,7 +267,8 @@ export const makeUdpStream = (o: UdpStreamOptions): UdpStream => {
     () => {
       if (closed) return;
       if (now() - lastHeard > (o.deadMs ?? UDP_DEAD_MS)) {
-        duplex.destroy(new Error("the direct path went silent"));
+        // A path silent this long is gone: the stream ends and the link redials.
+        hangUp();
         return;
       }
       if (now() - lastSent >= (o.keepaliveMs ?? UDP_KEEPALIVE_MS) / 2) transmit(packet(PacketType.ping, o.token));
@@ -274,6 +276,13 @@ export const makeUdpStream = (o: UdpStreamOptions): UdpStream => {
     Math.max(50, Math.floor((o.keepaliveMs ?? UDP_KEEPALIVE_MS) / 2)),
   );
   keepalive.unref?.();
+
+  /** The other end is gone: what it sent is delivered, then the stream ends and closes. */
+  const hangUp = () => {
+    finish();
+    if (!remoteFinished) duplex.push(null);
+    duplex.destroy();
+  };
 
   const finish = () => {
     if (closed) return;

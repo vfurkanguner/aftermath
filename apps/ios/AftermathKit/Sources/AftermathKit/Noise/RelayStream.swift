@@ -10,6 +10,9 @@ import Foundation
 public enum RelayRoute {
     public static let host = "relay.aftermath.invalid"
     public static let route = "\(host):443"
+    /// AFT-551: what a connection shows when its relay dial punched a direct path (`RouteKind.direct`).
+    public static let directHost = "direct.aftermath.invalid"
+    public static let directRoute = "\(directHost):443"
 
     public static func isRelay(_ route: String) -> Bool { RouteKind.host(of: route).lowercased() == host }
 }
@@ -126,20 +129,23 @@ public final class RelayByteStream: ByteStream, @unchecked Sendable {
         }
     }
 
-    /// Opens the room with a fresh ticket and waits for `ready` (at most `timeout`).
-    public static func connect(hostId: String, tickets: RelayTickets, timeout: TimeInterval, session: URLSession = .shared) async throws -> RelayByteStream {
+    /// Opens the room with a fresh ticket and waits for `ready` (at most `timeout`). With `paths`
+    /// (AFT-551) and a room that offers signalling, it then tries the direct path through the NATs
+    /// (`DirectPunch`, at most `DirectPunch.timeout`): a direct stream when the punch works (the relay
+    /// session closes), this relay session otherwise.
+    public static func connect(hostId: String, tickets: RelayTickets, timeout: TimeInterval, session: URLSession = .shared, paths: RelayPaths? = nil) async throws -> ByteStream {
         guard let ticket = try await tickets(hostId), let url = ticket.roomURL(hostId: hostId) else { throw RelayError.noTicket }
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.networkServiceType = .responsiveData
         let task = session.webSocketTask(with: request)
         task.maximumMessageSize = 128 * 1024
         task.resume()
-        let stream = RelayByteStream(task: task)
+        let signalling: Bool
         do {
-            try await withTimeout(timeout) {
+            signalling = try await withTimeout(timeout) {
                 while true {
                     let message = try await task.receive()
-                    if case let .string(text) = message, text.contains("\"ready\"") { return }
+                    if case let .string(text) = message, let m = Self.json(text), m["t"] as? String == "ready" { return m["signal"] as? Bool == true }
                     // Nothing else comes before ready; anything that does is ignored.
                 }
             }
@@ -147,6 +153,48 @@ public final class RelayByteStream: ByteStream, @unchecked Sendable {
             task.cancel(with: .goingAway, reason: nil)
             throw RelayError.notPaired
         }
+        if let paths, signalling, paths.shouldPunch(hostId) {
+            if let direct = await tryDirect(task: task, hostId: hostId, paths: paths) {
+                task.cancel(with: .normalClosure, reason: nil)
+                paths.record(hostId, direct: true)
+                return direct
+            }
+        }
+        paths?.record(hostId, direct: false)
+        return RelayByteStream(task: task)
+    }
+
+    static func json(_ text: String) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+    }
+
+    /// The punch, through the room: our candidates out as a `signal`, the Mac's back, then UDP.
+    /// Nothing crosses the session's binary path meanwhile, so the relay stays usable when it fails.
+    static func tryDirect(task: URLSessionWebSocketTask, hostId: String, paths: RelayPaths) async -> DirectUDPStream? {
+        let started = Date()
+        guard let punch = try? await DirectPunch.open() else { return nil }
+        let left = { DirectPunch.timeout - Date().timeIntervalSince(started) }
+        guard let body = try? JSONSerialization.data(withJSONObject: ["t": "signal", "d": punch.deviceSignal]), let text = String(data: body, encoding: .utf8) else {
+            punch.cancel()
+            return nil
+        }
+        do { try await task.send(.string(text)) } catch {
+            punch.cancel()
+            return nil
+        }
+        let host = try? await withTimeout(max(0.05, left())) {
+            while true {
+                let message = try await task.receive()
+                if case let .string(text) = message, let m = Self.json(text), m["t"] as? String == "signal" { return DirectPunch.hostCandidates(m["d"]) }
+            }
+        }
+        guard let candidates = host ?? nil else {
+            punch.cancel()
+            paths.punched(hostId, ok: false)
+            return nil
+        }
+        let stream = await punch.connect(toward: candidates, within: left())
+        paths.punched(hostId, ok: stream != nil)
         return stream
     }
 
@@ -178,15 +226,18 @@ public struct RelayAwareDialer: StreamDialer {
     let base: StreamDialer
     let hostId: String
     let tickets: RelayTickets
+    /// AFT-551: with it, a relay dial tries the direct path first.
+    let paths: RelayPaths?
 
-    public init(base: StreamDialer, hostId: String, tickets: @escaping RelayTickets) {
+    public init(base: StreamDialer, hostId: String, tickets: @escaping RelayTickets, paths: RelayPaths? = nil) {
         self.base = base
         self.hostId = hostId
         self.tickets = tickets
+        self.paths = paths
     }
 
     public func connect(host: String, port: UInt16, timeout: TimeInterval) async throws -> ByteStream {
         guard host.lowercased() == RelayRoute.host else { return try await base.connect(host: host, port: port, timeout: timeout) }
-        return try await RelayByteStream.connect(hostId: hostId, tickets: tickets, timeout: timeout)
+        return try await RelayByteStream.connect(hostId: hostId, tickets: tickets, timeout: timeout, paths: paths)
     }
 }

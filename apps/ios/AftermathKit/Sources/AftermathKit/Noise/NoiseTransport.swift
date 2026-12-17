@@ -70,17 +70,22 @@ public struct NoiseSetup: Sendable {
 
     /// AFT-546: whether the host's relay room is dialed after every other route (signed in).
     public let relay: Bool
+    /// AFT-551: what the relay dials learned (a direct path or not), for the route the connection shows.
+    public let relayPaths: RelayPaths?
 
-    public init(statics: NoiseStatics, relay: Bool = false, makeTransport: @escaping @Sendable (_ hostId: String, _ s: Curve25519.KeyAgreement.PrivateKey, _ rs: Data) -> HostTransport) {
+    public init(statics: NoiseStatics, relay: Bool = false, relayPaths: RelayPaths? = nil, makeTransport: @escaping @Sendable (_ hostId: String, _ s: Curve25519.KeyAgreement.PrivateKey, _ rs: Data) -> HostTransport) {
         self.statics = statics
         self.relay = relay
+        self.relayPaths = relayPaths
         self.makeTransport = makeTransport
     }
 
-    /// The app's: Noise over TCP and, with `relayTickets` (signed in), over the host's relay room.
-    public static func tcp(statics: NoiseStatics, dialer: StreamDialer = TCPDialer(), relayTickets: RelayTickets? = nil) -> NoiseSetup {
-        NoiseSetup(statics: statics, relay: relayTickets != nil) { hostId, s, rs in
-            let d: StreamDialer = relayTickets.map { RelayAwareDialer(base: dialer, hostId: hostId, tickets: $0) } ?? dialer
+    /// The app's: Noise over TCP and, with `relayTickets` (signed in), over the host's relay room,
+    /// or the direct path through the NATs when it punches (AFT-551; `direct: false` keeps the relay).
+    public static func tcp(statics: NoiseStatics, dialer: StreamDialer = TCPDialer(), relayTickets: RelayTickets? = nil, direct: Bool = true) -> NoiseSetup {
+        let paths = relayTickets != nil && direct ? RelayPaths() : nil
+        return NoiseSetup(statics: statics, relay: relayTickets != nil, relayPaths: paths) { hostId, s, rs in
+            let d: StreamDialer = relayTickets.map { RelayAwareDialer(base: dialer, hostId: hostId, tickets: $0, paths: paths) } ?? dialer
             return NoiseHostTransport(dialer: d, hostId: hostId, s: s, rs: rs)
         }
     }

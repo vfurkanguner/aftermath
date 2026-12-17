@@ -272,7 +272,9 @@ public actor HostConnection {
                 client = connected
                 live = dialed[route].map { (route, $0.signer, $0.transport) }
                 dialed = [:]
-                set(.connected(route: route))
+                // AFT-551: a relay dial that went direct through the NATs shows as Direct.
+                let shown = RelayRoute.isRelay(route) && noise?.relayPaths?.wentDirect(host.hostId) == true ? RelayRoute.directRoute : route
+                set(.connected(route: shown))
                 let began = ContinuousClock.now
                 for c in subscribers.values { c.yield(connected) }
                 await connected.waitClosed()

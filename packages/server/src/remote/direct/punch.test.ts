@@ -110,6 +110,18 @@ test("cone NAT ⇄ cone NAT: the device reaches the host directly; candidates ca
   host.destroy();
 });
 
+test("one end going away ends the other's stream cleanly (an end, no error), as a closed relay socket does", async () => {
+  const { direct, hostGot } = await punchBetween("cone", "cone");
+  const host = await hostGot;
+  const errors: unknown[] = [];
+  host.on("error", (e) => errors.push(e));
+  const ended = new Promise<void>((resolve) => host.once("close", () => resolve()));
+  host.resume();
+  direct!.destroy();
+  await ended;
+  expect(errors).toEqual([]);
+});
+
 test("a symmetric NAT on either side: no direct path within the timeout (the relay stays)", async () => {
   for (const [c, h] of [
     ["symmetric", "cone"],

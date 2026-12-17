@@ -7,6 +7,8 @@ public enum RouteKind: String, Equatable, Sendable {
     case lan
     case tailnet
     case relay
+    /// AFT-551: a relay dial that punched a direct path through the NATs (`RelayRoute.directRoute`).
+    case direct
 
     /// The chip's words.
     public var label: String {
@@ -14,6 +16,7 @@ public enum RouteKind: String, Equatable, Sendable {
         case .lan: return "LAN"
         case .tailnet: return "Tailscale"
         case .relay: return "Relayed"
+        case .direct: return "Direct"
         }
     }
 
@@ -21,6 +24,10 @@ public enum RouteKind: String, Equatable, Sendable {
         let host = Self.host(of: route).lowercased()
         if host == RelayRoute.host {
             self = .relay
+            return
+        }
+        if host == RelayRoute.directHost {
+            self = .direct
             return
         }
         if host.hasSuffix(".ts.net") || host.hasPrefix("fd7a:115c:a1e0:") {
