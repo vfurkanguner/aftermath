@@ -273,28 +273,49 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
     for (const threadId of threads) yield* cut(threadId, "app-quit");
   }).pipe(Effect.catchCause(() => deps.log("background jobs not recovered at boot")));
 
+  const tailLines = (file: string | null) =>
+    Effect.gen(function* () {
+      if (file === null) return [] as string[];
+      const tail = yield* Effect.promise(() => readTail(file));
+      return tail === ""
+        ? [`  Its log (${file}) is empty or gone.`]
+        : [`  Last lines of its log (${file}):`, ...tail.split("\n").map((l) => `    ${l}`)];
+    });
+
   const turnNote: BackgroundJobs["turnNote"] = (threadId) =>
     Effect.gen(function* () {
-      const rows = yield* deps.withDb(Jobs.untoldCut(threadId));
+      const rows = yield* deps.withDb(Jobs.untold(threadId));
       if (rows.length === 0) return null;
       yield* deps.withDb(Jobs.markTold(rows.map((r) => r.id)));
-      const parts: string[] = [
-        "Aftermath note: background jobs from an earlier session of this chat were cut when that session ended. " +
-          "They are not running now. Rerun or resume them if they are still needed; for builds and other work " +
-          "longer than a few minutes, use the board_run_job tool, whose jobs outlive the session.",
-      ];
-      for (const row of rows) {
-        const endedAt = row.ended_at === null ? now() : Date.parse(row.ended_at);
-        const ran = formatDuration(endedAt - Date.parse(row.started_at));
-        const kind = row.kind === "subagent" ? "background subagent" : "background command";
-        parts.push(`- ${kind} \`${row.command}\`: ran ${ran}, cut when ${row.reason ?? CUT_REASONS["session-ended"]}.`);
-        if (row.output_file !== null) {
-          const tail = yield* Effect.promise(() => readTail(row.output_file as string));
-          parts.push(tail === "" ? `  Its log (${row.output_file}) is empty or gone.` : `  Last lines of its log (${row.output_file}):\n${tail.split("\n").map((l) => `    ${l}`).join("\n")}`);
+      const cut = rows.filter((r) => r.state === "cut");
+      const finished = rows.filter((r) => r.state !== "cut");
+      const parts: string[] = [];
+      if (cut.length > 0) {
+        parts.push(
+          "Aftermath note: background jobs from an earlier session of this chat were cut when that session ended. " +
+            "They are not running now. Rerun or resume them if they are still needed; for builds and other work " +
+            "longer than a few minutes, use the board_run_job tool, whose jobs outlive the session.",
+        );
+        for (const row of cut) {
+          const endedAt = row.ended_at === null ? now() : Date.parse(row.ended_at);
+          const ran = formatDuration(endedAt - Date.parse(row.started_at));
+          const kind = row.kind === "subagent" ? "background subagent" : row.kind === "board" ? "board job" : "background command";
+          parts.push(`- ${kind} \`${row.command}\`: ran ${ran}, cut when ${row.reason ?? CUT_REASONS["session-ended"]}.`);
+          parts.push(...(yield* tailLines(row.output_file)));
+        }
+      }
+      if (finished.length > 0) {
+        parts.push("Aftermath note: board_run_job jobs of this chat ended since your last turn:");
+        for (const row of finished) {
+          const endedAt = row.ended_at === null ? now() : Date.parse(row.ended_at);
+          const ran = formatDuration(endedAt - Date.parse(row.started_at));
+          const how = row.state === "stopped" ? "stopped by the owner" : `exit code ${row.exit_code ?? "none (killed)"}`;
+          parts.push(`- \`${row.command}\`: ${how}, after ${ran}.`);
+          parts.push(...(yield* tailLines(row.output_file)));
         }
       }
       return parts.join("\n");
-    }).pipe(Effect.catchCause(() => deps.log(`thread ${threadId} cut jobs note not built`).pipe(Effect.as(null))));
+    }).pipe(Effect.catchCause(() => deps.log(`thread ${threadId} background jobs note not built`).pipe(Effect.as(null))));
 
   return {
     observe,

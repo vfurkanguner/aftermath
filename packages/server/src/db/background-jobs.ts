@@ -103,11 +103,12 @@ export const running = (threadId?: string) =>
       : yield* sql<JobRow>`SELECT * FROM background_jobs WHERE thread_id = ${threadId} AND state = 'running' ORDER BY started_at`;
   });
 
-/** Cut jobs of the thread its next turn was not told about yet. */
-export const untoldCut = (threadId: string) =>
+/** Jobs of the thread its next turn was not told about yet: cut ones, and board jobs that ended. */
+export const untold = (threadId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    return yield* sql<JobRow>`SELECT * FROM background_jobs WHERE thread_id = ${threadId} AND state = 'cut' AND told = 0 ORDER BY started_at`;
+    return yield* sql<JobRow>`SELECT * FROM background_jobs WHERE thread_id = ${threadId} AND told = 0
+      AND (state = 'cut' OR (kind = 'board' AND state != 'running')) ORDER BY started_at`;
   });
 
 export const markTold = (ids: ReadonlyArray<string>) =>

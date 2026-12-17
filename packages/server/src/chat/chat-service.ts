@@ -67,6 +67,8 @@ import * as AllowedPaths from "../db/allowed-paths.js";
 import { lastTurnOf } from "../db/events.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
+import { type BoardJobs, makeBoardJobs } from "./board-jobs.js";
+import { suiteSandboxFor } from "../kanban/test-run.js";
 import { suggestionToStore } from "./suggestions.js";
 import * as Cards from "../db/cards.js";
 import * as McpAppViews from "../db/mcp-app-views.js";
@@ -663,6 +665,10 @@ export interface ChatServiceShape {
   readonly backgroundJobs: BackgroundJobs;
   /** Internal (AFT-571): where a cut job's one owner notice goes (set once by the server). */
   readonly setJobCutNotice: (notice: (threadId: string, text: string) => Effect.Effect<void>) => void;
+  /** Internal (AFT-571): the server's own jobs (`board_run_job`); `open` once at boot. */
+  readonly boardJobs: BoardJobs;
+  /** AFT-571: stops one of the thread's running board jobs (its process group); false when none. */
+  readonly stopBackgroundJob: (threadId: string, jobId: string) => Effect.Effect<boolean>;
   /**
    * Internal (MCP servers, Settings per project): the project's enabled Aftermath-managed servers
    * an owner chat's turn gets (`TurnContext.projectMcpServers`, asked on each attempt), and where
@@ -832,6 +838,15 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       changed: Effect.suspend(() => hub.workspaceChanged),
       log,
     });
+    const jobChatLine = (threadId: string, text: string) =>
+      Effect.gen(function* () {
+        const last = yield* lastTurnOf(threadId).pipe(withDb);
+        yield* hub.append(threadId, last?.turnId ?? randomUUID(), { type: "notice", text });
+        const card = yield* Cards.cardOfChat(threadId).pipe(withDb);
+        if (Option.isSome(card)) yield* CardActivity.add(card.value.cardId, text.split("\n")[0] ?? text).pipe(withDb);
+      }).pipe(Effect.catchCause(() => log(`thread ${threadId} job line not written`)));
+    // AFT-571: `board_run_job`: jobs the server runs itself, which outlive the agent's session.
+    const boardJobs = makeBoardJobs({ dataDir: opts.dataDir, jobs, withDb, chatLine: jobChatLine, log });
 
     const setupTiming = makeTimingRing();
     const nestedScanTiming = makeTimingRing();
@@ -876,6 +891,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       }
       return servers.length === 0 ? {} : { turnToolServers: servers };
     };
+    // AFT-571: every turn but a remote non-owner's gets `board_run_job` (in the thread's sandbox).
+    turnToolsProviders.push((t) => {
+      if (t.caller === "remote-non-owner") return [];
+      const policy = turnSandboxes.get(t.threadId)?.policy ?? null;
+      return [boardJobs.toolServer({ threadId: t.threadId, cwd: t.cwd, sandbox: policy === null ? undefined : suiteSandboxFor(policy) })];
+    });
     const turnPromptProviders: TurnPromptProvider[] = [];
     const inputPrefixProviders: Array<(threadId: string) => string> = [];
     let projectMcp: ProjectMcpProvider | null = null;
@@ -936,6 +957,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         // AFT-571: what the sessions below still run is cut by the quit; the next boot records
         // it (`recoverAtBoot`), as "the app quit", once the database is sure to be there.
         jobsQuitting = true;
+        boardJobs.closeAll();
         // Children outlive turns now (an open session, its background subagents): they go too.
         for (const info of registry.list()) {
           try {
@@ -2492,6 +2514,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         inputPrefixProviders.push(provider);
       },
       backgroundJobs: jobs,
+      boardJobs,
+      stopBackgroundJob: (threadId, jobId) => boardJobs.stop(threadId, jobId),
       setJobCutNotice: (notice) => {
         jobCutNotice = notice;
       },

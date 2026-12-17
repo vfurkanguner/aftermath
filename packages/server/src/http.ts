@@ -655,7 +655,10 @@ export const startServer = (
           });
         }),
       );
-      yield* chatService.backgroundJobs.recoverAtBoot.pipe(Effect.forkIn(scope));
+      yield* chatService.backgroundJobs.recoverAtBoot.pipe(
+        Effect.andThen(chatService.boardJobs.open),
+        Effect.forkIn(scope),
+      );
     }
 
     // Keeping the Mac awake (Settings › Power): decided here from the setting and whether a turn
