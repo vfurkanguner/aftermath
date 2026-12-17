@@ -101,6 +101,34 @@ final class DirectPathTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 2)
     }
 
+    /// The room offers signalling but the Mac never answers (an older app, no direct path, a failed
+    /// answer): the wait gives up on time, though the socket's read never wakes, and the same relay
+    /// session still carries bytes both ways, including a frame that came after the wait gave up.
+    func testAHostThatNeverAnswersKeepsTheRelayWorking() async throws {
+        let room = FakeRoomSocket()
+        let inbox = RelayInbox(receive: room.receive)
+        room.push(.text(#"{"t":"ready","signal":true}"#))
+        let signalling = await RelayByteStream.waitForReady(inbox, within: 1)
+        XCTAssertEqual(signalling, true)
+        let started = Date()
+        let answer = await RelayByteStream.waitForHostSignal(inbox, within: 0.3)
+        XCTAssertNil(answer)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5)
+        // The Mac's first Noise bytes arrive late, on the read the wait left outstanding.
+        room.push(.data(Data([1, 2, 3])))
+        let sent = SentBox()
+        let relay = RelayByteStream(inbox: inbox, sendData: { sent.append($0) }, cancel: {})
+        let first = try await relay.receive()
+        XCTAssertEqual(first, Data([1, 2, 3]))
+        room.push(.text(#"{"t":"signal","d":{"v":1,"candidates":[]}}"#))
+        room.push(.data(Data([4])))
+        let second = try await relay.receive()
+        XCTAssertEqual(second, Data([4]))
+        relay.send(Data([9, 9]))
+        relay.close()
+        XCTAssertEqual(sent.all, [Data([9, 9])])
+    }
+
     func testNoiseIKRunsEndToEndOverTheDirectPath() async throws {
         let (device, host) = try await punchedPair()
         let hostKey = Curve25519.KeyAgreement.PrivateKey()
@@ -116,4 +144,42 @@ final class DirectPathTests: XCTestCase {
         secure.close()
         hostSide.close()
     }
+}
+
+/// A room socket whose reads wait until a frame is pushed (and never wake otherwise, like the real one).
+private final class FakeRoomSocket: @unchecked Sendable {
+    private let lock = NSLock()
+    private var frames: [RelayFrame] = []
+    private var pending: (@Sendable (Result<RelayFrame, Error>) -> Void)?
+
+    func receive(_ done: @escaping @Sendable (Result<RelayFrame, Error>) -> Void) {
+        lock.lock()
+        if !frames.isEmpty {
+            let f = frames.removeFirst()
+            lock.unlock()
+            done(.success(f))
+        } else {
+            pending = done
+            lock.unlock()
+        }
+    }
+
+    func push(_ frame: RelayFrame) {
+        lock.lock()
+        if let p = pending {
+            pending = nil
+            lock.unlock()
+            p(.success(frame))
+        } else {
+            frames.append(frame)
+            lock.unlock()
+        }
+    }
+}
+
+private final class SentBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [Data] = []
+    var all: [Data] { lock.withLock { items } }
+    func append(_ d: Data) { lock.withLock { items.append(d) } }
 }

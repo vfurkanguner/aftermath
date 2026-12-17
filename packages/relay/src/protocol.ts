@@ -85,6 +85,8 @@ export type RelayMessage = OpenMessage | ReadyMessage | RefuseMessage | SignalMe
 
 /** The largest `signal` message the room forwards. */
 export const RELAY_MAX_SIGNAL = 4 * 1024;
+/** `signal` messages one socket of a session may send (the exchange needs one each way); one more ends the session. */
+export const RELAY_MAX_SIGNALS = 2;
 
 /** WebSocket close codes the room uses (4000–4999: application). */
 export const RELAY_CLOSE = {
