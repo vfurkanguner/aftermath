@@ -179,6 +179,78 @@ const RUN_IN_WORKSPACES: Record<ProjectPackageManager, (script: string) => strin
  */
 export const VP_TYPECHECK = "npx vp run --no-cache -r typecheck";
 
+/*
+ * AFT-580: the `affected-unit-tests` token per affected package, from the profile. It was
+ * Aftermath's own `npx vp test` for every project: on a project without vp, npx tried to download
+ * vp in the merge sandbox (ENOTFOUND). Now each package runs its own `test` script through the
+ * project's package manager (or turbo), never a command that can download; Aftermath's repo (Vite+)
+ * runs `vp test --run` through the vp installed at its root.
+ */
+
+/** What a package.json says for the unit tests: its name and its `test` script (null: none). */
+export interface UnitTestPackage {
+  readonly name: string | null;
+  readonly test: string | null;
+}
+
+/** A package.json (parsed, or null when unreadable) as `unitTestCheck` reads it. */
+export const unitTestPackage = (pkg: unknown): UnitTestPackage => {
+  if (!isRecord(pkg)) return { name: null, test: null };
+  const name = typeof pkg.name === "string" && pkg.name.trim() !== "" ? pkg.name.trim() : null;
+  const body = isRecord(pkg.scripts) ? pkg.scripts.test : undefined;
+  const test = typeof body === "string" && body.trim() !== "" && !PLACEHOLDER_TEST.test(body) ? body : null;
+  return { name, test };
+};
+
+/** A word for `/bin/sh -c`: as it is when plain, else single-quoted. */
+const shWord = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
+
+/** The script runs vitest in watch mode unless told otherwise: it gets `--run`. */
+const vitestWatches = (script: string) =>
+  /(?:^|[\s;&|(])vitest(?:\s|$)/.test(script) && !/\bvitest\s+run\b|--run\b|--watch=false|--no-watch\b|\bvitest\s+bench\b/.test(script);
+
+/** One package's affected unit tests: the command (run from `dir`), or why it is skipped. */
+export type UnitTestCheck =
+  | { readonly kind: "run"; readonly dir: string; readonly command: string }
+  | { readonly kind: "skip"; readonly why: string };
+
+/**
+ * The unit tests of the workspace package at `dir` (relative to the root), for this profile:
+ * - Vite+ (Aftermath's repo): `vp test --run --passWithNoTests` in the package, through the vp
+ *   installed at the root (`../../node_modules/.bin/vp`: never `npx`, which downloads when vp is
+ *   not there, nor `pnpm exec`, which may install first);
+ * - otherwise the package's own `test` script from the root, through the project's package manager
+ *   (`pnpm -C <dir> run test`, `npm run test -w <dir>`, `yarn workspace <name> run test`, `bun run
+ *   --cwd <dir> test`) or turbo (`turbo run test --filter=<name>`), with `--run` only when the
+ *   script is a vitest that would watch. A package with no test script is skipped (`why`).
+ */
+export const unitTestCheck = (profile: ProjectProfile, dir: string, pkg: UnitTestPackage): UnitTestCheck => {
+  if (profile.taskRunner === "vp") {
+    const up = "../".repeat(dir.split("/").filter((s) => s !== "").length);
+    return { kind: "run", dir, command: `${up}node_modules/.bin/vp test --run --passWithNoTests` };
+  }
+  if (pkg.test === null) return { kind: "skip", why: `${dir}/package.json has no test script` };
+  const pm = profile.packageManager;
+  const watch = vitestWatches(pkg.test);
+  const run = (command: string) => ({ kind: "run", dir: "", command }) as const;
+  if (profile.taskRunner === "turbo" && pkg.name !== null) {
+    return run(`${EXEC[pm]} turbo run test --filter=${shWord(pkg.name)}${watch ? " -- --run" : ""}`);
+  }
+  const args = watch ? " --run" : "";
+  switch (pm) {
+    case "pnpm":
+      return run(`pnpm -C ${shWord(dir)} run test${args}`);
+    case "npm":
+      return run(`npm run test -w ${shWord(dir)}${watch ? " -- --run" : ""}`);
+    case "yarn":
+      return pkg.name === null
+        ? { kind: "skip", why: `${dir}/package.json has no name (yarn runs a workspace by name)` }
+        : run(`yarn workspace ${shWord(pkg.name)} run test${args}`);
+    case "bun":
+      return run(`bun run --cwd ${shWord(dir)} test${args}`);
+  }
+};
+
 /** The checks a profile's default list runs, cheapest first: the typecheck, then the tests. */
 const DEFAULT_TASKS = ["typecheck", "test"] as const;
 

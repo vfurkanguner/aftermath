@@ -256,8 +256,8 @@ describe("merge checks run the affected tests, never a whole suite (owner rule 2
 
   test("a whole unit suite runs as the touched packages' tests, its label saying so", () => {
     expect(resolveChecks(["npx vp test"], paths, withSelector, BASE)).toEqual([
-      { label: "unit tests: apps/web (affected only; configured: npx vp test)", dir: "apps/web", command: "npx vp test --run --passWithNoTests" },
-      { label: "unit tests: packages/server (affected only; configured: npx vp test)", dir: "packages/server", command: "npx vp test --run --passWithNoTests" },
+      { label: "unit tests: apps/web (affected only; configured: npx vp test)", dir: "apps/web", command: "../../node_modules/.bin/vp test --run --passWithNoTests" },
+      { label: "unit tests: packages/server (affected only; configured: npx vp test)", dir: "packages/server", command: "../../node_modules/.bin/vp test --run --passWithNoTests" },
     ]);
   });
 

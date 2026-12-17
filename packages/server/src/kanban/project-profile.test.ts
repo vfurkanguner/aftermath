@@ -6,8 +6,25 @@ import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { type CheckOutcome } from "./merge-checks.js";
 import { prepareDependencies } from "./merge-deps.js";
-import { AFFECTED_UNIT_TESTS, DEFAULT_MERGE_CHECKS, defaultMergeChecks, PACKAGING_EXTERNALS } from "./merge-queue.js";
-import { cleanProfile, detectProfile, EMPTY_PROFILE, type ProjectProfile, workspacePatterns } from "./project-profile.js";
+import {
+  AFFECTED_UNIT_TESTS,
+  DEFAULT_MERGE_CHECKS,
+  defaultMergeChecks,
+  PACKAGING_EXTERNALS,
+  type ResolvedCheck,
+  resolveChecks,
+  runnableChecks,
+  unitTestSourceAt,
+} from "./merge-queue.js";
+import {
+  cleanProfile,
+  detectProfile,
+  EMPTY_PROFILE,
+  type ProjectProfile,
+  unitTestCheck,
+  unitTestPackage,
+  workspacePatterns,
+} from "./project-profile.js";
 
 /*
  * AFT-562 (bug): on a project that is not Aftermath the default merge checks were Aftermath's own
@@ -37,7 +54,8 @@ const profileOf = (root: string) => Effect.runPromise(detectProfile(root));
 const checksOf = async (root: string) => defaultMergeChecks(await profileOf(root), (rel) => existsSync(join(root, rel)));
 
 /** A check that could download a package: npx (but the repo's own vp, Aftermath only), or an exec without --no. */
-const downloads = (command: string) => /(^|\s)npx\s/.test(command) || /npm exec(?! --no)/.test(command) || /bunx?\s(x\s)?(?!--no-install)/.test(command);
+const downloads = (command: string) =>
+  /(^|\s)npx\s/.test(command) || /(^|\s)npm exec(?! --no)/.test(command) || /(^|\s)(?:bunx\s|bun x\s(?!--no-install))/.test(command);
 
 describe("AFT-562: default merge checks from the project's own tools", () => {
   test("a pnpm workspace without vp: pnpm -r typecheck and the root test script, no npx", async () => {
@@ -127,6 +145,112 @@ describe("AFT-562: default merge checks from the project's own tools", () => {
   test("a checkout with no package.json: npm, nothing to check", async () => {
     expect(await profileOf(repo({ "README.md": "hi" }))).toEqual(EMPTY_PROFILE);
     expect(defaultMergeChecks(EMPTY_PROFILE, () => false)).toEqual([]);
+  });
+});
+
+/*
+ * AFT-580 (bug): `affected-unit-tests` ran Aftermath's `npx vp test --run --passWithNoTests` in every
+ * touched package of every project: on a project without vp, npx tried to download vp in the
+ * network-less merge sandbox (`npm error ENOTFOUND`). It now runs each package's own test script
+ * through the project's tools.
+ */
+describe("AFT-580: affected unit tests follow the project profile", () => {
+  /** The affected unit tests of a merge touching `paths` in the checkout at `root`. */
+  const unitChecksOf = async (root: string, paths: ReadonlyArray<string>) =>
+    resolveChecks([AFFECTED_UNIT_TESTS], paths, (rel) => existsSync(join(root, rel)), null, unitTestSourceAt(await profileOf(root), root));
+  const commandsOf = (checks: ReadonlyArray<ResolvedCheck>) => runnableChecks(checks).map(({ dir, command }) => ({ dir, command }));
+
+  test("a pnpm workspace: each touched package's own test script through pnpm, --run only for a watching vitest; no download", async () => {
+    const root = repo({
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      "pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n  - 'libs/*'\n",
+      "package.json": { name: "x", private: true },
+      "packages/a/package.json": { name: "@x/a", scripts: { test: "vitest" } },
+      "packages/b/package.json": { name: "@x/b", scripts: { test: "jest" } },
+      "libs/c/package.json": { name: "c", scripts: { test: "vitest run" } },
+      "packages/untouched/package.json": { name: "u", scripts: { test: "vitest" } },
+    });
+    const checks = await unitChecksOf(root, ["packages/a/src/x.ts", "packages/b/index.js", "libs/c/y.ts", "README.md"]);
+    expect(commandsOf(checks)).toEqual([
+      { dir: "", command: "pnpm -C libs/c run test" },
+      { dir: "", command: "pnpm -C packages/a run test --run" },
+      { dir: "", command: "pnpm -C packages/b run test" },
+    ]);
+    expect(checks.map((c) => c.label)).toEqual(["unit tests: libs/c", "unit tests: packages/a", "unit tests: packages/b"]);
+    for (const c of checks) expect(downloads(c.command), c.command).toBe(false);
+  });
+
+  test("an npm workspace: npm run test -w <dir>; a package without a test script is skipped with a note", async () => {
+    const root = repo({
+      "package-lock.json": { lockfileVersion: 3 },
+      "package.json": { name: "x", workspaces: ["packages/*"] },
+      "packages/a/package.json": { name: "a", scripts: { test: "vitest --coverage" } },
+      "packages/none/package.json": { name: "none", scripts: { build: "tsc" } },
+      "packages/placeholder/package.json": { name: "p", scripts: { test: 'echo "Error: no test specified" && exit 1' } },
+    });
+    const checks = await unitChecksOf(root, ["packages/a/a.ts", "packages/none/n.ts", "packages/placeholder/p.ts"]);
+    expect(commandsOf(checks)).toEqual([{ dir: "", command: "npm run test -w packages/a -- --run" }]);
+    expect(checks.flatMap((c) => c.skip ?? [])).toEqual([
+      "Merge check skipped: unit tests: packages/none (packages/none/package.json has no test script)",
+      "Merge check skipped: unit tests: packages/placeholder (packages/placeholder/package.json has no test script)",
+    ]);
+    for (const c of checks) expect(downloads(c.command), c.command).toBe(false);
+  });
+
+  test("turbo: the installed turbo filtered to the package; yarn: its workspace by name", async () => {
+    const turbo = repo({
+      "pnpm-lock.yaml": "",
+      "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
+      "turbo.json": { tasks: { test: {} } },
+      "package.json": { name: "x", devDependencies: { turbo: "^2" } },
+      "apps/web/package.json": { name: "@x/web", scripts: { test: "vitest" } },
+      "apps/api/package.json": { name: "api", scripts: { test: "node --test" } },
+    });
+    const turboChecks = await unitChecksOf(turbo, ["apps/web/page.tsx", "apps/api/server.ts"]);
+    expect(commandsOf(turboChecks)).toEqual([
+      { dir: "", command: "pnpm exec turbo run test --filter=api" },
+      { dir: "", command: "pnpm exec turbo run test --filter=@x/web -- --run" },
+    ]);
+    const npmTurbo = repo({
+      "package-lock.json": { lockfileVersion: 3 },
+      "turbo.json": { tasks: {} },
+      "package.json": { name: "x", workspaces: ["packages/*"], devDependencies: { turbo: "^2" } },
+      "packages/a/package.json": { name: "a", scripts: { test: "jest" } },
+    });
+    expect(commandsOf(await unitChecksOf(npmTurbo, ["packages/a/x.ts"]))).toEqual([{ dir: "", command: "npm exec --no -- turbo run test --filter=a" }]);
+    const yarn = repo({
+      "yarn.lock": "",
+      "package.json": { name: "x", workspaces: ["packages/*"] },
+      "packages/a/package.json": { name: "a", scripts: { test: "vitest" } },
+    });
+    expect(commandsOf(await unitChecksOf(yarn, ["packages/a/x.ts"]))).toEqual([{ dir: "", command: "yarn workspace a run test --run" }]);
+    for (const c of [...turboChecks, ...(await unitChecksOf(npmTurbo, ["packages/a/x.ts"]))]) expect(downloads(c.command), c.command).toBe(false);
+  });
+
+  test("Aftermath's own repository: vp test --run in each touched package, through the vp installed at the root (never npx)", async () => {
+    const aftermath = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+    const checks = await unitChecksOf(aftermath, ["packages/server/src/a.ts", "apps/web/src/b.tsx"]);
+    expect(commandsOf(checks)).toEqual([
+      { dir: "apps/web", command: "../../node_modules/.bin/vp test --run --passWithNoTests" },
+      { dir: "packages/server", command: "../../node_modules/.bin/vp test --run --passWithNoTests" },
+    ]);
+    // The same with no profile given (Aftermath's default).
+    expect(commandsOf(resolveChecks([AFFECTED_UNIT_TESTS], ["packages/server/src/a.ts"], (rel) => existsSync(join(aftermath, rel))))).toEqual([
+      { dir: "packages/server", command: "../../node_modules/.bin/vp test --run --passWithNoTests" },
+    ]);
+    for (const c of checks) {
+      expect(downloads(c.command), c.command).toBe(false);
+      expect(existsSync(join(aftermath, c.dir, c.command.split(" ")[0]!)), c.command).toBe(true);
+    }
+  });
+
+  test("unitTestCheck quotes a folder the shell would split", () => {
+    const pnpm: ProjectProfile = { packageManager: "pnpm", taskRunner: "none", workspaces: true, scripts: [], workspaceScripts: [] };
+    expect(unitTestCheck(pnpm, "packages/my pkg", unitTestPackage({ scripts: { test: "jest" } }))).toEqual({
+      kind: "run",
+      dir: "",
+      command: "pnpm -C 'packages/my pkg' run test",
+    });
   });
 });
 
