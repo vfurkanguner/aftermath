@@ -24,12 +24,31 @@ public enum RpcTag {
     public static let unregisterPush = "UnregisterPush"
     public static let setPushPrefs = "SetPushPrefs"
     public static let getPushPrefs = "GetPushPrefs"
+    /// AFT-539: the host's app settings (owner only); the phone reads `chat.suggestNext`.
+    public static let watchSettings = "WatchSettings"
 }
 
 /// `RegisterPush`'s payload (iPhone spec §6.5): the APNs token (hex) and its gateway.
 public enum PushRegistration {
     public static func payload(token: Data, sandbox: Bool) -> JSONValue {
         .object(["token": .string(token.map { String(format: "%02x", $0) }.joined()), "env": .string(sandbox ? "sandbox" : "production")])
+    }
+}
+
+/// The part of `WatchSettings`' `AppSettings` the phone reads: Settings › Chat (AFT-530).
+/// `suggestNext` defaults on, as the host's `CHAT_DEFAULTS`; a missing or odd field reads as that.
+public struct ChatPrefs: Decodable, Equatable, Sendable {
+    public let suggestNext: Bool
+
+    public init(suggestNext: Bool = true) { self.suggestNext = suggestNext }
+
+    enum CodingKeys: String, CodingKey { case chat }
+    enum ChatKeys: String, CodingKey { case suggestNext }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let chat = try? c.nestedContainer(keyedBy: ChatKeys.self, forKey: .chat)
+        suggestNext = (try? chat?.decodeIfPresent(Bool.self, forKey: .suggestNext)) ?? true
     }
 }
 
@@ -328,6 +347,8 @@ public enum EventBody: Equatable, Sendable {
     case turnInterrupted(reason: String)
     case notice(text: String)
     case mcpApp(toolCallId: String, server: String, resourceUri: String)
+    /// AFT-530: the suggested next message, written under the ended turn's id. Never a part.
+    case suggestion(text: String)
     case unknown(String)
 }
 
@@ -413,6 +434,9 @@ extension EventBody {
         case "mcp-app":
             guard let id = s("toolCallId"), let server = s("server"), let uri = s("resourceUri") else { break }
             return .mcpApp(toolCallId: id, server: server, resourceUri: uri)
+        case "suggestion":
+            guard let text = s("text") else { break }
+            return .suggestion(text: text)
         default: break
         }
         return .unknown(type)

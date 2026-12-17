@@ -129,6 +129,8 @@ public struct TurnView: Equatable, Sendable, Identifiable {
     public var interruptActor: Actor?
     public var parts: [PartView] = []
     public var usage: TurnUsage?
+    /// AFT-530: the agent's suggested next message once the turn ended (nil: none).
+    public var suggestion: String?
 
     public var id: String { turnId }
 
@@ -206,6 +208,8 @@ public struct ThreadView: Equatable, Sendable {
             turns[t].parts.append(.notice(seq: e.seq, text: text))
         case let .mcpApp(id, server, uri):
             changeTools(t, id) { $0.app = (server, uri) }
+        case let .suggestion(text):
+            turns[t].suggestion = text
         }
     }
 
@@ -241,6 +245,22 @@ public struct ThreadView: Equatable, Sendable {
             change(&tool)
             turns[t].parts[i] = .tool(tool)
         }
+    }
+}
+
+// MARK: suggested next message (AFT-530, AFT-539)
+
+public extension ThreadView {
+    /// The suggested next message the composer offers, or nil (a port of the web's
+    /// `composerSuggestion`): only when the owner wants them (Settings › Chat), no turn runs, and the
+    /// last turn completed with a suggestion and waits on nothing: an approval still open anywhere
+    /// keeps its own card. An empty chat has no turn, so none.
+    func composerSuggestion(enabled: Bool, running: Bool) -> String? {
+        guard enabled, !running, let last = turns.last, last.state == .completed, let text = last.suggestion else { return nil }
+        for turn in turns {
+            for case let .approval(a) in turn.parts where a.decision == nil { return nil }
+        }
+        return text
     }
 }
 

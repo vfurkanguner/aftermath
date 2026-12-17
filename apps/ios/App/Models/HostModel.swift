@@ -55,7 +55,14 @@ final class HostModel: Identifiable {
                 failed: { f in await MainActor.run { self?.workspaceError = f.message } }
             )
         })
+        tasks.append(Task { [weak self] in
+            await conn.followChatPrefs { prefs in await MainActor.run { self?.suggestNext = prefs.suggestNext } }
+        })
     }
+
+    /// The host's Settings › Chat "Suggest next message" (AFT-539): on until the host says otherwise,
+    /// as the desktop composer reads it.
+    private(set) var suggestNext = true
 
     /// Registers this phone's APNs token with the host on every connection (idempotent on the host;
     /// a new token replaces the old one). A newer token replaces the follower.
