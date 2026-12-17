@@ -22,7 +22,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpat
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { boardSnapshot, card, cardDetail, column, dragCard, drawerTab, git, rpcCard, rpcDetailed, rpcMove } from "./helpers/board";
+import { boardSnapshot, card, cardDetail, column, dragCard, drawerTab, git, makeBoardRepo, rpcCard, rpcDetailed, rpcMove } from "./helpers/board";
 import { pipelineDetail } from "./helpers/pipeline";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, sleep, UI_MS, waitColumn } from "./helpers/phase13";
 
@@ -300,6 +300,45 @@ test("merge-queue-merges-a-queued-card-fast-forward-and-cleans-up", async () => 
     parents: "base,card-head",
     logged: `merge:${s.cardId}`,
     worktreeRemoved: true,
+  });
+});
+
+// AFT-562: `affected-e2e-tests` configured on a project without scripts/board-e2e.mjs (any project
+// but Aftermath) was an always-failing check, so no card of that project could merge. It is now
+// skipped with a note on the card, and the merge lands.
+// How this can fail: the check still runs (`exit 2`) and the card goes back to work, or it is
+// dropped silently (no note in the card's activity).
+test("merge-queue-missing-board-e2e-skips-the-affected-e2e-check-and-merges", async () => {
+  test.setTimeout(150_000);
+  const title = "merge skip e2e card";
+  let e = await setupP13(tr, QUEUE_ON);
+  const c = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
+  await closeP13(tr, e);
+  // The fixture repo has no scripts/board-e2e.mjs.
+  expect(existsSync(join(e.repo, "scripts", "board-e2e.mjs"))).toBe(false);
+  seedQueuedCard(e, c.id, "merge-skip-e2e", { "src/feature.ts": "export const feature = 2;\n" }, ["affected-e2e-tests"]);
+  e = await relaunchP13(tr, e);
+
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get(title)?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("merged");
+  expect(readFileSync(join(realpathSync(e.repo), "src/feature.ts"), "utf8")).toBe("export const feature = 2;\n");
+
+  // What the owner sees: the card in Done, never sent back, its activity saying why the check was skipped.
+  await expect(column(e.page, "done").getByText(title)).toBeVisible({ timeout: UI_MS });
+  await card(e.page, title).getByTestId("board-card-handle").click();
+  const drawer = e.page.getByTestId("card-drawer");
+  await expect(drawer).toBeVisible({ timeout: UI_MS });
+  await drawerTab(e.page, "activity");
+  await expect(drawer.getByTestId("drawer-activity-line").filter({ hasText: /^Merge check skipped: / })).toHaveText(
+    ["Merge check skipped: affected-e2e-tests (this project has no scripts/board-e2e.mjs)"],
+    { timeout: UI_MS },
+  );
+  await expect(drawer.getByTestId("drawer-activity-line").filter({ hasText: /^Merged$/ })).toHaveCount(1);
+  await screenshot(e.page, "merge-queue-missing-board-e2e-skips-the-affected-e2e-check-and-merges", "activity");
+  evidence("merge-queue-missing-board-e2e-skips-the-affected-e2e-check-and-merges", {
+    state: "merged",
+    note: "Merge check skipped: affected-e2e-tests (this project has no scripts/board-e2e.mjs)",
   });
 });
 
@@ -913,6 +952,88 @@ test("merge-queue-board-revert-from-the-card-opens-a-fix-card", async () => {
   evidence("merge-queue-board-revert-from-the-card-opens-a-fix-card", { badge: "Reverted", fixCard: `Fix: ${title}` });
 });
 
+/** AFT-562: a committed pnpm project (no vp): root typecheck and test scripts, a pnpm lockfile. */
+function makePnpmRepo(): string {
+  const repo = makeBoardRepo();
+  writeFileSync(
+    join(repo, "package.json"),
+    JSON.stringify({ name: "fixture", private: true, scripts: { typecheck: "tsc --noEmit", test: "vitest run", dev: "vite" } }, null, 2),
+  );
+  writeFileSync(join(repo, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+  git(repo, "add", ".");
+  git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "pnpm project");
+  return repo;
+}
+
+// AFT-562: the Merge settings show the project profile detected from the checkout, and the default
+// checks come from it: the project's own scripts through its package manager, never `npx vp`.
+// An edited profile is kept (and its defaults follow it) until "Use detected".
+// How this can fail: the defaults are still Aftermath's (`npx vp …`), the profile is not shown or
+// not saved, or "Use detected" leaves the edit stored.
+test("merge-queue-board-settings-project-profile-and-its-default-checks", async () => {
+  test.setTimeout(120_000);
+  const e = await setupP13(tr, {}, makePnpmRepo);
+  const open = async () => {
+    await e.page.getByTestId("board-menu").click();
+    await e.page.getByTestId("board-merge-settings-open").click();
+    await expect(e.page.getByTestId("board-merge-settings")).toBeVisible({ timeout: UI_MS });
+    await expect(e.page.getByTestId("merge-settings-profile")).toBeVisible({ timeout: UI_MS });
+  };
+  const checks = e.page.getByTestId("merge-settings-checks");
+  const pm = e.page.getByTestId("merge-settings-package-manager");
+  const source = e.page.getByTestId("merge-settings-profile-source");
+
+  // Detected: pnpm, no task runner, the root scripts; the default checks are the project's own.
+  await open();
+  await expect(pm).toHaveValue("pnpm");
+  await expect(e.page.getByTestId("merge-settings-task-runner")).toHaveValue("none");
+  await expect(e.page.getByTestId("merge-settings-workspaces")).not.toBeChecked();
+  await expect(e.page.getByTestId("merge-settings-scripts")).toHaveValue("test, typecheck");
+  await expect(source).toHaveText("(Detected)");
+  await expect(checks).toHaveValue("pnpm run typecheck\npnpm run test");
+  expect(await checks.inputValue()).not.toMatch(/npx/);
+  await screenshot(e.page, "merge-queue-board-settings-project-profile-and-its-default-checks", "detected");
+
+  // Edited: npm. Saved, it is the profile in use; Reset to default gives its checks.
+  await pm.selectOption("npm");
+  await e.page.getByTestId("merge-settings-save").click();
+  await expect(e.page.getByTestId("board-merge-settings")).toBeHidden({ timeout: UI_MS });
+  const edited = await rpcDetailed(e.page, "GetMergeSettings", { projectId: e.projectId });
+  const view = (r: typeof edited) => {
+    if (!r.ok) return r.tag;
+    const v = r.value as { defaultChecks: string[]; profileEdited: boolean; profile: { packageManager: string }; detectedProfile: { packageManager: string } };
+    return { defaultChecks: v.defaultChecks, edited: v.profileEdited, pm: v.profile.packageManager, detected: v.detectedProfile.packageManager };
+  };
+  expect(view(edited)).toEqual({ defaultChecks: ["npm run typecheck", "npm run test"], edited: true, pm: "npm", detected: "pnpm" });
+  await open();
+  await expect(source).toHaveText("(Edited)");
+  await expect(pm).toHaveValue("npm");
+  await e.page.getByTestId("merge-settings-reset").click();
+  await expect(checks).toHaveValue("npm run typecheck\nnpm run test");
+  await screenshot(e.page, "merge-queue-board-settings-project-profile-and-its-default-checks", "edited");
+
+  // Use detected: back to pnpm, the edit forgotten on Save.
+  await e.page.getByTestId("merge-settings-profile-detected").click();
+  await expect(pm).toHaveValue("pnpm");
+  await expect(source).toHaveText("(Detected)");
+  await e.page.getByTestId("merge-settings-save").click();
+  await expect(e.page.getByTestId("board-merge-settings")).toBeHidden({ timeout: UI_MS });
+  const back = await rpcDetailed(e.page, "GetMergeSettings", { projectId: e.projectId });
+  expect(view(back)).toEqual({ defaultChecks: ["pnpm run typecheck", "pnpm run test"], edited: false, pm: "pnpm", detected: "pnpm" });
+
+  // A script name with a space is refused, nothing written.
+  const bad = await rpcDetailed(e.page, "SetMergeSettings", {
+    projectId: e.projectId,
+    profile: { packageManager: "npm", taskRunner: "none", workspaces: false, scripts: ["a b"], workspaceScripts: [] },
+  });
+  expect(bad.ok ? null : [bad.tag, bad.error?.reason]).toEqual(["CardInvalid", "merge-checks"]);
+  evidence("merge-queue-board-settings-project-profile-and-its-default-checks", {
+    detected: "pnpm",
+    defaults: ["pnpm run typecheck", "pnpm run test"],
+    editedDefaults: ["npm run typecheck", "npm run test"],
+  });
+});
+
 test("merge-queue-board-settings-merge-button-and-pause", async () => {
   test.setTimeout(120_000);
   // The worker is off (the default e2e launch): a queued card stays queued.
@@ -927,7 +1048,8 @@ test("merge-queue-board-settings-merge-button-and-pause", async () => {
   const auto = e.page.getByTestId("merge-settings-auto");
   const checks = e.page.getByTestId("merge-settings-checks");
   await expect(auto).toBeChecked({ timeout: UI_MS });
-  await expect(checks).toHaveValue("npx vp run --no-cache -r typecheck\naffected-unit-tests\npackaging-externals");
+  // AFT-562: the fixture repo has no package.json: its profile gives no checks (never Aftermath's npx vp ones).
+  await expect(checks).toHaveValue("");
   await auto.uncheck();
   await checks.fill("  make check  \n\nnpm test\n");
   await screenshot(e.page, "merge-queue-board-settings-merge-button-and-pause", "settings");
