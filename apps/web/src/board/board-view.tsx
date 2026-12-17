@@ -37,6 +37,7 @@ import { CARD_CLASS, CardFace, HANDLE_CLASS, cardElement } from "./board-card";
 import { BoardColumn } from "./board-column";
 import { BoardToolbar } from "./board-toolbar";
 import { BoardJoinBanner } from "./board-join-banner";
+import { E2eScriptBanner } from "./e2e-script-banner";
 import {
   clearBoardFilters,
   clearCardFacets,
@@ -673,6 +674,7 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
       >
         <BoardToolbar projectId={projectId} meta={meta} onReveal={reveal} />
         <BoardJoinBanner projectId={projectId} />
+        <E2eScriptBanner projectId={projectId} />
         <p id={instructionsId} hidden>
           {INSTRUCTIONS}
         </p>

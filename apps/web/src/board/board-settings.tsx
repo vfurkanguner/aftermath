@@ -46,6 +46,10 @@ import {
   RESET_TO_DEFAULT_COPY,
   type OrphanWorktree,
   SUITE_UNSANDBOXED_COPY,
+  E2E_SCRIPTS_FOUND_COPY,
+  REQUIRE_E2E_COPY,
+  REQUIRE_E2E_HINT_COPY,
+  USE_E2E_SCRIPT_COPY,
   WORKTREE_SETUP_COPY,
   WORKTREE_SETUP_HINT_COPY,
   SUITE_UNSANDBOXED_HINT_COPY,
@@ -179,9 +183,10 @@ type TestForm = {
   mainBatchHours: string;
   suiteUnsandboxed: boolean;
   testTurn: TestTurnMode;
+  requireE2e: boolean;
   worktreeSetup: string;
 };
-type TestTextField = Exclude<keyof TestForm, "suiteUnsandboxed" | "testTurn">;
+type TestTextField = Exclude<keyof TestForm, "suiteUnsandboxed" | "testTurn" | "requireE2e">;
 
 /** "Tests": the project's test settings (E2E command, App start command, App URL, Test run timeout). */
 function TestSettingsButton({ projectId, signal }: { projectId: string; signal: OpenSignal }) {
@@ -239,6 +244,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
         mainBatchHours: String(r.value.mainBatchHours),
         suiteUnsandboxed: r.value.suiteUnsandboxed,
         testTurn: r.value.testTurn,
+        requireE2e: r.value.requireE2e ?? false,
         worktreeSetup: r.value.worktreeSetup,
       });
     });
@@ -291,6 +297,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
         mainBatchHours,
         suiteUnsandboxed: form.suiteUnsandboxed,
         testTurn: form.testTurn,
+        requireE2e: form.requireE2e,
         worktreeSetup: form.worktreeSetup,
       }),
     );
@@ -342,6 +349,29 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
                   ? TEST_COPY.e2eCommandSet
                   : TEST_COPY.missing}
             </p>
+          )}
+          {/* AFT-563: the project's package.json e2e scripts; "Use" fills the E2E command and folder. */}
+          {settings === null || (settings.scripts ?? []).length === 0 ? null : (
+            <div data-testid="test-settings-scripts" className="flex flex-col gap-1">
+              <span className="text-ui-sm text-text">{E2E_SCRIPTS_FOUND_COPY}</span>
+              {(settings.scripts ?? []).map((s) => (
+                <div key={`${s.folder}:${s.script}`} className="flex items-center gap-2">
+                  <code className="flex-1 truncate font-mono text-ui-sm text-text-muted">
+                    {s.folder === "" ? s.command : `${s.folder}: ${s.command}`}
+                  </code>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid="test-settings-use-script"
+                    disabled={form === null || busy}
+                    onClick={() => setForm((f) => (f === null ? f : { ...f, e2eCommand: s.command, projectFolder: s.folder }))}
+                  >
+                    {USE_E2E_SCRIPT_COPY}
+                  </Button>
+                </div>
+              ))}
+            </div>
           )}
           <div className="flex flex-col gap-3">
             {field("e2eCommand", TEST_COPY.e2eCommand, "test-settings-e2e-command", TEST_COPY.e2eCommandHint, settings?.defaultCommand)}
@@ -417,6 +447,23 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
               <span className="flex flex-col gap-0.5">
                 <span className="text-[12px] text-text">{SUITE_UNSANDBOXED_COPY}</span>
                 <span className="text-[11px] text-text-muted">{SUITE_UNSANDBOXED_HINT_COPY}</span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                data-testid="test-settings-require-e2e"
+                className="size-6 shrink-0 accent-primary"
+                checked={form?.requireE2e ?? false}
+                disabled={form === null || busy}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setForm((f) => (f === null ? f : { ...f, requireE2e: checked }));
+                }}
+              />
+              <span className="flex flex-col gap-0.5">
+                <span className="text-ui-sm text-text">{REQUIRE_E2E_COPY}</span>
+                <span className="text-ui-xs text-text-muted">{REQUIRE_E2E_HINT_COPY}</span>
               </span>
             </label>
             <fieldset data-testid="test-settings-test-turn" className="flex flex-col gap-1">

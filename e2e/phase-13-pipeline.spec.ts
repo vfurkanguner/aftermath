@@ -86,7 +86,18 @@ const withNormalRisk = (e: P13Env): P13Env => {
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "risk policy"], { cwd: e.repo });
   return e;
 };
-const setupP13 = async (...args: Parameters<typeof setupP13Base>): Promise<P13Env> => withNormalRisk(await setupP13Base(...args));
+/**
+ * AFT-563: a normal card of a project with no e2e skips Test unless the owner requires e2e. The
+ * plain board repo has none, and this spec is about the path through Test (its set-up stop
+ * included), so its projects require e2e. The skip has its own spec (phase-13-no-e2e).
+ */
+const requireE2e = async (e: P13Env): Promise<P13Env> => {
+  const set = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, requireE2e: true });
+  expect(set.ok).toBe(true);
+  return e;
+};
+const setupP13 = async (...args: Parameters<typeof setupP13Base>): Promise<P13Env> =>
+  requireE2e(withNormalRisk(await setupP13Base(...args)));
 const setupP13E2e = async (...args: Parameters<typeof setupP13E2eBase>): Promise<P13Env> => withNormalRisk(await setupP13E2eBase(...args));
 const tr = newP13Tracker();
 const PRESET_MAX_CHARS = 8_000;

@@ -414,7 +414,16 @@ export const WORKTREE_SETUP_HINT_COPY =
  * Test settings only the owner may change (Task 5b fix round 5): what a suite runs, where, and
  * whether it leaves the sandbox. A remote non-owner sending any of them gets `OwnerOnlySetting`.
  */
-export const OWNER_ONLY_TEST_SETTINGS = ["e2eCommand", "appStartCommand", "projectFolder", "suiteUnsandboxed", "worktreeSetup"] as const;
+export const OWNER_ONLY_TEST_SETTINGS = [
+  "e2eCommand",
+  "appStartCommand",
+  "projectFolder",
+  "suiteUnsandboxed",
+  "requireE2e",
+  /** AFT-563: the owner's once-per-project question; a non-owner never answers it for them. */
+  "e2eScriptAsked",
+  "worktreeSetup",
+] as const;
 export const touchesOwnerOnlyTestSettings = (payload: Readonly<Record<string, unknown>>): boolean =>
   OWNER_ONLY_TEST_SETTINGS.some((key) => payload[key] !== undefined);
 export const SUITE_UNSANDBOXED_COPY = "Run the test suite outside the sandbox";
@@ -492,6 +501,25 @@ export const WAITING_FOR_WHOLE_SUITE_COPY = "Waiting for the whole-suite slot";
 export const waitingForWholeSuiteCopy = (running: number | null): string =>
   running === null ? WAITING_FOR_WHOLE_SUITE_COPY : `${WAITING_FOR_WHOLE_SUITE_COPY} (${running} running)`;
 export const SET_UP_E2E_COPY = "Set up e2e for this project";
+/**
+ * AFT-563: "Require e2e" (`"1"` on, anything else off; default off). Off: a project with no e2e
+ * at all (no config file, no E2E command) sends a normal-risk card from Review to Merge, skipping
+ * Test (`NO_E2E_TEST_SKIPPED_LINE`); strict cards still go to Test and stop with
+ * `SET_UP_E2E_COPY`. On: every non-light card goes to Test and stops there until e2e is set up.
+ */
+export const BOARD_REQUIRE_E2E_KEY_PREFIX = "board.requireE2e";
+/** AFT-563: `"1"` once the owner answered the project's "Use `…` as this project's e2e?" question. */
+export const BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX = "board.e2eScriptAsked";
+export const REQUIRE_E2E_COPY = "Require e2e";
+export const REQUIRE_E2E_HINT_COPY =
+  "Off: while this project has no e2e, normal-risk cards skip Test and go to Merge (strict cards still stop and ask). On: they stop in Test until e2e is set up.";
+/** AFT-563: a normal card's activity when its project has no e2e and its approve skipped Test. */
+export const NO_E2E_TEST_SKIPPED_LINE = "No e2e set up: Test skipped";
+/** AFT-563: the once-per-project question about a discovered package.json e2e script. */
+export const useE2eScriptCopy = (command: string): string => `Use \`${command}\` as this project's e2e?`;
+export const E2E_SCRIPTS_FOUND_COPY = "e2e scripts in package.json";
+export const USE_E2E_SCRIPT_COPY = "Use";
+export const NOT_NOW_COPY = "Not now";
 /** The e2e config files Aftermath looks for at the e2e project root, in lookup order. */
 export const E2E_CONFIG_FILE_NAMES = ["e2e.config.ts", "e2e.config.mts", "e2e.config.js", "e2e.config.mjs"] as const;
 /**
@@ -864,6 +892,19 @@ export const ReviewReport = Schema.Struct({
 export type ReviewReport = typeof ReviewReport.Type;
 
 /**
+ * AFT-563: an e2e script of a package.json (`e2e`, `e2e:*`, `test:e2e`, `test:e2e:*`): `folder`, the
+ * package's folder relative to the project root (`""`: the root), `script`, its name, and
+ * `command`, how the project's package manager runs it there (`pnpm run e2e`). Using it sets the
+ * E2E command to `command` and the e2e project folder to `folder`.
+ */
+export const E2eScript = Schema.Struct({
+  folder: Schema.String,
+  script: Schema.String,
+  command: Schema.String,
+});
+export type E2eScript = typeof E2eScript.Type;
+
+/**
  * A project's test settings as stored (empty = not set) plus what Aftermath found: `detected`,
  * the e2e config file at the project root (`e2e.config.ts`, …) or null, and `defaultCommand`, the
  * command used while `e2eCommand` is empty.
@@ -895,6 +936,12 @@ export const TestSettings = Schema.Struct({
   suggestedWorktreeSetup: Schema.String,
   detected: Schema.NullOr(Schema.String),
   defaultCommand: Schema.String,
+  /** AFT-563 `BOARD_REQUIRE_E2E_KEY_PREFIX`: a project with no e2e still sends normal cards to Test (which asks). */
+  requireE2e: Schema.optionalKey(Schema.Boolean),
+  /** AFT-563: the e2e scripts of the project's package.json files (root and workspaces), offered as its e2e. */
+  scripts: Schema.optionalKey(Schema.Array(E2eScript)),
+  /** AFT-563: the once-per-project question about a discovered script was answered (used or dismissed). */
+  scriptAsked: Schema.optionalKey(Schema.Boolean),
 });
 export type TestSettings = typeof TestSettings.Type;
 
@@ -2780,6 +2827,10 @@ export const BoardRpcs = RpcGroup.make(
       mainBatchHours: Schema.optionalKey(Schema.Int),
       suiteUnsandboxed: Schema.optionalKey(Schema.Boolean),
       testTurn: Schema.optionalKey(TestTurnMode),
+      /** AFT-563: `BOARD_REQUIRE_E2E_KEY_PREFIX` (a project with no e2e still stops normal cards in Test). */
+      requireE2e: Schema.optionalKey(Schema.Boolean),
+      /** AFT-563: the once-per-project "Use `pnpm e2e` as this project's e2e?" was answered. */
+      e2eScriptAsked: Schema.optionalKey(Schema.Boolean),
       worktreeSetup: Schema.optionalKey(Schema.String),
     },
     success: TestSettings,

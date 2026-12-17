@@ -19,7 +19,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { boardSnapshot, card, cardDetail, column, rpcCard, rpcMove } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { storedEvents } from "./helpers/phase9";
-import { disposeP13, newP13Tracker, p13, setupP13, UI_MS } from "./helpers/phase13";
+import { disposeP13, newP13Tracker, type P13Env, p13, setupP13 as setupP13Base, UI_MS } from "./helpers/phase13";
 import {
   PIPELINE_ENV,
   PIPELINE_TURN_MS,
@@ -32,6 +32,17 @@ import {
 
 const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
+/**
+ * AFT-563: a normal card of a project with no e2e skips Test unless the owner requires e2e. The
+ * plain board repo has none, and these approves are checked on their way into Test, so every
+ * project here requires e2e (a light card skips Test either way).
+ */
+const setupP13 = async (...args: Parameters<typeof setupP13Base>): Promise<P13Env> => {
+  const e = await setupP13Base(...args);
+  const set = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, requireE2e: true });
+  expect(set.ok).toBe(true);
+  return e;
+};
 const PIPELINE_MS = PIPELINE_TURN_MS * 6;
 const POLL = { intervals: [250] };
 

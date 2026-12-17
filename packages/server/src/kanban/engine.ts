@@ -74,6 +74,7 @@ import {
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
   SET_UP_E2E_COPY,
+  NO_E2E_TEST_SKIPPED_LINE,
   START_UNDO_MS,
   TESTS_FAILED_COPY,
   TEST_TURN_STAYS_COPY,
@@ -190,11 +191,13 @@ import {
   detectConfig,
   doctorCommand,
   e2eMcpServer,
+  e2ePresence,
   projectKey,
   readTestSettings,
   safeProjectFolder,
   suiteSandboxPolicy,
   TEST_TURN_LINES,
+  testSkipOf,
   testTurnDecision,
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
@@ -712,6 +715,11 @@ export interface LiveReview {
    */
   lightDone: boolean;
   /**
+   * AFT-563: set with `lightDone` when the card is normal-risk and its project has no e2e (and the
+   * owner did not require it): the approve skips Test with `NO_E2E_TEST_SKIPPED_LINE`.
+   */
+  noE2e: boolean;
+  /**
    * Harness 2026-12-14: the reviewer's approve found no change because the work is already on
    * main (`alreadyOnMainOutcome`, never `no`): the run's end closes the card (or tells the owner).
    */
@@ -740,8 +748,11 @@ type PipelineStep =
    * affect) run again.
    */
   | { readonly kind: "retest"; readonly rerun?: RerunSpec }
-  /** Risk policy: a light card's approve, its work committed: Review → Merge (or Done), no Test (e2e). */
-  | { readonly kind: "light-done" }
+  /**
+   * Risk policy: a light card's approve, its work committed: Review → Merge (or Done), no Test (e2e).
+   * AFT-563: also a normal card's approve when its project has no e2e (`line`: `NO_E2E_TEST_SKIPPED_LINE`).
+   */
+  | { readonly kind: "light-done"; readonly line?: string }
   /** Harness 2026-12-14: the card's work is already on main: to Done (not merged), or the owner is told. */
   | { readonly kind: "already-on-main"; readonly outcome: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }> }
   | { readonly kind: "fix"; readonly source: FixSource; readonly round: number; readonly limit: number }
@@ -1638,6 +1649,22 @@ export const placeHeadedDone = (
     const into = landingColumn("done", yield* mergeColumnInUse(card.projectId, queueRuns), card.column);
     yield* placeCard(card, into, 0);
     if (into === "merge" && !hold) yield* enqueueOnMerge(card, by);
+    return into;
+  });
+
+/**
+ * Risk policy (and AFT-563): an approved card that skips Test (e2e): Review → Merge (or Done when
+ * no merge column is in use), its attention cleared, `line` on its activity. Under the project lock.
+ */
+export const skipTestWrite = (
+  card: Pick<CardRow, "id" | "projectId" | "column" | "rank" | "attention">,
+  line: string,
+  queueRuns: boolean,
+) =>
+  Effect.gen(function* () {
+    const into = yield* placeHeadedDone(card, "pipeline", queueRuns);
+    if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
+    yield* CardActivity.addAfter(card.id, line);
     return into;
   });
 
@@ -3396,7 +3423,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const lightCommit = (cardId: string, review: LiveReview) =>
       Effect.gen(function* () {
         const row = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
-        if (row === null || row.column !== "review" || effectiveRisk(cardRiskOfRow(row)) !== "light") return;
+        if (row === null || row.column !== "review") return;
+        const level = effectiveRisk(cardRiskOfRow(row));
+        // AFT-563: a normal card of a project with no e2e skips Test too (its worktree is read: a
+        // config file the card's own change adds counts).
+        const presence = level === "normal" ? yield* e2ePresence(row.projectId, review.worktreePath, review.baseSha).pipe(withDb) : null;
+        const skip = testSkipOf({ level, hasE2e: presence?.hasE2e ?? true, requireE2e: presence?.requireE2e ?? false });
+        if (skip === null) return;
         const orNull = <A, E>(e: Effect.Effect<A, E>) =>
           e.pipe(
             Effect.map((a): A | null => a),
@@ -3407,13 +3440,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const files = after === null ? null : yield* orNull(changedFiles(review.worktreePath, review.baseSha));
         const next = approvalAfterCommit({ approval: review.approval, after, files });
         if (next === null || after === null) {
-          yield* log(`card ${cardId} light change not committed after review`);
-          yield* CardActivity.add(cardId, LIGHT_DONE_FALLBACK_LINE).pipe(withDb);
+          yield* log(`card ${cardId} ${skip === "light" ? "light change" : "no-e2e change"} not committed after review`);
+          if (skip === "light") yield* CardActivity.add(cardId, LIGHT_DONE_FALLBACK_LINE).pipe(withDb);
           return;
         }
         review.approval = next;
         review.reviewed = after;
         review.lightDone = true;
+        review.noE2e = skip === "no-e2e";
       }).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card ${cardId} light commit failed`),
@@ -4906,6 +4940,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 reviewed: null,
                 risk: reviewRisk,
                 lightDone: false,
+                noE2e: false,
                 alreadyOnMain: null,
               };
               reviewThreads.set(thread.id, run.id);
@@ -5913,10 +5948,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }
             if (step.kind === "light-done") {
               if (card.column !== "review") return;
-              yield* placeHeadedDone(card, "pipeline", mergeHooks !== null).pipe(withDb);
-              if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
-              yield* logRun(ended.id, "pipeline:light-done");
-              yield* CardActivity.addAfter(card.id, LIGHT_DONE_LINE).pipe(withDb);
+              yield* skipTestWrite(card, step.line ?? LIGHT_DONE_LINE, mergeHooks !== null).pipe(withDb);
+              yield* logRun(ended.id, step.line === undefined ? "pipeline:light-done" : "pipeline:no-e2e");
               // Card sub-chats: its agents end with the work, as after a passed suite.
               yield* cardThreads.doneCard(card.id);
               return;
@@ -8018,7 +8051,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             current.value.cardType === "bug" &&
             parseStoredBugProof(current.value.bugProof) === null &&
             mainRedOf({ projectId: current.value.projectId, cardId: current.value.id }) === "first";
-          if (decision.kind === "approve") return light && run.review?.lightDone === true && !proofFromTest ? lightDoneStep : approveStep;
+          if (decision.kind === "approve") {
+            if (run.review?.lightDone !== true || proofFromTest) return approveStep;
+            if (light && !run.review.noE2e) return lightDoneStep;
+            // AFT-563: a normal card of a project with no e2e (read at the turn's end), still normal now.
+            const normal = Option.isSome(current) && effectiveRisk(cardRiskOfRow(current.value)) === "normal";
+            return run.review.noE2e && normal ? noE2eStep : approveStep;
+          }
           const next = nextRound(current.value.autoRounds, autoRounds);
           if (next.kind === "fix") {
             const step: PipelineStep = {
@@ -8082,6 +8121,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       });
     const approveStep: PipelineStep = { kind: "test" };
     const lightDoneStep: PipelineStep = { kind: "light-done" };
+    const noE2eStep: PipelineStep = { kind: "light-done", line: NO_E2E_TEST_SKIPPED_LINE };
 
     /**
      * A run's end steps; a review's end returns the pipeline step it decided (null for every
