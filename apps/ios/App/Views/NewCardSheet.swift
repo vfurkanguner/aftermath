@@ -2,26 +2,26 @@ import AftermathDesign
 import AftermathKit
 import SwiftUI
 
-/// The board's "+" (spec §12): a card into Backlog or To do with a title, a description and the same
-/// agent, model and account choices. Create only makes the card; starting it stays a separate,
-/// explicit move on the Mac, so the phone never starts paid work by accident.
+/// The board's "Card" pill (spec §12, Calm v2 card 6): a title, a description, a "Start now" switch
+/// and the same agent, model, account and mode choices. The switch picks the card's column: on puts it
+/// in To do, where the Mac's dispatcher picks it up; off keeps it in Backlog until it is moved on the
+/// Mac. The phone itself never starts a run.
 struct NewCardSheet: View {
     @State private var model: NewCardModel
     let onCreated: (BoardCard) -> Void
     @FocusState private var titleFocused: Bool
     @Environment(\.dismiss) private var dismiss
 
-    init(host: HostModel, projectId: String, column: NewCardColumn?, onCreated: @escaping (BoardCard) -> Void) {
+    init(host: HostModel, projectId: String, onCreated: @escaping (BoardCard) -> Void) {
         let m = NewCardModel(host: host, projectId: projectId)
-        if let column { m.draft.column = column }
         _model = State(initialValue: m)
         self.onCreated = onCreated
     }
 
     var body: some View {
         @Bindable var model = model
-        // Calm redesign 6: a radius-28 sheet on `elevated` with its own bar (Cancel, the title, Add);
-        // `hover` fields, the Calm segmented control for the column, neutral choice pills.
+        // A radius-28 sheet on `elevated` with its own bar (Cancel, the title, Add); `hover` fields,
+        // the "Start now" row, filled choice chips.
         VStack(spacing: 0) {
             SheetBar("New card", cancelIdentifier: "new-card-cancel", cancel: { dismiss() }) {
                 SheetConfirm(title: "Add", working: model.creating, enabled: model.canCreate, identifier: "new-card-add") {
@@ -34,7 +34,7 @@ struct NewCardSheet: View {
                 }
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: Theme.Space.s3) {
+                VStack(alignment: .leading, spacing: Theme.Space.s4) {
                     TextField("Title", text: $model.draft.title, axis: .vertical)
                         .lineLimit(1 ... 3)
                         .focused($titleFocused)
@@ -44,24 +44,21 @@ struct NewCardSheet: View {
                         .lineLimit(3 ... 10)
                         .themedField()
                         .accessibilityIdentifier("new-card-description")
-                    SegmentedControl(NewCardColumn.allCases.map { (value: $0, label: $0.label) }, selection: $model.draft.column)
-                        .accessibilityElement(children: .contain)
-                        .accessibilityLabel("Column")
-                        .accessibilityIdentifier("new-card-column")
+                    Toggle("Start now", isOn: Binding(get: { model.draft.column == .todo }, set: { model.draft.column = $0 ? .todo : .backlog }))
+                        .font(Theme.Typeface.body)
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, Theme.Space.s4)
+                        .frame(minHeight: Theme.Layout.rowMin)
+                        .background(Theme.hover, in: RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous))
+                        .accessibilityIdentifier("new-card-start-now")
                     ChoiceRow(loader: model.options, choice: model.choice, modes: ChatMode.forCards, showsWorktree: false) { update in
                         model.setChoice(update)
                     }
-                    HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s1_5) {
-                        Icon(.info, size: .sm)
-                        Text("The card is not started. Start it on the board when you're ready.")
-                    }
-                    .font(Theme.Typeface.base)
-                    .foregroundStyle(Theme.textTertiary)
                     if let error = model.error ?? (model.host.isConnected ? nil : model.host.stateText) {
                         InlineError(text: error, dismiss: nil)
                     }
                 }
-                .padding(.horizontal, Theme.Space.s4)
+                .padding(.horizontal, Theme.Layout.screenEdge)
                 .padding(.top, Theme.Space.s1_5)
                 .padding(.bottom, Theme.Space.s4)
             }
