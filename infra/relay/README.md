@@ -106,17 +106,24 @@ Realtime pricing). Check them again before relying on them.
   or a socket that never opened, it waits 30 s, 1 min, then 2 min.
 - Its directory row, written daily and on every change, lists `relayAccess`.
 
-### Follow-up: direct peer-to-peer (not built; AFT-551)
+### Direct peer-to-peer before the relay (AFT-551)
 
-- **What it would save:**
-  - Relayed sessions' Durable Object requests and wake time: the incoming-message requests above,
-    plus duration while awake.
-  - One hop of latency, often 20–80 ms each way through the nearest Cloudflare location.
-- Most home and mobile networks allow a direct path; symmetric NATs and strict carriers do not,
-  so the relay stays as the fallback.
-- **What it would cost:**
-  - Candidate exchange: signalling through this room, plus public STUN.
-  - A reliable stream over UDP for the Noise bytes: WebRTC data channels (a native dependency on
-    the Mac and a ~10–20 MB framework on iOS), or a small UDP transport of our own.
-- At today's usage the relay stays within or near the free tier, so this pays off only once
-  streaming hours grow or the extra hop is felt.
+- **Signalling:** once a session is paired, `ready` says `"signal": true`, and the room forwards
+  `{"t":"signal","d":…}` text (at most 4 KB) between the device and the Mac, untouched. A device
+  sends one only after a `ready` that says so; any other text still ends the session. **The auth
+  Worker must be redeployed** for its Durable Object to forward signals; until then every session
+  stays relayed.
+- **Candidates:** each end opens a fresh UDP socket and offers its interface addresses and what a
+  public STUN server saw (`stun.cloudflare.com:3478`, `stun.l.google.com:19302`), with an 8-byte
+  path token the device picks.
+- **Punch:** both send role-tagged PROBEs to every candidate of the other every 100 ms; the device
+  takes the first address a PROBE_ACK comes from, within 2.5 s of `ready`, and closes the relay
+  session. Otherwise (a symmetric NAT, a strict carrier) the same session carries Noise as before,
+  and that host is not punched again for 10 minutes.
+- **Stream:** Noise IK runs over a small reliable stream on that UDP path (numbered segments,
+  cumulative and selective acks, a retransmit timeout, a keepalive every 10 s, RST on close):
+  `packages/server/src/remote/direct/` on the Mac, `AftermathKit/Noise/DirectPath.swift` on the
+  iPhone, the same wire. The route shows "Direct". Neither the relay nor STUN sees a key.
+- **Why our own UDP transport, not WebRTC:** no native dependency on the Mac and no 10–20 MB
+  framework on iOS; Noise already gives encryption and identity, so only reliability and NAT
+  traversal were missing.

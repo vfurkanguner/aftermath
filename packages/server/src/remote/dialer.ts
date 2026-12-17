@@ -4,7 +4,8 @@ import type { Duplex } from "node:stream";
 import { DIRECT_NOISE_PATH, DIRECT_WS_MAX_PAYLOAD, REMOTE_DIAL_TIMEOUT_MS } from "@aftermath/contracts";
 import WebSocket, { createWebSocketStream } from "ws";
 import { Context, Data, Effect, Exit, Layer, Scope } from "effect";
-import { dialRelay, type RelayTickets } from "./relay-link.js";
+import type { DirectNet } from "./direct/punch.js";
+import { dialRelay, type DirectOptions, type RelayTickets } from "./relay-link.js";
 
 /*
  * The client's dial seam (remote-access spec, "The relay seam and its encryption rule"):
@@ -145,8 +146,8 @@ export const dialDirect = (route: DirectRoute): Promise<Duplex> =>
  * Dials any route kind: TCP for the LAN and the tailnet, a WebSocket for a direct route, a relay
  * session for a relay route (only with `relayTickets`: this Mac signed in).
  */
-export const dialRoute = (route: RemoteRoute, relayTickets?: RelayTickets): Promise<Duplex> => {
-  if (route.kind === "relay") return relayTickets === undefined ? Promise.reject(new DialError({ reason: "unresolved" })) : dialRelay(route.hostId, relayTickets);
+export const dialRoute = (route: RemoteRoute, relayTickets?: RelayTickets, direct?: DirectOptions): Promise<Duplex> => {
+  if (route.kind === "relay") return relayTickets === undefined ? Promise.reject(new DialError({ reason: "unresolved" })) : dialRelay(route.hostId, relayTickets, {}, direct);
   return route.kind === "direct" ? dialDirect(route) : dialLan(route);
 };
 
@@ -170,14 +171,20 @@ export const rememberRefusals = (tickets: RelayTickets, now: () => number = Date
   };
 };
 
-/** The dialer: plain TCP on the LAN or the tailnet; a WebSocket to a direct route (Cloud 2) or a relay room (AFT-546). */
-export const makeRemoteDialer = (o: { readonly relayTickets?: RelayTickets | undefined; readonly now?: () => number } = {}): RemoteDialerShape => {
+/**
+ * The dialer: plain TCP on the LAN or the tailnet; a WebSocket to a direct route (Cloud 2) or a relay
+ * room (AFT-546), with a direct path through the NATs first when `directNet` is given (AFT-551).
+ */
+export const makeRemoteDialer = (
+  o: { readonly relayTickets?: RelayTickets | undefined; readonly directNet?: DirectNet | undefined; readonly now?: () => number } = {},
+): RemoteDialerShape => {
   const tickets = o.relayTickets === undefined ? undefined : rememberRefusals(o.relayTickets, o.now);
+  const direct: DirectOptions | undefined = o.directNet === undefined ? undefined : { net: o.directNet, failed: new Map(), now: o.now };
   return {
   dial: (route) =>
     Effect.acquireRelease(
       Effect.tryPromise({
-        try: () => dialRoute(route, tickets),
+        try: () => dialRoute(route, tickets, direct),
         catch: (e) => (e instanceof DialError ? e : new DialError({ reason: "refused" })),
       }),
       (socket) => Effect.sync(() => socket.destroy()),

@@ -161,6 +161,7 @@ extension HostModel {
         switch routeKind {
         case .tailnet: return "Connected over Tailscale"
         case .relay: return "Connected through the relay"
+        case .direct: return "Connected directly"
         case .some: return "Connected on this network"
         case nil: return stateBadge
         }

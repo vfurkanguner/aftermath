@@ -191,6 +191,9 @@ test("relay-unit-suites-conformance-admission-coalescing-link", async () => {
     "binary before ready, or text on a data path, ends the socket",
     "one end leaving closes the other; the Mac can refuse a device",
     "a newer control socket replaces the older one",
+    // AFT-551: `ready` offers signalling; a paired session forwards at most two metered signals each way.
+    "AFT-551: ready offers signalling; a paired session's signal text crosses both ways, an oversized one ends it",
+    "AFT-551: a socket sending more signals than the exchange needs ends the session",
   ];
   for (const host of ["relay conformance: standalone Node service", "relay conformance: Durable Object on the auth Worker"]) {
     for (const name of conformance) expect(passed(`${host} > ${name}`), `passed on ${host}: ${name}`).toBe(true);

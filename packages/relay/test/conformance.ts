@@ -211,6 +211,46 @@ export const relayConformance = (name: string, start: () => Promise<RelayUnderTe
       }
     });
 
+    it("AFT-551: ready offers signalling; a paired session's signal text crosses both ways, an oversized one ends it", async () => {
+      const relay = await start();
+      try {
+        const { client, data } = await pair(relay);
+        const before = { ...(await relay.counters()) };
+        expect(parseRelayMessage(client.texts.find((t) => t.includes('"ready"')) ?? "")).toEqual({ t: "ready", signal: true });
+        client.ws.send(JSON.stringify({ t: "signal", d: { token: "abc", candidates: [{ ip: "203.0.113.7", port: 40000 }] } }));
+        expect(parseRelayMessage(await data.waitText((t) => t.includes('"t":"signal"')))).toEqual({ t: "signal", d: { token: "abc", candidates: [{ ip: "203.0.113.7", port: 40000 }] } });
+        data.ws.send(JSON.stringify({ t: "signal", d: { candidates: [] } }));
+        expect(parseRelayMessage(await client.waitText((t) => t.includes('"t":"signal"')))).toEqual({ t: "signal", d: { candidates: [] } });
+        // Binary still flows after the exchange.
+        client.ws.send(Buffer.from([9, 9]));
+        expect([...(await data.waitBytes(2))]).toEqual([9, 9]);
+        // Signals are metered like binary: two signals and one binary message.
+        const after = await relay.counters();
+        expect(after.messages - before.messages).toBeGreaterThanOrEqual(3);
+        expect(after.bytes - before.bytes).toBeGreaterThan(60);
+        data.ws.send(JSON.stringify({ t: "signal", d: "x".repeat(5000) }));
+        expect(await data.ended).toBe(RELAY_CLOSE.protocol);
+        expect(await client.ended).toBe(RELAY_CLOSE.peerGone);
+      } finally {
+        await relay.close();
+      }
+    });
+
+    it("AFT-551: a socket sending more signals than the exchange needs ends the session", async () => {
+      const relay = await start();
+      try {
+        const { client, data } = await pair(relay);
+        for (let i = 0; i < 2; i++) client.ws.send(JSON.stringify({ t: "signal", d: { n: i } }));
+        await data.waitText((t) => t.includes('"n":1'));
+        client.ws.send(JSON.stringify({ t: "signal", d: { n: 2 } }));
+        expect(await client.ended).toBe(RELAY_CLOSE.protocol);
+        expect(await data.ended).toBe(RELAY_CLOSE.peerGone);
+        expect(data.texts.some((t) => t.includes('"n":2'))).toBe(false);
+      } finally {
+        await relay.close();
+      }
+    });
+
     it("one end leaving closes the other; the Mac can refuse a device", async () => {
       const relay = await start();
       try {

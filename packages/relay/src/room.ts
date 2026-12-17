@@ -3,6 +3,8 @@ import {
   RELAY_CONNECTION_BYTE_CAP,
   RELAY_MAX_MESSAGE,
   RELAY_MAX_SESSIONS,
+  RELAY_MAX_SIGNAL,
+  RELAY_MAX_SIGNALS,
   RELAY_PAIR_TIMEOUT_MS,
   RELAY_SID,
   type OpenMessage,
@@ -22,8 +24,8 @@ import { randomId, sameString } from "./ticket.ts";
 
 export type Attachment =
   | { readonly kind: "control"; readonly sub: string }
-  | { readonly kind: "client"; readonly sub: string; readonly sid: string; readonly key: string; readonly since: number; readonly paired: boolean; readonly bytes: number; readonly messages: number }
-  | { readonly kind: "data"; readonly sid: string; readonly bytes: number; readonly messages: number };
+  | { readonly kind: "client"; readonly sub: string; readonly sid: string; readonly key: string; readonly since: number; readonly paired: boolean; readonly bytes: number; readonly messages: number; readonly signals?: number }
+  | { readonly kind: "data"; readonly sid: string; readonly bytes: number; readonly messages: number; readonly signals?: number };
 
 export interface RelaySocket {
   send(data: string | Uint8Array): void;
@@ -95,7 +97,7 @@ export const makeRoom = (deps: RoomDeps) => {
       socket.setAttachment({ kind: "data", sid: admission.sid, bytes: 0, messages: 0 });
       client.socket.setAttachment({ ...client.a, paired: true });
       deps.counters.admitted += 1;
-      client.socket.send(JSON.stringify({ t: "ready" }));
+      client.socket.send(JSON.stringify({ t: "ready", signal: true }));
       return;
     }
     const { ticket } = admission;
@@ -132,7 +134,27 @@ export const makeRoom = (deps: RoomDeps) => {
       }
       return;
     }
-    if (typeof data === "string" || (a.kind === "client" && !a.paired)) return socket.close(RELAY_CLOSE.protocol, "binary frames only, after ready");
+    if (a.kind === "client" && !a.paired) return socket.close(RELAY_CLOSE.protocol, "binary frames only, after ready");
+    if (typeof data === "string") {
+      // AFT-551: a paired session's candidate exchange, forwarded as is; any other text ends it.
+      // At most `RELAY_MAX_SIGNALS` per socket (the exchange needs one each way), counted like
+      // binary: the byte cap, the session's totals and the cost guard's counters all see them.
+      const signals = (a.signals ?? 0) + 1;
+      if (size > RELAY_MAX_SIGNAL || signals > RELAY_MAX_SIGNALS || parseRelayMessage(data)?.t !== "signal") return socket.close(RELAY_CLOSE.protocol, "binary frames only, after ready");
+      const other = peerOf(a);
+      if (other === undefined || other.a === null || other.a.kind === "control") return socket.close(RELAY_CLOSE.peerGone, "the other end left");
+      const signalBytes = a.bytes + size;
+      if (signalBytes > byteCap) {
+        socket.close(RELAY_CLOSE.byteCap, "byte cap reached");
+        other.socket.close(RELAY_CLOSE.byteCap, "byte cap reached");
+        return;
+      }
+      socket.setAttachment({ ...a, bytes: signalBytes, messages: a.messages + 1, signals });
+      deps.counters.messages += 1;
+      deps.counters.bytes += size;
+      other.socket.send(data);
+      return;
+    }
     const peer = peerOf(a);
     if (peer === undefined || peer.a === null || peer.a.kind === "control") return socket.close(RELAY_CLOSE.peerGone, "the other end left");
     const bytes = a.bytes + size;
