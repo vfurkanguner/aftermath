@@ -352,6 +352,9 @@ final class PhoneFlows: XCTestCase {
         let hostId = try Rig.env("AFTERMATH_E2E_HOST_ID")
         let base = app.launchArguments
         let screens: [(name: String, args: [String], ready: String)] = [
+            // The splash, held once the mark is drawn (it is hidden from accessibility: the tab
+            // bar under it says the app is up).
+            ("splash", ["-AftermathTestHoldSplash", "YES"], "tab-chats"),
             ("setup-welcome", ["-AftermathTestOnboardingStep", "welcome"], "onboarding-start"),
             ("setup-sign-in", ["-AftermathTestOnboardingStep", "signIn"], "signin-qr"),
             ("setup-no-answer", ["-AftermathTestOnboardingStep", "noAnswer"], "no-answer-retry"),

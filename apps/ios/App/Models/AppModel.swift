@@ -28,6 +28,9 @@ final class AppModel {
     /// The Mac whose chats and board show (the Chats tab's Mac picker); the first Mac until one is
     /// chosen, or when the chosen one is gone.
     var chosenHostId: String?
+    /// Where each Mac's board was left (its project and column), by host id: only the shown tab is
+    /// built, so the Board tab reopens on these instead of the defaults.
+    var boardPlaces: [String: BoardPlace] = [:]
     /// Pushed screens that hide the tab bar (a thread), each by its own token.
     var tabBarHiders: Set<UUID> = []
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
@@ -80,6 +83,9 @@ final class AppModel {
     /// Debug only: `-AftermathTestAppearance light|dark` forces the app's scheme, for the same
     /// snapshots (the simulator's own appearance switch was seen not to reach the screen).
     static let testAppearanceKey = "AftermathTestAppearance"
+    /// Debug only: `-AftermathTestHoldSplash YES` keeps the splash up once the mark is drawn, for
+    /// the same snapshots.
+    static let testHoldSplashKey = "AftermathTestHoldSplash"
 
     /// Whether the first-launch setup was finished or skipped (the UI tests pass
     /// `-AftermathOnboardingDone YES`).
@@ -285,6 +291,13 @@ final class AppModel {
 }
 
 /// The app's four tabs (Calm redesign 2), in the tab bar's order.
+/// A board's project and column as the owner left them (`AppModel.boardPlaces`); nil column: the
+/// board's suggested one.
+struct BoardPlace: Equatable {
+    var projectId: String?
+    var column: BoardColumn?
+}
+
 enum AppTab: String, CaseIterable, Identifiable {
     case chats, board, macs, settings
 

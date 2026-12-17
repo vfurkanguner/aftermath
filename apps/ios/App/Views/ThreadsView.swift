@@ -57,7 +57,7 @@ struct ThreadsView: View {
         }
         .safeAreaInset(edge: .bottom) {
             if host.workspace != nil, !host.isConnected {
-                StatusBadge(text: host.stateText, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting)
+                StatusBadge(text: host.stateText, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting, quiet: true)
                     .padding(Theme.Space.s2)
             }
         }

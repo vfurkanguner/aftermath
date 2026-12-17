@@ -711,6 +711,10 @@ test("ios-sim-ui-snapshots", async () => {
 // How this can fail: a step's identifier lost in the restyle (the walk stops there), the test step
 // argument not opening the setup on a paired phone, the Unpair dialog's Cancel unpairing.
 const CALM_SETUP_SCREENS: Record<string, string> = {
+  // Held by -AftermathTestHoldSplash once the mark is drawn. iOS-NotificationsAsk.png has no shot:
+  // it is Apple's own permission alert over the Notifications step (shot above), and whether the
+  // simulator shows it depends on a permission state simctl cannot reset.
+  splash: "Splash",
   "setup-welcome": "Welcome",
   "setup-sign-in": "SignIn",
   "setup-no-answer": "NoAnswer",
