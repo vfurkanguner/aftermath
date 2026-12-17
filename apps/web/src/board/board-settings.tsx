@@ -340,10 +340,10 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
           {/* AFT-563: the project's package.json e2e scripts; "Use" fills the E2E command and folder. */}
           {settings === null || (settings.scripts ?? []).length === 0 ? null : (
             <div data-testid="test-settings-scripts" className="flex flex-col gap-1">
-              <span className="text-[12px] text-text">{E2E_SCRIPTS_FOUND_COPY}</span>
+              <span className="text-ui-sm text-text">{E2E_SCRIPTS_FOUND_COPY}</span>
               {(settings.scripts ?? []).map((s) => (
                 <div key={`${s.folder}:${s.script}`} className="flex items-center gap-2">
-                  <code className="flex-1 truncate font-mono text-[12px] text-text-muted">
+                  <code className="flex-1 truncate font-mono text-ui-sm text-text-muted">
                     {s.folder === "" ? s.command : `${s.folder}: ${s.command}`}
                   </code>
                   <Button
@@ -437,8 +437,8 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
                 }}
               />
               <span className="flex flex-col gap-0.5">
-                <span className="text-[12px] text-text">{REQUIRE_E2E_COPY}</span>
-                <span className="text-[11px] text-text-muted">{REQUIRE_E2E_HINT_COPY}</span>
+                <span className="text-ui-sm text-text">{REQUIRE_E2E_COPY}</span>
+                <span className="text-ui-xs text-text-muted">{REQUIRE_E2E_HINT_COPY}</span>
               </span>
             </label>
             <fieldset data-testid="test-settings-test-turn" className="flex flex-col gap-1">
