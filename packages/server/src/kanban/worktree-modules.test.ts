@@ -482,6 +482,19 @@ describe("syncWorktreeModules: main's install behind its lockfile (a hand merge)
     expect(calls).toEqual([root]);
   });
 
+  test("a node_modules with no pnpm install record is mirrored as it is, never installed over", async () => {
+    const { root, wt } = handMerge();
+    rmSync(join(root, "node_modules/.pnpm/lock.yaml"));
+    const calls: string[] = [];
+    const mainInstall = (cwd: string) =>
+      Effect.sync((): CheckOutcome => {
+        calls.push(cwd);
+        return { kind: "passed" };
+      });
+    expect((await Effect.runPromise(syncWorktreeModules({ root, worktree: wt, mainInstall }))).kind).toBe("mirrored");
+    expect(calls).toEqual([]);
+  });
+
   test("main's install failing is the harness's failure, named", async () => {
     const { root, wt } = handMerge();
     const mainInstall = () => Effect.succeed<CheckOutcome>({ kind: "failed", exitCode: 1, timedOut: false, tail: "boom" });

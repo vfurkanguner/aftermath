@@ -481,10 +481,15 @@ const prepareModules = async (
     // AFT-566: main's install brought up to its lockfile first. A merge made by hand (not through
     // the merge queue, so no `refreshMainInstall`) left main's node_modules without the packages
     // it added, and every card's mirror copied that stale install. Under main's lock, as after a merge.
-    const refreshed = await Effect.runPromise(
-      refreshMainInstall({ root, ...(spec.mainInstall === undefined ? {} : { install: spec.mainInstall }) }),
-    );
-    if (refreshed.kind === "failed") return { kind: "failed", reason: refreshed.reason };
+    // Only a pnpm install that is behind (pnpm's record of it differs): a `node_modules` with no
+    // such record (not pnpm's, or hand-made) is mirrored as it is, never installed over per run.
+    const record = await readFile(join(root, "node_modules", ".pnpm", "lock.yaml"), "utf8").catch(() => null);
+    if (record !== null && !installIsCurrent(mainLock.toString("utf8"), record)) {
+      const refreshed = await Effect.runPromise(
+        refreshMainInstall({ root, ...(spec.mainInstall === undefined ? {} : { install: spec.mainInstall }) }),
+      );
+      if (refreshed.kind === "failed") return { kind: "failed", reason: refreshed.reason };
+    }
     const installed = await readOrNull(join(root, "node_modules", ".pnpm", "lock.yaml"));
     const key = sha([mainLock, installed]);
     const nms = mainDirs.filter((d) => d === "" || wtDirs.includes(d));
