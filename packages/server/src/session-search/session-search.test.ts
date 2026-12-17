@@ -442,7 +442,9 @@ test("a refresh asked for while a Clear waits for the old one never runs untrack
       h.gates.push(a.wait, b.wait);
       // Refresh A starts and blocks inside an uninterruptible read.
       yield* h.set(true);
-      yield* Effect.sleep("10 millis");
+      // Waits for A to reach its read (a fixed 10 ms was not enough on a loaded machine: the
+      // merge check's full run saw no read yet), bounded so a refresh that never reads still fails.
+      for (let i = 0; i < 200 && h.codexReads.length === 0; i += 1) yield* Effect.sleep("10 millis");
       expect(h.codexReads).toEqual(["019a-cx-2"]);
       // Clear: it waits for A to end. Meanwhile a refresh is asked for.
       const clearing = yield* Effect.forkChild(h.service.clear());
