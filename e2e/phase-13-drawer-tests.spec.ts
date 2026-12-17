@@ -374,6 +374,52 @@ function makeFlakyFixRepo(): string {
   return repo;
 }
 
+/**
+ * AFT-559: a "Flaky: <spec › test>" card whose test is long (AFT-448's ui-audit, ~30 min a run) is
+ * cut by its time budget. The stand-in suite's report is built by the adapter's own code
+ * (`toReportDocument`, then `markIncomplete` with the run's steps, as scripts/board-e2e.mjs does):
+ * the timed first run, then the one more repeat that fit, cut at the stop time. It exits 2, as the
+ * adapter does on a budget cut. The board must name the step that used the most of the time.
+ */
+const FLAKY_BUDGET_REPORT = `// Flaky fix card cut by its time budget (written by the spec): the adapter's own report code.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const { toReportDocument, toHtml } = await import(${JSON.stringify(pathToFileURL(join(BOARD_E2E_DIR, "report.mjs")).href)});
+const { markIncomplete } = await import(${JSON.stringify(pathToFileURL(join(BOARD_E2E_DIR, "budget.mjs")).href)});
+const at = process.argv.indexOf("--output");
+const output = resolve(process.argv[at + 1] ?? ".e2e");
+mkdirSync(output, { recursive: true });
+const file = "tests/flaky.spec.ts";
+const ran = { title: "the drag lands", file, tests: [{ status: "expected", results: [{ status: "passed" }] }] };
+const cut = { title: "the drag lands", file, tests: [{ status: "skipped", expectedStatus: "passed", results: [{ status: "interrupted" }] }] };
+const lane = (spec, errors) => ({ stats: { duration: 1000 }, errors, suites: [{ title: file, file, specs: [spec] }] });
+const lanes = [
+  { lane: "functional (flaky test repeated)", report: lane(ran, []) },
+  { lane: "functional (flaky test repeated)", report: lane(cut, [{ message: "Timed out waiting 2280s for the test suite to run" }]) },
+];
+const MIN = 60000;
+const steps = [
+  { step: "install and build", ms: 4 * MIN },
+  { step: "the selected tests (1)", ms: 3 * MIN },
+  { step: "flaky.spec.ts › the drag lands once (timed)", ms: 30 * MIN },
+  { step: "flaky.spec.ts › the drag lands ×1 more", ms: 38 * MIN },
+];
+const { doc } = toReportDocument(lanes, { notes: [] });
+const marked = markIncomplete(doc, lanes, [], steps);
+writeFileSync(join(output, "report.json"), JSON.stringify(marked));
+writeFileSync(join(output, "report.html"), toHtml(marked));
+process.exit(2);
+`;
+
+function makeFlakyBudgetRepo(): string {
+  const repo = makeE2eRepo();
+  mkdirSync(join(repo, "tools"), { recursive: true });
+  writeFileSync(join(repo, "tools", "flaky-budget-report.mjs"), FLAKY_BUDGET_REPORT);
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "flaky budget report");
+  return repo;
+}
+
 /** Makes a card a "Flaky: <spec › test>" fix card (its `flaky-fix:` key), the app closed. */
 function seedFixKey(dataDir: string, cardId: string, name: string): void {
   const db = new DatabaseSync(join(dataDir, "aftermath.db"));
@@ -720,6 +766,35 @@ test("flaky-fix-card-repeats-only-its-test", async () => {
   await expect(tests.getByTestId("drawer-test-failure")).toHaveCount(0);
   await screenshot(e.page, "flaky-fix-card-repeats-only-its-test", "drawer");
   evidence("flaky-fix-card-repeats-only-its-test", { column: "done", passed: report.passed, failed: report.failed, repeatedRuns: 20, cleanOnMain: 0 });
+});
+
+// AFT-559: AFT-447/AFT-448 ended "ran out of its time budget" with no word on where the time went.
+// A flaky fix card cut by its budget now says which step used the most of it, on the card's drawer.
+test("flaky-fix-card-budget-cut-names-the-step", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const QNAME = "flaky.spec.ts › the drag lands";
+  const TITLE = "echo flaky fix runs out of time";
+  const STEP = "Most of the time went to flaky.spec.ts › the drag lands ×1 more (38 min).";
+  let e = await setupP13(tr, e2eLaunchEnv(), makeFlakyBudgetRepo);
+  const c = await rpcCard(e.page, e.projectId, TITLE);
+  await closeP13(tr, e);
+  seedFixKey(e.dataDir, c.id, QNAME);
+  e = await relaunchP13(tr, e);
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { e2eCommand: "node tools/flaky-budget-report.mjs" });
+  await rpcMove(e.page, c.id, "test", 0);
+  // A budget cut is the harness's: the card stays in Test, waiting for the owner, no round spent.
+  await expect(card(e.page, TITLE)).toHaveAttribute("data-badge", "harness-error", { timeout: TEST_RUN_MS });
+  const detail = await detailOf(e, c.id);
+  expect(detail.card.column).toBe("test");
+  expect(detail.lastError ?? "").toContain("ran out of its time budget");
+  expect(detail.lastError ?? "").toContain(STEP);
+  await screenshot(e.page, "flaky-fix-card-budget-cut-names-the-step", "board");
+  // What the owner sees: the drawer's reason names the step that used the time.
+  const d = await openDrawer(e, TITLE);
+  await expect(d.getByTestId("drawer-last-error")).toContainText(STEP, { timeout: UI_MS });
+  await screenshot(e.page, "flaky-fix-card-budget-cut-names-the-step", "drawer");
+  evidence("flaky-fix-card-budget-cut-names-the-step", { column: "test", badge: "harness-error", step: STEP });
 });
 
 test("drawer-tests-fail", async () => {

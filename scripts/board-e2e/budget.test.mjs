@@ -70,6 +70,24 @@ test("an interrupted test is not run, never a failure, whatever outcome Playwrig
   assert.equal(marked.run.results.find((r) => r.titlePath.at(-1) === "cut mid-test").status, "skipped");
 });
 
+test("AFT-559: a run cut by its budget names each step's time and the one that used the most", () => {
+  const lanes = [{ lane: "functional", report: lane([["cut mid-test", "unexpected", [{ status: "interrupted" }]]], [BUDGET_ERROR]) }];
+  const steps = [
+    { step: "install and build", ms: 4 * 60_000 },
+    { step: "the selected tests (3)", ms: 6 * 60_000 },
+    { step: "phase-10-audit.spec.ts › ui-audit ×20", ms: 77 * 60_000 },
+    { step: "", ms: 99 * 60_000 },
+  ];
+  const marked = markIncomplete(toReportDocument(lanes).doc, lanes, [], steps);
+  assert.deepEqual(marked.run.incomplete.steps.map((s) => s.step), ["install and build", "the selected tests (3)", "phase-10-audit.spec.ts › ui-audit ×20"]);
+  assert.equal(
+    marked.notes[1],
+    "Time used: install and build 4 min; the selected tests (3) 6 min; phase-10-audit.spec.ts › ui-audit ×20 77 min. Most of it: phase-10-audit.spec.ts › ui-audit ×20.",
+  );
+  // No steps given (an older caller): as before.
+  assert.equal(markIncomplete(toReportDocument(lanes).doc, lanes).run.incomplete.steps, undefined);
+});
+
 test("a retry interrupted after a failed attempt stays a failure, with that attempt's error", () => {
   const lanes = [
     {
