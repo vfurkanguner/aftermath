@@ -5,6 +5,8 @@ import {
   MERGE_CHECKS_MAX,
   type MergeQueuedBy,
   type MergeState,
+  type ProjectPackageManager,
+  type ProjectProfile,
   type SandboxPolicy,
   type SandboxSkips,
 } from "@aftermath/contracts";
@@ -31,6 +33,7 @@ import { type CheckOutcome, checkCacheEnv, runCheck } from "./merge-checks.js";
 import { DEPS_STEP_LABEL, type DepsOutcome, type DepsSpec, isInstallCheck, prepareDependencies } from "./merge-deps.js";
 import { classifyCheckFailure, HARNESS_REASON_COPY, mergeSandboxSkips } from "./harness-failures.js";
 import type { HarnessFailure, HarnessOutcome } from "./harness-write.js";
+import { profileChecks, VP_TYPECHECK } from "./project-profile.js";
 import { productChangesSince } from "./test-paths.js";
 import { reportResultNames } from "./test-run.js";
 import { MAIN_INSTALL_STEP, type MainInstall, refreshMainInstall } from "./worktree-modules.js";
@@ -220,14 +223,24 @@ export const PACKAGING_EXTERNALS = "packaging-externals";
 export const PACKAGING_EXTERNALS_SCRIPT = "scripts/check-packaging-externals.mjs";
 
 /**
- * The default checks, cheapest first (the Aftermath repository's). The dependency install is not
- * one: the harness does it before the checks (`prepareDependencies`). The task cache is off: the
- * merge is verified for real, never from a cache entry cloned with `node_modules`.
+ * The Aftermath repository's default checks, cheapest first: what `defaultMergeChecks` gives for its
+ * profile (Vite+, with the packaging externals script), and the default before any profile is known.
+ * The dependency install is not one: the harness does it before the checks (`prepareDependencies`).
+ * The task cache is off: the merge is verified for real, never from a cache entry cloned with
+ * `node_modules`.
  */
-export const DEFAULT_MERGE_CHECKS: ReadonlyArray<string> = [
-  "npx vp run --no-cache -r typecheck",
-  AFFECTED_UNIT_TESTS,
-  PACKAGING_EXTERNALS,
+export const DEFAULT_MERGE_CHECKS: ReadonlyArray<string> = [VP_TYPECHECK, AFFECTED_UNIT_TESTS, PACKAGING_EXTERNALS];
+
+/**
+ * AFT-562: a project's default checks, from its profile (`profileChecks`: the project's own
+ * typecheck and tests, through its own package manager and installed tools, never an `npx` that
+ * downloads), then the Aftermath-only checks whose scripts the checkout has (`exists`, relative to
+ * its root): `packaging-externals`. `affected-e2e-tests` stays out of every default: the Test column
+ * already ran those tests on the card's tree, and the checks run sandboxed.
+ */
+export const defaultMergeChecks = (profile: ProjectProfile, exists: (path: string) => boolean): ReadonlyArray<string> => [
+  ...profileChecks(profile, AFFECTED_UNIT_TESTS),
+  ...(exists(PACKAGING_EXTERNALS_SCRIPT) ? [PACKAGING_EXTERNALS] : []),
 ];
 
 const decodeChecks = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -251,21 +264,24 @@ const decodeSavedChecks = Schema.decodeUnknownOption(Schema.fromJsonString(Schem
 /**
  * `merge.checks.<projectId>`: the commands, run in order (trimmed). Saved as `{"checks": […]}`
  * (`serializeMergeChecks`); a plain JSON list was saved by an earlier release. Unset, unreadable,
- * or with a blank entry: the default. An empty list runs no checks. A `pnpm install` entry (saved
+ * or with a blank entry: the default (`defaults`, AFT-562: the project's, `defaultMergeChecks`). An empty list runs no checks. A `pnpm install` entry (saved
  * before the install became the harness's step) is dropped: the harness installs. A plain list
  * equal to an earlier release's default (`FORMER_DEFAULT_CHECKS`) is today's default; a list saved
  * by this release is kept as it is, so the owner can leave `packaging-externals` out.
  */
-export const parseMergeChecks = (raw: Option.Option<string>): ReadonlyArray<string> => {
-  if (Option.isNone(raw)) return DEFAULT_MERGE_CHECKS;
+export const parseMergeChecks = (
+  raw: Option.Option<string>,
+  defaults: ReadonlyArray<string> = DEFAULT_MERGE_CHECKS,
+): ReadonlyArray<string> => {
+  if (Option.isNone(raw)) return defaults;
   const saved = decodeSavedChecks(raw.value);
   const legacy = Option.isNone(saved);
   const decoded = Option.isSome(saved) ? Option.some(saved.value.checks) : decodeChecks(raw.value);
-  if (Option.isNone(decoded)) return DEFAULT_MERGE_CHECKS;
+  if (Option.isNone(decoded)) return defaults;
   const checks = decoded.value.map((c) => c.trim());
-  if (checks.some((c) => c === "")) return DEFAULT_MERGE_CHECKS;
+  if (checks.some((c) => c === "")) return defaults;
   const kept = checks.filter((c) => !isInstallCheck(c));
-  return legacy && FORMER_DEFAULT_CHECKS.some((former) => sameList(former, kept)) ? DEFAULT_MERGE_CHECKS : kept;
+  return legacy && FORMER_DEFAULT_CHECKS.some((former) => sameList(former, kept)) ? defaults : kept;
 };
 
 /** What `SetMergeSettings` stores under `merge.checks.<projectId>` (read by `parseMergeChecks`). */
@@ -290,7 +306,24 @@ export interface ResolvedCheck {
   /** Relative to the merge worktree ("" for its root). */
   readonly dir: string;
   readonly command: string;
+  /**
+   * AFT-562: set when the check is skipped, not run: why (a configured Aftermath-only check whose
+   * script the merged tree lacks). The merge goes on; the note is the card's activity.
+   */
+  readonly skip?: string;
 }
+
+/** The checks of a resolved list that run (the skipped ones left out). */
+export const runnableChecks = (checks: ReadonlyArray<ResolvedCheck>): ReadonlyArray<ResolvedCheck> =>
+  checks.filter((c) => c.skip === undefined);
+
+/** AFT-562: a configured check skipped because the merged tree lacks its script (`script`). */
+const skippedCheck = (label: string, token: string, script: string): ResolvedCheck => ({
+  label,
+  dir: "",
+  command: "",
+  skip: `Merge check skipped: ${token} (this project has no ${script})`,
+});
 
 const UNIT_TEST_COMMAND = "npx vp test --run --passWithNoTests";
 const PACKAGE_DIR = /^((?:packages|apps)\/[^/]+)\//;
@@ -300,12 +333,6 @@ const MERGE_E2E_OUTPUT = ".aftermath/merge-e2e";
 
 /** Changed paths that no unit test can depend on (prose). */
 const NOT_TESTED = (path: string) => path.startsWith("docs/") || path.endsWith(".md");
-/** A check that fails with `message` (an affected form asked for but impossible here). */
-const failingCheck = (label: string, message: string): ResolvedCheck => ({
-  label,
-  dir: "",
-  command: `echo ${JSON.stringify(message)} >&2; exit 2`,
-});
 
 /**
  * The checks to run, in order: each configured command at the root (a `pnpm install` entry
@@ -313,9 +340,9 @@ const failingCheck = (label: string, message: string): ResolvedCheck => ({
  * - `AFFECTED_UNIT_TESTS` becomes the unit tests of every package (`packages/*`, `apps/*` with a
  *   `package.json` in the merged tree) a path of the merge touches, by name.
  * - `PACKAGING_EXTERNALS` becomes its script when the merged tree has it.
- * - `AFFECTED_E2E_TESTS` becomes the project's e2e selector against `base` (the merge's target);
- *   a tree with no selector gets a check that fails saying so (asked for, impossible: never
- *   silently none).
+ * - `AFFECTED_E2E_TESTS` becomes the project's e2e selector against `base` (the merge's target).
+ * - AFT-562: either of those two (Aftermath-only) on a tree without its script is skipped with a
+ *   note (`skip`), never a failing check: another project has neither script.
  * - A recognised whole-suite command (`affectedFormOf`) runs as its affected form only when that
  *   covers the merge: every changed path (but prose) inside a package with a `package.json` (unit),
  *   or the tree has the e2e selector (e2e). Otherwise it runs as configured, under its own label
@@ -353,13 +380,11 @@ export const resolveChecks = (
     if (configured === PACKAGING_EXTERNALS) {
       return exists(PACKAGING_EXTERNALS_SCRIPT)
         ? [{ label: "packaging externals", dir: "", command: `node ${PACKAGING_EXTERNALS_SCRIPT}` }]
-        : [];
+        : [skippedCheck("packaging externals", PACKAGING_EXTERNALS, PACKAGING_EXTERNALS_SCRIPT)];
     }
     if (configured === AFFECTED_UNIT_TESTS) return unitTests("");
     if (configured === AFFECTED_E2E_TESTS) {
-      return hasSelector
-        ? [e2eTests("")]
-        : [failingCheck(`e2e tests: affected (no ${E2E_SELECTOR})`, `affected-e2e-tests: this project has no ${E2E_SELECTOR} to select e2e tests with`)];
+      return hasSelector ? [e2eTests("")] : [skippedCheck(`e2e tests: affected (no ${E2E_SELECTOR})`, AFFECTED_E2E_TESTS, E2E_SELECTOR)];
     }
     const form = affectedFormOf(configured);
     const note = ` (affected only; configured: ${configured})`;
@@ -523,6 +548,10 @@ export interface MergeDeps {
   readonly sendBack: (cardId: string, back: SendBack) => Effect.Effect<boolean>;
   /** `merge.checks.<projectId>`. */
   readonly checks: (projectId: string) => Effect.Effect<ReadonlyArray<string>>;
+  /** AFT-562: the project profile's package manager (the dependency step's). Absent: pnpm. */
+  readonly packageManager?: (projectId: string) => Effect.Effect<ProjectPackageManager>;
+  /** AFT-562: a configured check skipped (its script is missing): the note, on the card. Absent: logged. */
+  readonly checkSkipped?: (cardId: string, note: string) => Effect.Effect<void>;
   /** The suite sandbox policy for a check in `cwd`; undefined: unavailable (the card waits). */
   readonly sandbox: (projectId: string, cwd: string) => Effect.Effect<SandboxPolicy | null | undefined>;
   /** TEST seam: defaults to `runCheck`. */
@@ -973,7 +1002,14 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         const path = Option.getOrNull(yield* prepareMergeWorktree(git, projectId, merged).pipe(Effect.option));
         if (path === null) return yield* gitFailed("merge worktree");
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, merged).pipe(Effect.option), () => [] as string[]);
-        const resolved = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha);
+        const all = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha);
+        for (const check of all) {
+          if (check.skip === undefined) continue;
+          yield* log(`merge ${cardId}: ${check.skip}`);
+          if (deps.checkSkipped !== undefined) yield* deps.checkSkipped(cardId, check.skip);
+        }
+        const resolved = runnableChecks(all);
+        const packageManager = deps.packageManager === undefined ? undefined : yield* deps.packageManager(projectId);
         /** 5. Back to work with the note; the round is counted. */
         const failCheck = (label: string, note: string) =>
           Effect.gen(function* () {
@@ -1047,6 +1083,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
               mergedPackages: yield* list(dir, packageJsons),
               mergedSymlinks: symlinks,
               rootPackages: yield* list(git.realRoot, packageJsons),
+              ...(packageManager === undefined ? {} : { packageManager }),
             });
           });
         /**
@@ -1293,6 +1330,7 @@ export interface RevertDeps
     | "root"
     | "setMerge"
     | "checks"
+    | "packageManager"
     | "sandbox"
     | "runCheck"
     | "installDeps"
@@ -1396,7 +1434,8 @@ export const revertMerge = (deps: RevertDeps, cardId: string, reason: string): E
       const commands = yield* deps.checks(projectId);
       if (commands.length > 0) {
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, revertSha).pipe(Effect.option), () => [] as string[]);
-        const resolved = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha);
+        const resolved = runnableChecks(resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha));
+        const packageManager = deps.packageManager === undefined ? undefined : yield* deps.packageManager(projectId);
         if (resolved.length > 0) {
           // The dependencies, as for a merge: the harness's step, outside the sandbox. A harness
           // failure moves nothing and is the owner's to retry; a revert whose own dependency
@@ -1418,6 +1457,7 @@ export const revertMerge = (deps: RevertDeps, cardId: string, reason: string): E
             mergedPackages: yield* list(path),
             mergedSymlinks: symlinks,
             rootPackages: yield* list(git.realRoot),
+            ...(packageManager === undefined ? {} : { packageManager }),
           });
           if (installed.kind === "failed") {
             if (installed.blame === "harness") return yield* refused(installed.reason);

@@ -59,12 +59,34 @@ export const E2E_MCP_SUBCOMMAND = "mcp";
 /** Ruling K-R13: `e2e doctor --json` names each web target's browser (doctor-1 schema). */
 export const E2E_DOCTOR_ARGS = ["doctor", "--json"] as const;
 
-/** Lockfile → the package manager's exec of a bin, in lookup order; npm (no lockfile) last. */
-const PACKAGE_MANAGERS: ReadonlyArray<{ readonly lockfiles: ReadonlyArray<string>; readonly exec: ReadonlyArray<string> }> = [
-  { lockfiles: ["pnpm-lock.yaml"], exec: ["pnpm", "exec", "e2e"] },
-  { lockfiles: ["yarn.lock"], exec: ["yarn", "e2e"] },
-  { lockfiles: ["bun.lock", "bun.lockb"], exec: ["bun", "x", "e2e"] },
+/**
+ * Lockfile → the package manager's exec of a bin, in lookup order; npm (no lockfile) last. Also the
+ * project profile's package manager detection (`detectPackageManager`, AFT-562).
+ */
+export const PACKAGE_MANAGERS: ReadonlyArray<{
+  readonly name: "pnpm" | "yarn" | "bun";
+  readonly lockfiles: ReadonlyArray<string>;
+  readonly exec: ReadonlyArray<string>;
+}> = [
+  { name: "pnpm", lockfiles: ["pnpm-lock.yaml"], exec: ["pnpm", "exec", "e2e"] },
+  { name: "yarn", lockfiles: ["yarn.lock"], exec: ["yarn", "e2e"] },
+  { name: "bun", lockfiles: ["bun.lock", "bun.lockb"], exec: ["bun", "x", "e2e"] },
 ];
+/** npm's lockfiles (npm is also the answer with none). */
+export const NPM_LOCKFILES: ReadonlyArray<string> = ["package-lock.json", "npm-shrinkwrap.json"];
+
+/**
+ * The package manager of `dir` by its lockfile (the same lookup order as `e2eArgv`), and the
+ * lockfile found (null: none, npm).
+ */
+export const detectPackageManager = (dir: string) =>
+  Effect.gen(function* () {
+    for (const pm of PACKAGE_MANAGERS) {
+      for (const lockfile of pm.lockfiles) if (yield* isFile(join(dir, lockfile))) return { name: pm.name, lockfile } as const;
+    }
+    for (const lockfile of NPM_LOCKFILES) if (yield* isFile(join(dir, lockfile))) return { name: "npm", lockfile } as const;
+    return { name: "npm", lockfile: null } as const;
+  });
 /** npm's exec; `--no` never installs a package that is not there. */
 const NPM_EXEC: ReadonlyArray<string> = ["npm", "exec", "--no", "--", "e2e"];
 
@@ -87,10 +109,8 @@ export const detectConfig = (dir: string) =>
 export const e2eArgv = (dir: string) =>
   Effect.gen(function* () {
     if (yield* isFile(join(dir, LOCAL_E2E_BIN))) return [join(dir, LOCAL_E2E_BIN)];
-    for (const pm of PACKAGE_MANAGERS) {
-      for (const lockfile of pm.lockfiles) if (yield* isFile(join(dir, lockfile))) return [...pm.exec];
-    }
-    return [...NPM_EXEC];
+    const found = yield* detectPackageManager(dir);
+    return [...(PACKAGE_MANAGERS.find((pm) => pm.name === found.name)?.exec ?? NPM_EXEC)];
   });
 
 /** POSIX single-quoting for one shell word. */

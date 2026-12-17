@@ -9,6 +9,7 @@ import {
   PACKAGING_EXTERNALS,
   DEFAULT_MERGE_CHECKS,
   resolveChecks,
+  runnableChecks,
   approvalCovers,
   mergeButtonRefusal,
   mergePreconditions,
@@ -280,10 +281,9 @@ describe("merge checks run the affected tests, never a whole suite (owner rule 2
     expect(resolveChecks(["pnpm e2e"], paths, noSelector, BASE)).toEqual([
       { label: "pnpm e2e", dir: "", command: "pnpm e2e" },
     ]);
-    // `affected-e2e-tests` asked for where it cannot be: a check that fails saying so.
-    const [failing] = resolveChecks([AFFECTED_E2E_TESTS], paths, noSelector, BASE);
-    expect(failing?.label).toBe("e2e tests: affected (no scripts/board-e2e.mjs)");
-    expect(failing?.command).toMatch(/has no scripts\/board-e2e\.mjs.*exit 2$/);
+    // AFT-562: `affected-e2e-tests` asked for where it cannot be is skipped with a note (not run,
+    // never a failing check): see "Aftermath-only checks" below.
+    expect(runnableChecks(resolveChecks([AFFECTED_E2E_TESTS], paths, noSelector, BASE))).toEqual([]);
     // A single-package repo (src/ at the root): the unit suite as configured, never no check.
     expect(resolveChecks(["npx vp test"], ["src/index.ts"], () => false, BASE)).toEqual([
       { label: "npx vp test", dir: "", command: "npx vp test" },
@@ -296,6 +296,18 @@ describe("merge checks run the affected tests, never a whole suite (owner rule 2
     ]);
     // `npm test` (any runner) always runs as written.
     expect(resolveChecks(["npm test"], paths, withSelector, BASE)).toEqual([{ label: "npm test", dir: "", command: "npm test" }]);
+  });
+
+  test("AFT-562: Aftermath-only checks whose script is missing are skipped with a note, never failed", () => {
+    // Another project: no scripts/board-e2e.mjs, no packaging externals script.
+    const resolved = resolveChecks([AFFECTED_E2E_TESTS, PACKAGING_EXTERNALS, "pnpm run test"], paths, noSelector, BASE);
+    expect(runnableChecks(resolved)).toEqual([{ label: "pnpm run test", dir: "", command: "pnpm run test" }]);
+    expect(resolved.flatMap((c) => (c.skip === undefined ? [] : [c.skip]))).toEqual([
+      "Merge check skipped: affected-e2e-tests (this project has no scripts/board-e2e.mjs)",
+      "Merge check skipped: packaging-externals (this project has no scripts/check-packaging-externals.mjs)",
+    ]);
+    // Nothing that would run fails on purpose.
+    for (const c of resolved) expect(c.command, c.label).not.toMatch(/exit 2/);
   });
 
   test("the defaults stay typecheck and the affected unit tests; other commands run as written", () => {

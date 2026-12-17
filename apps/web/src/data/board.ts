@@ -10,6 +10,7 @@ import {
   type BoardColumn,
   type BoardGit,
   type MergeSettings,
+  type ProjectProfile,
   type BoardPresets,
   type BoardSettings,
   type WatchdogLimits,
@@ -1595,7 +1596,7 @@ export const getMergeSettings = async (projectId: string): Promise<MergeSettings
 /** C3 `SetMergeSettings` (owner only): the stored settings, or the error copy. */
 export const setMergeSettings = async (
   projectId: string,
-  patch: { readonly auto?: boolean; readonly checks?: readonly string[] },
+  patch: { readonly auto?: boolean; readonly checks?: readonly string[]; readonly profile?: ProjectProfile | null },
 ): Promise<{ readonly ok: true; readonly settings: MergeSettings } | { readonly ok: false; readonly error: string }> => {
   const r = await call((c) => c.SetMergeSettings({ projectId, ...patch }));
   return r.ok ? { ok: true, settings: r.value } : { ok: false, error: actionErrorCopy(r.error) };

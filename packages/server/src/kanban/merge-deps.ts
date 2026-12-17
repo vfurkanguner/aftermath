@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { lstat, open, readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import type { ProjectPackageManager } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { type CheckOutcome, MERGE_CHECK_TIMEOUT_MS, runGroup, tailLines } from "./merge-checks.js";
 import { plainRm } from "./plain-rm.js";
@@ -113,8 +114,94 @@ export const isInstallCheck = (command: string): boolean => /^pnpm\s+(install|i)
 export const PNPM_CONFIG_FILES: ReadonlyArray<string> = ["pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs"];
 export const DEPENDENCY_FILES: ReadonlyArray<string> = ["pnpm-lock.yaml", ...PNPM_CONFIG_FILES];
 
+/*
+ * AFT-562: the step follows the project profile's package manager. pnpm keeps everything above
+ * (the clone from the checkout, `pnpm with current`). npm, yarn and bun always install, with the
+ * same rules: no lifecycle scripts, only with the owner's config of that package manager (its
+ * files byte-identical to the checkout's, and for yarn its `.yarn/releases` and `.yarn/plugins`,
+ * which `.yarnrc.yml` runs), and only with the checkout's `packageManager` field (corepack would
+ * fetch and run the version it names).
+ */
+export interface PackageManagerInstall {
+  /** The lockfiles, in lookup order: none in the merged tree, nothing to install. */
+  readonly lockfiles: ReadonlyArray<string>;
+  /** The config files that must be byte-identical to the checkout's. */
+  readonly configFiles: ReadonlyArray<string>;
+  /** Folders whose every file must be byte-identical to the checkout's (yarn's own code). */
+  readonly configDirs: ReadonlyArray<string>;
+  /** The install command in the merged tree (`berry`: a `.yarnrc.yml` is there). */
+  readonly command: (p: { readonly berry: boolean }) => string;
+  /** The install's output when the card's lockfile is out of date (the card's to fix). */
+  readonly outdated: RegExp;
+}
+
+export const PACKAGE_MANAGER_INSTALLS: Record<ProjectPackageManager, PackageManagerInstall> = {
+  pnpm: {
+    lockfiles: ["pnpm-lock.yaml"],
+    configFiles: PNPM_CONFIG_FILES,
+    configDirs: [],
+    command: () => INSTALL_COMMAND,
+    outdated: /ERR_PNPM_OUTDATED_LOCKFILE/,
+  },
+  npm: {
+    lockfiles: ["package-lock.json", "npm-shrinkwrap.json"],
+    configFiles: [".npmrc"],
+    configDirs: [],
+    command: () => "npm ci --ignore-scripts --no-audit --no-fund",
+    outdated: /can only install packages when your package\.json and/,
+  },
+  yarn: {
+    lockfiles: ["yarn.lock"],
+    configFiles: [".yarnrc", ".yarnrc.yml", ".npmrc"],
+    configDirs: [".yarn/releases", ".yarn/plugins"],
+    command: ({ berry }) => (berry ? "yarn install --immutable --mode=skip-build" : "yarn install --frozen-lockfile --ignore-scripts"),
+    outdated: /YN0028|lockfile needs to be updated/,
+  },
+  bun: {
+    lockfiles: ["bun.lock", "bun.lockb"],
+    configFiles: ["bunfig.toml", ".npmrc"],
+    configDirs: [],
+    command: () => "bun install --frozen-lockfile --ignore-scripts",
+    outdated: /lockfile had changes, but lockfile is frozen/,
+  },
+};
+
+/** The refusal when the merge changes a package manager's config (pnpm keeps its own copy). */
+export const configChangedReason = (pm: ProjectPackageManager): string =>
+  pm === "pnpm"
+    ? CONFIG_CHANGED_REASON
+    : `Dependency install refused: the merge changes the ${pm} config (${[...PACKAGE_MANAGER_INSTALLS[pm].configFiles, ...PACKAGE_MANAGER_INSTALLS[pm].configDirs, 'package.json "packageManager"'].join(", ")}); merge it by hand`;
+
+/** Every file under `dir` (relative to it), sorted; [] when it is not there. */
+const filesUnder = async (dir: string): Promise<ReadonlyArray<string>> => {
+  const entries = await readdir(dir, { recursive: true, withFileTypes: true }).catch(() => []);
+  return entries
+    .filter((e) => !e.isDirectory())
+    .map((e) => join(e.parentPath, e.name).slice(dir.length + 1))
+    .sort();
+};
+
+/** The same files, byte for byte, under `rel` in both trees. */
+const sameDir = async (a: string, b: string, rel: string): Promise<boolean> => {
+  const [x, y] = await Promise.all([filesUnder(join(a, rel)), filesUnder(join(b, rel))]);
+  if (x.length !== y.length || x.some((f, i) => f !== y[i])) return false;
+  for (const f of x) if (!(await sameBytes(join(a, rel, f), join(b, rel, f)))) return false;
+  return true;
+};
+
+/** The root package.json's `packageManager` field (null: none or unreadable). */
+const packageManagerField = async (root: string): Promise<string | null> => {
+  try {
+    const value: unknown = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+    const field = typeof value === "object" && value !== null ? (value as { packageManager?: unknown }).packageManager : undefined;
+    return typeof field === "string" ? field : null;
+  } catch {
+    return null;
+  }
+};
+
 export type DepsOutcome =
-  /** No `pnpm-lock.yaml` in the merged tree: nothing to install. */
+  /** No lockfile of the project's package manager in the merged tree: nothing to install. */
   | { readonly kind: "none" }
   | { readonly kind: "cloned"; readonly dirs: ReadonlyArray<string> }
   | { readonly kind: "installed" }
@@ -143,8 +230,6 @@ export const SYMLINKED_PACKAGE_REASON = "Dependency install refused: a package f
 export const SYMLINK_OUT_REASON = "Dependency install refused: a symlink in the merge leads outside it";
 export const CONFIG_CHANGED_REASON =
   "Dependency install refused: the merge changes the pnpm config (.npmrc, pnpm-workspace.yaml or .pnpmfile.cjs); merge it by hand";
-/** pnpm's code for a lockfile that does not match the package.json files. */
-const OUTDATED_LOCKFILE = "ERR_PNPM_OUTDATED_LOCKFILE";
 export const PACKAGES_UNREADABLE_REASON = "Dependency install failed: the merge's package.json files could not be listed";
 
 /** The install's failure as the card's waiting reason: the command and the output's tail. */
@@ -224,12 +309,17 @@ export interface DepsSpec {
   readonly mergedSymlinks: ReadonlyArray<string> | null;
   /** The package.json paths tracked in the checkout, relative; null when unreadable (install). */
   readonly rootPackages: ReadonlyArray<string> | null;
-  /** TEST seam: the install run; defaults to `INSTALL_COMMAND` with the owner's env, unsandboxed. */
-  readonly install?: (cwd: string) => Effect.Effect<CheckOutcome>;
+  /** AFT-562: the project profile's package manager; absent: pnpm. */
+  readonly packageManager?: ProjectPackageManager;
+  /**
+   * TEST seam: the install run; defaults to the package manager's install command
+   * (`PACKAGE_MANAGER_INSTALLS`, pnpm: `INSTALL_COMMAND`) with the owner's env, unsandboxed.
+   */
+  readonly install?: (cwd: string, command: string) => Effect.Effect<CheckOutcome>;
 }
 
-const defaultInstall = (cwd: string): Effect.Effect<CheckOutcome> =>
-  runGroup({ cwd, command: INSTALL_COMMAND, env: childEnv({ CI: "1" }), timeoutMs: MERGE_CHECK_TIMEOUT_MS });
+const defaultInstall = (cwd: string, command: string): Effect.Effect<CheckOutcome> =>
+  runGroup({ cwd, command, env: childEnv({ CI: "1" }), timeoutMs: MERGE_CHECK_TIMEOUT_MS });
 
 /**
  * The merge worktree's dependencies, before the checks: every package folder's `node_modules`
@@ -242,9 +332,12 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
     const harness = (reason: string) => ({ kind: "failed", reason, blame: "harness" }) as const;
     const card = (reason: string) => ({ kind: "failed", reason, blame: "card" }) as const;
     const owner = (reason: string) => ({ kind: "failed", reason, blame: "owner" }) as const;
-    if (!(yield* Effect.promise(() => stat(join(mergePath, "pnpm-lock.yaml")).then((s) => s.isFile(), () => false)))) {
-      return { kind: "none" } as const;
-    }
+    const pm = spec.packageManager ?? "pnpm";
+    const manager = PACKAGE_MANAGER_INSTALLS[pm];
+    const isFileAt = (rel: string) => stat(join(mergePath, rel)).then((s) => s.isFile(), () => false);
+    let hasLockfile = false;
+    for (const lockfile of manager.lockfiles) if (yield* Effect.promise(() => isFileAt(lockfile))) hasLockfile = true;
+    if (!hasLockfile) return { kind: "none" } as const;
     if (spec.mergedPackages === null) return harness(PACKAGES_UNREADABLE_REASON);
     const dirs = packageDirs(spec.mergedPackages);
     // No symlink on the way to a folder this step deletes in or writes to.
@@ -259,7 +352,9 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
     );
     yield* wipe;
 
+    // The clone from the checkout: pnpm only (its record of the last install says it is current).
     const same =
+      pm === "pnpm" &&
       spec.rootPackages !== null &&
       (yield* Effect.promise(() =>
         sameDependencies({ root: spec.root, mergePath, mergedPackages: spec.mergedPackages ?? [], rootPackages: spec.rootPackages ?? [] }),
@@ -289,18 +384,27 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
       yield* wipe; // A half clone: install instead.
     }
 
-    // pnpm runs unsandboxed: only with the owner's pnpm config, and no symlink out of the tree.
-    for (const rel of PNPM_CONFIG_FILES) {
-      if (!(yield* Effect.promise(() => sameBytes(join(spec.root, rel), join(mergePath, rel))))) return owner(CONFIG_CHANGED_REASON);
+    // The install runs unsandboxed: only with the owner's config, and no symlink out of the tree.
+    for (const rel of manager.configFiles) {
+      if (!(yield* Effect.promise(() => sameBytes(join(spec.root, rel), join(mergePath, rel))))) return owner(configChangedReason(pm));
+    }
+    for (const rel of manager.configDirs) {
+      if (!(yield* Effect.promise(() => sameDir(spec.root, mergePath, rel)))) return owner(configChangedReason(pm));
+    }
+    // pnpm runs `with current`; the others go through corepack, which runs what this field names.
+    if (pm !== "pnpm") {
+      const [a, b] = yield* Effect.promise(() => Promise.all([packageManagerField(spec.root), packageManagerField(mergePath)]));
+      if (a !== b) return owner(configChangedReason(pm));
     }
     if (spec.mergedSymlinks === null) return harness(PACKAGES_UNREADABLE_REASON);
     for (const rel of spec.mergedSymlinks) {
       if (!(yield* Effect.promise(() => staysInside(mergePath, rel)))) return card(SYMLINK_OUT_REASON);
     }
-    const outcome = yield* (spec.install ?? defaultInstall)(mergePath);
+    const berry = yield* Effect.promise(() => isFileAt(".yarnrc.yml"));
+    const outcome = yield* (spec.install ?? defaultInstall)(mergePath, manager.command({ berry }));
     if (outcome.kind === "failed") {
       const reason = installFailedReason(outcome);
-      return outcome.tail.includes(OUTDATED_LOCKFILE) ? card(reason) : harness(reason);
+      return manager.outdated.test(outcome.tail) ? card(reason) : harness(reason);
     }
     yield* Effect.promise(() => fixPrebuiltHelpers(mergePath));
     return { kind: "installed" } as const;
