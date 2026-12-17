@@ -8047,7 +8047,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const place = completedRunPlace({
             kind: run.kind,
             asked: run.ownerQuestion ?? null,
-            noChange: run.endFacts?.noChange ?? null,
+            noChange: autoPipeline ? (run.endFacts?.noChange ?? null) : null,
             lastMessage: run.endFacts?.lastMessage ?? null,
           });
           if (Option.isSome(card) && place.kind === "decision") {
@@ -8224,8 +8224,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // AFT-565: a completed implement or fix run that asked nothing is checked for no change at
         // all (git, before the lock, as the gates above), and its last reply read: such a run stops
         // for the owner instead of going to a review that could never approve it.
+        // Only with the automatic pipeline: with it off, a completed run parks in Review for the
+        // owner, and no review or round runs on its own.
         if (
           tracked !== undefined &&
+          autoPipeline &&
           activity.outcome === "completed" &&
           !stopping.has(activity.turnId) &&
           asksOwnerKinds.has(tracked.kind) &&

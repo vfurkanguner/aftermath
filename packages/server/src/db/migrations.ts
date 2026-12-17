@@ -1182,13 +1182,26 @@ const cardMainConflictMigration = rebuildCardsAttention({
 
 /**
  * 0083 (AFT-565): `cards.attention` gains `needs-decision` (the card's agent stopped for the
- * owner's decision: the card waits in In progress with the question). Idempotent.
+ * owner's decision: the card waits in In progress with the question). The rebuild drops the
+ * table's indexes and triggers; the ones later migrations made (0058's card transition triggers,
+ * the card keys' index, …) are put back as they were. Idempotent.
  */
-const cardNeedsDecisionMigration = rebuildCardsAttention({
-  tag: "0083",
-  present: "'needs-decision'",
-  anchor: `${ATTENTIONS_0024},'rule-file','secret-found','harness-error','cancelled','main-conflict'`,
-  added: "'needs-decision'",
+const cardNeedsDecisionMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const kept = yield* sql<{ readonly name: string; readonly sql: string }>`
+    SELECT name, sql FROM sqlite_master WHERE tbl_name = 'cards' AND type IN ('index', 'trigger') AND sql IS NOT NULL`;
+  yield* rebuildCardsAttention({
+    tag: "0083",
+    present: "'needs-decision'",
+    anchor: `${ATTENTIONS_0024},'rule-file','secret-found','harness-error','cancelled','main-conflict'`,
+    added: "'needs-decision'",
+  });
+  const present = new Set(
+    (yield* sql<{ readonly name: string }>`SELECT name FROM sqlite_master WHERE tbl_name = 'cards' AND type IN ('index', 'trigger')`).map(
+      (r) => r.name,
+    ),
+  );
+  for (const k of kept) if (!present.has(k.name)) yield* sql.unsafe(k.sql);
 });
 
 /**

@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_ask_owner",
+      "input": { "question": "ASK-565: keep the old CSV columns, or switch to the new schema?" }
+    },
+    { "type": "text", "text": "Stopped for the owner's decision, as the card's rule says." }
+  ]
+}

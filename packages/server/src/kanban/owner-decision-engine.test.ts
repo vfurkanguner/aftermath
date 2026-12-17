@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Context, Effect, Layer, Option, PubSub, Stream } from "effect";
+import type { SqlClient } from "effect/sql";
 import { afterEach, expect } from "vite-plus/test";
 import { AccountService } from "../accounts/account-service.js";
 import { ChatService, type ThreadActivity } from "../chat/chat-service.js";
@@ -48,7 +49,7 @@ interface Setup {
 }
 
 /** A git project with one card in In progress (its thread and active worktree), and its engine. */
-const withCard = (body: (s: Setup) => Effect.Effect<void, unknown, never>) => {
+const withCard = (body: (s: Setup) => Effect.Effect<void, unknown, SqlClient.SqlClient>) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "owner-decision-")));
   dirs.push(root);
   const proj = join(root, "proj");
