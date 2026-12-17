@@ -45,6 +45,8 @@ import {
   REQUIRE_E2E_COPY,
   REQUIRE_E2E_HINT_COPY,
   USE_E2E_SCRIPT_COPY,
+  WORKTREE_SETUP_COPY,
+  WORKTREE_SETUP_HINT_COPY,
   SUITE_UNSANDBOXED_HINT_COPY,
   TEST_TIMEOUT_MIN_MAX,
   TEST_TIMEOUT_MIN_MIN,
@@ -134,6 +136,9 @@ const TEST_COPY = {
   appStartCommand: "App start command",
   appStartHint: "Only when the e2e config does not start the app itself.",
   appUrl: "App URL",
+  worktreeSetup: WORKTREE_SETUP_COPY,
+  worktreeSetupHint: WORKTREE_SETUP_HINT_COPY,
+  useSuggested: "Use suggested",
   appUrlPlaceholder: "http://127.0.0.1:3000",
   appBoth: "Set both the App start command and the App URL, or neither.",
   timeout: "Test run timeout (min)",
@@ -174,6 +179,7 @@ type TestForm = {
   suiteUnsandboxed: boolean;
   testTurn: TestTurnMode;
   requireE2e: boolean;
+  worktreeSetup: string;
 };
 type TestTextField = Exclude<keyof TestForm, "suiteUnsandboxed" | "testTurn" | "requireE2e">;
 
@@ -234,6 +240,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
         suiteUnsandboxed: r.value.suiteUnsandboxed,
         testTurn: r.value.testTurn,
         requireE2e: r.value.requireE2e ?? false,
+        worktreeSetup: r.value.worktreeSetup,
       });
     });
     return () => {
@@ -286,6 +293,7 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
         suiteUnsandboxed: form.suiteUnsandboxed,
         testTurn: form.testTurn,
         requireE2e: form.requireE2e,
+        worktreeSetup: form.worktreeSetup,
       }),
     );
     setBusy(false);
@@ -365,6 +373,18 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
             {field("projectFolder", TEST_COPY.projectFolder, "test-settings-project-folder", TEST_COPY.projectFolderHint, TEST_COPY.projectFolderPlaceholder)}
             {field("appStartCommand", TEST_COPY.appStartCommand, "test-settings-app-command", TEST_COPY.appStartHint)}
             {field("appUrl", TEST_COPY.appUrl, "test-settings-app-url", undefined, TEST_COPY.appUrlPlaceholder)}
+            {field("worktreeSetup", TEST_COPY.worktreeSetup, "test-settings-worktree-setup", TEST_COPY.worktreeSetupHint, settings?.suggestedWorktreeSetup || undefined)}
+            {form !== null && form.worktreeSetup.trim() === "" && (settings?.suggestedWorktreeSetup ?? "") !== "" ? (
+              <button
+                type="button"
+                data-testid="test-settings-worktree-setup-suggested"
+                disabled={busy}
+                onClick={() => setForm((f) => (f === null ? f : { ...f, worktreeSetup: settings?.suggestedWorktreeSetup ?? "" }))}
+                className="-mt-2 self-start text-ui-xs text-text-muted underline underline-offset-2 hover:text-text"
+              >
+                {`${TEST_COPY.useSuggested}: ${settings?.suggestedWorktreeSetup ?? ""}`}
+              </button>
+            ) : null}
             {field("timeoutMin", TEST_COPY.timeout, "test-settings-timeout", TEST_COPY.timeoutHint)}
             {field("quarantineReleaseAfter", TEST_COPY.quarantineRelease, "test-settings-quarantine-release", TEST_COPY.quarantineReleaseHint)}
             {field("flakyRepeat", TEST_COPY.flakyRepeat, "test-settings-flaky-repeat", TEST_COPY.flakyRepeatHint)}

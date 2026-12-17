@@ -9,6 +9,7 @@ import {
   BOARD_MAIN_BATCH_HOURS_KEY_PREFIX,
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
+  BOARD_WORKTREE_SETUP_KEY_PREFIX,
   BOARD_QUARANTINE_RELEASE_KEY_PREFIX,
   BOARD_FLAKY_REPEAT_KEY_PREFIX,
   FLAKY_REPEAT_DEFAULT,
@@ -309,6 +310,8 @@ export interface TestSettingValues {
   readonly requireE2e: boolean;
   /** AFT-563 `BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX`: the discovered-script question was answered. */
   readonly scriptAsked: boolean;
+  /** AFT-564: the command run in a card's new worktree before its agent starts (empty: none). */
+  readonly worktreeSetup: string;
 }
 
 /** A stored test-turn mode; the default when unset or unknown. */
@@ -411,6 +414,7 @@ export const readTestSettings = (projectId: string) =>
       testTurn: parseTestTurn(yield* text(BOARD_TEST_TURN_KEY_PREFIX)),
       requireE2e: parseSuiteUnsandboxed(yield* text(BOARD_REQUIRE_E2E_KEY_PREFIX)),
       scriptAsked: parseSuiteUnsandboxed(yield* text(BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX)),
+      worktreeSetup: yield* text(BOARD_WORKTREE_SETUP_KEY_PREFIX),
     } satisfies TestSettingValues;
   });
 

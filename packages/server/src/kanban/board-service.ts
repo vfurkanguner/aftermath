@@ -58,6 +58,7 @@ import {
   MAIN_BATCH_HOURS_MAX,
   MAIN_BATCH_HOURS_MIN,
   BOARD_MAIN_BATCH_HOURS_KEY_PREFIX,
+  BOARD_WORKTREE_SETUP_KEY_PREFIX,
   BOARD_FLAKY_REPEAT_KEY_PREFIX,
   FLAKY_REPEAT_MAX,
   FLAKY_REPEAT_MIN,
@@ -88,6 +89,7 @@ import {
   safeProjectFolder,
   suiteUnsandboxedValue,
 } from "./e2e-config.js";
+import { suggestedWorktreeSetup } from "./worktree-setup.js";
 import { queuePositions as mergeQueuePositions, parseMergeAuto, parseMergePaused } from "./merge-queue.js";
 
 /** An absolute `http:` or `https:` URL with a host. */
@@ -397,6 +399,7 @@ export interface BoardServiceShape {
     readonly requireE2e?: boolean;
     readonly e2eScriptAsked?: boolean;
     readonly testTurn?: TestTurnMode;
+    readonly worktreeSetup?: string;
   }) => Effect.Effect<TestSettings, NotFound | CardInvalid>;
   /** Codex as a second agent: the project's default card agent and who reviews. */
   readonly boardAgents: (projectId: string) => Effect.Effect<BoardAgentSettings, NotFound>;
@@ -636,7 +639,12 @@ export const boardServiceLayer = (
         const status = goalStatusOf(
           cards
             .filter((k) => k.parentId === c.id)
-            .map((card) => ({ column: card.column, attention: isArchived(card) ? "cancelled" : null, card })),
+            .map((card) => ({
+              column: card.column,
+              attention: isArchived(card) ? "cancelled" : null,
+              mergeState: card.merge?.state ?? null,
+              card,
+            })),
           (k) => needsYouOf(k.card, maxRounds) !== null,
         );
         return {
@@ -1792,6 +1800,7 @@ export const boardServiceLayer = (
           detected: yield* detectConfig(dir),
           defaultCommand: yield* defaultSuiteCommand(dir),
           scripts,
+          suggestedWorktreeSetup: yield* suggestedWorktreeSetup(root),
         };
       });
 
@@ -1804,6 +1813,7 @@ export const boardServiceLayer = (
           [BOARD_APP_START_COMMAND_KEY_PREFIX, p.appStartCommand],
           [BOARD_APP_URL_KEY_PREFIX, p.appUrl],
           [BOARD_TEST_TURN_KEY_PREFIX, p.testTurn],
+          [BOARD_WORKTREE_SETUP_KEY_PREFIX, p.worktreeSetup],
         ];
         const invalid = Effect.fail(new CardInvalid({ reason: "test-settings" }));
         for (const [, value] of fields) {

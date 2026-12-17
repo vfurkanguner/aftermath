@@ -1,6 +1,19 @@
 import { CardBadge, waitingForTestSlotCopy } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { BADGE_LAMP, badgeText, clockTime, failedTone, resumable, retryText, toBadge, todoWaitingText, wholeSuiteWaitingText } from "./badge-view";
+import {
+  BADGE_LAMP,
+  badgeText,
+  clockTime,
+  failedTone,
+  READY_AUTO_PULL_OFF,
+  readyWhileAutoPullOff,
+  resumable,
+  retryText,
+  START_READY,
+  toBadge,
+  todoWaitingText,
+  wholeSuiteWaitingText,
+} from "./badge-view";
 
 const text = (badge: Parameters<typeof badgeText>[0]["badge"], over: Partial<Parameters<typeof badgeText>[0]> = {}) =>
   badgeText({ badge, queuePosition: null, liveKind: null, testing: false, ...over });
@@ -101,6 +114,17 @@ describe("todoWaitingText: why a Todo card waits", () => {
     expect(todoWaitingText({ kind: "attention" })).toBeNull();
     expect(todoWaitingText({ kind: "auto-pull-off" })).toBeNull();
     expect(todoWaitingText(null)).toBeNull();
+  });
+  // AFT-564: a Todo card whose dependencies are all met while auto-pull is off offers its start.
+  test("ready while auto-pull is off: the hint and its Start, only on a ready Todo card", () => {
+    expect(readyWhileAutoPullOff("todo", { kind: "auto-pull-off", ready: true })).toBe(true);
+    expect(readyWhileAutoPullOff("todo", { kind: "auto-pull-off" })).toBe(false);
+    expect(readyWhileAutoPullOff("backlog", { kind: "auto-pull-off", ready: true })).toBe(false);
+    expect(readyWhileAutoPullOff("todo", { kind: "dependency", on: [] })).toBe(false);
+    expect(readyWhileAutoPullOff("todo", null)).toBe(false);
+    expect(`${READY_AUTO_PULL_OFF} ${START_READY}`).toBe("Ready, auto-pull is off: Start");
+    // The status line stays quiet: the hint sits in the card's actions.
+    expect(todoWaitingText({ kind: "auto-pull-off", ready: true })).toBeNull();
   });
 });
 

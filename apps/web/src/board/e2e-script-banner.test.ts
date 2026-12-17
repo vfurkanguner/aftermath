@@ -11,6 +11,8 @@ const base: TestSettings = {
   quarantineReleaseAfter: 5,
   mainBatchHours: 3,
   suiteUnsandboxed: false,
+  worktreeSetup: "",
+  suggestedWorktreeSetup: "",
   mainBatchOn: false,
   testTurn: "auto",
   detected: null,
