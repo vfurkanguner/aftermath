@@ -13,7 +13,7 @@
 // - a symmetric NAT stalls the dial instead of falling back to the relay;
 // - Noise IK breaks over the UDP stream (lost, reordered or duplicated bytes);
 // - the route is shown with the wrong words.
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -164,32 +164,65 @@ test("a symmetric NAT falls back to the relay within the punch budget: the route
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 /**
- * The direct path's unit suites: the STUN codec, the UDP stream under loss, the punch on cone and
- * symmetric fake NATs with Noise over it; the room's signalling on both relay hosts (the standalone
- * Node relay and the Worker's Durable Object); and the iPhone's side (AftermathKit DirectPathTests:
- * the same wire bytes as the Mac, a loopback punch, a Mac that never answers keeps the relay working)
- * where Swift is installed.
+ * One command, run without blocking the test runner (a blocking spawnSync kept Playwright's own
+ * timeout from firing: a hung child then hung the whole run with no output). It is killed, with
+ * every process it started, after `ms`; its output is printed as it comes so a stall is visible.
  */
-test("direct-path-unit-suites-stun-stream-punch-signalling-iphone", async () => {
-  test.setTimeout(480_000);
-  const run = (cmd: string, args: string[], cwd: string) => {
-    const r = spawnSync(cmd, args, {
+const run = (cmd: string, args: string[], cwd: string, ms: number) =>
+  new Promise<string>((resolve) => {
+    const child = spawn(cmd, args, {
       cwd,
-      encoding: "utf8",
-      timeout: 200_000,
-      killSignal: "SIGKILL",
+      detached: true,
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0" },
     });
-    // eslint-disable-next-line no-control-regex
-    const out = `${r.stdout}\n${r.stderr}`.replace(/\u001b\[[0-9;]*m/g, "");
-    expect(r.status, out.slice(-4000)).toBe(0);
-    return out;
-  };
+    let out = "";
+    const take = (chunk: Buffer) => {
+      out += chunk.toString("utf8");
+      process.stdout.write(chunk);
+    };
+    child.stdout.on("data", take);
+    child.stderr.on("data", take);
+    let timedOut = false;
+    const kill = () => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      kill();
+    }, ms);
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      // eslint-disable-next-line no-control-regex
+      const clean = out.replace(/\u001b\[[0-9;]*m/g, "");
+      expect(timedOut, `${cmd} ${args.join(" ")} ran past ${ms} ms:\n${clean.slice(-4000)}`).toBe(false);
+      expect(code, clean.slice(-4000)).toBe(0);
+      resolve(clean);
+    });
+    child.once("error", (e) => {
+      clearTimeout(timer);
+      expect(String(e), "the command could not start").toBe("");
+      resolve("");
+    });
+  });
+
+/**
+ * The direct path's unit suites: the STUN codec, the UDP stream under loss, the punch on cone and
+ * symmetric fake NATs with Noise over it, and the room's signalling on both relay hosts (the
+ * standalone Node relay and the Worker's Durable Object). The iPhone's side (AftermathKit
+ * DirectPathTests) runs with the package's own swift test, not here: a second SwiftPM on the same
+ * build directory waits on the first one's lock without a word.
+ */
+test("direct-path-unit-suites-stun-stream-punch-signalling", async () => {
+  test.setTimeout(300_000);
   const vp = join(ROOT, "node_modules", ".bin", "vp");
   const out = [
-    run(vp, ["test", "run", "packages/relay", "infra/auth-worker/test/relay.test.ts", "--reporter=verbose"], ROOT),
-    run(vp, ["test", "run", "src/remote/direct", "src/remote/direct-path.test.ts", "--reporter=verbose"], join(ROOT, "packages", "server")),
+    await run(vp, ["test", "run", "packages/relay", "infra/auth-worker/test/relay.test.ts", "--reporter=verbose"], ROOT, 120_000),
+    await run(vp, ["test", "run", "src/remote/direct", "src/remote/direct-path.test.ts", "--reporter=verbose"], join(ROOT, "packages", "server"), 120_000),
   ].join("\n");
   const passed = (name: string) => out.split("\n").some((line) => line.includes("✓") && line.includes(name));
   for (const host of ["relay conformance: standalone Node service", "relay conformance: Durable Object on the auth Worker"]) {
@@ -212,24 +245,5 @@ test("direct-path-unit-suites-stun-stream-punch-signalling-iphone", async () => 
     "a host whose punch failed is not punched again for a while: the next dial goes straight to the relay",
   ]) {
     expect(passed(name), `unit test ran and passed: ${name}`).toBe(true);
-  }
-
-  // The iPhone's side, where Xcode's Swift is installed (as for the simulator specs).
-  const swift = spawnSync("swift", ["--version"], { encoding: "utf8" });
-  if (swift.status !== 0) return;
-  const swiftOut = run(
-    "swift",
-    ["test", "--disable-sandbox", "--scratch-path", join(process.env.TMPDIR ?? "/tmp", "aft551-akit-build"), "--filter", "DirectPathTests"],
-    join(ROOT, "apps", "ios", "AftermathKit"),
-  );
-  for (const name of [
-    "testTheWireMatchesTheMacs",
-    "testThePunchFindsTheOtherEndAndTheStreamCarriesBytesBothWays",
-    "testNoTimelyAnswerKeepsTheRelay",
-    "testAHostThatNeverAnswersKeepsTheRelayWorking",
-    "testNoiseIKRunsEndToEndOverTheDirectPath",
-    "testTheDirectRouteShowsAsDirect",
-  ]) {
-    expect(swiftOut.split("\n").some((l) => l.includes(name) && l.includes("passed")), `Swift test passed: ${name}`).toBe(true);
   }
 });
