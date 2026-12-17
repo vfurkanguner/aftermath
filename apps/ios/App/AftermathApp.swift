@@ -60,6 +60,8 @@ struct AftermathApp: App {
 /// Board show the chosen Mac; with no Mac yet the app opens on Macs. A pushed thread hides the bar.
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    /// The tabs shown so far: they stay built (see `tabs`).
+    @State private var visited: Set<AppTab> = []
 
     var body: some View {
         @Bindable var model = model
@@ -108,10 +110,29 @@ struct RootView: View {
         }
     }
 
-    /// Each tab's root in its own navigation stack. Only the shown tab is built: the bar hides
-    /// whenever something is pushed, so a tab is always left from its root.
-    @ViewBuilder private var tabs: some View {
-        switch model.tab {
+    /// Each tab's root in its own navigation stack. A tab is built the first time it shows and then
+    /// kept alive under the others, so it keeps where it was left (the board's project and column,
+    /// a list's scroll). Only the shown one is visible, hit-testable and read by VoiceOver.
+    private var tabs: some View {
+        ZStack {
+            ForEach(AppTab.allCases) { tab in
+                if tab == model.tab || visited.contains(tab) {
+                    let shown = tab == model.tab
+                    tabRoot(tab)
+                        .environment(\.tabShown, shown)
+                        .opacity(shown ? 1 : 0)
+                        .allowsHitTesting(shown)
+                        .accessibilityHidden(!shown)
+                        .zIndex(shown ? 1 : 0)
+                }
+            }
+        }
+        .onAppear { visited.insert(model.tab) }
+        .onChange(of: model.tab) { _, tab in visited.insert(tab) }
+    }
+
+    @ViewBuilder private func tabRoot(_ tab: AppTab) -> some View {
+        switch tab {
         case .chats: NavigationStack { ChatsTab() }
         case .board: NavigationStack { BoardTab() }
         case .macs: NavigationStack { HostsView().tabRoot() }
@@ -142,13 +163,34 @@ extension View {
     func hidesTabBar() -> some View { modifier(HidesTabBar()) }
 }
 
+/// A pushed screen hides the bar only while its tab shows: the tabs stay alive under each other, so
+/// a thread left open on Board (a notification switched to Chats) must not hide the bar on Chats.
 private struct HidesTabBar: ViewModifier {
     @Environment(AppModel.self) private var model
+    @Environment(\.tabShown) private var tabShown
     @State private var token = UUID()
+    @State private var onScreen = false
 
     func body(content: Content) -> some View {
         content
-            .onAppear { model.tabBarHiders.insert(token) }
-            .onDisappear { model.tabBarHiders.remove(token) }
+            .onAppear { onScreen = true; sync() }
+            .onDisappear { onScreen = false; sync() }
+            .onChange(of: tabShown) { sync() }
+    }
+
+    private func sync() {
+        if onScreen && tabShown { model.tabBarHiders.insert(token) } else { model.tabBarHiders.remove(token) }
+    }
+}
+
+private struct TabShownKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// Whether the tab this view sits in is the shown one (false under another, kept-alive tab).
+    var tabShown: Bool {
+        get { self[TabShownKey.self] }
+        set { self[TabShownKey.self] = newValue }
     }
 }

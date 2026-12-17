@@ -36,8 +36,18 @@ struct SplashView: View {
             start = Date()
             let hold = reduceMotion ? Theme.Motion.slow : Theme.Motion.splash * Self.drawShare
             try? await Task.sleep(for: .seconds(hold))
+            if Self.held { return }
             onFinish()
         }
+    }
+
+    /// Debug only: the design snapshots hold the splash (`-AftermathTestHoldSplash YES`).
+    private static var held: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: AppModel.testHoldSplashKey)
+        #else
+        false
+        #endif
     }
 
     /// The cross-fade into the first screen, after the draw (`splash × (1 − drawShare)`).

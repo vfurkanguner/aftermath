@@ -20,7 +20,7 @@ struct ComposerBar: View {
         let queues = model.queues(summary)
         ComposerBarShell {
             if !host.isConnected {
-                StatusBadge(text: host.stateText, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting)
+                StatusBadge(text: host.stateText, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting, quiet: host.state == .unreachable)
                     .frame(maxWidth: .infinity)
             }
             if let error = model.actionError {

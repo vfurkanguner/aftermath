@@ -54,10 +54,20 @@ private struct PillDot: View {
             .fill(color)
             .frame(width: Theme.Size.pillDot, height: Theme.Size.pillDot)
             .opacity(pulsing && dim ? Theme.dimmedOpacity : 1)
-            .onAppear {
-                guard pulsing, !reduceMotion else { return }
-                withAnimation(Theme.Motion.ease(Theme.Motion.slow * 3).repeatForever(autoreverses: true)) { dim = true }
-            }
+            // A badge already on screen can turn live later (a host drops and reconnects), so
+            // the pulse follows `pulsing`, not only the first appearance.
+            .onAppear(perform: syncPulse)
+            .onChange(of: pulsing) { syncPulse() }
+            .onChange(of: reduceMotion) { syncPulse() }
+    }
+
+    private func syncPulse() {
+        // Stopping replaces the repeating animation with none, so the dot settles at full opacity.
+        var still = Transaction(animation: nil)
+        still.disablesAnimations = true
+        withTransaction(still) { dim = false }
+        guard pulsing, !reduceMotion else { return }
+        withAnimation(Theme.Motion.ease(Theme.Motion.slow * 3).repeatForever(autoreverses: true)) { dim = true }
     }
 }
 

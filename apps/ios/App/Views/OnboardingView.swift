@@ -322,7 +322,10 @@ private struct SignInStep: View {
                 } else {
                     Icon(icon, size: .md, weight: provider == .apple ? .fill : .regular)
                 }
-                Text(working == provider ? "Signing in…" : title).lineLimit(1)
+                // Wraps at the largest Dynamic Type sizes; the style's 52 pt height is a minimum.
+                Text(working == provider ? "Signing in…" : title)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .buttonStyle(SignInButtonStyle(primary: primary))

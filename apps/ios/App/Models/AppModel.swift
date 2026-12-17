@@ -80,6 +80,9 @@ final class AppModel {
     /// Debug only: `-AftermathTestAppearance light|dark` forces the app's scheme, for the same
     /// snapshots (the simulator's own appearance switch was seen not to reach the screen).
     static let testAppearanceKey = "AftermathTestAppearance"
+    /// Debug only: `-AftermathTestHoldSplash YES` keeps the splash up once the mark is drawn, for
+    /// the same snapshots.
+    static let testHoldSplashKey = "AftermathTestHoldSplash"
 
     /// Whether the first-launch setup was finished or skipped (the UI tests pass
     /// `-AftermathOnboardingDone YES`).
