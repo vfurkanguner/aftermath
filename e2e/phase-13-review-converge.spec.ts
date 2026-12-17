@@ -331,6 +331,12 @@ test("converge-open-major-still-blocks", async () => {
   expect(lines).not.toContain(REVIEW_APPROVED_LINE);
   expect(count(lines, REVIEW_STARTED_LINE)).toBe(2);
   expect(count(lines, UNCHANGED_LINE)).toBe(2);
+  // AFT-565: the card has a change of its own, so no review is cancelled as "already on main",
+  // and it never stops for the owner's decision.
+  const runs = await runsOf(e, c.id);
+  expect(runs).not.toContain("review:cancelled");
+  expect(lines.some((t) => t.startsWith("Already on "))).toBe(false);
+  await expect(cardLoc).not.toHaveAttribute("data-badge", "needs-decision");
   await expect(card(e.page, `Follow-ups: ${title}`)).toHaveCount(0);
   await screenshot(e.page, "converge-open-major-still-blocks", "blocked");
   evidence("converge-open-major-still-blocks", { cardId: c.id, runs: await runsOf(e, c.id), verdict: "changes" });
