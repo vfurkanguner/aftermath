@@ -1,4 +1,4 @@
-import { MERGE_CHECKS_KEY_PREFIX, MERGE_PAUSED_KEY_PREFIX } from "@aftermath/contracts";
+import { MERGE_CHECKS_KEY_PREFIX, MERGE_PAUSED_KEY_PREFIX, type ProjectPackageManager } from "@aftermath/contracts";
 import { Cause, type Context, Effect, Option, Scope, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import type { ChatServiceShape } from "../chat/chat-service.js";
@@ -19,6 +19,7 @@ import { ALL_PROJECTS, type KanbanEngineShape, landMergedWrite, parkRevertedWrit
 import { clearHarnessStreak, harnessFailureWrite, type HarnessOutcome } from "./harness-write.js";
 import { MAIN_RED_STALL, recordStewardStall } from "../db/card-metrics.js";
 import { openMainRedTitle } from "./main-red.js";
+import { projectProfileState } from "./project-profile-store.js";
 import * as Outcomes from "../db/outcomes.js";
 import { culpritsOf } from "./outcomes.js";
 import {
@@ -164,8 +165,19 @@ export const startMergeQueue = (
             }
           }
         }).pipe(withDb, orElse<void>(undefined)),
+      // AFT-562: unset, the project's own default checks (from its profile), never Aftermath's.
       checks: (projectId) =>
-        Settings.get(projectKey(MERGE_CHECKS_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseMergeChecks), orElse(parseMergeChecks(Option.none()))),
+        Effect.gen(function* () {
+          const state = yield* projectProfileState(projectId);
+          return parseMergeChecks(yield* Settings.get(projectKey(MERGE_CHECKS_KEY_PREFIX, projectId)), state.defaultChecks);
+        }).pipe(withDb, orElse(parseMergeChecks(Option.none()))),
+      packageManager: (projectId) =>
+        projectProfileState(projectId).pipe(
+          Effect.map((s) => s.profile.packageManager),
+          withDb,
+          orElse<ProjectPackageManager>("pnpm"),
+        ),
+      checkSkipped: (cardId, note) => CardActivity.add(cardId, note).pipe(withDb, Effect.asVoid, orElse<void>(undefined)),
       sandbox: (projectId, cwd) => chat.harnessSandbox(projectId, cwd),
       moves: {
         record: (move) => GitRefMoves.record(move).pipe(withDb),

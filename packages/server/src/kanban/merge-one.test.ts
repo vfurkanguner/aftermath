@@ -16,6 +16,7 @@ import type { CheckOutcome } from "./merge-checks.js";
 import { CONFIG_CHANGED_REASON, DEPS_STEP_LABEL, prepareDependencies } from "./merge-deps.js";
 import { refreshMainInstall } from "./worktree-modules.js";
 import {
+  AFFECTED_E2E_TESTS,
   AFFECTED_UNIT_TESTS,
   PACKAGING_EXTERNALS,
   PACKAGING_EXTERNALS_SCRIPT,
@@ -34,6 +35,7 @@ import {
   NOT_APPROVED_REASON,
   reconcileAtBoot,
   resolveChecks,
+  runnableChecks,
   RUN_LIVE_REASON,
   type SendBack,
   WORKTREE_GONE_REASON,
@@ -1123,8 +1125,9 @@ test("resolveChecks: the packaging-externals entry runs its script when the merg
   ]);
   // Any change runs it (a new import alone can add an external), not only a package.json one.
   expect(resolveChecks([PACKAGING_EXTERNALS], ["README.md"], () => true)).toHaveLength(1);
-  // Another project's tree, without the script: no check.
-  expect(resolveChecks([PACKAGING_EXTERNALS], paths, () => false)).toEqual([]);
+  // Another project's tree, without the script: no check run, a note (AFT-562).
+  expect(runnableChecks(resolveChecks([PACKAGING_EXTERNALS], paths, () => false))).toEqual([]);
+  expect(resolveChecks([PACKAGING_EXTERNALS], paths, () => false)[0]?.skip).toMatch(/^Merge check skipped: packaging-externals/);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -1245,6 +1248,19 @@ test("the checks' skipped tests reach the card when they pass; none is null", as
   const none: Array<SandboxSkips | null> = [];
   expect((await run(depsOf(g, { checksPassed: (_id, s) => Effect.sync(() => void none.push(s)) }), g.card.id)).kind).toBe("merged");
   expect(none).toEqual([null]);
+});
+
+test("AFT-562: a configured affected-e2e-tests on a tree without scripts/board-e2e.mjs is skipped with a note; the merge lands", async () => {
+  const f = fixture();
+  await approve(f);
+  const notes: string[] = [];
+  const deps = depsOf(f, {
+    checks: [AFFECTED_E2E_TESTS, "true"],
+    checkSkipped: (_id, note) => Effect.sync(() => void notes.push(note)),
+  });
+  expect((await run(deps, f.card.id)).kind).toBe("merged");
+  expect(f.checkRuns).toEqual(["true"]);
+  expect(notes).toEqual(["Merge check skipped: affected-e2e-tests (this project has no scripts/board-e2e.mjs)"]);
 });
 
 test("a network blip is transient: the card waits (the sync cycle tries again), no streak, never stopped", async () => {

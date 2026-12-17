@@ -35,6 +35,11 @@ import {
   MERGE_CHECK_MAX_CHARS,
   MERGE_CHECKS_MAX,
   type MergeSettings,
+  PROJECT_PACKAGE_MANAGERS,
+  PROJECT_TASK_RUNNERS,
+  type ProjectProfile,
+  type ProjectPackageManager,
+  type ProjectTaskRunner,
   PRESET_KINDS,
   PRESET_MAX_CHARS,
   type PresetKind,
@@ -1407,12 +1412,37 @@ const MERGE_COPY = {
   checks: "Merge checks",
   checksHint: `One command per line, cheapest first; "affected-unit-tests" runs the unit tests of the packages the card touched, "affected-e2e-tests" the e2e tests its change affects (scripts/board-e2e.mjs); "packaging-externals" builds the server and desktop and runs the packaging externals check (when the repository has scripts/check-packaging-externals.mjs). "npx vp test" and "vp run e2e" run as their affected form when it covers the change; otherwise as written. Empty: no checks. Dependencies are installed before the checks.`,
   tooMany: `At most ${MERGE_CHECKS_MAX} checks, each up to ${MERGE_CHECK_MAX_CHARS} characters.`,
+  profile: "Project profile",
+  profileHint:
+    "What this project uses, detected from its checkout. The default merge checks and the dependency install follow it; save, then Reset to default to take its checks.",
+  profileEdited: "Edited",
+  profileDetected: "Detected",
+  useDetected: "Use detected",
+  packageManager: "Package manager",
+  taskRunner: "Task runner",
+  workspaces: "Workspaces (monorepo)",
+  scripts: "Root scripts",
+  workspaceScripts: "Workspace scripts",
+  scriptsHint: "Comma-separated: typecheck, test, lint, build, e2e…",
   loadFailed: "Could not load the merge settings.",
   save: "Save",
   cancel: "Cancel",
 } as const;
 
 const checksText = (checks: readonly string[]): string => checks.join("\n");
+const TASK_RUNNER_COPY: Record<ProjectTaskRunner, string> = { none: "None", turbo: "Turborepo", nx: "Nx", vp: "Vite+ (vp)" };
+const namesText = (names: readonly string[]): string => names.join(", ");
+const namesOf = (text: string): string[] =>
+  text
+    .split(",")
+    .map((n) => n.trim())
+    .filter((n) => n !== "");
+const sameProfile = (a: ProjectProfile, b: ProjectProfile): boolean =>
+  a.packageManager === b.packageManager &&
+  a.taskRunner === b.taskRunner &&
+  a.workspaces === b.workspaces &&
+  namesText(a.scripts) === namesText(b.scripts) &&
+  namesText(a.workspaceScripts) === namesText(b.workspaceScripts);
 const checksOf = (text: string): string[] =>
   text
     .split("\n")
@@ -1427,6 +1457,17 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
   const [checks, setChecks] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // AFT-562: the project profile as edited here; the script lists as typed.
+  const [profile, setProfile] = useState<ProjectProfile | null>(null);
+  const [scripts, setScripts] = useState("");
+  const [workspaceScripts, setWorkspaceScripts] = useState("");
+  /** "Use detected" pressed: the stored edit is forgotten on Save. */
+  const [useDetected, setUseDetected] = useState(false);
+  const showProfile = (p: ProjectProfile) => {
+    setProfile(p);
+    setScripts(namesText(p.scripts));
+    setWorkspaceScripts(namesText(p.workspaceScripts));
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -1441,6 +1482,8 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
       setSettings(s);
       setAuto(s.auto);
       setChecks(checksText(s.checks));
+      showProfile(s.profile);
+      setUseDetected(false);
     });
     return () => {
       live = false;
@@ -1453,8 +1496,21 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
       setError(MERGE_COPY.tooMany);
       return;
     }
+    const edited: ProjectProfile | null =
+      profile === null ? null : { ...profile, scripts: namesOf(scripts), workspaceScripts: namesOf(workspaceScripts) };
+    // The profile is written only when it changed: an untouched detected one stays detected.
+    const profilePatch =
+      settings === null || edited === null
+        ? {}
+        : useDetected && sameProfile(edited, settings.detectedProfile)
+          ? settings.profileEdited
+            ? { profile: null }
+            : {}
+          : sameProfile(edited, settings.profile)
+            ? {}
+            : { profile: edited };
     setBusy(true);
-    const r = await setMergeSettings(projectId, { auto, checks: list });
+    const r = await setMergeSettings(projectId, { auto, checks: list, ...profilePatch });
     setBusy(false);
     if (!r.ok) {
       setError(r.error);
@@ -1474,7 +1530,7 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
   return (
     <>
       <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
-        <DialogContent data-testid="board-merge-settings" className="max-w-lg">
+        <DialogContent data-testid="board-merge-settings" className="max-h-[85vh] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{MERGE_COPY.title}</DialogTitle>
             <DialogDescription>{MERGE_COPY.intro}</DialogDescription>
@@ -1517,6 +1573,111 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
               />
               <span className="text-[11px] text-text-muted">{MERGE_COPY.checksHint}</span>
             </label>
+            {profile === null ? null : (
+              <fieldset data-testid="merge-settings-profile" className="flex flex-col gap-2">
+                <span className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] text-text">
+                    {MERGE_COPY.profile}{" "}
+                    <span data-testid="merge-settings-profile-source" className="text-[11px] text-text-muted">
+                      ({settings?.profileEdited === true && !useDetected ? MERGE_COPY.profileEdited : MERGE_COPY.profileDetected})
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="merge-settings-profile-detected"
+                    disabled={loading}
+                    onClick={() => {
+                      if (settings === null) return;
+                      showProfile(settings.detectedProfile);
+                      setUseDetected(true);
+                    }}
+                    className="text-[11px] text-text-muted hover:text-text disabled:opacity-50"
+                  >
+                    {MERGE_COPY.useDetected}
+                  </button>
+                </span>
+                <span className="text-[11px] text-text-muted">{MERGE_COPY.profileHint}</span>
+                <label className="flex items-center justify-between gap-2 text-[12px] text-text">
+                  {MERGE_COPY.packageManager}
+                  <select
+                    data-testid="merge-settings-package-manager"
+                    value={profile.packageManager}
+                    disabled={loading}
+                    className="rounded border border-border bg-transparent px-1 py-0.5 text-[12px]"
+                    onChange={(e) => {
+                      setUseDetected(false);
+                      setProfile({ ...profile, packageManager: e.target.value as ProjectPackageManager });
+                    }}
+                  >
+                    {PROJECT_PACKAGE_MANAGERS.map((pm) => (
+                      <option key={pm} value={pm}>
+                        {pm}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-center justify-between gap-2 text-[12px] text-text">
+                  {MERGE_COPY.taskRunner}
+                  <select
+                    data-testid="merge-settings-task-runner"
+                    value={profile.taskRunner}
+                    disabled={loading}
+                    className="rounded border border-border bg-transparent px-1 py-0.5 text-[12px]"
+                    onChange={(e) => {
+                      setUseDetected(false);
+                      setProfile({ ...profile, taskRunner: e.target.value as ProjectTaskRunner });
+                    }}
+                  >
+                    {PROJECT_TASK_RUNNERS.map((runner) => (
+                      <option key={runner} value={runner}>
+                        {TASK_RUNNER_COPY[runner]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-center gap-2 text-[12px] text-text">
+                  <input
+                    type="checkbox"
+                    data-testid="merge-settings-workspaces"
+                    className="size-4 accent-primary"
+                    checked={profile.workspaces}
+                    disabled={loading}
+                    onChange={(e) => {
+                      setUseDetected(false);
+                      setProfile({ ...profile, workspaces: e.target.checked });
+                    }}
+                  />
+                  {MERGE_COPY.workspaces}
+                </label>
+                <label className="flex flex-col gap-1 text-[12px] text-text">
+                  {MERGE_COPY.scripts}
+                  <Input
+                    data-testid="merge-settings-scripts"
+                    value={scripts}
+                    disabled={loading}
+                    className="font-mono text-[12px] md:text-[12px]"
+                    onChange={(e) => {
+                      setUseDetected(false);
+                      setScripts(e.target.value);
+                    }}
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[12px] text-text">
+                  {MERGE_COPY.workspaceScripts}
+                  <Input
+                    data-testid="merge-settings-workspace-scripts"
+                    value={workspaceScripts}
+                    disabled={loading}
+                    className="font-mono text-[12px] md:text-[12px]"
+                    onChange={(e) => {
+                      setUseDetected(false);
+                      setWorkspaceScripts(e.target.value);
+                    }}
+                  />
+                  <span className="text-[11px] text-text-muted">{MERGE_COPY.scriptsHint}</span>
+                </label>
+              </fieldset>
+            )}
           </div>
           {error === null ? null : (
             <p role="alert" className="text-[12px] text-danger">
