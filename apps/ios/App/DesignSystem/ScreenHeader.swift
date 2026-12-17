@@ -1,10 +1,11 @@
 import AftermathDesign
 import SwiftUI
 
-/// A tab's header (Calm redesign 2): a two-tone large title, the screen's name over what it holds
-/// in `textSecondary` ("Chats / 1 needs you"), on one row with the screen's primary pill ("New",
-/// "Card", "Add") at the right; an optional line under it (the Mac or project picker). It scrolls
-/// with the content, so at large Dynamic Type sizes it never holds the screen.
+/// A tab's header (Calm v2): the large title alone, on one row with the screen's primary pill
+/// ("New", "Card", "Add") at the right; an optional line under it (the Mac or project picker),
+/// 20 pt in from both edges. It scrolls with the content, so at large Dynamic Type sizes it never
+/// holds the screen. `detail` (a second, `textSecondary` title line) is kept for callers that have
+/// not dropped it yet; Calm v2 screens leave it out.
 struct ScreenHeader<Action: View, Below: View>: View {
     let title: String
     let detail: String?
@@ -39,10 +40,9 @@ struct ScreenHeader<Action: View, Below: View>: View {
             }
             below
         }
-        .padding(.top, Theme.Space.s2)
-        .padding(.leading, Theme.Space.s5)
-        .padding(.trailing, Theme.Space.s4)
-        .padding(.bottom, Theme.Space.s3)
+        .padding(.top, Theme.Space.s3)
+        .padding(.horizontal, Theme.Layout.screenEdge)
+        .padding(.bottom, Theme.Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -96,8 +96,8 @@ struct HeaderPill: View {
     }
 }
 
-/// The line under a header: a picker pill (the chosen Mac or project, with a chevron when there is a
-/// choice) and a quiet note beside it ("Connected over Tailscale", the Mac's name).
+/// The line under a header: a filled picker pill (the chosen Mac or project, with a chevron when
+/// there is a choice) and an optional quiet note beside it.
 struct HeaderPicker<Choices: View>: View {
     let value: String
     let note: String?
