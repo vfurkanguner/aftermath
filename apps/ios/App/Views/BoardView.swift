@@ -7,14 +7,17 @@ import SwiftUI
 /// started and moved on the Mac.
 struct BoardView: View {
     let host: HostModel
+    @Environment(AppModel.self) private var app
     @State private var projectId: String?
     @State private var model: BoardModel?
     @State private var column: BoardColumn?
     @State private var addingCard = false
 
-    init(host: HostModel, projectId: String? = nil) {
+    /// `place`: where this Mac's board was left, so switching tabs and back keeps it.
+    init(host: HostModel, place: BoardPlace? = nil) {
         self.host = host
-        _projectId = State(initialValue: projectId)
+        _projectId = State(initialValue: place?.projectId)
+        _column = State(initialValue: place?.column)
     }
 
     var body: some View {
@@ -72,7 +75,9 @@ struct BoardView: View {
         .onChange(of: projectId) {
             column = nil
             follow()
+            remember()
         }
+        .onChange(of: column) { remember() }
         .onDisappear {
             model?.stop()
             model = nil
@@ -104,6 +109,10 @@ struct BoardView: View {
     }
 
     /// Follows the chosen project's board (the first project until one is chosen).
+    private func remember() {
+        app.boardPlaces[host.id] = BoardPlace(projectId: projectId, column: column)
+    }
+
     private func follow() {
         if projectId == nil || !host.projects.contains(where: { $0.id == projectId }) {
             guard let first = host.projects.first?.id else { return }
@@ -424,7 +433,7 @@ struct BoardTab: View {
     var body: some View {
         Group {
             if let host = model.chosenHost {
-                BoardView(host: host).id(host.id)
+                BoardView(host: host, place: model.boardPlaces[host.id]).id(host.id)
             } else {
                 ScrollView {
                     VStack(spacing: 0) {
