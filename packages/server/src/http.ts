@@ -636,6 +636,28 @@ export const startServer = (
     ).pipe(Effect.onError(() => close));
     const presence = Context.get(notify, Presence);
 
+    // AFT-571: a background job cut by its session's end tells the owner once (like needs-you),
+    // and jobs the last quit cut are recorded now ("the app quit").
+    {
+      const notifier = Context.get(notify, Notifier);
+      chatService.setJobCutNotice((threadId, text) =>
+        Effect.gen(function* () {
+          const thread = yield* Threads.get(threadId).pipe(Effect.provideContext(db));
+          if (Option.isNone(thread)) return;
+          const card = yield* Cards.cardOfChat(threadId).pipe(Effect.provideContext(db));
+          yield* notifier.boardNotice({
+            kind: "job-cut",
+            projectId: thread.value.projectId,
+            cardId: Option.isSome(card) ? card.value.cardId : null,
+            threadId,
+            title: thread.value.title,
+            reason: text,
+          });
+        }),
+      );
+      yield* chatService.backgroundJobs.recoverAtBoot.pipe(Effect.forkIn(scope));
+    }
+
     // Keeping the Mac awake (Settings › Power): decided here from the setting and whether a turn
     // or a card run is going, held by the desktop main. Runs for the server's life; ending it lets
     // the Mac sleep again.

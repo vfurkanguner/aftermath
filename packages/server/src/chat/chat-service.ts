@@ -7,6 +7,7 @@ import { LOGIN_REQUIRED_MESSAGE, projectEnvFor, SANDBOX_UNAVAILABLE_MESSAGE } fr
 
 import {
   type AccountContext,
+  type BackgroundJob,
   type McpAppViewSignal,
   AccountInvalid,
   AGENT_ENV_ALLOW_KEY_PREFIX,
@@ -64,6 +65,8 @@ import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import { lastTurnOf } from "../db/events.js";
+import * as CardActivity from "../db/card-activity.js";
+import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
 import { suggestionToStore } from "./suggestions.js";
 import * as Cards from "../db/cards.js";
 import * as McpAppViews from "../db/mcp-app-views.js";
@@ -366,6 +369,7 @@ export const toThread = (
   withUsage: boolean,
   queue: ThreadQueueView = NO_QUEUE,
   subagents: ReadonlyArray<SubagentRun> = [],
+  backgroundJobs: ReadonlyArray<BackgroundJob> = [],
 ): Thread => ({
   id: row.id,
   projectId: row.projectId,
@@ -387,6 +391,7 @@ export const toThread = (
   ...(queue.paused === undefined ? {} : { queuePaused: queue.paused }),
   ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
   ...(subagents.length === 0 ? {} : { subagents }),
+  ...(backgroundJobs.length === 0 ? {} : { backgroundJobs }),
   parentThreadId: row.parentThreadId,
   hidden: row.hidden,
   ...(row.card === undefined ? {} : { card: row.card }),
@@ -654,6 +659,10 @@ export interface ChatServiceShape {
    * provider forgets what it gave). The stored user message keeps the owner's own text.
    */
   readonly addTurnInputPrefix: (provider: (threadId: string) => string) => void;
+  /** Internal (AFT-571): the threads' background jobs (cut ones recorded, told and announced). */
+  readonly backgroundJobs: BackgroundJobs;
+  /** Internal (AFT-571): where a cut job's one owner notice goes (set once by the server). */
+  readonly setJobCutNotice: (notice: (threadId: string, text: string) => Effect.Effect<void>) => void;
   /**
    * Internal (MCP servers, Settings per project): the project's enabled Aftermath-managed servers
    * an owner chat's turn gets (`TurnContext.projectMcpServers`, asked on each attempt), and where
@@ -807,6 +816,23 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const withDb = Effect.provideContext(db);
     const sqlClient = yield* SqlClient.SqlClient;
 
+    // AFT-571: background jobs (shells, subagents, board jobs) per thread, and the cut ones told.
+    let jobCutNotice: (threadId: string, text: string) => Effect.Effect<void> = () => Effect.void;
+    let jobsQuitting = false;
+    const jobs = makeBackgroundJobs({
+      withDb,
+      chatLine: (threadId, text) =>
+        Effect.gen(function* () {
+          const last = yield* lastTurnOf(threadId).pipe(withDb);
+          yield* hub.append(threadId, last?.turnId ?? randomUUID(), { type: "notice", text });
+          const card = yield* Cards.cardOfChat(threadId).pipe(withDb);
+          if (Option.isSome(card)) yield* CardActivity.add(card.value.cardId, text).pipe(withDb);
+        }),
+      notify: (threadId, text) => Effect.suspend(() => jobCutNotice(threadId, text)),
+      changed: Effect.suspend(() => hub.workspaceChanged),
+      log,
+    });
+
     const setupTiming = makeTimingRing();
     const nestedScanTiming = makeTimingRing();
     /**
@@ -874,6 +900,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         const appends: string[] = [];
         const disallowed: string[] = [];
         let timeLimitMs: number | undefined;
+        // AFT-571: the cut background jobs of an earlier session, told once.
+        const cutNote = yield* jobs.turnNote(turn.threadId);
+        if (cutNote !== null) appends.push(cutNote);
         for (const provider of turnPromptProviders) {
           const got = yield* Effect.suspend(() => provider(turn)).pipe(
             Effect.catchCause(() => log(`turn ${turn.turnId} turn prompt provider failed`).pipe(Effect.as({} as TurnPromptOptions))),
@@ -904,6 +933,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         shuttingDown = true;
+        // AFT-571: what the sessions below still run is cut by the quit; the next boot records
+        // it (`recoverAtBoot`), as "the app quit", once the database is sure to be there.
+        jobsQuitting = true;
         // Children outlive turns now (an open session, its background subagents): they go too.
         for (const info of registry.list()) {
           try {
@@ -957,7 +989,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       Effect.gen(function* () {
         const row = yield* getThread(threadId);
         const queued = yield* queue.snapshot;
-        return toThread(row, hub.status(threadId), !usage.computing() && !usage.partial(), queueView(queued, threadId), hub.subagents(threadId));
+        return toThread(row, hub.status(threadId), !usage.computing() && !usage.partial(), queueView(queued, threadId), hub.subagents(threadId), jobs.running(threadId));
       });
 
     const buildWorkspace: Effect.Effect<Workspace> = Effect.gen(function* () {
@@ -967,7 +999,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         Effect.map(Threads.listByProject(project.id).pipe(withDb), (rows) => ({
           project,
           threads: rows.map((row) =>
-            toThread(row, hub.status(row.id), !usage.computing() && !usage.partial(), queueView(queued, row.id), hub.subagents(row.id)),
+            toThread(row, hub.status(row.id), !usage.computing() && !usage.partial(), queueView(queued, row.id), hub.subagents(row.id), jobs.running(row.id)),
           ),
         })),
       );
@@ -1600,8 +1632,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   return persisted.pipe(
                     Effect.andThen(calls.wrote(event.toolCallId)),
                     Effect.andThen(hub.noteSubagent(threadId, event)),
+                    Effect.andThen(jobs.observe(threadId, event)),
                   );
-                if (event.type === "tool-result") return persisted.pipe(Effect.andThen(hub.noteSubagent(threadId, event)));
+                if (event.type === "tool-result") {
+                  return persisted.pipe(
+                    Effect.andThen(hub.noteSubagent(threadId, event)),
+                    Effect.andThen(jobs.observe(threadId, event)),
+                  );
+                }
                 // The trigger has projected the row by now: open usage watchers recompute.
                 if (event.type === "usage") {
                   // Cloud 3: this turn's own cost, for the control plane's usage and limits.
@@ -1641,7 +1679,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ),
               Stream.filter((event): event is Exclude<AgentEvent, HeartbeatSignal | RateLimitSignal> => event.type !== "rate-limit"),
               // A subagent's lifecycle goes to the sidebar's lines, never to the thread.
-              Stream.tap((event) => (event.type === "subagent" ? hub.noteSubagent(threadId, event) : Effect.void)),
+              Stream.tap((event) =>
+                event.type === "subagent" ? hub.noteSubagent(threadId, event).pipe(Effect.andThen(jobs.observe(threadId, event))) : Effect.void,
+              ),
               Stream.filter(
                 (event): event is Exclude<AgentEvent, HeartbeatSignal | RateLimitSignal | SubagentSignal> => event.type !== "subagent",
               ),
@@ -2002,6 +2042,17 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         turn.interrupted = true;
         turn.interruptActor = actor;
         turn.interruptReason = reason ?? "user";
+        // AFT-571: a stopped turn's session ends with it, and its background jobs with it.
+        jobs.expectEnd(
+          threadId,
+          turn.interruptReason === "watchdog-idle" || turn.interruptReason === "watchdog-total"
+            ? "card-watchdog"
+            : turn.origin === "board"
+              ? "card-stopped"
+              : turn.interruptReason === "app-restart"
+                ? "app-quit"
+                : "turn-stopped",
+        );
         return Deferred.succeed(turn.interruptRequested, undefined).pipe(
           Effect.andThen(log(`thread ${threadId} turn ${turn.turnId} interrupt requested (${turn.interruptReason})`)),
           Effect.andThen(
@@ -2192,6 +2243,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           yield* accountFor(thread.agent, next);
           // The open session runs on the old account: it ends (with any background subagent)
           // before its transcript is copied, so nothing writes to it meanwhile.
+          jobs.expectEnd(threadId, "chat-moved");
           background.closeThread(threadId, registry.get(thread.agent));
           const current = yield* getThread(threadId);
           const sessionId = current.agentSessionId;
@@ -2248,7 +2300,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         // The chats' open sessions end (with any background subagent): nothing writes to them now.
         for (const id of threadIds) {
           const row = yield* Threads.get(id).pipe(withDb);
-          if (Option.isSome(row)) background.closeThread(id, registry.get(row.value.agent));
+          if (Option.isSome(row)) {
+            jobs.expectEnd(id, "chat-moved");
+            background.closeThread(id, registry.get(row.value.agent));
+          }
         }
       });
     const setMoveHold: ChatServiceShape["setMoveHold"] = (threadId, state) =>
@@ -2277,6 +2332,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // MCP Apps: a view's asks belong to no turn, so no turn's end cancels them: the chat's do now.
           yield* gate.cancelAppAsks(threadId);
           mcpConnections.forgetThread(threadId);
+          // AFT-571: what the chat still runs in the background goes with it: said, before it goes.
+          yield* jobs.cut(threadId, "chat-closed");
           yield* Threads.remove(threadId).pipe(withDb);
           // Computer use: the chat's app grants end with it (Settings stops listing them).
           revokeComputerChat(threadId);
@@ -2286,6 +2343,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         }).pipe(Effect.ensuring(releaseHold(threadId)));
         turnSandboxes.delete(threadId);
         background.forget(threadId);
+        yield* jobs.forget(threadId);
         yield* hub.forgetSubagents(threadId);
         yield* hub.workspaceChanged;
       });
@@ -2353,7 +2411,15 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     for (const info of registry.list()) {
       registry.get(info.id).onBackground?.({
         subagent: (threadId, signal) => {
-          Effect.runFork(hub.noteSubagent(threadId, signal));
+          Effect.runFork(hub.noteSubagent(threadId, signal).pipe(Effect.andThen(jobs.observe(threadId, signal))));
+        },
+        job: (threadId, signal) => {
+          Effect.runFork(jobs.shell(threadId, signal));
+        },
+        sessionEnded: (threadId) => {
+          // At the app's quit the next boot records the cut ("the app quit").
+          if (jobsQuitting) return;
+          Effect.runFork(jobs.sessionEnded(threadId));
         },
         turn: (threadId) => {
           Effect.runFork(startUnprompted(threadId));
@@ -2424,6 +2490,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       },
       addTurnInputPrefix: (provider) => {
         inputPrefixProviders.push(provider);
+      },
+      backgroundJobs: jobs,
+      setJobCutNotice: (notice) => {
+        jobCutNotice = notice;
       },
       setProjectMcp: (provider) => {
         projectMcp = provider;
