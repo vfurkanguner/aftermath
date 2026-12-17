@@ -32,7 +32,7 @@
 // account through the fake auth Worker, scripted agent); the phone is the Debug build with a software device key and a stand-in
 // APNs token. Device lane: one device test at a time (playwright.config.ts `DEVICE_SPECS`).
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -527,6 +527,10 @@ test.fixme("ios-sim-push", async () => {
   const pushedAt = new Date(Date.now() - 5_000);
   push(sim!, asked!.body, logs);
   rig!.toPhone("pushed");
+  // Evidence for the report whatever the phone finds: the screen a few seconds after delivery.
+  await new Promise((done) => setTimeout(done, 6_000));
+  simShot("delivered");
+  await test.info().attach("push-delivered.png", { path: join(logs, `${t}--sim-delivered.png`), contentType: "image/png" });
   const shown = await phone.says("shown");
   simShot("banner");
   // The banner still says what Apple saw: the extension did not run (its own fallback would name
@@ -607,9 +611,10 @@ test("ios-sim-attach-pdf", async () => {
   await phone.passed();
 
   type MadeThread = { id: string; title: string };
-  // Typed on the simulator's keyboard, like the new-chat flow's: its title is matched as typed.
+  // Typed on the simulator's keyboard, like the new-chat flow's: its title is matched as typed, and
+  // case aside (the keyboard may also autocorrect "pdf" to "PDF").
   const threads = ((await workspace(a.page)).projects.flatMap((p) => p.threads) as unknown as MadeThread[]);
-  const made = threads.find((x) => asTyped(x.title) === ATTACH_TEXT);
+  const made = threads.find((x) => asTyped(x.title) === ATTACH_TEXT || (typeof x.title === "string" && x.title.trim().toLowerCase() === ATTACH_TEXT));
   expect(made, `the phone's new chat is in the host's workspace; its threads: ${JSON.stringify(threads.map((x) => x.title))}`).toBeDefined();
   const userMessages = storedEvents(a.dataDir, made!.id).filter((e) => e.type === "user-message");
   expect(userMessages).toHaveLength(1);
@@ -695,29 +700,85 @@ test("ios-sim-ui-snapshots", async () => {
   await phone.passed();
   expect(phoneEvidence.get(t)!.screenshots).toHaveLength(SNAPSHOT_SCREENS.length * 2);
 
-  // Calm redesign (2026-12-16): each shot beside its design PNG for the review, named
-  // `<Screen>-sim-<dark|light>.png` next to `iOS-<Screen>.png`, in a `calm-review` folder of the
-  // logs and in the report. The design PNGs live outside the repo, on the owner's Mac: when they
-  // are missing, the simulator shots are still paired by name.
-  const review = join(logs, "calm-review");
-  mkdirSync(review, { recursive: true });
-  for (const screen of SNAPSHOT_SCREENS) {
-    const design = CALM_DESIGN_SCREEN[screen];
-    const png = join(CALM_DESIGN_PNGS, `iOS-${design}.png`);
-    if (existsSync(png)) {
-      copyFileSync(png, join(review, `iOS-${design}.png`));
-      await test.info().attach(`iOS-${design}.png`, { path: png, contentType: "image/png" });
+  await pairWithDesign(t, Object.fromEntries(SNAPSHOT_SCREENS.map((screen) => [screen, CALM_DESIGN_SCREEN[screen]!])));
+});
+
+// Calm redesign card 7 (2026-12-16): the setup's steps, Add a Mac's steps and the Unpair
+// confirmation, light and dark, each beside its design PNG. The phone opens each on a fresh launch
+// with Debug-only arguments (`-AftermathTestOnboardingStep`, `-AftermathTestPairPhase`, a stand-in
+// flow that pairs nothing) and forces the scheme with `-AftermathTestAppearance`: the simulator's
+// own appearance switch (XCUIDevice, `simctl ui`) left the screen light.
+// How this can fail: a step's identifier lost in the restyle (the walk stops there), the test step
+// argument not opening the setup on a paired phone, the Unpair dialog's Cancel unpairing.
+const CALM_SETUP_SCREENS: Record<string, string> = {
+  "setup-welcome": "Welcome",
+  "setup-sign-in": "SignIn",
+  "setup-no-answer": "NoAnswer",
+  "setup-notifications": "Notifications",
+  "pair-scan": "PairScan",
+  "pair-code": "PairCode",
+  "pair-wait": "PairWait",
+  "pair-done": "PairDone",
+  unpair: "Unpair",
+};
+test("ios-sim-calm-setup-snapshots", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-calm-setup-snapshots";
+  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  const { hostId } = await remoteHost(host!.page, (h) => h.hostId !== null);
+  const { phone, simShot } = startFlow(t, "testCalmSetupSnapshots", { AFTERMATH_E2E_HOST_ID: hostId! });
+  try {
+    for (const appearance of ["light", "dark"]) {
+      for (const screen of Object.keys(CALM_SETUP_SCREENS)) {
+        const name = `${screen}-${appearance}`;
+        await phone.says(`shot-${name}`);
+        simShot(name);
+        rig!.toPhone(`taken-${name}`);
+      }
     }
+  } catch (error) {
+    // Evidence in the report (the phone's own logs are swept by the next simulator run).
+    simShot("failure");
+    await test.info().attach("calm-setup-failure.png", { path: join(logs, `${t}--sim-failure.png`), contentType: "image/png" });
+    // Also kept outside the logs folder, which the next simulator run sweeps: the screen and the
+    // phone's result bundle (its "App UI hierarchy" attachment names every element).
+    const kept = join(tmpdir(), "aftermath-calm-setup-evidence");
+    rmSync(kept, { recursive: true, force: true });
+    mkdirSync(kept, { recursive: true });
+    copyFileSync(join(logs, `${t}--sim-failure.png`), join(kept, "failure.png"));
+    const results = phoneEvidence.get(t)?.results;
+    if (results !== undefined && existsSync(results)) cpSync(results, join(kept, "phone.xcresult"), { recursive: true });
+    throw error;
+  }
+  await phone.says("done");
+  await phone.passed();
+  // Cancel kept the pairing: the phone is still the host's.
+  expect(query(`SELECT id FROM paired_devices WHERE id = ? AND revoked_at IS NULL`, deviceId)).toHaveLength(1);
+  await pairWithDesign(t, CALM_SETUP_SCREENS);
+  expectBothSchemes(t, Object.keys(CALM_SETUP_SCREENS));
+  // The review set: each screen's light and dark shot beside its design PNG.
+  const review = join(logs, "calm-review");
+  for (const design of Object.values(CALM_SETUP_SCREENS)) {
     for (const appearance of ["dark", "light"]) {
-      const shot = join(logs, `${t}--sim-${screen}-${appearance}.png`);
-      expect(existsSync(shot), `the ${screen} ${appearance} shot was taken`).toBe(true);
-      expect(statSync(shot).size, `the ${screen} ${appearance} shot is an image`).toBeGreaterThan(0);
-      const named = join(review, `${design}-sim-${appearance}.png`);
-      copyFileSync(shot, named);
-      await test.info().attach(`${design}-sim-${appearance}.png`, { path: named, contentType: "image/png" });
+      expect(existsSync(join(review, `${design}-sim-${appearance}.png`)), `calm-review has ${design}-sim-${appearance}.png`).toBe(true);
+    }
+    if (existsSync(join(CALM_DESIGN_PNGS, `iOS-${design}.png`))) {
+      expect(existsSync(join(review, `iOS-${design}.png`)), `calm-review has iOS-${design}.png beside its shots`).toBe(true);
     }
   }
 });
+
+/**
+ * Each screen's dark shot is not its light one: the scheme switch reached the screen (a first run
+ * of card 7 saved two light shots, byte for byte the same, as the "dark" and "light" pair).
+ */
+const expectBothSchemes = (t: string, screens: string[]) => {
+  for (const screen of screens) {
+    const light = readFileSync(join(logs, `${t}--sim-${screen}-light.png`));
+    const dark = readFileSync(join(logs, `${t}--sim-${screen}-dark.png`));
+    expect(dark.equals(light), `the ${screen} dark shot differs from the light one`).toBe(false);
+  }
+};
 
 /** The design's screen name (`iOS-<Screen>.png`) for each snapshot screen. */
 const CALM_DESIGN_SCREEN: Record<string, string> = {

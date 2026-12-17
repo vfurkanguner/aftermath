@@ -71,6 +71,15 @@ final class AppModel {
     // MARK: onboarding
 
     static let onboardingDoneKey = "AftermathOnboardingDone"
+    /// Debug only: `-AftermathTestOnboardingStep <step>` opens the setup on that step (see
+    /// `OnboardingView`), for the UI tests' design snapshots.
+    static let testOnboardingStepKey = "AftermathTestOnboardingStep"
+    /// Debug only: `-AftermathTestPairPhase scan|code|wait|done` opens Add a Mac on that step (a
+    /// stand-in flow that pairs nothing), for the same snapshots.
+    static let testPairPhaseKey = "AftermathTestPairPhase"
+    /// Debug only: `-AftermathTestAppearance light|dark` forces the app's scheme, for the same
+    /// snapshots (the simulator's own appearance switch was seen not to reach the screen).
+    static let testAppearanceKey = "AftermathTestAppearance"
 
     /// Whether the first-launch setup was finished or skipped (the UI tests pass
     /// `-AftermathOnboardingDone YES`).
@@ -78,6 +87,30 @@ final class AppModel {
         get { UserDefaults.standard.bool(forKey: onboardingDoneKey) }
         set { UserDefaults.standard.set(newValue, forKey: onboardingDoneKey) }
     }
+
+    #if DEBUG
+    /// The UI tests' design snapshots: the setup on one step (paired or not), or the Add a Mac
+    /// sheet on one of its steps with a stand-in code. Applied once the first screen is up: a cover
+    /// or sheet asked for while the app builds its first frame may never be presented.
+    func applySnapshotHooks() async {
+        let defaults = UserDefaults.standard
+        let step = defaults.string(forKey: Self.testOnboardingStepKey) ?? ""
+        let phase = defaults.string(forKey: Self.testPairPhaseKey) ?? ""
+        guard !step.isEmpty || !phase.isEmpty else { return }
+        // Past the splash (1.1 s) and its cross-fade.
+        try? await Task.sleep(for: .seconds(1.5))
+        if !step.isEmpty { onboarding = .welcome }
+        if !phase.isEmpty {
+            addMac()
+            switch phase {
+            case "code": pairing?.showForSnapshot(.code("482913"))
+            case "wait": pairing?.showForSnapshot(.waitingForApproval("482913"))
+            case "done": pairing?.showForSnapshot(.done)
+            default: break
+            }
+        }
+    }
+    #endif
 
     func finishOnboarding() {
         Self.onboardingDone = true

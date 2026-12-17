@@ -11,6 +11,20 @@ struct AftermathApp: App {
     @State private var splashing = true
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Debug only: the scheme `-AftermathTestAppearance` forces for the design snapshots; nil (the
+    /// system's) otherwise, and always in Release.
+    static var testColorScheme: ColorScheme? {
+        #if DEBUG
+        switch UserDefaults.standard.string(forKey: AppModel.testAppearanceKey) {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
+        #else
+        return nil
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             // The splash plays over the first screen, then cross-fades into it.
@@ -23,6 +37,7 @@ struct AftermathApp: App {
                 }
             }
             .tint(Theme.tint)
+            .preferredColorScheme(Self.testColorScheme)
             // Calm: every switch is the monochrome switch (on: the primary track, a dark knob).
             .toggleStyle(.calm)
             .environment(model)
@@ -34,6 +49,9 @@ struct AftermathApp: App {
             .task { model.watchNetwork() }
             // Spec 2026-12-11: the account's tokens refresh on launch, then its Mac list.
             .task { await model.launchAccount() }
+            #if DEBUG
+            .task { await model.applySnapshotHooks() }
+            #endif
         }
     }
 }
