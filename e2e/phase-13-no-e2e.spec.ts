@@ -14,15 +14,17 @@
 // - a strict card skips Test too (the policy's full path lost);
 // - no script is found (workspaces not read), the banner never shows, or shows again after it was
 //   answered (across a restart), or "Use" does not set the E2E command and folder;
-// - the Tests settings do not list the scripts, or "Require e2e" is not saved.
+// - the Tests settings do not list the scripts, or "Require e2e" is not saved;
+// - a card whose own change deletes the project's e2e config (present at the card's base) skips
+//   its Test: whether the project has e2e must also be read at the base, not only the worktree.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { card, makeBoardRepo, readyBoard, rpcCard, rpcMove } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, setWindowSize, sleep, UI_MS, WINDOW_WIDE } from "./helpers/phase13";
-import { PIPELINE_ENV, PIPELINE_TURN_MS, pipelineDetail } from "./helpers/pipeline";
+import { PIPELINE_ENV, PIPELINE_TURN_MS, pipelineDetail, setBoardSettings, waitRuns } from "./helpers/pipeline";
 
 const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
@@ -128,6 +130,45 @@ test("no-e2e-normal-card-goes-to-test-when-the-owner-requires-e2e", async () => 
   expect(d.card.column).toBe("test");
   expect(d.activity.map((a) => a.text)).not.toContain(COPY.noE2eSkipped);
   evidence("no-e2e-normal-card-goes-to-test-when-the-owner-requires-e2e", { cardId: c.id, column: d.card.column });
+});
+
+test("no-e2e-card-that-deletes-the-config-at-its-base-still-goes-to-test", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = withRisk(await setupP13(tr, PIPELINE_ENV), "normal");
+  // The project has e2e on main: an e2e.config.ts at the root (no E2E command).
+  writeFileSync(join(e.repo, "e2e.config.ts"), "export default {};\n");
+  commit(e.repo, "e2e config");
+  const title = "pipe-approve deletes e2e config";
+  // The pipeline off: the implement run ends and the card waits in Review with no review run.
+  await setBoardSettings(e.page, { autoPipeline: false });
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:completed"]);
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: PIPELINE_TURN_MS, ...POLL }).toBe("review");
+  // The card's change now also deletes the config (its base still has it).
+  const wt = (await pipelineDetail(e, c.id)).worktree!;
+  const wtConfig = join(wt.path, "e2e.config.ts");
+  expect(existsSync(wtConfig)).toBe(true);
+  unlinkSync(wtConfig);
+  execFileSync("git", ["cat-file", "-e", `${wt.baseSha}:e2e.config.ts`], { cwd: wt.path });
+
+  // The pipeline on, the card sent through Review again: its review approves. The base has a
+  // config, so the project has e2e: the card goes to Test (which, with the config gone from the
+  // worktree, asks to set e2e up), never Review → Merge.
+  await setBoardSettings(e.page, { autoPipeline: true });
+  await rpcMove(e.page, c.id, "backlog", 0);
+  await rpcMove(e.page, c.id, "review", 0);
+  await expect
+    .poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: PIPELINE_MS, ...POLL })
+    .toBe("test");
+  const d = await pipelineDetail(e, c.id);
+  expect(d.review?.report?.verdict).toBe("approve");
+  const lines = d.activity.map((a) => a.text);
+  expect(lines).toContain(COPY.reviewApprovedTest);
+  expect(lines).not.toContain(COPY.noE2eSkipped);
+  await expect(card(e.page, title)).toHaveAttribute("data-column", "test", { timeout: UI_MS });
+  await screenshot(e.page, "no-e2e-card-that-deletes-the-config-at-its-base-still-goes-to-test", "board");
+  evidence("no-e2e-card-that-deletes-the-config-at-its-base-still-goes-to-test", { cardId: c.id, column: d.card.column });
 });
 
 /** A board repo with package.json e2e scripts: one at the root, one in an npm workspace. */
