@@ -20,6 +20,7 @@
     "@aftermath/agent-antigravity": "workspace:*",
     "@aftermath/agent-claude": "workspace:*",
     "@aftermath/agent-codex": "workspace:*",
+    "@aftermath/agent-muse": "workspace:*",
     "@aftermath/agent-scripted": "workspace:*",
     "@aftermath/contracts": "workspace:*",
     "@aftermath/relay": "workspace:*",

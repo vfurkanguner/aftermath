@@ -17,6 +17,7 @@ describe("detectAgents", () => {
       { id: "codex", found: false, path: null },
       { id: "gemini", found: false, path: null },
       { id: "antigravity", found: false, path: null },
+      { id: "muse", found: false, path: null },
     ]);
   });
 
@@ -25,6 +26,11 @@ describe("detectAgents", () => {
     expect(found.find((a) => a.id === "claude")).toEqual({ id: "claude", found: true, path: "/Users/me/.local/bin/claude" });
     expect(found.find((a) => a.id === "gemini")).toEqual({ id: "gemini", found: true, path: "/opt/homebrew/bin/gemini" });
     expect(found.find((a) => a.id === "codex")?.found).toBe(false);
+  });
+
+  it("finds the Muse CLI on the PATH", () => {
+    const found = detectAgents(inputs(["/Users/me/.local/bin/muse"]));
+    expect(found.find((a) => a.id === "muse")).toEqual({ id: "muse", found: true, path: "/Users/me/.local/bin/muse" });
   });
 
   it("finds Antigravity's app in the owner's Applications when it has no command", () => {

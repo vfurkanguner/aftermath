@@ -16,6 +16,7 @@ import {
   makeAntigravityAdapter,
 } from "@aftermath/agent-antigravity";
 import { CODEX_INFO, codexAccountRecipe, makeCodexAdapter } from "@aftermath/agent-codex";
+import { MUSE_INFO, makeMuseAdapter, museAccountRecipe } from "@aftermath/agent-muse";
 import { makeScriptedAdapter } from "@aftermath/agent-scripted";
 import type {
   AccountContext,
@@ -59,6 +60,85 @@ export const confineAntigravity = (
 ): readonly [string, ReadonlyArray<string>] | null => {
   if (platform !== "darwin" && platform !== "linux") return null;
   return sandboxedArgv(suiteSandboxFor(antigravityPolicy(policy, home), platform), file, args);
+};
+
+/**
+ * Where a sandboxed `muse acp` child may write: only Muse's runtime state, without which it
+ * cannot open a session ("acquire writer lease: failed to create session lock directory"):
+ * - `~/.local/share/muse`: its session store, index, locks, rewind and trace state. Its `skills`
+ *   and `plugins` there stay read-only, so a sandboxed turn cannot plant one a later unsandboxed
+ *   Muse would load.
+ * - `~/Library/Application Support/muse` (macOS): its session-name authority.
+ * - `~/.config/muse`: only the login's file and its lock, so the CLI can refresh an expiring
+ *   login mid-turn. Its settings and trust lists stay read-only (no planted allow rule).
+ */
+export const MUSE_WRITE_PATHS = [
+  ".local/share/muse/sessions",
+  ".local/share/muse/session-index.db",
+  ".local/share/muse/session-index.db-wal",
+  ".local/share/muse/session-index.db-shm",
+  ".local/share/muse/session-index.db-journal",
+  ".local/share/muse/session-admission-locks",
+  ".local/share/muse/session-server",
+  ".local/share/muse/rewind-progress-v2",
+  ".local/share/muse/local-tracing",
+  ".local/share/muse/runtime",
+  ".local/share/muse/crashes",
+  ".local/share/muse/feature-config",
+  ".local/share/muse/model-catalog",
+  "Library/Application Support/muse",
+  ".config/muse/auth.json",
+  ".config/muse/.auth.json.lock",
+] as const;
+
+/**
+ * What a sandboxed Muse reads inside read-denied paths:
+ * - `~/.codex/skills`: it loads the other agents' user skills at session start and refuses to
+ *   start when it cannot ("failed to read skill file at ~/.codex/skills: Operation not
+ *   permitted"). Skills only, never Codex's login or config.
+ * - the login keychain file: Muse keeps its Meta login there (`auth.json` says
+ *   `"storage": "keychain"`), and the Security framework reads the file in the client process.
+ *   Without it every sandboxed turn fails "log in to Muse before opening a session". Owner
+ *   ruling 2026-12-17 (option A): only Muse turns, only `login.keychain-db`, read only; its items
+ *   stay encrypted and each item's own access list still decides which app may open it. The
+ *   rest of `~/Library/Keychains` stays read-denied.
+ */
+export const MUSE_READ_PATHS = [".codex/skills", "Library/Keychains/login.keychain-db"] as const;
+
+/** The turn's policy with Muse's runtime state (`MUSE_WRITE_PATHS`) writable and its skill reads re-opened. */
+export const musePolicy = (policy: SandboxPolicy, home: string = homedir()): SandboxPolicy => {
+  const spellings = (rel: string) => [...new Set([join(home, rel), realpathOrSelf(join(home, rel))])];
+  return {
+    ...policy,
+    allowWrite: [...policy.allowWrite, ...MUSE_WRITE_PATHS.flatMap(spellings)],
+    allowRead: [...policy.allowRead, ...MUSE_READ_PATHS.flatMap(spellings)],
+  };
+};
+
+/**
+ * Muse resolves host names through the system resolver's socket (measured 2026-12-17: with every
+ * unix-socket connect denied, its model stream retried forever). The suite profile denies those
+ * connects (`docker.sock` and the like); this re-opens only the DNS resolver's own socket, after
+ * that deny, so nothing else is reachable.
+ */
+export const MUSE_DNS_RULE = '(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))';
+
+/**
+ * A sandboxed Muse turn: the whole `muse acp` child under the turn's policy (seatbelt on macOS,
+ * bubblewrap on Linux), as a sandboxed suite runs, with `MUSE_WRITE_PATHS` writable and, on
+ * macOS, the DNS resolver's socket (`MUSE_DNS_RULE`). Null on any other platform: the turn is
+ * refused.
+ */
+export const confineMuse = (
+  policy: SandboxPolicy,
+  file: string,
+  args: ReadonlyArray<string>,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+): readonly [string, ReadonlyArray<string>] | null => {
+  if (platform !== "darwin" && platform !== "linux") return null;
+  const sandbox = suiteSandboxFor(musePolicy(policy, home), platform);
+  return sandboxedArgv(sandbox.kind === "seatbelt" ? { ...sandbox, profile: `${sandbox.profile}\n${MUSE_DNS_RULE}` } : sandbox, file, args);
 };
 
 /** The turn's policy with `~/.gemini` opened for agy as `AGY_READ_DIRS` / `AGY_WRITE_DIRS` say. */
@@ -231,7 +311,22 @@ export const agentRegistryLayer = (
               // ACP, no small model reachable through its account): its chats keep the placeholder.
               suggests: false,
             });
-      const adapters: Record<AgentId, AgentAdapter> = { claude, codex, antigravity };
+      // Muse: Meta's own `muse acp` through the generic ACP client, or (E2E) the scripted
+      // agent under Muse's name. Its children go into `agent-pids` as Antigravity's.
+      const muse =
+        scriptedAgentDir === undefined
+          ? makeMuseAdapter({
+              ...agentChildHooks,
+              endProcessTree: endThreadTree,
+              confine: (policy, file, args) => confineMuse(policy, file, args),
+            })
+          : makeScriptedAdapter(scriptedAgentDir, {
+              info: { ...MUSE_INFO, scripted: true },
+              accountRecipe: museAccountRecipe,
+              // As Antigravity's: no suggestion in ACP, so its chats keep the placeholder.
+              suggests: false,
+            });
+      const adapters: Record<AgentId, AgentAdapter> = { claude, codex, antigravity, muse };
       return AgentRegistry.of({
         get: (id) => adapters[id],
         list: () => Object.values(adapters).map((adapter) => adapter.info),

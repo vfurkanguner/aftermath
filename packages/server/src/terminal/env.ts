@@ -1,6 +1,7 @@
 import { isAccountStrippedEnvKey } from "@aftermath/agent-claude";
 import { ANTIGRAVITY_CREDENTIAL_ENV_KEYS } from "@aftermath/agent-antigravity";
 import { CODEX_CREDENTIAL_ENV_KEYS } from "@aftermath/agent-codex";
+import { MUSE_CREDENTIAL_ENV_KEYS } from "@aftermath/agent-muse";
 
 /**
  * Env variables a shell never inherits: the app's own settings, test switches and (in standalone
@@ -43,6 +44,7 @@ export const withoutCredentials = (env: Readonly<Record<string, string>>): Recor
       ([key]) =>
         !isAccountStrippedEnvKey(key) &&
         !(CODEX_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key) &&
-        !(ANTIGRAVITY_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key),
+        !(ANTIGRAVITY_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key) &&
+        !(MUSE_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key),
     ),
   );

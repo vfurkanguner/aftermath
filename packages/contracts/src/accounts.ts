@@ -20,7 +20,7 @@ import {
  */
 
 /** Equals `AgentId`'s literals. */
-export const ACCOUNT_KINDS = ["claude", "codex", "antigravity"] as const;
+export const ACCOUNT_KINDS = ["claude", "codex", "antigravity", "muse"] as const;
 export const AccountKind = Schema.Literals(ACCOUNT_KINDS);
 export type AccountKind = typeof AccountKind.Type;
 /** Compile-time guard: the kinds and the agent ids never drift apart. */
@@ -48,6 +48,8 @@ export const ACCOUNT_KIND_INFO: Readonly<Record<AccountKind, AccountKindInfo>> =
   codex: { label: "Codex", homeDir: ".codex", configDirEnv: "CODEX_HOME" },
   // agy keeps its Google login in the OS keyring: an account has no config dir of its own.
   antigravity: { label: "Antigravity", homeDir: ".gemini", configDirEnv: "" },
+  // Muse keeps its Meta login in the OS keyring too: an account has no config dir of its own.
+  muse: { label: "Muse", homeDir: ".config/muse", configDirEnv: "" },
 };
 
 /** The seeded default Claude account: config dir `null`, i.e. `~/.claude` and today's login. */
@@ -60,8 +62,11 @@ export const DEFAULT_CODEX_ACCOUNT_ID = "codex-default";
 /** The seeded default Antigravity account (migration `0078_antigravity_default`): agy's own login. */
 export const DEFAULT_ANTIGRAVITY_ACCOUNT_ID = "antigravity-default";
 
+/** The seeded default Muse account (migration `0082_muse_default`): the Muse CLI's own Meta login. */
+export const DEFAULT_MUSE_ACCOUNT_ID = "muse-default";
+
 /** The accounts an update seeded (never one an owner made): they take no `ACCOUNTS_MAX` place. */
-export const SEEDED_AGENT_ACCOUNT_IDS: ReadonlyArray<string> = [DEFAULT_CODEX_ACCOUNT_ID, DEFAULT_ANTIGRAVITY_ACCOUNT_ID];
+export const SEEDED_AGENT_ACCOUNT_IDS: ReadonlyArray<string> = [DEFAULT_CODEX_ACCOUNT_ID, DEFAULT_ANTIGRAVITY_ACCOUNT_ID, DEFAULT_MUSE_ACCOUNT_ID];
 
 export const ACCOUNT_NAME_MAX = 40;
 /**
@@ -247,9 +252,10 @@ export type AntigravitySignInState = typeof AntigravitySignInState.Type;
 
 /**
  * The coding agents onboarding looks for on this Mac (UI v2, "Onboarding: workspace and agents").
- * Claude Code and Codex run in Aftermath; the others are listed so the owner sees what was found.
+ * Claude Code, Codex, Antigravity and Muse run in Aftermath; Gemini CLI is only listed so the
+ * owner sees what was found.
  */
-export const DETECTABLE_AGENTS = ["claude", "codex", "gemini", "antigravity"] as const;
+export const DETECTABLE_AGENTS = ["claude", "codex", "gemini", "antigravity", "muse"] as const;
 export type DetectableAgent = (typeof DETECTABLE_AGENTS)[number];
 
 /**

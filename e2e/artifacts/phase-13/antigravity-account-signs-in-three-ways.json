@@ -1,0 +1,8 @@
+{
+  "methods": [
+    "google",
+    "gemini-api-key",
+    "vertex"
+  ],
+  "keyReturned": false
+}

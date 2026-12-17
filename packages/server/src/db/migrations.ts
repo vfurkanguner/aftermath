@@ -298,6 +298,20 @@ const antigravityDefaultAccountMigration = Effect.gen(function* () {
 });
 
 /**
+ * Muse as an ACP agent: the seeded default Muse account, as `antigravity-default` is
+ * Antigravity's. Config dir `NULL`: the Muse CLI's own Meta login (in the OS keychain),
+ * which Aftermath only runs (`muse login`) and never reads.
+ */
+const museDefaultAccountMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const now = new Date().toISOString();
+  yield* sql`INSERT OR IGNORE INTO accounts (id, kind, name, config_dir, managed, share_setup, created_at)
+    VALUES ('muse-default', 'muse', 'Muse (default)', NULL, 0, 0, ${now})`;
+  yield* sql`INSERT INTO settings (key, value) VALUES ('accounts.default.muse', 'muse-default')
+    ON CONFLICT(key) DO NOTHING`;
+});
+
+/**
  * Spotlight search (phase 10): the FTS5 index over threads, turns and cards, its triggers, the
  * per-project file-path index, and the back-fill. Creates tables and enqueues only (threads and
  * cards are inserted directly, stored turns are queued by an index-only scan); the indexer builds
@@ -1428,4 +1442,5 @@ export const migrations = {
   "0079_agent_credential": agentCredentialMigration,
   "0080_session_search": sessionSearchMigration,
   "0081_card_keys": cardKeysMigration,
+  "0082_muse_default": museDefaultAccountMigration,
 };

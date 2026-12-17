@@ -251,6 +251,7 @@ const AGENT_LABEL: Readonly<Record<DetectableAgent, string>> = {
   codex: "Codex",
   gemini: "Gemini CLI",
   antigravity: "Antigravity",
+  muse: "Muse",
 };
 
 /** Where each agent is installed from (its maker's own page). */
@@ -259,6 +260,7 @@ const INSTALL_URL: Readonly<Record<DetectableAgent, string>> = {
   codex: "https://github.com/openai/codex",
   gemini: "https://github.com/google-gemini/gemini-cli",
   antigravity: "https://antigravity.google",
+  muse: "https://muse.ai",
 };
 
 const STATE_META: Readonly<Record<AgentState, string>> = {
