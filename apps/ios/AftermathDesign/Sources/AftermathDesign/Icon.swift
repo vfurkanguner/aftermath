@@ -45,6 +45,8 @@ public enum IconName: String, CaseIterable, Sendable {
     case signOut
     /// A paused queue (the thread's "Paused: …" line).
     case pause
+    /// Voice (phone): dictation's mic, voice mode's mute, its entry, and back to the keyboard.
+    case mic, micOff, waveform, keyboard
 
     /// The Phosphor glyph (`Ph`) this meaning draws.
     public var glyph: Ph {
@@ -138,6 +140,10 @@ public enum IconName: String, CaseIterable, Sendable {
         case .googleSignIn: return .googleLogo
         case .emailSignIn: return .envelope
         case .signOut: return .signOut
+        case .mic: return .microphone
+        case .micOff: return .microphoneSlash
+        case .waveform: return .waveform
+        case .keyboard: return .keyboard
         }
     }
 }

@@ -14,10 +14,10 @@ extension EnvironmentValues {
     }
 }
 
-/// An approval inline in its turn (spec §7.3; Calm "Approval card", the consent pattern): a tool
-/// call to allow, Claude's questions as choices, or a plan to approve or send back. While it waits
-/// it is the full card (who, what, where, what happens if you deny it, then the actions); once
-/// answered (or its turn ended) it collapses to one line saying what was decided.
+/// An approval inline in its turn (spec §7.3; Calm card 5, the consent pattern): a tool call to
+/// allow, Claude's questions as choices, or a plan to run or send back. While it waits it is the
+/// card (who, what, the command, then the actions); once answered (or its turn ended) it collapses
+/// to one line saying what was decided.
 struct ApprovalCard: View {
     let approval: ApprovalPart
     @Environment(\.turnRunning) private var turnRunning
@@ -32,16 +32,12 @@ struct ApprovalCard: View {
         Group {
             if answerable {
                 Card {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if approval.isQuestion {
-                            FormHeader(title: "Question", pill: "Needs your answer", answering: answering)
-                            QuestionForm(approval: approval, busy: busy) { model.respond(approval, $0, on: host.connection) }
-                        } else if approval.isPlan {
-                            FormHeader(title: "Plan", pill: "Needs approval", answering: answering)
-                            PlanForm(approval: approval, busy: busy) { model.respond(approval, $0, on: host.connection) }
-                        } else {
-                            toolApproval
-                        }
+                    if approval.isQuestion {
+                        QuestionForm(approval: approval, busy: busy, answering: answering) { model.respond(approval, $0, on: host.connection) }
+                    } else if approval.isPlan {
+                        PlanForm(approval: approval, busy: busy) { model.respond(approval, $0, on: host.connection) }
+                    } else {
+                        toolApproval
                     }
                 }
             } else {
@@ -57,39 +53,37 @@ struct ApprovalCard: View {
     private var ask: ToolAsk { ToolAsk(approval) }
     private var thread: ThreadSummary? { host.thread(model.threadId) }
 
-    @ViewBuilder private var toolApproval: some View {
+    private var toolApproval: some View {
         let ask = ask
-        ToolHeader(icon: ask.icon, agent: AgentName.from(model: thread?.model), wants: ask.wants, answering: answering)
-        Text(ask.title)
-            .font(Theme.Typeface.title3)
-            .tracking(Theme.Tracking.title3)
-            .foregroundStyle(Theme.text)
-            .fixedSize(horizontal: false, vertical: true)
-        DetailList(rows: detailRows)
-        Text("If you deny it, the agent stops and asks what to do instead.")
-            .font(Theme.Typeface.base)
-            .foregroundStyle(Theme.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-        ToolDecisionButtons(approval: approval, busy: busy) { model.respond(approval, .decide($0), on: host.connection) }
-    }
-
-    private var detailRows: [DetailRow] {
-        var rows: [DetailRow] = []
-        if let command = approval.input["command"]?.stringValue, approval.path == nil {
-            rows.append(DetailRow(label: "Runs", value: command, mono: true, lines: 4))
-        } else if let path = ask.file {
-            rows.append(DetailRow(label: "File", value: path, mono: true, lines: 3))
+        return VStack(alignment: .leading, spacing: Theme.Space.s5) {
+            ToolHeader(icon: ask.icon, agent: AgentName.from(model: thread?.model), answering: answering)
+            Text(ask.title)
+                .font(Theme.Typeface.title3)
+                .tracking(Theme.Tracking.title3)
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+            if let subject = ask.subject {
+                Text(subject)
+                    .font(Theme.Typeface.mono)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, Theme.Space.s4)
+                    .padding(.vertical, Theme.Space.s4)
+                    .background(Theme.bg, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+            }
+            if approval.reason == "outside-cwd" {
+                HStack(spacing: Theme.Space.s1_5) {
+                    Icon(.warning, size: .sm)
+                    Text("Outside the project folder")
+                }
+                .font(Theme.Typeface.base.weight(.medium))
+                .foregroundStyle(Theme.textSecondary)
+            }
+            ToolDecisionButtons(approval: approval, busy: busy) { model.respond(approval, .decide($0), on: host.connection) }
         }
-        if let project = host.projects.first(where: { $0.id == thread?.projectId })?.name {
-            rows.append(DetailRow(label: "Where", value: project))
-        }
-        if let card = thread?.card {
-            rows.append(DetailRow(label: "Card", value: card.title))
-        }
-        if approval.reason == "outside-cwd" {
-            rows.append(DetailRow(label: nil, value: "Outside the project folder", warning: true))
-        }
-        return rows
     }
 
     // MARK: answered
@@ -142,12 +136,20 @@ struct ToolAsk {
     let wants: String
     let title: String
     let file: String?
+    /// What it acts on, shown in mono in the card's well: the command, the file, the page or the
+    /// pattern; nil when the input names none.
+    let subject: String?
 
     init(_ approval: ApprovalPart) {
         let input = approval.input
         let file = approval.path ?? input["file_path"]?.stringValue ?? input["notebook_path"]?.stringValue ?? input["path"]?.stringValue
         let name = file.map { ($0 as NSString).lastPathComponent }
         self.file = file
+        if let command = input["command"]?.stringValue, approval.path == nil {
+            subject = command
+        } else {
+            subject = file ?? input["url"]?.stringValue ?? input["pattern"]?.stringValue ?? input["query"]?.stringValue
+        }
         switch approval.toolName {
         case "Bash":
             icon = .terminal; wants = "Wants to run a command"; title = "Run a command"
@@ -188,12 +190,11 @@ enum AgentName {
     }
 }
 
-/// The tool approval's header: the tool's tile, the agent and what it wants, the "Needs approval"
-/// pill (the pill drops under the words when they don't fit, at large Dynamic Type).
+/// The tool approval's header (Calm 5): the tool's tile, the agent, the neutral "Needs approval"
+/// pill (it drops under the name when they don't fit, at large Dynamic Type).
 private struct ToolHeader: View {
     let icon: IconName
     let agent: String
-    let wants: String
     let answering: Bool
 
     var body: some View {
@@ -213,38 +214,15 @@ private struct ToolHeader: View {
     private var who: some View {
         HStack(spacing: Theme.Space.s3) {
             RowTile(icon: icon)
-            VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
-                Text(agent)
-                    .font(Theme.Typeface.md.weight(.medium))
-                    .foregroundStyle(Theme.text)
-                Text(wants)
-                    .font(Theme.Typeface.base)
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-/// A question's or a plan's header: its word and the pill.
-private struct FormHeader: View {
-    let title: String
-    let pill: String
-    let answering: Bool
-
-    var body: some View {
-        HStack(spacing: Theme.Space.s3) {
-            Text(title)
-                .font(Theme.Typeface.callout.weight(.semibold))
+            Text(agent)
+                .font(Theme.Typeface.callout.weight(.medium))
                 .foregroundStyle(Theme.text)
-            Spacer(minLength: Theme.Space.s2)
-            NeedsPill(text: pill, answering: answering)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
 
-/// "Needs approval" / "Needs your answer": the warning solid StatePill, a spinner beside it while
-/// the answer is on its way.
+/// "Needs approval": the neutral needs-you pill, a spinner beside it while the answer is on its way.
 private struct NeedsPill: View {
     let text: String
     let answering: Bool
@@ -254,73 +232,6 @@ private struct NeedsPill: View {
             if answering { Spinner(tone: .neutral) }
             StatusBadge(text: text, tone: .warning)
         }
-    }
-}
-
-/// One row of the approval's detail list: a label in `textSecondary`, then the value.
-struct DetailRow: Identifiable {
-    let label: String?
-    let value: String
-    var mono = false
-    var lines = 2
-    var warning = false
-    var id: String { (label ?? "") + value }
-}
-
-/// The inset detail list on `subtle` (radius 14): 2–4 rows, hairlines between. A row's label sits
-/// beside its value, or above it when they don't fit side by side.
-private struct DetailList: View {
-    let rows: [DetailRow]
-    @ScaledMetric(relativeTo: .footnote) private var labelWidth: CGFloat = 52
-
-    var body: some View {
-        if !rows.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
-                    if i > 0 { Hairline() }
-                    line(row).padding(.vertical, 9)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, Theme.Space.s1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.subtle, in: RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous))
-        }
-    }
-
-    @ViewBuilder private func line(_ row: DetailRow) -> some View {
-        if row.warning {
-            HStack(spacing: Theme.Space.s1_5) {
-                Icon(.warning, size: .sm)
-                Text(row.value).font(Theme.Typeface.base.weight(.medium))
-            }
-            .foregroundStyle(Theme.status(.warning).fg)
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s3) {
-                    label(row).frame(width: labelWidth, alignment: .leading)
-                    value(row)
-                }
-                VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
-                    label(row)
-                    value(row)
-                }
-            }
-        }
-    }
-
-    private func label(_ row: DetailRow) -> some View {
-        Text(row.label ?? "").font(Theme.Typeface.base).foregroundStyle(Theme.textSecondary).lineLimit(1)
-    }
-
-    private func value(_ row: DetailRow) -> some View {
-        Text(row.value)
-            .font(row.mono ? Theme.Typeface.mono : Theme.Typeface.base.weight(.medium))
-            .foregroundStyle(Theme.text)
-            .lineLimit(row.lines)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
     }
 }
 
@@ -343,13 +254,12 @@ private struct AnsweredRow: View {
         .padding(.horizontal, Theme.Space.s4)
         .padding(.vertical, Theme.Space.s3)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.elevated, in: CardShape())
-        .overlay(CardShape().strokeBorder(Theme.border, lineWidth: Theme.hairline))
+        .raisedSurface(in: CardShape())
     }
 }
 
 /// Approve (primary) and Deny (secondary) side by side, stacked when they don't fit (large Dynamic
-/// Type); "Allow this folder" and "Always allow" below as quiet text actions, when offered.
+/// Type); "Allow <folder>" and "Always allow this command" below as quiet text, when offered.
 struct ToolDecisionButtons: View {
     let approval: ApprovalPart
     let busy: Bool
@@ -360,24 +270,17 @@ struct ToolDecisionButtons: View {
     var body: some View {
         VStack(spacing: Theme.Space.s2) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: Theme.Space.s2) { mainButtons }
+                HStack(spacing: Theme.Space.s3) { mainButtons }
                 VStack(spacing: Theme.Space.s2) { mainButtons }
             }
             if offered.contains(.approveFolder) || offered.contains(.approveAlways) {
                 VStack(spacing: 0) {
                     if offered.contains(.approveFolder) {
-                        QuietAction("Allow this folder", icon: .approveFolder) { decide(.approveFolder) }
+                        QuietAction(folderTitle) { decide(.approveFolder) }
                             .accessibilityIdentifier("approval-allow-folder")
-                        if let folder = approval.folder {
-                            Text("Allow folder grants \(folder), writes included")
-                                .font(Theme.Typeface.sm)
-                                .foregroundStyle(Theme.textTertiary)
-                                .multilineTextAlignment(.center)
-                                .lineLimit(2)
-                        }
                     }
                     if offered.contains(.approveAlways) {
-                        QuietAction("Always allow", icon: .trusted) { decide(.approveAlways) }
+                        QuietAction(approval.toolName == "Bash" ? "Always allow this command" : "Always allow this tool") { decide(.approveAlways) }
                             .accessibilityIdentifier("approval-approve-always")
                     }
                 }
@@ -387,39 +290,42 @@ struct ToolDecisionButtons: View {
         .disabled(busy)
     }
 
+    /// "Allow <folder>": the folder it grants (writes included), by name.
+    private var folderTitle: String {
+        guard let folder = approval.folder else { return "Allow this folder" }
+        let name = (folder as NSString).lastPathComponent
+        return name.isEmpty ? "Allow this folder" : "Allow all of \(name)"
+    }
+
     @ViewBuilder private var mainButtons: some View {
-        PrimaryButton("Approve", fullWidth: true, size: .small) { decide(.approve) }
+        PrimaryButton("Approve", fullWidth: true) { decide(.approve) }
             .accessibilityIdentifier("approval-approve")
-        SecondaryButton("Deny", fullWidth: true, size: .small) { decide(.deny) }
+        SecondaryButton("Deny", fullWidth: true) { decide(.deny) }
             .accessibilityIdentifier("approval-deny")
     }
 }
 
-/// A quiet text action under the approval's buttons (Calm tertiary): a small icon and 13 pt words in
+/// A quiet text action under the approval's buttons (Calm tertiary): 15 pt words in
 /// `textSecondary`, a 44 pt touch.
 private struct QuietAction: View {
     let title: String
-    let icon: IconName
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
 
-    init(_ title: String, icon: IconName, action: @escaping () -> Void) {
+    init(_ title: String, action: @escaping () -> Void) {
         self.title = title
-        self.icon = icon
         self.action = action
     }
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: Theme.Space.s1_5) {
-                Icon(icon, size: .sm)
-                Text(title)
-            }
-            .font(Theme.Typeface.base)
-            .foregroundStyle(isEnabled ? Theme.textSecondary : Theme.textDisabled)
-            .padding(.horizontal, Theme.Space.s3)
-            .frame(minHeight: Theme.Size.touch)
-            .contentShape(Rectangle())
+            Text(title)
+                .font(Theme.Typeface.md)
+                .foregroundStyle(isEnabled ? Theme.textSecondary : Theme.textDisabled)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, Theme.Space.s3)
+                .frame(minHeight: Theme.Size.touch)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -438,13 +344,13 @@ private struct ChoiceMark: View {
                 RoundedRectangle(cornerRadius: side * 0.3, style: .continuous)
                     .fill(on ? Theme.tint : Color.clear)
                 RoundedRectangle(cornerRadius: side * 0.3, style: .continuous)
-                    .strokeBorder(on ? Color.clear : Theme.iconMuted, lineWidth: 1.5)
+                    .strokeBorder(on ? Color.clear : Theme.iconMuted, lineWidth: Theme.hairline * 1.5)
                 if on {
                     Icon(.check, size: .sm).foregroundStyle(Theme.onTint)
                 }
             } else {
                 Circle().fill(on ? Theme.tint : Color.clear)
-                Circle().strokeBorder(on ? Color.clear : Theme.iconMuted, lineWidth: 1.5)
+                Circle().strokeBorder(on ? Color.clear : Theme.iconMuted, lineWidth: Theme.hairline * 1.5)
                 if on {
                     Circle().fill(Theme.onTint).frame(width: side * 0.4, height: side * 0.4)
                 }
@@ -455,10 +361,12 @@ private struct ChoiceMark: View {
     }
 }
 
-/// `AskUserQuestion`: each question's options (one or several), "Other" with words, then Send.
+/// `AskUserQuestion` (Calm 5): each question and its options (one or several; no descriptions),
+/// "Other" with words, then Skip / Send.
 struct QuestionForm: View {
     let approval: ApprovalPart
     let busy: Bool
+    var answering = false
     let answer: (ApprovalAnswer) -> Void
     @State private var choices: [QuestionChoice] = []
 
@@ -466,22 +374,19 @@ struct QuestionForm: View {
 
     var body: some View {
         let qs = questions
-        VStack(alignment: .leading, spacing: Theme.Space.s4) {
+        VStack(alignment: .leading, spacing: Theme.Space.s5) {
             ForEach(Array(qs.enumerated()), id: \.offset) { i, q in
-                VStack(alignment: .leading, spacing: Theme.Space.s1) {
-                    if !q.header.isEmpty {
-                        Text(q.header).font(Theme.Typeface.sm.weight(.medium)).foregroundStyle(Theme.textTertiary)
-                    }
+                VStack(alignment: .leading, spacing: Theme.Space.s2) {
                     Text(q.question)
                         .font(Theme.Typeface.callout.weight(.medium))
                         .foregroundStyle(Theme.text)
                         .fixedSize(horizontal: false, vertical: true)
-                    if q.multiSelect { Text("Choose any").font(Theme.Typeface.sm).foregroundStyle(Theme.textSecondary) }
+                        .accessibilityAddTraits(.isHeader)
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(q.options, id: \.label) { o in
-                            optionRow(q, i, label: o.label, detail: o.description)
+                            optionRow(q, i, label: o.label)
                         }
-                        optionRow(q, i, label: nil, detail: "")
+                        optionRow(q, i, label: nil)
                     }
                     if choice(i).other {
                         TextField("Your answer", text: otherBinding(i), axis: .vertical)
@@ -491,10 +396,11 @@ struct QuestionForm: View {
                 }
             }
             HStack(spacing: Theme.Space.s2) {
-                SecondaryButton("Skip", tone: .danger) { answer(.skip) }
+                SecondaryButton("Skip") { answer(.skip) }
                     .accessibilityIdentifier("question-skip")
                 Spacer()
-                PrimaryButton("Send", icon: .send) {
+                if answering { Spinner(tone: .neutral) }
+                PrimaryButton("Send") {
                     if let a = Questions.answers(qs, choices) { answer(.answers(a)) }
                 }
                 .disabled(Questions.answers(qs, choices) == nil)
@@ -514,21 +420,19 @@ struct QuestionForm: View {
         })
     }
 
-    func optionRow(_ q: Question, _ i: Int, label: String?, detail: String) -> some View {
+    func optionRow(_ q: Question, _ i: Int, label: String?) -> some View {
         let c = choice(i)
         let on = label.map { c.picked.contains($0) } ?? c.other
         return Button {
             guard i < choices.count else { return }
             choices[i] = Questions.toggle(q, choices[i], label)
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s3) {
+            HStack(spacing: Theme.Space.s3) {
                 ChoiceMark(multi: q.multiSelect, on: on)
-                    .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 5 }
-                VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
-                    Text(label ?? Questions.otherLabel).font(Theme.Typeface.callout).foregroundStyle(Theme.text)
-                    if !detail.isEmpty { Text(detail).font(Theme.Typeface.base).foregroundStyle(Theme.textSecondary) }
-                }
-                .fixedSize(horizontal: false, vertical: true)
+                Text(label ?? Questions.otherLabel)
+                    .font(Theme.Typeface.callout)
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .padding(.vertical, Theme.Space.s1)
@@ -541,8 +445,8 @@ struct QuestionForm: View {
     }
 }
 
-/// `ExitPlanMode`: the plan, then "Revise", "Start with Ask" or "Start with Auto" (Revise asks what
-/// to change).
+/// `ExitPlanMode` (Calm 5): the plan's steps, Run (goes on in Auto), Change (asks what to change)
+/// and the quiet "Run and ask before edits" (goes on in Ask).
 struct PlanForm: View {
     let approval: ApprovalPart
     let busy: Bool
@@ -551,19 +455,17 @@ struct PlanForm: View {
     @State private var feedback = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: Theme.Space.s4) {
             let plan = approval.planText
-            if plan.isEmpty {
-                Text("The plan is in the message above. Approve it to start, or say what to change.")
-                    .font(Theme.Typeface.md).foregroundStyle(Theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
+            if !plan.isEmpty {
                 ScrollView {
                     MarkdownView(text: plan).frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .scrollBounceBehavior(.basedOnSize)
                 .frame(maxHeight: Theme.Size.planBox)
                 .padding(Theme.Space.s4)
-                .background(Theme.subtle, in: RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous))
+                .background(Theme.hover, in: RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+                .padding(.bottom, Theme.Space.s1)
             }
             if revising {
                 TextField("What should change?", text: $feedback, axis: .vertical)
@@ -573,26 +475,25 @@ struct PlanForm: View {
                 HStack(spacing: Theme.Space.s2) {
                     SecondaryButton("Cancel") { revising = false }
                     Spacer()
-                    PrimaryButton("Send back", icon: .discard) { answer(.revisePlan(feedback: feedback)) }
+                    PrimaryButton("Send back") { answer(.revisePlan(feedback: feedback)) }
                         .disabled(feedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("plan-feedback-send")
                 }
             } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: Theme.Space.s2) { planButtons(fullWidth: false) }
-                    VStack(alignment: .leading, spacing: Theme.Space.s2) { planButtons(fullWidth: true) }
+                VStack(spacing: Theme.Space.s3) {
+                    PrimaryButton("Run", fullWidth: true) { answer(.approvePlan(.auto)) }
+                        .accessibilityIdentifier("plan-approve-auto")
+                    SecondaryButton("Change", fullWidth: true) { revising = true }
+                        .accessibilityIdentifier("plan-revise")
+                    Button("Run and ask before edits") { answer(.approvePlan(.ask)) }
+                        .buttonStyle(.text)
+                        .multilineTextAlignment(.center)
+                        .frame(minHeight: Theme.Size.touch)
+                        .accessibilityIdentifier("plan-approve-ask")
                 }
+                .frame(maxWidth: .infinity)
             }
         }
         .disabled(busy)
-    }
-
-    @ViewBuilder func planButtons(fullWidth: Bool) -> some View {
-        SecondaryButton("Revise", icon: .edit, fullWidth: fullWidth) { revising = true }
-            .accessibilityIdentifier("plan-revise")
-        SecondaryButton("Start with Ask", icon: .ask, fullWidth: fullWidth) { answer(.approvePlan(.ask)) }
-            .accessibilityIdentifier("plan-approve-ask")
-        PrimaryButton("Start with Auto", icon: .auto, fullWidth: fullWidth) { answer(.approvePlan(.auto)) }
-            .accessibilityIdentifier("plan-approve-auto")
     }
 }

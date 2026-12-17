@@ -1,6 +1,7 @@
 import AftermathDesign
 import AftermathKit
 import SwiftUI
+import UIKit
 
 /// A thread's live transcript and its controls (spec §7.3, §7.4): composer, queue, Stop, inline
 /// approvals, subagent Stop.
@@ -11,6 +12,8 @@ struct ThreadScreen: View {
     let cardKey: String?
     @State private var model: ThreadModel
     @State private var toast: String?
+    /// The host's agents and models (`GetNewChatOptions`): the labels of the thread's agent and model.
+    @State private var options = ChatOptionsLoader()
 
     init(host: HostModel, threadId: String, cardKey: String? = nil, unsent: String? = nil, unsentError: String? = nil) {
         self.host = host
@@ -28,17 +31,18 @@ struct ThreadScreen: View {
                     if !model.loaded {
                         HStack { Spacer(); Spinner(tone: .running); Spacer() }.padding(.top, Theme.Space.s10)
                     } else if model.view.turns.isEmpty {
-                        EmptyState(icon: .chat, title: "No messages yet", message: "Write the first one below.")
+                        EmptyState(icon: .chat, title: "No messages yet")
                     }
                     ForEach(model.view.turns) { turn in
-                        TurnSection(turn: turn)
+                        TurnSection(turn: turn, last: turn.id == model.view.turns.last?.id, queueStopped: summary?.queuePaused != nil && summary?.queue.isEmpty == false)
                     }
                     if let error = model.error {
                         InlineNotice(text: error)
                     }
                     Color.clear.frame(height: Theme.hairline).id("bottom")
                 }
-                .padding(Theme.Space.s4)
+                .padding(.horizontal, Theme.Layout.screenEdge)
+                .padding(.vertical, Theme.Space.s4)
             }
             .defaultScrollAnchor(.bottom)
             .onChange(of: model.view.lastSeq) {
@@ -49,47 +53,74 @@ struct ThreadScreen: View {
             .accessibilityIdentifier("thread-screen")
         }
         .themedScreen()
-        .navigationTitle(host.thread(threadId)?.title ?? "Thread")
+        .navigationTitle(summary?.title ?? "Thread")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let cardKey {
-                ToolbarItem(placement: .principal) {
-                    VStack(spacing: 0) {
+            // The title, then "<project> · <agent>" (Calm 4).
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    if let cardKey {
                         Text(cardKey)
                             .font(Theme.Typeface.monoSmall)
                             .foregroundStyle(Theme.textMuted)
                             .accessibilityIdentifier("thread-card-key")
-                        Text(host.thread(threadId)?.title ?? "Thread")
-                            .font(Theme.Typeface.title)
-                            .foregroundStyle(Theme.text)
                     }
-                    .lineLimit(1)
+                    Text(summary?.title ?? "Thread")
+                        .font(Theme.Typeface.title)
+                        .foregroundStyle(Theme.text)
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(Theme.Typeface.sm)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
                 }
+                .lineLimit(1)
+                .accessibilityElement(children: .combine)
             }
         }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
-            ComposerBar(host: host, model: model)
+            ComposerBar(host: host, model: model, options: options.options, projectName: projectName)
         }
         .toast($toast)
         .environment(\.showToast) { toast = $0 }
         .environment(model)
         .environment(host)
-        .onAppear { model.follow(host.connection) }
+        .onAppear {
+            model.follow(host.connection)
+            if host.offersNewChat, options.options == nil { options.load(host) }
+        }
         .onDisappear { model.stop() }
+    }
+
+    private var summary: ThreadSummary? { host.thread(threadId) }
+
+    private var projectName: String? { host.projects.first { $0.id == summary?.projectId }?.name }
+
+    private var subtitle: String {
+        let agent = ThreadAgent(summary: summary, options: options.options, mode: nil).name
+        return [projectName, summary == nil ? nil : agent].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
 struct TurnSection: View {
     let turn: AftermathKit.TurnView
+    /// The thread's last turn: its finished answer gets the message actions.
+    var last = false
+    /// The queue waits after a stop: its line says "Stopped", so the turn doesn't say it again.
+    var queueStopped = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s2) {
+        VStack(alignment: .leading, spacing: Theme.Space.s3) {
             if !turn.userText.isEmpty || !turn.userAttachments.isEmpty {
                 UserBubble(turn: turn)
+                    .padding(.bottom, Theme.Space.s2)
             }
             ForEach(segmentParts(turn.parts), id: \.id) { segment in
                 SegmentView(segment: segment)
+            }
+            if last, turn.state != .running, let answer = lastText {
+                MessageActions(text: answer)
             }
             footer
         }
@@ -110,6 +141,8 @@ struct TurnSection: View {
             }
         case .failed:
             InlineNotice(text: turn.error ?? "The turn failed.", tone: .danger)
+        case .interrupted where last && queueStopped:
+            EmptyView()
         case .interrupted:
             // One quiet line, as a tool row (Calm `.trow`).
             HStack(spacing: Theme.Space.s3) {
@@ -121,6 +154,14 @@ struct TurnSection: View {
         case .completed:
             EmptyView()
         }
+    }
+
+    /// The agent's last words in this turn, for Copy and Share.
+    var lastText: String? {
+        for part in turn.parts.reversed() {
+            if case let .text(_, text, _) = part, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
+        }
+        return nil
     }
 
     var interruptedText: String {
@@ -302,7 +343,7 @@ struct ToolRow: View {
     var body: some View {
         Collapsible {
             HStack(spacing: Theme.Space.s2) {
-                CollapsibleTitle(icon: icon, text: summary, mono: tool.name == "Bash", tone: tool.isError ? .danger : nil)
+                CollapsibleTitle(icon: icon, text: summary, mono: summary.hasPrefix("$ "), tone: tool.isError ? .danger : nil)
                 Spacer(minLength: 0)
                 if tool.output == nil { Spinner(tone: .running) }
             }
@@ -332,6 +373,8 @@ struct ToolRow: View {
     /// The tool and what it acts on: `$ command`, a file's name, a pattern.
     var summary: String {
         let input = tool.input
+        // A command's own description ("Write the lane-drop e2e") reads better than the command.
+        if tool.name == "Bash", let d = input["description"]?.stringValue, !d.isEmpty { return d }
         if tool.name == "Bash", let c = input["command"]?.stringValue { return "$ \(c)" }
         if let path = input["file_path"]?.stringValue ?? input["path"]?.stringValue { return "\(tool.name) \((path as NSString).lastPathComponent)" }
         if let p = input["pattern"]?.stringValue { return "\(tool.name) \(p)" }
@@ -355,3 +398,31 @@ struct SubagentStopButton: View {
     }
 }
 
+
+/// Quiet actions under the agent's last answer (Calm 4): Copy, and More (Share). No Retry: the host
+/// has no call to run a turn again.
+struct MessageActions: View {
+    let text: String
+    @Environment(\.showToast) private var showToast
+
+    var body: some View {
+        HStack(spacing: 0) {
+            IconButton(.copy, label: "Copy", size: .md) {
+                UIPasteboard.general.string = text
+                showToast("Copied")
+            }
+            .accessibilityIdentifier("message-copy")
+            Menu {
+                ShareLink(item: text) { Text("Share") }
+            } label: {
+                Icon(.more)
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(minWidth: Theme.Size.touch, minHeight: Theme.Size.touch)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("More")
+            .accessibilityIdentifier("message-more")
+        }
+        .padding(.leading, -Theme.Space.s3)
+    }
+}
