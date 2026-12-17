@@ -223,14 +223,16 @@ public final class RelayByteStream: ByteStream, @unchecked Sendable {
         let task = session.webSocketTask(with: request)
         task.maximumMessageSize = 128 * 1024
         task.resume()
+        let started = Date()
         let inbox = RelayInbox(task: task)
         guard let signalling = await waitForReady(inbox, within: timeout) else {
             task.cancel(with: .goingAway, reason: nil)
             throw RelayError.notPaired
         }
-        if let paths, signalling, paths.shouldPunch(hostId) {
+        let budget = punchBudget(timeout: timeout, elapsed: Date().timeIntervalSince(started))
+        if let paths, signalling, budget > 0, paths.shouldPunch(hostId) {
             let send: @Sendable (String) async -> Bool = { text in (try? await task.send(.string(text))) != nil }
-            if let direct = await tryDirect(inbox: inbox, send: send, hostId: hostId, paths: paths) {
+            if let direct = await tryDirect(inbox: inbox, send: send, hostId: hostId, paths: paths, budget: budget) {
                 task.cancel(with: .normalClosure, reason: nil)
                 paths.record(hostId, direct: true)
                 return direct
@@ -238,6 +240,17 @@ public final class RelayByteStream: ByteStream, @unchecked Sendable {
         }
         paths?.record(hostId, direct: false)
         return RelayByteStream(task: task, inbox: inbox)
+    }
+
+    /// What the Noise handshake and the first exchange over the relay are left after a failed punch.
+    static let fallbackReserve: TimeInterval = 2.5
+
+    /// How long the punch may take within the caller's `timeout` (`elapsed` already spent on the
+    /// ticket and the room): at most `DirectPunch.timeout`, and never into `fallbackReserve`, so a
+    /// failed punch still leaves the relay session its time. Zero (no punch) under half a second.
+    static func punchBudget(timeout: TimeInterval, elapsed: TimeInterval) -> TimeInterval {
+        let budget = min(DirectPunch.timeout, timeout - elapsed - fallbackReserve)
+        return budget >= 0.5 ? budget : 0
     }
 
     /// The room's `ready` within `within`: whether it offers signalling; nil if it closed or took too long.
@@ -267,10 +280,10 @@ public final class RelayByteStream: ByteStream, @unchecked Sendable {
 
     /// The punch, through the room: our candidates out as a `signal`, the Mac's back, then UDP.
     /// Nothing crosses the session's binary path meanwhile, so the relay stays usable when it fails.
-    static func tryDirect(inbox: RelayInbox, send: @Sendable (String) async -> Bool, hostId: String, paths: RelayPaths) async -> DirectUDPStream? {
+    static func tryDirect(inbox: RelayInbox, send: @Sendable (String) async -> Bool, hostId: String, paths: RelayPaths, budget: TimeInterval = DirectPunch.timeout) async -> DirectUDPStream? {
         let started = Date()
         guard let punch = try? await DirectPunch.open() else { return nil }
-        let left = { DirectPunch.timeout - Date().timeIntervalSince(started) }
+        let left = { budget - Date().timeIntervalSince(started) }
         guard let body = try? JSONSerialization.data(withJSONObject: ["t": "signal", "d": punch.deviceSignal]), let text = String(data: body, encoding: .utf8),
               await send(text)
         else {
@@ -324,7 +337,13 @@ public struct RelayAwareDialer: StreamDialer {
     }
 
     public func connect(host: String, port: UInt16, timeout: TimeInterval) async throws -> ByteStream {
-        guard host.lowercased() == RelayRoute.host else { return try await base.connect(host: host, port: port, timeout: timeout) }
-        return try await RelayByteStream.connect(hostId: hostId, tickets: tickets, timeout: timeout, paths: paths)
+        try await connect(host: host, port: port, timeout: timeout, longLived: false)
+    }
+
+    /// Only the long-lived RPC socket tries the direct path (AFT-551 review): a one-shot request's
+    /// relay session goes straight to the relay, within its own budget.
+    public func connect(host: String, port: UInt16, timeout: TimeInterval, longLived: Bool) async throws -> ByteStream {
+        guard host.lowercased() == RelayRoute.host else { return try await base.connect(host: host, port: port, timeout: timeout, longLived: longLived) }
+        return try await RelayByteStream.connect(hostId: hostId, tickets: tickets, timeout: timeout, paths: longLived ? paths : nil)
     }
 }

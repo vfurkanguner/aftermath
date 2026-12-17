@@ -129,6 +129,31 @@ final class DirectPathTests: XCTestCase {
         XCTAssertEqual(sent.all, [Data([9, 9])])
     }
 
+    /// AFT-551 review: a failed punch never eats the relay's time. A hello's 4 s (after about 1.5 s of
+    /// ticket and room) leaves no room for a punch; the RPC socket's 8 s does, and the punch stops
+    /// with `fallbackReserve` left for Noise and the first exchange over the relay.
+    func testThePunchOnlySpendsWhatTheCallerCanSpare() {
+        XCTAssertEqual(RelayByteStream.punchBudget(timeout: 4, elapsed: 1.5), 0)
+        XCTAssertEqual(RelayByteStream.punchBudget(timeout: 8, elapsed: 1.5), DirectPunch.timeout)
+        let tight = RelayByteStream.punchBudget(timeout: 8, elapsed: 4)
+        XCTAssertEqual(tight, 8 - 4 - RelayByteStream.fallbackReserve, accuracy: 0.001)
+        XCTAssertLessThanOrEqual(4 + tight + RelayByteStream.fallbackReserve, 8)
+        XCTAssertEqual(RelayByteStream.punchBudget(timeout: 8, elapsed: 7), 0)
+    }
+
+    /// Only the long-lived RPC socket asks its dialer for a session worth punching; `/hello` and
+    /// the other one-shot requests never do (they would spend their budget on it).
+    func testOnlyTheRpcSocketAsksForADirectPath() async throws {
+        let dialer = RecordingDialer()
+        let transport = NoiseHostTransport(dialer: dialer, hostId: "host-direct-0001", s: Curve25519.KeyAgreement.PrivateKey(), rs: Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation)
+        let url = URL(string: "http://\(RelayRoute.route)/hello")!
+        _ = try? await transport.get(url, timeout: 1)
+        let socket = transport.webSocket(URL(string: "ws://\(RelayRoute.route)/rpc")!, headers: [:], timeout: 1)
+        _ = try? await socket.receive()
+        socket.close()
+        XCTAssertEqual(dialer.calls, [false, true])
+    }
+
     func testNoiseIKRunsEndToEndOverTheDirectPath() async throws {
         let (device, host) = try await punchedPair()
         let hostKey = Curve25519.KeyAgreement.PrivateKey()
@@ -182,4 +207,20 @@ private final class SentBox: @unchecked Sendable {
     private var items: [Data] = []
     var all: [Data] { lock.withLock { items } }
     func append(_ d: Data) { lock.withLock { items.append(d) } }
+}
+
+/// Records whether each dial asked for a long-lived session, then refuses it.
+private final class RecordingDialer: StreamDialer, @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: [Bool] = []
+    var calls: [Bool] { lock.withLock { seen } }
+
+    func connect(host: String, port: UInt16, timeout: TimeInterval) async throws -> ByteStream {
+        try await connect(host: host, port: port, timeout: timeout, longLived: false)
+    }
+
+    func connect(host _: String, port _: UInt16, timeout _: TimeInterval, longLived: Bool) async throws -> ByteStream {
+        lock.withLock { seen.append(longLived) }
+        throw StreamError.closed
+    }
 }

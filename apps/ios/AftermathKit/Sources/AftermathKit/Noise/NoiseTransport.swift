@@ -4,6 +4,15 @@ import Foundation
 /// Opens a plain byte stream to `host:port`: TCP in the app, an in-memory host in tests.
 public protocol StreamDialer: Sendable {
     func connect(host: String, port: UInt16, timeout: TimeInterval) async throws -> ByteStream
+    /// AFT-551: `longLived` marks the RPC socket, the one session worth a direct-path attempt; a
+    /// one-shot request (`/hello`, `/noise-key`, a file) never spends its budget on a punch.
+    func connect(host: String, port: UInt16, timeout: TimeInterval, longLived: Bool) async throws -> ByteStream
+}
+
+public extension StreamDialer {
+    func connect(host: String, port: UInt16, timeout: TimeInterval, longLived _: Bool) async throws -> ByteStream {
+        try await connect(host: host, port: port, timeout: timeout)
+    }
 }
 
 public struct TCPDialer: StreamDialer {
@@ -32,9 +41,9 @@ public struct NoiseHostTransport: HostTransport {
         self.rs = rs
     }
 
-    func open(_ url: URL, timeout: TimeInterval) async throws -> ByteStream {
+    func open(_ url: URL, timeout: TimeInterval, longLived: Bool = false) async throws -> ByteStream {
         guard let host = url.host, let port = url.port, let p = UInt16(exactly: port) else { throw StreamHTTPError.malformed }
-        let tcp = try await dialer.connect(host: host, port: p, timeout: timeout)
+        let tcp = try await dialer.connect(host: host, port: p, timeout: timeout, longLived: longLived)
         return try await NoiseStream.initiate(tcp, prologue: Noise.prologue(hostId: hostId), s: s, rs: rs, timeout: min(timeout, Self.handshakeTimeout))
     }
 
@@ -58,7 +67,7 @@ public struct NoiseHostTransport: HostTransport {
     }
 
     public func webSocket(_ url: URL, headers: [String: String], timeout: TimeInterval) -> TextSocket {
-        StreamWebSocket(url: url, headers: headers, timeout: timeout) { try await open(url, timeout: timeout) }
+        StreamWebSocket(url: url, headers: headers, timeout: timeout) { try await open(url, timeout: timeout, longLived: true) }
     }
 }
 
