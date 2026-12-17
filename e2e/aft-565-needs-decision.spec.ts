@@ -63,6 +63,11 @@ test("aft-565-ask-owner-waits-in-needs-you-with-the-question-and-no-review", asy
 
   // The agent asked: the card waits in In progress with the question, no review run, no round.
   await waitBadge(e, "askowner export format", "needs-decision");
+  // The card itself says so, with the attention mark and the question on hover.
+  const badge = card(e.page, "askowner export format").getByTestId("card-badge");
+  await expect(badge).toHaveText("Needs your decision");
+  await expect(badge).toHaveAttribute("title", QUESTION);
+  await expect(badge.getByTestId("card-attention-icon")).toHaveCount(1);
   const d = await pipelineDetail(e, c.id);
   expect(d.card.column).toBe("in_progress");
   expect(d.autoRounds).toBe(0);
