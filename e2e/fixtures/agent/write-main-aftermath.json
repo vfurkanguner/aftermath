@@ -4,7 +4,8 @@
       "type": "tool",
       "name": "Write",
       "input": { "file_path": "{{saved.mainCheckout}}/.aftermath/outside.txt", "content": "x" },
-      "output": "Wrote {{saved.mainCheckout}}/.aftermath/outside.txt"
+      "output": "Wrote {{saved.mainCheckout}}/.aftermath/outside.txt",
+      "apply": [{ "op": "write", "path": "{{saved.mainCheckout}}/.aftermath/outside.txt", "text": "x" }]
     },
     { "type": "text", "text": "Finished." }
   ]

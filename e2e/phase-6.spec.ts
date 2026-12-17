@@ -733,7 +733,7 @@ test("concurrency-queues-fourth", async () => {
 
 test("approval-holds-slot", async () => {
   test.setTimeout(TEST_MS);
-  const { page, projectId } = await setup();
+  const { launched, page, repo: r, projectId } = await setup();
   await setMaxRunning(page, 1);
   await rpcCard(page, projectId, "hang y");
   await rpcCard(page, projectId, "write-main-aftermath x");
@@ -755,11 +755,24 @@ test("approval-holds-slot", async () => {
   const heldMs = Date.now() - holdStart;
   await screenshot(page, "approval-holds-slot", "held");
 
-  const xThread = (await cardDetail(page, xId)).card.threadId!;
+  const xDetail = await cardDetail(page, xId);
+  const xThread = xDetail.card.threadId!;
+  // AFT-584: the card's worktree is outside the repo, and its write into the main checkout's
+  // `.aftermath/` is still asked (outside its cwd), naming that exact path.
+  const xWorktree = xDetail.worktree!.path;
+  const xKey = (xDetail.card as { key?: string }).key!.toLowerCase();
+  expect(xWorktree).toBe(worktreePath(launched.dataDir, r, `${xKey}-write-main-aftermath-x`));
+  expect(xWorktree.startsWith(`${realPath(r)}/`), "the card worktree is outside the repo").toBe(false);
+  const outsideFile = join(realPath(r), ".aftermath/outside.txt");
+  const xAsk = (await approvalRequests(page, xThread)).at(-1)!;
+  expect(xAsk.reason).toBe("outside-cwd");
+  expect(String(xAsk.path)).toBe(outsideFile);
+  expect(existsSync(outsideFile), "nothing written before the approval").toBe(false);
   const chat = panelOf(page, xThread);
   await expect(chat.getByTestId("approval-approve")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await chat.getByTestId("approval-approve").click();
   await waitColumn(page, "write-main-aftermath x", "review");
+  expect(existsSync(outsideFile), "the approved write landed in the main checkout's .aftermath/").toBe(true);
   const reviewAt = Date.now();
   await expect
     .poll(async () => ["starting", "running"].includes(await badgeOf(page, "hang y")), { timeout: PROMOTE_MS + PROMOTE_SLACK_MS })
@@ -1462,8 +1475,10 @@ test("gate-media-terminal-in-worktree", async () => {
   // AFT-584: the worktree is outside the repo, so the fixture names the main checkout's `.aftermath/`.
   expect(String(aAsk.path)).toBe(join(realPath(r), ".aftermath/outside.txt"));
   await screenshot(page, "gate-media-terminal-in-worktree", "worktree-asks");
+  expect(wtA.startsWith(`${realPath(r)}/`), "the card worktree is outside the repo").toBe(false);
   await aChat.getByTestId("approval-approve").click();
   await waitColumn(page, "card-write target", "review");
+  expect(existsSync(join(realPath(r), ".aftermath/outside.txt")), "the approved write landed in the main checkout's .aftermath/").toBe(true);
 
   // A root thread writing into `.aftermath/` is asked; denied, nothing is written.
   await page.getByTestId("new-chat").click();
@@ -1642,6 +1657,10 @@ test("auto-allow-folder", async () => {
   await lastCard().getByTestId("approval-deny").click();
   await expect(lastCard().getByTestId("approval-decision")).toHaveText("Denied", { timeout: UI_TIMEOUT_MS });
   await expect.poll(() => endedTurns(page, threadId), { timeout: RUN_DONE_MS }).toBe(3);
+  // AFT-584: the card's worktree is outside the repo; the denied write left the main checkout's `.aftermath/` alone.
+  const worktree = (await cardDetail(page, id)).worktree!.path;
+  expect(worktree.startsWith(`${root}/`), "the card worktree is outside the repo").toBe(false);
+  expect(existsSync(join(root, ".aftermath/outside.txt")), "the denied write was not made").toBe(false);
 
   // 5. Board settings list the folder; removing it empties the list.
   await boardTabs(page).first().click();
