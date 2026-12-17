@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { MergeState, SandboxSkips } from "@aftermath/contracts";
+import type { MergeState, SandboxPolicy, SandboxSkips } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect } from "vite-plus/test";
 import { gitTest as test } from "../test-support/git-test.js";
@@ -11,6 +11,7 @@ import type { GitRefMoveRow } from "../db/git-ref-moves.js";
 import type { RefMove, RefMoveLog } from "../git/sync.js";
 import { mergeTargetIntoCard, mergeTree } from "../git/merge.js";
 import { changedFiles, harnessGit } from "../git/worktree.js";
+import { downloadAttemptLine } from "./harness-failures.js";
 import type { HarnessFailure } from "./harness-write.js";
 import type { CheckOutcome } from "./merge-checks.js";
 import { CONFIG_CHANGED_REASON, DEPS_STEP_LABEL, prepareDependencies } from "./merge-deps.js";
@@ -1222,8 +1223,8 @@ test("resolveChecks: the affected-unit-tests entry becomes each touched package 
     ),
   ).toEqual([
     { label: "make lint", dir: "", command: "make lint" },
-    { label: "unit tests: apps/web", dir: "apps/web", command: "npx vp test --run --passWithNoTests" },
-    { label: "unit tests: packages/server", dir: "packages/server", command: "npx vp test --run --passWithNoTests" },
+    { label: "unit tests: apps/web", dir: "apps/web", command: "../../node_modules/.bin/vp test --run --passWithNoTests" },
+    { label: "unit tests: packages/server", dir: "packages/server", command: "../../node_modules/.bin/vp test --run --passWithNoTests" },
   ]);
 });
 
@@ -1392,6 +1393,40 @@ test("a network blip is transient: the card waits (the sync cycle tries again), 
   expect(await run(deps, f.card.id)).toEqual({ kind: "waiting", reason });
   expect(recorded).toEqual([]);
   expect(f.sentBack).toEqual([]);
+});
+
+// AFT-580: the owner's report: `npm error ENOTFOUND` from `npx vp` in the network-less sandbox.
+test("AFT-580: a sandboxed check whose name lookup fails tried to download something: the owner's at once, never retried as transient", async () => {
+  const f = fixture();
+  await approve(f);
+  const recorded: HarnessFailure[] = [];
+  const tail = "npm error code ENOTFOUND\nnpm error network request to https://registry.npmjs.org/vp failed, reason: getaddrinfo ENOTFOUND registry.npmjs.org";
+  const deps = depsOf(f, {
+    checks: ["npx vp test run"],
+    sandbox: () => Effect.succeed({} as SandboxPolicy),
+    check: () => ({ kind: "failed", exitCode: 1, tail, timedOut: false }),
+    harnessFailure: (_id, failure) =>
+      Effect.sync(() => {
+        recorded.push(failure);
+        return { stopped: false, harnessCardId: null, message: "" };
+      }),
+  });
+  const reason = "npx vp test run: the merge check tried to download something: npx vp test run (npm error code ENOTFOUND)";
+  expect(await run(deps, f.card.id)).toEqual({ kind: "failed", reason });
+  expect(f.states.at(-1)).toEqual({ state: "failed", reason });
+  expect(f.card.mergeState).toBe("failed");
+  expect(recorded).toEqual([]);
+  expect(f.sentBack).toEqual([]);
+  expect(f.checkRuns.filter((c) => c.startsWith("main: "))).toEqual([]);
+  expect(headOf(f.root)).toBe(f.base);
+
+  // EAI_AGAIN and "network is unreachable" too; a reset connection stays transient.
+  const failure = (t: string) => ({ label: "x", exitCode: 1, tail: t, timedOut: false });
+  expect(downloadAttemptLine(failure("getaddrinfo EAI_AGAIN registry.yarnpkg.com"))).toBe("getaddrinfo EAI_AGAIN registry.yarnpkg.com");
+  expect(downloadAttemptLine(failure("connect ENETUNREACH 1.2.3.4:443 - Network is unreachable"))).not.toBeNull();
+  expect(downloadAttemptLine(failure("Error: read ECONNRESET"))).toBeNull();
+  // The tests ran and failed (a test of the card's resolves a host): the card's.
+  expect(downloadAttemptLine(failure("getaddrinfo ENOTFOUND api.example.com\n Tests  1 failed | 3 passed"))).toBeNull();
 });
 
 // ---------------------------------------------------------------------------------------------

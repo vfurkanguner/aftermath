@@ -1,4 +1,4 @@
-import { MERGE_CHECKS_KEY_PREFIX, MERGE_PAUSED_KEY_PREFIX, type ProjectPackageManager } from "@aftermath/contracts";
+import { MERGE_CHECKS_KEY_PREFIX, MERGE_PAUSED_KEY_PREFIX, type ProjectPackageManager, type ProjectProfile } from "@aftermath/contracts";
 import { Cause, type Context, Effect, Option, Scope, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import type { ChatServiceShape } from "../chat/chat-service.js";
@@ -176,6 +176,13 @@ export const startMergeQueue = (
           Effect.map((s) => s.profile.packageManager),
           withDb,
           orElse<ProjectPackageManager>("pnpm"),
+        ),
+      // AFT-580: `affected-unit-tests` follows the profile (never Aftermath's `npx vp test`).
+      profile: (projectId) =>
+        projectProfileState(projectId).pipe(
+          Effect.map((s): ProjectProfile | null => s.profile),
+          withDb,
+          orElse<ProjectProfile | null>(null),
         ),
       checkSkipped: (cardId, note) => CardActivity.add(cardId, note).pipe(withDb, Effect.asVoid, orElse<void>(undefined)),
       sandbox: (projectId, cwd) => chat.harnessSandbox(projectId, cwd),
