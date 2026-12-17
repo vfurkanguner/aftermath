@@ -14,6 +14,9 @@ struct ThreadScreen: View {
     @State private var toast: String?
     /// The host's agents and models (`GetNewChatOptions`): the labels of the thread's agent and model.
     @State private var options = ChatOptionsLoader()
+    /// Voice mode covers the screen (a full-screen cover fires onDisappear): the thread stays
+    /// followed meanwhile, or its answer would never arrive to be spoken.
+    @State private var voiceOpen = false
 
     init(host: HostModel, threadId: String, cardKey: String? = nil, unsent: String? = nil, unsentError: String? = nil) {
         self.host = host
@@ -80,7 +83,7 @@ struct ThreadScreen: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
-            ComposerBar(host: host, model: model, options: options.options, projectName: projectName)
+            ComposerBar(host: host, model: model, options: options.options, projectName: projectName, voiceOpen: $voiceOpen)
         }
         .toast($toast)
         .environment(\.showToast) { toast = $0 }
@@ -90,7 +93,10 @@ struct ThreadScreen: View {
             model.follow(host.connection)
             if host.offersNewChat, options.options == nil { options.load(host) }
         }
-        .onDisappear { model.stop() }
+        .onDisappear {
+            guard !voiceOpen else { return }
+            model.stop()
+        }
     }
 
     private var summary: ThreadSummary? { host.thread(threadId) }

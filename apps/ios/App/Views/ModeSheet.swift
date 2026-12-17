@@ -15,17 +15,27 @@ struct ThreadAgent: Equatable {
     let model: String?
     /// nil: a host that doesn't send the thread's mode (the chip shows the model only, no sheet).
     let mode: ChatMode?
+    /// The modes this phone may pick: all for the host's owner; Ask only for a paired account that
+    /// isn't (the host refuses it any mode that skips asking: `OwnerOnlySetting`).
+    let offered: [ChatMode]
 
-    init(summary: ThreadSummary?, options: NewChatOptions?, mode: ChatMode?) {
+    init(summary: ThreadSummary?, options: NewChatOptions?, mode: ChatMode?, owner: Bool = true) {
         let agent = summary?.agent.flatMap { options?.agent($0) }
         name = agent?.label ?? AgentName.from(model: summary?.model)
         let id = summary?.model
         model = id.map { m in agent?.models.first { $0.id == m }?.label ?? options?.agents.lazy.flatMap(\.models).first { $0.id == m }?.label ?? m }
         self.mode = mode
+        offered = owner ? Self.modes : [.ask]
     }
 
-    /// The modes the sheet lists: the contract's `PermissionMode`, in the design's order.
+    /// The modes of the contract's `PermissionMode`, in the design's order.
     static let modes: [ChatMode] = [.ask, .auto, .plan]
+
+    /// The sheet's list: what may be picked, and the current mode.
+    var listed: [ChatMode] { Self.modes.filter { offered.contains($0) || $0 == mode } }
+
+    /// Whether the chip opens the sheet: a mode is known and another one may be picked.
+    var canChange: Bool { mode != nil && offered.contains { $0 != mode } }
 }
 
 /// The composer's one chip (Calm 4b): the mode's icon and name, the model muted, a chevron that
@@ -35,13 +45,13 @@ struct ModeChip: View {
     let open: () -> Void
 
     var body: some View {
-        if agent.mode != nil {
+        if agent.canChange {
             Button(action: open) { label }
                 .buttonStyle(.plain)
                 .accessibilityLabel(accessibilityText)
                 .accessibilityHint("Changes the mode")
                 .accessibilityIdentifier("composer-mode")
-        } else if agent.model != nil {
+        } else if agent.mode != nil || agent.model != nil {
             label
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(accessibilityText)
@@ -61,7 +71,7 @@ struct ModeChip: View {
             if let model = agent.model {
                 Text(model).foregroundStyle(Theme.textSecondary).truncationMode(.tail)
             }
-            if agent.mode != nil {
+            if agent.canChange {
                 Icon(.chevronDown, size: .sm).foregroundStyle(Theme.textTertiary)
             }
         }
@@ -112,7 +122,7 @@ struct ModeSheet: View {
                 VStack(alignment: .leading, spacing: Theme.Space.s3) {
                     SectionHeader("Mode")
                     VStack(spacing: 0) {
-                        ForEach(Array(ThreadAgent.modes.enumerated()), id: \.element) { i, mode in
+                        ForEach(Array(agent.listed.enumerated()), id: \.element) { i, mode in
                             if i > 0 { RowDivider() }
                             modeRow(mode)
                         }

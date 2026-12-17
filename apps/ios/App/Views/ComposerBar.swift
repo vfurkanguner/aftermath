@@ -13,11 +13,16 @@ struct ComposerBar: View {
     let model: ThreadModel
     let options: NewChatOptions?
     let projectName: String?
+    /// Voice mode is open (ThreadScreen keeps following the thread while it is).
+    @Binding var voiceOpen: Bool
     @FocusState private var focused: Bool
     @State private var showMode = false
-    @State private var showVoice = false
     /// The mode just picked, shown until the host's thread reports it.
     @State private var pickedMode: ChatMode?
+    /// Mode calls on their way, and the latest one's number: only its failure undoes the pick.
+    @State private var modeCalls = 0
+    @State private var latestModeCall = 0
+    @State private var dictationTask: Task<Void, Never>?
     @State private var dictation: SpeechListener?
     /// The draft when dictation started: heard words go after it.
     @State private var dictationBase = ""
@@ -25,7 +30,7 @@ struct ComposerBar: View {
 
     var summary: ThreadSummary? { host.thread(model.threadId) }
 
-    var agent: ThreadAgent { ThreadAgent(summary: summary, options: options, mode: pickedMode ?? summary?.permissionMode) }
+    var agent: ThreadAgent { ThreadAgent(summary: summary, options: options, mode: pickedMode ?? summary?.permissionMode, owner: host.paired.owner) }
 
     /// AFT-539: the desktop composer's suggested next message (`composerSuggestion`), offered while
     /// the input is empty; the owner's first keystroke hides it.
@@ -95,11 +100,12 @@ struct ComposerBar: View {
         .sheet(isPresented: $showMode) {
             ModeSheet(agent: agent) { setMode($0) }
         }
-        .fullScreenCover(isPresented: $showVoice) {
+        .fullScreenCover(isPresented: $voiceOpen) {
             VoiceView(host: host, model: model, agentName: agent.name, projectName: projectName)
         }
         .onChange(of: summary?.permissionMode) {
-            if summary?.permissionMode == pickedMode { pickedMode = nil }
+            // The host's mode arrived: it is the truth once it is the one picked, or nothing is pending.
+            if summary?.permissionMode == pickedMode || modeCalls == 0 { pickedMode = nil }
         }
         .onChange(of: dictation?.text) {
             guard let heard = dictation?.text, !heard.isEmpty else { return }
@@ -155,7 +161,7 @@ struct ComposerBar: View {
             // Idle and empty: Send becomes the voice button (Calm 4c).
             ComposerSendCircle(icon: .waveform, label: "Voice") {
                 stopDictation()
-                showVoice = true
+                voiceOpen = true
             }
             .accessibilityIdentifier("composer-voice")
         } else {
@@ -184,8 +190,11 @@ struct ComposerBar: View {
     }
 
     private func startDictation() {
-        Task {
-            guard await VoiceSupport.authorize() else {
+        dictationTask?.cancel()
+        dictationTask = Task {
+            let allowed = await VoiceSupport.authorize()
+            guard !Task.isCancelled else { return }
+            guard allowed else {
                 showToast(VoiceSupport.deniedText)
                 return
             }
@@ -198,19 +207,28 @@ struct ComposerBar: View {
     }
 
     private func stopDictation() {
+        dictationTask?.cancel()
+        dictationTask = nil
         dictation?.stop()
     }
 
     private func setMode(_ mode: ChatMode) {
         guard mode != (pickedMode ?? summary?.permissionMode) else { return }
         pickedMode = mode
+        latestModeCall += 1
+        let call = latestModeCall
+        modeCalls += 1
         let connection = host.connection
         let id = model.threadId
         Task {
             do {
                 try await connection.perform(.setMode(threadId: id, mode: mode))
+                modeCalls -= 1
+                // Its thread may already show it (no change left to clear the pick on).
+                if modeCalls == 0, summary?.permissionMode == pickedMode { pickedMode = nil }
             } catch {
-                pickedMode = nil
+                modeCalls -= 1
+                if call == latestModeCall { pickedMode = nil }
                 showToast(ThreadModel.words(error))
             }
         }

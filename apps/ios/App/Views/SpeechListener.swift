@@ -1,10 +1,12 @@
 import AVFoundation
 import Observation
+import os
 import Speech
 
 /// Voice on the phone (Calm card 4c): Apple Speech turns what the owner says into a message's
-/// words, sent as a normal message; `AVSpeechSynthesizer` reads the agent's answer back. Nothing
-/// leaves the phone except the text that is sent, as typed text would.
+/// words, sent as a normal message; `AVSpeechSynthesizer` reads the agent's answer back. Audio is
+/// recognised on the phone when its recognizer supports that (`requiresOnDeviceRecognition`);
+/// otherwise Apple's speech service hears it, as with the keyboard's own dictation.
 enum VoiceSupport {
     /// The capability flag: off hides the composer's voice button and mic (dictation).
     static let enabled = true
@@ -24,6 +26,31 @@ enum VoiceSupport {
     }
 
     static let deniedText = "Allow the microphone and speech recognition for Aftermath in iOS Settings."
+
+    static let log = Logger(subsystem: "ai.aftermath.ios", category: "voice")
+
+    /// Gives the audio session back (other apps' audio resumes). While I/O still drains the
+    /// session is busy: it is tried again shortly, unless `stillFree` says someone took it since.
+    @MainActor static func releaseAudio(stillFree: @escaping @MainActor () -> Bool = { true }, retries: Int = 3) {
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        } catch let error as NSError where error.code == AVAudioSession.ErrorCode.isBusy.rawValue && retries > 0 {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(300))
+                if stillFree() { releaseAudio(stillFree: stillFree, retries: retries - 1) }
+            }
+        } catch {
+            log.error("audio session not released: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+}
+
+/// How a recognition run ended on its own (not by `stop()`).
+enum SpeechEnd: Equatable {
+    /// Final words, or a pause the recognizer gave up on (no speech): hear again.
+    case finished
+    /// A real error, also in `failure`.
+    case failed
 }
 
 /// Live dictation: the words heard so far, the voice's level (0…1) and when the words last
@@ -36,6 +63,8 @@ final class SpeechListener {
     private(set) var listening = false
     private(set) var lastChange = Date()
     private(set) var failure: String?
+    /// Called once when a run ends on its own (an error, a final result, a timeout).
+    @ObservationIgnored var onEnd: ((SpeechEnd) -> Void)?
 
     @ObservationIgnored private let engine = AVAudioEngine()
     @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -44,9 +73,13 @@ final class SpeechListener {
     /// Bumped by every start and stop, so a cancelled task's late answer can't touch the next one.
     @ObservationIgnored private var generation = 0
 
+    /// Speech's "no speech detected" (kAFAssistantErrorDomain 1110) and "retry" (203): a pause,
+    /// not a failure.
+    private static let quietCodes: Set<Int> = [203, 1110]
+
     /// Starts hearing; `text` starts empty.
     func start() {
-        stop()
+        stop(release: false)
         generation += 1
         let run = generation
         failure = nil
@@ -61,6 +94,7 @@ final class SpeechListener {
             try session.setActive(true, options: .notifyOthersOnDeactivation)
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
+            request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
             self.request = request
             let input = engine.inputNode
             input.removeTap(onBus: 0)
@@ -72,13 +106,22 @@ final class SpeechListener {
             try engine.start()
             listening = true
             lastChange = Date()
-            task = recognizer.recognitionTask(with: request, resultHandler: Self.results { [weak self] words, done in
+            task = recognizer.recognitionTask(with: request, resultHandler: Self.results { [weak self] words, done, error in
                 guard let self, self.generation == run else { return }
                 if let words, words != self.text {
                     self.text = words
                     self.lastChange = Date()
                 }
-                if done { self.stopAudio() }
+                guard done else { return }
+                self.generation += 1
+                self.task = nil
+                self.stopAudio(release: false)
+                if let error, !Self.quietCodes.contains(error.code) {
+                    self.failure = error.localizedDescription
+                    self.onEnd?(.failed)
+                } else {
+                    self.onEnd?(.finished)
+                }
             })
         } catch {
             failure = error.localizedDescription
@@ -86,21 +129,30 @@ final class SpeechListener {
         }
     }
 
-    /// Stops hearing, keeping the words.
-    func stop() {
+    /// Stops hearing, keeping the words. `release` gives the audio session back (dictation);
+    /// voice mode keeps it between turns and releases it when it closes.
+    func stop(release: Bool = true) {
         generation += 1
         task?.cancel()
         task = nil
-        stopAudio()
+        stopAudio(release: release)
     }
 
-    private func stopAudio() {
+    private func stopAudio(release: Bool) {
+        let wasRunning = engine.isRunning || request != nil
         if engine.isRunning { engine.stop() }
         engine.inputNode.removeTap(onBus: 0)
         request?.endAudio()
         request = nil
         listening = false
         level = 0
+        if release, wasRunning {
+            let run = generation
+            VoiceSupport.releaseAudio { [weak self] in
+                guard let self else { return true }
+                return self.generation == run && !self.listening
+            }
+        }
     }
 
     // Built outside the main actor: Speech and the audio engine call these on their own threads.
@@ -113,11 +165,12 @@ final class SpeechListener {
         }
     }
 
-    private nonisolated static func results(_ apply: @escaping @MainActor (String?, Bool) -> Void) -> (SFSpeechRecognitionResult?, Error?) -> Void {
+    private nonisolated static func results(_ apply: @escaping @MainActor (String?, Bool, NSError?) -> Void) -> (SFSpeechRecognitionResult?, Error?) -> Void {
         { result, error in
             let words = result?.bestTranscription.formattedString
             let done = error != nil || (result?.isFinal ?? false)
-            Task { @MainActor in apply(words, done) }
+            let failure = error as NSError?
+            Task { @MainActor in apply(words, done, failure) }
         }
     }
 
@@ -149,8 +202,13 @@ final class AnswerSpeaker: NSObject, AVSpeechSynthesizerDelegate {
         stop()
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { then(); return }
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-        try? AVAudioSession.sharedInstance().setActive(true)
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch {
+            // The synthesizer still speaks on the session as it is.
+            VoiceSupport.log.error("audio session not set for speech: \(error.localizedDescription, privacy: .public)")
+        }
         finished = then
         speaking = true
         synth.speak(AVSpeechUtterance(string: words))

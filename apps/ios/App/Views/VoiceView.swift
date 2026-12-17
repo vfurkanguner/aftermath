@@ -111,11 +111,7 @@ struct VoiceView: View {
         .onChange(of: answerDone) { if answerDone { speakAnswer() } }
         // A send that failed: the words went nowhere, so listen again (the error shows on return).
         .onChange(of: model.actionError) { if model.actionError != nil, phase == .answering, answerTurn == nil { listen() } }
-        .onDisappear {
-            listener.stop()
-            speaker.stop()
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        }
+        .onDisappear { release() }
     }
 
     private var topBar: some View {
@@ -182,7 +178,23 @@ struct VoiceView: View {
             denied = true
             return
         }
+        guard !Task.isCancelled else { return }
+        listener.onEnd = { ended in heardEnd(ended) }
         listen()
+    }
+
+    /// The recognizer stopped on its own (final words, a timeout, an error): send what was heard;
+    /// with nothing heard, hear again; on an error, show it and wait muted (unmute tries again).
+    private func heardEnd(_ ended: SpeechEnd) {
+        guard phase == .listening, !muted else { return }
+        let heard = listener.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !heard.isEmpty {
+            send(heard)
+        } else if ended == .failed {
+            muted = true
+        } else {
+            listener.start()
+        }
     }
 
     private func listen() {
@@ -197,6 +209,7 @@ struct VoiceView: View {
         while !Task.isCancelled, phase == .listening {
             try? await Task.sleep(for: .milliseconds(250))
             let heard = listener.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !listener.listening { continue }
             if !heard.isEmpty, !muted, Date().timeIntervalSince(listener.lastChange) >= Self.pause {
                 send(heard)
                 return
@@ -205,7 +218,7 @@ struct VoiceView: View {
     }
 
     private func send(_ heard: String) {
-        listener.stop()
+        listener.stop(release: false)
         sentAt = model.view.turns.count
         model.draft = heard
         model.send(on: host.connection, summary: host.thread(model.threadId))
@@ -221,14 +234,21 @@ struct VoiceView: View {
     private func toggleMute() {
         muted.toggle()
         guard phase == .listening else { return }
-        if muted { listener.stop() } else { listener.start() }
+        if muted { listener.stop(release: false) } else { listener.start() }
+    }
+
+    /// Stops hearing and speaking, then gives the audio session back.
+    private func release() {
+        listener.onEnd = nil
+        listener.stop(release: false)
+        speaker.stop()
+        VoiceSupport.releaseAudio { !listener.listening && !speaker.speaking }
     }
 
     /// Leaves voice mode; `keep` puts words heard but not sent into the composer.
     private func end(keep: Bool) {
         let heard = listener.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        listener.stop()
-        speaker.stop()
+        release()
         if keep, phase == .listening, !heard.isEmpty, model.draft.isEmpty { model.draft = heard }
         dismiss()
     }
