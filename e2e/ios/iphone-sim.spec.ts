@@ -594,8 +594,10 @@ test("ios-sim-attach-pdf", async () => {
   await phone.passed();
 
   type MadeThread = { id: string; title: string };
-  const made = ((await workspace(a.page)).projects.flatMap((p) => p.threads) as unknown as MadeThread[]).find((x) => asTyped(x.title) === ATTACH_TEXT);
-  expect(made, "the phone's new chat is in the host's workspace").toBeDefined();
+  // Case aside: the keyboard capitalises the first word and may autocorrect "pdf" to "PDF".
+  const titles = ((await workspace(a.page)).projects.flatMap((p) => p.threads) as unknown as MadeThread[]);
+  const made = titles.find((x) => typeof x.title === "string" && x.title.trim().toLowerCase() === ATTACH_TEXT);
+  expect(made, `the phone's new chat is in the host's workspace; its titles: ${JSON.stringify(titles.map((x) => x.title))}`).toBeDefined();
   const userMessages = storedEvents(a.dataDir, made!.id).filter((e) => e.type === "user-message");
   expect(userMessages).toHaveLength(1);
   expect(userMessages[0]!.body.attachments).toEqual([
