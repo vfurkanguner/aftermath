@@ -17,6 +17,7 @@ import {
   closeMergedRefusedCopy,
   KanbanEngine,
   kanbanEngineLayer,
+  landMergedWrite,
   MERGE_TO_DONE_REFUSED_COPY,
 } from "./engine.js";
 import { GOAL_MOVE_REFUSED } from "./goals.js";
@@ -285,6 +286,20 @@ describe("AFT-561: a card stuck in Merge can be taken out from the owner's chat"
         const now = yield* card();
         expect(now.column).toBe("backlog");
         expect(now.mergeState === null || !["queued", "merging", "waiting"].includes(now.mergeState)).toBe(true);
+      }),
+    );
+  });
+});
+
+describe("AFT-561: a card already on its base lands in Done with no merge state", () => {
+  test("landMergedWrite(already): Done, merge state and the failed flag cleared, so Revert is never offered", async () => {
+    await withEngine("merge", () =>
+      Effect.gen(function* () {
+        yield* Cards.enqueueMerge("card-1", "owner");
+        yield* Cards.setMerge("card-1", { state: "failed", reason: "git is busy in the checkout" });
+        yield* Cards.setAttention("card-1", "failed", "Not merged: git is busy in the checkout.");
+        expect(yield* landMergedWrite("card-1", "already")).toBe(true);
+        expect(yield* card()).toMatchObject({ column: "done", mergeState: null, mergedSha: null, attention: null });
       }),
     );
   });

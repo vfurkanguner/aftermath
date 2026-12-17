@@ -1276,7 +1276,7 @@ test("a network blip is transient: the card waits (the sync cycle tries again), 
 
 /** `land` as the engine does it: Merge → Done; a merged landing needs `merged` and its sha. */
 const landing = (f: Fixture, calls: Array<{ id: string; how: string; state: MergeState | null; sha: string | null }>) =>
-  (id: string, how: "merged" | "nothing") =>
+  (id: string, how: "merged" | "nothing" | "already") =>
     Effect.sync(() => {
       calls.push({ id, how, state: f.card.mergeState, sha: f.card.mergedSha });
       if (f.card.column !== "merge") return false;

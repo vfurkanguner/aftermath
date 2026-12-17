@@ -333,6 +333,34 @@ export const undoneSync = (last: GitRefMoveRow | null, heads: { readonly head: s
 /** `merge` (AFT-561): the merge queue, before each merge attempt. */
 export type SyncTrigger = "interval" | "focus" | "dispatch" | "manual" | "merge";
 
+/** AFT-561: how long a merge attempt waits for a sync of its project already in flight. */
+export const MERGE_SYNC_WAIT_MS = 60_000;
+const MERGE_SYNC_POLL_MS = 500;
+
+/**
+ * AFT-561: the merge queue's base sync before a merge attempt: one sync (`merge` trigger: fetch,
+ * then fast-forward). Another sync of the project in flight (`busy`, nothing fetched) is waited
+ * for (at most `MERGE_SYNC_WAIT_MS`) and the sync made again, so the attempt never runs on the
+ * base as it was before that sync. The fast-forward obeys the owner's settings as every sync does:
+ * with `git.sync` off, or the checkout dirty, diverged or off its upstream branch, the base is
+ * fetched but not moved, and the attempt uses the local branch as it is (a branch merged upstream
+ * is then recognised only once the owner brings the base up to date). Never fails.
+ */
+export const syncBeforeMerge = (
+  syncProject: (projectId: string, trigger: SyncTrigger) => Effect.Effect<SyncResult>,
+  projectId: string,
+  waitMs: number = MERGE_SYNC_WAIT_MS,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const until = Date.now() + waitMs;
+    for (;;) {
+      const result = yield* syncProject(projectId, "merge");
+      const inFlight = result.kind === "busy" && result.fetch === "skipped";
+      if (!inFlight || Date.now() >= until) return;
+      yield* Effect.sleep(Duration.millis(MERGE_SYNC_POLL_MS));
+    }
+  });
+
 /** How the fetch went: `ok`; `skipped` (throttled, or paused after an auth failure); else its reason. */
 export type FetchOutcome = "ok" | "skipped" | "paused" | RemoteErrorReason;
 

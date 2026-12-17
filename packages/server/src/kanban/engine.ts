@@ -1627,7 +1627,7 @@ export const placeHeadedDone = (
  * lock. Returns whether it moved. Room left for C3's later post-merge step ("watch main, auto-revert
  * on red"): it would follow this landing, on Done cards, and leave Done by `parkRevertedWrite`.
  */
-export const landMergedWrite = (cardId: string, how: "merged" | "nothing") =>
+export const landMergedWrite = (cardId: string, how: "merged" | "nothing" | "already") =>
   Effect.gen(function* () {
     const found = yield* Cards.get(cardId);
     if (Option.isNone(found) || found.value.column !== "merge") return false;
@@ -1637,6 +1637,13 @@ export const landMergedWrite = (cardId: string, how: "merged" | "nothing") =>
     if (how === "nothing") {
       yield* Cards.clearMerge(card.id);
       yield* CardActivity.add(card.id, NOTHING_TO_MERGE_LINE);
+    }
+    // AFT-561: its branch was already on the base (merged by other means). The queue made no merge
+    // commit, so no merge state is kept (as `alreadyOnMainWrite`): Revert, which undoes a queue
+    // merge commit with `-m 1`, is never offered for it. Its earlier flag (a failed merge) goes too.
+    if (how === "already") {
+      yield* Cards.clearMerge(card.id);
+      if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
     }
     return true;
   });

@@ -552,7 +552,7 @@ export interface MergeDeps {
    * commits beyond the base, not a git checkout). Called under `withProject` (it must not take it).
    * Absent (older tests): the card stays where it is.
    */
-  readonly land?: (cardId: string, how: "merged" | "nothing") => Effect.Effect<boolean>;
+  readonly land?: (cardId: string, how: "merged" | "nothing" | "already") => Effect.Effect<boolean>;
   /** The board changed (badges). */
   readonly changed: (projectId: string) => Effect.Effect<void>;
   /** TEST seam: runs between the checks and the move (outside every lock). */
@@ -590,8 +590,10 @@ export interface MergeDeps {
   readonly held?: (cardId: string, why: string, mainSha: string) => Effect.Effect<void>;
   /**
    * AFT-561: before every merge attempt, the project's base fetched and fast-forwarded (the git
-   * sync's own step: only a clean checkout on its upstream branch moves; a project with no remote
-   * is skipped quietly). Never fails. Absent (tests): the local branch as it is.
+   * sync's own step, `syncBeforeMerge`: a sync already in flight is waited for; only a clean
+   * checkout on its upstream branch with `git.sync` on moves, otherwise the base is fetched but the
+   * local branch is used as it is; a project with no remote is skipped quietly). Never fails.
+   * Absent (tests): the local branch as it is.
    */
   readonly syncBase?: (projectId: string) => Effect.Effect<void>;
   /** AFT-561: a line on the card's activity. Absent (tests): none. */
@@ -714,8 +716,11 @@ const closeIfOnBase = (
     const base = yield* currentBaseSha(git, worktree.baseRef);
     if (base === null || !(yield* isAncestor(git, head, base).pipe(Effect.orElseSucceed(() => false)))) return null;
     const name = branchName(worktree.baseRef ?? "");
-    yield* deps.setMerge(cardId, { state: "merged", reason: null, mergedSha: head });
-    if (deps.land !== undefined) yield* deps.land(cardId, "merged");
+    // No `merged` state with a merged sha: the queue made no merge commit, and Revert (`-m 1` on
+    // that sha) would undo the wrong side of the card's own head, a `--no-ff` merge of main into
+    // the card after an update from main. Into Done with its merge state cleared (`already`).
+    if (deps.land !== undefined) yield* deps.land(cardId, "already");
+    else yield* deps.setMerge(cardId, { state: "merged", reason: null });
     if (deps.activity !== undefined) yield* deps.activity(cardId, alreadyMergedLine(name));
     return name;
   });

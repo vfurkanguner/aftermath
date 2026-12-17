@@ -152,6 +152,8 @@ const depsOf = (f: Fixture, over: Partial<MergeDeps> & { check?: (command: strin
       Effect.sync(() => {
         f.events.push(`land:${how}`);
         f.card.column = "done";
+        // As `landMergedWrite`: an already-merged card keeps no merge state (never revertable).
+        if (how === "already") f.card.mergeState = null;
         return true;
       }),
     activity: (_id, line) => Effect.sync(() => void f.activity.push(line)),
@@ -174,7 +176,9 @@ describe("AFT-561: a branch already on its base", () => {
     expect(f.checkRuns).toEqual([]);
     expect(f.moves).toEqual([]);
     expect(head(f.root)).toBe(mainBefore);
-    expect(f.card).toMatchObject({ column: "done", mergeState: "merged", mergedSha: cardHead });
+    // No merge state, no merged sha: Revert (which undoes a queue merge commit) is never offered.
+    expect(f.card).toMatchObject({ column: "done", mergeState: null, mergedSha: null });
+    expect(cardHead).not.toBe("");
     expect(f.activity).toEqual([alreadyMergedLine("main")]);
     // Its worktree and branch go, as after a merge.
     expect(f.mergedCalls).toEqual([f.card.id]);
@@ -191,7 +195,7 @@ describe("AFT-561: a branch already on its base", () => {
       });
     const result = await Effect.runPromise(mergeOne(depsOf(f, { syncBase }), f.card.id));
     expect(result).toMatchObject({ kind: "already-merged", sha: cardHead });
-    expect(f.events).toEqual(["sync", "land:merged"]);
+    expect(f.events).toEqual(["sync", "land:already"]);
     expect(f.moves).toEqual([]);
   });
 });
@@ -277,7 +281,9 @@ describe("AFT-561: Mark merged and close", () => {
     git(f.root, "merge", "-q", "--no-ff", "-m", "merged by hand", f.branch);
     const result = await Effect.runPromise(closeMerged(depsOf(f), f.card.id));
     expect(result).toEqual({ kind: "closed", base: "main" });
-    expect(f.card).toMatchObject({ column: "done", mergeState: "merged", mergedSha: cardHead });
+    // No merge state, no merged sha: Revert (which undoes a queue merge commit) is never offered.
+    expect(f.card).toMatchObject({ column: "done", mergeState: null, mergedSha: null });
+    expect(cardHead).not.toBe("");
     expect(f.mergedCalls).toEqual([f.card.id]);
     expect(f.moves).toEqual([]);
   });
