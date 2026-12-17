@@ -10,6 +10,7 @@ import {
   type BoardColumn,
   type BoardGit,
   type MergeSettings,
+  type ProjectProfile,
   type BoardPresets,
   type BoardSettings,
   type WatchdogLimits,
@@ -1549,6 +1550,19 @@ export const mergeCard = async (cardId: string): Promise<boolean> => {
 };
 
 /**
+ * AFT-561 `CloseMergedCard` (owner only): "Mark merged and close" on a card in Merge whose branch
+ * is already on its base. False on a refusal (the reason, with what to do instead, as a toast).
+ */
+export const closeMergedCard = async (cardId: string): Promise<boolean> => {
+  const r = await call((c) => c.CloseMergedCard({ cardId }));
+  if (!r.ok) {
+    pushNoticeToast(mergeErrorCopy("close it as merged", r.error));
+    return false;
+  }
+  return true;
+};
+
+/**
  * C3 §3 `RevertCardMerge` (owner only): true when the server acted (reverted, or opened a fix card
  * to revert by hand: said in a toast); false on a refusal (shown as a toast).
  */
@@ -1582,7 +1596,7 @@ export const getMergeSettings = async (projectId: string): Promise<MergeSettings
 /** C3 `SetMergeSettings` (owner only): the stored settings, or the error copy. */
 export const setMergeSettings = async (
   projectId: string,
-  patch: { readonly auto?: boolean; readonly checks?: readonly string[] },
+  patch: { readonly auto?: boolean; readonly checks?: readonly string[]; readonly profile?: ProjectProfile | null },
 ): Promise<{ readonly ok: true; readonly settings: MergeSettings } | { readonly ok: false; readonly error: string }> => {
   const r = await call((c) => c.SetMergeSettings({ projectId, ...patch }));
   return r.ok ? { ok: true, settings: r.value } : { ok: false, error: actionErrorCopy(r.error) };

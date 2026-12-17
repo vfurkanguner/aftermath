@@ -109,6 +109,8 @@ test("worktree-modules-a-card-run-mirrors-main-and-repairs-a-broken-link", async
   symlinkSync("/node_modules/@lezer/highlight", join(nm, "@lezer", "highlight"));
   const view = addMainPackage(repo, "@codemirror/view");
   rmSync(join(repo, "node_modules", "dep"));
+  // Main's lockfile moves with it (AFT-566: an install behind its lockfile is re-run first).
+  writeFileSync(join(repo, "pnpm-lock.yaml"), `${LOCKFILE}# @codemirror/view\n`);
   writeFileSync(join(repo, "node_modules", ".pnpm", "lock.yaml"), `${LOCKFILE}# @codemirror/view\n`);
 
   // The next run of the card re-syncs before its turn (wherever the first run parked it: back
@@ -289,6 +291,64 @@ test("worktree-modules-pnpm-state-is-the-worktrees-own-and-a-review-resyncs-it",
     runs: await runsOf(e, c.id),
     worktreeState: "own file, projects moved to the worktree",
     plantedLink: "replaced by a file; main's state untouched",
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// AFT-566: a merge made by hand on main (no merge queue, so no post-merge install) left main's
+// node_modules behind its lockfile; every card's mirror copied that stale install, and agents
+// found `@aftermath/agent-muse` missing. A card run now brings main's install up to its lockfile
+// before mirroring. The checkout's committed `.pnpmfile.cjs` throws, so main's install is seen
+// running: it fails, and the card's run stops with a harness error naming main's install instead
+// of starting on a mirror that lacks what main added.
+//
+// How this can fail (written before the test):
+// - the run mirrors main's stale install without installing (the card's turn runs, no error);
+// - main's failed install is swallowed: the run starts on an incomplete node_modules;
+// - the failure is not the harness's (no `harness-error`, a round spent).
+// ---------------------------------------------------------------------------------------------
+
+test("worktree-modules-a-hand-merge-behind-mains-install-is-installed-before-a-card-run", async () => {
+  test.setTimeout(PIPELINE_TURN_MS * 6);
+  let e = await setupP13(tr, { AFTERMATH_TEST_SCRIPTED_AGENT: PIPELINE_FIXTURES_DIR });
+  const c = await rpcCard(e.page, e.projectId, "echo-options modules hand merge", { column: "backlog" });
+  await closeP13(tr, e);
+  const repo = makePnpmCheckout(e, { ".pnpmfile.cjs": 'throw new Error("P13 main install ran");\n' });
+  addMainPackage(repo, "dep");
+  // The hand merge: main's lockfile moves on in a commit, its node_modules is never re-installed.
+  writeFileSync(join(repo, "pnpm-lock.yaml"), `${LOCKFILE}# hand-merged package\n`);
+  git(repo, "add", "pnpm-lock.yaml");
+  git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "hand merge");
+  const installedBefore = readFileSync(join(repo, "node_modules", ".pnpm", "lock.yaml"), "utf8");
+  expect(installedBefore).toBe(LOCKFILE);
+  e = await relaunchP13(tr, e);
+
+  // The card's dependencies are main's (no change against its base): the run would mirror main.
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await expect
+    .poll(async () => (await runsOf(e, c.id)).includes("first:failed"), { timeout: PIPELINE_TURN_MS * 2, ...POLL })
+    .toBe(true);
+  // A harness failure may be tried once more; no run ever reaches its turn.
+  expect(await runsOf(e, c.id)).not.toContain("first:completed");
+  await expect
+    .poll(async () => {
+      const snap = (await boardSnapshot(e.page, e.projectId)) as unknown as {
+        cards: Array<{ title: string; badge: string | null; attentionNote?: string | null }>;
+      };
+      const found = snap.cards.find((x) => x.title === "echo-options modules hand merge");
+      return found === undefined ? null : `${found.badge}|${found.attentionNote ?? ""}`;
+    }, { timeout: UI_MS, ...POLL })
+    .toMatch(/^harness-error\|.*main checkout.s dependency install failed/);
+  // The run never reached a mirror: no stamp was written from main's stale install.
+  const wt = worktreeOf(e.dataDir, c.id);
+  expect(wt).not.toBeNull();
+  expect(existsSync(join(wt!, "node_modules", STAMP))).toBe(false);
+  await screenshot(e.page, "worktree-modules-a-hand-merge-behind-mains-install-is-installed-before-a-card-run", "main-install-failed");
+  evidence("worktree-modules-a-hand-merge-behind-mains-install-is-installed-before-a-card-run", {
+    cardId: c.id,
+    runs: await runsOf(e, c.id),
+    mainInstall: "ran before the mirror (failed on the pnpmfile)",
+    badge: "harness-error",
   });
 });
 

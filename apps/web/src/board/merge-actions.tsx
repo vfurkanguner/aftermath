@@ -1,10 +1,12 @@
 import type { CardMerge } from "@aftermath/contracts";
 import { useCallback, useState } from "react";
 import { Textarea } from "@/components/ui/textarea";
-import { mergeCard, revertCardMerge } from "@/data/board";
+import { closeMergedCard, mergeCard, moveCard, revertCardMerge } from "@/data/board";
 import { ConfirmDialog } from "./confirm-dialog";
 import {
+  MARK_MERGED_AND_CLOSE,
   MERGE,
+  REMOVE_FROM_MERGE_QUEUE,
   MERGING_BUTTON,
   REVERT,
   REVERT_CONFIRM,
@@ -28,6 +30,45 @@ export function CardMergeButton({ cardId }: { cardId: string }) {
     <button type="button" data-testid="card-merge" disabled={busy} onClick={onClick} className={BUTTON_CLASS}>
       {busy ? MERGING_BUTTON : MERGE}
     </button>
+  );
+}
+
+/**
+ * AFT-561: a card in Merge the queue holds or refused: "Remove from merge queue" (`card-unqueue`,
+ * back to Code Review) and "Mark merged and close" (`card-close-merged`, to Done; the server
+ * allows it only when the card's branch is already on its base).
+ */
+export function CardLeaveMergeQueueButtons({ cardId }: { cardId: string }) {
+  const [busy, setBusy] = useState(false);
+  const run = useCallback(
+    (action: () => Promise<unknown>) => {
+      if (busy) return;
+      setBusy(true);
+      void action().finally(() => setBusy(false));
+    },
+    [busy],
+  );
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="card-unqueue"
+        disabled={busy}
+        onClick={() => run(() => moveCard(cardId, "review", 0))}
+        className={BUTTON_CLASS}
+      >
+        {REMOVE_FROM_MERGE_QUEUE}
+      </button>
+      <button
+        type="button"
+        data-testid="card-close-merged"
+        disabled={busy}
+        onClick={() => run(() => closeMergedCard(cardId))}
+        className={BUTTON_CLASS}
+      >
+        {MARK_MERGED_AND_CLOSE}
+      </button>
+    </>
   );
 }
 

@@ -76,6 +76,10 @@ export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
  * archived in Backlog (`isArchived`), never pulled or merged, until the owner restores it. `main-conflict` (0049): a Review or Test run
  * found the card's branch behind main and merging main conflicts, so it did not run on the old
  * main: the card waits for the owner (In progress lets its agent resolve the conflicts).
+ * `needs-decision` (0084, AFT-565): the card's agent stopped for the owner's decision
+ * (`board_ask_owner`, a `task` problem report, or an implement or fix run that changed nothing):
+ * the card stays in In progress, no review starts and no round is spent; the message is the
+ * question. The owner's reply in the card's chat clears it and starts a run with the answer.
  */
 export const CARD_ATTENTIONS = [
   "interrupted",
@@ -89,6 +93,7 @@ export const CARD_ATTENTIONS = [
   "harness-error",
   "cancelled",
   "main-conflict",
+  "needs-decision",
 ] as const;
 export const CardAttention = Schema.Literals(CARD_ATTENTIONS);
 export type CardAttention = typeof CardAttention.Type;
@@ -189,6 +194,8 @@ export const BOARD_TOOL_NAMES = [
   "board_record_bug_test",
   // 2026-12-13: a card's agent (or its reviewer) comments on the card.
   "board_comment",
+  // AFT-565: a card's implement or fix run stops for the owner's decision.
+  "board_ask_owner",
 ] as const;
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 /**
@@ -240,6 +247,14 @@ export const FINDING_OUTCOMES = ["fixed", "skipped"] as const;
 export const PROBLEM_TOOL_NAME = "board_report_problem";
 /** Its full tool name, as the approval gate sees it. */
 export const PROBLEM_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${PROBLEM_TOOL_NAME}`;
+/**
+ * AFT-565: a card's implement or fix run stops for the owner's decision. Its question is kept on
+ * the live run; at the run's end the card stays in In progress with `needs-decision` (no review,
+ * no round spent) and the question reaches the owner through "Needs you".
+ */
+export const ASK_OWNER_TOOL_NAME = "board_ask_owner";
+/** Its full tool name, as the approval gate sees it. */
+export const ASK_OWNER_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${ASK_OWNER_TOOL_NAME}`;
 /** Comments on cards (2026-12-13): a card's agent or its reviewer comments on the card. */
 export const COMMENT_TOOL_NAME = "board_comment";
 export const COMMENT_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${COMMENT_TOOL_NAME}`;
@@ -386,10 +401,29 @@ export const BOARD_E2E_FOLDER_KEY_PREFIX = "board.e2eFolder";
  */
 export const BOARD_SUITE_UNSANDBOXED_KEY_PREFIX = "board.suiteUnsandboxed";
 /**
+ * AFT-564: "Worktree setup", a shell command run in a card's new worktree before its agent starts
+ * (empty: none, the default). It builds what git does not carry (a workspace package's `dist/`), so
+ * the agent's typecheck and tests start from a built tree; a failure stops the run as a harness
+ * error. It runs with the owner's rights, only on a tree that is still its base commit's.
+ */
+export const BOARD_WORKTREE_SETUP_KEY_PREFIX = "board.worktreeSetup";
+export const WORKTREE_SETUP_COPY = "Worktree setup command";
+export const WORKTREE_SETUP_HINT_COPY =
+  "Runs in each card's new worktree before its agent starts (for example a build of the workspace packages). If it fails, the card stops with its output. Empty: no setup.";
+/**
  * Test settings only the owner may change (Task 5b fix round 5): what a suite runs, where, and
  * whether it leaves the sandbox. A remote non-owner sending any of them gets `OwnerOnlySetting`.
  */
-export const OWNER_ONLY_TEST_SETTINGS = ["e2eCommand", "appStartCommand", "projectFolder", "suiteUnsandboxed"] as const;
+export const OWNER_ONLY_TEST_SETTINGS = [
+  "e2eCommand",
+  "appStartCommand",
+  "projectFolder",
+  "suiteUnsandboxed",
+  "requireE2e",
+  /** AFT-563: the owner's once-per-project question; a non-owner never answers it for them. */
+  "e2eScriptAsked",
+  "worktreeSetup",
+] as const;
 export const touchesOwnerOnlyTestSettings = (payload: Readonly<Record<string, unknown>>): boolean =>
   OWNER_ONLY_TEST_SETTINGS.some((key) => payload[key] !== undefined);
 export const SUITE_UNSANDBOXED_COPY = "Run the test suite outside the sandbox";
@@ -467,6 +501,25 @@ export const WAITING_FOR_WHOLE_SUITE_COPY = "Waiting for the whole-suite slot";
 export const waitingForWholeSuiteCopy = (running: number | null): string =>
   running === null ? WAITING_FOR_WHOLE_SUITE_COPY : `${WAITING_FOR_WHOLE_SUITE_COPY} (${running} running)`;
 export const SET_UP_E2E_COPY = "Set up e2e for this project";
+/**
+ * AFT-563: "Require e2e" (`"1"` on, anything else off; default off). Off: a project with no e2e
+ * at all (no config file, no E2E command) sends a normal-risk card from Review to Merge, skipping
+ * Test (`NO_E2E_TEST_SKIPPED_LINE`); strict cards still go to Test and stop with
+ * `SET_UP_E2E_COPY`. On: every non-light card goes to Test and stops there until e2e is set up.
+ */
+export const BOARD_REQUIRE_E2E_KEY_PREFIX = "board.requireE2e";
+/** AFT-563: `"1"` once the owner answered the project's "Use `…` as this project's e2e?" question. */
+export const BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX = "board.e2eScriptAsked";
+export const REQUIRE_E2E_COPY = "Require e2e";
+export const REQUIRE_E2E_HINT_COPY =
+  "Off: while this project has no e2e, normal-risk cards skip Test and go to Merge (strict cards still stop and ask). On: they stop in Test until e2e is set up.";
+/** AFT-563: a normal card's activity when its project has no e2e and its approve skipped Test. */
+export const NO_E2E_TEST_SKIPPED_LINE = "No e2e set up: Test skipped";
+/** AFT-563: the once-per-project question about a discovered package.json e2e script. */
+export const useE2eScriptCopy = (command: string): string => `Use \`${command}\` as this project's e2e?`;
+export const E2E_SCRIPTS_FOUND_COPY = "e2e scripts in package.json";
+export const USE_E2E_SCRIPT_COPY = "Use";
+export const NOT_NOW_COPY = "Not now";
 /** The e2e config files Aftermath looks for at the e2e project root, in lookup order. */
 export const E2E_CONFIG_FILE_NAMES = ["e2e.config.ts", "e2e.config.mts", "e2e.config.js", "e2e.config.mjs"] as const;
 /**
@@ -839,6 +892,19 @@ export const ReviewReport = Schema.Struct({
 export type ReviewReport = typeof ReviewReport.Type;
 
 /**
+ * AFT-563: an e2e script of a package.json (`e2e`, `e2e:*`, `test:e2e`, `test:e2e:*`): `folder`, the
+ * package's folder relative to the project root (`""`: the root), `script`, its name, and
+ * `command`, how the project's package manager runs it there (`pnpm run e2e`). Using it sets the
+ * E2E command to `command` and the e2e project folder to `folder`.
+ */
+export const E2eScript = Schema.Struct({
+  folder: Schema.String,
+  script: Schema.String,
+  command: Schema.String,
+});
+export type E2eScript = typeof E2eScript.Type;
+
+/**
  * A project's test settings as stored (empty = not set) plus what Aftermath found: `detected`,
  * the e2e config file at the project root (`e2e.config.ts`, …) or null, and `defaultCommand`, the
  * command used while `e2eCommand` is empty.
@@ -864,8 +930,18 @@ export const TestSettings = Schema.Struct({
   mainBatchOn: Schema.Boolean,
   /** `BOARD_TEST_TURN_KEY_PREFIX`: whether a test run first writes tests. */
   testTurn: TestTurnMode,
+  /** AFT-564 `BOARD_WORKTREE_SETUP_KEY_PREFIX`: the command run in a card's new worktree (empty: none). */
+  worktreeSetup: Schema.String,
+  /** AFT-564 (read only): the setup the project's files suggest (its lockfiles, its build script); empty: none. */
+  suggestedWorktreeSetup: Schema.String,
   detected: Schema.NullOr(Schema.String),
   defaultCommand: Schema.String,
+  /** AFT-563 `BOARD_REQUIRE_E2E_KEY_PREFIX`: a project with no e2e still sends normal cards to Test (which asks). */
+  requireE2e: Schema.optionalKey(Schema.Boolean),
+  /** AFT-563: the e2e scripts of the project's package.json files (root and workspaces), offered as its e2e. */
+  scripts: Schema.optionalKey(Schema.Array(E2eScript)),
+  /** AFT-563: the once-per-project question about a discovered script was answered (used or dismissed). */
+  scriptAsked: Schema.optionalKey(Schema.Boolean),
 });
 export type TestSettings = typeof TestSettings.Type;
 
@@ -975,6 +1051,8 @@ export const CardBadge = Schema.Literals([
   "harness-error",
   "cancelled",
   "main-conflict",
+  /** AFT-565: the card's agent stopped for the owner's decision (`board_ask_owner`, or a run that changed nothing). */
+  "needs-decision",
 ]);
 export type CardBadge = typeof CardBadge.Type;
 
@@ -1034,7 +1112,8 @@ export const TodoWaiting = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("rate-limit"), resetsAt: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("login") }),
   Schema.Struct({ kind: Schema.Literal("attention") }),
-  Schema.Struct({ kind: Schema.Literal("auto-pull-off") }),
+  /** AFT-564: `ready`: its dependencies are all met (and it needs nothing of the owner): the board offers its start. */
+  Schema.Struct({ kind: Schema.Literal("auto-pull-off"), ready: Schema.optionalKey(Schema.Literal(true)) }),
   Schema.Struct({ kind: Schema.Literal("depth") }),
   Schema.Struct({ kind: Schema.Literal("follow-up") }),
 ]);
@@ -1067,6 +1146,11 @@ export const MERGE_AUTO_DEFAULT = true;
 export const MERGE_CHECKS_KEY_PREFIX = "merge.checks";
 /** C3: "merge.paused.<projectId>": "true" pauses the project's merge worker (default off). */
 export const MERGE_PAUSED_KEY_PREFIX = "merge.paused";
+/**
+ * AFT-562: "project.profile.<projectId>": the owner's edit of the project profile (JSON
+ * `ProjectProfile`); unset: the profile detected from the checkout is used.
+ */
+export const PROJECT_PROFILE_KEY_PREFIX = "project.profile";
 
 /** `GetBoardAutoPull` / `SetBoardAutoPull`. */
 export const BoardAutoPull = Schema.Struct({ projectId: Schema.String, autoPull: Schema.Boolean });
@@ -1100,8 +1184,12 @@ export const parseGoalChildrenMax = (raw: string | null | undefined): number => 
   return Number.isInteger(n) && n >= GOAL_CHILDREN_MAX_MIN && n <= GOAL_CHILDREN_MAX_MAX ? n : GOAL_CHILDREN_MAX_DEFAULT;
 };
 
-/** A goal's progress: its resolved children (Done, or archived) of all of them. */
-export const GoalProgress = Schema.Struct({ done: NonNegativeInt, total: NonNegativeInt });
+/**
+ * A goal's progress: its resolved children (Done, or archived) of all of them. AFT-564: `merged`,
+ * its children whose code reached the base branch (Done, or merged while the card still sits in
+ * Merge), so a goal whose cards all merged but are not closed says so (absent: unknown, as `done`).
+ */
+export const GoalProgress = Schema.Struct({ done: NonNegativeInt, total: NonNegativeInt, merged: Schema.optionalKey(NonNegativeInt) });
 export type GoalProgress = typeof GoalProgress.Type;
 
 /**
@@ -1735,9 +1823,37 @@ export type MergeQueuePaused = typeof MergeQueuePaused.Type;
 export const MERGE_CHECKS_MAX = 20;
 export const MERGE_CHECK_MAX_CHARS = 1000;
 
+/** AFT-562: the package managers a project profile knows (picked by lockfile). */
+export const PROJECT_PACKAGE_MANAGERS = ["pnpm", "npm", "yarn", "bun"] as const;
+export type ProjectPackageManager = (typeof PROJECT_PACKAGE_MANAGERS)[number];
+/** AFT-562: the task runners a project profile knows; `vp` is Vite+ (Aftermath's own repo). */
+export const PROJECT_TASK_RUNNERS = ["none", "turbo", "nx", "vp"] as const;
+export type ProjectTaskRunner = (typeof PROJECT_TASK_RUNNERS)[number];
+/** At most this many script names per list of a profile, each at most this long. */
+export const PROJECT_PROFILE_SCRIPTS_MAX = 50;
+export const PROJECT_PROFILE_SCRIPT_MAX_CHARS = 100;
+
+/**
+ * AFT-562: what the merge queue knows of a project's own tools, detected from its checkout
+ * (lockfile, package.json scripts, turbo/nx), editable in the Merge settings. The default merge
+ * checks and the dependency step follow it. `scripts`: the root package.json's scripts the checks
+ * use (typecheck, test, lint, build, e2e*); `workspaceScripts`: those its workspace packages define.
+ */
+export const ProjectProfile = Schema.Struct({
+  packageManager: Schema.Literals(PROJECT_PACKAGE_MANAGERS),
+  taskRunner: Schema.Literals(PROJECT_TASK_RUNNERS),
+  workspaces: Schema.Boolean,
+  scripts: Schema.Array(Schema.String),
+  workspaceScripts: Schema.Array(Schema.String),
+});
+export type ProjectProfile = typeof ProjectProfile.Type;
+
 /**
  * C3 `GetMergeSettings` / `SetMergeSettings`: the project's merge queue settings. `checks` is what
- * runs (the default when none is stored); `defaultChecks` is the default, for "Reset to default".
+ * runs (the default when none is stored); `defaultChecks` is the default, for "Reset to default"
+ * (AFT-562: derived from `profile`). `profile` is the one in use (the owner's edit, else the
+ * detected one); `detectedProfile` what the checkout shows now; `profileEdited` whether the owner's
+ * edit is stored.
  */
 export const MergeSettings = Schema.Struct({
   projectId: Schema.String,
@@ -1745,6 +1861,9 @@ export const MergeSettings = Schema.Struct({
   checks: Schema.Array(Schema.String),
   defaultChecks: Schema.Array(Schema.String),
   paused: Schema.Boolean,
+  profile: ProjectProfile,
+  detectedProfile: ProjectProfile,
+  profileEdited: Schema.Boolean,
 });
 export type MergeSettings = typeof MergeSettings.Type;
 
@@ -2588,6 +2707,16 @@ export const BoardRpcs = RpcGroup.make(
     error: Schema.Union([CardNotFound, MergeRefused, DbError]),
   }),
   /**
+   * AFT-561 (owner only): "Mark merged and close" on a card in Merge whose branch is already on its
+   * base (fetched first): it is marked merged and moves to Done, its worktree and branch removed. A
+   * branch not on the base, a card not in Merge, or the queue off: `MergeRefused` (the reason says
+   * what to do instead). "Remove from merge queue" is a move to Code Review or Backlog.
+   */
+  Rpc.make("CloseMergedCard", {
+    payload: { cardId: Schema.String },
+    error: Schema.Union([CardNotFound, MergeRefused, DbError]),
+  }),
+  /**
    * C3 §3 (owner only): Revert on a merged card. The revert commit lands on the branch the card
    * was merged into (verified, `--ff-only`) and a fix card "Fix: <title>" opens in Todo with
    * `reason`; when the queue cannot revert (`needs-card`), nothing moves and the fix card says to
@@ -2620,6 +2749,11 @@ export const BoardRpcs = RpcGroup.make(
       projectId: Schema.String,
       auto: Schema.optionalKey(Schema.Boolean),
       checks: Schema.optionalKey(Schema.Array(Schema.String)),
+      /**
+       * AFT-562: the owner's edit of the project profile; null forgets it (the detected one is
+       * used). Too many or too long script names fail `CardInvalid("merge-checks")`.
+       */
+      profile: Schema.optionalKey(Schema.NullOr(ProjectProfile)),
     },
     success: MergeSettings,
     error: Schema.Union([NotFound, CardInvalid, DbError]),
@@ -2693,11 +2827,16 @@ export const BoardRpcs = RpcGroup.make(
       mainBatchHours: Schema.optionalKey(Schema.Int),
       suiteUnsandboxed: Schema.optionalKey(Schema.Boolean),
       testTurn: Schema.optionalKey(TestTurnMode),
+      /** AFT-563: `BOARD_REQUIRE_E2E_KEY_PREFIX` (a project with no e2e still stops normal cards in Test). */
+      requireE2e: Schema.optionalKey(Schema.Boolean),
+      /** AFT-563: the once-per-project "Use `pnpm e2e` as this project's e2e?" was answered. */
+      e2eScriptAsked: Schema.optionalKey(Schema.Boolean),
+      worktreeSetup: Schema.optionalKey(Schema.String),
     },
     success: TestSettings,
     /**
      * `OwnerOnlySetting` (Task 5b fix round 5): a remote non-owner's `e2eCommand`,
-     * `appStartCommand`, `projectFolder` or `suiteUnsandboxed`.
+     * `appStartCommand`, `projectFolder`, `suiteUnsandboxed` or `worktreeSetup`.
      */
     error: Schema.Union([NotFound, CardInvalid, OwnerOnlySetting, DbError]),
   }),

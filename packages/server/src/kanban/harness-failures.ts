@@ -28,6 +28,8 @@ export const HARNESS_REASONS = [
   "gate-on-generated-output",
   "time-budget",
   "hung",
+  // AFT-564: the project's worktree setup command failed in a card's new worktree.
+  "worktree-setup",
 ] as const;
 export type HarnessReason = (typeof HARNESS_REASONS)[number];
 
@@ -44,6 +46,7 @@ export const HARNESS_REASON_COPY: Readonly<Record<HarnessReason, string>> = {
   "gate-on-generated-output": "the secret gate tripped on generated output",
   "time-budget": "the run ran out of its time budget",
   hung: "the test runner hung (no output, no CPU use)",
+  "worktree-setup": "the worktree setup command failed",
 };
 
 export type Classified =

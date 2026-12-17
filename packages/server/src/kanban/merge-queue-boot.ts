@@ -1,4 +1,4 @@
-import { MERGE_CHECKS_KEY_PREFIX, MERGE_PAUSED_KEY_PREFIX } from "@aftermath/contracts";
+import { MERGE_CHECKS_KEY_PREFIX, MERGE_PAUSED_KEY_PREFIX, type ProjectPackageManager } from "@aftermath/contracts";
 import { Cause, type Context, Effect, Option, Scope, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import type { ChatServiceShape } from "../chat/chat-service.js";
@@ -19,6 +19,7 @@ import { ALL_PROJECTS, type KanbanEngineShape, landMergedWrite, parkRevertedWrit
 import { clearHarnessStreak, harnessFailureWrite, type HarnessOutcome } from "./harness-write.js";
 import { MAIN_RED_STALL, recordStewardStall } from "../db/card-metrics.js";
 import { openMainRedTitle } from "./main-red.js";
+import { projectProfileState } from "./project-profile-store.js";
 import * as Outcomes from "../db/outcomes.js";
 import { culpritsOf } from "./outcomes.js";
 import {
@@ -164,8 +165,19 @@ export const startMergeQueue = (
             }
           }
         }).pipe(withDb, orElse<void>(undefined)),
+      // AFT-562: unset, the project's own default checks (from its profile), never Aftermath's.
       checks: (projectId) =>
-        Settings.get(projectKey(MERGE_CHECKS_KEY_PREFIX, projectId)).pipe(withDb, Effect.map(parseMergeChecks), orElse(parseMergeChecks(Option.none()))),
+        Effect.gen(function* () {
+          const state = yield* projectProfileState(projectId);
+          return parseMergeChecks(yield* Settings.get(projectKey(MERGE_CHECKS_KEY_PREFIX, projectId)), state.defaultChecks);
+        }).pipe(withDb, orElse(parseMergeChecks(Option.none()))),
+      packageManager: (projectId) =>
+        projectProfileState(projectId).pipe(
+          Effect.map((s) => s.profile.packageManager),
+          withDb,
+          orElse<ProjectPackageManager>("pnpm"),
+        ),
+      checkSkipped: (cardId, note) => CardActivity.add(cardId, note).pipe(withDb, Effect.asVoid, orElse<void>(undefined)),
       sandbox: (projectId, cwd) => chat.harnessSandbox(projectId, cwd),
       moves: {
         record: (move) => GitRefMoves.record(move).pipe(withDb),
@@ -198,6 +210,7 @@ export const startMergeQueue = (
           }
         }),
       changed: (projectId) => board.changed(projectId),
+      activity: (cardId, line) => CardActivity.add(cardId, line).pipe(withDb, Effect.asVoid, orElse<void>(undefined)),
       // 2026-12-07: Merge → Done once the merge landed (or nothing to merge); dependents may start.
       land: (cardId, how) =>
         landMergedWrite(cardId, how).pipe(
@@ -267,6 +280,15 @@ export const startMergeQueue = (
     // The owner's Merge, Revert and Pause RPCs reach the queue through the engine.
     board.setMergeHooks({
       kick: queue.kick,
+      // AFT-561: the owner's "Mark merged and close"; the header's git line follows the fetch.
+      closeMerged: (cardId) =>
+        queue.closeMerged(cardId).pipe(
+          Effect.tap((result) =>
+            result.kind === "closed"
+              ? deps.card(cardId).pipe(Effect.flatMap((c) => (c === null ? Effect.void : board.refreshGit(c.projectId))))
+              : Effect.void,
+          ),
+        ),
       revert: (cardId, reason) =>
         queue.revert(cardId, reason).pipe(
           Effect.tap((result) =>

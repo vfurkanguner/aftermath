@@ -30,6 +30,8 @@ export const BADGE_LAMP: Readonly<Record<Badge, RunLampState>> = {
   cancelled: "idle",
   // Merging main conflicts: the owner sends it back to In progress for its agent to resolve.
   "main-conflict": "needs-you",
+  // AFT-565: the card's agent asked the owner a question: the owner answers in the card's chat.
+  "needs-decision": "needs-you",
 };
 
 const TESTING = "Testing…";
@@ -52,6 +54,7 @@ export const BADGE_TEXT: Readonly<Record<Exclude<Badge, "queued">, string>> = {
   "harness-error": "Harness error",
   cancelled: "Cancelled",
   "main-conflict": "Conflicts with main",
+  "needs-decision": "Needs your decision",
 };
 
 export interface BadgeInput {
@@ -101,8 +104,19 @@ export const clockTime = (iso: string): string => {
 };
 
 /**
+ * AFT-564: a Todo card whose dependencies are all met while the project's auto-pull is off (it
+ * would start now with auto-pull on): the board offers its start (`card-start-ready`).
+ */
+export const readyWhileAutoPullOff = (column: string, waiting: BoardCard["todoWaiting"]): boolean =>
+  column === "todo" && waiting?.kind === "auto-pull-off" && waiting.ready === true;
+/** The hint before the button, and the button (exact copy). */
+export const READY_AUTO_PULL_OFF = "Ready, auto-pull is off:";
+export const START_READY = "Start";
+
+/**
  * Why a Todo card waits, in words (C1 dispatcher), or null when the board shows nothing for it:
- * `attention` already has its own badge, and `auto-pull-off` would sit on every Todo card.
+ * `attention` already has its own badge, and `auto-pull-off` would sit on every Todo card (a
+ * ready one gets its hint in the card's actions instead, `readyWhileAutoPullOff`).
  */
 export const todoWaitingText = (waiting: BoardCard["todoWaiting"]): string | null => {
   if (waiting === null) return null;

@@ -74,6 +74,7 @@ import {
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
   SET_UP_E2E_COPY,
+  NO_E2E_TEST_SKIPPED_LINE,
   START_UNDO_MS,
   TESTS_FAILED_COPY,
   TEST_TURN_STAYS_COPY,
@@ -144,6 +145,8 @@ import * as Settings from "../db/settings.js";
 import * as ThreadMoves from "../db/thread-moves.js";
 import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
+import * as Events from "../db/events.js";
+import { asksOwnerKinds, completedRunPlace, DECISION_ANSWERED_LINE, needsDecisionLine } from "./owner-decision.js";
 import type { WorktreeRow } from "../db/worktrees.js";
 import { type BugTestRunner, checkBugTestOnMain, readAlreadyOnMain } from "../git/already-on-main.js";
 import { runCheck } from "./merge-checks.js";
@@ -167,6 +170,7 @@ import {
   type RiskInputs,
   riskInputs,
   type ChangedFile,
+  cardHasNoChange,
   changedFiles,
   commitWorktreeChanges,
   uncommittedPaths,
@@ -179,7 +183,7 @@ import {
 import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { makeCardThreadSync } from "./card-threads.js";
 import { readDiffGates, withoutAcceptedRuleFiles } from "./diff-gates.js";
-import { mergeButtonRefusal, parseMergeAuto, type RevertResult, type SendBack } from "./merge-queue.js";
+import { type CloseMergedResult, mergeButtonRefusal, parseMergeAuto, type RevertResult, type SendBack } from "./merge-queue.js";
 import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
 import { loginPathReady } from "../login-path.js";
 import {
@@ -187,11 +191,13 @@ import {
   detectConfig,
   doctorCommand,
   e2eMcpServer,
+  e2ePresence,
   projectKey,
   readTestSettings,
   safeProjectFolder,
   suiteSandboxPolicy,
   TEST_TURN_LINES,
+  testSkipOf,
   testTurnDecision,
 } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
@@ -426,6 +432,7 @@ import {
   suiteHarnessFailure,
   syncWorktreeModules,
 } from "./worktree-modules.js";
+import { runWorktreeSetup, worktreeSetupHarnessFailure } from "./worktree-setup.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
 import { autoQuarantineJson, flakyFixTests, mainQuarantineWrite, withoutFixedBy } from "./flaky-quarantine.js";
 import * as TestQuarantine from "../db/test-quarantine.js";
@@ -708,6 +715,11 @@ export interface LiveReview {
    */
   lightDone: boolean;
   /**
+   * AFT-563: set with `lightDone` when the card is normal-risk and its project has no e2e (and the
+   * owner did not require it): the approve skips Test with `NO_E2E_TEST_SKIPPED_LINE`.
+   */
+  noE2e: boolean;
+  /**
    * Harness 2026-12-14: the reviewer's approve found no change because the work is already on
    * main (`alreadyOnMainOutcome`, never `no`): the run's end closes the card (or tells the owner).
    */
@@ -736,8 +748,11 @@ type PipelineStep =
    * affect) run again.
    */
   | { readonly kind: "retest"; readonly rerun?: RerunSpec }
-  /** Risk policy: a light card's approve, its work committed: Review → Merge (or Done), no Test (e2e). */
-  | { readonly kind: "light-done" }
+  /**
+   * Risk policy: a light card's approve, its work committed: Review → Merge (or Done), no Test (e2e).
+   * AFT-563: also a normal card's approve when its project has no e2e (`line`: `NO_E2E_TEST_SKIPPED_LINE`).
+   */
+  | { readonly kind: "light-done"; readonly line?: string }
   /** Harness 2026-12-14: the card's work is already on main: to Done (not merged), or the owner is told. */
   | { readonly kind: "already-on-main"; readonly outcome: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }> }
   | { readonly kind: "fix"; readonly source: FixSource; readonly round: number; readonly limit: number }
@@ -906,6 +921,17 @@ export interface LiveRun {
   /** The card's attention the drop cleared; Undo puts it back. */
   readonly clearedAttention: { readonly attention: CardAttention; readonly lastError: string | null } | null;
   /**
+   * AFT-565: the question this implement or fix run asked the owner (`board_ask_owner`, or a `task`
+   * problem report); at its end the card waits in In progress with `needs-decision` instead of
+   * going to Review. The last one asked wins.
+   */
+  ownerQuestion?: string;
+  /**
+   * AFT-565: read as its turn completed (git and the DB, before the project lock): whether the
+   * card has no change at all (null: unread) and the agent's last reply.
+   */
+  endFacts?: { readonly noChange: boolean | null; readonly lastMessage: string | null };
+  /**
    * 0 when the owner started it; an agent's board-tool move starts it at its caller's depth + 1; a
    * pipeline step (review, fix, the approve's test run) at the depth of the run whose end started it.
    */
@@ -1051,7 +1077,21 @@ export interface MergeHooks {
   readonly kick: (projectId: string, retryWaiting: boolean) => Effect.Effect<void>;
   /** §3: the owner's Revert (`MergeQueue.revert`). */
   readonly revert: (cardId: string, reason: string) => Effect.Effect<RevertResult>;
+  /** AFT-561: the owner's "Mark merged and close" (`MergeQueue.closeMerged`). Absent (tests): refused. */
+  readonly closeMerged?: (cardId: string) => Effect.Effect<CloseMergedResult>;
 }
+
+/**
+ * AFT-561: a move of a card in Merge to Done that is not the owner's (or the queue is off): only
+ * the queue moves it on, once its branch is on the base. What to do instead.
+ */
+export const MERGE_TO_DONE_REFUSED_COPY =
+  "The card is in the merge queue: it moves to Done only once its branch is on the base. " +
+  "To take it out, move it to Code Review or Backlog (\"Remove from merge queue\"); if its branch is already on the base, " +
+  "the owner can \"Mark merged and close\" (move it to Done from the owner's chat, or the card's menu).";
+
+/** AFT-561: the owner's "Mark merged and close" was refused: why, and what to do instead. */
+export const closeMergedRefusedCopy = (reason: string): string => `Not closed as merged: ${reason}.`;
 
 export interface KanbanEngineShape {
   /** Runs `effect` under the project's card lock (every card mutation of that project). */
@@ -1355,6 +1395,12 @@ export interface KanbanEngineShape {
   readonly isReviewThread: (threadId: string) => boolean;
   /** 2026-12-12: the card of the live review run on this thread (its `board_report_problem`), or null. */
   readonly reviewCardOf: (threadId: string) => string | null;
+  /**
+   * AFT-565: `board_ask_owner` (or a `task` problem report): the question is kept on the turn's
+   * live implement or fix run, so its end stops the card for the owner (`needs-decision`). False:
+   * the turn is no such run (a review, a test, an untracked owner turn).
+   */
+  readonly askOwner: (p: { readonly threadId: string; readonly turnId: string; readonly question: string }) => boolean;
   /** "Let agents manage cards" and "Agent-started run depth" (board settings, across every project). */
   readonly agentSettings: () => {
     readonly agentsManageCards: boolean;
@@ -1607,13 +1653,29 @@ export const placeHeadedDone = (
   });
 
 /**
+ * Risk policy (and AFT-563): an approved card that skips Test (e2e): Review → Merge (or Done when
+ * no merge column is in use), its attention cleared, `line` on its activity. Under the project lock.
+ */
+export const skipTestWrite = (
+  card: Pick<CardRow, "id" | "projectId" | "column" | "rank" | "attention">,
+  line: string,
+  queueRuns: boolean,
+) =>
+  Effect.gen(function* () {
+    const into = yield* placeHeadedDone(card, "pipeline", queueRuns);
+    if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
+    yield* CardActivity.addAfter(card.id, line);
+    return into;
+  });
+
+/**
  * 2026-12-07: the harness's move into Done, once the card's merge landed (`merged_sha` written) or
  * the queue found nothing to merge. Only from Merge (a card that left it meanwhile is left alone);
  * Merge → Done keeps the merge state (`Cards.move`), so Done shows "Merged as …". Under the project
  * lock. Returns whether it moved. Room left for C3's later post-merge step ("watch main, auto-revert
  * on red"): it would follow this landing, on Done cards, and leave Done by `parkRevertedWrite`.
  */
-export const landMergedWrite = (cardId: string, how: "merged" | "nothing") =>
+export const landMergedWrite = (cardId: string, how: "merged" | "nothing" | "already") =>
   Effect.gen(function* () {
     const found = yield* Cards.get(cardId);
     if (Option.isNone(found) || found.value.column !== "merge") return false;
@@ -1623,6 +1685,13 @@ export const landMergedWrite = (cardId: string, how: "merged" | "nothing") =>
     if (how === "nothing") {
       yield* Cards.clearMerge(card.id);
       yield* CardActivity.add(card.id, NOTHING_TO_MERGE_LINE);
+    }
+    // AFT-561: its branch was already on the base (merged by other means). The queue made no merge
+    // commit, so no merge state is kept (as `alreadyOnMainWrite`): Revert, which undoes a queue
+    // merge commit with `-m 1`, is never offered for it. Its earlier flag (a failed merge) goes too.
+    if (how === "already") {
+      yield* Cards.clearMerge(card.id);
+      if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
     }
     return true;
   });
@@ -3354,7 +3423,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const lightCommit = (cardId: string, review: LiveReview) =>
       Effect.gen(function* () {
         const row = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
-        if (row === null || row.column !== "review" || effectiveRisk(cardRiskOfRow(row)) !== "light") return;
+        if (row === null || row.column !== "review") return;
+        const level = effectiveRisk(cardRiskOfRow(row));
+        // AFT-563: a normal card of a project with no e2e skips Test too (its worktree is read: a
+        // config file the card's own change adds counts).
+        const presence = level === "normal" ? yield* e2ePresence(row.projectId, review.worktreePath, review.baseSha).pipe(withDb) : null;
+        const skip = testSkipOf({ level, hasE2e: presence?.hasE2e ?? true, requireE2e: presence?.requireE2e ?? false });
+        if (skip === null) return;
         const orNull = <A, E>(e: Effect.Effect<A, E>) =>
           e.pipe(
             Effect.map((a): A | null => a),
@@ -3365,13 +3440,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const files = after === null ? null : yield* orNull(changedFiles(review.worktreePath, review.baseSha));
         const next = approvalAfterCommit({ approval: review.approval, after, files });
         if (next === null || after === null) {
-          yield* log(`card ${cardId} light change not committed after review`);
-          yield* CardActivity.add(cardId, LIGHT_DONE_FALLBACK_LINE).pipe(withDb);
+          yield* log(`card ${cardId} ${skip === "light" ? "light change" : "no-e2e change"} not committed after review`);
+          if (skip === "light") yield* CardActivity.add(cardId, LIGHT_DONE_FALLBACK_LINE).pipe(withDb);
           return;
         }
         review.approval = next;
         review.reviewed = after;
         review.lightDone = true;
+        review.noE2e = skip === "no-e2e";
       }).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card ${cardId} light commit failed`),
@@ -4654,6 +4730,27 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             return;
           }
           if (!stillStarting(run)) return;
+          // AFT-564: the project's worktree setup command, once, in a tree still at its base (an
+          // implement, fix or test run; a review reviews what the worktree has). A failure stops the
+          // run as a harness error with the command's output: never a turn on a half-built tree.
+          if (run.kind !== "review") {
+            const command = (yield* readTestSettings(run.projectId).pipe(
+              withDb,
+              Effect.map((s) => s.worktreeSetup),
+              Effect.catch(() => Effect.succeed("")),
+            )).trim();
+            if (command !== "") {
+              const setup = yield* runWorktreeSetup({ worktree: worktree.path, command, baseSha: worktree.baseSha });
+              yield* logRun(run.id, `worktree-setup:${setup.kind}`);
+              const setupFailure = worktreeSetupHarnessFailure(setup);
+              if (setupFailure !== null) {
+                yield* failRunOnModules(run, setupFailure.detail, setupFailure);
+                yield* promote;
+                return;
+              }
+              if (!stillStarting(run)) return;
+            }
+          }
         }
         /** Review convergence: the last `changes` verdict this review checks first (set below). */
         let anchor: ReviewAnchor | null = null;
@@ -4843,6 +4940,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 reviewed: null,
                 risk: reviewRisk,
                 lightDone: false,
+                noE2e: false,
                 alreadyOnMain: null,
               };
               reviewThreads.set(thread.id, run.id);
@@ -5266,10 +5364,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       // until the move ends, and a committed move deletes the card under it.
       const moveFrozen = yield* ThreadMoves.frozenThreadIds().pipe(withDb);
       for (const project of projects) {
-        if (!(yield* autoPullOf(project.id))) {
-          if (todoWaiting.delete(project.id)) yield* changed(project.id);
-          continue;
-        }
+        const autoPull = yield* autoPullOf(project.id);
         const cards = yield* Cards.listByProject(project.id).pipe(withDb);
         // 2026-12-08: a follow-up card is never auto-pulled (the weekly batch collects it), even
         // when the owner moved it into To do; the weekly card (`follow-up-batch`) is.
@@ -5279,7 +5374,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             !heldFromDispatch.has(c.id) &&
             (c.threadId === null || !moveFrozen.has(c.threadId)),
         );
-        if (todo.length === 0) {
+        // AFT-564: auto-pull off, the pass still reads the dependencies of Todo cards that have
+        // some, so the board can say which are ready ("Ready, auto-pull is off: start"); it never
+        // starts them (`pickNext` skips a project with auto-pull off).
+        if (todo.length === 0 || (!autoPull && !todo.some((c) => c.dependsOn.length > 0))) {
           if (todoWaiting.delete(project.id)) yield* changed(project.id);
           continue;
         }
@@ -5288,11 +5386,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (c.column === "done") doneCards.add(c.id);
         }
         if (todo.some((c) => c.dependsOn.length > 0)) {
-          const key = reachabilityKey(todo, cards);
+          const key = `${autoPull ? "on" : "off"}|${reachabilityKey(todo, cards)}`;
           const last = lastRefresh.get(project.id);
           if (refreshDue(last, key, nowMs)) {
             // A failed git call is not stamped: the next dispatch retries it.
-            if (yield* reachability.refresh(project.id)) lastRefresh.set(project.id, { atMs: nowMs, key });
+            if (yield* reachability.refresh(project.id, { whenOff: !autoPull })) lastRefresh.set(project.id, { atMs: nowMs, key });
             else lastRefresh.delete(project.id);
           }
         }
@@ -5315,11 +5413,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             waitingSinceMs: since.get(c.id) ?? null,
           });
         }
-        inputs.push({ id: project.id, autoPull: true, lastDispatchedAt: lastDispatchedAt.get(project.id) ?? null, todo: entries });
+        inputs.push({ id: project.id, autoPull, lastDispatchedAt: lastDispatchedAt.get(project.id) ?? null, todo: entries });
       }
       // Card fields: what aging raised, for the board (only a change is signalled).
       const aged = new Map<string, CardPriority>();
       for (const project of inputs) {
+        // Aging raises only what the dispatcher picks from (an auto-pull project's To do).
+        if (!project.autoPull) continue;
         for (const t of project.todo) {
           const p = pickPriority(t, nowMs);
           if (p !== (t.priority ?? DEFAULT_CARD_PRIORITY)) aged.set(t.id, p);
@@ -5407,7 +5507,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         );
         autoPullCache.set(projectId, on);
         yield* changed(projectId);
-        if (on) yield* requestDispatch();
+        // Off too (AFT-564): the pass works out which Todo cards are ready while auto-pull is off.
+        yield* requestDispatch();
       });
 
     /** The undo window closed: start (a reserved slot, idle thread) or queue. */
@@ -5847,10 +5948,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }
             if (step.kind === "light-done") {
               if (card.column !== "review") return;
-              yield* placeHeadedDone(card, "pipeline", mergeHooks !== null).pipe(withDb);
-              if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
-              yield* logRun(ended.id, "pipeline:light-done");
-              yield* CardActivity.addAfter(card.id, LIGHT_DONE_LINE).pipe(withDb);
+              yield* skipTestWrite(card, step.line ?? LIGHT_DONE_LINE, mergeHooks !== null).pipe(withDb);
+              yield* logRun(ended.id, step.line === undefined ? "pipeline:light-done" : "pipeline:no-e2e");
               // Card sub-chats: its agents end with the work, as after a passed suite.
               yield* cardThreads.doneCard(card.id);
               return;
@@ -6096,6 +6195,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // A merged card (on main) moved to Merge or Done lands in Done: never stuck in Merge.
         const mergeInUse = yield* mergeColumnInUse(first.projectId, mergeHooks !== null).pipe(withDb);
         const toColumn = landingColumn(asked, mergeInUse, first.column, first.mergeState === "merged");
+        // AFT-561: an agent's move of a card in Merge to Done (which lands back in Merge) was
+        // refused as "already in Merge", leaving the owner no way out. For the owner's own chat it
+        // is "Mark merged and close" (only when the branch is on its base); anyone else is told
+        // what to do instead. Moving it to Code Review or Backlog takes it out of the queue.
+        if (agent !== undefined && first.column === "merge" && asked === "done" && toColumn === "merge" && agent.expectFrom === "merge") {
+          const close = mergeHooks?.closeMerged;
+          if (agent.forOwner !== true || close === undefined) {
+            return yield* Effect.fail(new AgentMoveRefused({ message: MERGE_TO_DONE_REFUSED_COPY }));
+          }
+          const closed = yield* close(cardId);
+          if (closed.kind === "refused") return yield* Effect.fail(new AgentMoveRefused({ message: closeMergedRefusedCopy(closed.reason) }));
+          return null;
+        }
         /** Merge or Done: the agent's work is handed in (its chats end, its work is committed). */
         const handedIn = (c: BoardColumn) => c === "merge" || c === "done";
         /** The column the card left, as read under the project lock. */
@@ -6220,7 +6332,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               }
               if (toColumn === from) {
                 return yield* Effect.fail(
-                  new AgentMoveRefused({ message: `The card is already in ${BOARD_COLUMN_LABELS[from]}.` }),
+                  new AgentMoveRefused({
+                    message: from === "merge" ? MERGE_TO_DONE_REFUSED_COPY : `The card is already in ${BOARD_COLUMN_LABELS[from]}.`,
+                  }),
                 );
               }
               // 2026-12-07: a card the owner cancelled waits for the owner's own move.
@@ -7701,6 +7815,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const live = liveRunOf(card.value.id);
             const inReview = card.value.column === "review";
             if (!inReview && !(card.value.column === "in_progress" && live === undefined)) return;
+            // AFT-565: the owner's reply answers the agent's question: the card no longer waits,
+            // and the reply's run carries the answer (its turn is this message).
+            if (card.value.attention === "needs-decision") {
+              yield* Cards.setAttention(card.value.id, null, null).pipe(withDb);
+              yield* CardActivity.add(card.value.id, DECISION_ANSWERED_LINE).pipe(withDb);
+            }
             // Decision 9: the owner's reply wins over the card's review, waiting or running.
             if (inReview && live !== undefined) yield* endReviewForOwner(live);
             // The reply carries no card text: its snapshot is what the agent was last told, so
@@ -7931,7 +8051,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             current.value.cardType === "bug" &&
             parseStoredBugProof(current.value.bugProof) === null &&
             mainRedOf({ projectId: current.value.projectId, cardId: current.value.id }) === "first";
-          if (decision.kind === "approve") return light && run.review?.lightDone === true && !proofFromTest ? lightDoneStep : approveStep;
+          if (decision.kind === "approve") {
+            if (run.review?.lightDone !== true || proofFromTest) return approveStep;
+            if (light && !run.review.noE2e) return lightDoneStep;
+            // AFT-563: a normal card of a project with no e2e (read at the turn's end), still normal now.
+            const normal = Option.isSome(current) && effectiveRisk(cardRiskOfRow(current.value)) === "normal";
+            return run.review.noE2e && normal ? noE2eStep : approveStep;
+          }
           const next = nextRound(current.value.autoRounds, autoRounds);
           if (next.kind === "fix") {
             const step: PipelineStep = {
@@ -7995,6 +8121,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       });
     const approveStep: PipelineStep = { kind: "test" };
     const lightDoneStep: PipelineStep = { kind: "light-done" };
+    const noE2eStep: PipelineStep = { kind: "light-done", line: NO_E2E_TEST_SKIPPED_LINE };
 
     /**
      * A run's end steps; a review's end returns the pipeline step it decided (null for every
@@ -8016,6 +8143,21 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const ok = yield* CardRuns.setState(run.id, "running", "completed", { endedAt });
           if (!ok) return null;
           const card = mayTouchCard ? current : Option.none();
+          // AFT-565: a run that asked the owner, or changed nothing at all, stops in In progress for
+          // the owner's decision: no review starts (none could approve it) and no round is spent.
+          const place = completedRunPlace({
+            kind: run.kind,
+            asked: run.ownerQuestion ?? null,
+            noChange: autoPipeline ? (run.endFacts?.noChange ?? null) : null,
+            lastMessage: run.endFacts?.lastMessage ?? null,
+          });
+          if (Option.isSome(card) && place.kind === "decision") {
+            if (card.value.column !== "in_progress") yield* placeCard(card.value, "in_progress", 0);
+            yield* Cards.setAttention(run.cardId, "needs-decision", place.message);
+            yield* CardActivity.add(run.cardId, needsDecisionLine(place.message));
+            yield* logRun(run.id, "completed:needs-decision");
+            return null;
+          }
           if (Option.isSome(card)) {
             yield* placeCard(card.value, "review", 0);
             if (card.value.attention !== null) yield* Cards.setAttention(run.cardId, null, null);
@@ -8069,6 +8211,31 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           missing.set(worktree.value.cardId, "missing");
         }
       }).pipe(Effect.catchCause(() => Effect.void));
+
+    /**
+     * AFT-565: the facts a completed implement or fix run's end decides on (`completedRunPlace`):
+     * whether the card has no change at all (its active worktree read with git; null when there is
+     * none or git fails, which never stops the card) and the agent's last reply. Never fails.
+     */
+    const runEndFacts = (cardId: string, threadId: string, turnId: string) =>
+      Effect.gen(function* () {
+        const w = Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
+        const noChange =
+          w === null || w.state !== "active"
+            ? null
+            : yield* cardHasNoChange(w.path, w.baseSha).pipe(
+                Effect.map((b): boolean | null => b),
+                Effect.catch(() => Effect.succeed(null)),
+              );
+        const lastMessage = noChange === true ? yield* Events.lastReplyOfTurn(threadId, turnId).pipe(withDb) : null;
+        return { noChange, lastMessage };
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : log(`card ${cardId} run end facts not read`).pipe(Effect.as({ noChange: null, lastMessage: null })),
+        ),
+      );
 
     const turnEnded = (activity: TurnEnded) =>
       Effect.gen(function* () {
@@ -8155,6 +8322,21 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 ),
               )
             : null;
+        // AFT-565: a completed implement or fix run that asked nothing is checked for no change at
+        // all (git, before the lock, as the gates above), and its last reply read: such a run stops
+        // for the owner instead of going to a review that could never approve it.
+        // Only with the automatic pipeline: with it off, a completed run parks in Review for the
+        // owner, and no review or round runs on its own.
+        if (
+          tracked !== undefined &&
+          autoPipeline &&
+          activity.outcome === "completed" &&
+          !stopping.has(activity.turnId) &&
+          asksOwnerKinds.has(tracked.kind) &&
+          tracked.ownerQuestion === undefined
+        ) {
+          tracked.endFacts = yield* runEndFacts(tracked.cardId, activity.threadId, activity.turnId);
+        }
         if (projectId === undefined) {
           // Not a run's turn (an owner turn outside a run): only the board signal needs it.
           const card = yield* Cards.byThread(activity.threadId).pipe(withDb);
@@ -8750,6 +8932,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       selfMoveEnded: (turnId) => selfMoved.has(turnId),
       isReviewThread: (threadId) => reviewThreads.has(threadId) || pastReviewThreads.has(threadId),
       reviewCardOf: (threadId) => runs.get(reviewThreads.get(threadId) ?? "")?.cardId ?? null,
+      askOwner: ({ threadId, turnId, question }) => {
+        const run = runs.get(turnIndex.get(turnId) ?? "");
+        if (run === undefined || run.threadId !== threadId || run.turnId !== turnId) return false;
+        if (run.phase !== "running" || !asksOwnerKinds.has(run.kind)) return false;
+        run.ownerQuestion = question;
+        return true;
+      },
       setAgentSettings,
       setPipelineSettings,
       dispatch,

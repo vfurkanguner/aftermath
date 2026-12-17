@@ -22,7 +22,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpat
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { boardSnapshot, card, cardDetail, column, dragCard, drawerTab, git, rpcCard, rpcDetailed, rpcMove } from "./helpers/board";
+import { boardSnapshot, card, cardDetail, column, dragCard, drawerTab, git, makeBoardRepo, rpcCard, rpcDetailed, rpcMove } from "./helpers/board";
 import { pipelineDetail } from "./helpers/pipeline";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, sleep, UI_MS, waitColumn } from "./helpers/phase13";
 
@@ -300,6 +300,45 @@ test("merge-queue-merges-a-queued-card-fast-forward-and-cleans-up", async () => 
     parents: "base,card-head",
     logged: `merge:${s.cardId}`,
     worktreeRemoved: true,
+  });
+});
+
+// AFT-562: `affected-e2e-tests` configured on a project without scripts/board-e2e.mjs (any project
+// but Aftermath) was an always-failing check, so no card of that project could merge. It is now
+// skipped with a note on the card, and the merge lands.
+// How this can fail: the check still runs (`exit 2`) and the card goes back to work, or it is
+// dropped silently (no note in the card's activity).
+test("merge-queue-missing-board-e2e-skips-the-affected-e2e-check-and-merges", async () => {
+  test.setTimeout(150_000);
+  const title = "merge skip e2e card";
+  let e = await setupP13(tr, QUEUE_ON);
+  const c = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
+  await closeP13(tr, e);
+  // The fixture repo has no scripts/board-e2e.mjs.
+  expect(existsSync(join(e.repo, "scripts", "board-e2e.mjs"))).toBe(false);
+  seedQueuedCard(e, c.id, "merge-skip-e2e", { "src/feature.ts": "export const feature = 2;\n" }, ["affected-e2e-tests"]);
+  e = await relaunchP13(tr, e);
+
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get(title)?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("merged");
+  expect(readFileSync(join(realpathSync(e.repo), "src/feature.ts"), "utf8")).toBe("export const feature = 2;\n");
+
+  // What the owner sees: the card in Done, never sent back, its activity saying why the check was skipped.
+  await expect(column(e.page, "done").getByText(title)).toBeVisible({ timeout: UI_MS });
+  await card(e.page, title).getByTestId("board-card-handle").click();
+  const drawer = e.page.getByTestId("card-drawer");
+  await expect(drawer).toBeVisible({ timeout: UI_MS });
+  await drawerTab(e.page, "activity");
+  await expect(drawer.getByTestId("drawer-activity-line").filter({ hasText: /^Merge check skipped: / })).toHaveText(
+    ["Merge check skipped: affected-e2e-tests (this project has no scripts/board-e2e.mjs)"],
+    { timeout: UI_MS },
+  );
+  await expect(drawer.getByTestId("drawer-activity-line").filter({ hasText: /^Merged$/ })).toHaveCount(1);
+  await screenshot(e.page, "merge-queue-missing-board-e2e-skips-the-affected-e2e-check-and-merges", "activity");
+  evidence("merge-queue-missing-board-e2e-skips-the-affected-e2e-check-and-merges", {
+    state: "merged",
+    note: "Merge check skipped: affected-e2e-tests (this project has no scripts/board-e2e.mjs)",
   });
 });
 
@@ -913,6 +952,88 @@ test("merge-queue-board-revert-from-the-card-opens-a-fix-card", async () => {
   evidence("merge-queue-board-revert-from-the-card-opens-a-fix-card", { badge: "Reverted", fixCard: `Fix: ${title}` });
 });
 
+/** AFT-562: a committed pnpm project (no vp): root typecheck and test scripts, a pnpm lockfile. */
+function makePnpmRepo(): string {
+  const repo = makeBoardRepo();
+  writeFileSync(
+    join(repo, "package.json"),
+    JSON.stringify({ name: "fixture", private: true, scripts: { typecheck: "tsc --noEmit", test: "vitest run", dev: "vite" } }, null, 2),
+  );
+  writeFileSync(join(repo, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+  git(repo, "add", ".");
+  git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "pnpm project");
+  return repo;
+}
+
+// AFT-562: the Merge settings show the project profile detected from the checkout, and the default
+// checks come from it: the project's own scripts through its package manager, never `npx vp`.
+// An edited profile is kept (and its defaults follow it) until "Use detected".
+// How this can fail: the defaults are still Aftermath's (`npx vp …`), the profile is not shown or
+// not saved, or "Use detected" leaves the edit stored.
+test("merge-queue-board-settings-project-profile-and-its-default-checks", async () => {
+  test.setTimeout(120_000);
+  const e = await setupP13(tr, {}, makePnpmRepo);
+  const open = async () => {
+    await e.page.getByTestId("board-menu").click();
+    await e.page.getByTestId("board-merge-settings-open").click();
+    await expect(e.page.getByTestId("board-merge-settings")).toBeVisible({ timeout: UI_MS });
+    await expect(e.page.getByTestId("merge-settings-profile")).toBeVisible({ timeout: UI_MS });
+  };
+  const checks = e.page.getByTestId("merge-settings-checks");
+  const pm = e.page.getByTestId("merge-settings-package-manager");
+  const source = e.page.getByTestId("merge-settings-profile-source");
+
+  // Detected: pnpm, no task runner, the root scripts; the default checks are the project's own.
+  await open();
+  await expect(pm).toHaveValue("pnpm");
+  await expect(e.page.getByTestId("merge-settings-task-runner")).toHaveValue("none");
+  await expect(e.page.getByTestId("merge-settings-workspaces")).not.toBeChecked();
+  await expect(e.page.getByTestId("merge-settings-scripts")).toHaveValue("test, typecheck");
+  await expect(source).toHaveText("(Detected)");
+  await expect(checks).toHaveValue("pnpm run typecheck\npnpm run test");
+  expect(await checks.inputValue()).not.toMatch(/npx/);
+  await screenshot(e.page, "merge-queue-board-settings-project-profile-and-its-default-checks", "detected");
+
+  // Edited: npm. Saved, it is the profile in use; Reset to default gives its checks.
+  await pm.selectOption("npm");
+  await e.page.getByTestId("merge-settings-save").click();
+  await expect(e.page.getByTestId("board-merge-settings")).toBeHidden({ timeout: UI_MS });
+  const edited = await rpcDetailed(e.page, "GetMergeSettings", { projectId: e.projectId });
+  const view = (r: typeof edited) => {
+    if (!r.ok) return r.tag;
+    const v = r.value as { defaultChecks: string[]; profileEdited: boolean; profile: { packageManager: string }; detectedProfile: { packageManager: string } };
+    return { defaultChecks: v.defaultChecks, edited: v.profileEdited, pm: v.profile.packageManager, detected: v.detectedProfile.packageManager };
+  };
+  expect(view(edited)).toEqual({ defaultChecks: ["npm run typecheck", "npm run test"], edited: true, pm: "npm", detected: "pnpm" });
+  await open();
+  await expect(source).toHaveText("(Edited)");
+  await expect(pm).toHaveValue("npm");
+  await e.page.getByTestId("merge-settings-reset").click();
+  await expect(checks).toHaveValue("npm run typecheck\nnpm run test");
+  await screenshot(e.page, "merge-queue-board-settings-project-profile-and-its-default-checks", "edited");
+
+  // Use detected: back to pnpm, the edit forgotten on Save.
+  await e.page.getByTestId("merge-settings-profile-detected").click();
+  await expect(pm).toHaveValue("pnpm");
+  await expect(source).toHaveText("(Detected)");
+  await e.page.getByTestId("merge-settings-save").click();
+  await expect(e.page.getByTestId("board-merge-settings")).toBeHidden({ timeout: UI_MS });
+  const back = await rpcDetailed(e.page, "GetMergeSettings", { projectId: e.projectId });
+  expect(view(back)).toEqual({ defaultChecks: ["pnpm run typecheck", "pnpm run test"], edited: false, pm: "pnpm", detected: "pnpm" });
+
+  // A script name with a space is refused, nothing written.
+  const bad = await rpcDetailed(e.page, "SetMergeSettings", {
+    projectId: e.projectId,
+    profile: { packageManager: "npm", taskRunner: "none", workspaces: false, scripts: ["a b"], workspaceScripts: [] },
+  });
+  expect(bad.ok ? null : [bad.tag, bad.error?.reason]).toEqual(["CardInvalid", "merge-checks"]);
+  evidence("merge-queue-board-settings-project-profile-and-its-default-checks", {
+    detected: "pnpm",
+    defaults: ["pnpm run typecheck", "pnpm run test"],
+    editedDefaults: ["npm run typecheck", "npm run test"],
+  });
+});
+
 test("merge-queue-board-settings-merge-button-and-pause", async () => {
   test.setTimeout(120_000);
   // The worker is off (the default e2e launch): a queued card stays queued.
@@ -927,7 +1048,8 @@ test("merge-queue-board-settings-merge-button-and-pause", async () => {
   const auto = e.page.getByTestId("merge-settings-auto");
   const checks = e.page.getByTestId("merge-settings-checks");
   await expect(auto).toBeChecked({ timeout: UI_MS });
-  await expect(checks).toHaveValue("npx vp run --no-cache -r typecheck\naffected-unit-tests\npackaging-externals");
+  // AFT-562: the fixture repo has no package.json: its profile gives no checks (never Aftermath's npx vp ones).
+  await expect(checks).toHaveValue("");
   await auto.uncheck();
   await checks.fill("  make check  \n\nnpm test\n");
   await screenshot(e.page, "merge-queue-board-settings-merge-button-and-pause", "settings");
@@ -1045,4 +1167,129 @@ test("merge-column-board-drag-to-done-waits-in-merge-then-lands-in-done", async 
     afterMerge: "done",
     dependentStarted: true,
   });
+});
+
+// ---------------------------------------------------------------------------------------------
+// AFT-561: the merge queue on another project. A branch already on the base (merged by a pull
+// request or by hand) is closed without a merge; a card in Merge can be taken out ("Remove from
+// merge queue") or closed ("Mark merged and close", only once its branch is on the base); saving
+// the merge settings retries the waiting cards at once (not at the next 5-minute sync).
+//
+// How this can fail:
+// - the queue merges an already-merged branch again (a merge commit, a `merge:` ref move), or
+//   leaves it in Merge, or keeps a merged sha (Revert offered for a merge it never made);
+// - "Mark merged and close" closes a card whose branch is not on the base, or says nothing;
+// - "Remove from merge queue" leaves the card queued, or in Merge;
+// - SetMergeSettings writes the settings but the waiting card sits until the next sync cycle.
+// ---------------------------------------------------------------------------------------------
+
+/** Merges the card's branch into the checkout's branch by hand, as a pull request would. */
+function mergeByHand(repo: string, branch: string): string {
+  git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", `merged ${branch} by hand`, branch);
+  return git(repo, "rev-parse", "HEAD");
+}
+
+test("merge-queue-branch-already-on-main-closes-without-a-merge", async () => {
+  test.setTimeout(150_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const c = await rpcCard(e.page, e.projectId, "already merged card", { column: "backlog" });
+  await closeP13(tr, e);
+  const s = seedQueuedCard(e, c.id, "already-merged", { "src/feature.ts": "export const feature = 1;\n" });
+  const repo = realpathSync(e.repo);
+  const mainHead = mergeByHand(repo, s.branch);
+  e = await relaunchP13(tr, e);
+
+  // The boot pass sees the card's head on the base: into Done, no merge made.
+  await waitColumn(e.page, "already merged card", "done", MERGE_MS);
+  await expect(column(e.page, "merge").getByText("already merged card", { exact: true })).toHaveCount(0);
+  expect(git(repo, "rev-parse", "HEAD")).toBe(mainHead);
+  expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
+  // No merge state kept (the queue made no merge commit): no badge, no Revert.
+  expect((await mergeOf(e.page, e.projectId)).get("already merged card") ?? null).toBeNull();
+  await expect(card(e.page, "already merged card").getByTestId("card-revert")).toHaveCount(0);
+  // Cleaned up as after a merge: the worktree and the (merged) branch are gone.
+  await expect.poll(() => existsSync(s.worktree), { timeout: MERGE_MS, ...POLL }).toBe(false);
+  await expect.poll(() => git(repo, "branch", "--list", s.branch), { timeout: MERGE_MS, ...POLL }).toBe("");
+  await screenshot(e.page, "merge-queue-branch-already-on-main-closes-without-a-merge", "in-done");
+  evidence("merge-queue-branch-already-on-main-closes-without-a-merge", { column: "done", refMoves: 0, mergeState: null });
+});
+
+test("merge-queue-card-buttons-remove-from-queue-and-mark-merged-and-close", async () => {
+  test.setTimeout(180_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const closing = await rpcCard(e.page, e.projectId, "close merged card", { column: "backlog" });
+  const removing = await rpcCard(e.page, e.projectId, "unqueue card", { column: "backlog" });
+  await closeP13(tr, e);
+  const s = seedQueuedCard(e, closing.id, "close-merged", { "src/close.ts": "export const close = 1;\n" });
+  seedQueuedCard(e, removing.id, "unqueue", { "src/unqueue.ts": "export const unqueue = 1;\n" });
+  // Paused: the queue holds both cards in Merge (it never merges them itself here).
+  writeSetting(e.dataDir, `merge.paused.${e.projectId}`, "true");
+  e = await relaunchP13(tr, e);
+  const repo = realpathSync(e.repo);
+  await expect(column(e.page, "merge").getByText("close merged card", { exact: true })).toBeVisible({ timeout: UI_MS });
+
+  // "Mark merged and close" while the branch is not on the base: refused, saying what to do.
+  const closeButton = card(e.page, "close merged card").getByTestId("card-close-merged");
+  await expect(closeButton).toHaveText("Mark merged and close");
+  await closeButton.click();
+  await expect(e.page.getByTestId("toast-host")).toContainText(`Couldn't close it as merged: its branch is not on ${s.target} yet`, {
+    timeout: UI_MS,
+  });
+  await expect(column(e.page, "merge").getByText("close merged card", { exact: true })).toBeVisible();
+  await screenshot(e.page, "merge-queue-card-buttons-remove-from-queue-and-mark-merged-and-close", "refused");
+
+  // Merged by hand (a pull request): now it closes, into Done, with no merge made by the queue.
+  const mainHead = mergeByHand(repo, s.branch);
+  await card(e.page, "close merged card").getByTestId("card-close-merged").click();
+  await waitColumn(e.page, "close merged card", "done", MERGE_MS);
+  expect(git(repo, "rev-parse", "HEAD")).toBe(mainHead);
+  expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
+  await expect(card(e.page, "close merged card").getByTestId("card-revert")).toHaveCount(0);
+  await expect.poll(() => existsSync(s.worktree), { timeout: MERGE_MS, ...POLL }).toBe(false);
+
+  // "Remove from merge queue": back to Code Review, out of the queue.
+  const unqueue = card(e.page, "unqueue card").getByTestId("card-unqueue");
+  await expect(unqueue).toHaveText("Remove from merge queue");
+  await unqueue.click();
+  await waitColumn(e.page, "unqueue card", "review", UI_MS);
+  await expect(column(e.page, "merge").getByText("unqueue card", { exact: true })).toHaveCount(0);
+  // The board shows the move at once (optimistic); the server's snapshot follows: polled.
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get("unqueue card")?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBeNull();
+  await waitColumn(e.page, "unqueue card", "review", UI_MS);
+  await screenshot(e.page, "merge-queue-card-buttons-remove-from-queue-and-mark-merged-and-close", "after");
+  evidence("merge-queue-card-buttons-remove-from-queue-and-mark-merged-and-close", {
+    closeRefusedBeforeMerge: true,
+    closedAfterHandMerge: "done",
+    removed: "review",
+  });
+});
+
+test("merge-queue-saving-merge-settings-retries-a-waiting-card", async () => {
+  test.setTimeout(150_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const c = await rpcCard(e.page, e.projectId, "settings retry card", { column: "backlog" });
+  await closeP13(tr, e);
+  const s = seedQueuedCard(e, c.id, "settings-retry", { "src/feature.ts": "export const feature = 1;\n" });
+  const repo = realpathSync(e.repo);
+  git(repo, "checkout", "-q", "-b", "elsewhere");
+  e = await relaunchP13(tr, e);
+
+  // Waiting: the checkout is on another branch.
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get("settings retry card")?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("waiting");
+  // The owner puts the checkout back; nothing retries a waiting card until the next sync cycle
+  // (5 minutes)... unless the merge settings are saved: that runs a pass retrying waiting cards.
+  git(repo, "checkout", "-q", s.target);
+  const saved = await rpcDetailed(e.page, "SetMergeSettings", { projectId: e.projectId, checks: [] });
+  expect(saved.ok ? null : saved.tag).toBeNull();
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get("settings retry card")?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("merged");
+  await waitColumn(e.page, "settings retry card", "done", MERGE_MS);
+  expect(git(repo, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").slice(1)).toEqual([s.base, s.head]);
+  await screenshot(e.page, "merge-queue-saving-merge-settings-retries-a-waiting-card", "merged");
+  evidence("merge-queue-saving-merge-settings-retries-a-waiting-card", { before: "waiting", after: "merged" });
 });

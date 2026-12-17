@@ -16,6 +16,7 @@ import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
 import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
+import { backgroundJobsMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
 import { guestLinksMigration } from "./guest-links.js";
 import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
@@ -1181,6 +1182,91 @@ const cardMainConflictMigration = rebuildCardsAttention({
 });
 
 /**
+ * 0084 (AFT-565): `cards.attention` gains `needs-decision` (the card's agent stopped for the
+ * owner's decision: the card waits in In progress with the question). Idempotent.
+ *
+ * The rebuild's `DROP TABLE cards` runs with foreign keys on, so SQLite's implicit delete fires
+ * every `ON DELETE` action of the tables that depend on `cards` (directly or through each other):
+ * since the last rebuild (0049) those grew past the four `rebuildCardsCheck` saves (goal_plans,
+ * card_transitions, card_prechecks, card_comments, …). Every such table is snapshotted first and
+ * put back row for row after it (`cardDependents`, read from the schema, so a later table is
+ * covered too). The rebuild also drops the table's own indexes and triggers; the ones later
+ * migrations made (0058's card transition triggers, the card keys' index, …) are put back.
+ */
+const cardNeedsDecisionMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const cardsDdl = yield* sql<{ readonly sql: string }>`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cards'`;
+  if ((cardsDdl[0]?.sql ?? "").includes("'needs-decision'")) return;
+  const kept = yield* sql<{ readonly name: string; readonly sql: string }>`
+    SELECT name, sql FROM sqlite_master WHERE tbl_name = 'cards' AND type IN ('index', 'trigger') AND sql IS NOT NULL`;
+  const dependents = yield* cardDependents;
+  const stash = (i: number) => `m84_dependent_${i}`;
+  const quoted = (name: string) => `"${name.replace(/"/g, '""')}"`;
+  for (const [i, table] of dependents.entries()) {
+    yield* sql.unsafe(`CREATE TEMP TABLE ${stash(i)} AS SELECT * FROM ${quoted(table)}`);
+  }
+  yield* rebuildCardsAttention({
+    tag: "0084",
+    present: "'needs-decision'",
+    anchor: `${ATTENTIONS_0024},'rule-file','secret-found','harness-error','cancelled','main-conflict'`,
+    added: "'needs-decision'",
+  });
+  // Children first out, parents first in: every row back exactly as it was before the drop.
+  for (const table of [...dependents].reverse()) yield* sql.unsafe(`DELETE FROM ${quoted(table)}`);
+  for (const [i, table] of dependents.entries()) {
+    yield* sql.unsafe(`INSERT INTO ${quoted(table)} SELECT * FROM ${stash(i)}`);
+    yield* sql.unsafe(`DROP TABLE ${stash(i)}`);
+  }
+  const present = new Set(
+    (yield* sql<{ readonly name: string }>`SELECT name FROM sqlite_master WHERE tbl_name = 'cards' AND type IN ('index', 'trigger')`).map(
+      (r) => r.name,
+    ),
+  );
+  for (const k of kept) if (!present.has(k.name)) yield* sql.unsafe(k.sql);
+});
+
+/**
+ * The tables a drop of `cards` reaches through foreign keys (any `ON DELETE` action), directly or
+ * through each other, `cards` itself left out: parents before their children.
+ */
+const cardDependents = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = (yield* sql<{ readonly name: string }>`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`).map((t) => t.name);
+  const parentsOf = new Map<string, ReadonlyArray<string>>();
+  for (const name of tables) {
+    const fks = yield* sql<{ readonly table: string }>`SELECT "table" FROM pragma_foreign_key_list(${name})`;
+    parentsOf.set(name, fks.map((f) => f.table));
+  }
+  // Every table a path of foreign keys leads from to `cards`…
+  const reached = new Set<string>(["cards"]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const name of tables) {
+      if (!reached.has(name) && (parentsOf.get(name) ?? []).some((p) => reached.has(p))) {
+        reached.add(name);
+        grew = true;
+      }
+    }
+  }
+  reached.delete("cards");
+  // …each placed once all of its parents among them are (a self-reference does not wait).
+  const ordered: string[] = [];
+  while (ordered.length < reached.size) {
+    const next = [...reached].find(
+      (name) => !ordered.includes(name) && (parentsOf.get(name) ?? []).every((p) => p === name || !reached.has(p) || ordered.includes(p)),
+    );
+    // A cycle among them (none today): the rest in schema order.
+    if (next === undefined) {
+      ordered.push(...[...reached].filter((name) => !ordered.includes(name)));
+      break;
+    }
+    ordered.push(next);
+  }
+  return ordered;
+});
+
+/**
  * 0046 (Merge column, owner decision 2026-12-07): `cards.column_id` gains `merge`, between `test`
  * and `done`. The C3 merge queue lives there and Done means "on main". Cards in Done that the queue
  * still holds (`queued`, `merging`, `waiting`) or that it refused there (`failed`, `conflict`) move
@@ -1443,4 +1529,6 @@ export const migrations = {
   "0080_session_search": sessionSearchMigration,
   "0081_card_keys": cardKeysMigration,
   "0082_muse_default": museDefaultAccountMigration,
+  "0083_background_jobs": backgroundJobsMigration,
+  "0084_card_needs_decision": cardNeedsDecisionMigration,
 };

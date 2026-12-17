@@ -16,12 +16,21 @@ const NO_PROGRESS: GoalProgress = { done: 0, total: 0 };
 /** A goal's progress: its resolved cards (Done, or archived) of all of them. */
 export const goalProgressOf = (goal: BoardCard): GoalProgress => goal.progress ?? NO_PROGRESS;
 
-/** "3/5". */
-export const goalProgressText = (p: GoalProgress): string => `${p.done}/${p.total}`;
+/**
+ * AFT-564: more of the goal's cards have their code merged than are closed (cards merged but
+ * still in Merge): its progress says both, so "0/3" never hides three merged cards.
+ */
+export const mergedAhead = (p: GoalProgress): boolean => p.merged !== undefined && p.merged > p.done;
 
-/** The meter's words for a screen reader: "3 of 5 cards done". */
+/** "3/5"; with merged cards not yet closed, "3/3 merged, 0/3 closed". */
+export const goalProgressText = (p: GoalProgress): string =>
+  mergedAhead(p) ? `${p.merged}/${p.total} merged, ${p.done}/${p.total} closed` : `${p.done}/${p.total}`;
+
+/** The meter's words for a screen reader: "3 of 5 cards done" (with merged cards not closed, both counts). */
 export const goalProgressValueText = (p: GoalProgress): string =>
-  `${p.done} of ${p.total} card${p.total === 1 ? "" : "s"} done`;
+  mergedAhead(p)
+    ? `${p.merged} of ${p.total} card${p.total === 1 ? "" : "s"} merged, ${p.done} closed`
+    : `${p.done} of ${p.total} card${p.total === 1 ? "" : "s"} done`;
 
 /** How many of a goal's cards need the owner. */
 export const goalNeedsYou = (goal: BoardCard): number => goal.childCounts?.needsYou ?? 0;

@@ -1011,3 +1011,51 @@ test("AFT-530: a stopped turn (error result) reports no suggestion", async () =>
   await flush();
   expect(suggestions).toEqual([]);
 });
+
+// AFT-571: a background `Bash` command (task type `local_bash`).
+const bashCall = (toolUseId: string, command: string) =>
+  assistant([{ type: "tool_use", id: toolUseId, name: "Bash", input: { command, run_in_background: true } }]);
+const shellStarted = (taskId: string, toolUseId: string, command: string) => ({
+  ...taskStarted(taskId, toolUseId, command),
+  task_type: "local_bash",
+  subagent_type: undefined,
+});
+
+test("AFT-571: a background shell keeps the idle child, is reported to the listener, and a closed session says so first", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    child.emit(bashCall("tb1", "pnpm build"));
+    child.emit(shellStarted("shell1", "tb1", "pnpm build"));
+    child.emit(toolResult("tb1", "Command running in background with ID: shell1. Output is being written to: /tmp/shell1.output"));
+    child.emit(agentCall("ta1", "Review"));
+    child.emit(taskStarted("task1", "ta1", "Review"));
+    child.emit(result([msg.uuid as string], "Started."));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query, idleCloseMs: 20 });
+  const heard: string[] = [];
+  adapter.onBackground?.({
+    subagent: (_t, s) => heard.push(`subagent ${s.toolCallId} ${s.state}`),
+    turn: () => {},
+    job: (_t, s) => heard.push(`shell ${s.toolCallId} ${s.state}${s.outputFile === undefined ? "" : ` ${s.outputFile}`}`),
+    sessionEnded: (t) => heard.push(`ended ${t}`),
+  });
+  await collect(adapter.startTurn(ctxFor()));
+  expect(heard).toContain("shell tb1 running");
+  // The subagent ends; the shell still runs: the child stays (closing it would cut the build).
+  cli.children[0]?.emit(taskNotification("task1", "ta1", "completed"));
+  await flush();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(cli.children[0]?.closed()).toBe(false);
+  // The shell ends: its end (with its log) is reported, and the idle child goes.
+  cli.children[0]?.emit({ ...taskNotification("shell1", "tb1", "completed"), output_file: "/tmp/shell1.output" });
+  await flush();
+  expect(heard).toContain("shell tb1 done /tmp/shell1.output");
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(cli.children[0]?.closed()).toBe(true);
+  expect(heard.at(-1)).toBe(`ended ${THREAD}`);
+
+  // A session closed while a shell and a subagent run: `sessionEnded` comes before their end signals.
+  heard.length = 0;
+  await collect(adapter.startTurn(ctxFor()));
+  adapter.closeThread?.(THREAD);
+  expect(heard.filter((h) => !h.endsWith("running"))).toEqual([`ended ${THREAD}`, "subagent ta1 failed"]);
+});

@@ -35,12 +35,23 @@ import {
   MERGE_CHECK_MAX_CHARS,
   MERGE_CHECKS_MAX,
   type MergeSettings,
+  PROJECT_PACKAGE_MANAGERS,
+  PROJECT_TASK_RUNNERS,
+  type ProjectProfile,
+  type ProjectPackageManager,
+  type ProjectTaskRunner,
   PRESET_KINDS,
   PRESET_MAX_CHARS,
   type PresetKind,
   RESET_TO_DEFAULT_COPY,
   type OrphanWorktree,
   SUITE_UNSANDBOXED_COPY,
+  E2E_SCRIPTS_FOUND_COPY,
+  REQUIRE_E2E_COPY,
+  REQUIRE_E2E_HINT_COPY,
+  USE_E2E_SCRIPT_COPY,
+  WORKTREE_SETUP_COPY,
+  WORKTREE_SETUP_HINT_COPY,
   SUITE_UNSANDBOXED_HINT_COPY,
   TEST_TIMEOUT_MIN_MAX,
   TEST_TIMEOUT_MIN_MIN,
@@ -130,6 +141,9 @@ const TEST_COPY = {
   appStartCommand: "App start command",
   appStartHint: "Only when the e2e config does not start the app itself.",
   appUrl: "App URL",
+  worktreeSetup: WORKTREE_SETUP_COPY,
+  worktreeSetupHint: WORKTREE_SETUP_HINT_COPY,
+  useSuggested: "Use suggested",
   appUrlPlaceholder: "http://127.0.0.1:3000",
   appBoth: "Set both the App start command and the App URL, or neither.",
   timeout: "Test run timeout (min)",
@@ -169,8 +183,10 @@ type TestForm = {
   mainBatchHours: string;
   suiteUnsandboxed: boolean;
   testTurn: TestTurnMode;
+  requireE2e: boolean;
+  worktreeSetup: string;
 };
-type TestTextField = Exclude<keyof TestForm, "suiteUnsandboxed" | "testTurn">;
+type TestTextField = Exclude<keyof TestForm, "suiteUnsandboxed" | "testTurn" | "requireE2e">;
 
 /** "Tests": the project's test settings (E2E command, App start command, App URL, Test run timeout). */
 function TestSettingsButton({ projectId, signal }: { projectId: string; signal: OpenSignal }) {
@@ -228,6 +244,8 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
         mainBatchHours: String(r.value.mainBatchHours),
         suiteUnsandboxed: r.value.suiteUnsandboxed,
         testTurn: r.value.testTurn,
+        requireE2e: r.value.requireE2e ?? false,
+        worktreeSetup: r.value.worktreeSetup,
       });
     });
     return () => {
@@ -279,6 +297,8 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
         mainBatchHours,
         suiteUnsandboxed: form.suiteUnsandboxed,
         testTurn: form.testTurn,
+        requireE2e: form.requireE2e,
+        worktreeSetup: form.worktreeSetup,
       }),
     );
     setBusy(false);
@@ -330,11 +350,46 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
                   : TEST_COPY.missing}
             </p>
           )}
+          {/* AFT-563: the project's package.json e2e scripts; "Use" fills the E2E command and folder. */}
+          {settings === null || (settings.scripts ?? []).length === 0 ? null : (
+            <div data-testid="test-settings-scripts" className="flex flex-col gap-1">
+              <span className="text-ui-sm text-text">{E2E_SCRIPTS_FOUND_COPY}</span>
+              {(settings.scripts ?? []).map((s) => (
+                <div key={`${s.folder}:${s.script}`} className="flex items-center gap-2">
+                  <code className="flex-1 truncate font-mono text-ui-sm text-text-muted">
+                    {s.folder === "" ? s.command : `${s.folder}: ${s.command}`}
+                  </code>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid="test-settings-use-script"
+                    disabled={form === null || busy}
+                    onClick={() => setForm((f) => (f === null ? f : { ...f, e2eCommand: s.command, projectFolder: s.folder }))}
+                  >
+                    {USE_E2E_SCRIPT_COPY}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="flex flex-col gap-3">
             {field("e2eCommand", TEST_COPY.e2eCommand, "test-settings-e2e-command", TEST_COPY.e2eCommandHint, settings?.defaultCommand)}
             {field("projectFolder", TEST_COPY.projectFolder, "test-settings-project-folder", TEST_COPY.projectFolderHint, TEST_COPY.projectFolderPlaceholder)}
             {field("appStartCommand", TEST_COPY.appStartCommand, "test-settings-app-command", TEST_COPY.appStartHint)}
             {field("appUrl", TEST_COPY.appUrl, "test-settings-app-url", undefined, TEST_COPY.appUrlPlaceholder)}
+            {field("worktreeSetup", TEST_COPY.worktreeSetup, "test-settings-worktree-setup", TEST_COPY.worktreeSetupHint, settings?.suggestedWorktreeSetup || undefined)}
+            {form !== null && form.worktreeSetup.trim() === "" && (settings?.suggestedWorktreeSetup ?? "") !== "" ? (
+              <button
+                type="button"
+                data-testid="test-settings-worktree-setup-suggested"
+                disabled={busy}
+                onClick={() => setForm((f) => (f === null ? f : { ...f, worktreeSetup: settings?.suggestedWorktreeSetup ?? "" }))}
+                className="-mt-2 self-start text-ui-xs text-text-muted underline underline-offset-2 hover:text-text"
+              >
+                {`${TEST_COPY.useSuggested}: ${settings?.suggestedWorktreeSetup ?? ""}`}
+              </button>
+            ) : null}
             {field("timeoutMin", TEST_COPY.timeout, "test-settings-timeout", TEST_COPY.timeoutHint)}
             {field("quarantineReleaseAfter", TEST_COPY.quarantineRelease, "test-settings-quarantine-release", TEST_COPY.quarantineReleaseHint)}
             {field("flakyRepeat", TEST_COPY.flakyRepeat, "test-settings-flaky-repeat", TEST_COPY.flakyRepeatHint)}
@@ -392,6 +447,23 @@ function TestSettingsButton({ projectId, signal }: { projectId: string; signal: 
               <span className="flex flex-col gap-0.5">
                 <span className="text-[12px] text-text">{SUITE_UNSANDBOXED_COPY}</span>
                 <span className="text-[11px] text-text-muted">{SUITE_UNSANDBOXED_HINT_COPY}</span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                data-testid="test-settings-require-e2e"
+                className="size-6 shrink-0 accent-primary"
+                checked={form?.requireE2e ?? false}
+                disabled={form === null || busy}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setForm((f) => (f === null ? f : { ...f, requireE2e: checked }));
+                }}
+              />
+              <span className="flex flex-col gap-0.5">
+                <span className="text-ui-sm text-text">{REQUIRE_E2E_COPY}</span>
+                <span className="text-ui-xs text-text-muted">{REQUIRE_E2E_HINT_COPY}</span>
               </span>
             </label>
             <fieldset data-testid="test-settings-test-turn" className="flex flex-col gap-1">
@@ -1407,12 +1479,37 @@ const MERGE_COPY = {
   checks: "Merge checks",
   checksHint: `One command per line, cheapest first; "affected-unit-tests" runs the unit tests of the packages the card touched, "affected-e2e-tests" the e2e tests its change affects (scripts/board-e2e.mjs); "packaging-externals" builds the server and desktop and runs the packaging externals check (when the repository has scripts/check-packaging-externals.mjs). "npx vp test" and "vp run e2e" run as their affected form when it covers the change; otherwise as written. Empty: no checks. Dependencies are installed before the checks.`,
   tooMany: `At most ${MERGE_CHECKS_MAX} checks, each up to ${MERGE_CHECK_MAX_CHARS} characters.`,
+  profile: "Project profile",
+  profileHint:
+    "What this project uses, detected from its checkout. The default merge checks and the dependency install follow it; save, then Reset to default to take its checks.",
+  profileEdited: "Edited",
+  profileDetected: "Detected",
+  useDetected: "Use detected",
+  packageManager: "Package manager",
+  taskRunner: "Task runner",
+  workspaces: "Workspaces (monorepo)",
+  scripts: "Root scripts",
+  workspaceScripts: "Workspace scripts",
+  scriptsHint: "Comma-separated: typecheck, test, lint, build, e2e…",
   loadFailed: "Could not load the merge settings.",
   save: "Save",
   cancel: "Cancel",
 } as const;
 
 const checksText = (checks: readonly string[]): string => checks.join("\n");
+const TASK_RUNNER_COPY: Record<ProjectTaskRunner, string> = { none: "None", turbo: "Turborepo", nx: "Nx", vp: "Vite+ (vp)" };
+const namesText = (names: readonly string[]): string => names.join(", ");
+const namesOf = (text: string): string[] =>
+  text
+    .split(",")
+    .map((n) => n.trim())
+    .filter((n) => n !== "");
+const sameProfile = (a: ProjectProfile, b: ProjectProfile): boolean =>
+  a.packageManager === b.packageManager &&
+  a.taskRunner === b.taskRunner &&
+  a.workspaces === b.workspaces &&
+  namesText(a.scripts) === namesText(b.scripts) &&
+  namesText(a.workspaceScripts) === namesText(b.workspaceScripts);
 const checksOf = (text: string): string[] =>
   text
     .split("\n")
@@ -1427,6 +1524,17 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
   const [checks, setChecks] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // AFT-562: the project profile as edited here; the script lists as typed.
+  const [profile, setProfile] = useState<ProjectProfile | null>(null);
+  const [scripts, setScripts] = useState("");
+  const [workspaceScripts, setWorkspaceScripts] = useState("");
+  /** "Use detected" pressed: the stored edit is forgotten on Save. */
+  const [useDetected, setUseDetected] = useState(false);
+  const showProfile = (p: ProjectProfile) => {
+    setProfile(p);
+    setScripts(namesText(p.scripts));
+    setWorkspaceScripts(namesText(p.workspaceScripts));
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -1441,6 +1549,8 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
       setSettings(s);
       setAuto(s.auto);
       setChecks(checksText(s.checks));
+      showProfile(s.profile);
+      setUseDetected(false);
     });
     return () => {
       live = false;
@@ -1453,8 +1563,21 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
       setError(MERGE_COPY.tooMany);
       return;
     }
+    const edited: ProjectProfile | null =
+      profile === null ? null : { ...profile, scripts: namesOf(scripts), workspaceScripts: namesOf(workspaceScripts) };
+    // The profile is written only when it changed: an untouched detected one stays detected.
+    const profilePatch =
+      settings === null || edited === null
+        ? {}
+        : useDetected && sameProfile(edited, settings.detectedProfile)
+          ? settings.profileEdited
+            ? { profile: null }
+            : {}
+          : sameProfile(edited, settings.profile)
+            ? {}
+            : { profile: edited };
     setBusy(true);
-    const r = await setMergeSettings(projectId, { auto, checks: list });
+    const r = await setMergeSettings(projectId, { auto, checks: list, ...profilePatch });
     setBusy(false);
     if (!r.ok) {
       setError(r.error);
@@ -1474,7 +1597,7 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
   return (
     <>
       <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
-        <DialogContent data-testid="board-merge-settings" className="max-w-lg">
+        <DialogContent data-testid="board-merge-settings" className="max-h-[85vh] max-w-lg overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{MERGE_COPY.title}</DialogTitle>
             <DialogDescription>{MERGE_COPY.intro}</DialogDescription>
@@ -1517,6 +1640,111 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
               />
               <span className="text-[11px] text-text-muted">{MERGE_COPY.checksHint}</span>
             </label>
+            {profile === null ? null : (
+              <fieldset data-testid="merge-settings-profile" className="flex flex-col gap-2">
+                <span className="flex items-center justify-between gap-2">
+                  <span className="text-ui-sm text-text">
+                    {MERGE_COPY.profile}{" "}
+                    <span data-testid="merge-settings-profile-source" className="text-ui-xs text-text-muted">
+                      ({settings?.profileEdited === true && !useDetected ? MERGE_COPY.profileEdited : MERGE_COPY.profileDetected})
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="merge-settings-profile-detected"
+                    disabled={loading}
+                    onClick={() => {
+                      if (settings === null) return;
+                      showProfile(settings.detectedProfile);
+                      setUseDetected(true);
+                    }}
+                    className="text-ui-xs text-text-muted hover:text-text disabled:opacity-50"
+                  >
+                    {MERGE_COPY.useDetected}
+                  </button>
+                </span>
+                <span className="text-ui-xs text-text-muted">{MERGE_COPY.profileHint}</span>
+                <label className="flex items-center justify-between gap-2 text-ui-sm text-text">
+                  {MERGE_COPY.packageManager}
+                  <select
+                    data-testid="merge-settings-package-manager"
+                    value={profile.packageManager}
+                    disabled={loading}
+                    className="rounded border border-border bg-transparent px-1 py-0.5 text-ui-sm"
+                    onChange={(e) => {
+                      setUseDetected(false);
+                      setProfile({ ...profile, packageManager: e.target.value as ProjectPackageManager });
+                    }}
+                  >
+                    {PROJECT_PACKAGE_MANAGERS.map((pm) => (
+                      <option key={pm} value={pm}>
+                        {pm}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-center justify-between gap-2 text-ui-sm text-text">
+                  {MERGE_COPY.taskRunner}
+                  <select
+                    data-testid="merge-settings-task-runner"
+                    value={profile.taskRunner}
+                    disabled={loading}
+                    className="rounded border border-border bg-transparent px-1 py-0.5 text-ui-sm"
+                    onChange={(e) => {
+                      setUseDetected(false);
+                      setProfile({ ...profile, taskRunner: e.target.value as ProjectTaskRunner });
+                    }}
+                  >
+                    {PROJECT_TASK_RUNNERS.map((runner) => (
+                      <option key={runner} value={runner}>
+                        {TASK_RUNNER_COPY[runner]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-center gap-2 text-ui-sm text-text">
+                  <input
+                    type="checkbox"
+                    data-testid="merge-settings-workspaces"
+                    className="size-4 accent-primary"
+                    checked={profile.workspaces}
+                    disabled={loading}
+                    onChange={(e) => {
+                      setUseDetected(false);
+                      setProfile({ ...profile, workspaces: e.target.checked });
+                    }}
+                  />
+                  {MERGE_COPY.workspaces}
+                </label>
+                <label className="flex flex-col gap-1 text-ui-sm text-text">
+                  {MERGE_COPY.scripts}
+                  <Input
+                    data-testid="merge-settings-scripts"
+                    value={scripts}
+                    disabled={loading}
+                    className="font-mono text-ui-sm md:text-ui-sm"
+                    onChange={(e) => {
+                      setUseDetected(false);
+                      setScripts(e.target.value);
+                    }}
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-ui-sm text-text">
+                  {MERGE_COPY.workspaceScripts}
+                  <Input
+                    data-testid="merge-settings-workspace-scripts"
+                    value={workspaceScripts}
+                    disabled={loading}
+                    className="font-mono text-ui-sm md:text-ui-sm"
+                    onChange={(e) => {
+                      setUseDetected(false);
+                      setWorkspaceScripts(e.target.value);
+                    }}
+                  />
+                  <span className="text-ui-xs text-text-muted">{MERGE_COPY.scriptsHint}</span>
+                </label>
+              </fieldset>
+            )}
           </div>
           {error === null ? null : (
             <p role="alert" className="text-[12px] text-danger">

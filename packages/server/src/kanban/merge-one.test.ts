@@ -16,6 +16,7 @@ import type { CheckOutcome } from "./merge-checks.js";
 import { CONFIG_CHANGED_REASON, DEPS_STEP_LABEL, prepareDependencies } from "./merge-deps.js";
 import { refreshMainInstall } from "./worktree-modules.js";
 import {
+  AFFECTED_E2E_TESTS,
   AFFECTED_UNIT_TESTS,
   PACKAGING_EXTERNALS,
   PACKAGING_EXTERNALS_SCRIPT,
@@ -34,6 +35,7 @@ import {
   NOT_APPROVED_REASON,
   reconcileAtBoot,
   resolveChecks,
+  runnableChecks,
   RUN_LIVE_REASON,
   type SendBack,
   WORKTREE_GONE_REASON,
@@ -1123,8 +1125,9 @@ test("resolveChecks: the packaging-externals entry runs its script when the merg
   ]);
   // Any change runs it (a new import alone can add an external), not only a package.json one.
   expect(resolveChecks([PACKAGING_EXTERNALS], ["README.md"], () => true)).toHaveLength(1);
-  // Another project's tree, without the script: no check.
-  expect(resolveChecks([PACKAGING_EXTERNALS], paths, () => false)).toEqual([]);
+  // Another project's tree, without the script: no check run, a note (AFT-562).
+  expect(runnableChecks(resolveChecks([PACKAGING_EXTERNALS], paths, () => false))).toEqual([]);
+  expect(resolveChecks([PACKAGING_EXTERNALS], paths, () => false)[0]?.skip).toMatch(/^Merge check skipped: packaging-externals/);
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -1247,7 +1250,21 @@ test("the checks' skipped tests reach the card when they pass; none is null", as
   expect(none).toEqual([null]);
 });
 
-test("a network blip is transient: the card waits (the sync cycle tries again), no streak, never stopped", async () => {
+test("AFT-562: a configured affected-e2e-tests on a tree without scripts/board-e2e.mjs is skipped with a note; the merge lands", async () => {
+  const f = fixture();
+  await approve(f);
+  const notes: string[] = [];
+  const deps = depsOf(f, {
+    checks: [AFFECTED_E2E_TESTS, "true"],
+    checkSkipped: (_id, note) => Effect.sync(() => void notes.push(note)),
+  });
+  expect((await run(deps, f.card.id)).kind).toBe("merged");
+  expect(f.checkRuns).toEqual(["true"]);
+  expect(notes).toEqual(["Merge check skipped: affected-e2e-tests (this project has no scripts/board-e2e.mjs)"]);
+});
+
+// AFT-561: below `MERGE_RETRY_LIMIT` (merge-queue-stuck.test.ts covers the limit itself).
+test("a network blip is transient: the card waits (the sync cycle tries again), no harness streak, the error kept", async () => {
   const f = fixture();
   await approve(f);
   const recorded: HarnessFailure[] = [];
@@ -1260,7 +1277,7 @@ test("a network blip is transient: the card waits (the sync cycle tries again), 
         return { stopped: true, harnessCardId: "x", message: "" };
       }),
   });
-  const reason = "npx vp test run: the network failed";
+  const reason = "npx vp test run: the network failed (Error: getaddrinfo ENOTFOUND registry.npmjs.org)";
   expect(await run(deps, f.card.id)).toEqual({ kind: "waiting", reason });
   f.card.mergeState = "queued";
   expect(await run(deps, f.card.id)).toEqual({ kind: "waiting", reason });
@@ -1275,7 +1292,7 @@ test("a network blip is transient: the card waits (the sync cycle tries again), 
 
 /** `land` as the engine does it: Merge → Done; a merged landing needs `merged` and its sha. */
 const landing = (f: Fixture, calls: Array<{ id: string; how: string; state: MergeState | null; sha: string | null }>) =>
-  (id: string, how: "merged" | "nothing") =>
+  (id: string, how: "merged" | "nothing" | "already") =>
     Effect.sync(() => {
       calls.push({ id, how, state: f.card.mergeState, sha: f.card.mergedSha });
       if (f.card.column !== "merge") return false;

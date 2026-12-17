@@ -19,7 +19,7 @@ import { DrawerSection } from "./card-drawer/drawer-section";
 import { DRAWER_COPY, type useCardDrawer } from "./card-drawer/use-card-drawer";
 import { ConfirmDialog } from "./confirm-dialog";
 import { GoalAutoApproveRow, GoalPlanSection } from "./goal-plan-section";
-import { COLUMN_HUE, goalChildState, goalHeaderBadge, goalHue, goalProgressOf, goalProgressText } from "./goal-view";
+import { COLUMN_HUE, goalChildState, goalHeaderBadge, goalHue, goalProgressOf, goalProgressText, mergedAhead } from "./goal-view";
 import { GoalProgressBar } from "./parent-card";
 
 /*
@@ -270,7 +270,7 @@ export function GoalDrawer({
           <GoalProgressBar title={goal.title} done={progress.done} total={progress.total} segmentClassName="h-1.25" />
           <span className="shrink-0 font-mono text-ui-sm text-text-muted tabular-nums">
             <span data-testid="goal-progress">{goalProgressText(progress)}</span>
-            {` ${COPY.done}`}
+            {mergedAhead(progress) ? null : ` ${COPY.done}`}
           </span>
         </div>
         {d.actionError !== null ? (

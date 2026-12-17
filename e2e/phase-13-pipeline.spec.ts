@@ -86,7 +86,18 @@ const withNormalRisk = (e: P13Env): P13Env => {
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "risk policy"], { cwd: e.repo });
   return e;
 };
-const setupP13 = async (...args: Parameters<typeof setupP13Base>): Promise<P13Env> => withNormalRisk(await setupP13Base(...args));
+/**
+ * AFT-563: a normal card of a project with no e2e skips Test unless the owner requires e2e. The
+ * plain board repo has none, and this spec is about the path through Test (its set-up stop
+ * included), so its projects require e2e. The skip has its own spec (phase-13-no-e2e).
+ */
+const requireE2e = async (e: P13Env): Promise<P13Env> => {
+  const set = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, requireE2e: true });
+  expect(set.ok).toBe(true);
+  return e;
+};
+const setupP13 = async (...args: Parameters<typeof setupP13Base>): Promise<P13Env> =>
+  requireE2e(withNormalRisk(await setupP13Base(...args)));
 const setupP13E2e = async (...args: Parameters<typeof setupP13E2eBase>): Promise<P13Env> => withNormalRisk(await setupP13E2eBase(...args));
 const tr = newP13Tracker();
 const PRESET_MAX_CHARS = 8_000;
@@ -278,6 +289,10 @@ test("pipeline-review-reads-only", async () => {
   const e = await setupP13(tr, PIPELINE_ENV);
   const c = await rpcCard(e.page, e.projectId, "echo-options review");
   await rpcMove(e.page, c.id, "in_progress", 0);
+  // AFT-565: the echo writes nothing, so the card waits in In progress; the owner moves it on.
+  await waitRuns(e, c.id, ["first:completed"]);
+  await expect(card(e.page, "echo-options review")).toHaveAttribute("data-badge", "needs-decision", { timeout: UI_MS });
+  await rpcMove(e.page, c.id, "review", 0);
   // The echo submits no verdict: the review fails (and so does its one automatic retry), after its
   // turn echoed its options.
   await waitRuns(e, c.id, NO_VERDICT_RUNS);
@@ -560,6 +575,12 @@ test("pipeline-review-approve-empty-diff", async () => {
   const e = await setupP13(tr, PIPELINE_ENV);
   const c = await rpcCard(e.page, e.projectId, "pipe-nochange one");
   await rpcMove(e.page, c.id, "in_progress", 0);
+  // AFT-565: a run that changed nothing waits in In progress for the owner (no review)…
+  await waitRuns(e, c.id, ["first:completed"]);
+  await expect(card(e.page, "pipe-nochange one")).toHaveAttribute("data-badge", "needs-decision", { timeout: UI_MS });
+  expect((await pipelineDetail(e, c.id)).card.column).toBe("in_progress");
+  // …so the owner moves it into Review.
+  await rpcMove(e.page, c.id, "review", 0);
   // The approve is refused as a tool error; nothing is recorded, so the review ends with no
   // verdict (twice: the board steward retries it once) and the card stays in Review.
   await waitRuns(e, c.id, NO_VERDICT_RUNS);
@@ -1135,6 +1156,11 @@ test("pipeline-changes-path", async () => {
       { timeout: PIPELINE_MS, ...POLL },
     )
     .toEqual(["in_progress", "fix"]);
+  // AFT-565: the implement run wrote card.txt, so it went to Review (a review ran), never to
+  // the owner's-decision stop a run with no change gets.
+  const reviewed = await pipelineDetail(e, c.id);
+  expect(reviewed.runs.map((r) => `${r.kind}:${r.state}`)).toContain("review:completed");
+  expect(reviewed.activity.map((a) => a.text).some((t) => t.startsWith("Waiting for the owner's decision"))).toBe(false);
   // The fix's prompt is the review's findings.
   await expect.poll(() => newestPrompt(e, c.id), { timeout: PIPELINE_TURN_MS, ...POLL }).toMatch(/^Review requested changes:/);
   expect(await newestPrompt(e, c.id)).toContain("FINDING-ALPHA");
@@ -2442,7 +2468,9 @@ test("watchdog-spares-a-long-tool-call", async () => {
 
 // ------------------------------------------------------------ C1 §6: no asks in card turns
 
-const CARD_QUESTION_DENY = "No human is available. Decide yourself from the card, the spec and the repo, and state the assumption you made in your final message.";
+// AFT-565: a decision only the owner can make goes through board_ask_owner (the card waits).
+const CARD_QUESTION_DENY =
+  "No human is available. Decide yourself from the card, the spec and the repo, and state the assumption you made in your final message. Only when the card's own rule says to wait for the owner, or the choice is one only the owner can make, ask with board_ask_owner and end your turn: the card waits for the owner's answer.";
 
 // How it could fail: a card turn's AskUserQuestion opens a question card and the run waits forever
 // (needs-approval overnight); or the refusal is a bare "denied" the agent cannot act on; or its plan

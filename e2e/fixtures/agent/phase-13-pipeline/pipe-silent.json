@@ -1,1 +1,12 @@
-{ "steps": [{ "type": "text", "text": "Done, no verdict." }] }
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "card.txt" },
+      "output": "Wrote card.txt",
+      "apply": [{ "op": "write", "path": "card.txt", "text": "the card's change\n" }]
+    },
+    { "type": "text", "text": "Done, no verdict." }
+  ]
+}

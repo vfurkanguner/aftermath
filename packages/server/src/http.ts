@@ -92,6 +92,7 @@ import { chatHandlersLayer } from "./handlers/chat.js";
 import { makeDiagnosticsHandlers } from "./handlers/diagnostics.js";
 import { dockHandlersLayer } from "./handlers/dock.js";
 import { startGitSync } from "./git/sync-boot.js";
+import { syncBeforeMerge } from "./git/sync.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
 import { frameHandlersLayer } from "./handlers/frames.js";
 import { frameRoute } from "./frames/frame-route.js";
@@ -636,6 +637,31 @@ export const startServer = (
       scope,
     ).pipe(Effect.onError(() => close));
     const presence = Context.get(notify, Presence);
+
+    // AFT-571: a background job cut by its session's end tells the owner once (like needs-you),
+    // and jobs the last quit cut are recorded now ("the app quit").
+    {
+      const notifier = Context.get(notify, Notifier);
+      chatService.setJobCutNotice((threadId, text) =>
+        Effect.gen(function* () {
+          const thread = yield* Threads.get(threadId).pipe(Effect.provideContext(db));
+          if (Option.isNone(thread)) return;
+          const card = yield* Cards.cardOfChat(threadId).pipe(Effect.provideContext(db));
+          yield* notifier.boardNotice({
+            kind: "job-cut",
+            projectId: thread.value.projectId,
+            cardId: Option.isSome(card) ? card.value.cardId : null,
+            threadId,
+            title: thread.value.title,
+            reason: text,
+          });
+        }),
+      );
+      yield* chatService.backgroundJobs.recoverAtBoot.pipe(
+        Effect.andThen(chatService.boardJobs.open),
+        Effect.forkIn(scope),
+      );
+    }
 
     // Keeping the Mac awake (Settings › Power): decided here from the setting and whether a turn
     // or a card run is going, held by the desktop main. Runs for the server's life; ending it lets
@@ -1461,6 +1487,9 @@ export const startServer = (
         },
         mergeQueue === null ? undefined : (projectId) => mergeQueue.kick(projectId, true),
       );
+      // AFT-561: every merge attempt fetches and fast-forwards the base first (never a stale base),
+      // waiting for a sync of the project already in flight (`syncBeforeMerge`).
+      mergeQueue?.setSyncBase((projectId) => syncBeforeMerge(gitSync.syncProject, projectId));
       yield* board.resumeAfterRestart(restartedRuns).pipe(Effect.forkIn(scope));
       // "Needs you" (2026-12-07): stuck cards, merges and a paused or stuck merge queue notify,
       // coalesced per card and state. Background: its first pass reads every board.

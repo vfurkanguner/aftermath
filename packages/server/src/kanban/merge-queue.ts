@@ -5,6 +5,8 @@ import {
   MERGE_CHECKS_MAX,
   type MergeQueuedBy,
   type MergeState,
+  type ProjectPackageManager,
+  type ProjectProfile,
   type SandboxPolicy,
   type SandboxSkips,
 } from "@aftermath/contracts";
@@ -31,6 +33,7 @@ import { type CheckOutcome, checkCacheEnv, runCheck } from "./merge-checks.js";
 import { DEPS_STEP_LABEL, type DepsOutcome, type DepsSpec, isInstallCheck, prepareDependencies } from "./merge-deps.js";
 import { classifyCheckFailure, HARNESS_REASON_COPY, mergeSandboxSkips } from "./harness-failures.js";
 import type { HarnessFailure, HarnessOutcome } from "./harness-write.js";
+import { profileChecks, VP_TYPECHECK } from "./project-profile.js";
 import { productChangesSince } from "./test-paths.js";
 import { reportResultNames } from "./test-run.js";
 import { MAIN_INSTALL_STEP, type MainInstall, refreshMainInstall } from "./worktree-modules.js";
@@ -220,14 +223,24 @@ export const PACKAGING_EXTERNALS = "packaging-externals";
 export const PACKAGING_EXTERNALS_SCRIPT = "scripts/check-packaging-externals.mjs";
 
 /**
- * The default checks, cheapest first (the Aftermath repository's). The dependency install is not
- * one: the harness does it before the checks (`prepareDependencies`). The task cache is off: the
- * merge is verified for real, never from a cache entry cloned with `node_modules`.
+ * The Aftermath repository's default checks, cheapest first: what `defaultMergeChecks` gives for its
+ * profile (Vite+, with the packaging externals script), and the default before any profile is known.
+ * The dependency install is not one: the harness does it before the checks (`prepareDependencies`).
+ * The task cache is off: the merge is verified for real, never from a cache entry cloned with
+ * `node_modules`.
  */
-export const DEFAULT_MERGE_CHECKS: ReadonlyArray<string> = [
-  "npx vp run --no-cache -r typecheck",
-  AFFECTED_UNIT_TESTS,
-  PACKAGING_EXTERNALS,
+export const DEFAULT_MERGE_CHECKS: ReadonlyArray<string> = [VP_TYPECHECK, AFFECTED_UNIT_TESTS, PACKAGING_EXTERNALS];
+
+/**
+ * AFT-562: a project's default checks, from its profile (`profileChecks`: the project's own
+ * typecheck and tests, through its own package manager and installed tools, never an `npx` that
+ * downloads), then the Aftermath-only checks whose scripts the checkout has (`exists`, relative to
+ * its root): `packaging-externals`. `affected-e2e-tests` stays out of every default: the Test column
+ * already ran those tests on the card's tree, and the checks run sandboxed.
+ */
+export const defaultMergeChecks = (profile: ProjectProfile, exists: (path: string) => boolean): ReadonlyArray<string> => [
+  ...profileChecks(profile, AFFECTED_UNIT_TESTS),
+  ...(exists(PACKAGING_EXTERNALS_SCRIPT) ? [PACKAGING_EXTERNALS] : []),
 ];
 
 const decodeChecks = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -251,21 +264,24 @@ const decodeSavedChecks = Schema.decodeUnknownOption(Schema.fromJsonString(Schem
 /**
  * `merge.checks.<projectId>`: the commands, run in order (trimmed). Saved as `{"checks": […]}`
  * (`serializeMergeChecks`); a plain JSON list was saved by an earlier release. Unset, unreadable,
- * or with a blank entry: the default. An empty list runs no checks. A `pnpm install` entry (saved
+ * or with a blank entry: the default (`defaults`, AFT-562: the project's, `defaultMergeChecks`). An empty list runs no checks. A `pnpm install` entry (saved
  * before the install became the harness's step) is dropped: the harness installs. A plain list
  * equal to an earlier release's default (`FORMER_DEFAULT_CHECKS`) is today's default; a list saved
  * by this release is kept as it is, so the owner can leave `packaging-externals` out.
  */
-export const parseMergeChecks = (raw: Option.Option<string>): ReadonlyArray<string> => {
-  if (Option.isNone(raw)) return DEFAULT_MERGE_CHECKS;
+export const parseMergeChecks = (
+  raw: Option.Option<string>,
+  defaults: ReadonlyArray<string> = DEFAULT_MERGE_CHECKS,
+): ReadonlyArray<string> => {
+  if (Option.isNone(raw)) return defaults;
   const saved = decodeSavedChecks(raw.value);
   const legacy = Option.isNone(saved);
   const decoded = Option.isSome(saved) ? Option.some(saved.value.checks) : decodeChecks(raw.value);
-  if (Option.isNone(decoded)) return DEFAULT_MERGE_CHECKS;
+  if (Option.isNone(decoded)) return defaults;
   const checks = decoded.value.map((c) => c.trim());
-  if (checks.some((c) => c === "")) return DEFAULT_MERGE_CHECKS;
+  if (checks.some((c) => c === "")) return defaults;
   const kept = checks.filter((c) => !isInstallCheck(c));
-  return legacy && FORMER_DEFAULT_CHECKS.some((former) => sameList(former, kept)) ? DEFAULT_MERGE_CHECKS : kept;
+  return legacy && FORMER_DEFAULT_CHECKS.some((former) => sameList(former, kept)) ? defaults : kept;
 };
 
 /** What `SetMergeSettings` stores under `merge.checks.<projectId>` (read by `parseMergeChecks`). */
@@ -290,7 +306,24 @@ export interface ResolvedCheck {
   /** Relative to the merge worktree ("" for its root). */
   readonly dir: string;
   readonly command: string;
+  /**
+   * AFT-562: set when the check is skipped, not run: why (a configured Aftermath-only check whose
+   * script the merged tree lacks). The merge goes on; the note is the card's activity.
+   */
+  readonly skip?: string;
 }
+
+/** The checks of a resolved list that run (the skipped ones left out). */
+export const runnableChecks = (checks: ReadonlyArray<ResolvedCheck>): ReadonlyArray<ResolvedCheck> =>
+  checks.filter((c) => c.skip === undefined);
+
+/** AFT-562: a configured check skipped because the merged tree lacks its script (`script`). */
+const skippedCheck = (label: string, token: string, script: string): ResolvedCheck => ({
+  label,
+  dir: "",
+  command: "",
+  skip: `Merge check skipped: ${token} (this project has no ${script})`,
+});
 
 const UNIT_TEST_COMMAND = "npx vp test --run --passWithNoTests";
 const PACKAGE_DIR = /^((?:packages|apps)\/[^/]+)\//;
@@ -300,12 +333,6 @@ const MERGE_E2E_OUTPUT = ".aftermath/merge-e2e";
 
 /** Changed paths that no unit test can depend on (prose). */
 const NOT_TESTED = (path: string) => path.startsWith("docs/") || path.endsWith(".md");
-/** A check that fails with `message` (an affected form asked for but impossible here). */
-const failingCheck = (label: string, message: string): ResolvedCheck => ({
-  label,
-  dir: "",
-  command: `echo ${JSON.stringify(message)} >&2; exit 2`,
-});
 
 /**
  * The checks to run, in order: each configured command at the root (a `pnpm install` entry
@@ -313,9 +340,9 @@ const failingCheck = (label: string, message: string): ResolvedCheck => ({
  * - `AFFECTED_UNIT_TESTS` becomes the unit tests of every package (`packages/*`, `apps/*` with a
  *   `package.json` in the merged tree) a path of the merge touches, by name.
  * - `PACKAGING_EXTERNALS` becomes its script when the merged tree has it.
- * - `AFFECTED_E2E_TESTS` becomes the project's e2e selector against `base` (the merge's target);
- *   a tree with no selector gets a check that fails saying so (asked for, impossible: never
- *   silently none).
+ * - `AFFECTED_E2E_TESTS` becomes the project's e2e selector against `base` (the merge's target).
+ * - AFT-562: either of those two (Aftermath-only) on a tree without its script is skipped with a
+ *   note (`skip`), never a failing check: another project has neither script.
  * - A recognised whole-suite command (`affectedFormOf`) runs as its affected form only when that
  *   covers the merge: every changed path (but prose) inside a package with a `package.json` (unit),
  *   or the tree has the e2e selector (e2e). Otherwise it runs as configured, under its own label
@@ -353,13 +380,11 @@ export const resolveChecks = (
     if (configured === PACKAGING_EXTERNALS) {
       return exists(PACKAGING_EXTERNALS_SCRIPT)
         ? [{ label: "packaging externals", dir: "", command: `node ${PACKAGING_EXTERNALS_SCRIPT}` }]
-        : [];
+        : [skippedCheck("packaging externals", PACKAGING_EXTERNALS, PACKAGING_EXTERNALS_SCRIPT)];
     }
     if (configured === AFFECTED_UNIT_TESTS) return unitTests("");
     if (configured === AFFECTED_E2E_TESTS) {
-      return hasSelector
-        ? [e2eTests("")]
-        : [failingCheck(`e2e tests: affected (no ${E2E_SELECTOR})`, `affected-e2e-tests: this project has no ${E2E_SELECTOR} to select e2e tests with`)];
+      return hasSelector ? [e2eTests("")] : [skippedCheck(`e2e tests: affected (no ${E2E_SELECTOR})`, AFFECTED_E2E_TESTS, E2E_SELECTOR)];
     }
     const form = affectedFormOf(configured);
     const note = ` (affected only; configured: ${configured})`;
@@ -523,6 +548,10 @@ export interface MergeDeps {
   readonly sendBack: (cardId: string, back: SendBack) => Effect.Effect<boolean>;
   /** `merge.checks.<projectId>`. */
   readonly checks: (projectId: string) => Effect.Effect<ReadonlyArray<string>>;
+  /** AFT-562: the project profile's package manager (the dependency step's). Absent: pnpm. */
+  readonly packageManager?: (projectId: string) => Effect.Effect<ProjectPackageManager>;
+  /** AFT-562: a configured check skipped (its script is missing): the note, on the card. Absent: logged. */
+  readonly checkSkipped?: (cardId: string, note: string) => Effect.Effect<void>;
   /** The suite sandbox policy for a check in `cwd`; undefined: unavailable (the card waits). */
   readonly sandbox: (projectId: string, cwd: string) => Effect.Effect<SandboxPolicy | null | undefined>;
   /** TEST seam: defaults to `runCheck`. */
@@ -552,7 +581,7 @@ export interface MergeDeps {
    * commits beyond the base, not a git checkout). Called under `withProject` (it must not take it).
    * Absent (older tests): the card stays where it is.
    */
-  readonly land?: (cardId: string, how: "merged" | "nothing") => Effect.Effect<boolean>;
+  readonly land?: (cardId: string, how: "merged" | "nothing" | "already") => Effect.Effect<boolean>;
   /** The board changed (badges). */
   readonly changed: (projectId: string) => Effect.Effect<void>;
   /** TEST seam: runs between the checks and the move (outside every lock). */
@@ -588,10 +617,22 @@ export interface MergeDeps {
    * before): its activity and its Metrics stall. Called under `withProject`. Absent: nothing more.
    */
   readonly held?: (cardId: string, why: string, mainSha: string) => Effect.Effect<void>;
+  /**
+   * AFT-561: before every merge attempt, the project's base fetched and fast-forwarded (the git
+   * sync's own step, `syncBeforeMerge`: a sync already in flight is waited for; only a clean
+   * checkout on its upstream branch with `git.sync` on moves, otherwise the base is fetched but the
+   * local branch is used as it is; a project with no remote is skipped quietly). Never fails.
+   * Absent (tests): the local branch as it is.
+   */
+  readonly syncBase?: (projectId: string) => Effect.Effect<void>;
+  /** AFT-561: a line on the card's activity. Absent (tests): none. */
+  readonly activity?: (cardId: string, line: string) => Effect.Effect<void>;
 }
 
 export type MergeResult =
   | { readonly kind: "merged"; readonly sha: string }
+  /** AFT-561: the card's head was already on its base: marked merged and moved to Done, no merge made. */
+  | { readonly kind: "already-merged"; readonly sha: string; readonly base: string }
   | { readonly kind: "waiting"; readonly reason: string }
   | { readonly kind: "refused"; readonly reason: string }
   | { readonly kind: "failed"; readonly reason: string }
@@ -605,16 +646,170 @@ export type MergeResult =
 const inQueueState = (s: MergeState | null) => s !== null && inQueue.has(s);
 
 /**
- * C3 §2: merges one card. Pins the card's head `H` (under `withProject`), merges `H` (never the
+ * AFT-561: the sha of the card's base branch as it is now (`refs/heads/<base>`, local only: a
+ * remote-tracking ref is writable by a sandboxed card turn, so it never proves a merge), or null.
+ */
+export const currentBaseSha = (git: HarnessGit, baseRef: string | null): Effect.Effect<string | null> =>
+  baseRef === null || baseRef === ""
+    ? Effect.succeed(null)
+    : git.run(git.realRoot, ["rev-parse", "--verify", "-q", `refs/heads/${branchName(baseRef)}^{commit}`], { readOnly: true }).pipe(
+        Effect.map((out) => {
+          const sha = out.trim();
+          return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha) ? sha : null;
+        }),
+        Effect.orElseSucceed(() => null),
+      );
+
+/** AFT-561: the activity line of a card whose branch was already on its base. */
+export const alreadyMergedLine = (base: string): string => `Already on ${base}: closed as merged, no merge made`;
+
+/** AFT-561: a waiting merge the queue retries on its own gives up after this many attempts in a row… */
+export const MERGE_RETRY_LIMIT = 3;
+/** …or once the first of them is this old. */
+export const MERGE_RETRY_MAX_MS = 30 * 60_000;
+/** Per card: the retried waits in a row, and when the first one was (epoch ms). */
+const retryStreaks = new Map<string, { readonly count: number; readonly since: number }>();
+/** TEST seam: forgets every retry streak. */
+export const clearMergeRetryStreaks = () => retryStreaks.clear();
+
+/** AFT-561: the network failing a merge check (its line of output kept as the last error). */
+const networkWaitReason = (label: string, detail: string) => `${label}: ${HARNESS_REASON_COPY.network} (${detail})`;
+
+/**
+ * AFT-561: a `waiting` reason the queue retries by itself, with no one told (git busy or failing,
+ * git failing to merge the target into the card, the network failing a check): counted toward
+ * `MERGE_RETRY_LIMIT`. Not the card's own live run, nor a red-main hold, nor what already waits
+ * for the owner (local changes, the checkout on another branch).
+ */
+export const retriedMergeWait = (reason: string): boolean =>
+  (transientMergeWait(reason) && reason !== RUN_LIVE_REASON && heldAtSha(reason) === null) ||
+  reason.startsWith("git failed (") ||
+  reason.includes(`: ${HARNESS_REASON_COPY.network}`);
+
+/** AFT-561: the reason a card stops with once its retries ran out: the last error and what to do. */
+export const mergeRetryLimitReason = (last: string, attempts: number, ms: number): string =>
+  `${attempts} merge attempts failed over ${Math.max(1, Math.round(ms / 60_000))} min (last: ${last}). ` +
+  "Check the network and git in the project's checkout, then press Merge again, or move the card to Code Review or Backlog to take it out of the queue";
+
+/**
+ * C3 §2: merges one card (`mergeAttempt`). AFT-561: a wait the queue retries silently
+ * (`retriedMergeWait`) counts toward a streak; at `MERGE_RETRY_LIMIT` attempts in a row, or
+ * `MERGE_RETRY_MAX_MS` after the first, the card stops (`failed`, an attention) with the last
+ * error and what to do: it needs the owner. Any other outcome ends the streak.
+ */
+export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResult> =>
+  Effect.gen(function* () {
+    const result = yield* mergeAttempt(deps, cardId);
+    if (result.kind !== "waiting" || !retriedMergeWait(result.reason)) {
+      retryStreaks.delete(cardId);
+      return result;
+    }
+    const now = Date.now();
+    const prev = retryStreaks.get(cardId);
+    const streak = { count: (prev?.count ?? 0) + 1, since: prev?.since ?? now };
+    if (streak.count < MERGE_RETRY_LIMIT && now - streak.since < MERGE_RETRY_MAX_MS) {
+      retryStreaks.set(cardId, streak);
+      return result;
+    }
+    retryStreaks.delete(cardId);
+    const card = yield* deps.card(cardId);
+    if (card === null) return result;
+    const reason = mergeRetryLimitReason(result.reason, streak.count, now - streak.since);
+    const stopped = yield* deps.withProject(
+      card.projectId,
+      Effect.gen(function* () {
+        const still = yield* deps.card(cardId);
+        if (still === null || still.column !== MERGE_COLUMN || still.mergeState !== "waiting") return false;
+        yield* deps.refuse(cardId, reason);
+        return true;
+      }),
+    );
+    if (!stopped) return result;
+    yield* deps.changed(card.projectId);
+    return { kind: "failed", reason } as const;
+  });
+
+/**
+ * AFT-561: closes a card whose branch is already on its base: `merged` (its head as the merged
+ * sha), into Done, then the cleanup (`merged`). Under `withProject`, the card still in Merge; the
+ * cleanup is the caller's, after the lock. Null when its head is not on the base.
+ */
+const closeIfOnBase = (
+  deps: Pick<MergeDeps, "setMerge" | "land" | "activity">,
+  git: HarnessGit,
+  cardId: string,
+  worktree: NonNullable<MergeCard["worktree"]>,
+  head: string,
+) =>
+  Effect.gen(function* () {
+    const base = yield* currentBaseSha(git, worktree.baseRef);
+    if (base === null || !(yield* isAncestor(git, head, base).pipe(Effect.orElseSucceed(() => false)))) return null;
+    const name = branchName(worktree.baseRef ?? "");
+    // No `merged` state with a merged sha: the queue made no merge commit, and Revert (`-m 1` on
+    // that sha) would undo the wrong side of the card's own head, a `--no-ff` merge of main into
+    // the card after an update from main. Into Done with its merge state cleared (`already`).
+    if (deps.land !== undefined) yield* deps.land(cardId, "already");
+    else yield* deps.setMerge(cardId, { state: "merged", reason: null });
+    if (deps.activity !== undefined) yield* deps.activity(cardId, alreadyMergedLine(name));
+    return name;
+  });
+
+export type CloseMergedResult = { readonly kind: "closed"; readonly base: string } | { readonly kind: "refused"; readonly reason: string };
+
+/** AFT-561: why "Mark merged and close" did nothing, for the owner (with what to do instead). */
+export const notOnBaseReason = (base: string): string =>
+  `its branch is not on ${base} yet. Let the merge queue merge it (Merge again), or move it to Code Review or Backlog to take it out of the queue`;
+
+/**
+ * AFT-561: the owner's "Mark merged and close" of a card in Merge: allowed only when the card's
+ * branch head is an ancestor of its base (fetched and fast-forwarded first). Then it is `merged`
+ * and goes to Done, its worktree and branch removed, as if the queue had merged it.
+ */
+export const closeMerged = (deps: MergeDeps, cardId: string): Effect.Effect<CloseMergedResult> =>
+  Effect.gen(function* () {
+    const refused = (reason: string) => ({ kind: "refused", reason }) as CloseMergedResult;
+    const first = yield* deps.card(cardId);
+    if (first === null) return refused("card gone");
+    if (first.column !== MERGE_COLUMN) return refused("the card is not in Merge");
+    if (first.mergeState === "merging") return refused("the merge queue is merging it right now: wait for it to finish");
+    const root = yield* deps.root(first.projectId);
+    const git = root === null ? null : Option.getOrNull(yield* harnessGit(root).pipe(Effect.option));
+    if (git === null) return refused("the project is not a git checkout");
+    if (deps.syncBase !== undefined) yield* deps.syncBase(first.projectId);
+    const result = yield* deps.withProject(
+      first.projectId,
+      Effect.gen(function* () {
+        const card = yield* deps.card(cardId);
+        if (card === null || card.column !== MERGE_COLUMN) return refused("the card is not in Merge");
+        if (card.mergeState === "merging") return refused("the merge queue is merging it right now: wait for it to finish");
+        const w = card.worktree;
+        if (w === null) return refused(`${WORKTREE_GONE_REASON}: its branch cannot be checked. Move it to Backlog instead`);
+        const facts = Option.getOrNull(yield* cardTreeFacts(git, w.path, w.baseSha).pipe(Effect.option));
+        if (facts === null) return refused("the card's worktree could not be read");
+        const base = yield* closeIfOnBase(deps, git, cardId, w, facts.head);
+        return base === null ? refused(notOnBaseReason(branchName(w.baseRef ?? "its base"))) : ({ kind: "closed", base } as CloseMergedResult);
+      }),
+    );
+    yield* deps.changed(first.projectId);
+    if (result.kind === "closed") yield* deps.merged(cardId);
+    return result;
+  });
+
+/**
+ * C3 §2: one merge attempt. Pins the card's head `H` (under `withProject`), merges `H` (never the
  * branch name) with the target `M` in core, verifies the exact merge commit `S` with the checks in
  * the merge worktree, then (under `withProject` → `withGit`, everything re-checked) moves the
  * checkout's branch only by `git merge --ff-only S`, logged first as `merge:<cardId>`.
+ * AFT-561: the base is fetched and fast-forwarded first (`syncBase`), and a card whose head is
+ * already on its base is closed as merged without a merge.
  */
-export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResult> =>
+const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResult> =>
   Effect.gen(function* () {
     const first = yield* deps.card(cardId);
     if (first === null) return { kind: "skipped", reason: "card gone" } as const;
     const projectId = first.projectId;
+    // AFT-561: never merge onto a stale base: fetch and fast-forward it first.
+    if (deps.syncBase !== undefined) yield* deps.syncBase(projectId);
     const root = yield* deps.root(projectId);
     const git = root === null ? null : Option.getOrNull(yield* harnessGit(root).pipe(Effect.option));
     /** A state written only while the card is still in Merge and in the queue (a move out cleared it). */
@@ -657,7 +852,8 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
       | { readonly kind: "skip"; readonly reason: string }
       | { readonly kind: "nothing"; readonly reason: string }
       | { readonly kind: "refuse"; readonly reason: string }
-      | { readonly kind: "held"; readonly reason: string };
+      | { readonly kind: "held"; readonly reason: string }
+      | { readonly kind: "already"; readonly sha: string; readonly base: string };
     const pinned: Pinned = yield* deps.withProject(
       projectId,
       Effect.gen(function* () {
@@ -685,8 +881,16 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
             ? yield* refuse(WORKTREE_GONE_REASON)
             : yield* landNothing("the card has no worktree");
         }
-        const facts = Option.getOrNull(yield* cardTreeFacts(git, w.path, w.baseSha).pipe(Effect.option));
+        // AFT-561: `ahead` counts against the base as it is now (fetched just before), not the
+        // sha the card started from: a branch merged by other means (a pull request, by hand) is
+        // not ahead. One with commits of its own that is on the base is closed as merged.
+        const base = yield* currentBaseSha(git, w.baseRef);
+        const facts = Option.getOrNull(yield* cardTreeFacts(git, w.path, base ?? w.baseSha).pipe(Effect.option));
         if (facts === null) return yield* refuse("the card's worktree could not be read");
+        if (base !== null && facts.ahead <= 0 && facts.head !== w.baseSha) {
+          const on = yield* closeIfOnBase(deps, git, cardId, w, facts.head);
+          if (on !== null) return { kind: "already", sha: facts.head, base: on } as Pinned;
+        }
         const queuedBy = card.queuedBy ?? "pipeline";
         const covers =
           queuedBy === "owner"
@@ -704,6 +908,11 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
     if (pinned.kind === "refuse") return { kind: "refused", reason: pinned.reason } as const;
     if (pinned.kind === "nothing") return { kind: "nothing", reason: pinned.reason } as const;
     if (pinned.kind === "held") return { kind: "waiting", reason: pinned.reason } as const;
+    if (pinned.kind === "already") {
+      // After the locks, as after a merge: the worktree and branch go, dependents start.
+      yield* deps.merged(cardId);
+      return { kind: "already-merged", sha: pinned.sha, base: pinned.base } as const;
+    }
     const { card, worktree, head } = pinned;
     const waiting = (reason: string) => mark("waiting", reason).pipe(Effect.as({ kind: "waiting", reason } as MergeResult));
     const gitFailed = (step: string) => waiting(`git failed (${step})`);
@@ -793,7 +1002,14 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
         const path = Option.getOrNull(yield* prepareMergeWorktree(git, projectId, merged).pipe(Effect.option));
         if (path === null) return yield* gitFailed("merge worktree");
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, merged).pipe(Effect.option), () => [] as string[]);
-        const resolved = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha);
+        const all = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha);
+        for (const check of all) {
+          if (check.skip === undefined) continue;
+          yield* log(`merge ${cardId}: ${check.skip}`);
+          if (deps.checkSkipped !== undefined) yield* deps.checkSkipped(cardId, check.skip);
+        }
+        const resolved = runnableChecks(all);
+        const packageManager = deps.packageManager === undefined ? undefined : yield* deps.packageManager(projectId);
         /** 5. Back to work with the note; the round is counted. */
         const failCheck = (label: string, note: string) =>
           Effect.gen(function* () {
@@ -867,6 +1083,7 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
               mergedPackages: yield* list(dir, packageJsons),
               mergedSymlinks: symlinks,
               rootPackages: yield* list(git.realRoot, packageJsons),
+              ...(packageManager === undefined ? {} : { packageManager }),
             });
           });
         /**
@@ -968,8 +1185,9 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
               if (red !== null) return yield* holdForMain(red);
               return yield* failCheck(check.label, checkFailedNote(check.label, outcome));
             }
-            // The network: no streak, no attention, never a stop; the sync cycle tries it again.
-            if (cls.origin === "transient") return yield* waiting(`${check.label}: ${HARNESS_REASON_COPY[cls.reason]}`);
+            // The network: no round, no harness streak; the sync cycle tries it again, and after
+            // `MERGE_RETRY_LIMIT` such waits in a row the card needs the owner (`mergeOne`).
+            if (cls.origin === "transient") return yield* waiting(networkWaitReason(check.label, cls.detail));
             return yield* harnessCheck({ origin: "harness", where: check.label, reason: cls.reason, detail: cls.detail, retried: true });
           }
           skips = mergeSandboxSkips(skips, outcome.skips ?? null);
@@ -1112,6 +1330,7 @@ export interface RevertDeps
     | "root"
     | "setMerge"
     | "checks"
+    | "packageManager"
     | "sandbox"
     | "runCheck"
     | "installDeps"
@@ -1215,7 +1434,8 @@ export const revertMerge = (deps: RevertDeps, cardId: string, reason: string): E
       const commands = yield* deps.checks(projectId);
       if (commands.length > 0) {
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, revertSha).pipe(Effect.option), () => [] as string[]);
-        const resolved = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha);
+        const resolved = runnableChecks(resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha));
+        const packageManager = deps.packageManager === undefined ? undefined : yield* deps.packageManager(projectId);
         if (resolved.length > 0) {
           // The dependencies, as for a merge: the harness's step, outside the sandbox. A harness
           // failure moves nothing and is the owner's to retry; a revert whose own dependency
@@ -1237,6 +1457,7 @@ export const revertMerge = (deps: RevertDeps, cardId: string, reason: string): E
             mergedPackages: yield* list(path),
             mergedSymlinks: symlinks,
             rootPackages: yield* list(git.realRoot),
+            ...(packageManager === undefined ? {} : { packageManager }),
           });
           if (installed.kind === "failed") {
             if (installed.blame === "harness") return yield* refused(installed.reason);
@@ -1391,6 +1612,13 @@ export interface MergeQueue {
    * project (it waits for the merge in flight: they share the merge worktree).
    */
   readonly revert: (cardId: string, reason: string) => Effect.Effect<RevertResult>;
+  /**
+   * AFT-561: the owner's "Mark merged and close" (`closeMerged`), never alongside a merge of the
+   * same project.
+   */
+  readonly closeMerged: (cardId: string) => Effect.Effect<CloseMergedResult>;
+  /** AFT-561: the base sync before each merge attempt (`MergeDeps.syncBase`), set once git sync started. */
+  readonly setSyncBase: (sync: (projectId: string) => Effect.Effect<void>) => void;
   /** Boot: reconcile every project, then a full pass of each. */
   readonly start: Effect.Effect<void>;
   /** Release updates: a pass (or the boot reconcile) is running in some project. */
@@ -1399,7 +1627,12 @@ export interface MergeQueue {
 
 const log = (line: string) => Effect.logInfo(line);
 
-export const makeMergeQueue = (deps: MergeQueueDeps, scope: Scope.Scope): MergeQueue => {
+export const makeMergeQueue = (given: MergeQueueDeps, scope: Scope.Scope): MergeQueue => {
+  let syncBase = given.syncBase;
+  const deps: MergeQueueDeps = {
+    ...given,
+    syncBase: (projectId) => (syncBase === undefined ? Effect.void : syncBase(projectId)),
+  };
   /** Per project: a pass is running; and what the next pass must cover. */
   const running = new Set<string>();
   const pending = new Map<string, boolean>();
@@ -1467,10 +1700,23 @@ export const makeMergeQueue = (deps: MergeQueueDeps, scope: Scope.Scope): MergeQ
       return result;
     });
 
+  const closeMergedCard: MergeQueue["closeMerged"] = (cardId) =>
+    Effect.gen(function* () {
+      const card = yield* deps.card(cardId);
+      if (card === null) return { kind: "refused", reason: "card gone" } as CloseMergedResult;
+      const result = yield* withWorktree(card.projectId, closeMerged(deps, cardId));
+      yield* log(`merge queue: close merged ${result.kind}`);
+      return result;
+    });
+
   let booting = false;
   return {
     kick,
     revert,
+    closeMerged: closeMergedCard,
+    setSyncBase: (sync) => {
+      syncBase = sync;
+    },
     busy: () => booting || reverting > 0 || running.size > 0,
     start: Effect.gen(function* () {
       booting = true;

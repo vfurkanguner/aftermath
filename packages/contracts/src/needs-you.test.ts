@@ -75,10 +75,24 @@ describe("needsYouOf: the strip's row per attention kind", () => {
     ["harness-error", "test", "harness-error", "Harness error (not the card's code)", "resume", "Run tests again"],
     ["main-conflict", "review", "main-conflict", "Merging main conflicts", "move-to-in-progress", "Move to In progress"],
     ["main-conflict", "test", "main-conflict", "Merging main conflicts", "move-to-in-progress", "Move to In progress"],
+    ["needs-decision", "in_progress", "needs-decision", "Waits for your decision", "open", "Answer"],
   ];
   test.each(rows)("%s in %s", (badge, column, kind, reason, action, label) => {
     const needs = needsYouOf(boardCard({ badge, column }), 3);
     expect(needs).toEqual({ kind, reason, action, actionLabel: label });
+  });
+
+  test("AFT-565: a card waiting for the owner's decision shows the agent's question, and opens the card", () => {
+    const question = "Should the export keep the old CSV columns, or switch to the new schema?";
+    expect(needsYouOf(boardCard({ badge: "needs-decision", column: "in_progress", attentionNote: question }))).toEqual({
+      kind: "needs-decision",
+      reason: question,
+      action: "open",
+      actionLabel: "Answer",
+    });
+    expect(needsYouKey(boardCard({ badge: "needs-decision", column: "in_progress", attentionNote: question }))).toBe(
+      "needs-decision@in_progress",
+    );
   });
 
   test("rounds read the card's own count against the board's limit", () => {

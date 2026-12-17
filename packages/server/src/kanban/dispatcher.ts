@@ -126,7 +126,11 @@ export type TodoWaiting =
   | { readonly kind: "rate-limit"; readonly resetsAt: string }
   | { readonly kind: "login" }
   | { readonly kind: "attention" }
-  | { readonly kind: "auto-pull-off" }
+  /**
+   * AFT-564: `ready`: the card has dependencies and every one is met (and it needs nothing of the
+   * owner): it would start now with auto-pull on, so the board offers its start.
+   */
+  | { readonly kind: "auto-pull-off"; readonly ready?: true }
   | { readonly kind: "depth" }
   | { readonly kind: "follow-up" };
 
@@ -142,8 +146,19 @@ export const todoWaitingFor = (
 ): TodoWaiting | null => {
   if (card.column !== "todo") return null;
   if (looseFollowUp(card)) return { kind: "follow-up" };
-  return autoPull ? live() : { kind: "auto-pull-off" };
+  if (autoPull) return live();
+  // AFT-564: the last pass may have found the card ready (its dependencies met) while auto-pull is off.
+  const last = live();
+  return last?.kind === "auto-pull-off" ? last : { kind: "auto-pull-off" };
 };
+
+/**
+ * AFT-564: whether a Todo card of an auto-pull-off project would start now: it has dependencies,
+ * every one is met, and it needs nothing of the owner (no attention, not over the depth limit).
+ * A card with no dependencies gets no hint (it would sit on every Todo card).
+ */
+export const readyWhileOff = (todo: DispatchTodo, satisfied: (cardId: string, depId: string) => boolean): boolean =>
+  todo.attention === null && !todo.overDepth && todo.dependsOn.length > 0 && todo.dependsOn.every((dep) => satisfied(todo.id, dep));
 
 export type AccountBlock = { readonly kind: "login" } | { readonly kind: "rate-limit"; readonly resetsAt: string };
 
@@ -230,7 +245,9 @@ export const pickNext = (input: DispatchInput): DispatchPick => {
 
   input.projects.forEach((project, order) => {
     if (!project.autoPull) {
-      for (const todo of project.todo) waiting.set(todo.id, { kind: "auto-pull-off" });
+      for (const todo of project.todo) {
+        waiting.set(todo.id, readyWhileOff(todo, input.satisfied) ? { kind: "auto-pull-off", ready: true } : { kind: "auto-pull-off" });
+      }
       return;
     }
     const ready: Array<{ readonly id: string; readonly priority: number; readonly rank: number }> = [];

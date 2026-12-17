@@ -1,0 +1,1 @@
+{ "steps": [{ "type": "backgroundBash", "command": "pnpm run build:all" }, { "type": "text", "text": "The build runs in the background.", "chunkSize": 8 }, { "type": "hang" }] }

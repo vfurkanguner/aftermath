@@ -1,6 +1,23 @@
 {
   "steps": [
     {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "card.txt" },
+      "output": "Wrote card.txt",
+      "apply": [{ "op": "write", "path": "card.txt", "text": "the card's change\n" }]
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": {
+        "verdict": "changes",
+        "summary": "One major.",
+        "findings": "[{\"file\":\"src/app.ts\",\"line\":1,\"severity\":\"major\",\"text\":\"BLOCK-MAJOR: a is never read\"}]"
+      }
+    },
+    {
       "type": "turnTool",
       "server": "aftermath-review",
       "tool": "board_submit_review",
@@ -20,16 +37,6 @@
         "summary": "The major is still not fixed.",
         "findings": "[]",
         "previous": "[{\"finding\":1,\"status\":\"not-fixed\"}]"
-      }
-    },
-    {
-      "type": "turnTool",
-      "server": "aftermath-review",
-      "tool": "board_submit_review",
-      "input": {
-        "verdict": "changes",
-        "summary": "One major.",
-        "findings": "[{\"file\":\"src/app.ts\",\"line\":1,\"severity\":\"major\",\"text\":\"BLOCK-MAJOR: a is never read\"}]"
       }
     },
     { "type": "text", "text": "Reviewed." }

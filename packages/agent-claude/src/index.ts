@@ -53,7 +53,15 @@ import {
 import { LOGIN_REQUIRED_MESSAGE, makeMapState, mapSdkMessage, type MapOutput, type MapState } from "./map-messages.js";
 import { type AppQuery, type AppTracker, makeAppTracker } from "./mcp-apps.js";
 import { planUsageFromSdk } from "./plan-usage.js";
-import { anyBackgroundRunning, anyRunning, endAllRunning, forgetForeground, subagentSignalOf } from "./subagents.js";
+import {
+  anyBackgroundRunning,
+  anyRunning,
+  anyShellRunning,
+  endAllRunning,
+  forgetForeground,
+  shellSignalOf,
+  subagentSignalOf,
+} from "./subagents.js";
 import { SANDBOX_UNAVAILABLE_MESSAGE, policyIsSound, sandboxOption } from "./sandbox-option.js";
 import { READ_DENIED_MESSAGE, READ_DENY_MATCHER, fileToolReadDenied } from "./read-deny.js";
 import { makeTimeSignal } from "./time-signal.js";
@@ -775,7 +783,10 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
   /** Starts the idle countdown when nothing is left running in the session. */
   const scheduleIdle = (s: Session): void => {
     cancelIdle(s);
-    if (s.closed || s.turn !== undefined || s.buffer.length > 0 || anyRunning(s.state.tasks)) return;
+    // AFT-571: a background shell keeps the child too (closing it would cut the shell).
+    if (s.closed || s.turn !== undefined || s.buffer.length > 0 || anyRunning(s.state.tasks) || anyShellRunning(s.state.shells)) {
+      return;
+    }
     const idleMs = opts.idleCloseMs ?? SESSION_IDLE_CLOSE_MS;
     const timer = setTimeout(
       () => closeSession(s),
@@ -812,6 +823,13 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     if (turn?.settle !== undefined) clearTimeout(turn.settle);
     turn?.feed.end();
     turn?.markEnded();
+    // AFT-571: told first, so what still ran is marked cut, not failed, by the end signals below.
+    try {
+      background?.sessionEnded?.(s.threadId);
+    } catch {
+      // A failing listener never stops the close.
+    }
+    for (const shell of s.state.shells.values()) shell.running = false;
     for (const signal of endAllRunning(s.state.tasks)) notifySubagent(s.threadId, signal);
     s.input.end();
     if (!s.abort.signal.aborted) s.abort.abort();
@@ -917,6 +935,16 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     const signal = subagentSignalOf(msg, s.state.tasks);
     if (msg.type === "system") s.state.routed.set(msg, background === undefined ? signal : null);
     if (signal !== null && background !== undefined) notifySubagent(s.threadId, signal);
+    // AFT-571: a background shell's start or end goes to the listener (never a turn's event).
+    const shell = shellSignalOf(msg, s.state.shells);
+    if (shell !== null) {
+      try {
+        background?.job?.(s.threadId, shell);
+      } catch {
+        // A failing listener never stops the session.
+      }
+      if (s.turn === undefined && shell.state !== "running") scheduleIdle(s);
+    }
     const turn = s.turn;
     if (turn !== undefined) {
       routeToTurn(s, turn, msg, signal);

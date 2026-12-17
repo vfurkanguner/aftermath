@@ -105,6 +105,10 @@ export const makeCardThreadSync = (deps: {
           yield* log(`card ${cardId} thread ${threadId} cleanup skipped: the card left Done`);
           return;
         }
+        // AFT-571: what the card's chat still runs in the background is cut by its run's end.
+        chat.backgroundJobs.expectEnd(threadId, "card-ended");
+        // Its board jobs go too: the card is done, and nothing would show or stop them any more.
+        yield* chat.stopThreadJobs(threadId);
         yield* Effect.promise(() => sweep(threadId));
       }).pipe(
         Effect.catchCause((cause) =>

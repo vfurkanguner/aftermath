@@ -590,7 +590,8 @@ describe("decide: no asks in card turns (C1 §6)", () => {
 
   test("a card turn's question is denied with the spec's message, in every mode and for a non-owner card", () => {
     expect(CARD_QUESTION_DENY_MESSAGE).toBe(
-      "No human is available. Decide yourself from the card, the spec and the repo, and state the assumption you made in your final message.",
+      // AFT-565: a decision only the owner can make goes through board_ask_owner (the card waits).
+      "No human is available. Decide yourself from the card, the spec and the repo, and state the assumption you made in your final message. Only when the card's own rule says to wait for the owner, or the choice is one only the owner can make, ask with board_ask_owner and end your turn: the card waits for the owner's answer.",
     );
     for (const mode of ["auto", "ask", "plan"] as const) {
       for (const forceAsk of [false, true]) {

@@ -57,6 +57,14 @@ import * as Threads from "../db/threads.js";
 import { BoardService } from "./board-service.js";
 import { CANCELLED_MESSAGE, KanbanEngine } from "./engine.js";
 import { PRECHECK_SCREENSHOTS_KEPT_MAX } from "./test-run.js";
+import {
+  ASK_OWNER_EMPTY,
+  ASK_OWNER_NOT_A_CARD_RUN,
+  ASK_OWNER_RECORDED,
+  ASK_OWNER_TOOL_NAME,
+  OWNER_QUESTION_MAX,
+  parseOwnerQuestion,
+} from "./owner-decision.js";
 import { checkDependsOn, DEPENDS_ON_MAX, parseDependsOn, sameIds } from "./dependencies.js";
 import { cardStatusOf } from "./card-status.js";
 import { nonOwnerAuthorOf } from "./dispatcher.js";
@@ -1304,8 +1312,36 @@ export const agentToolsLayer = Layer.effectDiscard(
         );
         if (harnessCard === undefined) return refused(PROGRESS_NO_CARD);
         turn.problems += 1;
+        // AFT-565: a task that is unclear, contradictory or impossible stops the card's implement or
+        // fix run for the owner, as `board_ask_owner` does (the report is the question).
+        const asked =
+          parsed.kind === "task" &&
+          !engine.isReviewThread(turn.threadId) &&
+          engine.askOwner({ threadId: turn.threadId, turnId: turn.turnId, question: parsed.message });
         yield* engine.changed(first.projectId);
-        return ok({ recorded: true, kind: parsed.kind, harnessCard, note: problemRecordedNote(harnessCard) });
+        return ok({
+          recorded: true,
+          kind: parsed.kind,
+          harnessCard,
+          note: parsed.kind === "task" && asked ? ASK_OWNER_RECORDED : problemRecordedNote(harnessCard),
+        });
+      });
+
+    /**
+     * AFT-565: `board_ask_owner`, the turn's own implement or fix run stops for the owner's
+     * decision. The question is kept on the live run; at its end the card stays in In progress with
+     * `needs-decision` (the question as its message): no review, no round spent. A review, a test
+     * or an untracked turn is refused.
+     */
+    const askOwner = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+      Effect.gen(function* () {
+        if (engine.isReviewThread(turn.threadId)) return refused(ASK_OWNER_NOT_A_CARD_RUN);
+        const question = parseOwnerQuestion(input.question);
+        if (question === null) return refused(ASK_OWNER_EMPTY);
+        const own = Option.getOrNull(yield* Cards.byThread(turn.threadId).pipe(withDb));
+        if (own === null) return refused(ASK_OWNER_NOT_A_CARD_RUN);
+        if (!engine.askOwner({ threadId: turn.threadId, turnId: turn.turnId, question })) return refused(ASK_OWNER_NOT_A_CARD_RUN);
+        return ok({ recorded: true, note: ASK_OWNER_RECORDED });
       });
 
     /**
@@ -1458,7 +1494,7 @@ export const agentToolsLayer = Layer.effectDiscard(
     } as const;
     const DEPENDS_ON_PARAM = {
       name: "dependsOn",
-      description: `Ids or keys (AFT-12) of cards of this board (from board_list_cards) this card waits on, separated by commas; at most ${DEPENDS_ON_MAX}, no loops. With auto-pull on, a Todo card starts only once those are done.`,
+      description: `Ids or keys (AFT-12) of cards of this board (from board_list_cards) this card waits on, separated by commas; at most ${DEPENDS_ON_MAX}, no loops. With auto-pull on, a Todo card starts only once those are done (or merged while still in Merge).`,
       required: false,
     } as const;
 
@@ -1474,7 +1510,7 @@ export const agentToolsLayer = Layer.effectDiscard(
       const turn: TurnState = { threadId, turnId, caller, starterAccountId, origin, cardTurn, seen: new Map(), starts: 0, problems: 0 };
       const problemTool: TurnTool = {
         name: PROBLEM_TOOL_NAME,
-        description: `Tells Aftermath that this card's environment or task is broken, so the owner sees it: on the card, in Metrics, and, when other runs report the same kind, on one "Harness: …" card in To do. Use it when something outside your code keeps you from doing or checking the work (the browser or app cannot launch, an MCP server did not connect, node_modules or a tool is missing, the sandbox blocks what the task needs), or when the task itself is unclear, contradictory or impossible as written. A failure your own change caused is not a problem to report: fix it. It never stops or moves the card: carry on with what you can. At most ${PROBLEMS_PER_TURN_MAX} per turn.`,
+        description: `Tells Aftermath that this card's environment or task is broken, so the owner sees it: on the card, in Metrics, and, when other runs report the same kind, on one "Harness: …" card in To do. Use it when something outside your code keeps you from doing or checking the work (the browser or app cannot launch, an MCP server did not connect, node_modules or a tool is missing, the sandbox blocks what the task needs), or when the task itself is unclear, contradictory or impossible as written. A failure your own change caused is not a problem to report: fix it. An environment kind never stops or moves the card: carry on with what you can. The task kind on an implement or fix run counts as a question for the owner (as ${ASK_OWNER_TOOL_NAME}): when the turn ends the card waits in In progress for their decision, with no review. At most ${PROBLEMS_PER_TURN_MAX} per turn.`,
         params: [
           {
             name: "kind",
@@ -1489,6 +1525,12 @@ export const agentToolsLayer = Layer.effectDiscard(
           },
         ],
         call: guarded(PROBLEM_TOOL_NAME, (input) => reportProblem(turn, input), true),
+      };
+      const askOwnerTool: TurnTool = {
+        name: ASK_OWNER_TOOL_NAME,
+        description: `Stops this card for the owner's decision. Use it when the card's own rule says to stop and wait for the owner, or when a choice only the owner can make blocks the work (not for what you can decide from the card, the spec and the repo). When this turn ends, the card stays in In progress with your question in the owner's "Needs you" (on the board, as a notification and on their phone): no review starts and no automatic round is spent. Their answer, written in this card's chat, starts your next run. Put what you found and the options you see in the question, update the progress note, then end your turn. At most ${OWNER_QUESTION_MAX} characters.`,
+        params: [{ name: "question", description: "What the owner must decide, with the options you see and what each means.", required: true }],
+        call: guarded(ASK_OWNER_TOOL_NAME, (input) => askOwner(turn, input), true),
       };
       const commentTool: TurnTool = {
         name: COMMENT_TOOL_NAME,
@@ -1527,6 +1569,7 @@ export const agentToolsLayer = Layer.effectDiscard(
           call: guarded(PRECHECK_TOOL_NAME, () => runE2e(turn), true),
         },
         problemTool,
+        askOwnerTool,
         commentTool,
         {
           name: TYPE_TOOL_NAME,
