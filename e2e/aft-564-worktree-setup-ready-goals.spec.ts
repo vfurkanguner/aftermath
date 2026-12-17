@@ -96,7 +96,11 @@ test("worktree-setup-failing-stops-the-card-as-a-harness-error", async () => {
   // The run failed before any turn: the card shows the harness error with the setup's words.
   await expect.poll(async () => (await runsOf(e, c.id))[0] ?? null, { timeout: PIPELINE_TURN_MS * 2, ...POLL }).toBe("first:failed");
   await expect.poll(() => badgeOf(e, title), { timeout: UI_MS * 2, ...POLL }).toMatch(/^harness-error\|/);
-  const lastError = ((await detailOf(e, c.id)) as unknown as { lastError: string | null }).lastError ?? "";
+  const detail = await detailOf(e, c.id);
+  // No agent turn was ever started on the half-built tree.
+  expect(detail.runs).toHaveLength(1);
+  expect(detail.runs[0]?.turnId ?? null).toBeNull();
+  const lastError = (detail as unknown as { lastError: string | null }).lastError ?? "";
   expect(lastError).toMatch(/[Ww]orktree setup/);
   expect(lastError).toContain("aft564-setup-broke");
   // On the board: the card's badge says it needs the owner.
