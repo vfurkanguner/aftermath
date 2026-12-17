@@ -552,6 +552,62 @@ final class PhoneFlows: XCTestCase {
         try await rig.say("done")
     }
 
+    /// AFT-539: a finished turn's suggested next message as a chip over the input, shot in light and
+    /// dark; a tap fills the input and sends nothing; a keystroke hides it; Settings › Chat's
+    /// "Suggest next message" turned off on the Mac hides it.
+    func testSuggestionChip() async throws {
+        let listed = try Rig.env("AFTERMATH_E2E_LISTED_THREAD_ID")
+        let threadId = try Rig.env("AFTERMATH_E2E_THREAD_ID")
+        let suggestion = try Rig.env("AFTERMATH_E2E_SUGGESTION")
+        let chip = element("composer-suggestion")
+        // The scheme is forced with the Debug-only `-AftermathTestAppearance` (the simulator's own
+        // appearance switch was seen not to reach the screen).
+        let base = app.launchArguments
+        for name in ["light", "dark"] {
+            app.terminate()
+            app.launchArguments = base + ["-AftermathTestAppearance", name]
+            app.launch()
+            XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+            try await Task.sleep(for: .seconds(2))
+            try openThread(threadId)
+            XCTAssertTrue(chip.waitForExistence(timeout: uiWait), "the finished turn's suggestion shows over the input")
+            XCTAssertTrue(chip.label.contains(suggestion), "the chip carries the suggestion's words")
+            try await Task.sleep(for: .seconds(1))
+            try await shot("suggestion-\(name)")
+        }
+        // Back to the launch without a forced scheme for the checks.
+        app.terminate()
+        app.launchArguments = base
+        app.launch()
+        XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+
+        try openThread(threadId)
+        let input = element("composer-input")
+        XCTAssertTrue(chip.waitForExistence(timeout: uiWait), "the chip shows")
+        chip.tap()
+        XCTAssertEqual(input.value as? String, suggestion, "a tap fills the input with the suggestion")
+        XCTAssertTrue(waitGone(chip, timeout: uiWait), "a filled input hides the chip")
+        try await rig.say("filled")
+        _ = try await rig.hear("nothing-sent")
+
+        // Cleared, it is back; one key typed hides it.
+        input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: suggestion.count + 2))
+        XCTAssertTrue(chip.waitForExistence(timeout: uiWait), "an emptied input offers the suggestion again")
+        input.typeText("y")
+        XCTAssertTrue(waitGone(chip, timeout: uiWait), "typing hides the chip")
+        input.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(chip.waitForExistence(timeout: uiWait), "the chip is back once the input is empty")
+
+        // The Mac turns suggestions off: the chip goes; back on, it returns.
+        try await rig.say("turn-off")
+        _ = try await rig.hear("off")
+        XCTAssertTrue(waitGone(chip, timeout: uiWait), "Suggest next message off hides the chip")
+        try await rig.say("turn-on")
+        _ = try await rig.hear("on")
+        XCTAssertTrue(chip.waitForExistence(timeout: uiWait), "back on, the chip shows again")
+        try await rig.say("done")
+    }
+
     /// A thread row's status mark for a thread waiting on the phone: the warning dot's VoiceOver
     /// label, read on the row (a button merges its children's labels) or on the dot inside it.
     private func waitingMark(on row: XCUIElement) -> Bool {

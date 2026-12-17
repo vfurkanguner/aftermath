@@ -642,6 +642,20 @@ public extension HostConnection {
         }
     }
 
+    /// Follows the host's Settings › Chat (`WatchSettings`, AFT-539): each change as it comes, on
+    /// every connection. A host that refuses it (an older one, a caller who isn't the owner) gives
+    /// nothing, and the caller keeps its default.
+    nonisolated func followChatPrefs(apply: @escaping @Sendable (ChatPrefs) async -> Void) async {
+        for await client in clients() {
+            if Task.isCancelled { return }
+            do {
+                for try await batch in client.stream(RpcTag.watchSettings, of: ChatPrefs.self) {
+                    if let last = batch.last { await apply(last) }
+                }
+            } catch {}
+        }
+    }
+
     /// Follows the workspace: each snapshot as it comes, on every connection.
     nonisolated func followWorkspace(apply: @escaping @Sendable (Workspace) async -> Void, failed: @escaping @Sendable (RpcFailure) async -> Void = { _ in }) async {
         for await client in clients() {
