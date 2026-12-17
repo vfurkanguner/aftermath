@@ -158,6 +158,8 @@ describe("AFT-562: the dependency step follows the package manager", () => {
         mergedSymlinks: [],
         rootPackages: ["package.json"],
         ...(packageManager === undefined ? {} : { packageManager }),
+        // The pinned path (AFT-576) is package-manager-pin.test.ts's: here, the profile's commands.
+        resolveManager: async () => ({ kind: "unpinned" }),
         install: (_cwd, command) => {
           commands.push(command);
           return Effect.succeed(ok);

@@ -1864,6 +1864,22 @@ export const MergeSettings = Schema.Struct({
   profile: ProjectProfile,
   detectedProfile: ProjectProfile,
   profileEdited: Schema.Boolean,
+  /**
+   * AFT-576: the package manager and version the board runs for this project's installs, from its
+   * root package.json (`packageManager`, else `devEngines.packageManager`), and how: `corepack`,
+   * `path` (no corepack, the PATH's is that version) or `unavailable` (installs fail, named). Null:
+   * no pin (the profile's manager from PATH). Absent from an older server.
+   */
+  pinnedPackageManager: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        name: Schema.String,
+        version: Schema.String,
+        source: Schema.Literals(["packageManager", "devEngines"]),
+        runner: Schema.Literals(["corepack", "path", "unavailable"]),
+      }),
+    ),
+  ),
 });
 export type MergeSettings = typeof MergeSettings.Type;
 

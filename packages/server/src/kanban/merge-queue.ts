@@ -1149,8 +1149,10 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
           const installed = yield* installInto(path);
           if (installed.kind === "failed") {
             if (installed.blame === "card") return yield* failCheck(DEPS_STEP_LABEL, installed.reason);
-            if (installed.blame === "owner") {
+            if (installed.blame === "owner" || installed.blame === "install") {
               // No retry clears it: failed with an attention, never sent back (no round spent).
+              // AFT-576: an install that failed (or a pinned manager that cannot run) is the
+              // owner's at once too, never retried silently: it waits for their Retry.
               const refused = yield* deps.withProject(
                 projectId,
                 Effect.gen(function* () {
@@ -1460,7 +1462,7 @@ export const revertMerge = (deps: RevertDeps, cardId: string, reason: string): E
             ...(packageManager === undefined ? {} : { packageManager }),
           });
           if (installed.kind === "failed") {
-            if (installed.blame === "harness") return yield* refused(installed.reason);
+            if (installed.blame === "harness" || installed.blame === "install") return yield* refused(installed.reason);
             return yield* needsCard(`${DEPS_STEP_LABEL} failed: ${installed.reason}`);
           }
         }

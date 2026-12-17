@@ -5,6 +5,16 @@ import { dirname, join, resolve } from "node:path";
 import type { ProjectPackageManager } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { type CheckOutcome, MERGE_CHECK_TIMEOUT_MS, runGroup, tailLines } from "./merge-checks.js";
+import {
+  effectiveManager,
+  ensurePinnedManager,
+  type ManagerResolution,
+  managerCommand,
+  pinnedEnv,
+  pinSpec,
+  ranDescription,
+  resolveProjectManager,
+} from "./package-manager-pin.js";
 import { plainRm } from "./plain-rm.js";
 import { childEnv } from "./test-run.js";
 
@@ -210,8 +220,10 @@ export type DepsOutcome =
 /**
  * Who a failed dependency step is on: the harness (the card waits, retried on the sync cycle), the
  * card's own change (sent back like a failed check), or the owner (failed with an attention).
+ * AFT-576 `install`: the install command itself failed (or the pinned manager cannot run): the
+ * owner is told at once (needs-you) and nothing retries it until their Retry, never silently.
  */
-export type DepsBlame = "harness" | "card" | "owner";
+export type DepsBlame = "harness" | "card" | "owner" | "install";
 
 /**
  * Whether the checkout's `node_modules` was installed from its current lockfile: pnpm keeps the
@@ -232,11 +244,21 @@ export const CONFIG_CHANGED_REASON =
   "Dependency install refused: the merge changes the pnpm config (.npmrc, pnpm-workspace.yaml or .pnpmfile.cjs); merge it by hand";
 export const PACKAGES_UNREADABLE_REASON = "Dependency install failed: the merge's package.json files could not be listed";
 
-/** The install's failure as the card's waiting reason: the command and the output's tail. */
-export const installFailedReason = (outcome: Extract<CheckOutcome, { kind: "failed" }>): string => {
+/**
+ * The install's failure as the card's reason: how it ended, the command, the manager the board ran
+ * and the one the project asks for (AFT-576: a mismatch named as such), and the output's tail.
+ */
+export const installFailedReason = (
+  outcome: Extract<CheckOutcome, { kind: "failed" }>,
+  context?: { readonly command: string; readonly ran: string; readonly wants: string | null },
+): string => {
   const tail = tailLines(outcome.tail, INSTALL_TAIL_LINES);
   const how = outcome.timedOut ? " (timed out)" : outcome.exitCode === null ? "" : ` (exit ${outcome.exitCode})`;
-  return `Dependency install failed${how}` + (tail === "" ? "" : `\n\n${tail}`);
+  const lines =
+    context === undefined
+      ? ""
+      : `\n\nCommand: ${context.command}\nThe board ran: ${context.ran}\nThe project asks for: ${context.wants ?? "no version (no packageManager field)"}`;
+  return `Dependency install failed${how}` + lines + (tail === "" ? "" : `\n\n${tail}`);
 };
 
 /** The waiting reason keeps this many of the install output's last lines. */
@@ -315,11 +337,32 @@ export interface DepsSpec {
    * TEST seam: the install run; defaults to the package manager's install command
    * (`PACKAGE_MANAGER_INSTALLS`, pnpm: `INSTALL_COMMAND`) with the owner's env, unsandboxed.
    */
-  readonly install?: (cwd: string, command: string) => Effect.Effect<CheckOutcome>;
+  readonly install?: (cwd: string, command: string, env: Record<string, string>) => Effect.Effect<CheckOutcome>;
+  /**
+   * AFT-576: how the checkout's pinned manager runs (`resolveProjectManager`); TEST seam.
+   */
+  readonly resolveManager?: (root: string) => Promise<ManagerResolution>;
+  /** TEST seam: the pinned version fetched before the install (`ensurePinnedManager`). */
+  readonly ensureManager?: (res: ManagerResolution, root: string) => Promise<string | null>;
 }
 
-const defaultInstall = (cwd: string, command: string): Effect.Effect<CheckOutcome> =>
-  runGroup({ cwd, command, env: childEnv({ CI: "1" }), timeoutMs: MERGE_CHECK_TIMEOUT_MS });
+const defaultInstall = (cwd: string, command: string, env: Record<string, string>): Effect.Effect<CheckOutcome> =>
+  runGroup({ cwd, command, env: childEnv({ CI: "1", ...env }), timeoutMs: MERGE_CHECK_TIMEOUT_MS });
+
+/** pnpm's install flags (after `pnpm`; unpinned: `with current` keeps the PATH's pnpm). */
+const PNPM_INSTALL_ARGS =
+  "install --frozen-lockfile --prefer-offline --ignore-scripts --ignore-pnpmfile" +
+  " --config.modules-dir=node_modules --config.virtual-store-dir=node_modules/.pnpm";
+
+/**
+ * AFT-576: the install command of `pm` as the board runs it: the pinned version through corepack
+ * (`'<corepack>' pnpm@10.18.2 install …`), else today's command.
+ */
+export const resolvedInstallCommand = (res: ManagerResolution, pm: ProjectPackageManager, berry: boolean): string => {
+  if (res.kind === "unpinned" || res.pin.name !== pm) return PACKAGE_MANAGER_INSTALLS[pm].command({ berry });
+  const full = pm === "pnpm" ? `pnpm ${PNPM_INSTALL_ARGS}` : PACKAGE_MANAGER_INSTALLS[pm].command({ berry });
+  return managerCommand(res, pm, full.slice(pm.length + 1));
+};
 
 /**
  * The merge worktree's dependencies, before the checks: every package folder's `node_modules`
@@ -332,7 +375,10 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
     const harness = (reason: string) => ({ kind: "failed", reason, blame: "harness" }) as const;
     const card = (reason: string) => ({ kind: "failed", reason, blame: "card" }) as const;
     const owner = (reason: string) => ({ kind: "failed", reason, blame: "owner" }) as const;
-    const pm = spec.packageManager ?? "pnpm";
+    const install = (reason: string) => ({ kind: "failed", reason, blame: "install" }) as const;
+    // AFT-576: the checkout's pinned manager (never the merge's: a change of it is refused below).
+    const res = yield* Effect.promise(() => (spec.resolveManager ?? resolveProjectManager)(spec.root));
+    const pm = effectiveManager(res, spec.packageManager ?? "pnpm");
     const manager = PACKAGE_MANAGER_INSTALLS[pm];
     const isFileAt = (rel: string) => stat(join(mergePath, rel)).then((s) => s.isFile(), () => false);
     let hasLockfile = false;
@@ -391,8 +437,8 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
     for (const rel of manager.configDirs) {
       if (!(yield* Effect.promise(() => sameDir(spec.root, mergePath, rel)))) return owner(configChangedReason(pm));
     }
-    // pnpm runs `with current`; the others go through corepack, which runs what this field names.
-    if (pm !== "pnpm") {
+    // Unpinned pnpm runs `with current`; a pin, and the others, run what this field names.
+    if (pm !== "pnpm" || res.kind !== "unpinned") {
       const [a, b] = yield* Effect.promise(() => Promise.all([packageManagerField(spec.root), packageManagerField(mergePath)]));
       if (a !== b) return owner(configChangedReason(pm));
     }
@@ -400,11 +446,16 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
     for (const rel of spec.mergedSymlinks) {
       if (!(yield* Effect.promise(() => staysInside(mergePath, rel)))) return card(SYMLINK_OUT_REASON);
     }
+    // The pinned version: fetched once (outside the sandbox), or the mismatch named (no run).
+    const notReady = yield* Effect.promise(() => (spec.ensureManager ?? ensurePinnedManager)(res, spec.root));
+    if (notReady !== null) return install(notReady);
     const berry = yield* Effect.promise(() => isFileAt(".yarnrc.yml"));
-    const outcome = yield* (spec.install ?? defaultInstall)(mergePath, manager.command({ berry }));
+    const command = resolvedInstallCommand(res, pm, berry);
+    const outcome = yield* (spec.install ?? defaultInstall)(mergePath, command, pinnedEnv(res));
     if (outcome.kind === "failed") {
-      const reason = installFailedReason(outcome);
-      return manager.outdated.test(outcome.tail) ? card(reason) : harness(reason);
+      const ran = yield* Effect.promise(() => ranDescription(res, pm, spec.root));
+      const reason = installFailedReason(outcome, { command, ran, wants: res.kind === "unpinned" ? null : pinSpec(res.pin) });
+      return manager.outdated.test(outcome.tail) ? card(reason) : install(reason);
     }
     yield* Effect.promise(() => fixPrebuiltHelpers(mergePath));
     return { kind: "installed" } as const;

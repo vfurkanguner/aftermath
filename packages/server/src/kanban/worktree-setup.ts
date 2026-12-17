@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import type { HarnessFailure } from "./harness-write.js";
 import { type CheckOutcome, runGroup, tailLines } from "./merge-checks.js";
+import { ensurePinnedManager, pinnedEnv, resolveProjectManager, shimPath } from "./package-manager-pin.js";
 import { childEnv } from "./test-run.js";
 
 /*
@@ -79,10 +80,21 @@ export const worktreeSetUp = (worktree: string): Effect.Effect<boolean> =>
     return dir !== null && (await readFile(stampPath(dir), "utf8").then(() => true, () => false));
   });
 
+/**
+ * AFT-576: the setup runs with the project's pinned package manager first on PATH (a shim that runs
+ * it through corepack; the tree is still its base commit's, so the pin is the owner's), fetched
+ * before it runs. A pin that cannot run fails the setup with the mismatch named.
+ */
 const defaultRun =
   (timeoutMs: number) =>
   (cwd: string, command: string): Effect.Effect<CheckOutcome> =>
-    runGroup({ cwd, command, env: childEnv({ CI: "1" }), timeoutMs });
+    Effect.gen(function* () {
+      const res = yield* Effect.promise(() => resolveProjectManager(cwd));
+      const notReady = yield* Effect.promise(() => ensurePinnedManager(res, cwd));
+      if (notReady !== null) return { kind: "failed", exitCode: null, tail: notReady, timedOut: false } as const;
+      const path = yield* Effect.promise(() => shimPath(res).catch(() => ({})));
+      return yield* runGroup({ cwd, command, env: childEnv({ CI: "1", ...pinnedEnv(res), ...path }), timeoutMs });
+    });
 
 /** The failure's words: the command, how it ended, and the output's tail. */
 export const setupFailedReason = (command: string, outcome: Extract<CheckOutcome, { kind: "failed" }>): string => {

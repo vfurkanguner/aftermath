@@ -7,6 +7,15 @@ import { type CheckOutcome, MERGE_CHECK_TIMEOUT_MS, runGroup, tailLines } from "
 import { fixPrebuiltHelpers, INSTALL_COMMAND, installIsCurrent, PNPM_CONFIG_FILES } from "./merge-deps.js";
 import type { HarnessFailure } from "./harness-write.js";
 import { plainRm } from "./plain-rm.js";
+import {
+  ensurePinnedManager,
+  type ManagerResolution,
+  managerCommand,
+  pinnedEnv,
+  pinSpec,
+  ranDescription,
+  resolveProjectManager,
+} from "./package-manager-pin.js";
 import { childEnv, SUITE_HARNESS_WHERE, type SuiteOutcome } from "./test-run.js";
 
 /*
@@ -416,12 +425,45 @@ const writeWorkspaceState = async (root: string, worktree: string, wtDirs: Reado
   );
 };
 
-const defaultInstall = (cwd: string): Effect.Effect<CheckOutcome> =>
-  runGroup({ cwd, command: INSTALL_COMMAND, env: childEnv({ CI: "1" }), timeoutMs: MERGE_CHECK_TIMEOUT_MS });
+/**
+ * AFT-576: a pnpm install in `cwd` with main's pinned pnpm (its root package.json
+ * `packageManager`): `unpinned` as today when there is none (or it names another manager), else
+ * `pnpm <pinnedArgs>` through corepack. A pin that cannot run fails at once with the mismatch
+ * named; a failure's words name the command, what ran and what the project asks for.
+ */
+export const pinnedPnpmInstall = async (p: {
+  readonly root: string;
+  readonly cwd: string;
+  readonly unpinned: string;
+  readonly pinnedArgs: string;
+  readonly run?: (cwd: string, command: string, env: Record<string, string>) => Effect.Effect<CheckOutcome>;
+  readonly resolveManager?: (root: string) => Promise<ManagerResolution>;
+}): Promise<CheckOutcome> => {
+  const found = await (p.resolveManager ?? resolveProjectManager)(p.root);
+  const res: ManagerResolution = found.kind !== "unpinned" && found.pin.name !== "pnpm" ? { kind: "unpinned" } : found;
+  const notReady = await ensurePinnedManager(res, p.root);
+  if (notReady !== null) return { kind: "failed", exitCode: null, tail: notReady, timedOut: false };
+  const command = res.kind === "unpinned" ? p.unpinned : managerCommand(res, "pnpm", p.pinnedArgs);
+  const run =
+    p.run ??
+    ((cwd: string, cmd: string, env: Record<string, string>) =>
+      runGroup({ cwd, command: cmd, env: childEnv({ CI: "1", ...env }), timeoutMs: MERGE_CHECK_TIMEOUT_MS }));
+  const outcome = await Effect.runPromise(run(p.cwd, command, pinnedEnv(res)));
+  if (outcome.kind === "passed") return outcome;
+  const ran = await ranDescription(res, "pnpm", p.root);
+  const wants = res.kind === "unpinned" ? "no version (no packageManager field)" : pinSpec(res.pin);
+  return { ...outcome, tail: `${outcome.tail.replace(/\n+$/, "")}\n\nCommand: ${command}\nThe board ran: ${ran}\nThe project asks for: ${wants}` };
+};
+
+/** pnpm's flags for the harness's own install (`INSTALL_COMMAND` without `pnpm with current`). */
+const PINNED_INSTALL_ARGS = INSTALL_COMMAND.replace(/^pnpm with current /, "");
+
+const defaultInstall = (root: string) => (cwd: string): Effect.Effect<CheckOutcome> =>
+  Effect.promise(() => pinnedPnpmInstall({ root, cwd, unpinned: INSTALL_COMMAND, pinnedArgs: PINNED_INSTALL_ARGS }));
 
 const failedTail = (outcome: Extract<CheckOutcome, { kind: "failed" }>) => {
   const how = outcome.timedOut ? "timed out" : outcome.exitCode === null ? "failed" : `exit ${outcome.exitCode}`;
-  const tail = tailLines(outcome.tail, 10);
+  const tail = tailLines(outcome.tail, 14);
   return tail === "" ? `pnpm install ${how}` : `pnpm install ${how}\n\n${tail}`;
 };
 
@@ -438,7 +480,7 @@ export const syncWorktreeModules = (spec: ModulesSpec): Effect.Effect<ModulesSyn
     // Out of the lock: only the worktree is written. A mirror's links lead into main's store:
     // never installed over (pnpm would write through them).
     for (const dir of step.wtDirs) await clear(join(step.worktree, dir, "node_modules"));
-    const outcome = await Effect.runPromise((spec.install ?? defaultInstall)(step.worktree));
+    const outcome = await Effect.runPromise((spec.install ?? defaultInstall(spec.root))(step.worktree));
     if (outcome.kind === "failed") return { kind: "failed", reason: cardDepsInstallReason(failedTail(outcome)) };
     // The repo's postinstall did not run (no lifecycle scripts): its one needed step, done here.
     await fixPrebuiltHelpers(step.worktree);
@@ -552,6 +594,9 @@ export const refreshMainInstall = (p: {
   readonly root: string;
   /** TEST seam: defaults to `MAIN_INSTALL_COMMAND` with the owner's env. */
   readonly install?: (cwd: string) => Effect.Effect<CheckOutcome>;
+  /** TEST seams (AFT-576): the pinned manager's resolution and the command's run. */
+  readonly resolveManager?: (root: string) => Promise<ManagerResolution>;
+  readonly run?: (cwd: string, command: string, env: Record<string, string>) => Effect.Effect<CheckOutcome>;
 }): Effect.Effect<MainInstall> =>
   Effect.gen(function* () {
     const [lock, installed] = yield* Effect.promise(() =>
@@ -565,7 +610,17 @@ export const refreshMainInstall = (p: {
     if (installed !== null && installIsCurrent(lock, installed)) return { kind: "current" } as const;
     const run =
       p.install ??
-      ((cwd: string) => runGroup({ cwd, command: MAIN_INSTALL_COMMAND, env: childEnv({ CI: "1" }), timeoutMs: MERGE_CHECK_TIMEOUT_MS }));
+      ((cwd: string) =>
+        Effect.promise(() =>
+          pinnedPnpmInstall({
+            root: cwd,
+            cwd,
+            unpinned: MAIN_INSTALL_COMMAND,
+            pinnedArgs: MAIN_INSTALL_COMMAND.replace(/^pnpm /, ""),
+            ...(p.resolveManager === undefined ? {} : { resolveManager: p.resolveManager }),
+            ...(p.run === undefined ? {} : { run: p.run }),
+          }),
+        ));
     const outcome = yield* run(p.root);
     if (outcome.kind === "failed") {
       return { kind: "failed", reason: `The main checkout's dependency install failed after the merge: ${failedTail(outcome)}` } as const;

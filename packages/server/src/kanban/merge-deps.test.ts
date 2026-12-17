@@ -196,7 +196,8 @@ describe("prepareDependencies", () => {
     const outdated = await prepare(p, [], { install: failing("ERR_PNPM_OUTDATED_LOCKFILE Cannot install with frozen-lockfile") });
     expect(outdated.kind === "failed" && outdated.blame).toBe("card");
     const network = await prepare(p, [], { install: failing("ERR_PNPM_META_FETCH_FAIL") });
-    expect(network.kind === "failed" && network.blame).toBe("harness");
+    // AFT-576: never the harness's to retry silently: the owner's at once.
+    expect(network.kind === "failed" && network.blame).toBe("install");
   });
 
   test("an install that fails: failed with the exit code and the output's tail (the caller makes the card wait)", async () => {
@@ -206,7 +207,9 @@ describe("prepareDependencies", () => {
     const outcome = await prepare(p, [], { install: installer([], { kind: "failed", exitCode: 1, tail, timedOut: false }) });
     expect(outcome.kind).toBe("failed");
     const reason = outcome.kind === "failed" ? outcome.reason : "";
-    expect(reason.startsWith(`Dependency install failed (exit 1)\n\nline ${50 - INSTALL_TAIL_LINES + 1}\n`)).toBe(true);
+    expect(reason.startsWith(`Dependency install failed (exit 1)\n\nCommand: ${INSTALL_COMMAND}\nThe board ran: pnpm`)).toBe(true);
+    expect(reason).toContain("The project asks for: no version (no packageManager field)");
+    expect(reason).toContain(`\n\nline ${50 - INSTALL_TAIL_LINES + 1}\n`);
     expect(reason.endsWith("line 50")).toBe(true);
   });
 
