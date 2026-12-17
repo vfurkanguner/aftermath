@@ -95,6 +95,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           profile: profile.profile,
           detectedProfile: profile.detected,
           profileEdited: profile.edited,
+          pinnedPackageManager: profile.pinned,
         };
       }).pipe(Effect.provideContext(db));
     /** A project's presets as stored, with the shipped defaults. */

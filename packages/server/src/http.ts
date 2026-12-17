@@ -157,6 +157,7 @@ import type { AppLaunch } from "./config.js";
 import { keepAwakeLoop } from "./power/keep-awake.js";
 import { TerminalService, terminalServiceLayer } from "./terminal/terminal-service.js";
 import { terminalToolsProvider } from "./terminal/mcp-tools.js";
+import { setCorepackHome } from "./kanban/package-manager-pin.js";
 import { usageServiceLayer } from "./usage/usage-service.js";
 import { worktreeChatServiceLayer } from "./worktree-chats/service.js";
 
@@ -461,6 +462,8 @@ export const startServer = (
       return Scope.close(scope, Exit.void).pipe(Effect.ensuring(Effect.sync(() => clearTimeout(cut))));
     });
 
+    // AFT-576: corepack's cache (the projects' pinned package managers) under the data dir.
+    setCorepackHome(opts.dataDir);
     const dbStartedAt = Date.now();
     const db = yield* Layer.buildWithScope(dbLayer(opts.dataDir), scope).pipe(
       Effect.mapError(
