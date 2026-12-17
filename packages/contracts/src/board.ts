@@ -2626,6 +2626,16 @@ export const BoardRpcs = RpcGroup.make(
     error: Schema.Union([CardNotFound, MergeRefused, DbError]),
   }),
   /**
+   * AFT-561 (owner only): "Mark merged and close" on a card in Merge whose branch is already on its
+   * base (fetched first): it is marked merged and moves to Done, its worktree and branch removed. A
+   * branch not on the base, a card not in Merge, or the queue off: `MergeRefused` (the reason says
+   * what to do instead). "Remove from merge queue" is a move to Code Review or Backlog.
+   */
+  Rpc.make("CloseMergedCard", {
+    payload: { cardId: Schema.String },
+    error: Schema.Union([CardNotFound, MergeRefused, DbError]),
+  }),
+  /**
    * C3 §3 (owner only): Revert on a merged card. The revert commit lands on the branch the card
    * was merged into (verified, `--ff-only`) and a fix card "Fix: <title>" opens in Todo with
    * `reason`; when the queue cannot revert (`needs-card`), nothing moves and the fix card says to

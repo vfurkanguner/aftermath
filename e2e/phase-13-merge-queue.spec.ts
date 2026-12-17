@@ -1046,3 +1046,128 @@ test("merge-column-board-drag-to-done-waits-in-merge-then-lands-in-done", async 
     dependentStarted: true,
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// AFT-561: the merge queue on another project. A branch already on the base (merged by a pull
+// request or by hand) is closed without a merge; a card in Merge can be taken out ("Remove from
+// merge queue") or closed ("Mark merged and close", only once its branch is on the base); saving
+// the merge settings retries the waiting cards at once (not at the next 5-minute sync).
+//
+// How this can fail:
+// - the queue merges an already-merged branch again (a merge commit, a `merge:` ref move), or
+//   leaves it in Merge, or keeps a merged sha (Revert offered for a merge it never made);
+// - "Mark merged and close" closes a card whose branch is not on the base, or says nothing;
+// - "Remove from merge queue" leaves the card queued, or in Merge;
+// - SetMergeSettings writes the settings but the waiting card sits until the next sync cycle.
+// ---------------------------------------------------------------------------------------------
+
+/** Merges the card's branch into the checkout's branch by hand, as a pull request would. */
+function mergeByHand(repo: string, branch: string): string {
+  git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", `merged ${branch} by hand`, branch);
+  return git(repo, "rev-parse", "HEAD");
+}
+
+test("merge-queue-branch-already-on-main-closes-without-a-merge", async () => {
+  test.setTimeout(150_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const c = await rpcCard(e.page, e.projectId, "already merged card", { column: "backlog" });
+  await closeP13(tr, e);
+  const s = seedQueuedCard(e, c.id, "already-merged", { "src/feature.ts": "export const feature = 1;\n" });
+  const repo = realpathSync(e.repo);
+  const mainHead = mergeByHand(repo, s.branch);
+  e = await relaunchP13(tr, e);
+
+  // The boot pass sees the card's head on the base: into Done, no merge made.
+  await waitColumn(e.page, "already merged card", "done", MERGE_MS);
+  await expect(column(e.page, "merge").getByText("already merged card", { exact: true })).toHaveCount(0);
+  expect(git(repo, "rev-parse", "HEAD")).toBe(mainHead);
+  expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
+  // No merge state kept (the queue made no merge commit): no badge, no Revert.
+  expect((await mergeOf(e.page, e.projectId)).get("already merged card") ?? null).toBeNull();
+  await expect(card(e.page, "already merged card").getByTestId("card-revert")).toHaveCount(0);
+  // Cleaned up as after a merge: the worktree and the (merged) branch are gone.
+  await expect.poll(() => existsSync(s.worktree), { timeout: MERGE_MS, ...POLL }).toBe(false);
+  await expect.poll(() => git(repo, "branch", "--list", s.branch), { timeout: MERGE_MS, ...POLL }).toBe("");
+  await screenshot(e.page, "merge-queue-branch-already-on-main-closes-without-a-merge", "in-done");
+  evidence("merge-queue-branch-already-on-main-closes-without-a-merge", { column: "done", refMoves: 0, mergeState: null });
+});
+
+test("merge-queue-card-buttons-remove-from-queue-and-mark-merged-and-close", async () => {
+  test.setTimeout(180_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const closing = await rpcCard(e.page, e.projectId, "close merged card", { column: "backlog" });
+  const removing = await rpcCard(e.page, e.projectId, "unqueue card", { column: "backlog" });
+  await closeP13(tr, e);
+  const s = seedQueuedCard(e, closing.id, "close-merged", { "src/close.ts": "export const close = 1;\n" });
+  seedQueuedCard(e, removing.id, "unqueue", { "src/unqueue.ts": "export const unqueue = 1;\n" });
+  // Paused: the queue holds both cards in Merge (it never merges them itself here).
+  writeSetting(e.dataDir, `merge.paused.${e.projectId}`, "true");
+  e = await relaunchP13(tr, e);
+  const repo = realpathSync(e.repo);
+  await expect(column(e.page, "merge").getByText("close merged card", { exact: true })).toBeVisible({ timeout: UI_MS });
+
+  // "Mark merged and close" while the branch is not on the base: refused, saying what to do.
+  const closeButton = card(e.page, "close merged card").getByTestId("card-close-merged");
+  await expect(closeButton).toHaveText("Mark merged and close");
+  await closeButton.click();
+  await expect(e.page.getByTestId("toast-host")).toContainText(`Couldn't close it as merged: its branch is not on ${s.target} yet`, {
+    timeout: UI_MS,
+  });
+  await expect(column(e.page, "merge").getByText("close merged card", { exact: true })).toBeVisible();
+  await screenshot(e.page, "merge-queue-card-buttons-remove-from-queue-and-mark-merged-and-close", "refused");
+
+  // Merged by hand (a pull request): now it closes, into Done, with no merge made by the queue.
+  const mainHead = mergeByHand(repo, s.branch);
+  await card(e.page, "close merged card").getByTestId("card-close-merged").click();
+  await waitColumn(e.page, "close merged card", "done", MERGE_MS);
+  expect(git(repo, "rev-parse", "HEAD")).toBe(mainHead);
+  expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
+  await expect(card(e.page, "close merged card").getByTestId("card-revert")).toHaveCount(0);
+  await expect.poll(() => existsSync(s.worktree), { timeout: MERGE_MS, ...POLL }).toBe(false);
+
+  // "Remove from merge queue": back to Code Review, out of the queue.
+  const unqueue = card(e.page, "unqueue card").getByTestId("card-unqueue");
+  await expect(unqueue).toHaveText("Remove from merge queue");
+  await unqueue.click();
+  await waitColumn(e.page, "unqueue card", "review", UI_MS);
+  await expect(column(e.page, "merge").getByText("unqueue card", { exact: true })).toHaveCount(0);
+  // The board shows the move at once (optimistic); the server's snapshot follows: polled.
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get("unqueue card")?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBeNull();
+  await waitColumn(e.page, "unqueue card", "review", UI_MS);
+  await screenshot(e.page, "merge-queue-card-buttons-remove-from-queue-and-mark-merged-and-close", "after");
+  evidence("merge-queue-card-buttons-remove-from-queue-and-mark-merged-and-close", {
+    closeRefusedBeforeMerge: true,
+    closedAfterHandMerge: "done",
+    removed: "review",
+  });
+});
+
+test("merge-queue-saving-merge-settings-retries-a-waiting-card", async () => {
+  test.setTimeout(150_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const c = await rpcCard(e.page, e.projectId, "settings retry card", { column: "backlog" });
+  await closeP13(tr, e);
+  const s = seedQueuedCard(e, c.id, "settings-retry", { "src/feature.ts": "export const feature = 1;\n" });
+  const repo = realpathSync(e.repo);
+  git(repo, "checkout", "-q", "-b", "elsewhere");
+  e = await relaunchP13(tr, e);
+
+  // Waiting: the checkout is on another branch.
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get("settings retry card")?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("waiting");
+  // The owner puts the checkout back; nothing retries a waiting card until the next sync cycle
+  // (5 minutes)... unless the merge settings are saved: that runs a pass retrying waiting cards.
+  git(repo, "checkout", "-q", s.target);
+  const saved = await rpcDetailed(e.page, "SetMergeSettings", { projectId: e.projectId, checks: [] });
+  expect(saved.ok ? null : saved.tag).toBeNull();
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get("settings retry card")?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("merged");
+  await waitColumn(e.page, "settings retry card", "done", MERGE_MS);
+  expect(git(repo, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").slice(1)).toEqual([s.base, s.head]);
+  await screenshot(e.page, "merge-queue-saving-merge-settings-retries-a-waiting-card", "merged");
+  evidence("merge-queue-saving-merge-settings-retries-a-waiting-card", { before: "waiting", after: "merged" });
+});
