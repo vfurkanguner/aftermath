@@ -952,6 +952,23 @@ test("merge-queue-board-revert-from-the-card-opens-a-fix-card", async () => {
   evidence("merge-queue-board-revert-from-the-card-opens-a-fix-card", { badge: "Reverted", fixCard: `Fix: ${title}` });
 });
 
+/** AFT-576: the same pnpm project, pinned to pnpm@10.18.2 by its package.json `packageManager`. */
+function makePinnedPnpmRepo(): string {
+  const repo = makeBoardRepo();
+  writeFileSync(
+    join(repo, "package.json"),
+    JSON.stringify(
+      { name: "fixture", private: true, packageManager: "pnpm@10.18.2", scripts: { typecheck: "tsc --noEmit", test: "vitest run" } },
+      null,
+      2,
+    ),
+  );
+  writeFileSync(join(repo, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+  git(repo, "add", ".");
+  git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "pinned pnpm project");
+  return repo;
+}
+
 /** AFT-562: a committed pnpm project (no vp): root typecheck and test scripts, a pnpm lockfile. */
 function makePnpmRepo(): string {
   const repo = makeBoardRepo();
@@ -1032,6 +1049,56 @@ test("merge-queue-board-settings-project-profile-and-its-default-checks", async 
     defaults: ["pnpm run typecheck", "pnpm run test"],
     editedDefaults: ["npm run typecheck", "npm run test"],
   });
+});
+
+// AFT-576: the Merge settings show the package manager and version the board installs with: the
+// project's package.json `packageManager` pin, where it was read, and how the board runs it
+// (corepack; the PATH's when that is exactly the version; else the installs fail, named). A project
+// with no pin says the PATH's manager runs.
+// How this can fail: the pin is not read (no `pinnedPackageManager`), the Settings line is missing,
+// or an unpinned project claims a version.
+test("merge-queue-board-settings-shows-the-pinned-package-manager", async () => {
+  test.setTimeout(120_000);
+  const e = await setupP13(tr, {}, makePinnedPnpmRepo);
+  await e.page.getByTestId("board-menu").click();
+  await e.page.getByTestId("board-merge-settings-open").click();
+  await expect(e.page.getByTestId("board-merge-settings")).toBeVisible({ timeout: UI_MS });
+  await expect(e.page.getByTestId("merge-settings-profile")).toBeVisible({ timeout: UI_MS });
+  const line = e.page.getByTestId("merge-settings-pinned-manager");
+  await expect(line).toBeVisible({ timeout: UI_MS });
+  await expect(line).toContainText("pnpm@10.18.2");
+  await expect(line).toContainText('"packageManager"');
+  await expect(e.page.getByTestId("merge-settings-package-manager")).toHaveValue("pnpm");
+  await screenshot(e.page, "merge-queue-board-settings-shows-the-pinned-package-manager", "pinned");
+
+  const settings = await rpcDetailed(e.page, "GetMergeSettings", { projectId: e.projectId });
+  const pinned = settings.ok
+    ? (settings.value as { pinnedPackageManager?: { name: string; version: string; source: string; runner: string } | null }).pinnedPackageManager
+    : undefined;
+  expect(pinned === undefined || pinned === null ? pinned : { name: pinned.name, version: pinned.version, source: pinned.source }).toEqual({
+    name: "pnpm",
+    version: "10.18.2",
+    source: "packageManager",
+  });
+  // How it runs depends on the machine (corepack installed or not); the line says the same.
+  expect(["corepack", "path", "unavailable"]).toContain(pinned?.runner);
+  await expect(line).toContainText(
+    pinned?.runner === "corepack" ? "through corepack" : pinned?.runner === "path" ? "from PATH" : "installs fail until it is",
+  );
+  evidence("merge-queue-board-settings-shows-the-pinned-package-manager", { pinned });
+});
+
+test("merge-queue-board-settings-unpinned-project-runs-the-path-manager", async () => {
+  test.setTimeout(120_000);
+  const e = await setupP13(tr, {}, makePnpmRepo);
+  await e.page.getByTestId("board-menu").click();
+  await e.page.getByTestId("board-merge-settings-open").click();
+  await expect(e.page.getByTestId("board-merge-settings")).toBeVisible({ timeout: UI_MS });
+  const line = e.page.getByTestId("merge-settings-pinned-manager");
+  await expect(line).toHaveText("No packageManager field: installs run the package manager on PATH.", { timeout: UI_MS });
+  const settings = await rpcDetailed(e.page, "GetMergeSettings", { projectId: e.projectId });
+  expect(settings.ok ? (settings.value as { pinnedPackageManager?: unknown }).pinnedPackageManager : "error").toBeNull();
+  await screenshot(e.page, "merge-queue-board-settings-unpinned-project-runs-the-path-manager", "unpinned");
 });
 
 test("merge-queue-board-settings-merge-button-and-pause", async () => {
