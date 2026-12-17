@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants as fsConstants, existsSync, type Dirent } from "node:fs";
-import { appendFile, lstat, mkdir, open, readdir, readFile, readlink, realpath, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, open, readdir, readFile, readlink, realpath, rmdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import {
@@ -20,6 +20,7 @@ import { gitBinary } from "./binary.js";
 import { gitBaseEnv } from "./env.js";
 import { GENERATED_ONLY_PATHSPECS, WITHOUT_GENERATED_PATHSPECS } from "./generated-paths.js";
 import { projectGitDir, worktreeGitDir } from "./project-git-dir.js";
+import { cardWorktreesDir, legacyCardWorktreesDir, rootOfCardWorktree } from "./worktree-location.js";
 
 /*
  * Card worktrees in the owner's repository. What this module may do there is exactly:
@@ -421,9 +422,13 @@ const makeResolver = () => {
 };
 type Resolver = ReturnType<typeof makeResolver>;
 
-type Layout = { readonly realRoot: string; readonly dir: string };
+/**
+ * `dir`: where new worktrees go (`cardWorktreesDir`, outside the project, AFT-584); `legacyDir`:
+ * `<root>/.aftermath/worktrees`, where worktrees made before it live until they are moved.
+ */
+type Layout = { readonly realRoot: string; readonly dir: string; readonly legacyDir: string };
 
-/** The root's physical path and its worktrees folder (no symlink or `..` on the way). */
+/** The root's physical path and its worktrees folders (no symlink or `..` on the way). */
 const layoutOf = (paths: Resolver, root: string) =>
   Effect.gen(function* () {
     if (!isAbsolute(root)) return yield* fail("unsafe-input", "relative-root");
@@ -431,29 +436,40 @@ const layoutOf = (paths: Resolver, root: string) =>
     // its checked shape (a planted `commondir` or config redirect) gets no git command at all.
     if (!projectGitDir(root).ok) return yield* fail("unsafe-repo");
     const realRoot = yield* paths.physical(root);
-    const dir = join(realRoot, WORKTREES_DIR);
+    const dir = cardWorktreesDir(realRoot);
     if ((yield* paths.physical(dir)) !== dir) return yield* fail("git-error", "unsafe-path");
-    const layout: Layout = { realRoot, dir };
+    const legacyDir = legacyCardWorktreesDir(realRoot);
+    const layout: Layout = { realRoot, dir, legacyDir };
     return layout;
   });
 
-/** `<root>/.aftermath/worktrees/<slug>`, verified to be exactly that on disk. */
-const slugPath = (paths: Resolver, layout: Layout, slug: string) =>
+/** `<worktrees dir>/<slug>`, verified to be exactly that on disk. */
+const slugPath = (paths: Resolver, layout: Layout, slug: string, dir: string = layout.dir) =>
   Effect.gen(function* () {
     if (!isSafeSlug(slug)) return yield* fail("unsafe-input", "unsafe-slug");
-    const path = join(layout.dir, slug);
+    const path = join(dir, slug);
     if ((yield* paths.physical(path)) !== path) return yield* fail("git-error", "unsafe-path");
     return path;
   });
 
-/** A stored worktree path: must be `<root>/.aftermath/worktrees/<safe slug>`, physically. */
+/**
+ * A stored worktree path: must be `<worktrees dir>/<safe slug>` (or, until it is moved, the
+ * legacy `<root>/.aftermath/worktrees/<safe slug>`), physically.
+ */
 const checkedPath = (paths: Resolver, layout: Layout, path: string) =>
   Effect.gen(function* () {
-    if (join(layout.dir, basename(path)) !== path) {
+    const dir = dirname(path);
+    if ((dir !== layout.dir && dir !== layout.legacyDir) || join(dir, basename(path)) !== path) {
       return yield* fail("unsafe-input", "path-shape");
     }
-    return yield* slugPath(paths, layout, basename(path));
+    return yield* slugPath(paths, layout, basename(path), dir);
   });
+
+/** The root of a stored card worktree path (new or legacy layout), or `unsafe-input`. */
+const rootOfPath = (path: string) => {
+  const root = rootOfCardWorktree(path);
+  return root === null ? fail("unsafe-input", "path-shape") : Effect.succeed(root);
+};
 
 const checkedBranch = (branch: string) =>
   isSafeBranchName(branch) ? Effect.succeed(branch) : fail("unsafe-input", "unsafe-branch");
@@ -911,6 +927,9 @@ const slugFree = (
     if (branchClashes(heads, branch)) return false;
     const path = yield* slugPath(paths, layout, c);
     if (yield* exists(path)) return false;
+    // A worktree not yet moved out of the project (AFT-584) still holds its slug.
+    const legacy = join(layout.legacyDir, c);
+    if (at(listed, legacy) !== undefined || (yield* exists(legacy))) return false;
     return at(listed, path) === undefined;
   });
 
@@ -1435,6 +1454,7 @@ export const removeWorktree = (
     if (refused !== null) {
       return { removed: false, refused, branchDeleted: false, branchKept: null };
     }
+    yield* dropEmptyLegacyDir(layout);
     if (!opts.deleteBranch) {
       return {
         removed: true,
@@ -1448,6 +1468,53 @@ export const removeWorktree = (
       yield* Effect.logWarning("branch kept").pipe(Effect.annotateLogs({ reason: "branch-delete-error" }));
     }
     return { removed: true, refused: null, branchDeleted: kept === null, branchKept: kept };
+  });
+
+/**
+ * AFT-584: `<root>/.aftermath/worktrees` once it holds nothing (`rmdir`: a folder with anything
+ * left in it stays). Nothing new is ever made there.
+ */
+const dropEmptyLegacyDir = (layout: Layout) =>
+  Effect.promise(() => rmdir(layout.legacyDir).then(
+    () => undefined,
+    () => undefined,
+  ));
+
+/** Removes the project's legacy worktrees folder when it is empty (see `dropEmptyLegacyDir`). */
+export const removeEmptyLegacyWorktreesDir = (root: string): Effect.Effect<void, WorktreeError> =>
+  Effect.flatMap(layoutOf(makeResolver(), root), dropEmptyLegacyDir);
+
+/**
+ * AFT-584: a worktree made before it, at `<root>/.aftermath/worktrees/<slug>`, moved to its place
+ * outside the project (`cardWorktreesDir`) with `git worktree move` (git rewrites both links).
+ * The caller makes sure nothing runs in it. Refused: a path not in the legacy folder, a target
+ * already taken, or git's own refusal (a locked tree, submodules): the tree stays where it was
+ * and keeps working there. Returns the new path.
+ */
+export const moveWorktreeOutOfProject = (root: string, path: string): Effect.Effect<string, WorktreeError> =>
+  Effect.gen(function* () {
+    const layout = yield* layoutOf(makeResolver(), root);
+    return yield* singleFlight(
+      `root:${layout.realRoot}`,
+      Effect.gen(function* () {
+        const paths = makeResolver();
+        const checked = yield* checkedPath(paths, layout, path);
+        if (dirname(checked) !== layout.legacyDir) return yield* fail("unsafe-input", "not-legacy");
+        const listed = yield* listWorktrees(paths, layout.realRoot, baseEnv());
+        if (at(listed, checked) === undefined) return yield* fail("worktree-missing");
+        yield* io(() => mkdir(layout.dir, { recursive: true }), "mkdir");
+        const fresh = makeResolver();
+        const target = yield* slugPath(fresh, yield* layoutOf(fresh, root), basename(checked));
+        if (yield* exists(target)) return yield* fail("git-error", "path-taken");
+        const { env } = yield* safeEnv([layout.realRoot, checked]);
+        yield* runGit(layout.realRoot, ["worktree", "move", checked, target], env, {
+          timeoutMs: WORKTREE_ADD_TIMEOUT_MS,
+        }).pipe(Effect.catch(toWorktreeError));
+        if (!worktreeGitDir(layout.realRoot, target).ok) return yield* fail("unsafe-repo");
+        yield* dropEmptyLegacyDir(layout);
+        return target;
+      }),
+    );
   });
 
 /**
@@ -1531,7 +1598,7 @@ export const branchPoint = (path: string, baseSha: string): Effect.Effect<string
     const sha = yield* checkedSha(baseSha);
     if (!isAbsolute(path)) return yield* fail("unsafe-input", "relative-path");
     const paths = makeResolver();
-    const layout = yield* layoutOf(paths, dirname(dirname(dirname(path))));
+    const layout = yield* layoutOf(paths, yield* rootOfPath(path));
     const dir = yield* checkedPath(paths, layout, path);
     // R9-8: git runs IN the worktree here, so its own links into the project `.git` are checked.
     if (!worktreeGitDir(layout.realRoot, dir).ok) return yield* fail("unsafe-repo");
@@ -1701,7 +1768,7 @@ export const worktreeChangeTouches = (
   Effect.gen(function* () {
     const base = yield* branchPoint(path, baseSha);
     const paths = makeResolver();
-    const layout = yield* layoutOf(paths, dirname(dirname(dirname(path))));
+    const layout = yield* layoutOf(paths, yield* rootOfPath(path));
     const dir = yield* checkedPath(paths, layout, path);
     if (!worktreeGitDir(layout.realRoot, dir).ok) return yield* fail("unsafe-repo");
     const env = baseEnv();
@@ -1758,7 +1825,7 @@ const checkedWorktree = (path: string): Effect.Effect<{ readonly dir: string; re
   Effect.gen(function* () {
     if (!isAbsolute(path)) return yield* fail("unsafe-input", "relative-path");
     const paths = makeResolver();
-    const layout = yield* layoutOf(paths, dirname(dirname(dirname(path))));
+    const layout = yield* layoutOf(paths, yield* rootOfPath(path));
     const dir = yield* checkedPath(paths, layout, path);
     // R9-8: git runs IN the worktree here, so its own links into the project `.git` are checked.
     if (!worktreeGitDir(layout.realRoot, dir).ok) return yield* fail("unsafe-repo");
@@ -2270,7 +2337,7 @@ export const commitWorktreeChanges = (path: string, message: string): Effect.Eff
     if (message.trim() === "" || message.includes("\0")) return yield* fail("unsafe-input", "commit-message");
     if (!isAbsolute(path)) return yield* fail("unsafe-input", "relative-path");
     const paths = makeResolver();
-    const layout = yield* layoutOf(paths, dirname(dirname(dirname(path))));
+    const layout = yield* layoutOf(paths, yield* rootOfPath(path));
     const dir = yield* checkedPath(paths, layout, path);
     if (!worktreeGitDir(layout.realRoot, dir).ok) return yield* fail("unsafe-repo");
     const { ownerEnv } = yield* safeEnv([layout.realRoot]);

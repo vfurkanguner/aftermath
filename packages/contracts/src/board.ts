@@ -1005,7 +1005,7 @@ export const CHAT_SLUG_PREFIX = "chat-";
 
 /** Every branch the app creates starts with this. */
 export const BRANCH_PREFIX = "aftermath/";
-/** Worktrees live under this, relative to the project root. */
+/** Where worktrees lived before AFT-584, relative to the project root (still accepted until moved out; nothing new is made here). */
 export const WORKTREES_DIR = ".aftermath/worktrees";
 /** The line appended to `<git-common-dir>/info/exclude`. */
 export const EXCLUDE_LINE = "/.aftermath/";

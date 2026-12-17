@@ -1089,6 +1089,8 @@ function PipelineSettingsButton({ projectId, signal }: { projectId: string; sign
 }
 
 const ORPHAN_COPY = {
+  location: "Worktrees folder",
+  locationHint: "Card and chat worktrees are made here, outside the project folder, so the project's own lint and tests never scan them.",
   title: "Orphaned worktrees",
   intro:
     "Worktrees of deleted cards. Their folders and branches stay until you remove them here; the branch and its commits are kept unless you ask.",
@@ -1122,6 +1124,23 @@ type RemoveStep = { readonly id: string; readonly branch: string; readonly step:
  * removed with the same guarded flow as a card's own (no `--force` unless the owner confirms
  * the discard; the branch deleted with `-d` only when ticked).
  */
+/**
+ * AFT-584: where this project's card and chat worktrees are made (`project.worktreesDir`), outside
+ * the project folder so its own lint and tests never scan them. Nothing from an older server.
+ */
+function WorktreesLocation({ projectId }: { projectId: string }) {
+  const workspace = useWorkspace();
+  const dir = workspace?.projects.find((e) => e.project.id === projectId)?.project.worktreesDir;
+  if (dir === undefined) return null;
+  return (
+    <div data-testid="board-worktrees-location" className="flex flex-col gap-0.5">
+      <span className="text-ui-sm text-text">{ORPHAN_COPY.location}</span>
+      <code className="text-ui-sm break-all text-text-muted select-text">{dir}</code>
+      <span className="text-ui-sm text-text-muted">{ORPHAN_COPY.locationHint}</span>
+    </div>
+  );
+}
+
 export function OrphanWorktrees({ projectId, signal }: { projectId: string; signal: OpenSignal }) {
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<readonly OrphanWorktree[] | null>(null);
@@ -1194,6 +1213,7 @@ export function OrphanWorktrees({ projectId, signal }: { projectId: string; sign
             <DialogTitle>{ORPHAN_COPY.title}</DialogTitle>
             <DialogDescription>{ORPHAN_COPY.intro}</DialogDescription>
           </DialogHeader>
+          <WorktreesLocation projectId={projectId} />
           {error !== null ? (
             <p role="alert" className="text-[12px] text-danger">
               {error}

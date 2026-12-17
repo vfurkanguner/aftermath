@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Page } from "@playwright/test";
+import { projectWorktreesKey, worktreesHomeFor } from "../../packages/server/src/git/worktree-location";
 import { git, makeBoardRepo } from "./board";
 import { rpcDetailed } from "./phase9";
 import { p10Diag } from "./phase10";
@@ -20,7 +21,19 @@ export { downgradeTo0011 } from "./phase10";
 const DB_FILE = "aftermath.db";
 export const CHAT_SLUG_PREFIX = "chat-";
 export const EXCLUDE_LINE = "/.aftermath/";
+/** Where worktrees lived before AFT-584 (inside the project): the app makes nothing new there. */
 export const WORKTREES_DIR = ".aftermath/worktrees";
+/**
+ * AFT-584: where the app under test makes a project's worktree for `slug`:
+ * `<dataDir>-worktrees/<project key>/<slug>`, the server's own mapping (`git/worktree-location.ts`).
+ */
+export const worktreePathFor = (dataDir: string, root: string, slug: string): string => {
+  const home = worktreesHomeFor(dataDir);
+  const realHome = existsSync(home) ? realpathSync(home) : join(realpathSync(dirname(home)), basename(home));
+  return join(realHome, projectWorktreesKey(realpathSync(root)), slug);
+};
+/** AFT-584: the folder holding every worktree of the project at `root`. */
+export const worktreesDirFor = (dataDir: string, root: string): string => dirname(worktreePathFor(dataDir, root, "x"));
 export const BRANCH_PREFIX = "aftermath/";
 /** §11.8's toast copy by `WorktreeError` reason (`data/store.ts`). */
 export const WORKTREE_ERROR_COPY = {

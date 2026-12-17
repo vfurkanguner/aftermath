@@ -293,3 +293,25 @@ export const deleteCreating = (id: string) =>
     const sql = yield* SqlClient.SqlClient;
     yield* sql`DELETE FROM worktrees WHERE id = ${id} AND state IN ('creating','stale')`;
   }).pipe(Effect.asVoid, Effect.orDie);
+
+const activeRows = SqlSchema.findAll({
+  Request: Schema.Void,
+  Result: StoredRow,
+  execute: () =>
+    Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(`SELECT ${COLUMNS} FROM worktrees WHERE state = 'active'`)),
+});
+
+/** Every `active` worktree of every project (AFT-584: the boot move out of project folders). */
+export const listActive = () =>
+  activeRows(undefined).pipe(
+    Effect.map((rows) => rows.map(toRow)),
+    Effect.orDie,
+  );
+
+/** AFT-584: the row's worktree was moved (`git worktree move`); false when the row changed meanwhile. */
+export const setPath = (id: string, from: string, to: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ id: string }>`UPDATE worktrees SET path = ${to} WHERE id = ${id} AND path = ${from} RETURNING id`;
+    return rows.length === 1;
+  }).pipe(Effect.orDie);

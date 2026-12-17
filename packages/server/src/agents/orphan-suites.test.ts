@@ -1,4 +1,6 @@
 import { expect, test } from "vite-plus/test";
+import { setWorktreesHome } from "../git/worktree-location.js";
+import { namesAftermathPlace } from "../resources/sample.js";
 import {
   type CommandRow,
   leftoverReason,
@@ -117,4 +119,27 @@ test("the sweep reads `ps -o pid,ppid,lstart,command` rows", () => {
     [12, 1, "/usr/sbin/syslogd"],
   ]);
   expect(Number.isFinite(rows[0]?.startedAt)).toBe(true);
+});
+
+test("AFT-584: a card worktree at the new location (beside the data dir) is swept like one inside the project", () => {
+  setWorktreesHome("/Users/me/Library/Application Support/Aftermath-worktrees");
+  try {
+    const home = "/Users/me/Library/Application Support/Aftermath-worktrees";
+    // A path with a space: the home's own spelling is matched as a whole.
+    const idle = `${home}/app-1a2b3c4d5e/idle`;
+    const live = `${home}/app-1a2b3c4d5e/live`;
+    const own = { known: new Set([idle, live]), live: new Set([live]) };
+    const at = (dir: string) => `/opt/node/bin/node ${dir}/node_modules/.bin/vite --port 5173`;
+    expect(leftoverReason(at(idle), { dirExists: () => true, worktrees: own })).toBe("worktree-idle");
+    expect(leftoverReason(at(live), { dirExists: () => true, worktrees: own })).toBeNull();
+    expect(leftoverReason(at(`${home}/app-1a2b3c4d5e/gone`), { dirExists: () => false, worktrees: null })).toBe("worktree-gone");
+    // Another Aftermath's worktree (not in this server's set) is never judged idle.
+    expect(leftoverReason(at(`${home}/other-9f9f9f9f9f/x`), { dirExists: () => true, worktrees: own })).toBeNull();
+    // Nothing else under the home's parent counts.
+    expect(leftoverReason(at("/Users/me/Library/Application Support/Other/x/y"), { dirExists: () => false, worktrees: null })).toBeNull();
+    expect(namesAftermathPlace(at(idle))).toBe(true);
+    expect(namesAftermathPlace(at("/Users/me/Library/Application Support/Other/x/y"))).toBe(false);
+  } finally {
+    setWorktreesHome(null);
+  }
 });

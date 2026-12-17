@@ -77,6 +77,11 @@ export const Project = Schema.Struct({
    * Absent only from an older server.
    */
   cardKey: Schema.optionalKey(Schema.String),
+  /**
+   * AFT-584: the folder its card and chat worktrees are made in, outside the project folder
+   * (shown in the board's settings). Absent only from an older server.
+   */
+  worktreesDir: Schema.optionalKey(Schema.String),
 });
 export type Project = typeof Project.Type;
 

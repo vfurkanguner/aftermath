@@ -116,6 +116,7 @@ import { ALL_PROJECTS, KanbanEngine, kanbanEngineLayer, TEST_REPORTS_DIR } from 
 import { transientMergeWait } from "./kanban/merge-queue.js";
 import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
+import { relocateLegacyWorktrees } from "./kanban/relocate-worktrees.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
 import { makeScmHandlers } from "./handlers/scm.js";
 import { makeEditorHandlers } from "./handlers/editor.js";
@@ -158,6 +159,7 @@ import { keepAwakeLoop } from "./power/keep-awake.js";
 import { TerminalService, terminalServiceLayer } from "./terminal/terminal-service.js";
 import { terminalToolsProvider } from "./terminal/mcp-tools.js";
 import { setCorepackHome } from "./kanban/package-manager-pin.js";
+import { setWorktreesHome, worktreesHomeFor } from "./git/worktree-location.js";
 import { usageServiceLayer } from "./usage/usage-service.js";
 import { worktreeChatServiceLayer } from "./worktree-chats/service.js";
 
@@ -464,6 +466,8 @@ export const startServer = (
 
     // AFT-576: corepack's cache (the projects' pinned package managers) under the data dir.
     setCorepackHome(opts.dataDir);
+    // AFT-584: card and chat worktrees live beside the data dir, never inside a project.
+    setWorktreesHome(worktreesHomeFor(opts.dataDir));
     const dbStartedAt = Date.now();
     const db = yield* Layer.buildWithScope(dbLayer(opts.dataDir), scope).pipe(
       Effect.mapError(
@@ -565,6 +569,11 @@ export const startServer = (
     const restartedRuns = yield* recoverCardRuns.pipe(Effect.provideContext(db), Effect.onError(() => close));
     // Worktree rows a quit left mid-create or mid-removal, against `git worktree list`.
     yield* recoverWorktrees.pipe(Effect.provideContext(db), Effect.onError(() => close));
+    // AFT-584: worktrees made inside a project folder move out of it (nothing runs yet).
+    yield* relocateLegacyWorktrees([null, ...Context.get(engine, AccountService).configDirs()]).pipe(
+      Effect.provideContext(db),
+      Effect.onError(() => close),
+    );
     yield* Context.get(media, AttachmentStore).collectGarbage.pipe(Effect.onError(() => close));
     // After the database and before the listener: on close every PTY is killed (its finalizer
     // waits for the grace kills) before the database closes.

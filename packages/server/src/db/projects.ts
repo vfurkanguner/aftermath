@@ -1,6 +1,8 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 import { deriveProjectKey, Project } from "@aftermath/contracts";
+import { cardWorktreesDir } from "../git/worktree-location.js";
+import { realpathOrSelf } from "../sandbox/policy.js";
 
 const COLUMNS = "id, name, path, created_at AS createdAt";
 
@@ -35,7 +37,9 @@ const keys = Effect.gen(function* () {
 
 const withKey = (p: Project, all: ReadonlyMap<string, string>): Project => {
   const key = all.get(p.id);
-  return key === undefined ? p : { ...p, cardKey: key };
+  // AFT-584: where its worktrees are made (outside the project folder).
+  const located: Project = { ...p, worktreesDir: cardWorktreesDir(realpathOrSelf(p.path)) };
+  return key === undefined ? located : { ...located, cardKey: key };
 };
 
 /** A new project's key, derived from its name, unless it has one (a no-op before 0081). */

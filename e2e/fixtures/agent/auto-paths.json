@@ -10,9 +10,9 @@
     {
       "type": "tool",
       "name": "Read",
-      "input": { "file_path": "../../../src/app.ts" },
+      "input": { "file_path": "{{saved.mainCheckout}}/src/app.ts" },
       "output": "export const a = 1;",
-      "blockedPath": "../../../src/app.ts"
+      "blockedPath": "{{saved.mainCheckout}}/src/app.ts"
     },
     { "type": "text", "text": "Done." }
   ]

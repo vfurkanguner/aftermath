@@ -140,7 +140,7 @@ export const within = (dir: string, root: string): boolean => {
 
 /**
  * The workspace a working directory is in: the deepest root that holds it, so a card's worktree
- * (inside its project's `.aftermath/worktrees`) wins over the project. `null`: external.
+ * (AFT-584: in `<dataDir>-worktrees/<project key>/`, or still inside its project's `.aftermath/worktrees`) wins over the project. `null`: external.
  */
 export const attribute = (cwd: string | null, roots: ReadonlyArray<WorkspaceRoot>): PortWorkspace | null => {
   if (cwd === null) return null;

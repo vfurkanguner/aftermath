@@ -19,6 +19,7 @@ import * as Worktrees from "../db/worktrees.js";
 import type { RemoteCaller } from "../remote/signing.js";
 import { cliProjectFolderName } from "../sandbox/policy.js";
 import { gitTest as test } from "../test-support/git-test.js";
+import { cardWorktreePath } from "../git/worktree-location.js";
 import { sandboxSkip } from "../test-support/sandbox-skip.js";
 import type { PeerHttp } from "./client.js";
 import { makeThreadMove, type MoveRouteAnswer, type MoveRoutes, type ThreadMoveShape } from "./service.js";
@@ -286,7 +287,7 @@ moveTest("pull: B continues A's worktree chat; A keeps a link; B's first complet
   expect(att[0]?.threadId).toBe(newId);
   expect(readFileSync(join(B.dir, "attachments", att[0]!.fileName)).equals(PNG)).toBe(true);
   // The worktree: the commit, and the uncommitted work unstaged.
-  const wt = join(B.repo, ".aftermath", "worktrees", "pull-a");
+  const wt = cardWorktreePath(realpathSync(B.repo), "pull-a");
   expect(readFileSync(join(wt, "done.txt"), "utf8")).toBe("committed\n");
   expect(readFileSync(join(wt, "a.txt"), "utf8")).toBe("uncommitted\n");
   expect(readFileSync(join(wt, "new.txt"), "utf8")).toBe("untracked\n");
@@ -331,7 +332,7 @@ moveTest("push: A moves its own thread to B (a host that never dials A)", async 
   await until("A's commit", async () => (await moveState(A, moveId, "out")) === "committed");
   const newId = (await run(B, Moves.get(moveId, "in")))!.threadId!;
   expect(Option.getOrThrow(await run(B, Threads.get(newId))).title).toBe("Chat push-a");
-  expect(readFileSync(join(B.repo, ".aftermath", "worktrees", "push-a", "a.txt"), "utf8")).toBe("uncommitted\n");
+  expect(readFileSync(join(cardWorktreePath(realpathSync(B.repo), "push-a"), "a.txt"), "utf8")).toBe("uncommitted\n");
   expect(Option.getOrThrow(await run(A, Threads.get(threadId))).move?.state).toBe("moved");
   // The source records the thread the target made.
   expect((await run(A, Moves.get(moveId, "out")))?.peerThreadId).toBe(newId);

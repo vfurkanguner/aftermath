@@ -51,6 +51,7 @@ import {
   workspace,
   worktrees,
 } from "./helpers/board";
+import { worktreePathFor, worktreesDirFor } from "./helpers/worktree-chat";
 
 /*
  * Phase 6, Task 7: the board, the engine and card worktrees on the real built app (hidden
@@ -224,7 +225,8 @@ async function closeDrawer(page: Page): Promise<void> {
   await expect(page.getByTestId("card-drawer")).toHaveCount(0);
 }
 
-const worktreePath = (r: string, slug: string) => join(realPath(r), ".aftermath/worktrees", slug);
+/** AFT-584: where the app makes the card worktree for `slug` (outside the repo, beside the data dir). */
+const worktreePath = (dataDir: string, r: string, slug: string) => worktreePathFor(dataDir, r, slug);
 const sha7 = (r: string, ref = "HEAD") => git(r, "rev-parse", ref).slice(0, SHA7);
 
 /** A long path wraps in a narrow terminal: look for it in the rows joined without breaks. */
@@ -443,7 +445,7 @@ test("card-drawer-layout", async () => {
 
 /** Create `card-write task`, drag it to In Progress, check every fact of a worktree start. */
 async function dragStartsFlow(name: string): Promise<Record<string, unknown>> {
-  const { page, repo: r, projectId } = await setup();
+  const { launched, page, repo: r, projectId } = await setup();
   const title = "card-write task";
   const gitignoreBefore = readFileSync(join(r, ".gitignore"));
   await createCard(page, "todo", title);
@@ -474,7 +476,7 @@ async function dragStartsFlow(name: string): Promise<Record<string, unknown>> {
 
   // Card keys (2026-12-15): the branch starts with the card's key ("aftermath/aft-1-card-write-task").
   const slug = `${((await cardDetail(page, id)).card as { key?: string }).key!.toLowerCase()}-card-write-task`;
-  const wt = worktreePath(r, slug);
+  const wt = worktreePath(launched.dataDir, r, slug);
   const brs = branches(r);
   expect(brs).toEqual([`aftermath/${slug}`]);
   const listed = worktrees(r).find((w) => w.path === wt);
@@ -533,7 +535,7 @@ test("drag-starts-run", async () => {
 
 test("undo-starts-nothing", async () => {
   test.setTimeout(TEST_MS);
-  const { page, repo: r, projectId } = await setup();
+  const { launched, page, repo: r, projectId } = await setup();
   for (const t of ["hang bottom", "hang one", "hang top"]) await rpcCard(page, projectId, t);
   await expect(card(page, "hang top")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   expect(await cardsIn(page, "todo")).toEqual(["hang top", "hang one", "hang bottom"]);
@@ -550,7 +552,8 @@ test("undo-starts-nothing", async () => {
   await screenshot(page, "undo-starts-nothing", "undone");
 
   await sleep(Math.max(0, dropAt + WITHIN_START_MS - Date.now()));
-  const wtDir = join(r, ".aftermath/worktrees");
+  const wtDir = worktreesDirFor(launched.dataDir, r);
+  expect(existsSync(join(r, ".aftermath/worktrees")), "nothing made inside the repo").toBe(false);
   const folders = existsSync(wtDir) ? readdirSync(wtDir).length : 0;
   const detail = await cardDetail(page, id);
   const d = await diag(page);
@@ -730,16 +733,16 @@ test("concurrency-queues-fourth", async () => {
 
 test("approval-holds-slot", async () => {
   test.setTimeout(TEST_MS);
-  const { page, projectId } = await setup();
+  const { launched, page, repo: r, projectId } = await setup();
   await setMaxRunning(page, 1);
   await rpcCard(page, projectId, "hang y");
-  await rpcCard(page, projectId, "write-outside x");
+  await rpcCard(page, projectId, "write-main-aftermath x");
   await expect(card(page, "hang y")).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  const xId = await idOf(page, "write-outside x");
-  await dragCard(page, "write-outside x", "in_progress", 0);
+  const xId = await idOf(page, "write-main-aftermath x");
+  await dragCard(page, "write-main-aftermath x", "in_progress", 0);
   await dragCard(page, "hang y", "in_progress", 1);
   await expect(startToast(page, "hang y")).toHaveText(/^Queued/, { timeout: UI_TIMEOUT_MS });
-  await waitBadge(page, "write-outside x", "needs-approval", WITHIN_START_MS + UI_TIMEOUT_MS);
+  await waitBadge(page, "write-main-aftermath x", "needs-approval", WITHIN_START_MS + UI_TIMEOUT_MS);
   await expect(boardTabs(page).getByTestId("dock-tab-needs-approval")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await screenshot(page, "approval-holds-slot", "needs-approval");
 
@@ -752,11 +755,24 @@ test("approval-holds-slot", async () => {
   const heldMs = Date.now() - holdStart;
   await screenshot(page, "approval-holds-slot", "held");
 
-  const xThread = (await cardDetail(page, xId)).card.threadId!;
+  const xDetail = await cardDetail(page, xId);
+  const xThread = xDetail.card.threadId!;
+  // AFT-584: the card's worktree is outside the repo, and its write into the main checkout's
+  // `.aftermath/` is still asked (outside its cwd), naming that exact path.
+  const xWorktree = xDetail.worktree!.path;
+  const xKey = (xDetail.card as { key?: string }).key!.toLowerCase();
+  expect(xWorktree).toBe(worktreePath(launched.dataDir, r, `${xKey}-write-main-aftermath-x`));
+  expect(xWorktree.startsWith(`${realPath(r)}/`), "the card worktree is outside the repo").toBe(false);
+  const outsideFile = join(realPath(r), ".aftermath/outside.txt");
+  const xAsk = (await approvalRequests(page, xThread)).at(-1)!;
+  expect(xAsk.reason).toBe("outside-cwd");
+  expect(String(xAsk.path)).toBe(outsideFile);
+  expect(existsSync(outsideFile), "nothing written before the approval").toBe(false);
   const chat = panelOf(page, xThread);
   await expect(chat.getByTestId("approval-approve")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await chat.getByTestId("approval-approve").click();
-  await waitColumn(page, "write-outside x", "review");
+  await waitColumn(page, "write-main-aftermath x", "review");
+  expect(existsSync(outsideFile), "the approved write landed in the main checkout's .aftermath/").toBe(true);
   const reviewAt = Date.now();
   await expect
     .poll(async () => ["starting", "running"].includes(await badgeOf(page, "hang y")), { timeout: PROMOTE_MS + PROMOTE_SLACK_MS })
@@ -765,7 +781,7 @@ test("approval-holds-slot", async () => {
   await screenshot(page, "approval-holds-slot", "promoted");
   await stopAll(page, [await idOf(page, "hang y")]);
   evidence("approval-holds-slot", {
-    timeline: { "write-outside x": await cardTimeline(page, "write-outside x"), "hang y": await cardTimeline(page, "hang y") },
+    timeline: { "write-main-aftermath x": await cardTimeline(page, "write-main-aftermath x"), "hang y": await cardTimeline(page, "hang y") },
     heldMs,
     promotedMs,
   });
@@ -1149,7 +1165,7 @@ const failed = (d: Awaited<ReturnType<typeof cardDetail>>) => d.card.badge === "
 
 test("worktree-edge-cases", async () => {
   test.setTimeout(LONG_TEST_MS);
-  const { page, repo: r, projectId } = await setup();
+  const { launched, page, repo: r, projectId } = await setup();
   const table: Record<string, unknown> = {};
 
   // Same title twice.
@@ -1180,7 +1196,7 @@ test("worktree-edge-cases", async () => {
   await screenshot(page, "worktree-edge-cases", "owner-branch");
 
   // Stale folder.
-  const staleDir = join(r, `.aftermath/worktrees/${prefix}-4-stale`);
+  const staleDir = worktreePath(launched.dataDir, r, `${prefix}-4-stale`);
   mkdirSync(staleDir, { recursive: true });
   writeFileSync(join(staleDir, "keep.txt"), "owner\n");
   const stale = await startRpc(page, projectId, "stale", inReview);
@@ -1435,7 +1451,7 @@ test("remove-worktree", async () => {
 
 test("gate-media-terminal-in-worktree", async () => {
   test.setTimeout(LONG_TEST_MS);
-  const { page, repo: r, projectId } = await setup();
+  const { launched, page, repo: r, projectId } = await setup();
   await rpcCard(page, projectId, "card-write target");
   await expect(card(page, "card-write target")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   const aId = await idOf(page, "card-write target");
@@ -1446,20 +1462,23 @@ test("gate-media-terminal-in-worktree", async () => {
   const wtA = a.worktree!.path;
   // Card keys (2026-12-15): the worktree's folder starts with the card's key ("aft-1-card-write-target").
   const aKey = (a.card as { key?: string }).key!.toLowerCase();
-  expect(wtA).toBe(worktreePath(r, `${aKey}-card-write-target`));
+  expect(wtA).toBe(worktreePath(launched.dataDir, r, `${aKey}-card-write-target`));
 
   // A worktree thread writing into the repo root (outside its worktree) is asked.
   const aChat = panelOf(page, aThread);
   await expect(aChat).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  await aChat.getByTestId("composer-input").fill("write-outside");
+  await aChat.getByTestId("composer-input").fill("write-main-aftermath");
   await aChat.getByTestId("composer-send").click();
   await expect(aChat.getByTestId("approval-approve")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   const aAsk = (await threadEvents(page, aThread)).filter((e) => e.body.type === "approval-request").at(-1)!.body;
   expect(aAsk.reason).toBe("outside-cwd");
-  expect(String(aAsk.path)).toBe(join(realPath(r), ".aftermath/worktrees/outside.txt"));
+  // AFT-584: the worktree is outside the repo, so the fixture names the main checkout's `.aftermath/`.
+  expect(String(aAsk.path)).toBe(join(realPath(r), ".aftermath/outside.txt"));
   await screenshot(page, "gate-media-terminal-in-worktree", "worktree-asks");
+  expect(wtA.startsWith(`${realPath(r)}/`), "the card worktree is outside the repo").toBe(false);
   await aChat.getByTestId("approval-approve").click();
   await waitColumn(page, "card-write target", "review");
+  expect(existsSync(join(realPath(r), ".aftermath/outside.txt")), "the approved write landed in the main checkout's .aftermath/").toBe(true);
 
   // A root thread writing into `.aftermath/` is asked; denied, nothing is written.
   await page.getByTestId("new-chat").click();
@@ -1589,7 +1608,7 @@ test("auto-allow-folder", async () => {
   test.setTimeout(LONG_TEST_MS);
   const { page, repo: r, projectId } = await setup();
   const root = realPath(r);
-  // 1. A card writing into the main checkout (`../../../main-a.txt` from its worktree) asks,
+  // 1. A card writing into the main checkout (`<main checkout>/main-a.txt` from its worktree) asks,
   //    offering the repository itself as the folder to remember.
   await rpcCard(page, projectId, "write-main a");
   await expect(card(page, "write-main a")).toBeVisible({ timeout: UI_TIMEOUT_MS });
@@ -1625,18 +1644,23 @@ test("auto-allow-folder", async () => {
   await screenshot(page, "auto-allow-folder", "remembered");
 
   // 4. `.aftermath/` inside the remembered folder still asks, with no folder to offer; denied.
-  await chat.getByTestId("composer-input").fill("write-outside");
+  //    (AFT-584: the worktree is outside the repo, so the fixture names the main checkout's own.)
+  await chat.getByTestId("composer-input").fill("write-main-aftermath");
   await chat.getByTestId("composer-send").click();
   await expect.poll(async () => (await approvalRequests(page, threadId)).length, { timeout: UI_TIMEOUT_MS }).toBe(2);
   const guarded = (await approvalRequests(page, threadId)).at(-1)!;
   expect(guarded.reason).toBe("outside-cwd");
-  expect(String(guarded.path)).toBe(join(root, ".aftermath/worktrees/outside.txt"));
+  expect(String(guarded.path)).toBe(join(root, ".aftermath/outside.txt"));
   await expect(lastCard().getByTestId("approval-deny")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await expect(lastCard().getByTestId("approval-allow-folder")).toHaveCount(0);
   await screenshot(page, "auto-allow-folder", "guarded-asks");
   await lastCard().getByTestId("approval-deny").click();
   await expect(lastCard().getByTestId("approval-decision")).toHaveText("Denied", { timeout: UI_TIMEOUT_MS });
   await expect.poll(() => endedTurns(page, threadId), { timeout: RUN_DONE_MS }).toBe(3);
+  // AFT-584: the card's worktree is outside the repo; the denied write left the main checkout's `.aftermath/` alone.
+  const worktree = (await cardDetail(page, id)).worktree!.path;
+  expect(worktree.startsWith(`${root}/`), "the card worktree is outside the repo").toBe(false);
+  expect(existsSync(join(root, ".aftermath/outside.txt")), "the denied write was not made").toBe(false);
 
   // 5. Board settings list the folder; removing it empties the list.
   await boardTabs(page).first().click();
@@ -1935,8 +1959,8 @@ function bigRepo(files: number, dirs: number): string {
   return r;
 }
 
-/** The card worktrees git lists under the repo's `.aftermath/worktrees`. */
-const cardWorktrees = (r: string) => worktrees(r).filter((w) => w.path.includes("/.aftermath/worktrees/"));
+/** The card worktrees git lists for the repo (AFT-584: outside it): every entry but the first, the main checkout. */
+const cardWorktrees = (r: string) => worktrees(r).slice(1);
 
 test("undo-contrast-inline-and-resume", async () => {
   test.setTimeout(TEST_MS);
@@ -2076,12 +2100,12 @@ test("narrow-board-needs-approval", async () => {
   );
   await expect.poll(() => page.evaluate(() => window.innerWidth), { timeout: UI_TIMEOUT_MS }).toBe(NARROW_BOARD_WINDOW.width);
   for (const t of ["echo filler one", "echo filler two"]) await rpcCard(page, projectId, t);
-  await rpcCard(page, projectId, "write-outside narrow");
-  await expect(card(page, "write-outside narrow")).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  const id = await idOf(page, "write-outside narrow");
+  await rpcCard(page, projectId, "write-main-aftermath narrow");
+  await expect(card(page, "write-main-aftermath narrow")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const id = await idOf(page, "write-main-aftermath narrow");
   // A first run from this window opens its chat beside the board: the board gets narrow.
-  await dragCard(page, "write-outside narrow", "in_progress", 0);
-  await waitBadge(page, "write-outside narrow", "needs-approval", WITHIN_START_MS + UI_TIMEOUT_MS);
+  await dragCard(page, "write-main-aftermath narrow", "in_progress", 0);
+  await waitBadge(page, "write-main-aftermath narrow", "needs-approval", WITHIN_START_MS + UI_TIMEOUT_MS);
   const threadId = (await cardDetail(page, id)).card.threadId!;
   await expect(panelOf(page, threadId)).toBeVisible({ timeout: UI_TIMEOUT_MS });
   // Move the strip away from In Progress, as an owner looking at Done would have it.
