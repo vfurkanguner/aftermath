@@ -270,6 +270,15 @@ export interface TurnContext {
   readonly timeLimit?: { readonly limitMs: number; readonly elapsedMs: () => number };
 }
 
+/** AFT-571: a background shell's lifecycle (`AgentBackgroundListener.job`). */
+export interface BackgroundShellSignal {
+  readonly toolCallId: string;
+  readonly taskId: string;
+  readonly state: "running" | "done" | "failed";
+  /** Where its output goes, once the agent said (its end frame). */
+  readonly outputFile?: string;
+}
+
 /** What an adapter reports between turns (`AgentAdapter.onBackground`). */
 export interface AgentBackgroundListener {
   /** A subagent's state changed while no turn of `threadId` was streaming. */
@@ -279,6 +288,16 @@ export interface AgentBackgroundListener {
    * subagent finished, and the agent answers it). The engine starts an unprompted turn for it.
    */
   readonly turn: (threadId: string) => void;
+  /**
+   * AFT-571: a background shell (Claude's `Bash` with `run_in_background`) of `threadId` started or
+   * ended, as the agent's task frames say. `toolCallId`: the `Bash` call that started it.
+   */
+  readonly job?: (threadId: string, signal: BackgroundShellSignal) => void;
+  /**
+   * AFT-571: the agent's session of `threadId` ended (its process is gone or going), so whatever
+   * it ran in the background died with it. Called before the end signals of its subagents.
+   */
+  readonly sessionEnded?: (threadId: string) => void;
   /**
    * AFT-530: the agent's suggested next message for the turn `turnId` of `threadId`, after that
    * turn ended (only for a turn with `suggestNext`). The raw text: the server cleans it. `usage`:

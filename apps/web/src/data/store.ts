@@ -447,6 +447,12 @@ export const interrupt = async (threadId: string): Promise<void> => {
   if (!r.ok) fail("Could not stop", r.error);
 };
 
+/** AFT-571: stops one of the thread's board jobs (its whole process group). */
+export const stopBackgroundJob = async (threadId: string, jobId: string): Promise<void> => {
+  const r = await call((c) => c.StopBackgroundJob({ threadId, jobId }));
+  if (!r.ok) fail("Could not stop the job", r.error, threadId);
+};
+
 /** Stops one subagent of the thread (a background one keeps running past the turn's Stop). */
 export const stopSubagent = async (threadId: string, runId: string): Promise<void> => {
   const r = await call((c) => c.StopSubagent({ threadId, runId }));

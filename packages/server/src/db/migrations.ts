@@ -16,6 +16,7 @@ import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
 import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
+import { backgroundJobsMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
 import { guestLinksMigration } from "./guest-links.js";
 import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
@@ -1443,4 +1444,5 @@ export const migrations = {
   "0080_session_search": sessionSearchMigration,
   "0081_card_keys": cardKeysMigration,
   "0082_muse_default": museDefaultAccountMigration,
+  "0083_background_jobs": backgroundJobsMigration,
 };
