@@ -296,7 +296,9 @@ final class PhoneFlows: XCTestCase {
             let board = element("board-button")
             XCTAssertTrue(board.waitForExistence(timeout: uiWait), "the Board tab shows")
             board.tap()
-            XCTAssertTrue(element("board-column-backlog").waitForExistence(timeout: uiWait), "the board's columns show")
+            // Calm v2: a board with no cards shows its empty state instead of the lanes.
+            let lanesOrEmpty = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@", ["board-column-backlog", "board-empty"])).firstMatch
+            XCTAssertTrue(lanesOrEmpty.waitForExistence(timeout: uiWait), "the board's lanes (or its empty state) show")
             try await shot("board-\(name)")
 
             // Calm redesign 6: the board's "Card" pill opens the new-card sheet (its title focused).
@@ -322,6 +324,8 @@ final class PhoneFlows: XCTestCase {
             XCTAssertTrue(project.waitForExistence(timeout: uiWait), "the project chip lists the projects")
             try await Task.sleep(for: .seconds(1))
             try await shot("new-chat-project-\(name)")
+            // Calm v2: the project list's Back returns to the message, whose Cancel closes the sheet.
+            element("new-chat-project-back").tap()
             element("new-chat-cancel").tap()
 
             openSettings()
