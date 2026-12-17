@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -14,6 +14,8 @@ import {
   parsePinnedManager,
   resolveManager,
   resolveProjectManager,
+  SANDBOX_COREPACK_DIR,
+  sandboxedPinnedEnv,
   setCorepackHome,
   shimPath,
 } from "./package-manager-pin.js";
@@ -93,6 +95,48 @@ describe("resolveManager", () => {
   });
 });
 
+describe("sandboxedPinnedEnv: the merge checks run the pin offline, from a copy in the tree", () => {
+  const pin = { name: "pnpm", version: "10.18.2", source: "packageManager" } as const;
+
+  test("fetched first (outside the sandbox), copied into the tree, a shim first on PATH, corepack offline", async () => {
+    n += 1;
+    const home = join(dir, `cphome${n}`);
+    const tree = join(dir, `tree${n}`);
+    write(join(home, "v1", "pnpm", "10.18.2", "bin", "pnpm.cjs"), "// pnpm 10.18.2\n");
+    mkdirSync(tree, { recursive: true });
+    const ensured: string[] = [];
+    const out = await sandboxedPinnedEnv({ kind: "corepack", pin, corepack: "/opt/corepack" }, "/root", tree, "/usr/bin", {
+      ensure: async (_res, root) => (ensured.push(root), null),
+      home: () => home,
+    });
+    const copy = join(tree, SANDBOX_COREPACK_DIR);
+    expect(ensured).toEqual(["/root"]);
+    expect(out).toEqual({
+      ok: true,
+      env: {
+        COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
+        COREPACK_ENABLE_AUTO_PIN: "0",
+        COREPACK_ENABLE_NETWORK: "0",
+        COREPACK_HOME: copy,
+        PATH: `${join(copy, "shims")}:/usr/bin`,
+      },
+    });
+    expect(readFileSync(join(copy, "v1", "pnpm", "10.18.2", "bin", "pnpm.cjs"), "utf8")).toBe("// pnpm 10.18.2\n");
+    expect(readFileSync(join(copy, "shims", "pnpm"), "utf8")).toBe('#!/bin/sh\nexec /opt/corepack pnpm@10.18.2 "$@"\n');
+    // Made again each time: what a check wrote there is gone.
+    write(join(copy, "planted"), "x");
+    await sandboxedPinnedEnv({ kind: "corepack", pin, corepack: "/opt/corepack" }, "/root", tree, "/usr/bin", { ensure: async () => null, home: () => home });
+    expect(existsSync(join(copy, "planted"))).toBe(false);
+  });
+
+  test("a pin that cannot run: not ok, the mismatch named; unpinned or on PATH: no change", async () => {
+    const out = await sandboxedPinnedEnv({ kind: "unavailable", pin, found: "11.2.0" }, "/root", join(dir, "nowhere"));
+    expect(out).toEqual({ ok: false, reason: mismatchReason(pin, "11.2.0") });
+    expect(await sandboxedPinnedEnv({ kind: "unpinned" }, "/root", join(dir, "nowhere"))).toEqual({ ok: true, env: {} });
+    expect(await sandboxedPinnedEnv({ kind: "on-path", pin }, "/root", join(dir, "nowhere"))).toEqual({ ok: true, env: {} });
+  });
+});
+
 describe("the merge's dependency step follows the pin", () => {
   const setup = (pkg: string, mergePkg: string = pkg) => {
     n += 1;
@@ -150,6 +194,15 @@ describe("the merge's dependency step follows the pin", () => {
     const p = setup('{"name":"x","packageManager":"pnpm@10.18.2"}\n', '{"name":"x","packageManager":"pnpm@9.0.0"}\n');
     const runs: Array<{ command: string; env: Record<string, string> }> = [];
     expect(await prepare(p, corepackAt("/opt/corepack"), runs)).toEqual({ kind: "failed", reason: CONFIG_CHANGED_REASON, blame: "owner" });
+    expect(runs).toEqual([]);
+  });
+
+  test("main has no pin and the card adds one: the owner's to merge (a card never picks the binary the harness runs)", async () => {
+    const p = setup('{"name":"x"}\n', '{"name":"x","packageManager":"pnpm@9.0.0"}\n');
+    const runs: Array<{ command: string; env: Record<string, string> }> = [];
+    expect(await prepare(p, corepackAt("/opt/corepack"), runs)).toEqual({ kind: "failed", reason: CONFIG_CHANGED_REASON, blame: "owner" });
+    const engines = setup('{"name":"x"}\n', '{"name":"x","devEngines":{"packageManager":{"name":"pnpm","version":"9.0.0"}}}\n');
+    expect(await prepare(engines, corepackAt("/opt/corepack"), runs)).toEqual({ kind: "failed", reason: CONFIG_CHANGED_REASON, blame: "owner" });
     expect(runs).toEqual([]);
   });
 

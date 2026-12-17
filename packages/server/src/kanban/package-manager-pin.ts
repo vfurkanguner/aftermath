@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { access, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
 import type { ProjectPackageManager } from "@aftermath/contracts";
 
@@ -208,6 +208,66 @@ export const shimPath = async (res: ManagerResolution, basePath: string = proces
   if (now !== script) await writeFile(file, script);
   await chmod(file, 0o755);
   return { PATH: basePath === "" ? dir : `${dir}${delimiter}${basePath}` };
+};
+
+/** Where a sandboxed run's copy of the pinned version goes, in the tree it runs in. */
+export const SANDBOX_COREPACK_DIR = join("node_modules", ".cache", "aftermath-corepack");
+
+const cloneTree = (from: string, to: string) =>
+  new Promise<boolean>((resolve) => {
+    execFile("/bin/cp", ["-Rc", from, to], { timeout: 5 * 60_000 }, (error) => resolve(error === null));
+  });
+
+/** TEST seam for `sandboxedPinnedEnv`. */
+export interface SandboxedPinDeps {
+  readonly ensure: (res: ManagerResolution, root: string) => Promise<string | null>;
+  readonly home: () => string | null;
+}
+
+/**
+ * AFT-576: the env of a SANDBOXED run in `tree` (the merge checks) that runs the project's pinned
+ * manager. The sandbox can read nothing under the data dir (corepack's cache there), so the
+ * version is fetched first, outside it (`ensurePinnedManager`), then copied into the tree
+ * (`SANDBOX_COREPACK_DIR`, an APFS clone; made again each time, the checks run card code), with a
+ * shim first on PATH and corepack told to stay offline. `{ ok: false }`: the pin cannot run (the
+ * mismatch named) or could not be fetched or copied. Unpinned, or on PATH: no change.
+ */
+export const sandboxedPinnedEnv = async (
+  res: ManagerResolution,
+  root: string,
+  tree: string,
+  basePath: string = process.env["PATH"] ?? "",
+  deps: SandboxedPinDeps = { ensure: (r, at) => ensurePinnedManager(r, at), home: () => corepackHome },
+): Promise<{ readonly ok: true; readonly env: Record<string, string> } | { readonly ok: false; readonly reason: string }> => {
+  const notReady = await deps.ensure(res, root);
+  if (notReady !== null) return { ok: false, reason: notReady };
+  if (res.kind !== "corepack") return { ok: true, env: {} };
+  const source = deps.home();
+  if (source === null) return { ok: true, env: corepackEnv() };
+  const home = join(tree, SANDBOX_COREPACK_DIR);
+  const versionDir = join("v1", res.pin.name, res.pin.version);
+  const failed = { ok: false, reason: `The harness could not copy ${pinSpec(res.pin)} into the merge worktree for its checks` } as const;
+  try {
+    await rm(home, { recursive: true, force: true });
+    await mkdir(join(home, "v1", res.pin.name), { recursive: true });
+    if (!(await cloneTree(join(source, versionDir), join(home, versionDir)))) return failed;
+    const shims = join(home, "shims");
+    await mkdir(shims, { recursive: true });
+    await writeFile(join(shims, res.pin.name), `#!/bin/sh\nexec ${shellQuote(res.corepack)} ${pinSpec(res.pin)} "$@"\n`);
+    await chmod(join(shims, res.pin.name), 0o755);
+    return {
+      ok: true,
+      env: {
+        COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
+        COREPACK_ENABLE_AUTO_PIN: "0",
+        COREPACK_ENABLE_NETWORK: "0",
+        COREPACK_HOME: home,
+        PATH: basePath === "" ? shims : `${shims}${delimiter}${basePath}`,
+      },
+    };
+  } catch {
+    return failed;
+  }
 };
 
 /** What the board ran, for a failure's words: `pnpm@10.18.2 (corepack)`, `pnpm 11.2.0 (PATH)`. */

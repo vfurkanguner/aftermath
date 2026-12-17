@@ -733,6 +733,42 @@ test("AFT-576: an install that ran and failed names the command, the manager it 
   expect(reason).toContain("ERR_PNPM_META_FETCH_FAIL registry down");
 });
 
+test("AFT-576: the merge checks run the pinned manager (its offline env in the sandbox); a pin that cannot run is the owner's, no check run", async () => {
+  const f = pnpmFixture({ "src/feature.ts": "feature\n", "pnpm-lock.yaml": "lockfileVersion: '9.0'\n# card\n" });
+  await approve(f);
+  const envs: Array<Readonly<Record<string, string>> | undefined> = [];
+  const pinEnv = { COREPACK_ENABLE_NETWORK: "0", PATH: "/merge/node_modules/.cache/aftermath-corepack/shims:/usr/bin" };
+  const base = depsOf(f, { checks: ["pnpm run test"], installDeps: () => Effect.succeed({ kind: "installed" } as const) });
+  const trees: string[] = [];
+  const result = await run(
+    {
+      ...base,
+      pinnedCheckEnv: async (_root, tree) => (trees.push(tree), { ok: true, env: pinEnv }),
+      runCheck: (spec) => Effect.sync((): CheckOutcome => (envs.push(spec.env), { kind: "passed" })),
+    },
+    f.card.id,
+  );
+  expect(result.kind).toBe("merged");
+  expect(trees).toEqual([join(f.root, ".aftermath", "merge", f.card.projectId)]);
+  expect(envs).toHaveLength(1);
+  expect(envs[0]).toMatchObject(pinEnv);
+
+  const g = pnpmFixture({ "src/feature.ts": "feature\n", "pnpm-lock.yaml": "lockfileVersion: '9.0'\n# card\n" });
+  await approve(g);
+  const mismatch = "Package manager mismatch: the project wants pnpm@10.18.2, the board has pnpm 11.2.0";
+  const refused = await run(
+    {
+      ...depsOf(g, { checks: ["pnpm run test"], installDeps: () => Effect.succeed({ kind: "installed" } as const) }),
+      pinnedCheckEnv: async () => ({ ok: false, reason: mismatch }),
+    },
+    g.card.id,
+  );
+  expect(refused).toEqual({ kind: "failed", reason: mismatch });
+  expect(g.card.mergeState).toBe("failed");
+  expect(g.checkRuns).toEqual([]);
+  expect(g.sentBack).toEqual([]);
+});
+
 test("no check to run (no touched package for the unit tests): no dependency step either", async () => {
   const f = pnpmFixture();
   await approve(f);

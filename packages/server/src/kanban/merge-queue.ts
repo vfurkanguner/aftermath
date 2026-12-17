@@ -31,6 +31,7 @@ import { mergeFastForward, type RefMoveLog, readHeads } from "../git/sync.js";
 import { type ChangedFile, type HarnessGit, harnessGit } from "../git/worktree.js";
 import { type CheckOutcome, checkCacheEnv, runCheck } from "./merge-checks.js";
 import { DEPS_STEP_LABEL, type DepsOutcome, type DepsSpec, isInstallCheck, prepareDependencies } from "./merge-deps.js";
+import { resolveProjectManager, sandboxedPinnedEnv } from "./package-manager-pin.js";
 import { classifyCheckFailure, HARNESS_REASON_COPY, mergeSandboxSkips } from "./harness-failures.js";
 import type { HarnessFailure, HarnessOutcome } from "./harness-write.js";
 import { profileChecks, VP_TYPECHECK } from "./project-profile.js";
@@ -57,6 +58,9 @@ export const afterMergeInstall = (
       if (deps.mainInstallFailed !== undefined) yield* deps.mainInstallFailed(cardId, result.reason);
     }
   });
+
+/** AFT-576: the checkout's pin, resolved, for a sandboxed check in `tree` (`sandboxedPinnedEnv`). */
+export const defaultPinnedCheckEnv = async (root: string, tree: string) => sandboxedPinnedEnv(await resolveProjectManager(root), root, tree);
 
 /*
  * C3 merge queue (spec `2026-12-06-c3-merge-queue-design.md`): the pure parts. A card that enters
@@ -561,6 +565,14 @@ export interface MergeDeps {
     readonly sandbox: SandboxPolicy | null;
     readonly env?: Readonly<Record<string, string>>;
   }) => Effect.Effect<CheckOutcome>;
+  /**
+   * AFT-576: the env that makes a sandboxed check in `tree` run the checkout's (`root`) pinned
+   * package manager; defaults to `defaultPinnedCheckEnv`. TEST seam.
+   */
+  readonly pinnedCheckEnv?: (
+    root: string,
+    tree: string,
+  ) => Promise<{ readonly ok: true; readonly env: Record<string, string> } | { readonly ok: false; readonly reason: string }>;
   /** TEST seam: the harness's dependency step before the checks; defaults to `prepareDependencies`. */
   readonly installDeps?: (spec: DepsSpec) => Effect.Effect<DepsOutcome>;
   /** The ref-move log (C2 §4): every move written before it happens. */
@@ -1062,6 +1074,23 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
             yield* deps.changed(projectId);
             return result;
           });
+        /** A refusal no retry clears: failed with an attention (needs-you), never sent back. */
+        const refuseForOwner = (reason: string) =>
+          Effect.gen(function* () {
+            const refused = yield* deps.withProject(
+              projectId,
+              Effect.gen(function* () {
+                const now = yield* deps.card(cardId);
+                if (now === null || now.column !== MERGE_COLUMN || now.mergeState !== "merging") return false;
+                yield* deps.refuse(cardId, reason);
+                return true;
+              }),
+            );
+            yield* deps.changed(projectId);
+            return refused ? ({ kind: "failed", reason } as MergeResult) : ({ kind: "skipped", reason: "left Merge" } as MergeResult);
+          });
+        /** AFT-576: the pinned manager's env for the sandboxed checks (none: unpinned). */
+        let pinEnv: Record<string, string> = {};
         /** The dependency step for the tree checked out in `dir` (the merge worktree). */
         const installInto = (dir: string) =>
           Effect.gen(function* () {
@@ -1104,13 +1133,15 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
               if (mainPath === null) return null;
               const installed = yield* installInto(mainPath);
               if (installed.kind === "failed") return null;
+              const mainPin = yield* Effect.promise(() => (deps.pinnedCheckEnv ?? defaultPinnedCheckEnv)(git.realRoot, mainPath));
+              if (!mainPin.ok) return null;
               const policy = yield* deps.sandbox(projectId, mainPath);
               if (policy === undefined) return null;
               const onMain = yield* (deps.runCheck ?? runCheck)({
                 cwd: check.dir === "" ? mainPath : join(mainPath, check.dir),
                 command: check.command,
                 sandbox: policy,
-                env: checkCacheEnv(mainPath),
+                env: { ...checkCacheEnv(mainPath), ...mainPin.env },
               });
               fails =
                 onMain.kind === "failed" &&
@@ -1149,28 +1180,19 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
           const installed = yield* installInto(path);
           if (installed.kind === "failed") {
             if (installed.blame === "card") return yield* failCheck(DEPS_STEP_LABEL, installed.reason);
-            if (installed.blame === "owner" || installed.blame === "install") {
-              // No retry clears it: failed with an attention, never sent back (no round spent).
-              // AFT-576: an install that failed (or a pinned manager that cannot run) is the
-              // owner's at once too, never retried silently: it waits for their Retry.
-              const refused = yield* deps.withProject(
-                projectId,
-                Effect.gen(function* () {
-                  const now = yield* deps.card(cardId);
-                  if (now === null || now.column !== MERGE_COLUMN || now.mergeState !== "merging") return false;
-                  yield* deps.refuse(cardId, installed.reason);
-                  return true;
-                }),
-              );
-              yield* deps.changed(projectId);
-              return refused
-                ? ({ kind: "failed", reason: installed.reason } as const)
-                : ({ kind: "skipped", reason: "left Merge" } as const);
-            }
+            // No retry clears it: failed with an attention, never sent back (no round spent).
+            // AFT-576: an install that failed (or a pinned manager that cannot run) is the
+            // owner's at once too, never retried silently: it waits for their Retry.
+            if (installed.blame === "owner" || installed.blame === "install") return yield* refuseForOwner(installed.reason);
             // The harness's own failure (a registry, the store): no round, retried once, then the
             // card stops and the harness card is opened.
             return yield* harnessCheck({ origin: "harness", where: DEPS_STEP_LABEL, reason: "deps-install", detail: installed.reason, retried: true });
           }
+          // AFT-576: the checks run the project's pinned manager too: fetched outside the sandbox,
+          // copied into the merge worktree, run offline in it. A pin that cannot run: the owner's.
+          const pinned = yield* Effect.promise(() => (deps.pinnedCheckEnv ?? defaultPinnedCheckEnv)(git.realRoot, path));
+          if (!pinned.ok) return yield* refuseForOwner(pinned.reason);
+          pinEnv = pinned.env;
         }
         const run = deps.runCheck ?? runCheck;
         let skips: SandboxSkips | null = null;
@@ -1179,7 +1201,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
           const cwd = check.dir === "" ? path : join(path, check.dir);
           const policy = yield* deps.sandbox(projectId, path);
           if (policy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
-          const outcome = yield* run({ cwd, command: check.command, sandbox: policy, env: checkCacheEnv(path) });
+          const outcome = yield* run({ cwd, command: check.command, sandbox: policy, env: { ...checkCacheEnv(path), ...pinEnv } });
           if (outcome.kind === "failed") {
             const cls = classifyCheckFailure({ label: check.label, exitCode: outcome.exitCode, tail: outcome.tail, timedOut: outcome.timedOut });
             if (cls.origin === "card") {

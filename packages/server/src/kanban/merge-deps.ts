@@ -203,8 +203,12 @@ const sameDir = async (a: string, b: string, rel: string): Promise<boolean> => {
 const packageManagerField = async (root: string): Promise<string | null> => {
   try {
     const value: unknown = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-    const field = typeof value === "object" && value !== null ? (value as { packageManager?: unknown }).packageManager : undefined;
-    return typeof field === "string" ? field : null;
+    if (typeof value !== "object" || value === null) return null;
+    const { packageManager, devEngines } = value as { packageManager?: unknown; devEngines?: unknown };
+    // AFT-576: `devEngines.packageManager` is a pin too (the harness runs what it names).
+    const engines = typeof devEngines === "object" && devEngines !== null ? (devEngines as { packageManager?: unknown }).packageManager : undefined;
+    if (typeof packageManager !== "string" && engines === undefined) return null;
+    return JSON.stringify([typeof packageManager === "string" ? packageManager : null, engines ?? null]);
   } catch {
     return null;
   }
@@ -241,7 +245,7 @@ export const DEPS_STEP_LABEL = "dependency install";
 export const SYMLINKED_PACKAGE_REASON = "Dependency install refused: a package folder of the merge is a symlink";
 export const SYMLINK_OUT_REASON = "Dependency install refused: a symlink in the merge leads outside it";
 export const CONFIG_CHANGED_REASON =
-  "Dependency install refused: the merge changes the pnpm config (.npmrc, pnpm-workspace.yaml or .pnpmfile.cjs); merge it by hand";
+  "Dependency install refused: the merge changes the pnpm config (.npmrc, pnpm-workspace.yaml, .pnpmfile.cjs or the package.json \"packageManager\" pin); merge it by hand";
 export const PACKAGES_UNREADABLE_REASON = "Dependency install failed: the merge's package.json files could not be listed";
 
 /**
@@ -438,7 +442,9 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
       if (!(yield* Effect.promise(() => sameDir(spec.root, mergePath, rel)))) return owner(configChangedReason(pm));
     }
     // Unpinned pnpm runs `with current`; a pin, and the others, run what this field names.
-    if (pm !== "pnpm" || res.kind !== "unpinned") {
+    // AFT-576: whenever either side pins one (a card that adds a pin to an unpinned main too: the
+    // next main refresh and every worktree install would run the version it chose).
+    {
       const [a, b] = yield* Effect.promise(() => Promise.all([packageManagerField(spec.root), packageManagerField(mergePath)]));
       if (a !== b) return owner(configChangedReason(pm));
     }
