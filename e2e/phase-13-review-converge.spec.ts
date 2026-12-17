@@ -14,7 +14,6 @@
 // fixture its implement run and its reviews play; "Review requested changes:" (the automatic fix)
 // plays `Review.json` (changes nothing) and "Continue the task." (the owner's restart) plays
 // `Continue.json` (writes tests/card.e2e.ts). Evidence holds ids, states and counts only.
-import { execFileSync } from "node:child_process";
 import { expect, type Page, test } from "@playwright/test";
 import { boardSnapshot, card, cardDetail, column, rpcCard, rpcMove } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
@@ -296,7 +295,10 @@ test("converge-carried-anchored-unchanged-skip", async () => {
 });
 
 // A previous major the re-review finds not fixed: the approve is refused, `changes` stands with the
-// stored major (the harness's severity), and no follow-up card is opened for it.
+// stored major (the harness's severity), and no follow-up card is opened for it. AFT-565: `pipe-block`
+// writes card.txt (a run with no change waits for the owner instead of Review) and submits its
+// first review's major first; a re-review refuses that one (it checks no previous finding), then
+// the approve past the open major, and records the `changes` that checks it.
 test("converge-open-major-still-blocks", async () => {
   test.setTimeout(PIPELINE_MS * 4);
   const e = await setupP13(tr, PIPELINE_ENV);
@@ -305,14 +307,6 @@ test("converge-open-major-still-blocks", async () => {
   const c = await rpcCard(e.page, e.projectId, title);
   const cardLoc = card(e.page, title);
   await rpcMove(e.page, c.id, "in_progress", 0);
-  // AFT-565: the run writes nothing, so the card waits in In progress for the owner. An empty
-  // commit of its own lets its fix runs reach Review while the diff stays empty (the first
-  // review's approve is still refused); the owner moves it into Review.
-  await waitRuns(e, c.id, ["first:completed"]);
-  await expect(cardLoc).toHaveAttribute("data-badge", "needs-decision", { timeout: UI_MS });
-  const tree = (await pipelineDetail(e, c.id)).worktree!.path;
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "empty"], { cwd: tree });
-  await rpcMove(e.page, c.id, "review", 0);
   const exhausted = ["review:completed", "fix:completed", "review:completed", "first:completed"];
   await waitRuns(e, c.id, exhausted, PIPELINE_MS * 2);
   await expect(cardLoc).toHaveAttribute("data-badge", "rounds-exhausted", { timeout: UI_MS });
