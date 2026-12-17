@@ -15,25 +15,28 @@ struct TabBarItem<Tab: Hashable>: Identifiable {
     var id: String { identifier }
 }
 
-/// The Calm floating tab bar (Calm redesign 2): a material capsule with a hairline, 52 pt tall,
-/// inset 40 pt from the sides and 28 pt from the bottom edge. Items are a 20 pt icon over a 9 pt
-/// label; the selected one sits on the `active` tile. Like the system tab bar its labels keep their
-/// size at every Dynamic Type size (so nothing clips); a long press shows the large content viewer.
+/// The Calm v2 floating tab bar: an icon-only glass capsule (`calmGlass`), 58 pt tall, inset 40 pt
+/// from the sides and 28 pt from the bottom edge. Items are centred 30 pt icons with no visible
+/// label (each keeps its accessibility label and identifier); the selected one sits on a 50 pt
+/// capsule tile with a lit top edge. Chats carries a small text-primary count badge. Like the
+/// system tab bar its icons keep their size at every Dynamic Type size; a long press shows the
+/// large content viewer with the tab's name.
 struct FloatingTabBar<Tab: Hashable>: View {
     let items: [TabBarItem<Tab>]
     @Binding var selection: Tab
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 0) {
             ForEach(items) { item in
-                TabBarButton(item: item, selected: item.tab == selection) { selection = item.tab }
+                TabBarButton(item: item, selected: item.tab == selection) {
+                    withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { selection = item.tab }
+                }
             }
         }
         .padding(Theme.Size.tabBarPadding)
         .frame(height: Theme.Size.tabBar)
-        .background(.thinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Theme.border, lineWidth: Theme.hairline))
-        .shadow(color: Theme.shadow, radius: Theme.Size.tabBarShadow, y: Theme.Size.tabBarShadow / 2)
+        .calmGlass(in: Capsule())
         .accessibilityElement(children: .contain)
     }
 }
@@ -45,29 +48,27 @@ private struct TabBarButton<Tab: Hashable>: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: Theme.Size.tabBarLabelGap) {
-                // Fixed sizes, as the system tab bar's (the large content viewer carries Dynamic Type).
-                Icon(item.icon, size: .md, weight: selected ? .fill : .regular)
-                    .dynamicTypeSize(.large)
-                    .frame(width: IconSize.md.rawValue, height: IconSize.md.rawValue)
-                    .overlay(alignment: .topLeading) {
-                        if item.badge > 0 {
-                            CountBadge(count: item.badge, label: item.badgeLabel)
-                                .dynamicTypeSize(.large)
-                                .fixedSize()
-                                // Its left edge just past the icon's middle, riding over its top.
-                                .offset(x: IconSize.md.rawValue / 2 + Theme.Space.s1, y: -Theme.Space.s1_5)
-                        }
+            // Fixed sizes, as the system tab bar's (the large content viewer carries Dynamic Type).
+            Icon(item.icon, size: .tab, weight: .regular)
+                .dynamicTypeSize(.large)
+                .frame(width: IconSize.tab.rawValue, height: IconSize.tab.rawValue)
+                .overlay(alignment: .topLeading) {
+                    if item.badge > 0 {
+                        CountBadge(count: item.badge, label: item.badgeLabel, compact: true)
+                            .fixedSize()
+                            // Its left edge just past the icon's middle, riding over its top.
+                            .offset(x: IconSize.tab.rawValue / 2 + Theme.Space.s2, y: -Theme.Space.s1)
                     }
-                Text(item.title)
-                    .font(Theme.Typeface.tabLabel)
-                    .lineLimit(1)
-                    .dynamicTypeSize(.large)
-            }
-            .foregroundStyle(selected ? Theme.text : Theme.iconMuted)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Capsule().fill(selected ? Theme.active : Color.clear))
-            .contentShape(Capsule())
+                }
+                .foregroundStyle(selected ? Theme.text : Theme.iconMuted)
+                .frame(maxWidth: .infinity)
+                .frame(height: Theme.Size.tabBarItem)
+                .background {
+                    if selected {
+                        Color.clear.calmSelectedTile(in: Capsule())
+                    }
+                }
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.title)
@@ -77,6 +78,24 @@ private struct TabBarButton<Tab: Hashable>: View {
             Label { Text(item.title) } icon: { Icon(item.icon, size: .lg) }
         }
         .accessibilityIdentifier(item.identifier)
+    }
+}
+
+/// The fade from content into the canvas behind the floating tab bar (Calm `.ios-fade`, 130 pt):
+/// clear, then the canvas at 70% by 45%, then the canvas. It passes touches through.
+struct TabBarFade: View {
+    var body: some View {
+        LinearGradient(
+            stops: [
+                .init(color: Theme.bg.opacity(0), location: 0),
+                .init(color: Theme.Chrome.fade, location: 0.45),
+                .init(color: Theme.bg, location: 1),
+            ],
+            startPoint: .top, endPoint: .bottom
+        )
+        .frame(height: Theme.Size.tabBarFade)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

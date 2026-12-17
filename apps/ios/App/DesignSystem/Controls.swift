@@ -1,9 +1,10 @@
 import AftermathDesign
 import SwiftUI
 
-/// A compact pill: a choice (model, mode), a fact (LAN, encrypted), a board column (Calm filter
-/// pill). At rest the neutral `hover` pill in primary text; `on` (selected) is the inverse pill
-/// with a filled icon; `warn` adds a warning mark. `compact` is the 24 pt fact pill, else 36 pt.
+/// A compact pill: a choice (model, mode), a fact (LAN, encrypted), a board column (Calm v2 filter
+/// chip). Filled, never outlined: at rest the neutral `hover` pill in primary text; `on`
+/// (selected) is the inverse pill with the primary's sheen; `warn` adds a needs-you mark (neutral,
+/// no yellow). `compact` is the 26 pt fact chip, else 34 pt.
 struct Chip: View {
     let text: String
     var icon: IconName?
@@ -23,21 +24,27 @@ struct Chip: View {
             if let count {
                 Text("\(count)")
                     .monospacedDigit()
-                    .foregroundStyle(on ? Theme.bg : Theme.textTertiary)
+                    .foregroundStyle(on ? Theme.onTint : Theme.textTertiary)
             }
             if warn {
-                Icon(.warning, size: .sm, weight: .fill).foregroundStyle(on ? Theme.bg : Theme.status(.warning).fg)
+                Icon(.warning, size: .sm, weight: .fill).foregroundStyle(on ? Theme.onTint : Theme.status(.warning).fg)
             }
         }
         .font((compact ? Theme.Typeface.sm : Theme.Typeface.base).weight(.medium))
-        .foregroundStyle(on ? Theme.bg : Theme.text)
-        .padding(.horizontal, compact ? Theme.Space.s2 : Theme.Space.s3)
-        .frame(minHeight: compact ? Theme.Size.pill : Theme.Size.buttonSmall)
-        .background(Capsule().fill(on ? Theme.text : Theme.hover))
+        .foregroundStyle(on ? Theme.onTint : Theme.text)
+        .padding(.horizontal, (compact ? Theme.Space.s2 : Theme.Space.s3) + Theme.Space.s0_5)
+        .frame(minHeight: compact ? Theme.Size.chipCompact : Theme.Size.chip)
+        .background {
+            if on {
+                SheenFill(shape: Capsule())
+            } else {
+                Capsule().fill(Theme.hover)
+            }
+        }
     }
 
     private var iconColor: Color {
-        if on { return Theme.bg }
+        if on { return Theme.onTint }
         if let tone { return Theme.status(tone).fg }
         return Theme.textSecondary
     }

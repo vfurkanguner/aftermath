@@ -2,10 +2,11 @@ import AftermathDesign
 import SwiftUI
 
 /// A state in words: the Calm StatePill (Design System §10). A neutral `hover` pill, a 6 pt dot and
-/// a 12/500 label in `textSecondary`; the dot says the tone (success, danger, warning; the primary
-/// for live work, pulsing unless Reduce Motion; tertiary for routine states). "Needs you" — the
-/// `warning` tone — is the one solid pill: the warning fill with dark text and a dark dot, unless
-/// `quiet` asks for the neutral pill with a warning dot ("Unreachable").
+/// a 12/500 label in `textSecondary`; the dot says the tone (success, danger; the primary for live
+/// work, breathing every 1.4 s unless Reduce Motion; tertiary for routine states). Danger also
+/// colours the label ("Tests failed"). "Needs you" — the `warning` tone, no yellow (Calm v2) — is
+/// the same neutral pill with a strong hairline edge, primary text and a primary dot that breathes
+/// every 2 s, unless `quiet` asks for the plain pill with a primary dot ("Unreachable").
 ///
 /// Calm pills carry no icon: `icon` is accepted for the call sites and drawn as the dot.
 struct StatusBadge: View {
@@ -17,18 +18,25 @@ struct StatusBadge: View {
 
     var body: some View {
         HStack(spacing: Theme.Space.s1_5) {
-            PillDot(color: dot, pulsing: live)
+            PillDot(color: dot, period: breath)
             Text(text).lineLimit(1)
         }
         .font(Theme.Typeface.sm.weight(.medium))
-        .foregroundStyle(solid ? Theme.onWarningSolid : Theme.textSecondary)
+        .foregroundStyle(label)
         .padding(.horizontal, Theme.Space.s3)
         .frame(minHeight: Theme.Size.pill)
         .background(Capsule().fill(solid ? Theme.warningSolid : Theme.hover))
+        .overlay(Capsule().strokeBorder(solid ? Theme.status(.warning).border : Color.clear, lineWidth: Theme.hairline))
         .accessibilityElement(children: .combine)
     }
 
     private var solid: Bool { tone == .warning && !quiet }
+
+    private var label: Color {
+        if solid { return Theme.onWarningSolid }
+        if tone == .danger { return Theme.status(.danger).fg }
+        return Theme.textSecondary
+    }
 
     private var dot: Color {
         if solid { return Theme.onWarningSolid }
@@ -39,13 +47,20 @@ struct StatusBadge: View {
         case .neutral: return Theme.textTertiary
         }
     }
+
+    private var breath: Double? {
+        if solid { return Theme.Motion.ring }
+        return live ? Theme.Motion.breathe : nil
+    }
 }
 
-/// The StatePill's 6 pt dot; live work pulses it (Calm: "a pulsing dot for in progress"), still
-/// under Reduce Motion.
+/// The StatePill's 6 pt dot; live work breathes it (opacity to 35% and back every `period`
+/// seconds), still under Reduce Motion.
 private struct PillDot: View {
     let color: Color
-    var pulsing = false
+    /// One breath's length, or nil for a still dot.
+    var period: Double?
+    private var pulsing: Bool { period != nil }
     @State private var dim = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -53,7 +68,7 @@ private struct PillDot: View {
         Circle()
             .fill(color)
             .frame(width: Theme.Size.pillDot, height: Theme.Size.pillDot)
-            .opacity(pulsing && dim ? Theme.dimmedOpacity : 1)
+            .opacity(pulsing && dim ? Theme.breathOpacity : 1)
             // A badge already on screen can turn live later (a host drops and reconnects), so
             // the pulse follows `pulsing`, not only the first appearance.
             .onAppear(perform: syncPulse)
@@ -67,27 +82,68 @@ private struct PillDot: View {
         still.disablesAnimations = true
         withTransaction(still) { dim = false }
         guard pulsing, !reduceMotion else { return }
-        withAnimation(Theme.Motion.ease(Theme.Motion.slow * 3).repeatForever(autoreverses: true)) { dim = true }
+        withAnimation(.easeInOut(duration: (period ?? Theme.Motion.breathe) / 2).repeatForever(autoreverses: true)) { dim = true }
     }
 }
 
-/// A count of things that need you (Calm CountBadge): the warning solid pill with dark, tabular,
-/// semibold figures, at least as wide as it is tall. The tab bar puts it on Chats.
+/// "Needs you" on a row's tile (Calm v2 `.ct-st.wait`): a primary dot with a slow ring that grows
+/// and fades every 2 s, ringed in the canvas so it sits on the tile's corner. Still under Reduce
+/// Motion. Decorative: the row's words say it.
+struct NeedsYouDot: View {
+    /// The surface around the dot (the ring that cuts it out of the tile).
+    var on: Color = Theme.bg
+    @State private var ringing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Circle()
+            .fill(Theme.text)
+            .frame(width: Theme.Size.needsDot, height: Theme.Size.needsDot)
+            .background {
+                if !reduceMotion {
+                    Circle()
+                        .fill(Theme.text)
+                        .scaleEffect(ringing ? Theme.Size.needsRingScale : 1)
+                        .opacity(ringing ? 0 : Theme.ringOpacity)
+                }
+            }
+            .padding(Theme.Size.horizonRing)
+            .background(Circle().fill(on))
+            .accessibilityHidden(true)
+            .onAppear(perform: ring)
+            .onChange(of: reduceMotion) { ring() }
+    }
+
+    private func ring() {
+        var still = Transaction(animation: nil)
+        still.disablesAnimations = true
+        withTransaction(still) { ringing = false }
+        guard !reduceMotion else { return }
+        withAnimation(.easeOut(duration: Theme.Motion.ring).repeatForever(autoreverses: false)) { ringing = true }
+    }
+}
+
+/// A count of things that need you (Calm v2 CountBadge, no yellow): a text-primary capsule with
+/// canvas-coloured, tabular, semibold figures, at least as wide as it is tall. It pops once when the
+/// count changes. `compact` is the tab bar's smaller, fixed-size badge.
 struct CountBadge: View {
     let count: Int
     /// What VoiceOver reads ("2 need you"); the figure alone otherwise.
     var label: String?
+    /// The tab bar's 16 pt badge with 10 pt figures (fixed, as the bar's icons).
+    var compact = false
     @ScaledMetric(relativeTo: .caption2) private var side = Theme.Size.countBadge
 
     var body: some View {
         Text(count > 99 ? "99+" : "\(count)")
-            .font(Theme.Typeface.xs.weight(.semibold))
+            .font(compact ? Theme.Typeface.tabBadge : Theme.Typeface.xs.weight(.semibold))
             .monospacedDigit()
-            .foregroundStyle(Theme.onWarningSolid)
+            .foregroundStyle(Theme.bg)
             .lineLimit(1)
             .padding(.horizontal, Theme.Space.s1)
-            .frame(minWidth: side, minHeight: side)
-            .background(Capsule().fill(Theme.warningSolid))
+            .frame(minWidth: compact ? Theme.Size.tabBadge : side, minHeight: compact ? Theme.Size.tabBadge : side)
+            .background(Capsule().fill(Theme.text))
+            .popOnChange(of: count)
             .accessibilityElement()
             .accessibilityLabel(label ?? "\(count)")
     }
@@ -138,55 +194,6 @@ struct Meter: View {
         .accessibilityElement()
         .accessibilityLabel(label)
         .accessibilityValue(Text("\(Int((min(max(value, 0), 1) * 100).rounded())) percent"))
-    }
-}
-
-/// Nothing here yet, and the action that fills it: an illustration (UI 9: the desktop's set, for
-/// the moments people start, wait or find nothing) or a duotone icon, a title, a line, one action.
-struct EmptyState<Action: View>: View {
-    var icon: IconName?
-    var illustration: Illustration.Name?
-    let title: String
-    var message: String?
-    let action: Action
-
-    init(icon: IconName, title: String, message: String? = nil, @ViewBuilder action: () -> Action = { EmptyView() }) {
-        self.icon = icon
-        self.title = title
-        self.message = message
-        self.action = action()
-    }
-
-    init(illustration: Illustration.Name, title: String, message: String? = nil, @ViewBuilder action: () -> Action = { EmptyView() }) {
-        self.illustration = illustration
-        self.title = title
-        self.message = message
-        self.action = action()
-    }
-
-    var body: some View {
-        VStack(spacing: Theme.Space.s3) {
-            if let illustration {
-                Illustration(illustration, size: .md)
-                    .accessibilityIdentifier("empty-illustration-\(illustration.rawValue)")
-            } else if let icon {
-                Icon(icon, size: .illustration, weight: .duotone)
-                    .foregroundStyle(Theme.textMuted)
-            }
-            Text(title)
-                .font(Theme.Typeface.title)
-                .foregroundStyle(Theme.text)
-            if let message {
-                Text(message)
-                    .font(Theme.Typeface.md)
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            action.padding(.top, Theme.Space.s2)
-        }
-        .multilineTextAlignment(.center)
-        .padding(Theme.Space.s8)
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .contain)
     }
 }
 
