@@ -9,6 +9,7 @@ import {
   MERGE_CHECKS_KEY_PREFIX,
   MERGE_PAUSED_KEY_PREFIX,
   MergeRefused,
+  PROJECT_PROFILE_KEY_PREFIX,
   NotFound,
   ProjectKeyRefused,
   OwnerOnlySetting,
@@ -22,7 +23,9 @@ import { actionTask } from "../scheduled/store.js";
 import { taskWords } from "../scheduled/scheduler.js";
 import * as Settings from "../db/settings.js";
 import { projectKey } from "../kanban/e2e-config.js";
-import { DEFAULT_MERGE_CHECKS, parseMergeAuto, parseMergeChecks, parseMergePaused } from "../kanban/merge-queue.js";
+import { cleanProfile } from "../kanban/project-profile.js";
+import { projectProfileState } from "../kanban/project-profile-store.js";
+import { cleanMergeChecks, parseMergeAuto, parseMergeChecks, parseMergePaused } from "../kanban/merge-queue.js";
 import { saveMergeSettings } from "../kanban/merge-settings.js";
 import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
@@ -81,12 +84,17 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
     const mergeSettingsOf = (projectId: string) =>
       Effect.gen(function* () {
         const read = (prefix: string) => Settings.get(projectKey(prefix, projectId));
+        // AFT-562: the defaults are the project's own, from its profile.
+        const profile = yield* projectProfileState(projectId);
         return {
           projectId,
           auto: parseMergeAuto(yield* read(MERGE_AUTO_KEY_PREFIX)),
-          checks: [...parseMergeChecks(yield* read(MERGE_CHECKS_KEY_PREFIX))],
-          defaultChecks: [...DEFAULT_MERGE_CHECKS],
+          checks: [...parseMergeChecks(yield* read(MERGE_CHECKS_KEY_PREFIX), profile.defaultChecks)],
+          defaultChecks: [...profile.defaultChecks],
           paused: parseMergePaused(yield* read(MERGE_PAUSED_KEY_PREFIX)),
+          profile: profile.profile,
+          detectedProfile: profile.detected,
+          profileEdited: profile.edited,
         };
       }).pipe(Effect.provideContext(db));
     /** A project's presets as stored, with the shipped defaults. */
@@ -394,9 +402,19 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       // C3 (owner only by access class): the Merge settings dialog.
       GetMergeSettings: ({ projectId }) =>
         requireProject(projectId).pipe(Effect.andThen(mergeSettingsOf(projectId)), dbBoundary("GetMergeSettings")),
-      SetMergeSettings: ({ projectId, auto, checks }) =>
+      SetMergeSettings: ({ projectId, auto, checks, profile }) =>
         Effect.gen(function* () {
           yield* requireProject(projectId);
+          // Checked before anything is written: a bad list or profile writes nothing.
+          if (checks !== undefined && cleanMergeChecks(checks) === null) return yield* Effect.fail(new CardInvalid({ reason: "merge-checks" }));
+          const cleanedProfile = profile === undefined || profile === null ? profile : cleanProfile(profile);
+          if (cleanedProfile === null && profile !== null) return yield* Effect.fail(new CardInvalid({ reason: "merge-checks" }));
+          // AFT-562: the profile first, so the pass `saveMergeSettings` starts reads it.
+          if (profile === null) {
+            yield* Settings.remove(projectKey(PROJECT_PROFILE_KEY_PREFIX, projectId)).pipe(Effect.provideContext(db));
+          } else if (cleanedProfile !== undefined && cleanedProfile !== null) {
+            yield* Settings.set(projectKey(PROJECT_PROFILE_KEY_PREFIX, projectId), JSON.stringify(cleanedProfile)).pipe(Effect.provideContext(db));
+          }
           // AFT-561: saved, then a pass that retries the project's waiting cards.
           const saved = yield* saveMergeSettings(engine.mergeHooks, { projectId, auto, checks }).pipe(Effect.provideContext(db));
           if (!saved) return yield* Effect.fail(new CardInvalid({ reason: "merge-checks" }));

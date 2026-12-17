@@ -1082,6 +1082,11 @@ export const MERGE_AUTO_DEFAULT = true;
 export const MERGE_CHECKS_KEY_PREFIX = "merge.checks";
 /** C3: "merge.paused.<projectId>": "true" pauses the project's merge worker (default off). */
 export const MERGE_PAUSED_KEY_PREFIX = "merge.paused";
+/**
+ * AFT-562: "project.profile.<projectId>": the owner's edit of the project profile (JSON
+ * `ProjectProfile`); unset: the profile detected from the checkout is used.
+ */
+export const PROJECT_PROFILE_KEY_PREFIX = "project.profile";
 
 /** `GetBoardAutoPull` / `SetBoardAutoPull`. */
 export const BoardAutoPull = Schema.Struct({ projectId: Schema.String, autoPull: Schema.Boolean });
@@ -1754,9 +1759,37 @@ export type MergeQueuePaused = typeof MergeQueuePaused.Type;
 export const MERGE_CHECKS_MAX = 20;
 export const MERGE_CHECK_MAX_CHARS = 1000;
 
+/** AFT-562: the package managers a project profile knows (picked by lockfile). */
+export const PROJECT_PACKAGE_MANAGERS = ["pnpm", "npm", "yarn", "bun"] as const;
+export type ProjectPackageManager = (typeof PROJECT_PACKAGE_MANAGERS)[number];
+/** AFT-562: the task runners a project profile knows; `vp` is Vite+ (Aftermath's own repo). */
+export const PROJECT_TASK_RUNNERS = ["none", "turbo", "nx", "vp"] as const;
+export type ProjectTaskRunner = (typeof PROJECT_TASK_RUNNERS)[number];
+/** At most this many script names per list of a profile, each at most this long. */
+export const PROJECT_PROFILE_SCRIPTS_MAX = 50;
+export const PROJECT_PROFILE_SCRIPT_MAX_CHARS = 100;
+
+/**
+ * AFT-562: what the merge queue knows of a project's own tools, detected from its checkout
+ * (lockfile, package.json scripts, turbo/nx), editable in the Merge settings. The default merge
+ * checks and the dependency step follow it. `scripts`: the root package.json's scripts the checks
+ * use (typecheck, test, lint, build, e2e*); `workspaceScripts`: those its workspace packages define.
+ */
+export const ProjectProfile = Schema.Struct({
+  packageManager: Schema.Literals(PROJECT_PACKAGE_MANAGERS),
+  taskRunner: Schema.Literals(PROJECT_TASK_RUNNERS),
+  workspaces: Schema.Boolean,
+  scripts: Schema.Array(Schema.String),
+  workspaceScripts: Schema.Array(Schema.String),
+});
+export type ProjectProfile = typeof ProjectProfile.Type;
+
 /**
  * C3 `GetMergeSettings` / `SetMergeSettings`: the project's merge queue settings. `checks` is what
- * runs (the default when none is stored); `defaultChecks` is the default, for "Reset to default".
+ * runs (the default when none is stored); `defaultChecks` is the default, for "Reset to default"
+ * (AFT-562: derived from `profile`). `profile` is the one in use (the owner's edit, else the
+ * detected one); `detectedProfile` what the checkout shows now; `profileEdited` whether the owner's
+ * edit is stored.
  */
 export const MergeSettings = Schema.Struct({
   projectId: Schema.String,
@@ -1764,6 +1797,9 @@ export const MergeSettings = Schema.Struct({
   checks: Schema.Array(Schema.String),
   defaultChecks: Schema.Array(Schema.String),
   paused: Schema.Boolean,
+  profile: ProjectProfile,
+  detectedProfile: ProjectProfile,
+  profileEdited: Schema.Boolean,
 });
 export type MergeSettings = typeof MergeSettings.Type;
 
@@ -2649,6 +2685,11 @@ export const BoardRpcs = RpcGroup.make(
       projectId: Schema.String,
       auto: Schema.optionalKey(Schema.Boolean),
       checks: Schema.optionalKey(Schema.Array(Schema.String)),
+      /**
+       * AFT-562: the owner's edit of the project profile; null forgets it (the detected one is
+       * used). Too many or too long script names fail `CardInvalid("merge-checks")`.
+       */
+      profile: Schema.optionalKey(Schema.NullOr(ProjectProfile)),
     },
     success: MergeSettings,
     error: Schema.Union([NotFound, CardInvalid, DbError]),
