@@ -1576,9 +1576,9 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
             {profile === null ? null : (
               <fieldset data-testid="merge-settings-profile" className="flex flex-col gap-2">
                 <span className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] text-text">
+                  <span className="text-ui-sm text-text">
                     {MERGE_COPY.profile}{" "}
-                    <span data-testid="merge-settings-profile-source" className="text-[11px] text-text-muted">
+                    <span data-testid="merge-settings-profile-source" className="text-ui-xs text-text-muted">
                       ({settings?.profileEdited === true && !useDetected ? MERGE_COPY.profileEdited : MERGE_COPY.profileDetected})
                     </span>
                   </span>
@@ -1591,19 +1591,19 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
                       showProfile(settings.detectedProfile);
                       setUseDetected(true);
                     }}
-                    className="text-[11px] text-text-muted hover:text-text disabled:opacity-50"
+                    className="text-ui-xs text-text-muted hover:text-text disabled:opacity-50"
                   >
                     {MERGE_COPY.useDetected}
                   </button>
                 </span>
-                <span className="text-[11px] text-text-muted">{MERGE_COPY.profileHint}</span>
-                <label className="flex items-center justify-between gap-2 text-[12px] text-text">
+                <span className="text-ui-xs text-text-muted">{MERGE_COPY.profileHint}</span>
+                <label className="flex items-center justify-between gap-2 text-ui-sm text-text">
                   {MERGE_COPY.packageManager}
                   <select
                     data-testid="merge-settings-package-manager"
                     value={profile.packageManager}
                     disabled={loading}
-                    className="rounded border border-border bg-transparent px-1 py-0.5 text-[12px]"
+                    className="rounded border border-border bg-transparent px-1 py-0.5 text-ui-sm"
                     onChange={(e) => {
                       setUseDetected(false);
                       setProfile({ ...profile, packageManager: e.target.value as ProjectPackageManager });
@@ -1616,13 +1616,13 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
                     ))}
                   </select>
                 </label>
-                <label className="flex items-center justify-between gap-2 text-[12px] text-text">
+                <label className="flex items-center justify-between gap-2 text-ui-sm text-text">
                   {MERGE_COPY.taskRunner}
                   <select
                     data-testid="merge-settings-task-runner"
                     value={profile.taskRunner}
                     disabled={loading}
-                    className="rounded border border-border bg-transparent px-1 py-0.5 text-[12px]"
+                    className="rounded border border-border bg-transparent px-1 py-0.5 text-ui-sm"
                     onChange={(e) => {
                       setUseDetected(false);
                       setProfile({ ...profile, taskRunner: e.target.value as ProjectTaskRunner });
@@ -1635,7 +1635,7 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
                     ))}
                   </select>
                 </label>
-                <label className="flex items-center gap-2 text-[12px] text-text">
+                <label className="flex items-center gap-2 text-ui-sm text-text">
                   <input
                     type="checkbox"
                     data-testid="merge-settings-workspaces"
@@ -1649,32 +1649,32 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
                   />
                   {MERGE_COPY.workspaces}
                 </label>
-                <label className="flex flex-col gap-1 text-[12px] text-text">
+                <label className="flex flex-col gap-1 text-ui-sm text-text">
                   {MERGE_COPY.scripts}
                   <Input
                     data-testid="merge-settings-scripts"
                     value={scripts}
                     disabled={loading}
-                    className="font-mono text-[12px] md:text-[12px]"
+                    className="font-mono text-ui-sm md:text-ui-sm"
                     onChange={(e) => {
                       setUseDetected(false);
                       setScripts(e.target.value);
                     }}
                   />
                 </label>
-                <label className="flex flex-col gap-1 text-[12px] text-text">
+                <label className="flex flex-col gap-1 text-ui-sm text-text">
                   {MERGE_COPY.workspaceScripts}
                   <Input
                     data-testid="merge-settings-workspace-scripts"
                     value={workspaceScripts}
                     disabled={loading}
-                    className="font-mono text-[12px] md:text-[12px]"
+                    className="font-mono text-ui-sm md:text-ui-sm"
                     onChange={(e) => {
                       setUseDetected(false);
                       setWorkspaceScripts(e.target.value);
                     }}
                   />
-                  <span className="text-[11px] text-text-muted">{MERGE_COPY.scriptsHint}</span>
+                  <span className="text-ui-xs text-text-muted">{MERGE_COPY.scriptsHint}</span>
                 </label>
               </fieldset>
             )}
