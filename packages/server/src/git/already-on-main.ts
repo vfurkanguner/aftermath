@@ -4,7 +4,7 @@ import { type AlreadyOnMainFacts, type BugTestOnMain, shortSha, TEST_OUTPUT_TAIL
 import type { CheckOutcome } from "../kanban/merge-checks.js";
 import { countsAsDirty } from "./card-sync.js";
 import { readHeads } from "./sync.js";
-import { harnessGit } from "./worktree.js";
+import { type HarnessGit, harnessGit } from "./worktree.js";
 
 /*
  * Harness 2026-12-14: the git facts of "already on main" (`kanban/already-on-main.ts` decides).
@@ -15,6 +15,108 @@ import { harnessGit } from "./worktree.js";
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const sha = (s: string): string | null => (FULL_SHA.test(s.trim()) ? s.trim() : null);
+
+/** How far back the card's and the base's first-parent lines are read (`ownCommits`). */
+const CARD_LINE_MAX = 2000;
+const BASE_LINE_MAX = 50_000;
+
+const revList = (git: HarnessGit, args: ReadonlyArray<string>) =>
+  git.run(git.realRoot, ["rev-list", ...args], { readOnly: true }).pipe(
+    Effect.map((s) => s.split("\n").map(sha).filter((x): x is string => x !== null)),
+  );
+
+/** A branch reflog entry that is a commit the branch made itself (not a merge, not a fast-forward). */
+const MADE_ON_BRANCH = /^(?:commit(?! \(merge\))|cherry-pick|revert)\b/;
+
+/**
+ * AFT-581 (review): the card's own commits, newest first: the non-merge commits on the branch's
+ * first-parent line (the card's side of every update from main, and of any merge an agent made)
+ * before that line meets the base's first-parent line. Nothing recorded by the board is used: an
+ * update from main moves `worktrees.base_sha` to main's tip, which (once the branch was merged by
+ * hand) already holds the card's commits. When the lines do not meet within the bounds read, the
+ * commits beyond the base.
+ *
+ * Review round 3: when the branch's head is already on the base's first-parent line, the topology
+ * cannot tell the base fast-forwarded onto the card's commits (`git merge <card branch>` on main,
+ * git's default) from the card fast-forwarded onto the base (`git merge main` on a branch with
+ * nothing of its own). The branch's reflog (`branch`, its short name) can: the commits the branch
+ * made itself (`commit:`, `cherry-pick:`, `revert:` entries, never `merge …: Fast-forward`) that are
+ * still on its first-parent line are its own. No branch or no reflog: none.
+ */
+export const ownCommits = (git: HarnessGit, head: string, base: string, branch?: string): Effect.Effect<ReadonlyArray<string>> =>
+  Effect.gen(function* () {
+    if (!FULL_SHA.test(head) || !FULL_SHA.test(base)) return [];
+    const baseLine = new Set(yield* revList(git, ["--first-parent", `--max-count=${BASE_LINE_MAX}`, base]));
+    const cardLine = yield* revList(git, ["--first-parent", `--max-count=${CARD_LINE_MAX}`, head]);
+    const meet = cardLine.findIndex((c) => baseLine.has(c));
+    if (meet === -1) return yield* revList(git, ["--no-merges", head, `^${base}`]);
+    if (meet === 0) return branch === undefined ? [] : yield* madeOnBranch(git, branch, cardLine);
+    const mine = new Set(cardLine.slice(0, meet));
+    const nonMerges = yield* revList(git, ["--first-parent", "--no-merges", `--max-count=${meet}`, head]);
+    return nonMerges.filter((c) => mine.has(c));
+  }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+
+/** The non-merge commits of `cardLine` (newest first) the branch's reflog says it made itself. */
+const madeOnBranch = (git: HarnessGit, branch: string, cardLine: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const name = branch.replace(/^refs\/heads\//, "");
+    if (name === "" || name.startsWith("-")) return [];
+    const log = yield* git.run(git.realRoot, ["reflog", "show", `--max-count=${CARD_LINE_MAX}`, "--format=%H%x09%gs", `refs/heads/${name}`], {
+      readOnly: true,
+    });
+    const made = new Set<string>();
+    for (const line of log.split("\n")) {
+      const tab = line.indexOf("\t");
+      const commit = sha(line.slice(0, tab));
+      if (tab > 0 && commit !== null && MADE_ON_BRANCH.test(line.slice(tab + 1))) made.add(commit);
+    }
+    if (made.size === 0) return [];
+    const nonMerges = new Set(yield* revList(git, ["--first-parent", "--no-merges", `--max-count=${CARD_LINE_MAX}`, cardLine[0] ?? ""]));
+    return cardLine.filter((c) => made.has(c) && nonMerges.has(c));
+  });
+
+/**
+ * AFT-581: how the base already holds the card's work (its own commits, `ownCommits`). `ancestor`:
+ * its newest own commit is an ancestor of the base (the branch was merged by hand, or through
+ * another card, maybe after updates from main); `holder` is the base commit that brought it in (the
+ * merge commit, or that commit itself when the base moved onto it). `patch`: every own commit has a
+ * patch-identical commit on the base (`git cherry` lists only `-`: cherry-picked or rebased);
+ * `holder` is the base's commit. Either way merging the head into the base must change nothing (a
+ * merge on the branch may carry a change of its own). A branch with no own commits: null.
+ */
+export type BaseHolds = { readonly kind: "ancestor" | "patch"; readonly holder: string };
+
+/** Whether `base` already holds `head` (`BaseHolds`), or null. Read only; git failures answer null. */
+export const baseHolds = (git: HarnessGit, head: string, base: string, branch?: string): Effect.Effect<BaseHolds | null> =>
+  Effect.gen(function* () {
+    if (!FULL_SHA.test(head) || !FULL_SHA.test(base)) return null;
+    const ro = { readOnly: true } as const;
+    const own = yield* ownCommits(git, head, base, branch);
+    const newest = own[0];
+    if (newest === undefined) return null;
+    const mergesToNothing = Effect.gen(function* () {
+      if ((yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", head, base])).ok) return true;
+      const merged = yield* git.exec(git.realRoot, ["merge-tree", "--write-tree", base, head]);
+      const mergedTree = merged.code === 0 ? sha(merged.stdout.split("\n")[0] ?? "") : null;
+      const baseTree = sha(yield* git.run(git.realRoot, ["rev-parse", "--verify", "-q", `${base}^{tree}`], ro));
+      return mergedTree !== null && mergedTree === baseTree;
+    });
+    if ((yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", newest, base])).ok) {
+      if (!(yield* mergesToNothing)) return null;
+      // The base's first-parent line, kept to the commits that descend from that commit: the
+      // oldest of them has it as its first parent (the base moved onto it) or is the merge that
+      // brought it in.
+      const descendants = new Set(yield* revList(git, ["--ancestry-path", `${newest}..${base}`]));
+      const line = (yield* revList(git, ["--first-parent", base, `^${newest}`])).filter((s) => descendants.has(s));
+      const last = line.at(-1);
+      if (last === undefined) return { kind: "ancestor", holder: newest } as const;
+      const parent = sha(yield* git.run(git.realRoot, ["rev-parse", "--verify", "-q", `${last}^1`], ro).pipe(Effect.orElseSucceed(() => "")));
+      return { kind: "ancestor", holder: parent === newest ? newest : last } as const;
+    }
+    const cherry = (yield* git.run(git.realRoot, ["cherry", base, newest], ro)).split("\n").map((l) => l.trim()).filter((l) => l !== "");
+    if (cherry.length === 0 || !cherry.every((l) => l.startsWith("-"))) return null;
+    return (yield* mergesToNothing) ? ({ kind: "patch", holder: base } as const) : null;
+  }).pipe(Effect.catch(() => Effect.succeed(null)));
 
 /** Main's commit and tree, then the branch's net change against it. `named`: shas to look up on main. */
 export const readAlreadyOnMain = (input: {
@@ -29,10 +131,13 @@ export const readAlreadyOnMain = (input: {
     const checkout = yield* readHeads(git.realRoot);
     if (!checkout.ref.startsWith("refs/heads/")) return null;
     const main = checkout.ref.slice("refs/heads/".length);
-    if (input.baseRef !== null && input.baseRef !== main) return null;
+    const baseRef = input.baseRef === null ? null : input.baseRef.replace(/^refs\/heads\//, "");
+    if (baseRef !== null && baseRef !== main) return null;
     const mainSha = sha(checkout.head);
-    const head = sha((yield* readHeads(dir)).head);
+    const card = yield* readHeads(dir);
+    const head = sha(card.head);
     if (mainSha === null || head === null) return null;
+    const branch = card.ref.startsWith("refs/heads/") ? card.ref.slice("refs/heads/".length) : undefined;
     const ro = { readOnly: true } as const;
     const treeOf = (commit: string) => git.run(git.realRoot, ["rev-parse", "--verify", "-q", `${commit}^{tree}`], ro).pipe(Effect.map(sha));
     const mainTree = yield* treeOf(mainSha);
@@ -44,10 +149,12 @@ export const readAlreadyOnMain = (input: {
     // What a merge of the branch into main would write: main's own tree means nothing to add.
     const merged = yield* git.exec(git.realRoot, ["merge-tree", "--write-tree", mainSha, head]);
     const mergedTree = merged.code === 0 ? sha(merged.stdout.split("\n")[0] ?? "") : null;
-    const netEmpty = !dirty && mergedTree !== null && mergedTree === mainTree;
-    const own = yield* git.run(git.realRoot, ["rev-list", "--count", "--no-merges", head, `^${mainSha}`], ro);
-    const ownCommits = Number.parseInt(own.trim(), 10);
-    const commits: string[] = [];
+    // AFT-581 (review): the card's own commits never come from `worktrees.base_sha` (an update from
+    // main moves it onto main, which may already hold them): see `ownCommits`.
+    const own = yield* ownCommits(git, head, mainSha, branch);
+    const held = dirty ? null : yield* baseHolds(git, head, mainSha, branch);
+    const netEmpty = !dirty && ((mergedTree !== null && mergedTree === mainTree) || held !== null);
+    const commits: string[] = held === null || !netEmpty ? [] : [shortSha(held.holder)];
     for (const word of input.named) {
       const full = yield* git
         .run(git.realRoot, ["rev-parse", "--verify", "-q", `${word}^{commit}`], ro)
@@ -59,7 +166,7 @@ export const readAlreadyOnMain = (input: {
       main,
       mainSha,
       netEmpty,
-      ownCommits: Number.isFinite(ownCommits) ? ownCommits : 0,
+      ownCommits: own.length,
       treeIsMain: !dirty && headTree === mainTree,
       commits,
     };

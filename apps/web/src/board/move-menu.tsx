@@ -20,9 +20,10 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { setCardArchived, setCardFields } from "@/data/board";
+import { closeMergedCard, setCardArchived, setCardFields } from "@/data/board";
 import { FIELDS_COPY, PRIORITY_ICON, TYPE_ICON } from "./card-drawer/fields-view";
 import { useBoardActions } from "./board-context";
+import { canMarkMergedFromMenu, MARK_MERGED_AND_CLOSE } from "./merge-view";
 import { Icon } from "@/components/ui/icon";
 
 const stop = (e: { stopPropagation(): void }): void => e.stopPropagation();
@@ -49,7 +50,9 @@ const MenuButton = forwardRef<HTMLButtonElement, ComponentProps<"button"> & { ti
 /**
  * The card's `…` menu (`card-move-menu`), also opened by ⇧F10 on the card: Open, and
  * `Move to ▸ <column>`, which puts the card at the top of that column, and in Backlog `Archive`
- * (the column's closed "Archived" group; "Restore to Backlog" there takes it back). A closed menu is a plain
+ * (the column's closed "Archived" group; "Restore to Backlog" there takes it back). AFT-581: in Code
+ * Review and Test, "Mark merged and close" (`card-menu-close-merged`): the server closes the card as
+ * already merged only when its work is already in its base, else says why. A closed menu is a plain
  * button: a board of 200 cards mounts no menu machinery until one is opened. On close, focus
  * goes back to the card (`onClosed`).
  */
@@ -162,6 +165,11 @@ export function MoveMenu({
             ))}
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        {canMarkMergedFromMenu(column) ? (
+          <DropdownMenuItem data-testid="card-menu-close-merged" onSelect={() => void closeMergedCard(cardId)}>
+            {MARK_MERGED_AND_CLOSE}
+          </DropdownMenuItem>
+        ) : null}
         {column === "backlog" ? (
           <DropdownMenuItem data-testid="card-menu-archive" onSelect={() => void setCardArchived(cardId, true)}>
             {ARCHIVE_LABEL}

@@ -2,6 +2,7 @@ import type { CardMerge } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
 import {
   canLeaveMergeQueue,
+  canMarkMergedFromMenu,
   canMerge,
   canRevert,
   inMergeQueue,
@@ -129,5 +130,10 @@ describe("AFT-561: a card in Merge can leave the queue", () => {
     expect(canLeaveMergeQueue("merge", m({ state: "merging" }))).toBe(false);
     expect(canLeaveMergeQueue("merge", m({ state: "merged" }))).toBe(false);
     expect(canLeaveMergeQueue("done", m({ state: "failed" }))).toBe(false);
+    // AFT-581: Code Review and Test offer it from the card's menu (the server checks the base).
+    expect(canMarkMergedFromMenu("review")).toBe(true);
+    expect(canMarkMergedFromMenu("test")).toBe(true);
+    expect(canMarkMergedFromMenu("merge")).toBe(false);
+    expect(canMarkMergedFromMenu("in_progress")).toBe(false);
   });
 });

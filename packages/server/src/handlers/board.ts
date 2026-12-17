@@ -364,13 +364,13 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           if (hooks !== null) yield* hooks.kick(projectId, false);
         }).pipe(Effect.provideContext(db), dbBoundary("MergeCard")),
       // AFT-561 (owner only): "Mark merged and close", serialised with the project's merges.
+      // AFT-581: also on a card in Code Review or Test whose work is already in its base.
       CloseMergedCard: ({ cardId }) =>
         Effect.gen(function* () {
           const row = yield* Cards.get(cardId);
           if (Option.isNone(row)) return yield* Effect.fail(new CardNotFound({ cardId }));
-          const close = engine.mergeHooks()?.closeMerged;
-          if (close === undefined) return yield* Effect.fail(new MergeRefused({ reason: "the merge queue is off" }));
-          const result = yield* close(cardId);
+          // AFT-581: a card in Code Review or Test too, when its work is already in its base.
+          const result = yield* engine.closeAlreadyMerged(cardId);
           if (result.kind === "refused") return yield* Effect.fail(new MergeRefused({ reason: result.reason }));
         }).pipe(Effect.provideContext(db), dbBoundary("CloseMergedCard")),
       // C3 §3 (owner only): Revert, serialised with the project's merges by the queue.

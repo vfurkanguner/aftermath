@@ -9,7 +9,7 @@ import * as Worktrees from "../db/worktrees.js";
 import { projectKey } from "../kanban/e2e-config.js";
 import type { KanbanEngineShape } from "../kanban/engine.js";
 import { type CardBase, readBoardGit } from "./board-git.js";
-import { GIT_SYNC_KEY_PREFIX, type GitSync, makeGitSync, parseSyncSetting } from "./sync.js";
+import { GIT_SYNC_KEY_PREFIX, type GitSync, makeGitSync, parseSyncSetting, syncBeforeMerge } from "./sync.js";
 
 /*
  * C2 §3: the git sync at server boot. Projects and the `git.sync.<projectId>` setting from the
@@ -98,6 +98,9 @@ export const startGitSync = (
     );
     fetchPaused = sync.fetchPaused;
     board.setBeforeDispatchStart(sync.beforeDispatchStart);
+    // AFT-581: a card read against its base (a Review or Test start, "Mark merged and close") reads
+    // the base fetched and fast-forwarded, as a merge attempt does.
+    board.setSyncBase((projectId) => syncBeforeMerge(sync.syncProject, projectId));
     board.setGitHooks({ refresh: refreshLine, fetchNow: (projectId) => sync.fetchNow(projectId).pipe(Effect.asVoid) });
     yield* sync.run.pipe(Effect.forkIn(scope));
     return sync;

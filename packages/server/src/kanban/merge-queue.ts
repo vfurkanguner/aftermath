@@ -27,6 +27,7 @@ import {
   type RevertCommit,
   revertInWorktree,
 } from "../git/merge.js";
+import { baseHolds } from "../git/already-on-main.js";
 import { mergeFastForward, type RefMoveLog, readHeads } from "../git/sync.js";
 import { type ChangedFile, type HarnessGit, harnessGit } from "../git/worktree.js";
 import { type CheckOutcome, checkCacheEnv, runCheck } from "./merge-checks.js";
@@ -725,8 +726,12 @@ export const currentBaseSha = (git: HarnessGit, baseRef: string | null): Effect.
         Effect.orElseSucceed(() => null),
       );
 
-/** AFT-561: the activity line of a card whose branch was already on its base. */
-export const alreadyMergedLine = (base: string): string => `Already on ${base}: closed as merged, no merge made`;
+/**
+ * AFT-561: the activity line of a card whose branch was already on its base. AFT-581: naming the
+ * base commit that holds it (`baseHolds`) when known.
+ */
+export const alreadyMergedLine = (base: string, holder?: string): string =>
+  holder === undefined ? `Already on ${base}: closed as merged, no merge made` : `Already on ${base} in ${holder.slice(0, 9)}: closed as merged, no merge made`;
 
 /** AFT-561: a waiting merge the queue retries on its own gives up after this many attempts in a row… */
 export const MERGE_RETRY_LIMIT = 3;
@@ -808,14 +813,21 @@ const closeIfOnBase = (
 ) =>
   Effect.gen(function* () {
     const base = yield* currentBaseSha(git, worktree.baseRef);
-    if (base === null || !(yield* isAncestor(git, head, base).pipe(Effect.orElseSucceed(() => false)))) return null;
+    if (base === null) return null;
+    // AFT-581: the same check as a Review or Test start: the card's own commits are on the base
+    // (merged in, or fast-forwarded onto: its branch's reflog tells), or every one of them is there
+    // patch-identical (cherry-picked) with nothing else to merge. AFT-561's rule stays: a head that
+    // is an ancestor of the base closes too (the caller already refused a branch with no commits
+    // since its base), the activity then naming no commit.
+    const held = yield* baseHolds(git, head, base, worktree.branch);
+    if (held === null && !(yield* isAncestor(git, head, base).pipe(Effect.orElseSucceed(() => false)))) return null;
     const name = branchName(worktree.baseRef ?? "");
     // No `merged` state with a merged sha: the queue made no merge commit, and Revert (`-m 1` on
     // that sha) would undo the wrong side of the card's own head, a `--no-ff` merge of main into
     // the card after an update from main. Into Done with its merge state cleared (`already`).
     if (deps.land !== undefined) yield* deps.land(cardId, "already");
     else yield* deps.setMerge(cardId, { state: "merged", reason: null });
-    if (deps.activity !== undefined) yield* deps.activity(cardId, alreadyMergedLine(name));
+    if (deps.activity !== undefined) yield* deps.activity(cardId, alreadyMergedLine(name, held?.holder));
     return name;
   });
 
@@ -952,7 +964,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         const base = yield* currentBaseSha(git, w.baseRef);
         const facts = Option.getOrNull(yield* cardTreeFacts(git, w.path, base ?? w.baseSha).pipe(Effect.option));
         if (facts === null) return yield* refuse("the card's worktree could not be read");
-        if (base !== null && facts.ahead <= 0 && facts.head !== w.baseSha) {
+        if (base !== null && facts.head !== w.baseSha && (facts.ahead <= 0 || !facts.dirty)) {
           const on = yield* closeIfOnBase(deps, git, cardId, w, facts.head);
           if (on !== null) return { kind: "already", sha: facts.head, base: on } as Pinned;
         }
