@@ -216,7 +216,7 @@ const DIALOG_ITEMS: ReadonlyArray<{ readonly key: BoardDialog; readonly label: s
   { key: "merge", label: "Merge settings…", icon: "merge", testId: "board-merge-settings-open" },
   { key: "cardKey", label: "Card key…", icon: "tag", testId: "board-card-key-open" },
   { key: "folders", label: "Allowed folders…", icon: "approveFolder", testId: "board-allowed-folders-open" },
-  { key: "orphans", label: "Orphaned worktrees…", icon: "worktree", testId: "board-orphans-open" },
+  { key: "orphans", label: "Worktrees…", icon: "worktree", testId: "board-orphans-open" },
 ];
 
 /** The `…` menu: agents at once (a stepper that keeps the menu open), then each settings dialog. */

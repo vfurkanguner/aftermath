@@ -137,6 +137,7 @@ import {
   worktreeOfThread,
   worktreeRows,
   WORKTREES_DIR,
+  worktreePathFor,
 } from "./helpers/worktree-chat";
 import { repoName, newChatIn, projectTile } from "./helpers/project";
 import { terminals } from "./helpers/terminal";
@@ -2142,8 +2143,11 @@ test("worktree-chat-create", async () => {
   await expect(branchControl.getByTestId("chat-branch")).toHaveText(`${BRANCH_PREFIX}${slug}`);
   await expect(branchControl.getByTestId("chat-worktree-badge")).toHaveText("worktree");
   await expect(branchControl).toHaveAccessibleName(`Branch ${BRANCH_PREFIX}${slug}, in a worktree. Worktree options`);
-  const folder = join(root, WORKTREES_DIR, slug);
+  const folder = worktreePathFor(e.dataDir, root, slug);
   expect(existsSync(folder), "the worktree folder").toBe(true);
+  // AFT-584: outside the project folder; nothing is made under its `.aftermath/worktrees`.
+  expect(folder.startsWith(`${realpathSync(root)}/`)).toBe(false);
+  expect(existsSync(join(root, WORKTREES_DIR))).toBe(false);
   const listed = worktrees(e.repo).find((w) => realpathSync(w.path) === realpathSync(folder));
   expect(listed?.branch).toBe(`${BRANCH_PREFIX}${slug}`);
   // The scripted write lands in the worktree; the root stays clean.
@@ -2306,7 +2310,7 @@ test("worktree-chat-fail-closed", async () => {
   // A hand-inserted `creating` chat row (a quit mid-create) is settled by the next boot. The quit
   // came after git made the branch and before the folder: the boot reconcile (chat rows exactly
   // as card rows) marks it `stale`. With neither branch nor folder it would drop the row instead.
-  const ghostPath = join(realpathSync(e0.repo), WORKTREES_DIR, "chat-ghost");
+  const ghostPath = worktreePathFor(e0.dataDir, e0.repo, "chat-ghost");
   const ghostBranch = `${BRANCH_PREFIX}chat-ghost`;
   execFileSync("git", ["-C", e0.repo, "branch", ghostBranch], { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, stdio: "ignore" });
   const ghost = insertCreatingChatRow(e0.dataDir, e0.projectId, ghostPath, ghostBranch);
