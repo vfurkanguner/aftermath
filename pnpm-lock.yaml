@@ -456,6 +456,22 @@ importers:
         specifier: ^26.6.11
         version: 26.6.11
 
+  packages/agent-muse:
+    dependencies:
+      '@aftermath/agent-acp':
+        specifier: workspace:*
+        version: link:../agent-acp
+      '@aftermath/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      effect:
+        specifier: 4.1.6
+        version: 4.1.6
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+
   packages/agent-scripted:
     dependencies:
       '@aftermath/contracts':
@@ -511,6 +527,9 @@ importers:
       '@aftermath/agent-codex':
         specifier: workspace:*
         version: link:../agent-codex
+      '@aftermath/agent-muse':
+        specifier: workspace:*
+        version: link:../agent-muse
       '@aftermath/agent-scripted':
         specifier: workspace:*
         version: link:../agent-scripted

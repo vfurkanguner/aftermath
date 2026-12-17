@@ -11,6 +11,7 @@ export const BRAND_LOGOS = [
   "openai",
   "gemini",
   "antigravity",
+  "meta",
   "jira",
   "linear",
   "github",
@@ -31,6 +32,7 @@ export const BRAND_LOGO_NAME: Readonly<Record<BrandLogoId, string>> = {
   openai: "OpenAI",
   gemini: "Gemini",
   antigravity: "Antigravity",
+  meta: "Meta",
   jira: "Jira",
   linear: "Linear",
   github: "GitHub",
@@ -45,6 +47,7 @@ export const BRAND_LOGO_NAME: Readonly<Record<BrandLogoId, string>> = {
 /** Other names the same logo goes by: agent ids, account kinds, provider and service names. */
 const ALIASES: Readonly<Record<string, BrandLogoId>> = {
   codex: "openai",
+  muse: "meta",
   "openai-codex": "openai",
   chatgpt: "openai",
   anthropic: "claude",

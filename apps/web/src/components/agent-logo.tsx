@@ -1,11 +1,12 @@
-import type { DetectableAgent } from "@aftermath/contracts";
+import type { AccountKind, DetectableAgent } from "@aftermath/contracts";
 import { cn } from "@/lib/utils";
 import { BrandLogo } from "./brand-logo";
 import { type BrandLogoId, logoFor } from "./brand-logo-map";
 
 /*
  * The coding agents' own logos (UI v2: real app logos, never letter tiles), from the shared logo
- * set (brand-logo.tsx): Claude, OpenAI for Codex, and the Google AI mark for Gemini and Antigravity.
+ * set (brand-logo.tsx): Claude, OpenAI for Codex, the Google AI mark for Gemini and Antigravity,
+ * and Meta's mark for Muse.
  */
 
 /** The logo an agent or account kind draws ("codex" → OpenAI). */
@@ -17,7 +18,7 @@ export function AgentLogoMark({
   size = "lg",
   className,
 }: {
-  readonly agent: DetectableAgent;
+  readonly agent: DetectableAgent | AccountKind;
   readonly size?: "sm" | "md" | "lg";
   readonly className?: string;
 }) {

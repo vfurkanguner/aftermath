@@ -68,6 +68,19 @@ export const AGENT_PROVIDERS: ReadonlyArray<AgentProvider> = [
     ],
   },
   {
+    id: "muse",
+    label: "Muse",
+    description: "Meta's Muse CLI",
+    kind: "muse",
+    methods: [
+      {
+        id: "subscription",
+        label: "Meta account",
+        hint: "Sign in with your Meta account: Muse's own login shows a code to approve in your browser.",
+      },
+    ],
+  },
+  {
     id: "antigravity",
     label: "Antigravity",
     description: "Google's Antigravity CLI (agy)",

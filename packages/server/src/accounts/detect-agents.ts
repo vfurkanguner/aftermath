@@ -17,6 +17,7 @@ const COMMANDS: Readonly<Record<DetectableAgent, string>> = {
   codex: "codex",
   gemini: "gemini",
   antigravity: "antigravity",
+  muse: "muse",
 };
 
 /** Where an app bundle may sit, besides the PATH (`~` is the owner's home). */

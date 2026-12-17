@@ -20,6 +20,7 @@
     "@aftermath/agent-antigravity": "workspace:*",
     "@aftermath/agent-claude": "workspace:*",
     "@aftermath/agent-codex": "workspace:*",
+    "@aftermath/agent-muse": "workspace:*",
     "@aftermath/agent-scripted": "workspace:*",
     "@aftermath/contracts": "workspace:*",
     "@better-auth/kysely-adapter": "1.7.29",

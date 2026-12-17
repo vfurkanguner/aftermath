@@ -6,8 +6,9 @@ import { AgentMark } from "./agent-mark";
 
 /*
  * Every agent shows its maker's real logo (UI v2 Settings › Accounts, design sync 2026-12-14):
- * Claude its own, Codex OpenAI's, and Google's agents (Antigravity, Gemini CLI) the Google AI
- * mark in its blue-to-violet gradient (ui.css `.logo-gemini`). Never a letter tile or a generic icon.
+ * Claude its own, Codex OpenAI's, Google's agents (Antigravity, Gemini CLI) the Google AI
+ * mark in its blue-to-violet gradient (ui.css `.logo-gemini`), and Muse Meta's mark.
+ * Never a letter tile or a generic icon.
  */
 
 /** The path of the Google AI mark (the design's `.logo-gemini`). */
@@ -21,6 +22,7 @@ test("each agent maps to its maker's logo", () => {
     codex: "openai",
     gemini: "gemini",
     antigravity: "antigravity",
+    muse: "meta",
   });
 });
 
@@ -51,4 +53,13 @@ test("Gemini CLI and Antigravity draw the same mark, each with its own gradient"
 
 test("the agent chip (picker, cards) shows the Google AI mark for Antigravity", () => {
   expect(pathOf(renderToStaticMarkup(<AgentMark kind="antigravity" />))).toBe(GOOGLE_AI_MARK);
+});
+
+test("Muse wears Meta's mark, never Claude's or a generic icon", () => {
+  expect(agentLogoId("muse")).toBe("meta");
+  for (const html of [renderToStaticMarkup(<AgentLogoMark agent="muse" size="md" />), renderToStaticMarkup(<AgentMark kind="muse" />)]) {
+    expect(html).toContain('data-brand-logo="meta"');
+    expect(html).not.toContain('data-brand-logo="claude"');
+    expect(html).not.toContain('data-icon="code"');
+  }
 });

@@ -105,6 +105,7 @@ export default defineConfig({
       "@aftermath/agent-codex",
       "@aftermath/agent-acp",
       "@aftermath/agent-antigravity",
+      "@aftermath/agent-muse",
       "@aftermath/agent-scripted",
       "@effect/sql-sqlite-node",
       // Pure JS: bundled, so the packaged app's runtime externals stay the four in

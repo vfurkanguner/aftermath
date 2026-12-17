@@ -44,7 +44,7 @@ export const longAgo = (iso: string, now: number): string => {
 };
 
 /** The agent's name as people say it (`Thread.agent` is an id). */
-const AGENT_NAME: Readonly<Record<Thread["agent"], string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+const AGENT_NAME: Readonly<Record<Thread["agent"], string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", muse: "Muse" };
 export const agentName = (agent: Thread["agent"]): string => AGENT_NAME[agent] ?? agent;
 
 /** A chat's status in words, as its row's icon says it. */
