@@ -11,7 +11,7 @@ import { expect, type Locator } from "@playwright/test";
 const UI_MS = 10_000;
 
 /** The logo each agent draws (`data-brand-logo`). */
-export const AGENT_BRAND_LOGO = { claude: "claude", codex: "openai", antigravity: "antigravity" } as const;
+export const AGENT_BRAND_LOGO = { claude: "claude", codex: "openai", antigravity: "antigravity", muse: "meta" } as const;
 
 /** The Google AI mark's path, as the design draws it (`.logo-gemini`). */
 export const GOOGLE_AI_MARK_PATH =
@@ -25,6 +25,7 @@ const KIND_BY_LABEL: Readonly<Record<string, keyof typeof AGENT_BRAND_LOGO>> = {
   Claude: "claude",
   Codex: "codex",
   Antigravity: "antigravity",
+  Muse: "muse",
 };
 
 /** The Antigravity logo inside `scope` is the Google AI mark, filled with its gradient in brand colours. */

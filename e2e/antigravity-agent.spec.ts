@@ -93,7 +93,7 @@ test("antigravity-picked-in-the-composer-runs-a-chat", async () => {
   await draft.getByTestId("composer-controls").getByTestId("agent-picker").click();
   const option = e.page.locator('[data-testid="agent-option"][data-agent="antigravity"]');
   await expect(option).toHaveText("Antigravity", { timeout: UI_MS });
-  await expect(e.page.locator('[data-testid="agent-option"]')).toHaveCount(3);
+  await expect(e.page.locator('[data-testid="agent-option"]')).toHaveCount(4);
   await option.hover();
   const models = e.page.locator('[data-testid="model-menu"][aria-label="Antigravity models"]');
   await expect(models).toBeVisible({ timeout: UI_MS });

@@ -69,7 +69,7 @@ test("codex-chat-runs-on-codex", async () => {
   test.setTimeout(TURN_MS * 3);
   const e = await setup();
   const agents = await rpcValue<{ id: string; label: string }[]>(e.page, "GetAgents", {});
-  expect(agents.map((a) => a.id)).toEqual(["claude", "codex", "antigravity"]);
+  expect(agents.map((a) => a.id)).toEqual(["claude", "codex", "antigravity", "muse"]);
   expect(agents.find((a) => a.id === "codex")?.label).toBe("Codex");
 
   const thread = await rpcValue<{ id: string; accountId: string }>(e.page, "CreateThread", {

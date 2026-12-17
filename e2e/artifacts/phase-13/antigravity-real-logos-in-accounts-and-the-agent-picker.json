@@ -1,0 +1,20 @@
+{
+  "themes": [
+    "graphite",
+    "onyx",
+    "charcoal",
+    "stone",
+    "midnight",
+    "ember",
+    "forest",
+    "daylight",
+    "mist",
+    "sage"
+  ],
+  "logos": {
+    "claude": "claude",
+    "codex": "openai",
+    "antigravity": "antigravity",
+    "muse": "meta"
+  }
+}

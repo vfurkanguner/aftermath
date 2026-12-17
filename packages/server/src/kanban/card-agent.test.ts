@@ -95,7 +95,7 @@ const withBoard = <A>(body: (board: BoardService["Service"], projectId: string) 
 };
 
 describe("a card's agent: Claude or Codex", () => {
-  test("the default Codex and Antigravity accounts are seeded beside Claude's", async () => {
+  test("the default Codex, Antigravity and Muse accounts are seeded beside Claude's", async () => {
     await withBoard(() =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -104,6 +104,7 @@ describe("a card's agent: Claude or Codex", () => {
           ["antigravity-default", "antigravity"],
           ["claude-default", "claude"],
           ["codex-default", "codex"],
+          ["muse-default", "muse"],
         ]);
       }),
     );

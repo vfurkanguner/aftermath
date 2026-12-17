@@ -10,7 +10,7 @@ export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 export const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0));
 
 /** Agents the app can run. */
-export const AgentId = Schema.Literals(["claude", "codex", "antigravity"]);
+export const AgentId = Schema.Literals(["claude", "codex", "antigravity", "muse"]);
 export type AgentId = typeof AgentId.Type;
 
 /**
@@ -49,6 +49,20 @@ export const CLAUDE_MODELS: ReadonlyArray<AgentModel> = [
   { id: "opus", label: "Opus (latest)" },
   { id: "sonnet", label: "Sonnet (latest)" },
   { id: "haiku", label: "Haiku (latest)" },
+];
+
+/**
+ * The Muse model picker, in order: the CLI's default, then Meta's Muse models as `muse acp`
+ * lists them in a session's `model` config option (newest first). The ACP adapter replaces this
+ * list with the session's own when it differs, so a model Meta adds later shows up on its own.
+ */
+export const MUSE_MODELS: ReadonlyArray<AgentModel> = [
+  { id: DEFAULT_MODEL_ID, label: "Default" },
+  { id: "muse-wonder-1.0", label: "Wonder 1.0" },
+  { id: "muse-ember-1.1", label: "Ember 1.1" },
+  { id: "muse-ember-1.0", label: "Ember 1.0" },
+  { id: "muse-spark-1.3", label: "Spark 1.3" },
+  { id: "muse-spark-1.2", label: "Spark 1.2" },
 ];
 
 /** Ids are `crypto.randomUUID()` strings; timestamps are ISO strings. */

@@ -45,8 +45,8 @@ export const planCopy = (kind: AccountKind | undefined): { readonly noData: stri
     : kind === "antigravity"
       ? { noData: ANTIGRAVITY_NO_DATA_REASON, notAPlan: ANTIGRAVITY_NOT_A_PLAN }
       : { noData: NO_DATA_REASON, notAPlan: NOT_A_PLAN };
-/** Plan cards' order: Claude's, then Codex's, then Antigravity's. */
-const KIND_ORDER: ReadonlyArray<AccountKind> = ["claude", "codex", "antigravity"];
+/** Plan cards' order: Claude's, then Codex's, Antigravity's, then Muse's. */
+const KIND_ORDER: ReadonlyArray<AccountKind> = ["claude", "codex", "antigravity", "muse"];
 const STATUS_WORD: Readonly<Record<RateLimitStatus["status"], string>> = {
   allowed: "Allowed",
   warning: "Warning",

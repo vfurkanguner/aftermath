@@ -29,6 +29,8 @@ const PATH_CLAUDE = "claude";
 const PATH_CODEX = "codex";
 /** Google's Antigravity CLI, found on PATH (Settings offers Google's own installer when missing). */
 const PATH_ANTIGRAVITY = "agy";
+/** Meta's Muse CLI, found on PATH. */
+const PATH_MUSE = "muse";
 
 export type AuthAction = "login" | "login-code" | "logout" | "status" | "install";
 
@@ -98,6 +100,8 @@ const cliFile = (kind: AccountKind, config: CliConfig): string | null => {
       return PATH_CODEX;
     case "antigravity":
       return PATH_ANTIGRAVITY;
+    case "muse":
+      return PATH_MUSE;
   }
 };
 

@@ -57,7 +57,7 @@ const STEPS_WITHOUT_WORKER = ["welcome", "workspace", "agents", "machines", "pro
 const ROWS_WITHOUT_WORKER = ["workspace", "agents", "machines", "project", "prefs", "phone"];
 const ROWS_WITH_WORKER = ["sign-in", "workspace", "agents", "machines", "project", "prefs", "phone"];
 /** The agents the Agents step looks for, in its order (`DETECTABLE_AGENTS`). */
-const AGENTS = ["claude", "codex", "gemini", "antigravity"];
+const AGENTS = ["claude", "codex", "gemini", "antigravity", "muse"];
 
 const tr = newTracker();
 let live: Instance[] = [];

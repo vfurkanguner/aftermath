@@ -105,6 +105,7 @@ export default defineConfig({
       "@aftermath/agent-codex",
       "@aftermath/agent-acp",
       "@aftermath/agent-antigravity",
+      "@aftermath/agent-muse",
       "@aftermath/agent-scripted",
       // AFT-546: the relay protocol (its Node service, `@aftermath/relay/node`, is not imported here).
       "@aftermath/relay",

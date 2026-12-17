@@ -15,7 +15,7 @@ export function AgentMark({
   kind,
   className,
 }: {
-  readonly kind: AccountKind | "codex" | "gemini" | "antigravity";
+  readonly kind: AccountKind | "gemini";
   readonly className?: string;
 }) {
   return (
