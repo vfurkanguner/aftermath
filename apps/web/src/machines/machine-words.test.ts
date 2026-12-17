@@ -29,6 +29,8 @@ describe("machine words", () => {
   it("the route chip names the route in use, or says it is not connected", () => {
     expect(routeText({ ...base, route: "direct" })).toBe("Direct · Noise");
     expect(routeText({ ...base, route: "tailnet" })).toBe("Tailscale");
+    // AFT-546: a Mac reached through its relay room.
+    expect(routeText({ ...base, route: "relay" })).toBe("Relayed · Noise");
     expect(routeText(base)).toBe("Not connected");
   });
 

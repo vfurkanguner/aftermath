@@ -169,7 +169,8 @@ export const provenConnection = async (o: {
     }
     if (proof.kind === "unreachable") continue;
     // The literal the proof reached keeps the route's kind (a MagicDNS name proves at a tailnet literal).
-    const proven: RemoteRoute = { kind: route.kind, address: proof.address, port: route.port };
+    // A relay route keeps its host id (the room); its "address" is the relay itself.
+    const proven: RemoteRoute = route.kind === "relay" ? route : { kind: route.kind, address: proof.address, port: route.port };
     try {
       const dialed = await dialDetached(o.dialer, proven);
       const socket = o.secure === undefined ? dialed : await o.secure(dialed);

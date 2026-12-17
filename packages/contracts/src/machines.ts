@@ -32,7 +32,8 @@ export type MachineState = typeof MachineState.Type;
 
 /**
  * How a machine is reached, in the order they are tried: `direct` (a public wss endpoint, Noise
- * inside: cloud hosts and own servers), `lan`, `tailnet`, `relay` (later: Macs without Tailscale).
+ * inside: cloud hosts and own servers), `lan`, `tailnet`, then `relay` (AFT-546: a Mac's relay
+ * object on the auth Worker, which forwards only Noise ciphertext; shown "Relayed").
  */
 export const MACHINE_ROUTES = ["direct", "lan", "tailnet", "relay"] as const;
 export const MachineRoute = Schema.Literals(MACHINE_ROUTES);
@@ -316,7 +317,7 @@ export const MACHINES_COPY = {
     unknown: "Not reached from here yet.",
     offline: "Reached before, not reachable now.",
   },
-  routes: { direct: "Direct · Noise", lan: "LAN", tailnet: "Tailscale", relay: "Relay" },
+  routes: { direct: "Direct · Noise", lan: "LAN", tailnet: "Tailscale", relay: "Relayed · Noise" },
   noRoute: "Not connected",
   problems: {
     "identity-changed": "Its identity changed",

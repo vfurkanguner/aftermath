@@ -24,6 +24,9 @@ else. Observability is off and the code never logs.
 | `GET /directory/macs` | The account's Macs refreshed in the last 30 days. Bearer access token. |
 | `PUT /directory/macs/<hostId>` | `{ "name", "noisePub", "routes": [...] }`. A host id belongs to the account that first wrote it; another account gets 403 until the row has gone 30 days unrefreshed. |
 | `DELETE /directory/macs/<hostId>` | Removes the account's own row (404 otherwise). |
+| `POST /relay/ticket` | `{ "hostId", "role": "host" \| "client" }`: a one-minute relay ticket and the relay `url`. `host`: the desktop app of the account that owns the Mac's row. `client`: that account, or one the Mac lists in its row's `relayAccess`. Anyone else: 403. |
+| `GET /relay/<hostId>` | The Mac's relay room (WebSocket): `?ticket=`, or the Mac's data socket `?sid=&key=`. A bad or missing ticket is refused here (401) before the Durable Object is touched. See "Relay". |
+| `GET /relay/<hostId>/stats` | The room's counters (relayed messages, bytes, admitted, refused) and presence (Mac online, devices paired and waiting). The Mac's owner only. |
 | `POST /push/devices` | iPhone app token only. `{ "token": "<APNs hex>", "hostIds": [...] }`: registers the phone's APNs device token under the account with the hosts it is paired to (a later call replaces them). |
 | `POST /push/devices/verify` | iPhone app token only. `{ "token", "code" }`: confirms the account's row with the one-time code the Worker pushed to the token (silent push, key `aftermath-push-challenge`, valid 10 minutes). Only confirmed rows can be pushed to. |
 | `DELETE /push/devices` | iPhone app token only. `{ "token" }`: removes the account's own row (404 otherwise). |
@@ -123,9 +126,12 @@ A provider whose values are missing is not offered (its button is not shown and 
 | `APNS_KEY_ID` | secret | That key's Key ID. |
 | `APNS_TEAM_ID` | secret | The Apple Developer Team ID the key belongs to. |
 | `APNS_TOPIC` | var, optional | The `apns-topic`; default `co.getaftermath.ios`. |
+| `RELAY_URL` | var, optional | Where devices reach relay rooms when the relay runs elsewhere (our own server, `infra/relay`). Unset: this Worker. |
 
 Bindings (in `wrangler.jsonc`): `DB` (D1), `EMAIL` (`send_email`), `EMAIL_IP_LIMITER`,
-`TOKEN_LIMITER`, `PUSH_ACCOUNT_LIMITER` and `PUSH_DEVICE_LIMITER` (Workers Rate Limiting).
+`TOKEN_LIMITER`, `PUSH_ACCOUNT_LIMITER`, `PUSH_DEVICE_LIMITER` and `RELAY_LIMITER` (Workers Rate
+Limiting), `RELAY` (the `RelayObject` Durable Object, SQLite-backed: its `migrations` entry creates
+the class on the first deploy).
 
 ## Google console
 
@@ -169,8 +175,28 @@ button; only that press uses the link (mail scanners that fetch links do not bur
 - Email links: 3 per address per 10 minutes (counted in `email_links`), and `EMAIL_IP_LIMITER`
   (5 per minute per client IP).
 - `/token` and `/revoke`: `TOKEN_LIMITER` (60 per minute per client IP).
+- `/relay/ticket`: `RELAY_LIMITER` (60 per minute per account; the desktop app also stops asking
+  for a host it was refused for a minute).
 
 Client IPs only go to the rate limiter; they are never stored. Tune the limits in `wrangler.jsonc`.
+
+## Relay
+
+Phones and other devices reach a host Mac from any network through its relay room: one Durable
+Object per Mac (`src/relay.ts`, hosting the shared protocol in `packages/relay`). The Mac keeps one
+hibernatable WebSocket open to it; a device opens another with its ticket; the room hands the Mac a
+one-time key, the Mac opens a data socket with it, and from then on the room forwards binary
+messages between the two. Those bytes are the apps' Noise IK channel: the relay holds no key and
+stores nothing but presence (the sockets' attachments) and its counters.
+
+- Cost: the WebSocket Hibernation API keeps an idle Mac's socket free of duration charges, and the
+  apps coalesce their writes over 40 ms (a Durable Object bills incoming messages, at 20:1).
+- Limits: 32 sessions per room, 128 KiB per message, 1 GiB each way per session; text on a data path,
+  binary before the room said ready, or a session past its cap is closed.
+- Own server: the same rooms run as a Node service (`infra/relay`); set `RELAY_URL` to move the
+  apps there. Tickets are still minted here.
+- e2e: `e2e/relay-local-worker.spec.ts` runs this Worker in workerd (`wrangler`'s
+  `unstable_startWorker`, local D1 and Durable Object) and connects through it.
 
 ## Cleanup
 

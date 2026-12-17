@@ -44,7 +44,7 @@ import { Cause, Context, Effect, Exit, Layer, Option, Queue, Stream } from "effe
 import { SqlClient } from "effect/sql";
 import WebSocket from "ws";
 import type { Sealer } from "../auth/sealed.js";
-import { DialError, type RemoteRoute, type RemoteDialerShape } from "./dialer.js";
+import { DialError, type RemoteRoute, type RemoteDialerShape, relayRouteOf } from "./dialer.js";
 import { initiate, NoiseRefused, noisePrologue } from "./noise-duplex.js";
 import { noisePubBytes, noiseStaticOf, signBinding, verifyHostBinding } from "./noise-keys.js";
 import { routeKindOf } from "./tailscale.js";
@@ -319,6 +319,12 @@ export interface LinkManagerConfig {
    * the link stays `reconnecting` until it is woken.
    */
   readonly mayDial?: ((hostId: string) => Promise<boolean>) | undefined;
+  /**
+   * AFT-546: whether the host's relay room is tried, after every other route (this Mac is signed
+   * in, so its dialer can get relay tickets). Read at each dial: signing in or out takes effect on
+   * the next one.
+   */
+  readonly relayFallback?: (() => boolean) | undefined;
 }
 
 const HTTP_OK = 200;
@@ -433,7 +439,8 @@ const makeLink = (
       clearTimeout(timer);
     }
     // Cloud 2: by kind (direct, LAN, Tailscale), a route that just failed behind the rest (failover).
-    return failover.order(control ? mergeRoutes(discovered, routes, learned) : mergeRoutes(routes, discovered, learned));
+    const relay = config.relayFallback?.() === true ? [relayRouteOf(row.hostId)] : [];
+    return failover.order(control ? mergeRoutes(discovered, routes, learned, relay) : mergeRoutes(routes, discovered, learned, relay));
   };
   /**
    * An address that now answers for another host was reassigned: no longer trusted (a failing proof
@@ -448,7 +455,8 @@ const makeLink = (
 
   const connect = async (control: boolean, secure: boolean) => {
     const rs = hostNoise;
-    const tried = await candidates(control);
+    // Nothing goes over the relay in plaintext: without Noise (registering the static) it is not tried.
+    const tried = (await candidates(control)).filter((r) => r.kind !== "relay" || (secure && rs !== undefined));
     const { socket, route, proven } = await provenConnection({
       dialer: config.dialer,
       routes: tried,
@@ -468,6 +476,8 @@ const makeLink = (
         throw e;
       },
     );
+    // The relay is not an address of the host: it is never stored with the last good ones.
+    if (route.kind === "relay") return { socket, route: proven };
     const regained = !trusted.has(routeKey(route));
     trusted.add(routeKey(route));
     trusted.add(routeKey(proven));

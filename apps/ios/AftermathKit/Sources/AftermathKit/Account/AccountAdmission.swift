@@ -98,8 +98,12 @@ public struct AccountAdmission: Sendable {
     let deviceKey: any DeviceKey
     let deviceName: String
 
-    public init(dialer: StreamDialer = TCPDialer(), statics: NoiseStatics, deviceKey: any DeviceKey, deviceName: String) {
+    /// AFT-546: with tickets (signed in), the Mac's relay room is tried after its own routes.
+    let relayTickets: RelayTickets?
+
+    public init(dialer: StreamDialer = TCPDialer(), statics: NoiseStatics, deviceKey: any DeviceKey, deviceName: String, relayTickets: RelayTickets? = nil) {
         self.dialer = dialer
+        self.relayTickets = relayTickets
         self.statics = statics
         self.deviceKey = deviceKey
         self.deviceName = deviceName
@@ -122,11 +126,13 @@ public struct AccountAdmission: Sendable {
         let payload = try request.payload()
 
         var refused = false
-        for route in mac.routes {
+        // The relay carries only this Noise handshake and what follows it: ciphertext.
+        let via: StreamDialer = relayTickets.map { RelayAwareDialer(base: dialer, hostId: mac.hostId, tickets: $0) } ?? dialer
+        for route in mac.routes + (relayTickets == nil ? [] : [RelayRoute.route]) {
             if Task.isCancelled { throw CancellationError() }
             guard let c = URLComponents(string: "http://\(route)"), let host = c.host, let port = c.port.flatMap(UInt16.init(exactly:)) else { continue }
             let tcp: ByteStream
-            do { tcp = try await dialer.connect(host: host, port: port, timeout: Self.connectTimeout) } catch { continue }
+            do { tcp = try await via.connect(host: host, port: port, timeout: Self.connectTimeout) } catch { continue }
             let reply: Data
             let started = Date()
             do {
@@ -147,7 +153,7 @@ public struct AccountAdmission: Sendable {
             }
             let paired = PairedHost(
                 hostId: mac.hostId, hostPub: "", hostName: mac.name, deviceId: answer.deviceId,
-                routes: mac.routes, lastGoodRoute: route, owner: answer.owner,
+                routes: mac.routes, lastGoodRoute: RelayRoute.isRelay(route) ? nil : route, owner: answer.owner,
                 hostNoisePub: mac.noisePub, account: account
             )
             return Admitted(host: paired, pushKey: pushKey)

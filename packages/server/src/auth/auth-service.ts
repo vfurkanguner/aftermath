@@ -207,6 +207,14 @@ export interface AuthServiceShape {
    * account's directory (its Macs, cloud hosts and servers). Undefined without a Worker token.
    */
   readonly machineHostToken: (hostId: string, nonce: string) => Effect.Effect<string | undefined>;
+  /**
+   * AFT-546: a one-minute relay ticket for `hostId`'s room and the relay origin to use it on
+   * (`/relay/ticket`); undefined without a Worker token, or when the Worker refused (not this
+   * account's Mac, not listed by it).
+   */
+  readonly relayTicket?: (hostId: string, role: "host" | "client") => Promise<{ readonly ticket: string; readonly url: string } | undefined>;
+  /** AFT-546: whether this Mac holds a Worker token now (the relay is tried only then). */
+  readonly accountConnected?: () => boolean;
   readonly directoryMachines: Effect.Effect<readonly DirectoryRow[] | undefined>;
   /** Cloud 3: the control plane's view of the account's cloud hosts (never dials one). */
   readonly cloudHosts: Effect.Effect<readonly CloudHostRow[] | undefined>;
@@ -1065,6 +1073,8 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         directoryChanged: () => void syncDirectory(false),
         machineHostToken: (hostId, nonce) =>
           Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.hostToken(hostId, nonce))),
+        relayTicket: (hostId, role) => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.relayTicket(hostId, role)),
+        accountConnected: () => worker !== undefined && tokens?.get() != null,
         directoryMachines: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.listMachines())),
         cloudHosts: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.listCloudHosts())),
         sharedBoards: (remote) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.sharedBoards(remote))),

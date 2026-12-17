@@ -68,14 +68,21 @@ public struct NoiseSetup: Sendable {
     /// The transport for one host's sessions (`NoiseHostTransport` over TCP in the app).
     public let makeTransport: @Sendable (_ hostId: String, _ s: Curve25519.KeyAgreement.PrivateKey, _ rs: Data) -> HostTransport
 
-    public init(statics: NoiseStatics, makeTransport: @escaping @Sendable (_ hostId: String, _ s: Curve25519.KeyAgreement.PrivateKey, _ rs: Data) -> HostTransport) {
+    /// AFT-546: whether the host's relay room is dialed after every other route (signed in).
+    public let relay: Bool
+
+    public init(statics: NoiseStatics, relay: Bool = false, makeTransport: @escaping @Sendable (_ hostId: String, _ s: Curve25519.KeyAgreement.PrivateKey, _ rs: Data) -> HostTransport) {
         self.statics = statics
+        self.relay = relay
         self.makeTransport = makeTransport
     }
 
-    /// The app's: Noise over TCP.
-    public static func tcp(statics: NoiseStatics, dialer: StreamDialer = TCPDialer()) -> NoiseSetup {
-        NoiseSetup(statics: statics) { NoiseHostTransport(dialer: dialer, hostId: $0, s: $1, rs: $2) }
+    /// The app's: Noise over TCP and, with `relayTickets` (signed in), over the host's relay room.
+    public static func tcp(statics: NoiseStatics, dialer: StreamDialer = TCPDialer(), relayTickets: RelayTickets? = nil) -> NoiseSetup {
+        NoiseSetup(statics: statics, relay: relayTickets != nil) { hostId, s, rs in
+            let d: StreamDialer = relayTickets.map { RelayAwareDialer(base: dialer, hostId: hostId, tickets: $0) } ?? dialer
+            return NoiseHostTransport(dialer: d, hostId: hostId, s: s, rs: rs)
+        }
     }
 
     /// The transport for `host` once it registered (its static and ours known); nil before.

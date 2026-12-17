@@ -319,11 +319,13 @@ public actor HostConnection {
     /// unpaired answer ends the attempt at once (another route would say the same).
     func dialAny() async throws -> (RpcClient, String) {
         var last: Error = HostError.unreachable("No address for \(host.hostName)")
-        for route in host.dialOrder {
+        // AFT-546: the host's relay room after every route of its own (LAN and Tailscale first).
+        let relay = noise?.relay == true && host.hostNoisePub != nil ? [RelayRoute.route] : []
+        for route in host.dialOrder.filter({ !RelayRoute.isRelay($0) }) + relay {
             if Task.isCancelled { throw CancellationError() }
             do {
                 let client = try await dial(route)
-                if host.lastGoodRoute != route {
+                if host.lastGoodRoute != route, !RelayRoute.isRelay(route) {
                     host.lastGoodRoute = route
                     onHostChange?(host)
                 }
@@ -344,6 +346,13 @@ public actor HostConnection {
         if host.viaAccount { return try await dialAccountHost(route) }
         guard let noise else { return try await dial(route, over: transport) }
         let fresh = host.hostNoisePub == nil
+        // Nothing crosses the relay in plaintext: no registration there, and no retry that would register.
+        if RelayRoute.isRelay(route) {
+            guard !fresh else { throw HostError.unreachable("\(host.hostName) isn't reachable away from its network yet") }
+            do { return try await dial(route, over: try secureTransport(noise)) } catch is NoiseRefused {
+                throw HostError.unreachable("\(host.hostName) refused the encrypted connection")
+            }
+        }
         if fresh { try await register(route, noise) }
         do {
             return try await dial(route, over: try secureTransport(noise))

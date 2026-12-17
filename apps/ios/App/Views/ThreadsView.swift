@@ -160,6 +160,7 @@ extension HostModel {
     var pickerNote: String {
         switch routeKind {
         case .tailnet: return "Connected over Tailscale"
+        case .relay: return "Connected through the relay"
         case .some: return "Connected on this network"
         case nil: return stateBadge
         }
