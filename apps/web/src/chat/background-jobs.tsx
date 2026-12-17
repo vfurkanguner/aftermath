@@ -34,7 +34,7 @@ export function BackgroundJobs({ threadId, jobs }: { threadId: string; jobs: Rea
           key={job.id}
           data-testid="background-job"
           data-kind={job.kind}
-          className="flex h-8 shrink-0 items-center gap-2 pr-1.5 pl-4 text-[12px]"
+          className="flex h-8 shrink-0 items-center gap-2 pr-1.5 pl-4 text-ui-sm"
         >
           <span aria-hidden="true" className="size-1.5 shrink-0 animate-pulse rounded-full bg-link" />
           <span className="shrink-0 font-medium text-text">{KIND_COPY[job.kind]}</span>
@@ -48,7 +48,7 @@ export function BackgroundJobs({ threadId, jobs }: { threadId: string; jobs: Rea
               variant="ghost"
               size="sm"
               data-testid="background-job-stop"
-              className="h-6 shrink-0 px-2 text-[12px] text-text"
+              className="h-6 shrink-0 px-2 text-ui-sm text-text"
               onClick={() => void stopBackgroundJob(threadId, job.id)}
             >
               Stop
