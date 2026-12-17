@@ -33,7 +33,7 @@ import { slugify } from "../kanban/slug.js";
  * Worktree chats (phase 10 T12, rulings 11.6.19–11.6.21): a free chat whose first send makes its
  * own worktree with phase 6's engine and nothing else (the same `requireProjectGitDir` /
  * `repoFacts` / `ensureExcluded` / `pickSlug` / `createWorktree` calls, slug `chat-<slug>`,
- * branch `aftermath/<slug>`, folder `<root>/.aftermath/worktrees/<slug>`), under the board
+ * branch `aftermath/<slug>`, folder `cardWorktreePath(root, slug)`, outside the project since AFT-584), under the board
  * engine's project lock and git lock (so a card start and a chat create never race for a slug).
  * The worktree is made before the thread; the thread's insert binds it in one transaction; a
  * failed insert rolls the fresh worktree and its branch back. A root chat never reaches this

@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
+import { cardWorktreeInCommand } from "../git/worktree-location.js";
 
 /*
  * Hotfix (2026-12-09): the board-test harness's own unit tests started fake e2e suites
@@ -15,7 +16,8 @@ import { existsSync } from "node:fs";
  *   - a harness fake suite, `<node> <dir>/whole-suite-XXXXXX/suite.cjs --output …`: its dir is gone;
  *   - an e2e temp dir `<tmp>/ae2e-…` (the main-check checkout): the dir is gone;
  *   - a test run's output dir `<worktree>/.aftermath/e2e/<run>`: the dir is gone;
- *   - a card worktree `<root>/.aftermath/worktrees/<slug>`: the worktree is gone, or it is one of
+ *   - a card worktree (AFT-584: `<dataDir>-worktrees/<project key>/<slug>`, `cardWorktreeInCommand`;
+ *     before it `<root>/.aftermath/worktrees/<slug>`): the worktree is gone, or it is one of
  *     THIS server's card worktrees (its own database) and no live run of this server uses it.
  *     A worktree this server does not know (another Aftermath's, an e2e instance's) is never
  *     judged idle here: only its owner knows its runs (review round 3).
@@ -37,7 +39,7 @@ const FAKE_SUITE = /^\S*node\S*\s+(\/\S*\/whole-suite-[A-Za-z0-9]{6})\/suite\.cj
 const AE2E_DIR = /(?:^|[\s='"])(\/\S*?\/ae2e-[A-Za-z0-9-]+)(?=\/|\s|$|['"])/;
 /** Group 1: a test run's output dir. */
 const RUN_OUTPUT_DIR = /(?:^|[\s='"])(\/\S*?\/\.aftermath\/e2e\/[A-Za-z0-9._-]+)(?=\/|\s|$|['"])/;
-/** Group 1: a card worktree. */
+/** Group 1: a card worktree at the legacy, in-project location (AFT-584: not yet moved). */
 const CARD_WORKTREE = /(?:^|[\s='"])(\/\S*?\/\.aftermath\/worktrees\/[A-Za-z0-9._-]+)(?=\/|\s|$|['"])/;
 
 export interface CommandRow {
@@ -84,9 +86,9 @@ export const leftoverReason = (command: string, world: SweepWorld): string | nul
   if (temp !== null && !world.dirExists(temp[1] as string)) return "e2e-temp";
   const out = RUN_OUTPUT_DIR.exec(command);
   if (out !== null && !world.dirExists(out[1] as string)) return "run-output";
-  const tree = CARD_WORKTREE.exec(command);
-  if (tree !== null) {
-    const dir = tree[1] as string;
+  const tree = CARD_WORKTREE.exec(command)?.[1] ?? cardWorktreeInCommand(command);
+  if (tree !== null && tree !== undefined) {
+    const dir = tree;
     if (!world.dirExists(dir)) return "worktree-gone";
     const own = world.worktrees;
     if (own !== null && own.known.has(dir) && !own.live.has(dir)) return "worktree-idle";

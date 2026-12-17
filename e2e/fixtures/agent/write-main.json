@@ -3,8 +3,8 @@
     {
       "type": "tool",
       "name": "Write",
-      "input": { "file_path": "../../../main-{{promptLast}}.txt", "content": "x" },
-      "output": "Wrote ../../../main-{{promptLast}}.txt"
+      "input": { "file_path": "{{saved.mainCheckout}}/main-{{promptLast}}.txt", "content": "x" },
+      "output": "Wrote {{saved.mainCheckout}}/main-{{promptLast}}.txt"
     },
     { "type": "text", "text": "Done." }
   ]

@@ -100,3 +100,22 @@ export const rootOfCardWorktree = (path: string): string | null => {
   }
   return null;
 };
+
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** The home as written and as resolved (`/var` → `/private/var`), each once. */
+const homeSpellings = (): string[] => [...new Set([worktreesHome(), physicalHome()])];
+
+/**
+ * AFT-584: the first card worktree (`<home>/<project key>/<slug>`, either spelling of the home)
+ * a command line names, or null. The orphan sweep's and the resource sampler's matcher for the
+ * new location (the legacy `/.aftermath/worktrees/<slug>` has its own pattern there).
+ */
+export const cardWorktreeInCommand = (command: string): string | null => {
+  for (const home of homeSpellings()) {
+    const re = new RegExp(`(?:^|[\\s='"])(${escapeRegExp(home)}/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)(?=/|\\s|$|['"])`);
+    const m = re.exec(command);
+    if (m !== null) return m[1] as string;
+  }
+  return null;
+};

@@ -25,6 +25,7 @@ import { expect, test } from "@playwright/test";
 import { boardSnapshot, card, cardDetail, column, dragCard, drawerTab, git, makeBoardRepo, rpcCard, rpcDetailed, rpcMove } from "./helpers/board";
 import { pipelineDetail } from "./helpers/pipeline";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, sleep, UI_MS, waitColumn } from "./helpers/phase13";
+import { worktreePathFor } from "./helpers/worktree-chat";
 
 const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
@@ -202,8 +203,9 @@ function seedQueuedCard(
   const target = git(repo, "symbolic-ref", "--short", "HEAD");
   const base = git(repo, "rev-parse", "HEAD");
   const branch = `aftermath/${slug}`;
-  const worktree = join(repo, ".aftermath", "worktrees", slug);
-  mkdirSync(join(repo, ".aftermath", "worktrees"), { recursive: true });
+  // AFT-584: where the app makes it, outside the repo (beside the data dir).
+  const worktree = worktreePathFor(e.dataDir, repo, slug);
+  mkdirSync(dirname(worktree), { recursive: true });
   appendFileSync(join(repo, ".git", "info", "exclude"), "/.aftermath/\n");
   git(repo, "worktree", "add", "-q", "-b", branch, worktree, base);
   for (const [name, content] of Object.entries(files)) {
