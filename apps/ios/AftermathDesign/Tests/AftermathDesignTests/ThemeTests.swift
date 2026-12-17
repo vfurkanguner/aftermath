@@ -10,13 +10,13 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(Theme.Radius.all, [8, 12, 16, 22], "Calm radius sm/md/lg/xl")
         XCTAssertEqual([Theme.Radius.field, Theme.Radius.sheet], [14, 28])
         XCTAssertEqual([Theme.Size.buttonLarge, Theme.Size.buttonSmall], [50, 36], "pill buttons")
-        XCTAssertEqual([Theme.Size.tabBar, Theme.Size.tabBarSideInset, Theme.Size.tabBarBottomInset], [52, 40, 28], "the floating tab bar: height, side and bottom insets")
+        XCTAssertEqual([Theme.Size.tabBar, Theme.Size.tabBarSideInset, Theme.Size.tabBarBottomInset], [58, 40, 28], "the floating tab bar: height, side and bottom insets")
         XCTAssertEqual([Theme.Motion.fast, Theme.Motion.base, Theme.Motion.slow], [0.12, 0.18, 0.24])
         XCTAssertLessThanOrEqual(Theme.Motion.splash, 1.2, "the splash lasts at most 1.2 s")
     }
 
     func testIconSizesAreTheTokens() {
-        XCTAssertEqual(IconSize.allCases.map(\.rawValue), [16, 20, 24, 48])
+        XCTAssertEqual(IconSize.allCases.map(\.rawValue), [16, 20, 24, 30, 48])
     }
 
     func testReduceMotionTurnsAnimationOff() {
@@ -27,27 +27,30 @@ final class ThemeTests: XCTestCase {
     /// The Calm token table (spec 2026-12-16-ios-calm-redesign), dark then light.
     func testColoursAreTheCalmTokens() {
         let rows: [(String, KeyPath<Palette, RGB>, UInt32, UInt32)] = [
-            ("canvas", \.bg, 0x0A0A0A, 0xFFFFFF),
-            ("subtle", \.subtle, 0x141414, 0xF5F5F7),
-            ("elevated", \.elevated, 0x1C1C1E, 0xFFFFFF),
-            ("hover", \.hover, 0x232325, 0xF0F0F2),
-            ("active", \.active, 0x2C2C2E, 0xE8E8EB),
-            ("pressed", \.pressed, 0x3A3A3C, 0xDCDCE0),
-            ("text", \.text, 0xF5F5F7, 0x0A0A0A),
-            ("text secondary", \.textSecondary, 0xAEAEB2, 0x55555A),
-            ("text tertiary", \.textTertiary, 0x98989D, 0x66666B),
-            ("icon muted", \.iconMuted, 0x6E6E73, 0x86868B),
-            ("primary", \.tint, 0xF5F5F7, 0x0A0A0A),
-            ("on primary", \.onTint, 0x0A0A0A, 0xFFFFFF),
+            ("canvas", \.bg, 0x000000, 0xFFFFFF),
+            ("subtle", \.subtle, 0x0B0B0B, 0xF5F5F7),
+            ("elevated", \.elevated, 0x111111, 0xFFFFFF),
+            ("hover", \.hover, 0x191919, 0xF0F0F2),
+            ("active", \.active, 0x222222, 0xE8E8EB),
+            ("pressed", \.pressed, 0x2C2C2C, 0xDCDCE0),
+            ("text", \.text, 0xFAFAFA, 0x0A0A0A),
+            ("text secondary", \.textSecondary, 0xA8A8A8, 0x55555A),
+            ("text tertiary", \.textTertiary, 0x8A8A8A, 0x66666B),
+            ("icon muted", \.iconMuted, 0x666666, 0x86868B),
+            ("primary", \.tint, 0xFAFAFA, 0x0A0A0A),
+            ("on primary", \.onTint, 0x000000, 0xFFFFFF),
             ("link", \.link, 0x409CFF, 0x0066CC),
-            ("warning solid", \.warningSolid, 0xFACC15, 0xFFB800),
-            ("on warning solid", \.onWarningSolid, 0x0A0A0A, 0x0A0A0A),
+            // No yellow: "needs you" is the neutral hover pill with primary text.
+            ("needs-you fill", \.warningSolid, 0x191919, 0xF0F0F2),
+            ("on needs-you fill", \.onWarningSolid, 0xFAFAFA, 0x0A0A0A),
         ]
         for (role, key, dark, light) in rows {
             XCTAssertEqual(Palette.graphite[keyPath: key], RGB(hex: dark), "dark \(role)")
             XCTAssertEqual(Palette.daylight[keyPath: key], RGB(hex: light), "light \(role)")
         }
-        XCTAssertEqual(Palette.graphite.hairline, RGB(hex: 0xFFFFFF, alpha: 0.08), "hairline: white 8%")
+        XCTAssertEqual(Palette.graphite.hairline, RGB(hex: 0xFFFFFF, alpha: 0.07), "hairline: white 7%")
+        XCTAssertEqual(Palette.graphite.hairlineStrong, RGB(hex: 0xFFFFFF, alpha: 0.14), "strong: white 14%")
+        XCTAssertEqual(Palette.carbon, Palette.graphite, "Carbon is Calm dark")
         XCTAssertEqual(Palette.daylight.hairline, RGB(hex: 0x000000, alpha: 0.08), "hairline: black 8%")
         XCTAssertEqual(Palette.graphite.status(.success).fg, RGB(hex: 0x4ADE80))
         XCTAssertEqual(Palette.daylight.status(.success).fg, RGB(hex: 0x12703A))
@@ -83,6 +86,39 @@ final class ThemeTests: XCTestCase {
             // Non-text: the switch's off track against the list it sits on, the on knob on its track.
             XCTAssertGreaterThanOrEqual(p.onTint.contrast(p.tint), 3, "\(name) knob on the switch")
             XCTAssertGreaterThanOrEqual(p.iconMuted.contrast(p.bg), 3, "\(name) inactive icon on the canvas")
+        }
+    }
+
+    /// No yellow anywhere (Calm v2): "needs you" (the warning tone) is the primary text on the
+    /// neutral fill, and no status ink is a yellow.
+    func testNoYellow() {
+        for (name, p) in palettes {
+            XCTAssertEqual(p.status(.warning).fg, p.text, "\(name) needs-you ink is the primary text")
+            XCTAssertEqual(p.status(.warning).bg, p.hover, "\(name) needs-you fill is hover")
+            XCTAssertEqual(p.status(.warning).border, p.hairlineStrong, "\(name) needs-you edge")
+            for tone in StatusTone.allCases {
+                let c = p.status(tone).fg
+                let yellow = c.r > 0.6 && c.g > 0.5 && c.b < 0.35
+                XCTAssertFalse(yellow, "\(name) \(tone) is yellow")
+            }
+        }
+    }
+
+    /// Glass and raised surfaces are neutral: no hue in any chrome colour (r = g = b).
+    func testChromeIsNeutral() {
+        for (name, p) in palettes {
+            let c = p.chrome
+            for (role, rgb) in [("glass", c.glassTint), ("raised top", c.raisedTop), ("raised bottom", c.raisedBottom), ("sheen top", c.sheenTop), ("sheen bottom", c.sheenBottom), ("pool", c.pool), ("ill hi", c.illHi)] {
+                XCTAssertEqual(rgb.r, rgb.g, accuracy: 1e-9, "\(name) \(role)")
+                XCTAssertEqual(rgb.g, rgb.b, accuracy: 1e-9, "\(name) \(role)")
+            }
+        }
+        XCTAssertEqual(Palette.carbon.chrome.raisedTop, RGB(hex: 0x171717))
+        XCTAssertEqual(Palette.carbon.chrome.raisedBottom, RGB(hex: 0x101010))
+        XCTAssertEqual(Palette.carbon.chrome.sheenBottom, RGB(hex: 0xDCDCDC))
+        // Text on a sheen pill reads.
+        for (name, p) in palettes {
+            XCTAssertGreaterThanOrEqual(p.onTint.contrast(p.chrome.sheenBottom), 4.5, "\(name) label on the sheen's dark end")
         }
     }
 

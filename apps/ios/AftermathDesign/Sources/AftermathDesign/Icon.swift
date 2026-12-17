@@ -143,11 +143,13 @@ public enum IconName: String, CaseIterable, Sendable {
 }
 
 /// The icon sizes (points): `sm` 16 inline with meta, `md` 20 the default, `lg` 24 in toolbars and
-/// buttons, `illustration` for an empty state. Scaled with Dynamic Type.
+/// buttons, `tab` 30 the icon-only tab bar (Calm v2), `illustration` for an empty state. Scaled
+/// with Dynamic Type.
 public enum IconSize: CGFloat, CaseIterable, Sendable {
     case sm = 16
     case md = 20
     case lg = 24
+    case tab = 30
     case illustration = 48
 }
 
