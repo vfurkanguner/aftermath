@@ -31,13 +31,37 @@ export interface RateLimit {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
+/** A Durable Object namespace (`durable_objects.bindings`): only what the relay uses. */
+export interface DurableObjectNamespace {
+  idFromName(name: string): unknown;
+  get(id: unknown): { fetch(request: Request): Promise<Response> };
+}
+
 export interface Env {
   DB: D1Database;
+  /** AFT-546: one relay room (`RelayObject`) per host Mac. Absent: the relay routes answer 503. */
+  RELAY?: DurableObjectNamespace;
+  /** Relay tickets minted per account (wrangler.jsonc `ratelimits`). */
+  RELAY_LIMITER?: RateLimit;
+  /** Where devices reach relay rooms when the relay runs elsewhere (our own server); unset: this Worker. */
+  RELAY_URL?: string;
   EMAIL?: SendEmail;
   /** Email links started per client IP (wrangler.jsonc `ratelimits`). */
   EMAIL_IP_LIMITER?: RateLimit;
   /** `/token` and `/revoke` calls per client IP. */
   TOKEN_LIMITER?: RateLimit;
+  /** Pushes sent and devices registered, per account (`/push/*`). */
+  PUSH_ACCOUNT_LIMITER?: RateLimit;
+  /** Pushes sent, per device token. */
+  PUSH_DEVICE_LIMITER?: RateLimit;
+  /** The APNs key's `.p8` text (secret): set, Macs signed in to an account push through `/push/send`. */
+  APNS_PRIVATE_KEY?: string;
+  /** That key's Key ID (secret). */
+  APNS_KEY_ID?: string;
+  /** The Apple Developer Team ID the APNs key belongs to (secret). */
+  APNS_TEAM_ID?: string;
+  /** The `apns-topic` (the iOS app's bundle id); default `co.getaftermath.ios`. */
+  APNS_TOPIC?: string;
   /** The P-256 private JWK that signs every token (secret). */
   SIGNING_KEY?: string;
   /** During a rotation: the previous key's public JWK, still listed in `/jwks` (var or secret). */

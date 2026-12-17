@@ -15,12 +15,20 @@ struct ComposerBar: View {
 
     var summary: ThreadSummary? { host.thread(model.threadId) }
 
+    /// AFT-539: the desktop composer's suggested next message (`composerSuggestion`), offered while
+    /// the input is empty; the owner's first keystroke hides it.
+    var suggestion: String? {
+        guard model.draft.isEmpty else { return nil }
+        let running = model.turnRunning || summary?.status == .running
+        return model.view.composerSuggestion(enabled: host.suggestNext, running: running)
+    }
+
     var body: some View {
         @Bindable var model = model
         let queues = model.queues(summary)
         ComposerBarShell {
             if !host.isConnected {
-                StatusBadge(text: host.stateText, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting)
+                StatusBadge(text: host.stateText, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting, quiet: true)
                     .frame(maxWidth: .infinity)
             }
             if let error = model.actionError {
@@ -38,6 +46,12 @@ struct ComposerBar: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("composer-queued")
             }
+            if let suggestion {
+                SuggestionChip(text: suggestion) {
+                    model.draft = suggestion
+                    focused = true
+                }
+            }
         } field: {
             ComposerField(placeholder: queues ? "Queue a message" : "Message", text: $model.draft, focused: $focused)
                 .accessibilityIdentifier("composer-input")
@@ -53,6 +67,35 @@ struct ComposerBar: View {
             .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.sending || !host.isConnected)
             .accessibilityIdentifier("composer-send")
         }
+    }
+}
+
+/// The suggested next message (AFT-539) as a tappable chip over the input: the AI glyph and the
+/// words, at most two lines. A tap fills the input; nothing is sent.
+struct SuggestionChip: View {
+    let text: String
+    let fill: () -> Void
+
+    var body: some View {
+        Button(action: fill) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s1_5) {
+                Icon(.ai, size: .sm).foregroundStyle(Theme.textSecondary)
+                Text(text)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+            .font(Theme.Typeface.base.weight(.medium))
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, Theme.Space.s3)
+            .padding(.vertical, Theme.Space.s2)
+            .frame(minHeight: Theme.Size.touch)
+            .background(Theme.hover, in: RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Suggested: \(text)")
+        .accessibilityHint("Puts it in the message field")
+        .accessibilityIdentifier("composer-suggestion")
     }
 }
 

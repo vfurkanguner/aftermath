@@ -33,6 +33,11 @@ final class PairFlow: Identifiable {
 
     var hostName: String { link?.hostName ?? "your Mac" }
 
+    #if DEBUG
+    /// The UI tests' design snapshots: this flow shown on `phase`, without pairing anything.
+    func showForSnapshot(_ phase: Phase) { self.phase = phase }
+    #endif
+
     /// A scanned or opened link's text.
     func use(_ text: String) {
         guard phase == .scan || isFailed else { return }

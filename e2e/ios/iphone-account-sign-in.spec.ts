@@ -71,6 +71,12 @@ test("iphone-account-kit-swift-tests", async () => {
       "MacListTests testParsesTheDirectoryAndSkipsUnusableRows",
       "MacListTests testEntriesMarkMacsAlreadyOnThisPhoneNewestFirst",
       "AccountServiceTests testMacListRetriesOnceWithAFreshToken",
+      // push through the auth Worker (AFT-552): register, prove the token with the silent push's
+      // code, and take it off the account on sign-out
+      "AccountServiceTests testPushRegistrationSendsTheHexTokenAndPairedHostsToTheWorker",
+      "AccountServiceTests testPushConfirmationPostsTheSilentPushCodeAndRetriesOnceWithAFreshToken",
+      "AccountServiceTests testSignOutRemovesThePushTokenFromTheAccountBeforeRevoking",
+      "AccountServiceTests testOnlyAWellFormedChallengeCodeIsRead",
       // admission over Noise
       "AdmissionTests testRequestCarriesTheTokenAndKeys",
       "AdmissionTests testAdmitsOverNoisePinnedToTheDirectoryKey",

@@ -206,8 +206,7 @@ final class PhoneFlows: XCTestCase {
         XCTAssertTrue(chip.label.contains(try Rig.env("AFTERMATH_E2E_PDF_SIZE")), "the chip shows its size: \(chip.label)")
         attach("attach-file-chip")
 
-        input.tap()
-        input.typeText(try Rig.env("AFTERMATH_E2E_ATTACH_TEXT"))
+        try typeSettled(try Rig.env("AFTERMATH_E2E_ATTACH_TEXT"), into: input)
         element("new-chat-send").tap()
 
         XCTAssertTrue(element("thread-screen").waitForExistence(timeout: uiWait), "the new thread opens")
@@ -343,6 +342,90 @@ final class PhoneFlows: XCTestCase {
         try await rig.say("done")
     }
 
+    /// The Calm redesign's onboarding, pairing and Settings screens (card 7) in light and in dark, for
+    /// the review beside their design PNGs. Each screen is a fresh launch with the Debug-only
+    /// `-AftermathTestAppearance <scheme>` (the simulator's own appearance switch was seen not to
+    /// reach the screen): each setup step (`-AftermathTestOnboardingStep`), each Add a Mac step
+    /// (`-AftermathTestPairPhase`, a stand-in flow that pairs nothing), and the Unpair confirmation,
+    /// cancelled.
+    func testCalmSetupSnapshots() async throws {
+        let hostId = try Rig.env("AFTERMATH_E2E_HOST_ID")
+        let base = app.launchArguments
+        let screens: [(name: String, args: [String], ready: String)] = [
+            // The splash, held once the mark is drawn (it is hidden from accessibility: the tab
+            // bar under it says the app is up).
+            ("splash", ["-AftermathTestHoldSplash", "YES"], "tab-chats"),
+            ("setup-welcome", ["-AftermathTestOnboardingStep", "welcome"], "onboarding-start"),
+            ("setup-sign-in", ["-AftermathTestOnboardingStep", "signIn"], "signin-qr"),
+            ("setup-no-answer", ["-AftermathTestOnboardingStep", "noAnswer"], "no-answer-retry"),
+            ("setup-notifications", ["-AftermathTestOnboardingStep", "notifications"], "notifications-allow"),
+            ("pair-scan", ["-AftermathTestPairPhase", "scan"], "pair-link-field"),
+            ("pair-code", ["-AftermathTestPairPhase", "code"], "codes-match"),
+            ("pair-wait", ["-AftermathTestPairPhase", "wait"], "approve-on-host"),
+            ("pair-done", ["-AftermathTestPairPhase", "done"], "paired"),
+        ]
+        for scheme in ["light", "dark"] {
+            let forced = ["-AftermathTestAppearance", scheme]
+            for (screen, args, ready) in screens {
+                app.terminate()
+                app.launchArguments = base + forced + args
+                app.launch()
+                XCTAssertTrue(element(ready).waitForExistence(timeout: uiWait), "\(screen) opens")
+                // Past the splash and the cover's or sheet's slide.
+                try await Task.sleep(for: .seconds(2))
+                if screen == "setup-sign-in" && scheme == "light" { try await checkSignInButtons() }
+                try await shot("\(screen)-\(scheme)")
+            }
+
+            // Settings → Unpair → its confirmation, cancelled.
+            app.terminate()
+            app.launchArguments = base + forced
+            app.launch()
+            openSettings()
+            let unpair = element("settings-unpair-\(hostId)")
+            XCTAssertTrue(unpair.waitForExistence(timeout: uiWait), "Settings offers Unpair")
+            unpair.tap()
+            let asks = text(containing: "Unpair this iPhone from")
+            XCTAssertTrue(asks.waitForExistence(timeout: uiWait), "Unpair asks first")
+            try await Task.sleep(for: .seconds(1))
+            try await shot("unpair-\(scheme)")
+            let cancel = app.buttons["Cancel"]
+            if cancel.exists {
+                cancel.tap()
+            } else {
+                // A popover-style dialog has no Cancel: a tap outside it closes it.
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+            }
+            XCTAssertTrue(waitGone(asks, timeout: uiWait), "the confirmation closes without unpairing")
+            XCTAssertTrue(unpair.exists, "the Mac is still paired")
+        }
+        app.terminate()
+        app.launchArguments = base
+        try await rig.say("done")
+    }
+
+    /// The sign-in step's provider buttons after the Calm restyle (a custom button style): each one
+    /// shown is still an enabled, hittable button under its identifier, at least 52 pt tall, and
+    /// "Pair with a QR code instead" stays. Which ones show depends on the account Worker's offer:
+    /// the phone tells the spec the list.
+    private func checkSignInButtons() async throws {
+        var shown: [String] = []
+        for provider in ["apple", "google", "email"] {
+            let button = app.buttons["signin-\(provider)"]
+            guard button.exists else { continue }
+            shown.append(provider)
+            XCTAssertTrue(button.isEnabled && button.isHittable, "signin-\(provider) is a button you can tap")
+            XCTAssertGreaterThanOrEqual(button.frame.height, 52, "signin-\(provider) is 52 pt tall")
+        }
+        XCTAssertTrue(element("signin-qr").exists, "the QR pairing stays on the sign-in step")
+        // Kept in the result bundle, not said to the rig: the spec waits on the shots in order, and
+        // an extra key it hasn't read makes the rig refuse the next one (404).
+        let note = XCTAttachment(string: shown.isEmpty ? "none: QR only" : shown.joined(separator: ","))
+        note.name = "signin-providers"
+        note.lifetime = .keepAlways
+        add(note)
+    }
+
     /// Calm redesign 5: a waiting tool approval, question and plan, each shot in light and dark,
     /// then answered here: Deny, an answer to each question then Send, Start with Ask.
     func testApprovalSnapshots() async throws {
@@ -469,6 +552,62 @@ final class PhoneFlows: XCTestCase {
         try await rig.say("done")
     }
 
+    /// AFT-539: a finished turn's suggested next message as a chip over the input, shot in light and
+    /// dark; a tap fills the input and sends nothing; a keystroke hides it; Settings › Chat's
+    /// "Suggest next message" turned off on the Mac hides it.
+    func testSuggestionChip() async throws {
+        let listed = try Rig.env("AFTERMATH_E2E_LISTED_THREAD_ID")
+        let threadId = try Rig.env("AFTERMATH_E2E_THREAD_ID")
+        let suggestion = try Rig.env("AFTERMATH_E2E_SUGGESTION")
+        let chip = element("composer-suggestion")
+        // The scheme is forced with the Debug-only `-AftermathTestAppearance` (the simulator's own
+        // appearance switch was seen not to reach the screen).
+        let base = app.launchArguments
+        for name in ["light", "dark"] {
+            app.terminate()
+            app.launchArguments = base + ["-AftermathTestAppearance", name]
+            app.launch()
+            XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+            try await Task.sleep(for: .seconds(2))
+            try openThread(threadId)
+            XCTAssertTrue(chip.waitForExistence(timeout: uiWait), "the finished turn's suggestion shows over the input")
+            XCTAssertTrue(chip.label.contains(suggestion), "the chip carries the suggestion's words")
+            try await Task.sleep(for: .seconds(1))
+            try await shot("suggestion-\(name)")
+        }
+        // Back to the launch without a forced scheme for the checks.
+        app.terminate()
+        app.launchArguments = base
+        app.launch()
+        XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+
+        try openThread(threadId)
+        let input = element("composer-input")
+        XCTAssertTrue(chip.waitForExistence(timeout: uiWait), "the chip shows")
+        chip.tap()
+        XCTAssertEqual(input.value as? String, suggestion, "a tap fills the input with the suggestion")
+        XCTAssertTrue(waitGone(chip, timeout: uiWait), "a filled input hides the chip")
+        try await rig.say("filled")
+        _ = try await rig.hear("nothing-sent")
+
+        // Cleared, it is back; one key typed hides it.
+        input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: suggestion.count + 2))
+        XCTAssertTrue(chip.waitForExistence(timeout: uiWait), "an emptied input offers the suggestion again")
+        input.typeText("y")
+        XCTAssertTrue(waitGone(chip, timeout: uiWait), "typing hides the chip")
+        input.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(chip.waitForExistence(timeout: uiWait), "the chip is back once the input is empty")
+
+        // The Mac turns suggestions off: the chip goes; back on, it returns.
+        try await rig.say("turn-off")
+        _ = try await rig.hear("off")
+        XCTAssertTrue(waitGone(chip, timeout: uiWait), "Suggest next message off hides the chip")
+        try await rig.say("turn-on")
+        _ = try await rig.hear("on")
+        XCTAssertTrue(chip.waitForExistence(timeout: uiWait), "back on, the chip shows again")
+        try await rig.say("done")
+    }
+
     /// A thread row's status mark for a thread waiting on the phone: the warning dot's VoiceOver
     /// label, read on the row (a button merges its children's labels) or on the dot inside it.
     private func waitingMark(on row: XCUIElement) -> Bool {
@@ -568,9 +707,25 @@ final class PhoneFlows: XCTestCase {
         XCTAssertTrue(input.waitForExistence(timeout: uiWait), "the composer shows")
         input.tap()
         input.typeText(message)
+        XCTAssertEqual(input.value as? String, message, "the composer holds what was typed, word for word")
         let send = element("composer-send")
         XCTAssertTrue(send.isEnabled, "Send is enabled with text in the composer")
         send.tap()
+    }
+
+    /// Types `text` into `field` once its keyboard is up, then checks what the field holds (case
+    /// aside: the keyboard capitalises). A key typed while the keyboard still slides in can land
+    /// twice ("eecho …"): then the field is cleared and the text typed again, once.
+    private func typeSettled(_ text: String, into field: XCUIElement) throws {
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: uiWait), "the keyboard shows")
+        field.typeText(text)
+        let held = (field.value as? String) ?? ""
+        if held.lowercased() != text.lowercased() {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: held.count))
+            field.typeText(text)
+        }
+        XCTAssertEqual(((field.value as? String) ?? "").lowercased(), text.lowercased(), "the field holds what was typed")
     }
 
     private func waitGone(_ e: XCUIElement, timeout: TimeInterval) -> Bool {
@@ -603,7 +758,12 @@ final class PhoneFlows: XCTestCase {
         let top = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.005))
         top.press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.7)))
         let listed = springboard.descendants(matching: .any).matching(predicate).firstMatch
-        XCTAssertTrue(listed.waitForExistence(timeout: uiWait), "a notification saying \"\(s)\" shows")
+        if !listed.waitForExistence(timeout: uiWait) {
+            // Say what is there instead: Apple's placeholder means the extension didn't decrypt it.
+            let placeholder = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "New activity")).firstMatch
+            XCTAssertFalse(placeholder.exists, "the notification shows Apple's placeholder, not \"\(s)\": \(placeholder.label)")
+            XCTFail("a notification saying \"\(s)\" shows (none listed)")
+        }
         return listed
     }
 

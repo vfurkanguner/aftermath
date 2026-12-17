@@ -23,8 +23,17 @@
   // Workers Rate Limiting, per client IP (IPs are never stored). Periods may be 10 or 60 seconds.
   "ratelimits": [
     { "name": "EMAIL_IP_LIMITER", "namespace_id": "4101", "simple": { "limit": 5, "period": 60 } },
-    { "name": "TOKEN_LIMITER", "namespace_id": "4102", "simple": { "limit": 60, "period": 60 } }
+    { "name": "TOKEN_LIMITER", "namespace_id": "4102", "simple": { "limit": 60, "period": 60 } },
+    // Push through the Worker (AFT-552): per account, and per device token.
+    { "name": "PUSH_ACCOUNT_LIMITER", "namespace_id": "4103", "simple": { "limit": 120, "period": 60 } },
+    { "name": "PUSH_DEVICE_LIMITER", "namespace_id": "4104", "simple": { "limit": 30, "period": 60 } },
+    // AFT-546: relay tickets per account (a device reconnecting, a Mac reopening its control socket).
+    { "name": "RELAY_LIMITER", "namespace_id": "4105", "simple": { "limit": 60, "period": 60 } }
   ],
+  // AFT-546: one relay room per host Mac. SQLite-backed, so it also runs on the Workers Free plan;
+  // the WebSocket Hibernation API keeps an idle Mac's control socket free of duration charges.
+  "durable_objects": { "bindings": [{ "name": "RELAY", "class_name": "RelayObject" }] },
+  "migrations": [{ "tag": "relay-v1", "new_sqlite_classes": ["RelayObject"] }],
   // Ended links and refresh tokens, and Macs 30 days unrefreshed, are deleted daily. Every 5 minutes
   // the cloud tick puts idle cloud hosts to sleep and wakes those with a schedule due.
   "triggers": { "crons": ["17 3 * * *", "*/5 * * * *"] },

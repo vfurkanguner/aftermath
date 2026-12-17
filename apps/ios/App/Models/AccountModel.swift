@@ -59,6 +59,13 @@ final class AccountModel {
 
     var available: Bool { config != nil }
 
+    /// AFT-546: relay tickets while signed in (nil without an account set up): away from the Mac's
+    /// network, its relay room is dialed after its own routes.
+    var relayTickets: RelayTickets? {
+        guard let service else { return nil }
+        return { hostId in try await service.relayTicket(hostId: hostId) }
+    }
+
     /// The directory's Macs against this iPhone's hosts.
     func entries(paired: [PairedHost]) -> [MacListEntry] { MacListEntry.entries(directory, paired: paired) }
 
@@ -121,7 +128,8 @@ final class AccountModel {
     /// Signs out here and revokes at the Worker. Macs already on this iPhone stay (each keeps this
     /// iPhone until it is removed there).
     func signOut() async {
-        await service?.signOut()
+        // The account's Macs stop reaching this phone: its token leaves the account at the Worker.
+        await service?.signOut(pushToken: PushCoordinator.shared.token)
         apply(nil)
         directory = []
         macsState = .idle
@@ -153,6 +161,21 @@ final class AccountModel {
         }
     }
 
+    // MARK: push
+
+    /// Push through the Worker (AFT-552): this iPhone's APNs token under the account, with the
+    /// Macs it is paired to, so a signed-in Mac pushes without an APNs key of its own. Best effort.
+    func registerPush(token: Data, hostIds: [String]) async {
+        guard let service, signedIn else { return }
+        try? await service.registerPush(token: token, hostIds: hostIds)
+    }
+
+    /// The code the Worker's silent push carried: proves this iPhone holds the token. Best effort.
+    func verifyPush(token: Data, code: String) async {
+        guard let service, signedIn else { return }
+        try? await service.verifyPush(token: token, code: code)
+    }
+
     // MARK: connecting
 
     /// Admits this iPhone to `mac` with the account's ID token, over Noise pinned to the
@@ -164,7 +187,7 @@ final class AccountModel {
         do {
             let idToken = try await service.idToken()
             guard let sub = await service.session?.sub else { return .failed(AccountError.signedOut.message) }
-            let admission = AccountAdmission(statics: statics, deviceKey: deviceKey, deviceName: UIDevice.current.name)
+            let admission = AccountAdmission(statics: statics, deviceKey: deviceKey, deviceName: UIDevice.current.name, relayTickets: relayTickets)
             let result = try await admission.admit(mac, idToken: idToken, account: sub)
             admitted(result.host, result.pushKey)
             return .connected

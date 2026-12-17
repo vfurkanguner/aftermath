@@ -28,6 +28,9 @@ final class AppModel {
     /// The Mac whose chats and board show (the Chats tab's Mac picker); the first Mac until one is
     /// chosen, or when the chosen one is gone.
     var chosenHostId: String?
+    /// Where each Mac's board was left (its project and column), by host id: only the shown tab is
+    /// built, so the Board tab reopens on these instead of the defaults.
+    var boardPlaces: [String: BoardPlace] = [:]
     /// Pushed screens that hide the tab bar (a thread), each by its own token.
     var tabBarHiders: Set<UUID> = []
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
@@ -58,6 +61,10 @@ final class AppModel {
         let push = PushCoordinator.shared
         push.onToken = { [weak self] token in
             for host in self?.hosts ?? [] { host.registerPush(token: token) }
+            self?.registerPushWithAccount()
+        }
+        push.onChallenge = { [weak self] token, code in
+            await self?.account.verifyPush(token: token, code: code)
         }
         push.onOpenThread = { [weak self] hostId, threadId in self?.show(thread: OpenThread(hostId: hostId, threadId: threadId)) }
         if let pending = push.takePendingOpen() { show(thread: OpenThread(hostId: pending.hostId, threadId: pending.threadId)) }
@@ -67,6 +74,18 @@ final class AppModel {
     // MARK: onboarding
 
     static let onboardingDoneKey = "AftermathOnboardingDone"
+    /// Debug only: `-AftermathTestOnboardingStep <step>` opens the setup on that step (see
+    /// `OnboardingView`), for the UI tests' design snapshots.
+    static let testOnboardingStepKey = "AftermathTestOnboardingStep"
+    /// Debug only: `-AftermathTestPairPhase scan|code|wait|done` opens Add a Mac on that step (a
+    /// stand-in flow that pairs nothing), for the same snapshots.
+    static let testPairPhaseKey = "AftermathTestPairPhase"
+    /// Debug only: `-AftermathTestAppearance light|dark` forces the app's scheme, for the same
+    /// snapshots (the simulator's own appearance switch was seen not to reach the screen).
+    static let testAppearanceKey = "AftermathTestAppearance"
+    /// Debug only: `-AftermathTestHoldSplash YES` keeps the splash up once the mark is drawn, for
+    /// the same snapshots.
+    static let testHoldSplashKey = "AftermathTestHoldSplash"
 
     /// Whether the first-launch setup was finished or skipped (the UI tests pass
     /// `-AftermathOnboardingDone YES`).
@@ -74,6 +93,30 @@ final class AppModel {
         get { UserDefaults.standard.bool(forKey: onboardingDoneKey) }
         set { UserDefaults.standard.set(newValue, forKey: onboardingDoneKey) }
     }
+
+    #if DEBUG
+    /// The UI tests' design snapshots: the setup on one step (paired or not), or the Add a Mac
+    /// sheet on one of its steps with a stand-in code. Applied once the first screen is up: a cover
+    /// or sheet asked for while the app builds its first frame may never be presented.
+    func applySnapshotHooks() async {
+        let defaults = UserDefaults.standard
+        let step = defaults.string(forKey: Self.testOnboardingStepKey) ?? ""
+        let phase = defaults.string(forKey: Self.testPairPhaseKey) ?? ""
+        guard !step.isEmpty || !phase.isEmpty else { return }
+        // Past the splash (1.1 s) and its cross-fade.
+        try? await Task.sleep(for: .seconds(1.5))
+        if !step.isEmpty { onboarding = .welcome }
+        if !phase.isEmpty {
+            addMac()
+            switch phase {
+            case "code": pairing?.showForSnapshot(.code("482913"))
+            case "wait": pairing?.showForSnapshot(.waitingForApproval("482913"))
+            case "done": pairing?.showForSnapshot(.done)
+            default: break
+            }
+        }
+    }
+    #endif
 
     func finishOnboarding() {
         Self.onboardingDone = true
@@ -83,6 +126,15 @@ final class AppModel {
     /// On launch: the account's session and Mac list.
     func launchAccount() async {
         await account.launch()
+        registerPushWithAccount()
+    }
+
+    /// The APNs token with the account's Worker (AFT-552), once iOS handed it over and an account is signed in.
+    func registerPushWithAccount() {
+        guard let token = PushCoordinator.shared.token else { return }
+        let hostIds = hosts.map(\.id)
+        let account = account
+        Task { await account.registerPush(token: token, hostIds: hostIds) }
     }
 
     /// Pull-to-refresh on the host list: the account's Macs again, and every connection redialed.
@@ -121,7 +173,7 @@ final class AppModel {
     }
 
     private func makeHost(_ paired: PairedHost) -> HostModel {
-        let host = HostModel(paired: paired, key: deviceKey ?? SoftDeviceKey(), transport: transport, noise: .tcp(statics: store)) { [store] updated in
+        let host = HostModel(paired: paired, key: deviceKey ?? SoftDeviceKey(), transport: transport, noise: .tcp(statics: store, relayTickets: account.relayTickets)) { [store] updated in
             try? store.update(updated.hostId) { $0 = updated }
         }
         if deviceKey != nil { host.start() }
@@ -168,6 +220,7 @@ final class AppModel {
         // Spec §5.3 step 4: after pairing, ask for notifications and register for push. During
         // the setup its own last step asks instead.
         if onboarding == nil { PushCoordinator.shared.requestPermission() }
+        registerPushWithAccount()
     }
 
     // MARK: tabs
@@ -238,6 +291,13 @@ final class AppModel {
 }
 
 /// The app's four tabs (Calm redesign 2), in the tab bar's order.
+/// A board's project and column as the owner left them (`AppModel.boardPlaces`); nil column: the
+/// board's suggested one.
+struct BoardPlace: Equatable {
+    var projectId: String?
+    var column: BoardColumn?
+}
+
 enum AppTab: String, CaseIterable, Identifiable {
     case chats, board, macs, settings
 

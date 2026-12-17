@@ -34,7 +34,23 @@ struct OnboardingView: View {
 
     init(start: OnboardingStart) {
         self.start = start
-        _step = State(initialValue: start == .welcome ? .welcome : .signIn)
+        _step = State(initialValue: Self.testStep ?? (start == .welcome ? .welcome : .signIn))
+    }
+
+    /// Debug only: the step the UI tests' design snapshots open on (`-AftermathTestOnboardingStep
+    /// welcome|signIn|noAnswer|notifications`); `noAnswer` shows a stand-in Mac, "Studio".
+    private static var testStep: Step? {
+        #if DEBUG
+        switch UserDefaults.standard.string(forKey: AppModel.testOnboardingStepKey) {
+        case "welcome": return .welcome
+        case "signIn": return .signIn
+        case "noAnswer": return .noAnswer(DirectoryMac(hostId: "snapshot", name: "Studio", noisePub: "", routes: [], updatedAt: 0))
+        case "notifications": return .notifications
+        default: return nil
+        }
+        #else
+        return nil
+        #endif
     }
 
     private var firstRun: Bool { start == .welcome }
@@ -74,6 +90,8 @@ struct OnboardingView: View {
             PairView(flow: flow)
         }
         .interactiveDismissDisabled()
+        // Debug only: the design snapshots' forced scheme reaches this cover too.
+        .preferredColorScheme(AftermathApp.testColorScheme)
         .onAppear { model.setupShowing = true }
         .onDisappear { model.setupShowing = false }
     }
@@ -114,47 +132,112 @@ struct OnboardingView: View {
 
 // MARK: steps
 
-/// A step's layout: an illustration (UI 9), a big icon or the mark, a title, a line of text, then
-/// its actions at the bottom.
-private struct StepLayout<Content: View, Actions: View>: View {
+/// A step's layout (Calm): a visual, a title-1 (28/34 semibold), one line of copy (15/22, muted, at
+/// most 320 pt wide), then its actions at the bottom, 10 pt apart. At large Dynamic Type sizes the
+/// whole step scrolls instead of clipping, its actions still last.
+private struct StepLayout<Visual: View, Content: View, Actions: View>: View {
     let title: String
     let message: String
-    var illustration: Illustration.Name?
-    var icon: IconName?
-    var tone: StatusTone?
+    @ViewBuilder let visual: Visual
     @ViewBuilder let content: Content
     @ViewBuilder let actions: Actions
 
     var body: some View {
-        VStack(spacing: Theme.Space.s6) {
-            Spacer(minLength: Theme.Space.s4)
-            VStack(spacing: Theme.Space.s3) {
-                if let illustration {
-                    Illustration(illustration, size: .lg)
-                        .accessibilityIdentifier("onboarding-illustration-\(illustration.rawValue)")
-                } else if let icon {
-                    Icon(icon, size: .illustration, weight: .duotone)
-                        .foregroundStyle(tone.map { Theme.status($0).fg } ?? Theme.tint)
-                } else {
-                    AftermathMark(progress: 1)
-                        .frame(width: Theme.Size.mark, height: Theme.Size.mark)
-                        .accessibilityHidden(true)
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(spacing: Theme.Space.s6) {
+                    Spacer(minLength: Theme.Space.s4)
+                    VStack(spacing: StepMetrics.gap) {
+                        visual
+                            .padding(.bottom, StepMetrics.visualGap)
+                        Text(title)
+                            .font(StepMetrics.title)
+                            .tracking(StepMetrics.titleTracking)
+                            .foregroundStyle(Theme.text)
+                            .accessibilityAddTraits(.isHeader)
+                        Text(message)
+                            .font(Theme.Typeface.body)
+                            .lineSpacing(StepMetrics.copyLeading)
+                            .foregroundStyle(Theme.textMuted)
+                            .frame(maxWidth: StepMetrics.copyWidth)
+                    }
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    content
+                    Spacer(minLength: Theme.Space.s4)
+                    VStack(spacing: StepMetrics.actionGap) { actions }
                 }
-                Text(title)
-                    .font(Theme.Typeface.display)
-                    .foregroundStyle(Theme.text)
-                    .accessibilityAddTraits(.isHeader)
-                Text(message)
-                    .font(Theme.Typeface.body)
-                    .foregroundStyle(Theme.textMuted)
+                .padding(.horizontal, Theme.Space.s6)
+                .padding(.bottom, Theme.Space.s4)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
             }
-            .multilineTextAlignment(.center)
-            content
-            Spacer(minLength: Theme.Space.s4)
-            VStack(spacing: Theme.Space.s3) { actions }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .padding(Theme.Space.s6)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// The step's numbers from the design (`iOS-Welcome.html`): title-1 28/34 at −0.02 em, the copy
+/// 15/22 at most 320 wide, 14 pt between the parts, 10 pt between the actions.
+enum StepMetrics {
+    static let title = Font.title.weight(.semibold)
+    static let titleTracking: CGFloat = -0.56
+    static let copyLeading: CGFloat = 2
+    static let copyWidth: CGFloat = 320
+    static let gap: CGFloat = 14
+    static let visualGap: CGFloat = 4
+    static let actionGap: CGFloat = 10
+}
+
+/// An Aftermath notification, as the lock screen shows it (Calm `.ntf`): the app's tile, the title,
+/// "now", and the line under it, on an elevated card. With `stacked`, two more peek out below it and
+/// "3 notifications from Studio" sits under them (the welcome's visual).
+private struct NotificationPreview: View {
+    let title: String
+    let line: String
+    var stacked = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Card(inset: Theme.Space.s4) {
+                HStack(alignment: .top, spacing: Theme.Space.s3) {
+                    MarkTile(side: MarkTile.notification)
+                    VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
+                        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s2) {
+                            Text(title)
+                                .font(Theme.Typeface.body.weight(.semibold))
+                                .foregroundStyle(Theme.text)
+                            Spacer(minLength: 0)
+                            Text("now")
+                                .font(Theme.Typeface.base)
+                                .foregroundStyle(Theme.textTertiary)
+                        }
+                        Text(line)
+                            .font(Theme.Typeface.base)
+                            .foregroundStyle(Theme.text)
+                    }
+                }
+            }
+            .multilineTextAlignment(.leading)
+            .zIndex(3)
+            if stacked {
+                peek(inset: 14, radius: 18, opacity: 0.7).zIndex(2)
+                peek(inset: 28, radius: 16, opacity: 0.4)
+                Text("3 notifications from Studio")
+                    .font(Theme.Typeface.base)
+                    .foregroundStyle(Theme.textTertiary)
+                    .padding(.top, Theme.Space.s3)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title). \(line)")
+    }
+
+    private func peek(inset: CGFloat, radius: CGFloat, opacity: Double) -> some View {
+        UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius, style: .continuous)
+            .fill(Theme.elevated)
+            .opacity(opacity)
+            .frame(height: Theme.Space.s3)
+            .padding(.horizontal, inset)
     }
 }
 
@@ -162,7 +245,10 @@ private struct WelcomeStep: View {
     let next: () -> Void
 
     var body: some View {
-        StepLayout(title: "Aftermath on your iPhone", message: "Follow your Mac's chats and boards, answer approvals and start new work from anywhere.", illustration: .welcome) {
+        StepLayout(title: "Aftermath on your iPhone", message: "Follow your Mac's chats and boards, answer approvals and start new work from anywhere.") {
+            NotificationPreview(title: "Bash needs approval", line: "Studio · pnpm add -D @dnd-kit/modifiers", stacked: true)
+                .accessibilityIdentifier("onboarding-illustration-welcome")
+        } content: {
             EmptyView()
         } actions: {
             PrimaryButton("Get started", fullWidth: true, action: next)
@@ -185,9 +271,11 @@ private struct SignInStep: View {
             title: account.signedIn ? "You're signed in" : "Sign in",
             message: account.available
                 ? (account.signedIn ? "Signed in as \(account.email ?? "your account"). Your Macs are next." : "Use the same account as on your Mac. Its Macs show up here, ready to connect.")
-                : "This build of Aftermath has no account sign-in. Pair with your Mac's QR code instead.",
-            illustration: .signIn
+                : "This build of Aftermath has no account sign-in. Pair with your Mac's QR code instead."
         ) {
+            MarkTile(side: MarkTile.step)
+                .accessibilityIdentifier("onboarding-illustration-signIn")
+        } content: {
             if let failure {
                 InlineNotice(text: failure) { self.failure = nil }
                     .accessibilityIdentifier("signin-failed")
@@ -221,16 +309,26 @@ private struct SignInStep: View {
         .task { await account.loadOffer() }
     }
 
-    @ViewBuilder
     private func providerButton(_ provider: AccountProvider, _ title: String, icon: IconName, primary: Bool = false) -> some View {
-        let label = working == provider ? "Signing in…" : title
-        Group {
-            if primary {
-                PrimaryButton(label, icon: icon, fullWidth: true) { signIn(provider) }
-            } else {
-                SecondaryButton(label, icon: icon, fullWidth: true) { signIn(provider) }
+        Button { signIn(provider) } label: {
+            HStack(spacing: Theme.Space.s2) {
+                if provider == .google {
+                    // Google's own four-colour "G", as its brand rules ask.
+                    Image("GoogleLogo")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: SignInButtonStyle.logo, height: SignInButtonStyle.logo)
+                        .accessibilityHidden(true)
+                } else {
+                    Icon(icon, size: .md, weight: provider == .apple ? .fill : .regular)
+                }
+                // Wraps at the largest Dynamic Type sizes; the style's 52 pt height is a minimum.
+                Text(working == provider ? "Signing in…" : title)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .buttonStyle(SignInButtonStyle(primary: primary))
         .accessibilityIdentifier("signin-\(provider.rawValue)")
     }
 
@@ -252,6 +350,39 @@ private struct SignInStep: View {
                 failure = (error as? AccountError)?.message ?? error.localizedDescription
             }
         }
+    }
+}
+
+/// A sign-in provider's button (Calm, `iOS-SignIn.html`): 52 pt tall, radius 14, 16/500. Apple is
+/// the inverse solid; Google and Email are neutral with a strong hairline. The height is a minimum,
+/// so Dynamic Type grows it instead of clipping.
+private struct SignInButtonStyle: ButtonStyle {
+    let primary: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    static let height: CGFloat = 52
+    static let logo: CGFloat = 18
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
+        configuration.label
+            .font(Theme.Typeface.callout.weight(.medium))
+            .foregroundStyle(foreground)
+            .padding(.horizontal, Theme.Space.s5)
+            .padding(.vertical, Theme.Space.s1)
+            .frame(maxWidth: .infinity, minHeight: Self.height)
+            .background(shape.fill(fill(pressed: configuration.isPressed)))
+            .overlay(shape.strokeBorder(primary ? Color.clear : Theme.hairlineStrong, lineWidth: Theme.hairline))
+            .contentShape(shape)
+            .opacity(isEnabled ? 1 : Theme.dimmedOpacity)
+            .themeAnimation(Theme.Motion.ease(Theme.Motion.fast), value: configuration.isPressed)
+    }
+
+    private var foreground: Color { primary ? Theme.onTint : Theme.text }
+
+    private func fill(pressed: Bool) -> Color {
+        if primary { return pressed ? Theme.tintPressed : Theme.tint }
+        return pressed ? Theme.hover : Color.clear
     }
 }
 
@@ -345,9 +476,11 @@ private struct NoAnswerStep: View {
         let busy = model.account.connecting != nil
         StepLayout(
             title: "Is Tailscale on, on both devices?",
-            message: "\(mac.name) didn't answer. Away from its network, this iPhone reaches it over Tailscale: open Tailscale on this iPhone and on the Mac, check both are connected, then try again.",
-            illustration: .error
+            message: "\(mac.name) didn't answer. Away from its network, this iPhone reaches it over Tailscale: open Tailscale on this iPhone and on the Mac, check both are connected, then try again."
         ) {
+            NoRouteVisual()
+                .accessibilityIdentifier("onboarding-illustration-error")
+        } content: {
             if let failure {
                 InlineNotice(text: failure) { self.failure = nil }
             }
@@ -361,6 +494,9 @@ private struct NoAnswerStep: View {
                 .buttonStyle(.text)
                 .frame(minHeight: Theme.Size.touch)
         }
+        // A container of its own, so "no-answer" doesn't override its children's identifiers
+        // ("no-answer-retry" was read as "no-answer").
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("no-answer")
     }
 
@@ -377,12 +513,54 @@ private struct NoAnswerStep: View {
     }
 }
 
+/// The no-answer step's visual (`iOS-NoAnswer.html`): the Mac and this iPhone on elevated tiles,
+/// a broken dashed line between them with the warning sign on it.
+private struct NoRouteVisual: View {
+    var body: some View {
+        HStack(spacing: StepMetrics.gap) {
+            device(.computer)
+            ZStack {
+                Line()
+                    .stroke(Theme.textMuted, style: StrokeStyle(lineWidth: 2, dash: [5, 4]))
+                    .frame(width: 72, height: 2)
+                    .opacity(0.5)
+                Icon(.warning, size: .md, weight: .fill)
+                    .foregroundStyle(Theme.status(.warning).fg)
+                    .padding(Theme.Space.s1)
+                    .background(Theme.bg, in: Circle())
+            }
+            device(.phone)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("No route between the Mac and this iPhone")
+    }
+
+    private func device(_ icon: IconName) -> some View {
+        Icon(icon, size: .illustration)
+            .foregroundStyle(Theme.text)
+            .padding(14)
+            .background(Theme.elevated, in: CardShape())
+            .overlay(CardShape().strokeBorder(Theme.border, lineWidth: Theme.hairline))
+    }
+
+    private struct Line: Shape {
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            return path
+        }
+    }
+}
+
 private struct NotificationsStep: View {
     let done: () -> Void
     @State private var asking = false
 
     var body: some View {
-        StepLayout(title: "Turn on notifications", message: "Hear when a tool waits for your approval, a turn ends or a card needs you. You choose which, per Mac, in Settings.", icon: .notifications) {
+        StepLayout(title: "Turn on notifications", message: "Hear when a tool waits for your approval, a turn ends or a card needs you. You choose which, per Mac, in Settings.") {
+            NotificationPreview(title: "Bash needs approval", line: "Studio · Lane drag snap-back wants to run pnpm install")
+        } content: {
             EmptyView()
         } actions: {
             PrimaryButton("Turn on notifications", icon: .notifications, fullWidth: true) {
@@ -427,7 +605,7 @@ struct DirectoryMacCard: View {
                         .lineLimit(2)
                     HStack(spacing: Theme.Space.s1_5) {
                         ForEach(kinds, id: \.self) { kind in
-                            Chip(text: kind == .tailnet ? "Tailscale" : "LAN", icon: kind == .tailnet ? .remote : .lan, compact: true)
+                            Chip(text: kind.label, icon: kind == .lan ? .lan : .remote, compact: true)
                         }
                     }
                     // At accessibility sizes the pill goes under the name, so neither clips.

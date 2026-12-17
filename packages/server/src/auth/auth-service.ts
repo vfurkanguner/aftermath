@@ -31,7 +31,7 @@ import {
 import ceremonyScript from "virtual:aftermath-ceremony-bundle";
 import { Context, Data, Deferred, Effect, Layer, Option, PubSub, Stream, SubscriptionRef } from "effect";
 import type { BootSecrets } from "../boot.js";
-import { type AccountClient, type CloudHostRow, type DirectoryRow, type Fetch, type MacRow, makeAccountClient } from "./account-client.js";
+import { type AccountClient, type CloudHostRow, type DirectoryRow, type Fetch, type MacRow, makeAccountClient, type PushSend } from "./account-client.js";
 import {
   ACCOUNT_CALLBACK_PATH,
   AUTH_TABLES,
@@ -207,6 +207,14 @@ export interface AuthServiceShape {
    * account's directory (its Macs, cloud hosts and servers). Undefined without a Worker token.
    */
   readonly machineHostToken: (hostId: string, nonce: string) => Effect.Effect<string | undefined>;
+  /**
+   * AFT-546: a one-minute relay ticket for `hostId`'s room and the relay origin to use it on
+   * (`/relay/ticket`); undefined without a Worker token, or when the Worker refused (not this
+   * account's Mac, not listed by it).
+   */
+  readonly relayTicket?: (hostId: string, role: "host" | "client") => Promise<{ readonly ticket: string; readonly url: string } | undefined>;
+  /** AFT-546: whether this Mac holds a Worker token now (the relay is tried only then). */
+  readonly accountConnected?: () => boolean;
   readonly directoryMachines: Effect.Effect<readonly DirectoryRow[] | undefined>;
   /** Cloud 3: the control plane's view of the account's cloud hosts (never dials one). */
   readonly cloudHosts: Effect.Effect<readonly CloudHostRow[] | undefined>;
@@ -223,6 +231,10 @@ export interface AuthServiceShape {
   /** Settings › Organization: a teams call as the signed-in account (undefined: not signed in or unreachable). */
   readonly teamsRequest: (...args: Parameters<AccountClient["teamsRequest"]>) => Effect.Effect<Awaited<ReturnType<AccountClient["teamsRequest"]>>>;
   readonly setCloudLimit: (period: "daily" | "weekly" | "monthly", usd: number | null) => Effect.Effect<Awaited<ReturnType<AccountClient["setCloudLimit"]>> | undefined>;
+  /** Push through the Worker (AFT-552): true while this Mac holds a Worker token (pushes go through it). */
+  readonly pushRelayReady: Effect.Effect<boolean>;
+  /** One push through the Worker; undefined when not signed in or the Worker did not answer. */
+  readonly pushSend: (push: PushSend) => Effect.Effect<Awaited<ReturnType<AccountClient["pushSend"]>>>;
   /** One element per sign-out (Tasks 4 and 10 end remote access on it). */
   readonly onSignOut: Stream.Stream<void>;
   /** `hint`: account sign-in's way in (and an email link's address), from the app's sign-in screens. */
@@ -1061,6 +1073,8 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         directoryChanged: () => void syncDirectory(false),
         machineHostToken: (hostId, nonce) =>
           Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.hostToken(hostId, nonce))),
+        relayTicket: (hostId, role) => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.relayTicket(hostId, role)),
+        accountConnected: () => worker !== undefined && tokens?.get() != null,
         directoryMachines: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.listMachines())),
         cloudHosts: Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.listCloudHosts())),
         sharedBoards: (remote) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.sharedBoards(remote))),
@@ -1073,6 +1087,8 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.teamPolicyToken(teamId))),
         setCloudLimit: (period, usd) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.setCloudLimit(period, usd))),
         removeCloudHost: (hostId) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.removeCloudHost(hostId))),
+        pushRelayReady: Effect.sync(() => worker !== undefined && tokens?.get() != null),
+        pushSend: (push) => Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.pushSend(push))),
         onSignOut: Stream.fromPubSub(signOuts),
         start: (method, purpose, hint = {}) =>
           Effect.suspend(() => {

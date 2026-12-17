@@ -12,6 +12,11 @@ import { bearer, unauthorized } from "./oidc.js";
  *   the token's account; another account cannot overwrite it (403) until the row has gone 30 days
  *   unrefreshed (then it is out of every list and free again; the daily cleanup deletes it).
  * - `DELETE /directory/macs/<hostId>`: the account's own row only (404 otherwise).
+ *
+ * Relay (AFT-546): a Mac may add `relayAccess`, the account ids (besides its own) its relay room
+ * admits: its paired devices' and invited guests' verified accounts. Each listed Mac carries
+ * `relay: { url }`, where devices reach its room (`RELAY_URL`, else this Worker), so moving the
+ * relay elsewhere changes no app.
  */
 
 export const MAC_STALE_S = 30 * 24 * 60 * 60;
@@ -22,6 +27,8 @@ const NAME_MAX = 100;
 const ROUTES_JSON_MAX = 8192;
 const ROUTES_MAX = 32;
 const BODY_MAX = 16384;
+export const RELAY_ACCESS_MAX = 200;
+const ACCOUNT_ID = /^[A-Za-z0-9_.:@-]{1,200}$/;
 
 interface MacRow {
   host_id: string;
@@ -31,7 +38,17 @@ interface MacRow {
   updated_at: number;
 }
 
-const view = (row: MacRow) => ({ hostId: row.host_id, name: row.name, noisePub: row.noise_pub, routes: JSON.parse(row.routes_json) as unknown, updatedAt: row.updated_at });
+const view = (row: MacRow, relayUrl: string) => ({
+  hostId: row.host_id,
+  name: row.name,
+  noisePub: row.noise_pub,
+  routes: JSON.parse(row.routes_json) as unknown,
+  updatedAt: row.updated_at,
+  relay: { url: relayUrl },
+});
+
+/** Where devices reach relay rooms: `RELAY_URL` (our own relay service), else this Worker. */
+export const relayUrlOf = (ctx: Ctx): string => (ctx.env.RELAY_URL?.trim() ? ctx.env.RELAY_URL.trim().replace(/\/+$/, "") : ctx.issuer);
 
 export const listMacs = async (ctx: Ctx): Promise<Response> => {
   const who = await bearer(ctx);
@@ -41,20 +58,25 @@ export const listMacs = async (ctx: Ctx): Promise<Response> => {
   )
     .bind(who.sub, ctx.nowS - MAC_STALE_S)
     .all<MacRow>();
-  return json(200, { macs: results.map(view) });
+  const relayUrl = relayUrlOf(ctx);
+  return json(200, { macs: results.map((row) => view(row, relayUrl)) });
 };
 
-type Parsed = { ok: true; name: string; noisePub: string; routesJson: string } | { ok: false; message: string };
+type Parsed = { ok: true; name: string; noisePub: string; routesJson: string; relayAccessJson: string } | { ok: false; message: string };
 
 const parseMac = (body: unknown): Parsed => {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return { ok: false, message: "send a JSON object" };
-  const { name, noisePub, routes } = body as Record<string, unknown>;
+  const { name, noisePub, routes, relayAccess } = body as Record<string, unknown>;
   if (typeof name !== "string" || name.trim() === "" || name.length > NAME_MAX || /[\u0000-\u001f\u007f]/.test(name)) return { ok: false, message: "name is required (up to 100 characters)" };
   if (typeof noisePub !== "string" || !NOISE_PUB.test(noisePub)) return { ok: false, message: "noisePub must be a base64 public key" };
   if (!Array.isArray(routes) || routes.length > ROUTES_MAX) return { ok: false, message: "routes must be a list (up to 32)" };
   const routesJson = JSON.stringify(routes);
   if (routesJson.length > ROUTES_JSON_MAX) return { ok: false, message: "routes are too long" };
-  return { ok: true, name: name.trim(), noisePub, routesJson };
+  const access = relayAccess ?? [];
+  if (!Array.isArray(access) || access.length > RELAY_ACCESS_MAX || !access.every((a) => typeof a === "string" && ACCOUNT_ID.test(a))) {
+    return { ok: false, message: "relayAccess must be a list of account ids (up to 200)" };
+  }
+  return { ok: true, name: name.trim(), noisePub, routesJson, relayAccessJson: JSON.stringify([...new Set(access as string[])].sort()) };
 };
 
 /** Only a Mac writes the directory: a phone's token reads it, and never replaces a Mac's key or routes. */
@@ -85,15 +107,15 @@ export const putMac = async (ctx: Ctx, hostId: string): Promise<Response> => {
   }
   const written = await db
     .prepare(
-      `INSERT INTO macs (host_id, account_id, name, noise_pub, routes_json, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO macs (host_id, account_id, name, noise_pub, routes_json, relay_access_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (host_id) DO UPDATE SET account_id = excluded.account_id, name = excluded.name, noise_pub = excluded.noise_pub,
-         routes_json = excluded.routes_json, updated_at = excluded.updated_at
+         routes_json = excluded.routes_json, relay_access_json = excluded.relay_access_json, updated_at = excluded.updated_at
        WHERE macs.account_id = excluded.account_id OR macs.updated_at <= ?`,
     )
-    .bind(hostId, who.sub, mac.name, mac.noisePub, mac.routesJson, ctx.nowS, staleBefore)
+    .bind(hostId, who.sub, mac.name, mac.noisePub, mac.routesJson, mac.relayAccessJson, ctx.nowS, staleBefore)
     .run();
   if (written.meta.changes !== 1) return json(403, { error: "forbidden", error_description: "this Mac belongs to another account" });
-  return json(200, { mac: { hostId, name: mac.name, noisePub: mac.noisePub, routes: JSON.parse(mac.routesJson) as unknown, updatedAt: ctx.nowS } });
+  return json(200, { mac: { hostId, name: mac.name, noisePub: mac.noisePub, routes: JSON.parse(mac.routesJson) as unknown, updatedAt: ctx.nowS, relay: { url: relayUrlOf(ctx) } } });
 };
 
 export const deleteMac = async (ctx: Ctx, hostId: string): Promise<Response> => {

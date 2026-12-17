@@ -57,7 +57,7 @@ struct ThreadsView: View {
         }
         .safeAreaInset(edge: .bottom) {
             if host.workspace != nil, !host.isConnected {
-                StatusBadge(text: host.stateText, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting)
+                StatusBadge(text: host.stateText, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting, quiet: true)
                     .padding(Theme.Space.s2)
             }
         }
@@ -160,6 +160,7 @@ extension HostModel {
     var pickerNote: String {
         switch routeKind {
         case .tailnet: return "Connected over Tailscale"
+        case .relay: return "Connected through the relay"
         case .some: return "Connected on this network"
         case nil: return stateBadge
         }

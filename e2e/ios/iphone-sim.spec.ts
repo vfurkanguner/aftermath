@@ -32,7 +32,7 @@
 // account through the fake auth Worker, scripted agent); the phone is the Debug build with a software device key and a stand-in
 // APNs token. Device lane: one device test at a time (playwright.config.ts `DEVICE_SPECS`).
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -53,11 +53,12 @@ import {
   type Sim,
   simScreenshot,
   startRig,
+  notificationLog,
 } from "../helpers/ios-sim";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "../helpers/phase14";
 import { iosLogsDir } from "../helpers/ios-devices.mjs";
 import { isNoiseWire, tapConnections, wireConnections } from "../helpers/lan-tap";
-import { createThread, openSettings, rpcDetailed, sendRpc, storedEvents, waitTurnEnd } from "../helpers/phase9";
+import { createThread, openSettings, rpcDetailed, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "../helpers/phase9";
 import { target } from "../helpers/target";
 
 const { screenshot, evidence, record, writeReport } = p14;
@@ -87,8 +88,13 @@ const copyKeySet = (count: number) => `Key ${KEY_ID} is set · ${count} iPhone(s
 /** The scripted agent (`e2e/fixtures/agent`): the fixture is the prompt's first word. */
 const LISTED_TITLE = "Phone sim listed";
 const WATCH_TITLE = "Phone sim watch";
-const WATCH_PROMPT = "stream-slow watch";
-/** `stream-slow.json`: "Streaming <rest of prompt>: Lorem ipsum … ea commodo co." in 4-character chunks. */
+const WATCH_PROMPT = "stream-watch watch";
+/**
+ * `stream-watch.json`: "Streaming watch: Lorem ipsum … ea commodo co." in 4-character chunks every
+ * 400 ms (about 23 s from the first words to the last). The phone's XCUITest finds text by scanning
+ * the whole accessibility tree, which takes seconds on the thread screen: `stream-slow`'s 6 s turn
+ * could end between two scans and read as "all-at-once" though the phone streamed it.
+ */
 const WATCH_FIRST = "Streaming watch";
 const WATCH_FINAL = "ea commodo co.";
 const STEER_TITLE = "Phone sim steer";
@@ -99,6 +105,18 @@ const REPLY_PREFIX = "You said:";
 const REPLY_MARK = "from the simulator";
 /** `tools.json`: asks to run Bash `pnpm test` (an approval in an ask thread). */
 const TOOLS_TEXT = "tools please";
+/**
+ * What the host stored, as the test typed it. The simulator's keyboard may capitalize a message's
+ * first letter ("Echo from the simulator") or leave a trailing space, as it does for anyone typing;
+ * the agent still reads the same command (the fixtures' folder is case-insensitive), so only those
+ * are set aside.
+ */
+const asTyped = (text: unknown): string => {
+  if (typeof text !== "string") return String(text);
+  // The keyboard may also leave a space after an accepted suggestion.
+  const t = text.trim();
+  return t.length > 0 ? t.charAt(0).toLowerCase() + t.slice(1) : t;
+};
 /** New chat (spec §12): the first message, the thread's title (one line, under 60 characters). */
 const NEW_CHAT_TEXT = "echo new chat from the simulator";
 const NEW_CHAT_MARK = "new chat from the simulator";
@@ -293,9 +311,12 @@ const startFlow = (t: string, testName: string, env: Record<string, string>) => 
 
 // ---------------------------------------------------------------- the flows
 
-test("ios-sim-pair", async () => {
-  test.setTimeout(FLOW_MS);
-  const t = "ios-sim-pair";
+/**
+ * The pairing flow: the Mac's "Pair a phone", the phone scans and checks the code, the owner
+ * approves. Sets `deviceId`. `ios-sim-pair` runs it as its own test; the later flows call
+ * `ensurePaired` instead of failing when they run alone (a re-run of one failed test, a `--grep`).
+ */
+const pairPhoneFlow = async (t: string): Promise<void> => {
   const a = host!;
   const section = await remoteSection(a.page);
   const pairPhone = section.getByTestId("remote-pair-phone");
@@ -352,14 +373,32 @@ test("ios-sim-pair", async () => {
   deviceId = phones[0]!.id as string;
   expect(query(`SELECT device_id FROM device_push_keys WHERE device_id = ?`, deviceId)).toHaveLength(1);
   await expect.poll(() => query(`SELECT token, env FROM push_registrations WHERE device_id = ?`, deviceId), { timeout: UI_MS }).toEqual([{ token: pushToken, env: "sandbox" }]);
+};
+
+/** The phone is paired (by `ios-sim-pair`, or here first when this test runs without it, with one more flow's time). */
+const ensurePaired = async (t: string): Promise<void> => {
+  if (deviceId !== "") return;
+  test.setTimeout(test.info().timeout + FLOW_MS);
+  await pairPhoneFlow(`${t}-pair`);
+  expect(deviceId, "the phone paired before this flow").not.toBe("");
+};
+
+test("ios-sim-pair", async () => {
+  test.setTimeout(FLOW_MS);
+  await pairPhoneFlow("ios-sim-pair");
 });
 
-// Skipped (owner, 2026-12-17): on the simulator the phone sees the streamed turn all at once
-// ("Expected streamed, Received all-at-once") on main too; fixed on its own card.
-test.fixme("ios-sim-watch", async () => {
+// AFT-558: the app streams; the XCUITest has to see it. Under `stream-slow` (a ~6 s turn) this
+// failed every run with "Expected streamed, Received all-at-once" although the app's own log
+// showed every chunk folded and the transcript redrawn (4, 8, … 249 characters, every 100 ms).
+// The XCUITest finds text by scanning the whole accessibility tree, seconds per scan on the
+// thread screen, so a 6 s turn ends between two scans; 24-character chunks 1.5 s apart (still
+// 6 s) failed the same way. Under `stream-watch` (~23 s) it passes, whatever the app's
+// spinner, scroll-to-bottom, Markdown or lazy stack (each switched off once, each passed).
+test("ios-sim-watch", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-watch";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const thread = await usedThread(WATCH_TITLE);
   const { phone, simShot } = startFlow(t, "testWatch", { AFTERMATH_E2E_THREAD_ID: thread.id, AFTERMATH_E2E_FIRST_TEXT: WATCH_FIRST, AFTERMATH_E2E_FINAL_TEXT: WATCH_FINAL });
@@ -376,7 +415,7 @@ test.fixme("ios-sim-watch", async () => {
 test("ios-sim-steer", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-steer";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const thread = await usedThread(STEER_TITLE, { permissionMode: "ask" });
   const { phone, simShot } = startFlow(t, "testSteer", {
@@ -391,9 +430,19 @@ test("ios-sim-steer", async () => {
   // The phone's message is the host thread's, and its turn ran.
   await phone.says("sent");
   let sent: ReturnType<typeof userMessages>[number] | undefined;
-  await expect
-    .poll(() => (sent = userMessages().find((e) => e.body.text === SEND_TEXT)) !== undefined, { timeout: UI_MS, message: "the phone's message reached the host's thread" })
-    .toBe(true);
+  const reached = await expect
+    .poll(() => (sent = userMessages().find((e) => asTyped(e.body.text) === SEND_TEXT)) !== undefined, { timeout: UI_MS })
+    .toBe(true)
+    .then(
+      () => true,
+      () => false,
+    );
+  // Not found: say what the host has, in this thread and in any thread holding the message's words.
+  expect(
+    reached,
+    `the phone's message reached the host's thread; its user messages: ${JSON.stringify(userMessages().map((e) => e.body.text))}; ` +
+      `stored anywhere with "${REPLY_MARK}": ${JSON.stringify(query(`SELECT thread_id AS threadId, type, body FROM messages WHERE body LIKE ?`, `%${REPLY_MARK}%`))}; this thread: ${thread.id}`,
+  ).toBe(true);
   expect((await waitTurnEnd(a.dataDir, thread.id, sent!.turnId, TURN_MS)).type).toBe("turn-completed");
   simShot("sent");
   rig!.toPhone("sent-checked");
@@ -408,18 +457,30 @@ test("ios-sim-steer", async () => {
   await expect
     .poll(() => storedEvents(a.dataDir, thread.id).find((e) => e.type === "approval-resolved")?.body, { timeout: UI_MS })
     .toMatchObject({ requestId: asked!.body.requestId, decision: "approve" });
-  expect(userMessages().map((e) => e.body.text)).toEqual([OPENER, SEND_TEXT, TOOLS_TEXT]);
+  expect(userMessages().map((e) => asTyped(e.body.text))).toEqual([OPENER, SEND_TEXT, TOOLS_TEXT]);
   await waitTurnEnd(a.dataDir, thread.id, asked!.turnId, TURN_MS);
   await screenshot(a.page, t, "a-after");
 });
 
-// Skipped (owner, 2026-12-16): on the simulator `simctl push` never runs the Notification Service
-// Extension (the banner stays Apple's placeholder), so this flow fails for reasons outside the app.
-// Push is checked on a real phone through TestFlight instead.
+// Skipped: a simulator limit (AFT-558; iOS 26.5 runtime, Xcode 26.5). `simctl push` does not take
+// the remote-notification path a Notification Service Extension runs on: CoreSimulatorBridge adds
+// the payload as a local request, and the banner is posted at once with Apple's placeholder. The
+// simulator's log from the push (run of 2026-12-17):
+//   CoreSimulatorBridge [co.getaftermath.ios] Creating a user notification center
+//   CoreSimulatorBridge [co.getaftermath.ios] Adding notification request 6C9A-012E to destinations: Default
+//   usernotificationsd [com.apple.CoreSimulator.CoreSimulatorBridge] Entitlement check success: simulator
+//   usernotificationsd [com.apple.CoreSimulator.CoreSimulatorBridge] Forwarding addRequest: co.getaftermath.ios
+//   SpringBoard NCBulletinNotificationSource adding bulletin 6C9A-012E … Posting notification 6C9A-012E to destination SBNotificationBannerDestination
+// The extension is installed and registered (`pluginkit -m -p com.apple.usernotifications.service`
+// lists co.getaftermath.ios.NotificationService), yet nothing launches it: no pkd, launchd_sim or
+// NotificationService line after the push. So its entitlements, Keychain group and Debug
+// `.debug.dylib` build never come into play here. Not even its own fallback ("New activity on your
+// Mac") shows, which it always delivers once it runs. Push is checked on a real phone through
+// TestFlight instead (AFT-547).
 test.fixme("ios-sim-push", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-push";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const thread = await createThread(a.page, projectId, PUSH_TITLE, { permissionMode: "ask" });
   // ios-sim-pair left this row: only a newer write shows the relaunched app registered again.
@@ -463,12 +524,20 @@ test.fixme("ios-sim-push", async () => {
   expect(Buffer.from(asked!.body.e, B64).length).toBeGreaterThan(28);
 
   // Delivered as Apple would; the phone's extension opens it.
+  const pushedAt = new Date(Date.now() - 5_000);
   push(sim!, asked!.body, logs);
   rig!.toPhone("pushed");
+  // Evidence for the report whatever the phone finds: the screen a few seconds after delivery.
+  await new Promise((done) => setTimeout(done, 6_000));
+  simShot("delivered");
+  await test.info().attach("push-delivered.png", { path: join(logs, `${t}--sim-delivered.png`), contentType: "image/png" });
   const shown = await phone.says("shown");
   simShot("banner");
+  // The banner still says what Apple saw: the extension did not run (its own fallback would name
+  // the Mac). The simulator's push log says why; kept beside the flow's logs.
+  const extensionLog = shown.includes(PUSH_TITLE) ? "" : notificationLog(sim!, join(logs, `${t}--notification-log.txt`), pushedAt);
+  expect(shown, `the Notification Service Extension rewrote the banner; the simulator's push log ends:\n${extensionLog}`).toContain(PUSH_TITLE);
   await phone.passed();
-  expect(shown).toContain(PUSH_TITLE);
   expect(shown).toContain(PUSH_BODY);
   expect(shown).not.toContain("New activity");
 
@@ -490,7 +559,7 @@ test.fixme("ios-sim-push", async () => {
 test("ios-sim-new-chat", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-new-chat";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const { phone, simShot } = startFlow(t, "testNewChat", {
     AFTERMATH_E2E_LISTED_THREAD_ID: listedId,
@@ -504,11 +573,11 @@ test("ios-sim-new-chat", async () => {
 
   // The thread the phone made: in this project, titled by its message, run on the Mac's defaults.
   type MadeThread = { id: string; title: string; projectId: string; permissionMode: string };
-  const made = ((await workspace(a.page)).projects.flatMap((p) => p.threads) as unknown as MadeThread[]).find((x) => x.title === NEW_CHAT_TEXT);
+  const made = ((await workspace(a.page)).projects.flatMap((p) => p.threads) as unknown as MadeThread[]).find((x) => asTyped(x.title) === NEW_CHAT_TEXT);
   expect(made, "the phone's new chat is in the host's workspace").toBeDefined();
   expect(made).toMatchObject({ projectId, permissionMode: "auto" });
   const userMessages = storedEvents(a.dataDir, made!.id).filter((e) => e.type === "user-message");
-  expect(userMessages.map((e) => e.body.text)).toEqual([NEW_CHAT_TEXT]);
+  expect(userMessages.map((e) => asTyped(e.body.text))).toEqual([NEW_CHAT_TEXT]);
   expect((await waitTurnEnd(a.dataDir, made!.id, userMessages[0]!.turnId, TURN_MS)).type).toBe("turn-completed");
   // And on the Mac: its sidebar lists it.
   await expect(a.page.locator(`[data-testid="thread-row"][data-thread-id="${made!.id}"]`)).toBeVisible({ timeout: UI_MS });
@@ -525,7 +594,7 @@ test("ios-sim-new-chat", async () => {
 test("ios-sim-attach-pdf", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-attach-pdf";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const dir = mkdtempSync(join(tmpdir(), "aftermath-phone-pdf-"));
   const pdfName = "Phone spec.pdf";
@@ -542,8 +611,11 @@ test("ios-sim-attach-pdf", async () => {
   await phone.passed();
 
   type MadeThread = { id: string; title: string };
-  const made = ((await workspace(a.page)).projects.flatMap((p) => p.threads) as unknown as MadeThread[]).find((x) => x.title === ATTACH_TEXT);
-  expect(made, "the phone's new chat is in the host's workspace").toBeDefined();
+  // Typed on the simulator's keyboard, like the new-chat flow's: its title is matched as typed, and
+  // case aside (the keyboard may also autocorrect "pdf" to "PDF").
+  const threads = ((await workspace(a.page)).projects.flatMap((p) => p.threads) as unknown as MadeThread[]);
+  const made = threads.find((x) => asTyped(x.title) === ATTACH_TEXT || (typeof x.title === "string" && x.title.trim().toLowerCase() === ATTACH_TEXT));
+  expect(made, `the phone's new chat is in the host's workspace; its threads: ${JSON.stringify(threads.map((x) => x.title))}`).toBeDefined();
   const userMessages = storedEvents(a.dataDir, made!.id).filter((e) => e.type === "user-message");
   expect(userMessages).toHaveLength(1);
   expect(userMessages[0]!.body.attachments).toEqual([
@@ -564,7 +636,7 @@ test("ios-sim-attach-pdf", async () => {
 test("ios-sim-notification-switches", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-notification-switches";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const { hostId, hostName } = await remoteHost(a.page, (h) => h.hostId !== null);
   const prefs = () => query(`SELECT approvals, turns, cards FROM push_prefs WHERE device_id = ?`, deviceId);
@@ -613,7 +685,7 @@ const SNAPSHOT_SCREENS = ["threads", "thread", "board", "new-card", "new-chat", 
 test("ios-sim-ui-snapshots", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-ui-snapshots";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const thread = await usedThread("Phone sim snapshots");
   const { phone, simShot } = startFlow(t, "testSnapshots", { AFTERMATH_E2E_LISTED_THREAD_ID: listedId, AFTERMATH_E2E_THREAD_ID: thread.id });
   for (const appearance of ["light", "dark"]) {
@@ -628,29 +700,89 @@ test("ios-sim-ui-snapshots", async () => {
   await phone.passed();
   expect(phoneEvidence.get(t)!.screenshots).toHaveLength(SNAPSHOT_SCREENS.length * 2);
 
-  // Calm redesign (2026-12-16): each shot beside its design PNG for the review, named
-  // `<Screen>-sim-<dark|light>.png` next to `iOS-<Screen>.png`, in a `calm-review` folder of the
-  // logs and in the report. The design PNGs live outside the repo, on the owner's Mac: when they
-  // are missing, the simulator shots are still paired by name.
-  const review = join(logs, "calm-review");
-  mkdirSync(review, { recursive: true });
-  for (const screen of SNAPSHOT_SCREENS) {
-    const design = CALM_DESIGN_SCREEN[screen];
-    const png = join(CALM_DESIGN_PNGS, `iOS-${design}.png`);
-    if (existsSync(png)) {
-      copyFileSync(png, join(review, `iOS-${design}.png`));
-      await test.info().attach(`iOS-${design}.png`, { path: png, contentType: "image/png" });
+  await pairWithDesign(t, Object.fromEntries(SNAPSHOT_SCREENS.map((screen) => [screen, CALM_DESIGN_SCREEN[screen]!])));
+});
+
+// Calm redesign card 7 (2026-12-16): the setup's steps, Add a Mac's steps and the Unpair
+// confirmation, light and dark, each beside its design PNG. The phone opens each on a fresh launch
+// with Debug-only arguments (`-AftermathTestOnboardingStep`, `-AftermathTestPairPhase`, a stand-in
+// flow that pairs nothing) and forces the scheme with `-AftermathTestAppearance`: the simulator's
+// own appearance switch (XCUIDevice, `simctl ui`) left the screen light.
+// How this can fail: a step's identifier lost in the restyle (the walk stops there), the test step
+// argument not opening the setup on a paired phone, the Unpair dialog's Cancel unpairing.
+const CALM_SETUP_SCREENS: Record<string, string> = {
+  // Held by -AftermathTestHoldSplash once the mark is drawn. iOS-NotificationsAsk.png has no shot:
+  // it is Apple's own permission alert over the Notifications step (shot above), and whether the
+  // simulator shows it depends on a permission state simctl cannot reset.
+  splash: "Splash",
+  "setup-welcome": "Welcome",
+  "setup-sign-in": "SignIn",
+  "setup-no-answer": "NoAnswer",
+  "setup-notifications": "Notifications",
+  "pair-scan": "PairScan",
+  "pair-code": "PairCode",
+  "pair-wait": "PairWait",
+  "pair-done": "PairDone",
+  unpair: "Unpair",
+};
+test("ios-sim-calm-setup-snapshots", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-calm-setup-snapshots";
+  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  const { hostId } = await remoteHost(host!.page, (h) => h.hostId !== null);
+  const { phone, simShot } = startFlow(t, "testCalmSetupSnapshots", { AFTERMATH_E2E_HOST_ID: hostId! });
+  try {
+    for (const appearance of ["light", "dark"]) {
+      for (const screen of Object.keys(CALM_SETUP_SCREENS)) {
+        const name = `${screen}-${appearance}`;
+        await phone.says(`shot-${name}`);
+        simShot(name);
+        rig!.toPhone(`taken-${name}`);
+      }
     }
+  } catch (error) {
+    // Evidence in the report (the phone's own logs are swept by the next simulator run).
+    simShot("failure");
+    await test.info().attach("calm-setup-failure.png", { path: join(logs, `${t}--sim-failure.png`), contentType: "image/png" });
+    // Also kept outside the logs folder, which the next simulator run sweeps: the screen and the
+    // phone's result bundle (its "App UI hierarchy" attachment names every element).
+    const kept = join(tmpdir(), "aftermath-calm-setup-evidence");
+    rmSync(kept, { recursive: true, force: true });
+    mkdirSync(kept, { recursive: true });
+    copyFileSync(join(logs, `${t}--sim-failure.png`), join(kept, "failure.png"));
+    const results = phoneEvidence.get(t)?.results;
+    if (results !== undefined && existsSync(results)) cpSync(results, join(kept, "phone.xcresult"), { recursive: true });
+    throw error;
+  }
+  await phone.says("done");
+  await phone.passed();
+  // Cancel kept the pairing: the phone is still the host's.
+  expect(query(`SELECT id FROM paired_devices WHERE id = ? AND revoked_at IS NULL`, deviceId)).toHaveLength(1);
+  await pairWithDesign(t, CALM_SETUP_SCREENS);
+  expectBothSchemes(t, Object.keys(CALM_SETUP_SCREENS));
+  // The review set: each screen's light and dark shot beside its design PNG.
+  const review = join(logs, "calm-review");
+  for (const design of Object.values(CALM_SETUP_SCREENS)) {
     for (const appearance of ["dark", "light"]) {
-      const shot = join(logs, `${t}--sim-${screen}-${appearance}.png`);
-      expect(existsSync(shot), `the ${screen} ${appearance} shot was taken`).toBe(true);
-      expect(statSync(shot).size, `the ${screen} ${appearance} shot is an image`).toBeGreaterThan(0);
-      const named = join(review, `${design}-sim-${appearance}.png`);
-      copyFileSync(shot, named);
-      await test.info().attach(`${design}-sim-${appearance}.png`, { path: named, contentType: "image/png" });
+      expect(existsSync(join(review, `${design}-sim-${appearance}.png`)), `calm-review has ${design}-sim-${appearance}.png`).toBe(true);
+    }
+    if (existsSync(join(CALM_DESIGN_PNGS, `iOS-${design}.png`))) {
+      expect(existsSync(join(review, `iOS-${design}.png`)), `calm-review has iOS-${design}.png beside its shots`).toBe(true);
     }
   }
 });
+
+/**
+ * Each screen's dark shot is not its light one: the scheme switch reached the screen (a first run
+ * of card 7 saved two light shots, byte for byte the same, as the "dark" and "light" pair).
+ */
+const expectBothSchemes = (t: string, screens: string[]) => {
+  for (const screen of screens) {
+    const light = readFileSync(join(logs, `${t}--sim-${screen}-light.png`));
+    const dark = readFileSync(join(logs, `${t}--sim-${screen}-dark.png`));
+    expect(dark.equals(light), `the ${screen} dark shot differs from the light one`).toBe(false);
+  }
+};
 
 /** The design's screen name (`iOS-<Screen>.png`) for each snapshot screen. */
 const CALM_DESIGN_SCREEN: Record<string, string> = {
@@ -706,7 +838,7 @@ const REVISE_TEXT = "Cover the last lane too";
 test("ios-sim-approval-snapshots", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-approval-snapshots";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const asked = (threadId: string) => storedEvents(a.dataDir, threadId).find((e) => e.type === "approval-request");
   const resolved = (threadId: string) => storedEvents(a.dataDir, threadId).find((e) => e.type === "approval-resolved");
@@ -720,10 +852,12 @@ test("ios-sim-approval-snapshots", async () => {
   const tool = await waiting("Phone sim approval", TOOLS_TEXT);
   const question = await waiting("Phone sim question", "phone-question please");
   const plan = await waiting("Phone sim plan", "phone-plan please", "plan");
-  // Answered only: Always allow (an ask-mode Bash), Allow this folder (an Auto write outside the
-  // project, `write-outside.json`), Start with Auto, and Revise with words.
+  // Answered only: Always allow (an ask-mode Bash), Allow this folder (an Ask-mode write outside the
+  // project, `write-outside.json`), Start with Auto, and Revise with words. The folder thread asks in
+  // Ask mode: this spec's project sits in the temp dir, so `../outside.txt` is in a writable root,
+  // which Auto lets through unasked and Ask asks about with "Allow this folder" (`approval-gate.ts`).
   const always = await waiting("Phone sim always", TOOLS_TEXT);
-  const folder = await waiting("Phone sim folder", "write-outside", "auto");
+  const folder = await waiting("Phone sim folder", "write-outside", "ask");
   const planAuto = await waiting("Phone sim plan auto", "phone-plan please", "plan");
   const planRevise = await waiting("Phone sim plan revise", "phone-plan please", "plan");
   expect(asked(always.id)!.body, "an owner's ask-mode Bash offers Always").toMatchObject({ allowAlways: true });
@@ -783,7 +917,7 @@ const DRAFT_TEXT = "Also check the drag ghost on Safari";
 test("ios-sim-queue-snapshots", async () => {
   test.setTimeout(FLOW_MS);
   const t = "ios-sim-queue-snapshots";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const a = host!;
   const thread = await usedThread("Phone sim queue", { permissionMode: "ask" });
   await sendRpc(a.page, thread.id, TOOLS_TEXT);
@@ -809,10 +943,59 @@ test("ios-sim-queue-snapshots", async () => {
   await phone.says("done");
   await phone.passed();
   // Removed while paused: the queued words never became a message of the thread.
-  const texts = storedEvents(a.dataDir, thread.id).filter((e) => e.type === "user-message").map((e) => e.body.text);
-  expect(texts, "the removed message was never sent").not.toContain(QUEUE_TEXT);
-  expect(texts, "the draft stays a draft").not.toContain(DRAFT_TEXT);
+  const texts = storedEvents(a.dataDir, thread.id).filter((e) => e.type === "user-message").map((e) => asTyped(e.body.text));
+  expect(texts, "the removed message was never sent").not.toContain(asTyped(QUEUE_TEXT));
+  expect(texts, "the draft stays a draft").not.toContain(asTyped(DRAFT_TEXT));
   await pairWithDesign(t, { queue: "Queue" });
+});
+
+// AFT-539: after a turn ends, the phone offers the desktop composer's suggested next message
+// (AFT-530) as a chip over the input; shot in light and dark. A tap fills the input and sends
+// nothing; typing hides it; Settings › Chat › "Suggest next message" off on the Mac hides it.
+// How this can fail: AftermathKit still reads `suggestion` as unknown (no chip); the chip shows the
+// suggestion as a turn part; a tap sends the message; typing leaves it up; the phone never reads
+// the Mac's setting (the chip stays when it is off).
+/** `e2e/fixtures/agent/suggest.json`: its reply, then the suggestion the agent reports after it. */
+const SUGGEST_PROMPT = "suggest the next step";
+const SUGGESTION = "Run the tests";
+test("ios-sim-suggestion-chip", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-suggestion-chip";
+  await ensurePaired(t);
+  const a = host!;
+  const thread = await createThread(a.page, projectId, "Phone sim suggestion");
+  expect((await waitTurnEnd(a.dataDir, thread.id, await sendRpc(a.page, thread.id, SUGGEST_PROMPT), TURN_MS)).type).toBe("turn-completed");
+  const suggestions = () => storedEvents(a.dataDir, thread.id).filter((e) => e.type === "suggestion").map((e) => (e.body as { text: string }).text);
+  await expect.poll(suggestions, { timeout: 5_000, message: "the turn's suggestion is stored" }).toEqual([SUGGESTION]);
+  const userMessages = () => storedEvents(a.dataDir, thread.id).filter((e) => e.type === "user-message").length;
+  const setSuggest = (suggestNext: boolean) => rpcValue(a.page, "UpdateSettings", { chat: { suggestNext } });
+
+  const { phone, simShot } = startFlow(t, "testSuggestionChip", {
+    AFTERMATH_E2E_LISTED_THREAD_ID: listedId,
+    AFTERMATH_E2E_THREAD_ID: thread.id,
+    AFTERMATH_E2E_SUGGESTION: SUGGESTION,
+  });
+  for (const appearance of ["light", "dark"]) {
+    const name = `suggestion-${appearance}`;
+    await phone.says(`shot-${name}`);
+    simShot(name);
+    rig!.toPhone(`taken-${name}`);
+  }
+  await phone.says("filled");
+  // Filling is not sending: the thread still holds its one message.
+  await new Promise((r) => setTimeout(r, 1_000));
+  expect(userMessages(), "a tap on the chip sends nothing").toBe(1);
+  rig!.toPhone("nothing-sent");
+  await phone.says("turn-off");
+  await setSuggest(false);
+  rig!.toPhone("off");
+  await phone.says("turn-on");
+  await setSuggest(true);
+  rig!.toPhone("on");
+  await phone.says("done");
+  await phone.passed();
+  expect(userMessages(), "nothing was sent from the phone").toBe(1);
+  evidence(t, { suggestion: SUGGESTION, shots: ["suggestion-light", "suggestion-dark"] });
 });
 
 // The phone's Noise initiator (follow-up of the Noise spec): the phone paired in plaintext (`/pair`,
@@ -824,7 +1007,7 @@ test("ios-sim-queue-snapshots", async () => {
 // connections is not HTTP (the tap decrypts nothing: the check would be vacuous).
 test("ios-sim-noise-sniffer", async () => {
   const t = "ios-sim-noise-sniffer";
-  expect(deviceId, "needs ios-sim-pair").not.toBe("");
+  await ensurePaired(t);
   const registered = query(`SELECT noise_pub AS pub FROM paired_devices WHERE id = ?`, deviceId);
   expect(registered[0]?.pub, "the phone registered its Noise static").toEqual(expect.stringMatching(/^[A-Za-z0-9_-]{43}$/));
 
@@ -844,7 +1027,8 @@ test("ios-sim-noise-sniffer", async () => {
   // The registration is the phone's only signed plaintext request.
   expect(signedPlain).toEqual(["POST /noise-key HTTP/1.1"]);
   expect(noiseConns.length).toBeGreaterThan(3);
-  const markers = [SEND_TEXT, NEW_CHAT_TEXT, TOOLS_TEXT, "aftermath-sig", "Aftermath-Sig", "/rpc", "SubscribeThread", "HTTP/1.1"];
+  // Typed texts without their first letter (the keyboard may capitalize it).
+  const markers = [SEND_TEXT.slice(1), NEW_CHAT_TEXT.slice(1), TOOLS_TEXT.slice(1), "aftermath-sig", "Aftermath-Sig", "/rpc", "SubscribeThread", "HTTP/1.1"];
   for (const conn of noiseConns) {
     const bytes = wire.get(conn)!;
     for (const m of markers) {

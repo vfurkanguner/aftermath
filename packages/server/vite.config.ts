@@ -107,6 +107,8 @@ export default defineConfig({
       "@aftermath/agent-antigravity",
       "@aftermath/agent-muse",
       "@aftermath/agent-scripted",
+      // AFT-546: the relay protocol (its Node service, `@aftermath/relay/node`, is not imported here).
+      "@aftermath/relay",
       "@effect/sql-sqlite-node",
       // Pure JS: bundled, so the packaged app's runtime externals stay the four in
       // scripts/check-externals.mjs (RUNTIME_EXTERNALS).

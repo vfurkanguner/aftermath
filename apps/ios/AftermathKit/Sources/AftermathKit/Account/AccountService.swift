@@ -82,11 +82,51 @@ public actor AccountService {
         }
     }
 
-    /// Signs out here at once, then revokes the refresh token's line at the Worker.
-    public func signOut() async {
+    /// AFT-546: a relay ticket for `hostId` (nil when signed out or refused).
+    public func relayTicket(hostId: String) async throws -> RelayTicket? {
+        guard session != nil else { return nil }
+        do {
+            return try await client.relayTicket(accessToken: try await accessToken(), hostId: hostId)
+        } catch AccountError.unauthorized {
+            guard let next = try await refresh() else { return nil }
+            return try await client.relayTicket(accessToken: next.accessToken, hostId: hostId)
+        }
+    }
+
+    /// Registers this iPhone's APNs token with the Worker (AFT-552); a refused access token is refreshed once.
+    public func registerPush(token: Data, hostIds: [String]) async throws {
+        do {
+            try await client.registerPush(accessToken: try await accessToken(), token: token, hostIds: hostIds)
+        } catch AccountError.unauthorized {
+            guard let next = try await refresh() else { throw AccountError.signedOut }
+            try await client.registerPush(accessToken: next.accessToken, token: token, hostIds: hostIds)
+        }
+    }
+
+    /// Posts back the code the Worker's silent push carried; a refused access token is refreshed once.
+    public func verifyPush(token: Data, code: String) async throws {
+        do {
+            try await client.verifyPush(accessToken: try await accessToken(), token: token, code: code)
+        } catch AccountError.unauthorized {
+            guard let next = try await refresh() else { throw AccountError.signedOut }
+            try await client.verifyPush(accessToken: next.accessToken, token: token, code: code)
+        }
+    }
+
+    /// Signs out here at once, then (best effort) removes `pushToken` from the account at the
+    /// Worker, so its Macs stop reaching this phone, and revokes the refresh token's line.
+    public func signOut(pushToken: Data? = nil) async {
         guard let s = session else { return }
+        // The access token is taken before the session is dropped: unregistering needs it. A
+        // refresh rotates the refresh token, so the one revoked is the newest.
+        var access: String?
+        if pushToken != nil {
+            access = s.accessExpiresAt.timeIntervalSince(now()) > Self.accessMargin ? s.accessToken : (try? await refresh())?.accessToken
+        }
+        let latest = session ?? s
         clear()
-        await client.revoke(refreshToken: s.refreshToken)
+        if let pushToken, let access { await client.unregisterPush(accessToken: access, token: pushToken) }
+        await client.revoke(refreshToken: latest.refreshToken)
     }
 
     func clear() {
