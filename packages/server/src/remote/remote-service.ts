@@ -71,6 +71,7 @@ import { watchNonceSet } from "./remote-stats.js";
 import { makeAccountAdmission, type ServerClaim } from "./account-admission.js";
 import type { TeamMember } from "../cloud-host/team-roster.js";
 import { DirectAcceptor, type DirectEndpointOptions } from "./direct-endpoint.js";
+import { DIRECT_PATH_ADDRESS, type DirectNet } from "./direct/punch.js";
 import { RELAY_REMOTE_ADDRESS, RelayHostAcceptor, type RelayTickets } from "./relay-link.js";
 import { type GuestReach, guestReach } from "./guest-links.js";
 import { makePairingHost, type PairingHost } from "./pairing-host.js";
@@ -189,6 +190,11 @@ export interface RemoteServiceConfig {
    * Without a Worker token the tickets are refused and the socket waits for the next sign-in.
    */
   readonly relayTickets?: RelayTickets | undefined;
+  /**
+   * AFT-551: the network a relayed device's direct path is punched on. Set, a device that offers
+   * its candidates through the room gets this Mac's back, and its direct stream joins like a relayed one.
+   */
+  readonly directNet?: DirectNet | undefined;
 }
 
 export interface RemoteServiceShape {
@@ -453,7 +459,9 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       const presence: LanPresence = {
         up: (deviceId, address, local) => {
           // AFT-546: a relayed device's socket carries the relay's label, not an address of its own.
-          const via: RouteKind = address === RELAY_REMOTE_ADDRESS ? "relay" : tailscale.isLocalTailnet(local) ? "tailnet" : "lan";
+          // AFT-551: a device on the direct path through the NATs shows as Direct.
+          const via: RouteKind =
+            address === RELAY_REMOTE_ADDRESS ? "relay" : address === DIRECT_PATH_ADDRESS ? "direct" : tailscale.isLocalTailnet(local) ? "tailnet" : "lan";
           const entry = present.get(deviceId);
           if (entry !== undefined) {
             // Back within the grace: the same connection, as far as anyone is told.
@@ -715,7 +723,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           const relayed =
             config.relayTickets === undefined
               ? undefined
-              : secureAcceptor(yield* RelayHostAcceptor({ hostId: id.hostId, tickets: config.relayTickets, log }).pipe(Scope.provide(scope)), {
+              : secureAcceptor(yield* RelayHostAcceptor({ hostId: id.hostId, tickets: config.relayTickets, log, direct: config.directNet }).pipe(Scope.provide(scope)), {
                   ...noiseOptions,
                   maxPending: DIRECT_PENDING_MAX,
                   noiseOnly: true,

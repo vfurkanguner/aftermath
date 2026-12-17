@@ -3,6 +3,7 @@ import {
   RELAY_CONNECTION_BYTE_CAP,
   RELAY_MAX_MESSAGE,
   RELAY_MAX_SESSIONS,
+  RELAY_MAX_SIGNAL,
   RELAY_PAIR_TIMEOUT_MS,
   RELAY_SID,
   type OpenMessage,
@@ -95,7 +96,7 @@ export const makeRoom = (deps: RoomDeps) => {
       socket.setAttachment({ kind: "data", sid: admission.sid, bytes: 0, messages: 0 });
       client.socket.setAttachment({ ...client.a, paired: true });
       deps.counters.admitted += 1;
-      client.socket.send(JSON.stringify({ t: "ready" }));
+      client.socket.send(JSON.stringify({ t: "ready", signal: true }));
       return;
     }
     const { ticket } = admission;
@@ -132,7 +133,15 @@ export const makeRoom = (deps: RoomDeps) => {
       }
       return;
     }
-    if (typeof data === "string" || (a.kind === "client" && !a.paired)) return socket.close(RELAY_CLOSE.protocol, "binary frames only, after ready");
+    if (a.kind === "client" && !a.paired) return socket.close(RELAY_CLOSE.protocol, "binary frames only, after ready");
+    if (typeof data === "string") {
+      // AFT-551: a paired session's candidate exchange, forwarded as is; any other text ends it.
+      if (size > RELAY_MAX_SIGNAL || parseRelayMessage(data)?.t !== "signal") return socket.close(RELAY_CLOSE.protocol, "binary frames only, after ready");
+      const other = peerOf(a);
+      if (other === undefined || other.a === null || other.a.kind === "control") return socket.close(RELAY_CLOSE.peerGone, "the other end left");
+      other.socket.send(data);
+      return;
+    }
     const peer = peerOf(a);
     if (peer === undefined || peer.a === null || peer.a.kind === "control") return socket.close(RELAY_CLOSE.peerGone, "the other end left");
     const bytes = a.bytes + size;

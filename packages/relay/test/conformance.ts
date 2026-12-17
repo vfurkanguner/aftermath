@@ -211,6 +211,26 @@ export const relayConformance = (name: string, start: () => Promise<RelayUnderTe
       }
     });
 
+    it("AFT-551: ready offers signalling; a paired session's signal text crosses both ways, an oversized one ends it", async () => {
+      const relay = await start();
+      try {
+        const { client, data } = await pair(relay);
+        expect(parseRelayMessage(client.texts.find((t) => t.includes('"ready"')) ?? "")).toEqual({ t: "ready", signal: true });
+        client.ws.send(JSON.stringify({ t: "signal", d: { token: "abc", candidates: [{ ip: "203.0.113.7", port: 40000 }] } }));
+        expect(parseRelayMessage(await data.waitText((t) => t.includes('"t":"signal"')))).toEqual({ t: "signal", d: { token: "abc", candidates: [{ ip: "203.0.113.7", port: 40000 }] } });
+        data.ws.send(JSON.stringify({ t: "signal", d: { candidates: [] } }));
+        expect(parseRelayMessage(await client.waitText((t) => t.includes('"t":"signal"')))).toEqual({ t: "signal", d: { candidates: [] } });
+        // Binary still flows after the exchange.
+        client.ws.send(Buffer.from([9, 9]));
+        expect([...(await data.waitBytes(2))]).toEqual([9, 9]);
+        data.ws.send(JSON.stringify({ t: "signal", d: "x".repeat(5000) }));
+        expect(await data.ended).toBe(RELAY_CLOSE.protocol);
+        expect(await client.ended).toBe(RELAY_CLOSE.peerGone);
+      } finally {
+        await relay.close();
+      }
+    });
+
     it("one end leaving closes the other; the Mac can refuse a device", async () => {
       const relay = await start();
       try {

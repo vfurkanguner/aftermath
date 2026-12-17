@@ -49,6 +49,7 @@ import { remoteWindowHandlersLayer } from "./handlers/remote-window.js";
 import { RemoteWindowRpcs } from "@aftermath/contracts";
 import { modelAllowed, type TeamPolicy } from "@aftermath/contracts";
 import { makeRemoteDialer } from "./remote/dialer.js";
+import { nodeDirectNet } from "./remote/direct/net.js";
 import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
 import { RemoteAccessRegistry } from "./remote/registry.js";
 import { appendFileSync, readFileSync } from "node:fs";
@@ -863,6 +864,8 @@ export const startServer = (
     let moveRoutes: MoveRoutes | undefined;
     // Cloud 2: an own server nobody signed in to is claimed by its pair link's one-time code.
     const directClaim = opts.direct?.machineKind === "server" ? makeServerClaim(Context.get(db, SqlClient.SqlClient)) : undefined;
+    // AFT-551: the direct path's sockets and public STUN (an E2E run stays on its fake routes).
+    const directNet = opts.testRemoteBind === undefined ? nodeDirectNet() : undefined;
     // The host identity once the direct endpoint is up: the `aftermath pair` CLI builds its link from it.
     let directHost: { readonly hostId: string; readonly noisePub: string } | undefined;
     // Cloud 4: on a team's cloud host, the team's members as the control plane last said.
@@ -906,6 +909,8 @@ export const startServer = (
         direct: opts.direct,
         // AFT-546: this Mac's relay room, while signed in (an own server keeps its direct endpoint).
         relayTickets: opts.direct === undefined ? (hostId, role) => Context.get(auth, AuthService).relayTicket?.(hostId, role) ?? Promise.resolve(undefined) : undefined,
+        // AFT-551: a relayed device's direct path through the NATs (not in E2E runs: no public STUN there).
+        directNet,
         serverClaim: directClaim,
         teamMember: (accountId) => teamRoster.member(accountId),
         rosterActive: () => teamRoster.current() !== undefined,
@@ -1009,7 +1014,8 @@ export const startServer = (
         mayDial: cloudGate.mayDial,
         sealer: opts.secrets?.sealer,
         // AFT-546: away from the LAN and the tailnet, the host's relay room (with this account's tickets).
-        dialer: makeRemoteDialer({ relayTickets: (hostId, role) => Context.get(auth, AuthService).relayTicket?.(hostId, role) ?? Promise.resolve(undefined) }),
+        // AFT-551: a direct path through the NATs first, when the room offers signalling.
+        dialer: makeRemoteDialer({ relayTickets: (hostId, role) => Context.get(auth, AuthService).relayTicket?.(hostId, role) ?? Promise.resolve(undefined), directNet }),
         relayFallback: () => Context.get(auth, AuthService).accountConnected?.() === true,
         appVersion: opts.version,
         discover: discoverRoutes(Context.get(pairingClient, PairingClient).discovered),

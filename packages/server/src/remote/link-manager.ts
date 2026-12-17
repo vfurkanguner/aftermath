@@ -48,6 +48,7 @@ import { DialError, type RemoteRoute, type RemoteDialerShape, relayRouteOf } fro
 import { initiate, NoiseRefused, noisePrologue } from "./noise-duplex.js";
 import { noisePubBytes, noiseStaticOf, signBinding, verifyHostBinding } from "./noise-keys.js";
 import { routeKindOf } from "./tailscale.js";
+import { isDirectPath } from "./direct/punch.js";
 import { ClockSkew, IdentityChanged, pinKeyOf, provenConnection } from "./host-proof.js";
 import { makeFailover } from "../machines/failover.js";
 import { activityOfWorkspace, type ObservedActivity } from "../machines/state.js";
@@ -709,7 +710,8 @@ const makeLink = (
           if (m._tag !== "Exit" || m.requestId !== APP_INFO_REQUEST_ID || online) continue;
           if (m.exit?._tag === "Success" && m.exit.value?.version === config.appVersion) {
             online = true;
-            via = route.kind;
+            // AFT-551: a relay route that punched through the NATs runs on the direct path: "Direct".
+            via = route.kind === "relay" && isDirectPath(socket) ? "direct" : route.kind;
             setState("online");
             ws.send(JSON.stringify({ _tag: "Request", id: HOST_ROUTES_REQUEST_ID, tag: "GetHostRoutes", payload: {}, headers: [] }));
             // Cloud 2: the Machines list's health notices for this host.

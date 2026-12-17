@@ -5,6 +5,7 @@ import { Effect, Exit, Queue, Scope, Stream } from "effect";
 import WebSocket from "ws";
 import type { RemoteAcceptor } from "./acceptor.js";
 import { DialError } from "./dialer.js";
+import { answerClientPunch, type DirectNet, parseClientSignal, parseHostSignal, PUNCH_TIMEOUT_MS, startClientPunch } from "./direct/punch.js";
 
 /*
  * This Mac's side of the relay (AFT-546; protocol in `packages/relay`).
@@ -20,6 +21,13 @@ import { DialError } from "./dialer.js";
  *
  * Both sides write through a coalescer (`RELAY_COALESCE_MS`): the Noise stream frames itself, so
  * frames written close together go out as one WebSocket message (the relay bills per message).
+ *
+ * AFT-551: with a `direct` network, the device first tries a direct path (`direct/punch.ts`): when
+ * the room's `ready` offers signalling it sends its candidates as a `signal`, the host answers with
+ * its own, and both punch through their NATs. If that works within `PUNCH_TIMEOUT_MS` the device
+ * closes the relay session and Noise runs over the direct UDP stream (shown "Direct"); otherwise it
+ * runs over the relay session as before. A host that failed recently is not punched again for
+ * `DIRECT_RETRY_AFTER_MS` (a symmetric NAT stays one), so that relayed dial is not slowed each time.
  */
 
 /** A one-minute relay ticket from the auth Worker, and the relay origin to use it on. */
@@ -78,12 +86,66 @@ export const relayDuplex = (ws: WebSocket, coalesce: { delayMs?: number } = {}):
 
 const openSocket = (url: string): WebSocket => new WebSocket(url, { perMessageDeflate: false, maxPayload: RELAY_MAX_MESSAGE, handshakeTimeout: REMOTE_DIAL_TIMEOUT_MS });
 
-/** A device's dial: a paired relay session to `hostId`'s room, as a duplex (Noise runs over it next). */
-export const dialRelay = async (hostId: string, tickets: RelayTickets, coalesce: { delayMs?: number } = {}): Promise<Duplex> => {
+/** After a failed punch to a host, its relayed dials skip the direct attempt this long. */
+export const DIRECT_RETRY_AFTER_MS = 10 * 60 * 1000;
+
+export interface DirectOptions {
+  readonly net: DirectNet;
+  /** Hosts whose last punch failed, and when (shared across one dialer's dials). */
+  readonly failed?: Map<string, number> | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly now?: (() => number) | undefined;
+}
+
+/**
+ * After the room's `ready`: the punch, through the room. Resolves the direct stream, or null (the
+ * relay stays; nothing was sent on the session's binary path meanwhile).
+ */
+const tryDirect = async (ws: WebSocket, hostId: string, o: DirectOptions): Promise<Duplex | null> => {
+  const now = o.now ?? Date.now;
+  const failedAt = o.failed?.get(hostId);
+  if (failedAt !== undefined && now() - failedAt < DIRECT_RETRY_AFTER_MS) return null;
+  const started = Date.now();
+  const timeoutMs = o.timeoutMs ?? PUNCH_TIMEOUT_MS;
+  const punch = await startClientPunch(o.net, { timeoutMs, startedAt: started }).catch(() => undefined);
+  if (punch === undefined || ws.readyState !== ws.OPEN) {
+    punch?.cancel();
+    return null;
+  }
+  const answer = new Promise<ReturnType<typeof parseHostSignal>>((resolve) => {
+    const timer = setTimeout(() => done(null), Math.max(0, timeoutMs - (Date.now() - started)));
+    const done = (signal: ReturnType<typeof parseHostSignal>) => {
+      clearTimeout(timer);
+      ws.off("message", onMessage);
+      ws.off("close", onClose);
+      resolve(signal);
+    };
+    const onMessage = (data: WebSocket.RawData, isBinary: boolean) => {
+      if (isBinary) return;
+      const m = parseRelayMessage(data.toString());
+      if (m?.t === "signal") done(parseHostSignal(m.d));
+    };
+    const onClose = () => done(null);
+    ws.on("message", onMessage);
+    ws.once("close", onClose);
+  });
+  ws.send(JSON.stringify({ t: "signal", d: punch.signal }));
+  const host = await answer;
+  const direct = host === null ? (punch.cancel(), null) : await punch.connect(host);
+  if (direct === null) o.failed?.set(hostId, now());
+  else o.failed?.delete(hostId);
+  return direct;
+};
+
+/**
+ * A device's dial: a paired relay session to `hostId`'s room, as a duplex (Noise runs over it next);
+ * with `direct`, the direct path instead when the punch works (AFT-551).
+ */
+export const dialRelay = async (hostId: string, tickets: RelayTickets, coalesce: { delayMs?: number } = {}, direct?: DirectOptions): Promise<Duplex> => {
   const ticket = await tickets(hostId, "client");
   if (ticket === undefined) throw new DialError({ reason: "unresolved" });
   const ws = openSocket(relayRoomUrl(ticket.url, hostId, { ticket: ticket.ticket }));
-  return new Promise<Duplex>((resolve, reject) => {
+  const paired = await new Promise<boolean>((resolve, reject) => {
     const timer = setTimeout(() => fail("timeout"), REMOTE_DIAL_TIMEOUT_MS * 2);
     const fail = (reason: DialError["reason"]) => {
       clearTimeout(timer);
@@ -96,16 +158,30 @@ export const dialRelay = async (hostId: string, tickets: RelayTickets, coalesce:
     ws.once("unexpected-response", () => fail("refused"));
     ws.once("close", (code) => fail(code === RELAY_CLOSE.timeout ? "timeout" : "refused"));
     const onMessage = (data: WebSocket.RawData, isBinary: boolean) => {
-      if (isBinary || parseRelayMessage(data.toString())?.t !== "ready") return;
+      const m = isBinary ? null : parseRelayMessage(data.toString());
+      if (m?.t !== "ready") return;
       clearTimeout(timer);
       ws.off("message", onMessage);
       ws.removeAllListeners("close");
       ws.removeAllListeners("error");
       ws.removeAllListeners("unexpected-response");
-      resolve(relayDuplex(ws, coalesce));
+      // Errors while the punch runs end the socket; the close below tells the punch.
+      ws.on("error", () => ws.terminate());
+      resolve(m.signal === true);
     };
     ws.on("message", onMessage);
   });
+  if (direct !== undefined && paired) {
+    const stream = await tryDirect(ws, hostId, direct).catch(() => null);
+    if (stream !== null) {
+      // The relay session was only the signalling channel: it ends here.
+      ws.close(1000);
+      return stream;
+    }
+    if (ws.readyState !== ws.OPEN) throw new DialError({ reason: "refused" });
+  }
+  ws.removeAllListeners("error");
+  return relayDuplex(ws, coalesce);
 };
 
 export interface RelayHostOptions {
@@ -120,6 +196,8 @@ export interface RelayHostOptions {
   readonly refusedBackoffMs?: readonly number[] | undefined;
   /** Whether the control socket is connected now (for Settings' and the tests' eyes). */
   readonly onState?: ((connected: boolean) => void) | undefined;
+  /** AFT-551: answers a device's punch through the room, and hands on its direct stream like a relayed one. */
+  readonly direct?: DirectNet | undefined;
 }
 
 /** The relay as a `RemoteAcceptor`: each device the room pairs, as a duplex. Runs until the scope closes. */
@@ -134,6 +212,7 @@ export const RelayHostAcceptor = (o: RelayHostOptions): Effect.Effect<RemoteAcce
     let failures = 0;
     let refusals = 0;
     const data = new Set<WebSocket>();
+    const streams = new Set<Duplex>();
 
     const openData = (url: string, sid: string, key: string) => {
       const ws = openSocket(relayRoomUrl(url, o.hostId, { sid, key }));
@@ -145,6 +224,29 @@ export const RelayHostAcceptor = (o: RelayHostOptions): Effect.Effect<RemoteAcce
         // Trackers read the peer's address off the socket; a relayed device has none we know.
         Object.defineProperty(duplex, "remoteAddress", { value: RELAY_REMOTE_ADDRESS, enumerable: true });
         Queue.offerUnsafe(queue, duplex);
+      });
+      // AFT-551: the device's candidates; the answer goes back through the room, and the direct
+      // stream (once the device uses it) to the same Noise responder. One punch per session.
+      let punched = false;
+      ws.on("message", (raw, isBinary) => {
+        if (isBinary || punched || o.direct === undefined) return;
+        const m = parseRelayMessage(raw.toString());
+        const signal = m?.t === "signal" ? parseClientSignal(m.d) : null;
+        if (signal === null) return;
+        punched = true;
+        void answerClientPunch(
+          o.direct,
+          signal,
+          (answer) => {
+            if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ t: "signal", d: answer }));
+          },
+          (stream) => {
+            if (stopped) return void stream.destroy();
+            streams.add(stream);
+            stream.once("close", () => streams.delete(stream));
+            Queue.offerUnsafe(queue, stream);
+          },
+        ).catch((e: unknown) => o.log?.(`[relay] direct path: ${e instanceof Error ? e.message : String(e)}`));
       });
     };
 
@@ -198,6 +300,7 @@ export const RelayHostAcceptor = (o: RelayHostOptions): Effect.Effect<RemoteAcce
         clearTimeout(retry);
         control?.terminate();
         for (const ws of data) ws.terminate();
+        for (const stream of streams) stream.destroy();
       }),
     );
     return { port: 0, accept: Stream.fromQueue(queue) } satisfies RemoteAcceptor;
