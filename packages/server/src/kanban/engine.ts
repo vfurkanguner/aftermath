@@ -1482,6 +1482,12 @@ export interface KanbanEngineShape {
    */
   readonly setBeforeDispatchStart: (hook: (projectId: string) => Effect.Effect<void>) => void;
   /**
+   * AFT-581: the base sync (fetch, then fast-forward; `syncBeforeMerge`) run before a card is read
+   * against its base: a Review or Test run's start, and the owner's "Mark merged and close". Set
+   * once at boot; until then nothing is synced. Never fails.
+   */
+  readonly setSyncBase: (hook: (projectId: string) => Effect.Effect<void>) => void;
+  /**
    * C2 §5: the git sync's hooks, set once at boot. `refresh` re-reads the project's git status
    * line (and its cards' stale bases) and hands it to `setGit`; `fetchNow` is the owner's
    * "Fetch now". Until set: no git line, and Fetch now does nothing.
@@ -3490,7 +3496,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     const readCardAlreadyOnMain = (
       cardId: string,
-      worktree: { readonly path: string; readonly baseRef: string | null },
+      worktree: { readonly path: string; readonly baseRef: string | null; readonly baseSha?: string },
       texts: ReadonlyArray<string> = [],
       runTest = true,
     ): Effect.Effect<AlreadyOnMainOutcome | { readonly kind: "recheck" }> =>
@@ -3501,7 +3507,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const comments = yield* CardComments.list(cardId).pipe(withDb);
         const progress = yield* Cards.progress(cardId).pipe(withDb);
         const named = namedShas([...texts, ...comments.map((c) => c.body), ...(progress === null ? [] : [progress])]);
-        const facts = yield* readAlreadyOnMain({ root: project.path, worktreePath: worktree.path, baseRef: worktree.baseRef, named });
+        const facts = yield* readAlreadyOnMain({
+          root: project.path,
+          worktreePath: worktree.path,
+          baseRef: worktree.baseRef,
+          named,
+          ...(worktree.baseSha === undefined ? {} : { baseSha: worktree.baseSha }),
+        });
         const proof = parseStoredBugProof(card.bugProof);
         const checked = needsBugTestCheck(card.cardType, proof) ? proof : null;
         // Only a card that would close runs its test (it takes time).
@@ -4695,13 +4707,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         );
         // Cancelled during git: no thread is made.
         if (!stillStarting(run)) return;
+        // AFT-581: a Review or Test run reads the card against the base as it is upstream: fetched
+        // and fast-forwarded first (as the merge queue does), so a branch merged by hand is seen.
+        if (run.kind === "review" || run.kind === "test") {
+          yield* syncBase(run.projectId);
+          if (!stillStarting(run)) return;
+        }
         // A branch that exists takes what landed on main first (outside every lock, bounded).
         const worktree = yield* updateFromMainBeforeRun(run, project.value.path, ensured);
         if (worktree === null || !stillStarting(run)) return;
         // Harness 2026-12-14: a Review or Test run of a card whose work is already on main (it
-        // landed through another card): no turn, the card closes as already on main.
+        // landed through another card): no turn, the card closes as already on main. AFT-581: its
+        // own commits count from its base before that update (the update moves the base to main).
         if (run.kind === "review" || run.kind === "test") {
-          const onMain = yield* readCardAlreadyOnMain(run.cardId, worktree);
+          const onMain = yield* readCardAlreadyOnMain(run.cardId, { ...worktree, baseSha: ensured.baseSha });
           if (onMain.kind === "close" || onMain.kind === "owner") {
             yield* stopAlreadyOnMain(run, onMain);
             return;
@@ -5234,6 +5253,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const heldFromDispatch = new Set<string>();
     /** C2 §3: the git sync's pre-start hook (`setBeforeDispatchStart`); none until boot sets it. */
     let beforeDispatchStart: (projectId: string) => Effect.Effect<void> = () => Effect.void;
+    /** AFT-581: the base sync before a card is read against its base (`setSyncBase`); none until boot sets it. */
+    let syncBaseHook: (projectId: string) => Effect.Effect<void> = () => Effect.void;
+    const syncBase = (projectId: string): Effect.Effect<void> =>
+      syncBaseHook(projectId).pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)));
 
     /** Git runs here outside every project and git lock (`dispatchPick`, under `dispatchLock` only). */
     const reachability = makeReachability({
@@ -8956,6 +8979,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       resumeAfterRestart,
       interruptWithStopIntent,
       onPower,
+      setSyncBase: (hook) => {
+        syncBaseHook = hook;
+      },
       setBeforeDispatchStart: (hook) => {
         beforeDispatchStart = hook;
       },

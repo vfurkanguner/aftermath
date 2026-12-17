@@ -138,3 +138,205 @@ gitTest("a card in Code Review whose fix is already on main closes as already on
     }).pipe(Effect.scoped, Effect.provide(db)),
   );
 });
+
+/*
+ * AFT-581: a card whose own commits are already in the base branch (its branch merged by hand, or
+ * its commit cherry-picked) closes as already merged: in Review or Test, no review or test run
+ * starts a turn, and the activity names the base commit that holds the work. A card with no commit
+ * of its own is never closed this way (AFT-565's needs-decision is its path).
+ */
+type Repo = { readonly proj: string; readonly repo: string; readonly baseSha: string };
+
+/** A project with a card worktree (`aftermath/t`); `prepare` shapes main and the card's branch. */
+const scenario = async (
+  name: string,
+  prepare: (r: Repo) => void,
+  toColumn: "review" | "test",
+  check: (r: {
+    readonly repo: Repo;
+    readonly card: Cards.CardRow | null;
+    readonly lines: ReadonlyArray<string>;
+    readonly runs: ReadonlyArray<CardRuns.CardRunRow>;
+  }) => void,
+  waitFor: (card: Cards.CardRow | null, runs: ReadonlyArray<CardRuns.CardRunRow>) => boolean,
+) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), `already-merged-${name}-`)));
+  dirs.push(root);
+  const proj = join(root, "proj");
+  mkdirSync(proj);
+  git(proj, "init", "-q", "-b", "main");
+  writeFileSync(join(proj, "app.ts"), "export const a = 1;\n");
+  git(proj, "add", ".");
+  git(proj, "commit", "-q", "-m", "base");
+  const baseSha = git(proj, "rev-parse", "HEAD");
+  writeFileSync(join(proj, ".git", "info", "exclude"), ".aftermath/\n");
+  git(proj, "worktree", "add", "-q", ".aftermath/worktrees/t", "-b", "aftermath/t");
+  const repo: Repo = { proj, repo: join(proj, ".aftermath", "worktrees", "t"), baseSha };
+  prepare(repo);
+
+  const db = dbLayer(root);
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const project = yield* Projects.insertOrGet({ name: "p", path: proj });
+      yield* Cards.insert({
+        id: "card-1",
+        projectId: project.id,
+        column: "in_progress",
+        rank: "a0",
+        title: "fix a",
+        description: "",
+        agent: "claude",
+        model: "m",
+        permissionMode: "auto",
+        accountId: "claude-default",
+      });
+      yield* Threads.insert({ id: "thread-1", projectId: project.id, title: "fix a", agent: "claude", model: "m", permissionMode: "auto", accountId: "claude-default" });
+      yield* Cards.setThread("card-1", "thread-1");
+      yield* CardRuns.insert({
+        id: "run-impl",
+        cardId: "card-1",
+        kind: "first",
+        state: "completed",
+        fromColumn: "todo",
+        fromRank: "a0",
+        titleSnapshot: "fix a",
+        descriptionSnapshot: "",
+        contentRev: 1,
+      });
+      yield* Worktrees.insert({
+        id: "wt-1",
+        projectId: project.id,
+        cardId: "card-1",
+        threadId: null,
+        path: repo.repo,
+        branch: "aftermath/t",
+        baseRef: "main",
+        baseSha,
+        baseDirty: false,
+        state: "active",
+      });
+      const engine = Context.get(
+        yield* Layer.build(kanbanEngineLayer({ dataDir: root, pipelineDefault: true }).pipe(Layer.provide(services))),
+        KanbanEngine,
+      );
+      yield* engine.move({ cardId: "card-1", toColumn, toIndex: 0, confirmInterrupt: false });
+      // The undo window (5 s), then the run's start.
+      let card = Option.getOrNull(yield* Cards.get("card-1"));
+      let runs = yield* CardRuns.listForCard("card-1", 10);
+      for (let i = 0; i < 400 && !waitFor(card, runs); i++) {
+        yield* Effect.sleep(50);
+        card = Option.getOrNull(yield* Cards.get("card-1"));
+        runs = yield* CardRuns.listForCard("card-1", 10);
+      }
+      const lines = (yield* CardActivity.list("card-1", 50)).map((l) => l.text);
+      check({ repo, card, lines, runs });
+    }).pipe(Effect.scoped, Effect.provide(db)),
+  );
+};
+
+/** The card's own fix, committed on its branch. */
+const cardFix = (r: Repo) => {
+  writeFileSync(join(r.repo, "app.ts"), "export const a = 2;\n");
+  git(r.repo, "commit", "-qam", "fix a");
+};
+
+const closedAsMerged = (kind: "review" | "test", holder: () => string) => (r: {
+  readonly card: Cards.CardRow | null;
+  readonly lines: ReadonlyArray<string>;
+  readonly runs: ReadonlyArray<CardRuns.CardRunRow>;
+}) => {
+  expect(r.card?.column).toBe("done");
+  expect(r.card?.attention).toBeNull();
+  expect(r.lines).toContain(`Already on main in ${holder().slice(0, 9)}: moved to Done (not merged by this card)`);
+  // The run ended before any turn (no chat), and nothing failed.
+  expect(r.runs.filter((x) => x.kind === kind).map((x) => [x.state, x.threadId])).toEqual([["cancelled", null]]);
+};
+
+const isDone = (card: Cards.CardRow | null) => card?.column === "done";
+
+gitTest("AFT-581: a card in Review whose branch was merged into main by hand closes as merged, with no review", { timeout: 60_000 }, async () => {
+  let merge = "";
+  await scenario(
+    "hand",
+    (r) => {
+      cardFix(r);
+      // The owner merged the card's branch by hand (a merge commit on main).
+      writeFileSync(join(r.proj, "other.ts"), "export const o = 1;\n");
+      git(r.proj, "add", ".");
+      git(r.proj, "commit", "-qm", "unrelated work on main");
+      git(r.proj, "merge", "--no-ff", "-q", "-m", "merge the card by hand", "aftermath/t");
+      merge = git(r.proj, "rev-parse", "HEAD");
+    },
+    "review",
+    closedAsMerged("review", () => merge),
+    isDone,
+  );
+});
+
+gitTest("AFT-581: a card in Review whose branch main fast-forwarded onto closes as merged, naming its own commit", { timeout: 60_000 }, async () => {
+  let fix = "";
+  await scenario(
+    "ff",
+    (r) => {
+      cardFix(r);
+      fix = git(r.repo, "rev-parse", "HEAD");
+      git(r.proj, "merge", "--ff-only", "-q", "aftermath/t");
+    },
+    "review",
+    closedAsMerged("review", () => fix),
+    isDone,
+  );
+});
+
+gitTest("AFT-581: a card in Review whose commit was cherry-picked onto main closes as merged, with no review", { timeout: 60_000 }, async () => {
+  let picked = "";
+  await scenario(
+    "pick",
+    (r) => {
+      cardFix(r);
+      writeFileSync(join(r.proj, "other.ts"), "export const o = 1;\n");
+      git(r.proj, "add", ".");
+      git(r.proj, "commit", "-qm", "unrelated work on main");
+      git(r.proj, "cherry-pick", "aftermath/t");
+      picked = git(r.proj, "rev-parse", "HEAD");
+    },
+    "review",
+    closedAsMerged("review", () => picked),
+    isDone,
+  );
+});
+
+gitTest("AFT-581: a card in Test whose branch was merged by hand closes as merged, with no test run", { timeout: 60_000 }, async () => {
+  let merge = "";
+  await scenario(
+    "test",
+    (r) => {
+      cardFix(r);
+      git(r.proj, "merge", "--no-ff", "-q", "-m", "merge the card by hand", "aftermath/t");
+      merge = git(r.proj, "rev-parse", "HEAD");
+    },
+    "test",
+    closedAsMerged("test", () => merge),
+    isDone,
+  );
+});
+
+gitTest("AFT-581: a card with no commit of its own is never closed as merged", { timeout: 60_000 }, async () => {
+  await scenario(
+    "none",
+    (r) => {
+      // Main moved on; the card's branch has nothing of its own.
+      writeFileSync(join(r.proj, "other.ts"), "export const o = 1;\n");
+      git(r.proj, "add", ".");
+      git(r.proj, "commit", "-qm", "unrelated work on main");
+    },
+    "review",
+    (r) => {
+      expect(r.card?.column).toBe("review");
+      expect(r.lines.some((l) => l.startsWith("Already on"))).toBe(false);
+      // The review went on to its turn (the stub chat fails it): it was not cancelled as merged.
+      expect(r.runs.filter((x) => x.kind === "review").map((x) => x.state)).not.toContain("cancelled");
+    },
+    (_card, runs) => runs.some((x) => x.kind === "review" && x.state !== "pending" && x.state !== "queued"),
+  );
+});

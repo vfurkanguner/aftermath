@@ -4,7 +4,7 @@ import { type AlreadyOnMainFacts, type BugTestOnMain, shortSha, TEST_OUTPUT_TAIL
 import type { CheckOutcome } from "../kanban/merge-checks.js";
 import { countsAsDirty } from "./card-sync.js";
 import { readHeads } from "./sync.js";
-import { harnessGit } from "./worktree.js";
+import { type HarnessGit, harnessGit } from "./worktree.js";
 
 /*
  * Harness 2026-12-14: the git facts of "already on main" (`kanban/already-on-main.ts` decides).
@@ -16,12 +16,50 @@ import { harnessGit } from "./worktree.js";
 const FULL_SHA = /^[0-9a-f]{40}$/;
 const sha = (s: string): string | null => (FULL_SHA.test(s.trim()) ? s.trim() : null);
 
+/**
+ * AFT-581: how the base already holds the card's head. `ancestor`: the head is an ancestor of the
+ * base (the branch was merged by hand, or through another card); `holder` is the base commit that
+ * brought it in (the merge commit, or the head itself when the base fast-forwarded onto it).
+ * `patch`: every commit of the card's own beyond the base has a patch-identical commit on it
+ * (`git cherry` lists only `-`: cherry-picked or rebased); `holder` is the base's commit.
+ */
+export type BaseHolds = { readonly kind: "ancestor" | "patch"; readonly holder: string };
+
+/** Whether `base` already holds `head` (`BaseHolds`), or null. Read only; git failures answer null. */
+export const baseHolds = (git: HarnessGit, head: string, base: string): Effect.Effect<BaseHolds | null> =>
+  Effect.gen(function* () {
+    if (!FULL_SHA.test(head) || !FULL_SHA.test(base)) return null;
+    const ro = { readOnly: true } as const;
+    if ((yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", head, base])).ok) {
+      if (head === base) return { kind: "ancestor", holder: head } as const;
+      // The base's first-parent line, kept to the commits that descend from the head: the oldest
+      // of them has the head as its first parent (the base moved onto it) or is the merge that
+      // brought the head in.
+      const shas = (args: ReadonlyArray<string>) =>
+        git.run(git.realRoot, ["rev-list", ...args], ro).pipe(Effect.map((s) => s.split("\n").map(sha).filter((x): x is string => x !== null)));
+      const descendants = new Set(yield* shas(["--ancestry-path", `${head}..${base}`]));
+      const line = (yield* shas(["--first-parent", base, `^${head}`])).filter((s) => descendants.has(s));
+      const last = line.at(-1);
+      if (last === undefined) return { kind: "ancestor", holder: head } as const;
+      const parent = sha(yield* git.run(git.realRoot, ["rev-parse", "--verify", "-q", `${last}^1`], ro).pipe(Effect.orElseSucceed(() => "")));
+      return { kind: "ancestor", holder: parent === head ? head : last } as const;
+    }
+    const cherry = (yield* git.run(git.realRoot, ["cherry", base, head], ro)).split("\n").map((l) => l.trim()).filter((l) => l !== "");
+    if (cherry.length > 0 && cherry.every((l) => l.startsWith("-"))) return { kind: "patch", holder: base } as const;
+    return null;
+  }).pipe(Effect.catch(() => Effect.succeed(null)));
+
 /** Main's commit and tree, then the branch's net change against it. `named`: shas to look up on main. */
 export const readAlreadyOnMain = (input: {
   readonly root: string;
   readonly worktreePath: string;
   readonly baseRef: string | null;
   readonly named: ReadonlyArray<string>;
+  /**
+   * AFT-581: the card's recorded base (`worktrees.base_sha`): the card's own commits are counted
+   * since it, so a branch already merged into main (none of its commits beyond main) still has them.
+   */
+  readonly baseSha?: string;
 }): Effect.Effect<AlreadyOnMainFacts | null> =>
   Effect.gen(function* () {
     const git = yield* harnessGit(input.root);
@@ -44,10 +82,23 @@ export const readAlreadyOnMain = (input: {
     // What a merge of the branch into main would write: main's own tree means nothing to add.
     const merged = yield* git.exec(git.realRoot, ["merge-tree", "--write-tree", mainSha, head]);
     const mergedTree = merged.code === 0 ? sha(merged.stdout.split("\n")[0] ?? "") : null;
-    const netEmpty = !dirty && mergedTree !== null && mergedTree === mainTree;
-    const own = yield* git.run(git.realRoot, ["rev-list", "--count", "--no-merges", head, `^${mainSha}`], ro);
-    const ownCommits = Number.parseInt(own.trim(), 10);
-    const commits: string[] = [];
+    const list = (args: ReadonlyArray<string>) =>
+      git.run(git.realRoot, ["rev-list", "--no-merges", ...args], ro).pipe(
+        Effect.map((s) => s.split("\n").map(sha).filter((x): x is string => x !== null)),
+        Effect.orElseSucceed((): string[] => []),
+      );
+    const beyondMain = (yield* list([head, `^${mainSha}`])).length;
+    // AFT-581: the card's own commits since its recorded base, along the branch's first parents
+    // (the card's side of every update from main), so a branch merged into main by hand (nothing
+    // beyond main) still has them, and main's commits an update brought in never count.
+    const recordedBase = input.baseSha !== undefined && FULL_SHA.test(input.baseSha) ? input.baseSha : null;
+    const own = recordedBase === null ? [] : yield* list(["--first-parent", head, `^${recordedBase}`]);
+    const ownCommits = Math.max(beyondMain, own.length);
+    // Which base commit holds the card's newest commit of its own (merged in, or patch-identical).
+    const newest = own[0] ?? head;
+    const held = dirty ? null : yield* baseHolds(git, newest, mainSha);
+    const netEmpty = !dirty && ((mergedTree !== null && mergedTree === mainTree) || (held?.kind === "ancestor" && newest === head));
+    const commits: string[] = held === null || !netEmpty ? [] : [shortSha(held.holder)];
     for (const word of input.named) {
       const full = yield* git
         .run(git.realRoot, ["rev-parse", "--verify", "-q", `${word}^{commit}`], ro)
@@ -59,7 +110,7 @@ export const readAlreadyOnMain = (input: {
       main,
       mainSha,
       netEmpty,
-      ownCommits: Number.isFinite(ownCommits) ? ownCommits : 0,
+      ownCommits,
       treeIsMain: !dirty && headTree === mainTree,
       commits,
     };
