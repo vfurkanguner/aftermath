@@ -90,6 +90,17 @@ describe("BoardNoticeTracker: coalesced, at most one per card per state", () => 
     expect(t.observe(stuck)).toEqual([]);
   });
 
+  test("AFT-565: a card whose agent stopped for the owner's decision is told, with the agent's question", () => {
+    const t = new BoardNoticeTracker();
+    t.observe(board([card("a", { badge: "running" })]));
+    const question = "Keep the old CSV columns, or switch to the new schema?";
+    const waiting = board([card("a", { badge: "needs-decision", column: "in_progress", attentionNote: question })]);
+    expect(t.observe(waiting)).toEqual([
+      { kind: "needs-you", projectId: "p1", cardId: "a", threadId: "t-a", title: "Card a", reason: question },
+    ]);
+    expect(t.observe(waiting)).toEqual([]);
+  });
+
   test("a new state of the same card is told again; so is the same state after the card left it", () => {
     const t = new BoardNoticeTracker();
     t.observe(board([card("a")]));

@@ -1181,6 +1181,17 @@ const cardMainConflictMigration = rebuildCardsAttention({
 });
 
 /**
+ * 0083 (AFT-565): `cards.attention` gains `needs-decision` (the card's agent stopped for the
+ * owner's decision: the card waits in In progress with the question). Idempotent.
+ */
+const cardNeedsDecisionMigration = rebuildCardsAttention({
+  tag: "0083",
+  present: "'needs-decision'",
+  anchor: `${ATTENTIONS_0024},'rule-file','secret-found','harness-error','cancelled','main-conflict'`,
+  added: "'needs-decision'",
+});
+
+/**
  * 0046 (Merge column, owner decision 2026-12-07): `cards.column_id` gains `merge`, between `test`
  * and `done`. The C3 merge queue lives there and Done means "on main". Cards in Done that the queue
  * still holds (`queued`, `merging`, `waiting`) or that it refused there (`failed`, `conflict`) move
@@ -1443,4 +1454,5 @@ export const migrations = {
   "0080_session_search": sessionSearchMigration,
   "0081_card_keys": cardKeysMigration,
   "0082_muse_default": museDefaultAccountMigration,
+  "0083_card_needs_decision": cardNeedsDecisionMigration,
 };

@@ -6,8 +6,10 @@ import { HARNESS_REPEAT_LIMIT } from "./harness-failures.js";
  * is broken. Every report is stored (Metrics' "Harness problems") and adds a line to the card's
  * activity. Environment kinds (every kind but `task`) reported by `HARNESS_REPEAT_LIMIT` distinct cards within
  * `PROBLEM_REPEAT_WINDOW_MS` in one project open the project's one "Harness: agents report …" card
- * (or add this card's evidence to it), as repeated harness failures do. A report never stops or
- * moves the card: the agent decides what it can still do. Pure: no I/O.
+ * (or add this card's evidence to it), as repeated harness failures do. An environment report
+ * never stops or moves the card: the agent decides what it can still do. AFT-565: a `task` report
+ * on an implement or fix run is a question for the owner (`board_ask_owner`): at the run's end the
+ * card waits in In progress with `needs-decision`. Pure: no I/O.
  */
 
 /** Reports of one kind this close together count as repeated. */

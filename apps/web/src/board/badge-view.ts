@@ -30,6 +30,8 @@ export const BADGE_LAMP: Readonly<Record<Badge, RunLampState>> = {
   cancelled: "idle",
   // Merging main conflicts: the owner sends it back to In progress for its agent to resolve.
   "main-conflict": "needs-you",
+  // AFT-565: the card's agent asked the owner a question: the owner answers in the card's chat.
+  "needs-decision": "needs-you",
 };
 
 const TESTING = "Testing…";
@@ -52,6 +54,7 @@ export const BADGE_TEXT: Readonly<Record<Exclude<Badge, "queued">, string>> = {
   "harness-error": "Harness error",
   cancelled: "Cancelled",
   "main-conflict": "Conflicts with main",
+  "needs-decision": "Needs your decision",
 };
 
 export interface BadgeInput {

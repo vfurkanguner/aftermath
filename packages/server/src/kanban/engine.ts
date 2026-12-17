@@ -144,6 +144,8 @@ import * as Settings from "../db/settings.js";
 import * as ThreadMoves from "../db/thread-moves.js";
 import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
+import * as Events from "../db/events.js";
+import { asksOwnerKinds, completedRunPlace, DECISION_ANSWERED_LINE, needsDecisionLine } from "./owner-decision.js";
 import type { WorktreeRow } from "../db/worktrees.js";
 import { type BugTestRunner, checkBugTestOnMain, readAlreadyOnMain } from "../git/already-on-main.js";
 import { runCheck } from "./merge-checks.js";
@@ -167,6 +169,7 @@ import {
   type RiskInputs,
   riskInputs,
   type ChangedFile,
+  cardHasNoChange,
   changedFiles,
   commitWorktreeChanges,
   uncommittedPaths,
@@ -906,6 +909,17 @@ export interface LiveRun {
   /** The card's attention the drop cleared; Undo puts it back. */
   readonly clearedAttention: { readonly attention: CardAttention; readonly lastError: string | null } | null;
   /**
+   * AFT-565: the question this implement or fix run asked the owner (`board_ask_owner`, or a `task`
+   * problem report); at its end the card waits in In progress with `needs-decision` instead of
+   * going to Review. The last one asked wins.
+   */
+  ownerQuestion?: string;
+  /**
+   * AFT-565: read as its turn completed (git and the DB, before the project lock): whether the
+   * card has no change at all (null: unread) and the agent's last reply.
+   */
+  endFacts?: { readonly noChange: boolean | null; readonly lastMessage: string | null };
+  /**
    * 0 when the owner started it; an agent's board-tool move starts it at its caller's depth + 1; a
    * pipeline step (review, fix, the approve's test run) at the depth of the run whose end started it.
    */
@@ -1355,6 +1369,12 @@ export interface KanbanEngineShape {
   readonly isReviewThread: (threadId: string) => boolean;
   /** 2026-12-12: the card of the live review run on this thread (its `board_report_problem`), or null. */
   readonly reviewCardOf: (threadId: string) => string | null;
+  /**
+   * AFT-565: `board_ask_owner` (or a `task` problem report): the question is kept on the turn's
+   * live implement or fix run, so its end stops the card for the owner (`needs-decision`). False:
+   * the turn is no such run (a review, a test, an untracked owner turn).
+   */
+  readonly askOwner: (p: { readonly threadId: string; readonly turnId: string; readonly question: string }) => boolean;
   /** "Let agents manage cards" and "Agent-started run depth" (board settings, across every project). */
   readonly agentSettings: () => {
     readonly agentsManageCards: boolean;
@@ -7701,6 +7721,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const live = liveRunOf(card.value.id);
             const inReview = card.value.column === "review";
             if (!inReview && !(card.value.column === "in_progress" && live === undefined)) return;
+            // AFT-565: the owner's reply answers the agent's question: the card no longer waits,
+            // and the reply's run carries the answer (its turn is this message).
+            if (card.value.attention === "needs-decision") {
+              yield* Cards.setAttention(card.value.id, null, null).pipe(withDb);
+              yield* CardActivity.add(card.value.id, DECISION_ANSWERED_LINE).pipe(withDb);
+            }
             // Decision 9: the owner's reply wins over the card's review, waiting or running.
             if (inReview && live !== undefined) yield* endReviewForOwner(live);
             // The reply carries no card text: its snapshot is what the agent was last told, so
@@ -8016,6 +8042,21 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const ok = yield* CardRuns.setState(run.id, "running", "completed", { endedAt });
           if (!ok) return null;
           const card = mayTouchCard ? current : Option.none();
+          // AFT-565: a run that asked the owner, or changed nothing at all, stops in In progress for
+          // the owner's decision: no review starts (none could approve it) and no round is spent.
+          const place = completedRunPlace({
+            kind: run.kind,
+            asked: run.ownerQuestion ?? null,
+            noChange: run.endFacts?.noChange ?? null,
+            lastMessage: run.endFacts?.lastMessage ?? null,
+          });
+          if (Option.isSome(card) && place.kind === "decision") {
+            if (card.value.column !== "in_progress") yield* placeCard(card.value, "in_progress", 0);
+            yield* Cards.setAttention(run.cardId, "needs-decision", place.message);
+            yield* CardActivity.add(run.cardId, needsDecisionLine(place.message));
+            yield* logRun(run.id, "completed:needs-decision");
+            return null;
+          }
           if (Option.isSome(card)) {
             yield* placeCard(card.value, "review", 0);
             if (card.value.attention !== null) yield* Cards.setAttention(run.cardId, null, null);
@@ -8069,6 +8110,31 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           missing.set(worktree.value.cardId, "missing");
         }
       }).pipe(Effect.catchCause(() => Effect.void));
+
+    /**
+     * AFT-565: the facts a completed implement or fix run's end decides on (`completedRunPlace`):
+     * whether the card has no change at all (its active worktree read with git; null when there is
+     * none or git fails, which never stops the card) and the agent's last reply. Never fails.
+     */
+    const runEndFacts = (cardId: string, threadId: string, turnId: string) =>
+      Effect.gen(function* () {
+        const w = Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
+        const noChange =
+          w === null || w.state !== "active"
+            ? null
+            : yield* cardHasNoChange(w.path, w.baseSha).pipe(
+                Effect.map((b): boolean | null => b),
+                Effect.catch(() => Effect.succeed(null)),
+              );
+        const lastMessage = noChange === true ? yield* Events.lastReplyOfTurn(threadId, turnId).pipe(withDb) : null;
+        return { noChange, lastMessage };
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : log(`card ${cardId} run end facts not read`).pipe(Effect.as({ noChange: null, lastMessage: null })),
+        ),
+      );
 
     const turnEnded = (activity: TurnEnded) =>
       Effect.gen(function* () {
@@ -8155,6 +8221,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 ),
               )
             : null;
+        // AFT-565: a completed implement or fix run that asked nothing is checked for no change at
+        // all (git, before the lock, as the gates above), and its last reply read: such a run stops
+        // for the owner instead of going to a review that could never approve it.
+        if (
+          tracked !== undefined &&
+          activity.outcome === "completed" &&
+          !stopping.has(activity.turnId) &&
+          asksOwnerKinds.has(tracked.kind) &&
+          tracked.ownerQuestion === undefined
+        ) {
+          tracked.endFacts = yield* runEndFacts(tracked.cardId, activity.threadId, activity.turnId);
+        }
         if (projectId === undefined) {
           // Not a run's turn (an owner turn outside a run): only the board signal needs it.
           const card = yield* Cards.byThread(activity.threadId).pipe(withDb);
@@ -8750,6 +8828,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       selfMoveEnded: (turnId) => selfMoved.has(turnId),
       isReviewThread: (threadId) => reviewThreads.has(threadId) || pastReviewThreads.has(threadId),
       reviewCardOf: (threadId) => runs.get(reviewThreads.get(threadId) ?? "")?.cardId ?? null,
+      askOwner: ({ threadId, turnId, question }) => {
+        const run = runs.get(turnIndex.get(turnId) ?? "");
+        if (run === undefined || run.threadId !== threadId || run.turnId !== turnId) return false;
+        if (run.phase !== "running" || !asksOwnerKinds.has(run.kind)) return false;
+        run.ownerQuestion = question;
+        return true;
+      },
       setAgentSettings,
       setPipelineSettings,
       dispatch,
