@@ -58,7 +58,7 @@ import {
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "../helpers/phase14";
 import { iosLogsDir } from "../helpers/ios-devices.mjs";
 import { isNoiseWire, tapConnections, wireConnections } from "../helpers/lan-tap";
-import { createThread, openSettings, rpcDetailed, sendRpc, storedEvents, waitTurnEnd } from "../helpers/phase9";
+import { createThread, openSettings, rpcDetailed, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "../helpers/phase9";
 import { target } from "../helpers/target";
 
 const { screenshot, evidence, record, writeReport } = p14;
@@ -947,6 +947,55 @@ test("ios-sim-queue-snapshots", async () => {
   expect(texts, "the removed message was never sent").not.toContain(asTyped(QUEUE_TEXT));
   expect(texts, "the draft stays a draft").not.toContain(asTyped(DRAFT_TEXT));
   await pairWithDesign(t, { queue: "Queue" });
+});
+
+// AFT-539: after a turn ends, the phone offers the desktop composer's suggested next message
+// (AFT-530) as a chip over the input; shot in light and dark. A tap fills the input and sends
+// nothing; typing hides it; Settings › Chat › "Suggest next message" off on the Mac hides it.
+// How this can fail: AftermathKit still reads `suggestion` as unknown (no chip); the chip shows the
+// suggestion as a turn part; a tap sends the message; typing leaves it up; the phone never reads
+// the Mac's setting (the chip stays when it is off).
+/** `e2e/fixtures/agent/suggest.json`: its reply, then the suggestion the agent reports after it. */
+const SUGGEST_PROMPT = "suggest the next step";
+const SUGGESTION = "Run the tests";
+test("ios-sim-suggestion-chip", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-suggestion-chip";
+  await ensurePaired(t);
+  const a = host!;
+  const thread = await createThread(a.page, projectId, "Phone sim suggestion");
+  expect((await waitTurnEnd(a.dataDir, thread.id, await sendRpc(a.page, thread.id, SUGGEST_PROMPT), TURN_MS)).type).toBe("turn-completed");
+  const suggestions = () => storedEvents(a.dataDir, thread.id).filter((e) => e.type === "suggestion").map((e) => (e.body as { text: string }).text);
+  await expect.poll(suggestions, { timeout: 5_000, message: "the turn's suggestion is stored" }).toEqual([SUGGESTION]);
+  const userMessages = () => storedEvents(a.dataDir, thread.id).filter((e) => e.type === "user-message").length;
+  const setSuggest = (suggestNext: boolean) => rpcValue(a.page, "UpdateSettings", { chat: { suggestNext } });
+
+  const { phone, simShot } = startFlow(t, "testSuggestionChip", {
+    AFTERMATH_E2E_LISTED_THREAD_ID: listedId,
+    AFTERMATH_E2E_THREAD_ID: thread.id,
+    AFTERMATH_E2E_SUGGESTION: SUGGESTION,
+  });
+  for (const appearance of ["light", "dark"]) {
+    const name = `suggestion-${appearance}`;
+    await phone.says(`shot-${name}`);
+    simShot(name);
+    rig!.toPhone(`taken-${name}`);
+  }
+  await phone.says("filled");
+  // Filling is not sending: the thread still holds its one message.
+  await new Promise((r) => setTimeout(r, 1_000));
+  expect(userMessages(), "a tap on the chip sends nothing").toBe(1);
+  rig!.toPhone("nothing-sent");
+  await phone.says("turn-off");
+  await setSuggest(false);
+  rig!.toPhone("off");
+  await phone.says("turn-on");
+  await setSuggest(true);
+  rig!.toPhone("on");
+  await phone.says("done");
+  await phone.passed();
+  expect(userMessages(), "nothing was sent from the phone").toBe(1);
+  evidence(t, { suggestion: SUGGESTION, shots: ["suggestion-light", "suggestion-dark"] });
 });
 
 // The phone's Noise initiator (follow-up of the Noise spec): the phone paired in plaintext (`/pair`,
