@@ -406,6 +406,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetBoardAutoPull: OWNER_REMOTE,
   // C3: merging, reverting and pausing move the owner's branch: the owner's only.
   MergeCard: OWNER_REMOTE,
+  CloseMergedCard: OWNER_REMOTE,
   RevertCardMerge: OWNER_REMOTE,
   SetMergeQueuePaused: OWNER_REMOTE,
   GetMergeSettings: OWNER_REMOTE,
