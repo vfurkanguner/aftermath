@@ -2,9 +2,9 @@ import AftermathDesign
 import AftermathKit
 import SwiftUI
 
-/// Settings (spec §7.3): each host with its contract version, "Unpair this iPhone" and its
-/// notification switches, and the app's version, as grouped cards. Calm redesign 2: a tab (no
-/// longer a sheet), under its large title.
+/// Settings (spec §7.3): the account, each host with its status, "Unpair this iPhone" and its
+/// notification switches, and the app's version, as inset groups. Calm v2 (`iOS-Settings.png`): a
+/// tab under its large title, no footers under groups, no contract rows, the version alone in About.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
 
@@ -12,7 +12,7 @@ struct SettingsView: View {
         NavigationStack {
             ScrollView {
                 ScreenHeader("Settings")
-                VStack(alignment: .leading, spacing: Theme.Space.s6) {
+                VStack(alignment: .leading, spacing: Theme.Layout.sectionGap) {
                     AccountSettingsSection()
                     if model.hosts.isEmpty {
                         EmptyState(icon: .computer, title: "No Mac is paired with this iPhone.")
@@ -20,14 +20,12 @@ struct SettingsView: View {
                     ForEach(model.hosts) { host in
                         HostSettingsSection(host: host)
                     }
-                    SettingsGroup("This app") {
+                    SettingsGroup("About") {
                         ValueRow(title: "Version", value: AppModel.appVersion)
                             .accessibilityIdentifier("settings-app-version")
-                        RowDivider()
-                        ValueRow(title: "Contract", value: "\(Wire.contractMajor).x")
                     }
                 }
-                .padding(.horizontal, Theme.Space.s4)
+                .padding(.horizontal, Theme.Layout.screenEdge)
                 .padding(.bottom, Theme.Space.s4)
             }
             .themedScreen()
@@ -37,26 +35,30 @@ struct SettingsView: View {
     }
 }
 
-/// A titled card of rows, with an optional footer line under it.
-struct SettingsGroup<Content: View, Footer: View>: View {
+/// A titled inset group of rows (Calm v2: no description under it). `problem` is the one line that
+/// may sit under a group: what just failed (a switch that didn't save), in the danger colour.
+struct SettingsGroup<Content: View>: View {
     let title: String
+    var problem: String?
     let content: Content
-    let footer: Footer
 
-    init(_ title: String, @ViewBuilder content: () -> Content, @ViewBuilder footer: () -> Footer = { EmptyView() }) {
+    init(_ title: String, problem: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.problem = problem
         self.content = content()
-        self.footer = footer()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s2) {
             SectionHeader(title)
+                .padding(.leading, Theme.Space.s4)
             RowGroup { content }
-            footer
-                .font(Theme.Typeface.base)
-                .foregroundStyle(Theme.textMuted)
-                .padding(.horizontal, Theme.Space.s1)
+            if let problem {
+                Text(problem)
+                    .font(Theme.Typeface.base)
+                    .foregroundStyle(Theme.status(.danger).fg)
+                    .padding(.horizontal, Theme.Space.s5)
+            }
         }
     }
 }
@@ -81,24 +83,27 @@ struct SettingsRow<Trailing: View>: View {
         HStack(spacing: Theme.Space.s3) {
             RowTile(icon: icon, tone: tone)
             Text(title)
-                .font(Theme.Typeface.body)
+                .font(Theme.Typeface.callout)
                 .foregroundStyle(tone.map { Theme.status($0).fg } ?? Theme.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
             trailing
         }
-        .padding(.horizontal, Theme.Space.s4)
+        .padding(.horizontal, SettingsMetrics.horizontalPadding)
         .padding(.vertical, SettingsMetrics.verticalPadding)
-        .frame(minHeight: Theme.Size.row)
+        .frame(minHeight: Theme.Layout.rowMin)
         .contentShape(Rectangle())
     }
 }
 
-/// The numbers of a tiled Settings row.
+/// The numbers of a Settings row (Calm v2 roomy pass).
 enum SettingsMetrics {
-    /// 6 pt above and below the 38 pt tile; the row itself is at least 52 pt (Theme.Size.row), more with Dynamic Type.
-    static let verticalPadding: CGFloat = Theme.Space.s1_5
+    /// 18 pt in from the group's sides.
+    static let horizontalPadding: CGFloat = Theme.Layout.rowHorizontal
+    /// 12 pt above and below the 38 pt tile; the row itself is at least 64 pt
+    /// (`Theme.Layout.rowMin`), more with Dynamic Type.
+    static let verticalPadding: CGFloat = Theme.Space.s3
     /// Where the rule between two tiled rows starts: past the tile, at their titles.
-    static let dividerInset: CGFloat = Theme.Space.s4 + Theme.Size.tile + Theme.Space.s3
+    static let dividerInset: CGFloat = horizontalPadding + Theme.Size.tile + Theme.Space.s3
 }
 
 /// The rule between two tiled rows, inset to their titles.
@@ -119,10 +124,10 @@ struct ValueRow: View {
             Spacer(minLength: Theme.Space.s2)
             Text(value).foregroundStyle(Theme.textMuted).multilineTextAlignment(.trailing)
         }
-        .font(Theme.Typeface.body)
-        .padding(.horizontal, Theme.Space.s4)
-        .padding(.vertical, Theme.Space.s3)
-        .frame(minHeight: Theme.Size.row)
+        .font(Theme.Typeface.callout)
+        .padding(.horizontal, SettingsMetrics.horizontalPadding)
+        .padding(.vertical, Theme.Layout.rowVertical)
+        .frame(minHeight: Theme.Layout.rowMin)
         .accessibilityElement(children: .combine)
     }
 }
@@ -136,8 +141,8 @@ struct NoteRow: View {
             .font(Theme.Typeface.md)
             .foregroundStyle(Theme.textMuted)
             .frame(maxWidth: .infinity, minHeight: Theme.Size.touch, alignment: .leading)
-            .padding(.horizontal, Theme.Space.s4)
-            .padding(.vertical, Theme.Space.s2)
+            .padding(.horizontal, SettingsMetrics.horizontalPadding)
+            .padding(.vertical, Theme.Space.s3)
     }
 }
 
@@ -178,10 +183,6 @@ struct AccountSettingsSection: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings-sign-in")
                 }
-            } footer: {
-                Text(account.signedIn
-                    ? "Your account's Macs show up on the Macs screen. Signing out keeps the Macs already on this iPhone."
-                    : "Sign in with the same account as your Mac to connect to it without a QR code.")
             }
             .confirmationDialog("Sign out of your Aftermath account?", isPresented: $confirming, titleVisibility: .visible) {
                 Button("Sign out", role: .destructive) {
@@ -216,9 +217,6 @@ struct HostSettingsSection: View {
             SettingsGroup(host.name) {
                 ValueRow(title: "Status", value: host.stateText)
                 RowDivider()
-                ValueRow(title: "Contract", value: host.contract ?? "Not known yet")
-                    .accessibilityIdentifier("settings-contract-\(host.id)")
-                RowDivider()
                 if host.state == .unpaired {
                     Button(role: .destructive) { model.forget(host) } label: {
                         SettingsRow(icon: .delete, title: "Remove from this iPhone", tone: .danger)
@@ -236,12 +234,6 @@ struct HostSettingsSection: View {
                     .buttonStyle(.plain)
                     .disabled(working)
                     .accessibilityIdentifier("settings-unpair-\(host.id)")
-                }
-            } footer: {
-                if host.paired.viaAccount {
-                    Text("Connected with your account, as the owner of \(host.name).")
-                } else {
-                    Text(host.paired.owner ? "Paired as the owner of \(host.name)." : "Paired as a guest of \(host.name).")
                 }
             }
             if host.state != .unpaired && host.updateNeeded == nil {
@@ -283,7 +275,7 @@ struct HostNotificationsSection: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        SettingsGroup("Notifications") {
+        SettingsGroup("Notifications", problem: host.pushError) {
             switch host.push {
             case .loading:
                 HStack {
@@ -309,7 +301,7 @@ struct HostNotificationsSection: View {
                         .frame(minHeight: Theme.Size.touch)
                         .accessibilityIdentifier("settings-push-open-ios-\(host.id)")
                     }
-                    .padding(.horizontal, Theme.Space.s4)
+                    .padding(.horizontal, SettingsMetrics.horizontalPadding)
                     .padding(.top, Theme.Space.s3)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("settings-push-denied-\(host.id)")
@@ -321,12 +313,6 @@ struct HostNotificationsSection: View {
                 toggle("Turns", icon: .chat, \.turns, prefs, id: "turns")
                 TiledRowDivider()
                 toggle("Cards", icon: .card, \.cards, prefs, id: "cards")
-            }
-        } footer: {
-            if let error = host.pushError {
-                Text(error).foregroundStyle(Theme.status(.danger).fg)
-            } else if case .switches = host.push {
-                Text("Approvals: a tool waits for you. Turns: a turn ends while you're not looking. Cards: a card needs attention.")
             }
         }
         // Re-read on every connection-state change: connecting → connected reads, connecting →
@@ -349,14 +335,14 @@ struct HostNotificationsSection: View {
         )) {
             HStack(spacing: Theme.Space.s3) {
                 RowTile(icon: icon)
-                Text(title).font(Theme.Typeface.body).foregroundStyle(Theme.text)
+                Text(title).font(Theme.Typeface.callout).foregroundStyle(Theme.text)
             }
         }
         .accessibilityLabel(title)
         .accessibilityIdentifier("settings-push-\(id)-\(host.id)")
-        .padding(.horizontal, Theme.Space.s4)
+        .padding(.horizontal, SettingsMetrics.horizontalPadding)
         .padding(.vertical, SettingsMetrics.verticalPadding)
-        .frame(minHeight: Theme.Size.row)
+        .frame(minHeight: Theme.Layout.rowMin)
     }
 }
 

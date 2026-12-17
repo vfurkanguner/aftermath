@@ -3,16 +3,20 @@ import AftermathKit
 import SwiftUI
 import VisionKit
 
-/// "Add a Mac" (spec §5.3): scan the Mac's QR (or open its link), compare the code, approve on the Mac.
+/// "Add a Mac" (spec §5.3): scan the Mac's QR (or enter its link), compare the code, approve on the
+/// Mac. Calm v2 (`iOS-PairScan.png` … `iOS-PairDone.png`): no instructions, the scanner in its
+/// frame with "Looking for the code…" at its foot, "Enter the code instead" for manual entry.
 struct PairView: View {
     let flow: PairFlow
     @Environment(\.dismiss) private var dismiss
     @State private var pasted = ""
+    @State private var entering = false
+    @FocusState private var fieldFocused: Bool
 
     var body: some View {
         NavigationStack {
             content
-                .padding(.horizontal, Theme.Space.s5)
+                .padding(.horizontal, Theme.Layout.screenEdge)
                 .padding(.top, Theme.Space.s2)
                 .padding(.bottom, Theme.Space.s4)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -44,52 +48,10 @@ struct PairView: View {
     @ViewBuilder var content: some View {
         switch flow.phase {
         case .scan:
-            ScrollView {
-                VStack(spacing: Theme.Space.s4) {
-                    ScannerFrame {
-                        if QRScanner.isAvailable {
-                            QRScanner { flow.use($0) }
-                                .accessibilityIdentifier("pair-scanner")
-                        } else {
-                            ScanPlaceholder()
-                        }
-                    }
-                    if QRScanner.isAvailable {
-                        Text("Point the camera at the code on your Mac: Settings → Remote access → Pair a phone.")
-                            .font(Theme.Typeface.base)
-                            .foregroundStyle(Theme.textMuted)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, Theme.Space.s2)
-                    } else {
-                        VStack(spacing: Theme.Space.s1) {
-                            Text("Scan with the Camera app")
-                                .font(Theme.Typeface.title)
-                                .foregroundStyle(Theme.text)
-                                .accessibilityAddTraits(.isHeader)
-                            Text("On your Mac: Settings → Remote access → Pair a phone. Scan its code with the Camera app, or paste the link below.")
-                                .font(Theme.Typeface.base)
-                                .foregroundStyle(Theme.textMuted)
-                        }
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, Theme.Space.s2)
-                    }
-                    HStack(spacing: Theme.Space.s2) {
-                        TextField("aftermath://pair?…", text: $pasted)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .font(.system(.subheadline, design: .monospaced))
-                            .themedField()
-                            .accessibilityIdentifier("pair-link-field")
-                        SecondaryButton("Pair", size: .large) { flow.use(pasted) }
-                            .disabled(pasted.isEmpty)
-                            .accessibilityIdentifier("pair-link-go")
-                    }
-                }
-            }
-            .scrollBounceBehavior(.basedOnSize)
+            scan
         case .connecting:
             PairStep {
-                Spinner(tone: .running)
+                Spinner()
                 Text("Reaching \(flow.hostName)…").font(Theme.Typeface.md).foregroundStyle(Theme.textMuted)
             }
         case let .code(code):
@@ -99,36 +61,36 @@ struct PairView: View {
                     .foregroundStyle(Theme.text)
                 CodeText(code: code)
             } actions: {
-                PrimaryButton("Codes match", icon: .approve, fullWidth: true) { flow.codesMatch() }
+                PrimaryButton("Codes match", fullWidth: true) { flow.codesMatch() }
                     .accessibilityIdentifier("codes-match")
-                SecondaryButton("Codes don't match", icon: .deny, tone: .danger, fullWidth: true) { flow.codesDontMatch() }
+                SecondaryButton("Codes don't match", tone: .danger, fullWidth: true) { flow.codesDontMatch() }
                     .accessibilityIdentifier("codes-dont-match")
             }
         case let .waitingForApproval(code):
             PairStep {
                 CodeText(code: code).opacity(Theme.dimmedOpacity)
-                Spinner(tone: .running)
-                Text("Approve on \(flow.hostName)")
-                    .font(Theme.Typeface.display)
-                    .foregroundStyle(Theme.text)
-                    .accessibilityIdentifier("approve-on-host")
-                Text("On \(flow.hostName), a window asks to let this iPhone in.")
-                    .font(Theme.Typeface.base)
-                    .foregroundStyle(Theme.textMuted)
+                Spinner()
+                VStack(spacing: Theme.Space.s3) {
+                    Text("Approve on \(flow.hostName)")
+                        .font(Theme.Typeface.display)
+                        .foregroundStyle(Theme.text)
+                        .accessibilityIdentifier("approve-on-host")
+                    Text("Tap Allow on the Mac")
+                        .font(Theme.Typeface.base)
+                        .foregroundStyle(Theme.textMuted)
+                }
             }
         case .done:
             PairStep {
-                Icon(.success, size: .illustration, weight: .fill)
-                    .scaleEffect(doneScale)
-                    .frame(height: IconSize.illustration.rawValue * doneScale)
-                    .foregroundStyle(Theme.status(.success).fg)
+                Icon(.check, size: .lg)
+                    .foregroundStyle(Theme.text)
+                    .frame(width: Theme.Size.doneCircle, height: Theme.Size.doneCircle)
+                    .background(Theme.hover, in: Circle())
+                    .accessibilityHidden(true)
                 Text("Paired with \(flow.hostName)")
                     .font(Theme.Typeface.display)
                     .foregroundStyle(Theme.text)
                     .accessibilityIdentifier("paired")
-                Text("Its chats and boards are on this iPhone now.")
-                    .font(Theme.Typeface.base)
-                    .foregroundStyle(Theme.textMuted)
             } actions: {
                 PrimaryButton("Done", fullWidth: true) { dismiss() }
             }
@@ -140,16 +102,55 @@ struct PairView: View {
                     .foregroundStyle(Theme.text)
                     .accessibilityIdentifier("pair-failed")
             } actions: {
-                SecondaryButton("Try again", icon: .refresh, fullWidth: true) { flow.retry() }
+                SecondaryButton("Try again", fullWidth: true) { flow.retry() }
             }
         }
     }
+
+    /// The scan step: the scanner's frame, then "Enter the code instead", which opens the manual
+    /// field (today's paste-a-link entry: the host has no short-code entry yet).
+    private var scan: some View {
+        ScrollView {
+            VStack(spacing: Theme.Space.s5) {
+                ScannerFrame(caption: QRScanner.isAvailable ? "Looking for the code…" : "Scan it with the Camera app") {
+                    if QRScanner.isAvailable {
+                        QRScanner { flow.use($0) }
+                            .accessibilityIdentifier("pair-scanner")
+                    } else {
+                        ScanPlaceholder()
+                    }
+                }
+                if entering {
+                    HStack(spacing: Theme.Space.s2) {
+                        TextField("aftermath://pair?…", text: $pasted)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(Theme.Typeface.mono)
+                            .focused($fieldFocused)
+                            .submitLabel(.go)
+                            .onSubmit { if !pasted.isEmpty { flow.use(pasted) } }
+                            .themedField()
+                            .accessibilityIdentifier("pair-link-field")
+                        SecondaryButton("Pair", size: .large) { flow.use(pasted) }
+                            .disabled(pasted.isEmpty)
+                            .accessibilityIdentifier("pair-link-go")
+                    }
+                    .transition(.opacity)
+                } else {
+                    SecondaryButton("Enter the code instead", fullWidth: true) {
+                        entering = true
+                        fieldFocused = true
+                    }
+                    .accessibilityIdentifier("pair-enter-code")
+                }
+            }
+            .themeAnimation(Theme.Motion.ease(), value: entering)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
 }
 
-/// The done check: 72 pt from the 48 pt illustration glyph.
-private let doneScale: CGFloat = 1.5
-
-/// A pairing step (`iOS-PairCode.html`): its parts centred in the sheet, 26 pt apart, and its
+/// A pairing step (`iOS-PairCode.png`): its parts centred in the sheet, 26 pt apart, and its
 /// actions at the bottom, 10 pt apart. Scrolls at large Dynamic Type sizes instead of clipping.
 private struct PairStep<Content: View, Actions: View>: View {
     @ViewBuilder let content: Content
@@ -165,11 +166,11 @@ private struct PairStep<Content: View, Actions: View>: View {
             ScrollView {
                 VStack(spacing: Theme.Space.s4) {
                     Spacer(minLength: Theme.Space.s4)
-                    VStack(spacing: 26) { content }
+                    VStack(spacing: Theme.Size.pairGap) { content }
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity)
                     Spacer(minLength: Theme.Space.s4)
-                    VStack(spacing: 10) { actions }
+                    VStack(spacing: Theme.Size.stepActionGap) { actions }
                 }
                 .frame(maxWidth: .infinity, minHeight: proxy.size.height)
             }
@@ -178,21 +179,30 @@ private struct PairStep<Content: View, Actions: View>: View {
     }
 }
 
-/// The scanner's frame (`iOS-PairScan.html`): 360 pt tall, radius 28, continuous corners, on a soft
-/// dark radial (the camera's own picture covers it once it runs).
+/// The scanner's frame (`iOS-PairScan.png`): 360 pt tall, radius 28, continuous corners, on a soft
+/// dark radial (the camera's own picture covers it once it runs), with a dark pill at its foot.
 private struct ScannerFrame<Content: View>: View {
+    let caption: String
     @ViewBuilder let content: Content
-
-    private static var height: CGFloat { 360 }
-    private static var center: Color { Color(red: 0x3A / 255, green: 0x3A / 255, blue: 0x3C / 255) }
-    private static var edge: Color { Color(red: 0x14 / 255, green: 0x14 / 255, blue: 0x16 / 255) }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.sheet, style: .continuous)
         ZStack { content }
             .frame(maxWidth: .infinity)
-            .frame(height: Self.height)
-            .background(RadialGradient(colors: [Self.center, Self.edge], center: UnitPoint(x: 0.5, y: 0.4), startRadius: 0, endRadius: Self.height * 0.7))
+            .frame(height: Theme.Size.scannerFrame)
+            .background(RadialGradient(colors: [Theme.Chrome.scannerCenter, Theme.Chrome.scannerEdge], center: UnitPoint(x: 0.5, y: 0.4), startRadius: 0, endRadius: Theme.Size.scannerFrame * Theme.Size.scannerFalloff))
+            .overlay(alignment: .bottom) {
+                HStack(spacing: Theme.Space.s2) {
+                    Icon(.scan, size: .sm)
+                    Text(caption).font(Theme.Typeface.base)
+                }
+                .foregroundStyle(Theme.Chrome.scannerPillText)
+                .padding(.horizontal, Theme.Space.s3)
+                .padding(.vertical, Theme.Space.s1_5)
+                .background(Theme.Chrome.scannerPill, in: Capsule())
+                .padding(.bottom, Theme.Space.s3)
+                .accessibilityElement(children: .combine)
+            }
             .clipShape(shape)
             .environment(\.colorScheme, .dark)
     }
@@ -204,42 +214,39 @@ private struct ScanPlaceholder: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
-                .fill(Color(white: 0.95))
-                .frame(width: 150, height: 150)
+                .fill(Theme.Chrome.scanPaper)
+                .frame(width: Theme.Size.scanPaper, height: Theme.Size.scanPaper)
                 .overlay {
                     Icon(.scan, size: .illustration)
-                        .scaleEffect(2.4)
-                        .foregroundStyle(Color(white: 0.07))
+                        .scaleEffect(Theme.Size.scanGlyphScale)
+                        .foregroundStyle(Theme.Chrome.scanInk)
                 }
-                .shadow(color: .black.opacity(0.5), radius: 15, y: 10)
+                .shadow(color: Theme.Chrome.scanShadow, radius: Theme.Size.scanShadow, y: Theme.Size.scanShadowY)
             RoundedRectangle(cornerRadius: Theme.Space.s5, style: .continuous)
-                .strokeBorder(Color(white: 0.96), lineWidth: 3)
-                .frame(width: 172, height: 172)
+                .strokeBorder(Theme.Chrome.scanViewfinder, lineWidth: Theme.Size.scanViewfinderStroke)
+                .frame(width: Theme.Size.scanViewfinder, height: Theme.Size.scanViewfinder)
         }
-        .rotationEffect(.degrees(-4))
-        .offset(y: -Theme.Space.s3)
+        .rotationEffect(.degrees(Theme.Size.scanTilt))
+        .offset(y: -Theme.Space.s5)
         .accessibilityHidden(true)
     }
 }
 
-/// The comparison code (Calm): large mono, 6 digits as "482 913", on an elevated tile, radius 20.
+/// The comparison code (Calm): large mono, 6 digits as "482 913", on a filled tile, radius 20.
 struct CodeText: View {
     let code: String
-    @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 40
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Layout.groupRadius, style: .continuous)
         Text(code.count == 6 ? "\(code.prefix(3)) \(code.suffix(3))" : code)
-            .font(.system(size: size, weight: .semibold, design: .monospaced))
-            .tracking(4)
+            .font(Theme.Typeface.code)
+            .tracking(Theme.Size.codeTracking)
             .monospacedDigit()
             .foregroundStyle(Theme.text)
             .lineLimit(1)
-            .minimumScaleFactor(0.5)
-            .padding(.horizontal, 28)
-            .padding(.vertical, 14)
-            .background(Theme.elevated, in: RoundedRectangle(cornerRadius: Theme.Space.s5, style: .continuous))
-            // The elevated tile on a light sheet is white on white: its hairline edge shows it.
-            .overlay(RoundedRectangle(cornerRadius: Theme.Space.s5, style: .continuous).strokeBorder(Theme.border, lineWidth: Theme.hairline))
+            .minimumScaleFactor(Theme.Size.codeMinScale)
+            .padding(Theme.Size.codeInsets)
+            .background(Theme.hover, in: shape)
             .accessibilityLabel(code.map(String.init).joined(separator: " "))
             .accessibilityIdentifier("pair-code")
     }
