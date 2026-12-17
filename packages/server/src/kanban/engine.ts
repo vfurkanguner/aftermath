@@ -6292,7 +6292,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // AFT-581: the owner's move of a card in Code Review or Test to Done (a drag, or the owner's
         // chat) closes it as already merged when its work is already in the base: no review or
         // approval is needed for work the base already holds. Otherwise the move goes on as before.
-        const ownerAsks = agent !== undefined ? agent.forOwner === true && agent.expectFrom === first.column : actorIsOwner !== false;
+        // The board's own drag comes as `local` (no actor); a remote viewer's only when it is the owner.
+        const ownerAsks =
+          agent !== undefined
+            ? agent.forOwner === true && agent.expectFrom === first.column
+            : callerOf(actor, actorIsOwner) !== "remote-non-owner";
         if (asked === "done" && (first.column === "review" || first.column === "test") && ownerAsks && liveRunOf(cardId) === undefined) {
           const closed = yield* closeAlreadyMerged(cardId);
           if (closed.kind === "closed") return null;

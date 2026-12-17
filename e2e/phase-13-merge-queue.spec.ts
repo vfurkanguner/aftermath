@@ -1371,6 +1371,110 @@ test("review-card-menu-mark-merged-and-close-after-a-hand-merge", async () => {
   evidence("review-card-menu-mark-merged-and-close-after-a-hand-merge", { refusedBeforeMerge: true, afterHandMerge: "done", holder: mainHead.slice(0, 9) });
 });
 
+/** AFT-581: the card's activity line once it closed as already merged, naming the base commit. */
+const alreadyMergedActivity = (target: string, holder: string) =>
+  `Already on ${target} in ${holder.slice(0, 9)}: moved to Done (not merged by this card)`;
+
+/** Opens the card's drawer on its activity and expects the "Already on …" line. */
+async function expectAlreadyMergedLine(page: P13Env["page"], title: string, line: string): Promise<void> {
+  await card(page, title).getByTestId("board-card-handle").click();
+  const drawer = page.getByTestId("card-drawer");
+  await expect(drawer).toBeVisible({ timeout: UI_MS });
+  await drawerTab(page, "activity");
+  await expect(drawer.getByTestId("drawer-activity-line").filter({ hasText: /^Already on / })).toHaveText([line], { timeout: UI_MS });
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0, { timeout: UI_MS });
+}
+
+/** "Mark merged and close" from the card's … menu. */
+async function markMergedFromMenu(page: P13Env["page"], title: string): Promise<void> {
+  await card(page, title).getByTestId("card-menu-button").click();
+  const item = page.getByTestId("card-menu-close-merged");
+  await expect(item).toHaveText("Mark merged and close");
+  await item.click();
+}
+
+// AFT-581 (review): the card the owner reported, as it sits today. Its branch was merged by hand,
+// then an update from main merged main into the branch (the review saw an empty diff and the card
+// locked in Code Review). A cherry-picked card (patch-identical commit on main) is the same. Both
+// close from the card's menu, into Done with no review run, no merge by the queue, no merge state,
+// and the activity naming the base commit that holds the work.
+test("review-card-locked-after-a-hand-merge-or-a-cherry-pick-closes-from-the-menu", async () => {
+  test.setTimeout(180_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const lockedCard = await rpcCard(e.page, e.projectId, "locked review card", { column: "backlog" });
+  const pickedCard = await rpcCard(e.page, e.projectId, "cherry picked review card", { column: "backlog" });
+  await closeP13(tr, e);
+  const locked = seedQueuedCard(e, lockedCard.id, "locked-review", { "src/locked.ts": "export const locked = 1;\n" }, [], "review");
+  const picked = seedQueuedCard(e, pickedCard.id, "picked-review", { "src/picked.ts": "export const picked = 1;\n" }, [], "review");
+  e = await relaunchP13(tr, e);
+  const repo = realpathSync(e.repo);
+  await waitColumn(e.page, "locked review card", "review", UI_MS);
+  await waitColumn(e.page, "cherry picked review card", "review", UI_MS);
+
+  // Main moves on, the locked card's branch is merged by hand, and main is merged back into the
+  // branch (the update from main a review start makes): the branch's diff against main is empty.
+  commitOnTarget(repo, "src/unrelated.ts", "export const unrelated = 1;\n", "unrelated work on main");
+  const handMerge = mergeByHand(repo, locked.branch);
+  git(locked.worktree, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", "Merge main into the card", locked.target);
+  expect(git(locked.worktree, "diff", "--stat", locked.target)).toBe("");
+
+  await markMergedFromMenu(e.page, "locked review card");
+  await waitColumn(e.page, "locked review card", "done", MERGE_MS);
+  expect(git(repo, "rev-parse", "HEAD")).toBe(handMerge);
+  expect((await mergeOf(e.page, e.projectId)).get("locked review card") ?? null).toBeNull();
+  await expect(card(e.page, "locked review card").getByTestId("card-revert")).toHaveCount(0);
+  await expectAlreadyMergedLine(e.page, "locked review card", alreadyMergedActivity(locked.target, handMerge));
+  await screenshot(e.page, "review-card-locked-after-a-hand-merge-or-a-cherry-pick-closes-from-the-menu", "locked-in-done");
+
+  // The other card's commit is cherry-picked onto main (a new commit, the same patch).
+  git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "cherry-pick", picked.head);
+  const pickedOnMain = git(repo, "rev-parse", "HEAD");
+  expect(pickedOnMain).not.toBe(picked.head);
+  await markMergedFromMenu(e.page, "cherry picked review card");
+  await waitColumn(e.page, "cherry picked review card", "done", MERGE_MS);
+  expect(git(repo, "rev-parse", "HEAD")).toBe(pickedOnMain);
+  expect((await mergeOf(e.page, e.projectId)).get("cherry picked review card") ?? null).toBeNull();
+  await expectAlreadyMergedLine(e.page, "cherry picked review card", alreadyMergedActivity(picked.target, pickedOnMain));
+  // Neither closed through the queue: no ref move was made by a merge.
+  expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
+  await screenshot(e.page, "review-card-locked-after-a-hand-merge-or-a-cherry-pick-closes-from-the-menu", "both-in-done");
+  evidence("review-card-locked-after-a-hand-merge-or-a-cherry-pick-closes-from-the-menu", {
+    locked: "done",
+    lockedHolder: handMerge.slice(0, 9),
+    cherryPicked: "done",
+    cherryHolder: pickedOnMain.slice(0, 9),
+  });
+});
+
+// AFT-581: the owner's drag of a Code Review card to Done closes it as already merged when its work
+// is in the base, here merged by hand with git's default fast-forward (main moved onto the card's
+// own commit): no approval needed, never queued for a merge, the activity naming that commit.
+test("review-card-dragged-to-done-after-a-fast-forward-hand-merge-closes-as-merged", async () => {
+  test.setTimeout(150_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const c = await rpcCard(e.page, e.projectId, "fast forwarded review card", { column: "backlog" });
+  await closeP13(tr, e);
+  const s = seedQueuedCard(e, c.id, "ff-review", { "src/ff.ts": "export const ff = 1;\n" }, [], "review");
+  e = await relaunchP13(tr, e);
+  const repo = realpathSync(e.repo);
+  await waitColumn(e.page, "fast forwarded review card", "review", UI_MS);
+
+  git(repo, "merge", "-q", "--ff-only", s.branch);
+  expect(git(repo, "rev-parse", "HEAD")).toBe(s.head);
+
+  await dragCard(e.page, "fast forwarded review card", "done", 0);
+  await waitColumn(e.page, "fast forwarded review card", "done", MERGE_MS);
+  // Closed, not queued: no merge state, nothing in Merge, main untouched.
+  await expect(column(e.page, "merge").getByText("fast forwarded review card", { exact: true })).toHaveCount(0);
+  expect((await mergeOf(e.page, e.projectId)).get("fast forwarded review card") ?? null).toBeNull();
+  expect(git(repo, "rev-parse", "HEAD")).toBe(s.head);
+  expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
+  await expectAlreadyMergedLine(e.page, "fast forwarded review card", alreadyMergedActivity(s.target, s.head));
+  await screenshot(e.page, "review-card-dragged-to-done-after-a-fast-forward-hand-merge-closes-as-merged", "in-done");
+  evidence("review-card-dragged-to-done-after-a-fast-forward-hand-merge-closes-as-merged", { column: "done", holder: s.head.slice(0, 9) });
+});
+
 test("merge-queue-saving-merge-settings-retries-a-waiting-card", async () => {
   test.setTimeout(150_000);
   let e = await setupP13(tr, QUEUE_ON);

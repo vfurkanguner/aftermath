@@ -519,6 +519,26 @@ gitTest("AFT-581: Mark merged and close closes the locked card (merged by hand, 
   );
 });
 
+gitTest("AFT-581: the owner's drag of a card in Review whose branch was merged by hand to Done closes it as merged", { timeout: 60_000 }, async () => {
+  let merge = "";
+  await inReview(
+    "owner-drag",
+    (r) => {
+      cardFix(r);
+      git(r.proj, "merge", "--no-ff", "-q", "-m", "merge the card by hand", "aftermath/t");
+      merge = git(r.proj, "rev-parse", "HEAD");
+    },
+    (engine) =>
+      Effect.gen(function* () {
+        // As the board's MoveCard sends the app's own drag: no actor, not a remote owner.
+        yield* engine.move({ cardId: "card-1", toColumn: "done", toIndex: 0, confirmInterrupt: false, actorIsOwner: false });
+        expect(Option.getOrNull(yield* Cards.get("card-1"))?.column).toBe("done");
+        const lines = (yield* CardActivity.list("card-1", 50)).map((l) => l.text);
+        expect(lines).toContain(`Already on main in ${merge.slice(0, 9)}: moved to Done (not merged by this card)`);
+      }),
+  );
+});
+
 gitTest("AFT-581: Mark merged and close is refused for a card in Review whose work is not in its base", { timeout: 60_000 }, async () => {
   await inReview("owner-refused", cardFix, (engine) =>
     Effect.gen(function* () {
