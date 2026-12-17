@@ -1551,7 +1551,7 @@ export const mergeCard = async (cardId: string): Promise<boolean> => {
 
 /**
  * AFT-561 `CloseMergedCard` (owner only): "Mark merged and close" on a card in Merge whose branch
- * is already on its base. False on a refusal (the reason, with what to do instead, as a toast).
+ * is already on its base. AFT-581: or in Code Review or Test whose work is already in its base. False on a refusal (the reason, with what to do instead, as a toast).
  */
 export const closeMergedCard = async (cardId: string): Promise<boolean> => {
   const r = await call((c) => c.CloseMergedCard({ cardId }));

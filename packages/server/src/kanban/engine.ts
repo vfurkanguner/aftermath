@@ -183,7 +183,14 @@ import {
 import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { makeCardThreadSync } from "./card-threads.js";
 import { readDiffGates, withoutAcceptedRuleFiles } from "./diff-gates.js";
-import { type CloseMergedResult, mergeButtonRefusal, parseMergeAuto, type RevertResult, type SendBack } from "./merge-queue.js";
+import {
+  type CloseMergedResult,
+  mergeButtonRefusal,
+  parseMergeAuto,
+  type RevertResult,
+  type SendBack,
+  WORKTREE_GONE_REASON,
+} from "./merge-queue.js";
 import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
 import { loginPathReady } from "../login-path.js";
 import {
@@ -1090,6 +1097,10 @@ export const MERGE_TO_DONE_REFUSED_COPY =
   "To take it out, move it to Code Review or Backlog (\"Remove from merge queue\"); if its branch is already on the base, " +
   "the owner can \"Mark merged and close\" (move it to Done from the owner's chat, or the card's menu).";
 
+/** AFT-581: "Mark merged and close" on a card in Code Review or Test whose work is not in its base. */
+export const alreadyMergedRefusal = (base: string): string =>
+  `its work is not in ${base} yet (its branch is not merged there, and its commits are not on it). Let the pipeline review and merge it`;
+
 /** AFT-561: the owner's "Mark merged and close" was refused: why, and what to do instead. */
 export const closeMergedRefusedCopy = (reason: string): string => `Not closed as merged: ${reason}.`;
 
@@ -1518,6 +1529,12 @@ export interface KanbanEngineShape {
   readonly setMergeHooks: (hooks: MergeHooks) => void;
   /** The merge queue's hooks, or null while the queue is off. */
   readonly mergeHooks: () => MergeHooks | null;
+  /**
+   * AFT-581: the owner's "Mark merged and close": a card in Code Review or Test closes as already
+   * merged when its work is already in its base (fetched first); a card in Merge goes to the merge
+   * queue's close (AFT-561). Refused, with the reason, otherwise.
+   */
+  readonly closeAlreadyMerged: (cardId: string) => Effect.Effect<CloseMergedResult>;
   /** Diagnostics: live undo fibers and runs by phase. */
   readonly stats: () => {
     readonly timers: number;
@@ -3562,6 +3579,48 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* startStep(run, step as PipelineStep | null);
         }),
       ).pipe(Effect.andThen(changed(run.projectId)), Effect.andThen(promote));
+
+    /**
+     * AFT-581: the owner's "Mark merged and close" (the card's menu, the owner's chat, the owner's
+     * move to Done). A card in Code Review or Test closes as already merged only when the check a
+     * Review or Test start makes holds (the base fetched and fast-forwarded first, then
+     * `readCardAlreadyOnMain` from the card's recorded base, its regression test run on main for a
+     * bug card): to Done, no review, no test, no round spent. A card in Merge goes to the merge
+     * queue's own close (AFT-561). Anything else is refused with the reason.
+     */
+    const closeAlreadyMerged = (cardId: string): Effect.Effect<CloseMergedResult> =>
+      Effect.gen(function* () {
+        const refused = (reason: string): CloseMergedResult => ({ kind: "refused", reason });
+        const card = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
+        if (card === null) return refused("card gone");
+        if (card.column === "merge") {
+          const close = mergeHooks?.closeMerged;
+          return close === undefined ? refused("the merge queue is off") : yield* close(cardId);
+        }
+        if (card.column !== "review" && card.column !== "test") return refused("the card is not in Code Review, Test or Merge");
+        if (liveRunOf(cardId) !== undefined) return refused("a run of the card is in progress: stop it first");
+        const w = Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
+        if (w === null || w.state !== "active") return refused(`${WORKTREE_GONE_REASON}: its branch cannot be checked`);
+        yield* syncBase(card.projectId);
+        const outcome = yield* readCardAlreadyOnMain(cardId, { path: w.path, baseRef: w.baseRef, baseSha: w.baseSha });
+        const base = w.baseRef === null ? "its base" : w.baseRef.replace(/^refs\/heads\//, "");
+        if (outcome.kind === "no" || outcome.kind === "recheck") return refused(alreadyMergedRefusal(base));
+        if (outcome.kind === "owner") return refused(outcome.message);
+        const did = yield* withProject(
+          card.projectId,
+          Effect.suspend(() => (liveRunOf(cardId) !== undefined ? Effect.succeed("skipped" as const) : alreadyOnMainWrite(cardId, outcome).pipe(withDb))),
+        );
+        yield* changed(card.projectId);
+        if (did !== "closed") return refused("the card left Code Review and Test meanwhile");
+        // As after a passed suite: its sub-chats end, and dependents may start.
+        yield* cardThreads.doneCard(cardId);
+        yield* Effect.suspend(() => requestDispatch());
+        return { kind: "closed", base } as const;
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed({ kind: "refused", reason: "git could not be read" } as const),
+        ),
+      );
 
     /**
      * Harness 2026-12-13 (main's baseline): a failed suite's failures against the latest result of
@@ -6230,6 +6289,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const closed = yield* close(cardId);
           if (closed.kind === "refused") return yield* Effect.fail(new AgentMoveRefused({ message: closeMergedRefusedCopy(closed.reason) }));
           return null;
+        }
+        // AFT-581: the owner's move of a card in Code Review or Test to Done (a drag, or the owner's
+        // chat) closes it as already merged when its work is already in the base: no review or
+        // approval is needed for work the base already holds. Otherwise the move goes on as before.
+        const ownerAsks = agent !== undefined ? agent.forOwner === true && agent.expectFrom === first.column : actorIsOwner !== false;
+        if (asked === "done" && (first.column === "review" || first.column === "test") && ownerAsks && liveRunOf(cardId) === undefined) {
+          const closed = yield* closeAlreadyMerged(cardId);
+          if (closed.kind === "closed") return null;
         }
         /** Merge or Done: the agent's work is handed in (its chats end, its work is committed). */
         const handedIn = (c: BoardColumn) => c === "merge" || c === "done";
@@ -8992,6 +9059,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         mergeHooks = hooks;
       },
       mergeHooks: () => mergeHooks,
+      closeAlreadyMerged,
       gitOf: (projectId) => gitStates.get(projectId),
       setGit,
       refreshGit,

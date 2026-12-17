@@ -1333,6 +1333,44 @@ test("merge-queue-card-buttons-remove-from-queue-and-mark-merged-and-close", asy
   });
 });
 
+// AFT-581: a card in Code Review whose branch was merged by hand locked there (no review approves
+// an empty diff, and Done needs an approval). The card's menu offers "Mark merged and close": refused
+// while its work is not in the base, then (merged by hand) it closes into Done with no review run, no
+// merge by the queue, and the activity naming the base commit that holds it.
+test("review-card-menu-mark-merged-and-close-after-a-hand-merge", async () => {
+  test.setTimeout(150_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const c = await rpcCard(e.page, e.projectId, "hand merged review card", { column: "backlog" });
+  await closeP13(tr, e);
+  const s = seedQueuedCard(e, c.id, "hand-merged-review", { "src/review.ts": "export const review = 1;\n" }, [], "review");
+  e = await relaunchP13(tr, e);
+  const repo = realpathSync(e.repo);
+  await waitColumn(e.page, "hand merged review card", "review", UI_MS);
+
+  // Not in the base yet: refused, saying why; the card stays in Code Review.
+  await card(e.page, "hand merged review card").getByTestId("card-menu-button").click();
+  const item = e.page.getByTestId("card-menu-close-merged");
+  await expect(item).toHaveText("Mark merged and close");
+  await item.click();
+  await expect(e.page.getByTestId("toast-host")).toContainText(`Couldn't close it as merged: its work is not in ${s.target} yet`, {
+    timeout: UI_MS,
+  });
+  await waitColumn(e.page, "hand merged review card", "review", UI_MS);
+  await screenshot(e.page, "review-card-menu-mark-merged-and-close-after-a-hand-merge", "refused");
+
+  // Merged by hand: now it closes into Done, no merge made by the queue, no merge state.
+  const mainHead = mergeByHand(repo, s.branch);
+  await card(e.page, "hand merged review card").getByTestId("card-menu-button").click();
+  await e.page.getByTestId("card-menu-close-merged").click();
+  await waitColumn(e.page, "hand merged review card", "done", MERGE_MS);
+  expect(git(repo, "rev-parse", "HEAD")).toBe(mainHead);
+  expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
+  expect((await mergeOf(e.page, e.projectId)).get("hand merged review card") ?? null).toBeNull();
+  await expect(card(e.page, "hand merged review card").getByTestId("card-revert")).toHaveCount(0);
+  await screenshot(e.page, "review-card-menu-mark-merged-and-close-after-a-hand-merge", "in-done");
+  evidence("review-card-menu-mark-merged-and-close-after-a-hand-merge", { refusedBeforeMerge: true, afterHandMerge: "done", holder: mainHead.slice(0, 9) });
+});
+
 test("merge-queue-saving-merge-settings-retries-a-waiting-card", async () => {
   test.setTimeout(150_000);
   let e = await setupP13(tr, QUEUE_ON);

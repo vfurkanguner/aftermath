@@ -179,9 +179,27 @@ describe("AFT-561: a branch already on its base", () => {
     // No merge state, no merged sha: Revert (which undoes a queue merge commit) is never offered.
     expect(f.card).toMatchObject({ column: "done", mergeState: null, mergedSha: null });
     expect(cardHead).not.toBe("");
-    expect(f.activity).toEqual([alreadyMergedLine("main")]);
+    // AFT-581: the activity names the base commit that holds it (the merge made by hand).
+    expect(f.activity).toEqual([alreadyMergedLine("main", mainBefore)]);
     // Its worktree and branch go, as after a merge.
     expect(f.mergedCalls).toEqual([f.card.id]);
+  });
+
+  test("AFT-581: a branch whose commits were cherry-picked onto the base closes as merged too", async () => {
+    const f = fixture();
+    const cardHead = head(f.cardPath);
+    writeFileSync(join(f.root, "unrelated.txt"), "main moved on\n");
+    git(f.root, "add", "unrelated.txt");
+    git(f.root, "commit", "-q", "-m", "unrelated work on main");
+    git(f.root, "cherry-pick", f.branch);
+    const mainBefore = head(f.root);
+    const result = await Effect.runPromise(mergeOne(depsOf(f), f.card.id));
+    expect(result).toEqual({ kind: "already-merged", sha: cardHead, base: "main" });
+    expect(f.checkRuns).toEqual([]);
+    expect(f.moves).toEqual([]);
+    expect(head(f.root)).toBe(mainBefore);
+    expect(f.card).toMatchObject({ column: "done", mergeState: null, mergedSha: null });
+    expect(f.activity).toEqual([alreadyMergedLine("main", mainBefore)]);
   });
 
   test("a branch merged upstream is seen once the base is fetched (the sync runs first)", async () => {

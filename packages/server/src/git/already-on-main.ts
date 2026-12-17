@@ -45,8 +45,13 @@ export const baseHolds = (git: HarnessGit, head: string, base: string): Effect.E
       return { kind: "ancestor", holder: parent === head ? head : last } as const;
     }
     const cherry = (yield* git.run(git.realRoot, ["cherry", base, head], ro)).split("\n").map((l) => l.trim()).filter((l) => l !== "");
-    if (cherry.length > 0 && cherry.every((l) => l.startsWith("-"))) return { kind: "patch", holder: base } as const;
-    return null;
+    if (cherry.length === 0 || !cherry.every((l) => l.startsWith("-"))) return null;
+    // Only when merging the head would change nothing (a merge of main into the card may carry a
+    // change of its own that `git cherry`, which skips merges, never sees).
+    const merged = yield* git.exec(git.realRoot, ["merge-tree", "--write-tree", base, head]);
+    const mergedTree = merged.code === 0 ? sha(merged.stdout.split("\n")[0] ?? "") : null;
+    const baseTree = sha(yield* git.run(git.realRoot, ["rev-parse", "--verify", "-q", `${base}^{tree}`], ro));
+    return mergedTree !== null && mergedTree === baseTree ? ({ kind: "patch", holder: base } as const) : null;
   }).pipe(Effect.catch(() => Effect.succeed(null)));
 
 /** Main's commit and tree, then the branch's net change against it. `named`: shas to look up on main. */
@@ -67,7 +72,8 @@ export const readAlreadyOnMain = (input: {
     const checkout = yield* readHeads(git.realRoot);
     if (!checkout.ref.startsWith("refs/heads/")) return null;
     const main = checkout.ref.slice("refs/heads/".length);
-    if (input.baseRef !== null && input.baseRef !== main) return null;
+    const baseRef = input.baseRef === null ? null : input.baseRef.replace(/^refs\/heads\//, "");
+    if (baseRef !== null && baseRef !== main) return null;
     const mainSha = sha(checkout.head);
     const head = sha((yield* readHeads(dir)).head);
     if (mainSha === null || head === null) return null;
