@@ -58,6 +58,10 @@ describe("goal words", () => {
     expect(goalProgressText({ done: 3, total: 5 })).toBe("3/5");
     expect(goalProgressValueText({ done: 3, total: 5 })).toBe("3 of 5 cards done");
     expect(goalProgressValueText({ done: 1, total: 1 })).toBe("1 of 1 card done");
+    // AFT-564: cards merged but not closed (still in Merge) are counted apart.
+    expect(goalProgressText({ done: 0, total: 3, merged: 3 })).toBe("3/3 merged, 0/3 closed");
+    expect(goalProgressValueText({ done: 0, total: 3, merged: 3 })).toBe("3 of 3 cards merged, 0 closed");
+    expect(goalProgressText({ done: 2, total: 3, merged: 2 })).toBe("2/3");
     expect(doneGoalsText(2)).toBe("Done goals (2)");
     expect(goalOfText("Ship it")).toBe("Goal: Ship it");
   });
