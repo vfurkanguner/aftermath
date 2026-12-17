@@ -21,6 +21,12 @@ import { type BackgroundJobs, formatDuration, readLogTail, shortCommand } from "
  */
 
 export const RUN_JOB_TOOL_NAME = "board_run_job";
+/** AFT-571: what every turn's system prompt says about long work. */
+export const RUN_JOB_GUIDANCE =
+  "Long-running work: for builds, test suites and anything else that may take more than a few minutes, use the " +
+  `${RUN_JOB_TOOL_NAME} tool (mcp__aftermath-jobs__${RUN_JOB_TOOL_NAME}) rather than a background Bash command. ` +
+  "A background Bash command or subagent dies when this session ends (the chat is closed or goes idle, the card's run " +
+  "ends or is stopped, the app quits); a board_run_job job does not, and its result is posted to this chat when it ends.";
 /** The in-process tool server the agent sees it under (`mcp__aftermath-jobs__board_run_job`). */
 export const JOBS_SERVER_NAME = "aftermath-jobs";
 export const JOB_PIDS_FILE = "job-pids";

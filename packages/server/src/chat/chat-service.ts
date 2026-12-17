@@ -67,7 +67,7 @@ import * as AllowedPaths from "../db/allowed-paths.js";
 import { lastTurnOf } from "../db/events.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
-import { type BoardJobs, makeBoardJobs } from "./board-jobs.js";
+import { type BoardJobs, makeBoardJobs, RUN_JOB_GUIDANCE } from "./board-jobs.js";
 import { suiteSandboxFor } from "../kanban/test-run.js";
 import { suggestionToStore } from "./suggestions.js";
 import * as Cards from "../db/cards.js";
@@ -921,7 +921,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         const appends: string[] = [];
         const disallowed: string[] = [];
         let timeLimitMs: number | undefined;
-        // AFT-571: the cut background jobs of an earlier session, told once.
+        // AFT-571: long work goes to board_run_job; the cut background jobs of an earlier session, told once.
+        appends.push(RUN_JOB_GUIDANCE);
         const cutNote = yield* jobs.turnNote(turn.threadId);
         if (cutNote !== null) appends.push(cutNote);
         for (const provider of turnPromptProviders) {

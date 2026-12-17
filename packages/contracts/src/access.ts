@@ -298,6 +298,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SendQueuedNow: project("thread"),
   InterruptTurn: project("thread"),
   StopSubagent: project("thread"),
+  StopBackgroundJob: project("thread"),
   RespondToApproval: project("approval"),
   SubscribeThread: project("thread"),
   // media: uploads are open, recorded with the uploader's account

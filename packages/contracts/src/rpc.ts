@@ -278,6 +278,8 @@ export const ChatRpcs = RpcGroup.make(
    * turn spares background subagents; this is how one is stopped. A no-op when it is not running.
    */
   Rpc.make("StopSubagent", { payload: { threadId: Schema.String, runId: Schema.String }, error: DbError }),
+  /** AFT-571: stops one of the thread's board jobs (`BackgroundJob.id`, its whole process group). A no-op when it is not running. */
+  Rpc.make("StopBackgroundJob", { payload: { threadId: Schema.String, jobId: Schema.String }, error: DbError }),
   /** `approve-always` on a request with `allowAlways: false` counts as a single `approve`. */
   Rpc.make("RespondToApproval", {
     payload: {
