@@ -1486,6 +1486,14 @@ const MERGE_COPY = {
   profileDetected: "Detected",
   useDetected: "Use detected",
   packageManager: "Package manager",
+  /** AFT-576: the pinned manager the board installs with. */
+  pinnedManager: (spec: string, source: string, runner: "corepack" | "path" | "unavailable") =>
+    runner === "corepack"
+      ? `Installs run ${spec} through corepack (from package.json ${source}).`
+      : runner === "path"
+        ? `Installs run ${spec} from PATH (from package.json ${source}; corepack is not installed).`
+        : `The project asks for ${spec} (package.json ${source}), but corepack is not installed and the PATH has another version: installs fail until it is.`,
+  unpinnedManager: "No packageManager field: installs run the package manager on PATH.",
   taskRunner: "Task runner",
   workspaces: "Workspaces (monorepo)",
   scripts: "Root scripts",
@@ -1520,6 +1528,8 @@ const checksOf = (text: string): string[] =>
 function MergeSettingsButton({ projectId, signal }: { projectId: string; signal: OpenSignal }) {
   const [open, setOpen] = useState(false);
   const [settings, setSettings] = useState<MergeSettings | null>(null);
+  /** AFT-576: the package manager and version the board installs with. */
+  const pinned = settings?.pinnedPackageManager ?? null;
   const [auto, setAuto] = useState(true);
   const [checks, setChecks] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -1683,6 +1693,15 @@ function MergeSettingsButton({ projectId, signal }: { projectId: string; signal:
                     ))}
                   </select>
                 </label>
+                <span data-testid="merge-settings-pinned-manager" className="text-ui-xs text-text-muted">
+                  {pinned == null
+                    ? MERGE_COPY.unpinnedManager
+                    : MERGE_COPY.pinnedManager(
+                        `${pinned.name}@${pinned.version}`,
+                        pinned.source === "packageManager" ? '"packageManager"' : '"devEngines.packageManager"',
+                        pinned.runner,
+                      )}
+                </span>
                 <label className="flex items-center justify-between gap-2 text-ui-sm text-text">
                   {MERGE_COPY.taskRunner}
                   <select

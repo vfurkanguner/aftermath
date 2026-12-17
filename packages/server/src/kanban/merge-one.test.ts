@@ -37,6 +37,7 @@ import {
   resolveChecks,
   runnableChecks,
   RUN_LIVE_REASON,
+  retriedMergeWait,
   type SendBack,
   WORKTREE_GONE_REASON,
 } from "./merge-queue.js";
@@ -552,7 +553,7 @@ test("the dependency step runs before the checks: identical inputs clone the che
   expect(f.states.map((s) => s.reason)).toContain(DEPS_STEP_LABEL);
 });
 
-test("a failing dependency install is the harness's: the card waits with the tail, never sent back, no check runs", async () => {
+test("AFT-576: a failing dependency install is the owner's at once: failed with the tail (no silent wait), never sent back, no check runs", async () => {
   const f = pnpmFixture({ "src/feature.ts": "feature\n", "pnpm-lock.yaml": "lockfileVersion: '9.0'\n# card's dep\n" });
   // The card's lockfile differs from main's (main has none): the install path.
   await approve(f);
@@ -572,14 +573,16 @@ test("a failing dependency install is the harness's: the card waits with the tai
     }),
     f.card.id,
   );
-  const reason = "Dependency install failed (exit 1)\n\nERR_PNPM_FETCH_404";
-  expect(result).toEqual({ kind: "waiting", reason });
+  expect(result.kind).toBe("failed");
+  const reason = result.kind === "failed" ? result.reason : "";
+  expect(reason.startsWith("Dependency install failed (exit 1)\n\nCommand: pnpm with current install")).toBe(true);
+  expect(reason.endsWith("\n\nERR_PNPM_FETCH_404")).toBe(true);
   expect(installs).toEqual([join(f.root, ".aftermath", "merge", f.card.projectId)]);
   expect(f.sentBack).toEqual([]);
   expect(f.checkRuns).toEqual([]);
   expect(f.card.column).toBe("merge");
-  expect(f.card.mergeState).toBe("waiting");
-  expect(f.states.at(-1)).toEqual({ state: "waiting", reason });
+  expect(f.card.mergeState).toBe("failed");
+  expect(f.states.at(-1)).toEqual({ state: "failed", reason });
   expect(headOf(f.root)).toBe(f.base);
   expect(f.moves).toEqual([]);
 });
@@ -631,7 +634,8 @@ test("a lockfile the card left out of date is the card's fault: sent back like a
     f.card.id,
   );
   expect(result).toEqual({ kind: "check-failed", check: DEPS_STEP_LABEL });
-  expect(f.sentBack[0]?.note.startsWith("Dependency install failed (exit 1)\n\nERR_PNPM_OUTDATED_LOCKFILE")).toBe(true);
+  expect(f.sentBack[0]?.note.startsWith("Dependency install failed (exit 1)\n\nCommand: ")).toBe(true);
+  expect(f.sentBack[0]?.note.endsWith("\n\nERR_PNPM_OUTDATED_LOCKFILE  Cannot install with \"frozen-lockfile\"")).toBe(true);
   expect(f.checkRuns).toEqual([]);
   expect(headOf(f.root)).toBe(f.base);
 });
@@ -658,6 +662,111 @@ test("a merge that changes the pnpm config: failed with an attention for the own
   expect(f.card.column).toBe("merge");
   expect(f.card.mergeState).toBe("failed");
   expect(f.checkRuns).toEqual([]);
+});
+
+test("AFT-576: a failed dependency install sets needs-you at once with the mismatch named, and is never retried silently", async () => {
+  const f = pnpmFixture({ "src/feature.ts": "feature\n", "pnpm-lock.yaml": "lockfileVersion: '9.0'\n# card\n" });
+  await approve(f);
+  const refused: string[] = [];
+  const harness: HarnessFailure[] = [];
+  const pin = { name: "pnpm", version: "10.18.2", source: "packageManager" } as const;
+  let installs = 0;
+  const deps = depsOf(f, {
+    installDeps: (spec) =>
+      prepareDependencies({
+        ...spec,
+        // The board has pnpm 11 on PATH and no corepack: the project's pnpm@10.18.2 cannot run.
+        resolveManager: () => Promise.resolve({ kind: "unavailable", pin, found: "11.2.0" }),
+        install: () =>
+          Effect.sync(() => {
+            installs += 1;
+            return { kind: "failed", exitCode: 1, tail: "ERR_PNPM_BAD_PM_VERSION This project is configured to use 10.18.2 of pnpm", timedOut: false } as const;
+          }),
+      }),
+  });
+  const result = await run(
+    {
+      ...deps,
+      refuse: (id, reason) => Effect.sync(() => void refused.push(reason)).pipe(Effect.andThen(deps.refuse(id, reason))),
+      harnessFailure: (_id, failure) => Effect.sync(() => (harness.push(failure), { stopped: false, harnessCardId: null, message: failure.detail })),
+    },
+    f.card.id,
+  );
+  // Needs-you (failed, with an attention) on the first failure: not a silent `waiting` retry.
+  expect(result.kind).toBe("failed");
+  expect(f.card.mergeState).toBe("failed");
+  expect(refused).toHaveLength(1);
+  expect(refused[0]).toContain("Package manager mismatch: the project wants pnpm@10.18.2, the board has pnpm 11.2.0");
+  expect(harness).toEqual([]);
+  expect(installs).toBe(0);
+  expect(f.sentBack).toEqual([]);
+  // The queue's own passes retry only `queued` and `waiting` cards: this one waits for Retry.
+  expect(retriedMergeWait(f.states.at(-1)?.reason ?? "")).toBe(false);
+});
+
+test("AFT-576: an install that ran and failed names the command, the manager it ran and the one the project asks for", async () => {
+  const f = pnpmFixture({ "src/feature.ts": "feature\n", "pnpm-lock.yaml": "lockfileVersion: '9.0'\n# card\n" });
+  await approve(f);
+  const pin = { name: "pnpm", version: "10.18.2", source: "packageManager" } as const;
+  const commands: string[] = [];
+  const deps = depsOf(f, {
+    installDeps: (spec) =>
+      prepareDependencies({
+        ...spec,
+        resolveManager: () => Promise.resolve({ kind: "corepack", pin, corepack: "/opt/corepack" }),
+        ensureManager: () => Promise.resolve(null),
+        install: (_cwd, command) =>
+          Effect.sync(() => {
+            commands.push(command);
+            return { kind: "failed", exitCode: 1, tail: "ERR_PNPM_META_FETCH_FAIL registry down", timedOut: false } as const;
+          }),
+      }),
+  });
+  const result = await run(deps, f.card.id);
+  expect(result.kind).toBe("failed");
+  expect(commands).toHaveLength(1);
+  expect(commands[0]!.startsWith("/opt/corepack pnpm@10.18.2 install --frozen-lockfile")).toBe(true);
+  const reason = f.states.at(-1)?.reason ?? "";
+  expect(reason).toContain(`Command: ${commands[0]}`);
+  expect(reason).toContain("The board ran: pnpm@10.18.2 (through corepack)");
+  expect(reason).toContain("The project asks for: pnpm@10.18.2");
+  expect(reason).toContain("ERR_PNPM_META_FETCH_FAIL registry down");
+});
+
+test("AFT-576: the merge checks run the pinned manager (its offline env in the sandbox); a pin that cannot run is the owner's, no check run", async () => {
+  const f = pnpmFixture({ "src/feature.ts": "feature\n", "pnpm-lock.yaml": "lockfileVersion: '9.0'\n# card\n" });
+  await approve(f);
+  const envs: Array<Readonly<Record<string, string>> | undefined> = [];
+  const pinEnv = { COREPACK_ENABLE_NETWORK: "0", PATH: "/merge/node_modules/.cache/aftermath-corepack/shims:/usr/bin" };
+  const base = depsOf(f, { checks: ["pnpm run test"], installDeps: () => Effect.succeed({ kind: "installed" } as const) });
+  const trees: string[] = [];
+  const result = await run(
+    {
+      ...base,
+      pinnedCheckEnv: async (_root, tree) => (trees.push(tree), { ok: true, env: pinEnv }),
+      runCheck: (spec) => Effect.sync((): CheckOutcome => (envs.push(spec.env), { kind: "passed" })),
+    },
+    f.card.id,
+  );
+  expect(result.kind).toBe("merged");
+  expect(trees).toEqual([join(f.root, ".aftermath", "merge", f.card.projectId)]);
+  expect(envs).toHaveLength(1);
+  expect(envs[0]).toMatchObject(pinEnv);
+
+  const g = pnpmFixture({ "src/feature.ts": "feature\n", "pnpm-lock.yaml": "lockfileVersion: '9.0'\n# card\n" });
+  await approve(g);
+  const mismatch = "Package manager mismatch: the project wants pnpm@10.18.2, the board has pnpm 11.2.0";
+  const refused = await run(
+    {
+      ...depsOf(g, { checks: ["pnpm run test"], installDeps: () => Effect.succeed({ kind: "installed" } as const) }),
+      pinnedCheckEnv: async () => ({ ok: false, reason: mismatch }),
+    },
+    g.card.id,
+  );
+  expect(refused).toEqual({ kind: "failed", reason: mismatch });
+  expect(g.card.mergeState).toBe("failed");
+  expect(g.checkRuns).toEqual([]);
+  expect(g.sentBack).toEqual([]);
 });
 
 test("no check to run (no touched package for the unit tests): no dependency step either", async () => {

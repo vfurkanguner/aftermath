@@ -1,11 +1,12 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { PROJECT_PROFILE_KEY_PREFIX, type ProjectProfile } from "@aftermath/contracts";
+import { type MergeSettings, PROJECT_PROFILE_KEY_PREFIX, type ProjectProfile } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
 import { projectKey } from "./e2e-config.js";
 import { defaultMergeChecks } from "./merge-queue.js";
+import { type ManagerProbe, resolveProjectManager } from "./package-manager-pin.js";
 import { detectProfile, EMPTY_PROFILE, parseStoredProfile } from "./project-profile.js";
 
 /** AFT-562: a project's profile as the merge queue and the Merge settings read it. */
@@ -18,7 +19,19 @@ export interface ProjectProfileState {
   readonly edited: boolean;
   /** The project's default merge checks (`defaultMergeChecks` of `profile`). */
   readonly defaultChecks: ReadonlyArray<string>;
+  /** AFT-576: the pinned package manager the board runs, and how (null: none). */
+  readonly pinned: PinnedManagerView | null;
 }
+
+export type PinnedManagerView = NonNullable<MergeSettings["pinnedPackageManager"]>;
+
+/** The checkout's pin as Settings shows it. */
+export const pinnedManagerView = async (root: string, probe?: ManagerProbe): Promise<PinnedManagerView | null> => {
+  const res = await resolveProjectManager(root, probe);
+  if (res.kind === "unpinned") return null;
+  const runner = res.kind === "corepack" ? "corepack" : res.kind === "on-path" ? "path" : "unavailable";
+  return { name: res.pin.name, version: res.pin.version, source: res.pin.source, runner };
+};
 
 /**
  * The project's profile: detected from its checkout on every read (a few file reads; a repo that
@@ -32,5 +45,6 @@ export const projectProfileState = (projectId: string) =>
     const stored = parseStoredProfile(yield* Settings.get(projectKey(PROJECT_PROFILE_KEY_PREFIX, projectId)));
     const profile = stored ?? detected;
     const exists = (rel: string) => root !== null && existsSync(join(root, rel));
-    return { profile, detected, edited: stored !== null, defaultChecks: defaultMergeChecks(profile, exists) } satisfies ProjectProfileState;
+    const pinned = root === null ? null : yield* Effect.promise(() => pinnedManagerView(root).catch(() => null));
+    return { profile, detected, edited: stored !== null, defaultChecks: defaultMergeChecks(profile, exists), pinned } satisfies ProjectProfileState;
   });
