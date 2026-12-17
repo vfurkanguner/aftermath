@@ -757,15 +757,16 @@ test("merge-queue-failed-dependency-install-waits-in-done", async () => {
   );
   e = await relaunchP13(tr, e);
 
-  // The harness's failure (no round): waiting to be tried once more, or already stopped after the
-  // second identical one (the boot's sync pass may retry it at once).
+  // AFT-576: a failed install is the owner's at once (failed, with a needs-you), never a silent
+  // `waiting` retry; the reason names the install command and the manager, then pnpm's own tail.
   await expect
     .poll(async () => (await mergeOf(e.page, e.projectId)).get("merge deps broken card")?.state ?? null, { timeout: 120_000, ...POLL })
-    .toMatch(/^(waiting|failed)$/);
+    .toBe("failed");
   const waiting = (await mergeOf(e.page, e.projectId)).get("merge deps broken card")!;
-  expect(waiting.reason).toBe("dependency install: the harness could not install the dependencies");
-  expect((await cardDetail(e.page, s.cardId)).lastError).toContain("Dependency install failed");
-  // The harness's failure: never sent back (still in Merge, its worktree and base untouched), nothing merged.
+  expect(waiting.reason?.startsWith("Dependency install failed (exit 1)\n\nCommand: pnpm")).toBe(true);
+  expect(waiting.reason).toContain("ERR_PNPM_BROKEN_LOCKFILE");
+  expect((await cardDetail(e.page, s.cardId)).lastError).toContain("Not merged: Dependency install failed");
+  // Not the card's fault: never sent back (still in Merge, its worktree and base untouched), nothing merged.
   await expect(column(e.page, "merge").getByText("merge deps broken card")).toBeVisible({ timeout: UI_MS });
   await expect(column(e.page, "in_progress").getByText("merge deps broken card")).toHaveCount(0);
   const repo = realpathSync(e.repo);
