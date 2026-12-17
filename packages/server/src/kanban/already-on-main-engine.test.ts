@@ -290,6 +290,46 @@ const handMergedThenUpdated = (r: Repo): string => {
   return merge;
 };
 
+/**
+ * Review round 3: merged by hand with git's default fast-forward (`git merge aftermath/t` on main
+ * still at the fork point): main's first-parent line is now the card's. Its branch's reflog says it
+ * made that commit itself, so it is the card's own (unlike a branch fast-forwarded onto main).
+ */
+const handFastForward = (r: Repo): string => {
+  cardFix(r);
+  git(r.proj, "merge", "--ff-only", "-q", "aftermath/t");
+  return git(r.repo, "rev-parse", "HEAD");
+};
+
+gitTest("AFT-581: a card in Review whose branch main fast-forwarded onto by hand closes as merged, naming its own commit", { timeout: 60_000 }, async () => {
+  let fix = "";
+  await scenario(
+    "hand-ff",
+    (r) => {
+      fix = handFastForward(r);
+    },
+    "review",
+    closedAsMerged("review", () => fix),
+    isDone,
+  );
+});
+
+gitTest("AFT-581: Mark merged and close closes a card whose branch main fast-forwarded onto by hand", { timeout: 60_000 }, async () => {
+  let fix = "";
+  await inReview(
+    "owner-hand-ff",
+    (r) => {
+      fix = handFastForward(r);
+    },
+    (engine) =>
+      Effect.gen(function* () {
+        expect(yield* engine.closeAlreadyMerged("card-1")).toEqual({ kind: "closed", base: "main" });
+        const lines = (yield* CardActivity.list("card-1", 50)).map((l) => l.text);
+        expect(lines).toContain(`Already on main in ${fix.slice(0, 9)}: moved to Done (not merged by this card)`);
+      }),
+  );
+});
+
 gitTest("AFT-581: a card whose branch was merged by hand and then updated from main (its base on main) closes as merged", { timeout: 60_000 }, async () => {
   let merge = "";
   await scenario(

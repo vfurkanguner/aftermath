@@ -760,17 +760,21 @@ const closeIfOnBase = (
 ) =>
   Effect.gen(function* () {
     const base = yield* currentBaseSha(git, worktree.baseRef);
-    // AFT-581: the same check as a Review or Test start: the head is on the base, or every commit
-    // of its own is there patch-identical (cherry-picked) with nothing else to merge.
-    const held = base === null ? null : yield* baseHolds(git, head, base);
-    if (held === null) return null;
+    if (base === null) return null;
+    // AFT-581: the same check as a Review or Test start: the card's own commits are on the base
+    // (merged in, or fast-forwarded onto: its branch's reflog tells), or every one of them is there
+    // patch-identical (cherry-picked) with nothing else to merge. AFT-561's rule stays: a head that
+    // is an ancestor of the base closes too (the caller already refused a branch with no commits
+    // since its base), the activity then naming no commit.
+    const held = yield* baseHolds(git, head, base, worktree.branch);
+    if (held === null && !(yield* isAncestor(git, head, base).pipe(Effect.orElseSucceed(() => false)))) return null;
     const name = branchName(worktree.baseRef ?? "");
     // No `merged` state with a merged sha: the queue made no merge commit, and Revert (`-m 1` on
     // that sha) would undo the wrong side of the card's own head, a `--no-ff` merge of main into
     // the card after an update from main. Into Done with its merge state cleared (`already`).
     if (deps.land !== undefined) yield* deps.land(cardId, "already");
     else yield* deps.setMerge(cardId, { state: "merged", reason: null });
-    if (deps.activity !== undefined) yield* deps.activity(cardId, alreadyMergedLine(name, held.holder));
+    if (deps.activity !== undefined) yield* deps.activity(cardId, alreadyMergedLine(name, held?.holder));
     return name;
   });
 

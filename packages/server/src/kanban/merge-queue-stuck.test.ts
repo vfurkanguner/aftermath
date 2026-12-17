@@ -185,6 +185,19 @@ describe("AFT-561: a branch already on its base", () => {
     expect(f.mergedCalls).toEqual([f.card.id]);
   });
 
+  test("AFT-581: a branch main fast-forwarded onto by hand (git's default merge) closes as merged, naming its commit", async () => {
+    const f = fixture();
+    const cardHead = head(f.cardPath);
+    git(f.root, "merge", "-q", "--ff-only", f.branch);
+    expect(head(f.root)).toBe(cardHead);
+    const result = await Effect.runPromise(mergeOne(depsOf(f), f.card.id));
+    expect(result).toEqual({ kind: "already-merged", sha: cardHead, base: "main" });
+    expect(f.checkRuns).toEqual([]);
+    expect(f.moves).toEqual([]);
+    expect(f.card).toMatchObject({ column: "done", mergeState: null, mergedSha: null });
+    expect(f.activity).toEqual([alreadyMergedLine("main", cardHead)]);
+  });
+
   test("AFT-581: a branch merged by hand and then updated from main (main merged into it) closes as merged", async () => {
     const f = fixture();
     const cardHead = head(f.cardPath);
