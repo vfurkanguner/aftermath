@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import {
   BOARD_APP_START_COMMAND_KEY_PREFIX,
@@ -17,7 +17,10 @@ import {
   QUARANTINE_RELEASE_AFTER_MAX,
   QUARANTINE_RELEASE_AFTER_MIN,
   BOARD_TEST_TURN_KEY_PREFIX,
+  BOARD_REQUIRE_E2E_KEY_PREFIX,
+  BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX,
   E2E_CONFIG_FILE_NAMES,
+  type E2eScript,
   E2E_TELEMETRY_ENV,
   MAIN_BATCH_HOURS_DEFAULT,
   MAIN_BATCH_HOURS_MAX,
@@ -81,6 +84,134 @@ export const detectConfig = (dir: string) =>
     for (const name of E2E_CONFIG_FILES) if (yield* isFile(join(dir, name))) return name;
     return null;
   });
+
+// ---------------------------------------------------------------- package.json scripts (AFT-563)
+
+/** An e2e script name: `e2e`, `e2e:*`, `test:e2e`, `test:e2e:*`. */
+export const isE2eScriptName = (name: string): boolean => /^(?:test:)?e2e(?::.+)?$/.test(name);
+
+/** How the project's package manager (by the lockfile at `root`) runs a script. npm needs `--` so `--output` reaches it. */
+const runScript = (pm: "pnpm" | "yarn" | "bun" | "npm", script: string): string =>
+  pm === "npm" ? `npm run ${shellQuote(script)} --` : `${pm} run ${shellQuote(script)}`;
+
+const readJson = async (path: string): Promise<Record<string, unknown> | null> => {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+};
+
+const fileExists = (path: string) =>
+  stat(path).then(
+    (s) => s.isFile(),
+    () => false,
+  );
+
+/** The workspace patterns of a project: package.json `workspaces` (array or `{ packages }`) and pnpm-workspace.yaml `packages`. */
+const workspacePatterns = async (root: string, pkg: Record<string, unknown> | null): Promise<string[]> => {
+  const out: string[] = [];
+  const ws = pkg?.["workspaces"];
+  const list = Array.isArray(ws) ? ws : typeof ws === "object" && ws !== null ? (ws as Record<string, unknown>)["packages"] : undefined;
+  if (Array.isArray(list)) for (const p of list) if (typeof p === "string") out.push(p);
+  const yaml = await readFile(join(root, "pnpm-workspace.yaml"), "utf8").catch(() => "");
+  let inPackages = false;
+  for (const raw of yaml.split("\n")) {
+    const line = raw.replace(/#.*$/, "");
+    if (/^\S/.test(line)) inPackages = /^packages\s*:/.test(line);
+    else if (inPackages) {
+      const m = /^\s+-\s*['"]?([^'"]+?)['"]?\s*$/.exec(line);
+      if (m?.[1] !== undefined) out.push(m[1]);
+    }
+  }
+  return out;
+};
+
+const SKIPPED_DIRS = new Set(["node_modules", ".git", ".aftermath"]);
+const segmentRegex = (segment: string) =>
+  new RegExp(`^${segment.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*").replaceAll("?", "[^/]")}$`);
+
+/** The folders (relative to `root`) a workspace pattern names: `*` within a segment, `**` for any depth (at most 4). */
+const expandPattern = async (root: string, pattern: string): Promise<string[]> => {
+  const segments = normalize(pattern.replace(/^\.\//, "")).split(sep).filter((s) => s !== "" && s !== ".");
+  if (segments.some((s) => s === "..")) return [];
+  const walk = async (rel: string, rest: readonly string[], depth: number): Promise<string[]> => {
+    if (rest.length === 0) return [rel];
+    const [head, ...tail] = rest as [string, ...string[]];
+    if (!/[*?]/.test(head)) return walk(rel === "" ? head : join(rel, head), tail, depth);
+    const entries = await readdir(join(root, rel), { withFileTypes: true }).catch(() => []);
+    const dirs = entries.filter((e) => e.isDirectory() && !SKIPPED_DIRS.has(e.name)).map((e) => e.name);
+    const found: string[] = [];
+    if (head === "**") {
+      found.push(...(await walk(rel, tail, depth)));
+      if (depth < 4) for (const d of dirs) found.push(...(await walk(rel === "" ? d : join(rel, d), rest, depth + 1)));
+      return found;
+    }
+    const re = segmentRegex(head);
+    for (const d of dirs) if (re.test(d)) found.push(...(await walk(rel === "" ? d : join(rel, d), tail, depth)));
+    return found;
+  };
+  return walk("", segments, 0);
+};
+
+/**
+ * AFT-563: the e2e scripts of the project at `root`: its package.json and every workspace
+ * package's (package.json `workspaces`, pnpm-workspace.yaml), root first, then by folder. Each
+ * comes with how the root's package manager (by lockfile; npm when none) runs it in its folder.
+ */
+export const discoverE2eScripts = async (root: string): Promise<E2eScript[]> => {
+  const rootPkg = await readJson(join(root, "package.json"));
+  const pm = (await fileExists(join(root, "pnpm-lock.yaml")))
+    ? "pnpm"
+    : (await fileExists(join(root, "yarn.lock")))
+      ? "yarn"
+      : (await fileExists(join(root, "bun.lock"))) || (await fileExists(join(root, "bun.lockb")))
+        ? "bun"
+        : "npm";
+  const negated = new Set<string>();
+  const folders = new Set<string>();
+  for (const pattern of await workspacePatterns(root, rootPkg)) {
+    if (pattern.startsWith("!")) {
+      for (const f of await expandPattern(root, pattern.slice(1))) negated.add(f);
+      continue;
+    }
+    for (const f of await expandPattern(root, pattern)) folders.add(f);
+  }
+  const scriptsOf = (pkg: Record<string, unknown> | null): string[] => {
+    const scripts = pkg?.["scripts"];
+    if (typeof scripts !== "object" || scripts === null) return [];
+    return Object.entries(scripts as Record<string, unknown>)
+      .filter(([name, body]) => isE2eScriptName(name) && typeof body === "string" && body.trim() !== "")
+      .map(([name]) => name);
+  };
+  const out: E2eScript[] = [];
+  const add = (folder: string, pkg: Record<string, unknown> | null) => {
+    for (const script of scriptsOf(pkg)) out.push({ folder, script, command: runScript(pm, script) });
+  };
+  add("", rootPkg);
+  for (const folder of [...folders].filter((f) => f !== "" && !negated.has(f)).sort()) {
+    add(folder, await readJson(join(root, folder, "package.json")));
+  }
+  return out;
+};
+
+/**
+ * AFT-563: whether a card's approve skips Test (e2e), and why. A light card always does (risk
+ * policy). A normal card does when its project has no e2e at all (`hasE2e`: a config file or an
+ * E2E command) and the owner did not require e2e. A strict card never does: its Test asks for
+ * the set-up (`SET_UP_E2E_COPY`).
+ */
+export type TestSkip = "light" | "no-e2e" | null;
+export const testSkipOf = (p: {
+  readonly level: "light" | "normal" | "strict";
+  readonly hasE2e: boolean;
+  readonly requireE2e: boolean;
+}): TestSkip => {
+  if (p.level === "light") return "light";
+  if (p.level === "normal" && !p.hasE2e && !p.requireE2e) return "no-e2e";
+  return null;
+};
 
 /** The argv (no subcommand) that runs the project's `e2e` in `dir`. */
 export const e2eArgv = (dir: string) =>
@@ -173,6 +304,10 @@ export interface TestSettingValues {
   readonly suiteUnsandboxed: boolean;
   /** Whether a test run first writes tests (`BOARD_TEST_TURN_KEY_PREFIX`). */
   readonly testTurn: TestTurnMode;
+  /** AFT-563 `BOARD_REQUIRE_E2E_KEY_PREFIX`: a project with no e2e still sends normal cards to Test. */
+  readonly requireE2e: boolean;
+  /** AFT-563 `BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX`: the discovered-script question was answered. */
+  readonly scriptAsked: boolean;
 }
 
 /** A stored test-turn mode; the default when unset or unknown. */
@@ -273,7 +408,23 @@ export const readTestSettings = (projectId: string) =>
       mainBatchHours: parseMainBatchHours(yield* text(BOARD_MAIN_BATCH_HOURS_KEY_PREFIX)),
       suiteUnsandboxed: parseSuiteUnsandboxed(yield* text(BOARD_SUITE_UNSANDBOXED_KEY_PREFIX)),
       testTurn: parseTestTurn(yield* text(BOARD_TEST_TURN_KEY_PREFIX)),
+      requireE2e: parseSuiteUnsandboxed(yield* text(BOARD_REQUIRE_E2E_KEY_PREFIX)),
+      scriptAsked: parseSuiteUnsandboxed(yield* text(BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX)),
     } satisfies TestSettingValues;
+  });
+
+/**
+ * AFT-563: whether the project has any e2e in `worktree` (a config file in its e2e folder, or an
+ * E2E command) and whether the owner requires it. A folder setting that leaves the worktree counts
+ * as set up: Test then says what is wrong. Needs the SQL client.
+ */
+export const e2ePresence = (projectId: string, worktree: string) =>
+  Effect.gen(function* () {
+    const settings = yield* readTestSettings(projectId);
+    const folder = safeProjectFolder(settings.projectFolder);
+    const hasE2e =
+      settings.e2eCommand !== "" || folder === null || (yield* detectConfig(folder === "" ? worktree : join(worktree, folder))) !== null;
+    return { hasE2e, requireE2e: settings.requireE2e };
   });
 
 /**
