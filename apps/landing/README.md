@@ -38,4 +38,6 @@ Needs `wrangler login` to the Cloudflare account that holds the `getaftermath.co
 ## Still open
 
 - Terms and Privacy are drafts that have not had a legal review.
+- "Version 0.0.5" is written in three places (the hero and download section of `index.html`,
+  and `/help`): bump it with each release.
 - The iPhone app has no public download link yet, so neither `/` nor `/help` links one.
