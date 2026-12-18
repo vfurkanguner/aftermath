@@ -25,6 +25,15 @@ export const panelOf = (page: Page, threadId: string): Locator =>
 export const tabOf = (page: Page, threadId: string): Locator =>
   page.locator(`[data-testid="dock-tab"][data-thread-id="${threadId}"]`);
 
+/**
+ * Opens Usage the way a person does: the status bar's "Used" chip, then its popover's "Open usage"
+ * (`open-usage`). The sidebar has no usage entry (UI v3).
+ */
+export async function openUsageFromStatusBar(page: Page): Promise<void> {
+  await page.getByTestId("status-bar").getByTestId("status-usage").click();
+  await page.getByTestId("status-usage-popover").getByTestId("open-usage").click();
+}
+
 /** The tab of the single active panel. */
 export const activeTab = (page: Page): Locator => page.locator('[data-testid="dock-tab"][data-active="true"]');
 

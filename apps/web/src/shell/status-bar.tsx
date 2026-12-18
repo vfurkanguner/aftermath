@@ -36,6 +36,7 @@ import {
   sandboxWarnings,
   terminalsHint,
   usageAccounts,
+  USAGE_EMPTY_HINT,
   usageChipItems,
   usageHint,
   usageUpdatedAt,
@@ -244,7 +245,7 @@ function UsagePopover({
         </button>
         <button
           type="button"
-          data-testid="status-usage-open"
+          data-testid="open-usage"
           onClick={() => {
             close();
             openUsage();
@@ -262,7 +263,8 @@ function UsagePopover({
 /**
  * The "Used" chip (StatusBarSlack `.sb-used`): "Used", then each agent's logo and its 5-hour share
  * used; a click opens the usage popover above it. Reads the plan windows live (`WatchPlanLimits`)
- * and re-renders when a shown window resets. Absent without an account.
+ * and re-renders when a shown window resets. Without an account it stays, neutral ("Used —"), so
+ * Usage always has its way in: the sidebar has no usage entry (UI v3).
  */
 function UsageChip({ items, accounts, updatedAt, now }: {
   readonly items: ReadonlyArray<UsageChipItem>;
@@ -273,8 +275,8 @@ function UsageChip({ items, accounts, updatedAt, now }: {
   const [open, setOpen] = useState(false);
   // "Updated … ago" stays current while the popover is open.
   const tick = useMinuteNow(open);
-  const first = items[0]!;
-  const hint = usageHint(first.kind);
+  const first = items[0];
+  const hint = first === undefined ? USAGE_EMPTY_HINT : usageHint(first.kind);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <Hint text={hint}>
@@ -283,7 +285,7 @@ function UsageChip({ items, accounts, updatedAt, now }: {
             type="button"
             data-testid="status-usage"
             data-open={open ? "true" : "false"}
-            aria-label={`${hint}: ${first.percent} used`}
+            aria-label={first === undefined ? hint : `${hint}: ${first.percent} used`}
             className={cn(
               "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-s3-fill px-2.5 text-text-muted hover:bg-sidebar-hover hover:text-text",
               open && "bg-sidebar-hover text-text",
@@ -291,8 +293,20 @@ function UsageChip({ items, accounts, updatedAt, now }: {
             )}
           >
             <span>Used</span>
+            {first === undefined ? (
+              <span data-testid="usage-five-hour-text" className="inline-flex">
+                <span data-testid="status-usage-percent" className={cn(COUNT, "text-text")}>
+                  —
+                </span>
+              </span>
+            ) : null}
             {items.map((item, i) => (
-              <span key={item.accountId} className={cn("inline-flex items-center gap-1.5", i > 0 && "ml-1")}>
+              <span
+                key={item.accountId}
+                // The selected Claude account's 5-hour share (it leads when there is one).
+                data-testid={i === 0 && item.kind === "claude" ? "usage-five-hour-text" : undefined}
+                className={cn("inline-flex items-center gap-1.5", i > 0 && "ml-1")}
+              >
                 <span data-testid="status-usage-logo" data-kind={item.kind} className="inline-flex">
                   <AgentLogoMark agent={item.kind} size="sm" />
                 </span>
@@ -355,7 +369,7 @@ export function StatusBar() {
   const refresh = useCallback((): void => {
     setTick((t) => t + 1);
     if (accountId === undefined) return;
-    // Usage's own "Check now": the plan watchers then carry the new share here and to the sidebar.
+    // Usage's own "Check now": the plan watchers then carry the new share to the chip.
     setRefreshing(true);
     void checkPlanUsage(accountId).finally(() => setRefreshing(false));
   }, [accountId]);
@@ -372,7 +386,7 @@ export function StatusBar() {
       aria-label="Status"
       className="mr-2 mb-0.5 ml-(--rail-width) flex h-(--status-bar-height) shrink-0 items-center gap-1 px-0.5 font-status text-ui-sm text-text-muted"
     >
-      {usage.items.length === 0 ? null : <UsageChip items={usage.items} accounts={usage.accounts} updatedAt={usage.updatedAt} now={usage.now} />}
+      <UsageChip items={usage.items} accounts={usage.accounts} updatedAt={usage.updatedAt} now={usage.now} />
       {warnings === 0 ? null : (
         <BarButton
           testId="status-sandbox"

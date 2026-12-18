@@ -16,7 +16,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { PERF_TAG } from "./helpers/report";
 import { downgradeTo0008 } from "./helpers/accounts-migration";
 import { boardPanel, cardDetail, git, makeBoardRepo, openBoardViaKey, rpcCard, rpcMove, type CardDetailView } from "./helpers/board";
-import { panelOf, tabOf } from "./helpers/dock";
+import { panelOf, tabOf, openUsageFromStatusBar } from "./helpers/dock";
 import { launchApp, type Launched } from "./helpers/launch";
 import { makeLiveHome } from "./helpers/live-home";
 import { clickNotification, liveNotifications, notificationsSince, notifyLog, setWindowState, waitForNotification, type NotifyEntry } from "./helpers/notify-sink";
@@ -2356,7 +2356,7 @@ test("usage-per-account", async () => {
   const limits = Object.fromEntries(all.rateLimits.filter((r) => r.window === "five_hour").map((r) => [r.accountId, r.usedPct]));
   expect(limits).toEqual({ [a.id]: 21, [b.id]: 87 });
 
-  await page.getByTestId("open-usage").click();
+  await openUsageFromStatusBar(page);
   await expect(page.locator('[data-testid="usage-panel"][data-state="ready"]')).toBeVisible({ timeout: UI_MS });
   const breakdown = page.getByTestId("usage-by-account");
   await expect(breakdown).toContainText("A");
@@ -2371,11 +2371,11 @@ test("usage-per-account", async () => {
   await expect(page.getByTestId(`rate-limits-account-${a.id}`)).toContainText("21% used");
   await expect(page.getByTestId(`rate-limits-account-${b.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "danger");
   await expect(page.getByTestId(`rate-limits-account-${a.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "success");
-  // The sidebar's 5-hour bar shows the SELECTED account (the default, which ran no turn here):
+  // The status bar's Used chip shows the SELECTED account (the default, which ran no turn here):
   // "—", never A's or B's numbers. Selecting B shows B's.
   await expect(page.getByTestId("usage-five-hour-text")).toHaveText("—");
   await rpcValue(page, "SetDefaultAccount", { kind: "claude", accountId: b.id });
-  await expect(page.getByTestId("usage-five-hour-text")).toHaveText("87% used", { timeout: UI_MS });
+  await expect(page.getByTestId("usage-five-hour-text")).toHaveText("87%", { timeout: UI_MS });
   await expect(page.getByTestId("sidebar-account-name")).toHaveText("B");
   await shot(page, t, "all-accounts");
   await page.getByTestId("usage-account-filter").click();
@@ -2428,7 +2428,7 @@ test("usage-migration-backfill", { tag: PERF_TAG }, async () => {
   const notDefault = dbAll<{ n: number }>(h.dataDir, "SELECT (SELECT COUNT(*) FROM usage_turns WHERE account_id <> 'claude-default') + (SELECT COUNT(*) FROM usage_models WHERE account_id <> 'claude-default') AS n");
   expect(notDefault[0]!.n).toBe(0);
   recordP9Perf(t, "ACCOUNT_MIGRATION_10K_MAX_MS", migrationMs, ACCOUNT_MIGRATION_10K_MAX_MS, { measured: { turns: USAGE_HISTORY.turns } });
-  await after.page.getByTestId("open-usage").click();
+  await openUsageFromStatusBar(after.page);
   await expect(after.page.locator('[data-testid="usage-panel"][data-state="ready"]')).toBeVisible({ timeout: UI_MS });
   await shot(after.page, t, "migrated");
   evidence(t, { turns: USAGE_HISTORY.turns, totalsEqual: true, rowsNotOnDefault: 0, rateLimitSurvived: true, migrationMs });
@@ -2462,7 +2462,7 @@ test("perf-usage-10k-accounts", { tag: PERF_TAG }, async () => {
   const filtered = await run(a.id);
   recordP9Perf(t, "USAGE_SERVER_QUERY_MAX_MS.unfiltered", Math.max(...unfiltered), USAGE_SERVER_QUERY_MAX_MS, { hard: true });
   recordP9Perf(t, "USAGE_SERVER_QUERY_MAX_MS.filtered", Math.max(...filtered), USAGE_SERVER_QUERY_MAX_MS, { hard: true });
-  await page.getByTestId("open-usage").click();
+  await openUsageFromStatusBar(page);
   await expect(page.locator('[data-testid="usage-panel"][data-state="ready"]')).toBeVisible({ timeout: UI_MS });
   await shot(page, t, "panel");
   evidence(t, { turns: USAGE_HISTORY.turns, accounts: totals.map((x) => ({ turns: x.turns })), unfilteredMaxMs: Math.max(...unfiltered), filteredMaxMs: Math.max(...filtered) });

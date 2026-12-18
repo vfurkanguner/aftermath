@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { activeTab, panelOf, press, waitForSavedLayout } from "./helpers/dock";
+import { activeTab, panelOf, press, waitForSavedLayout, openUsageFromStatusBar } from "./helpers/dock";
 import { launchApp, type Launched, makeTempRoot, removeTempRoot } from "./helpers/launch";
 import { rawRpc } from "./helpers/observe";
 import { openCdp } from "./helpers/perf";
@@ -233,8 +233,8 @@ const bars = (page: Page): Locator => page.getByTestId("usage-chart-bar");
 const barOf = (page: Page, day: string): Locator =>
   page.locator(`[data-testid="usage-chart-bar"][data-day="${day}"]`);
 
-async function openUsageFromSidebar(page: Page): Promise<void> {
-  await page.getByTestId("open-usage").click();
+async function openUsageReady(page: Page): Promise<void> {
+  await openUsageFromStatusBar(page);
   await expect(usagePanel(page)).toHaveAttribute("data-state", "ready", { timeout: UI_TIMEOUT_MS });
 }
 
@@ -568,7 +568,7 @@ test("thread-total-in-top-bar", async () => {
 test("panel-totals-match-seed", async () => {
   test.setTimeout(LONG_TEST_MS);
   const { page, endDay, tz } = await seededApp(SMALL_SEED);
-  await openUsageFromSidebar(page);
+  await openUsageReady(page);
 
   await expect(tileValue(page, "today")).toHaveText("$0.50");
   await expect(tileSub(page, "today")).toHaveText("1.2k tokens · 1 turn");
@@ -820,7 +820,7 @@ test("live-update-concurrent-turns", { tag: PERF_TAG }, async () => {
 test("expensive-thread-opens", async () => {
   test.setTimeout(LONG_TEST_MS);
   const { page, seeded } = await seededApp(SMALL_SEED);
-  await openUsageFromSidebar(page);
+  await openUsageReady(page);
   const row = page.getByTestId("usage-thread-row").first();
   await expect(row).toHaveAttribute("data-thread-id", seeded.threads.B1!);
   await screenshot(page, "expensive-thread-opens", "panel");
@@ -837,7 +837,7 @@ test("rate-limit-status", async () => {
   const dataDir = dataRoot();
   const { launched, page } = await chatApp(dataDir);
   await firstTurn(page, "usage-rate-limit");
-  await openUsageFromSidebar(page);
+  await openUsageReady(page);
 
   const expectedReset = (p: Page, iso: string) =>
     p.evaluate((ms) => {
@@ -889,11 +889,11 @@ test("rate-limit-status", async () => {
   await screenshot(again.page, "rate-limit-status", "after-relaunch");
 
   const fresh = await launch();
-  await openUsageFromSidebar(fresh.page);
+  await openUsageReady(fresh.page);
   await expect(fresh.page.getByText(NO_LIMITS_NOTE)).toBeVisible();
   await expect(fresh.page.getByTestId("usage-rate-limit")).toHaveCount(0);
-  // UI 3: the "Plan left" section stays, its card in the no-data state; the sidebar's 5-hour bar
-  // reads "—" (the selected account has no data yet), never another account's numbers.
+  // UI 3: the "Plan left" section stays, its card in the no-data state; the status bar's Used chip
+  // reads "—" for the selected Claude account (no data yet), never another account's numbers.
   // The seeded Codex account has its own card (also empty): this is the Claude account's.
   await expect(fresh.page.getByTestId("rate-limits-account-claude-default").getByTestId("usage-plan-empty")).toBeVisible();
   await expect(fresh.page.getByTestId("usage-five-hour-text")).toHaveText("—");
@@ -1284,7 +1284,7 @@ test("turns-count-distinct-turns", async () => {
   expect(stored).toHaveLength(3);
   expect(new Set(stored.map((r) => r.turnId)).size).toBe(2);
   expect(threadUsageCounts(dataDir, threadId)).toEqual({ turns: 2, unknownCostTurns: 1 });
-  await openUsageFromSidebar(page);
+  await openUsageReady(page);
   // 150 + 50 + 300 tokens over two turns; one of them partly unknown.
   await expect(tileSub(page, "today")).toHaveText("500 tokens · 2 turns", { timeout: UI_TIMEOUT_MS });
   await expect(tileValue(page, "today")).toHaveText("≥ $0.75");
@@ -1316,7 +1316,7 @@ test("backfill-stopped-shows-partial", async () => {
         },
       ]),
   });
-  await openUsageFromSidebar(page);
+  await openUsageReady(page);
   await expect(page.getByTestId("usage-partial")).toHaveText("computing failed — partial", {
     timeout: BACKFILL_TIMEOUT_MS,
   });
@@ -1396,7 +1396,7 @@ test("midnight-rolls-the-day", async () => {
     const step = zone === null ? "process-zone" : "skipped-midnight";
     const { h, m, s } = BEFORE_MIDNIGHT;
     await page.clock.install({ time: new Date(localTimeIso(tz, endDay, h, m, s)) });
-    await openUsageFromSidebar(page);
+    await openUsageReady(page);
     await expect(tileValue(page, "today")).toHaveText("$0.50");
     await expect(bars(page).last()).toHaveAttribute("data-day", endDay);
     await screenshot(page, "midnight-rolls-the-day", `${step}-before`);
@@ -1438,7 +1438,7 @@ test("legacy-usage-backfilled", async () => {
     ];
   };
   const { page, dataDir, seeded } = await seededApp(legacy, { before: dropUsageMigration });
-  await page.getByTestId("open-usage").click();
+  await openUsageFromStatusBar(page);
   await expect(page.getByTestId("usage-computing")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await expect(page.getByTestId("usage-computing")).toHaveText("computing…");
   await screenshot(page, "legacy-usage-backfilled", "computing");
@@ -1542,7 +1542,7 @@ test("usage-ignores-claude-transcripts", async () => {
 
   const launched = await launch(undefined, { HOME: home });
   const page = launched.page;
-  await openUsageFromSidebar(page);
+  await openUsageReady(page);
   await expect(page.getByTestId("usage-empty")).toBeVisible();
   await expect(tileValue(page, "30d")).toHaveText("$0.00");
   await expect(tileSub(page, "30d")).toHaveText("0 tokens · 0 turns");
@@ -1577,7 +1577,7 @@ const TOTAL_KEYS = 7;
 test("query-plans-use-usage-indexes", async () => {
   test.setTimeout(LONG_TEST_MS);
   const { page, launched, dataDir, tz, endDay } = await seededApp(SMALL_SEED);
-  await openUsageFromSidebar(page);
+  await openUsageReady(page);
   await screenshot(page, "query-plans-use-usage-indexes", "seeded-panel");
   await closeApp(launched);
 

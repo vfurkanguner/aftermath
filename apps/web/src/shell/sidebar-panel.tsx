@@ -18,7 +18,7 @@ import { SourceFan } from "@/components/source-logos";
 import { selectAccount, useAccounts } from "@/data/accounts";
 import { useBoard, useBoardSelect } from "@/data/board";
 import { useProjectGit } from "@/data/project-git";
-import { openBoard, openDocs, openPullRequests, openScm, openUsage } from "@/dock/dock-store";
+import { openBoard, openDocs, openPullRequests, openScm } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSettingsTab } from "@/settings/settings-store";
@@ -26,7 +26,6 @@ import { useSignIn } from "@/settings/sign-in-section";
 import { CreateOrgDialog } from "@/org/create-org-dialog";
 import type { OrgBoard } from "@/org/create-org-plan";
 import { planName } from "@/usage/plan-left";
-import { useFiveHourWindow } from "@/usage/five-hour";
 import { selectedClaudeAccount } from "@/usage/selected-account";
 import { sidebarGitView } from "./project-git-words";
 import { openNewBoardSheet } from "@/board/board-sheets";
@@ -50,7 +49,6 @@ import {
   boardCountsText,
   boardMenuRows,
   boardSummaryText,
-  fiveHourText,
   headerGitText,
   inProgressCount,
   inProgressText,
@@ -58,7 +56,7 @@ import {
 
 /*
  * The sidebar panel's parts (UI v3, SidebarSlack.dc.html): the workspace header and its menu, the
- * Board card and its Boards menu, the top rows (New chat), the 5-hour bar and the footer's account
+ * Board card and its Boards menu, the top rows (New chat) and the footer's account
  * picker with Git and Docs. Theme tokens only, so all 11 themes carry it.
  */
 
@@ -613,57 +611,6 @@ export function PanelSection({
       {count === undefined || count === 0 ? null : <span className="font-mono text-ui-xs tabular-nums">{count}</span>}
       {children}
     </div>
-  );
-}
-
-/**
- * The 5-hour bar: the selected Claude account's 5-hour window, "5-hour limit" and "42% used" over
- * a 2 px line in the text colour. The whole block opens Usage.
- */
-export function UsageBar() {
-  const { view } = useFiveHourWindow();
-  const left = view?.left ?? null;
-  const used = left === null ? 0 : 100 - left;
-  const text = fiveHourText(left);
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <div
-          role="button"
-          tabIndex={0}
-          data-testid="open-usage"
-          onClick={openUsage}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              openUsage();
-            }
-          }}
-          aria-label={`Usage: 5-hour limit ${text}`}
-          className={cn("flex cursor-default flex-col gap-2 rounded-md px-2 py-1 hover:bg-s3-fill", FOCUS)}
-        >
-          <div className="flex items-center gap-2 text-ui-sm">
-            <span className="flex-1 text-text-muted">5-hour limit</span>
-            <span data-testid="usage-five-hour-text" className="font-mono text-ui-xs text-text tabular-nums">
-              {text}
-            </span>
-          </div>
-          <div
-            role="meter"
-            data-testid="usage-five-hour-bar"
-            aria-label="5-hour limit"
-            aria-valuenow={used}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuetext={view?.reset ?? text}
-            className="h-0.5 overflow-hidden rounded-full bg-border"
-          >
-            <div className="h-full rounded-full bg-text" style={{ width: `${used}%` }} />
-          </div>
-        </div>
-      </TooltipTrigger>
-      <TooltipContent side="right">{view?.reset == null ? "Usage ⌘U" : `5-hour limit ${view.reset} · Usage ⌘U`}</TooltipContent>
-    </Tooltip>
   );
 }
 

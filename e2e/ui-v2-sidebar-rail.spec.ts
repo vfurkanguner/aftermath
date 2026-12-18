@@ -27,6 +27,7 @@ import { clearLightsOverlay, expectTopRow, expectWindowFrame, measureTopRow, mea
 import { closeApp, createThread, disposeTracker, homeOf, launchTracked, newTracker, UI_MS, type P10Env } from "./helpers/phase10";
 import { createReporter } from "./helpers/report";
 import { openFromTerminal } from "./helpers/spotlight";
+import { openUsageFromStatusBar } from "./helpers/dock";
 
 const { screenshot, evidence, record, writeReport } = createReporter("ui-v2-rail");
 const tr = newTracker();
@@ -153,7 +154,7 @@ test("rail-v2-bell", async () => {
     await expect(bell).toHaveAttribute("data-count", "1", { timeout: UI_MS });
     await expect(bell.getByTestId("rail-needs-you-count")).toHaveText("1");
     // Open another place first, so opening the waiting chat is visible.
-    await page.getByTestId("open-usage").click();
+    await openUsageFromStatusBar(page);
     // The panel always lists the whole workspace: the waiting chat's row is there, whatever is open.
     await expect(row(page, waitingId!)).toBeVisible({ timeout: UI_MS });
     await bell.click();

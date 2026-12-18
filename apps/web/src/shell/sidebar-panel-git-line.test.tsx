@@ -22,7 +22,6 @@ vi.mock("@/dock/dock-store", () => ({
   openDocs: () => {},
   openPullRequests: () => {},
   openScm: () => {},
-  openUsage: () => {},
 }));
 
 let panel: typeof import("./sidebar-panel");
