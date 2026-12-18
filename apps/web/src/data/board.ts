@@ -116,6 +116,8 @@ export interface DropIndicator {
   readonly cardId: string;
   readonly column: BoardColumn;
   readonly index: number;
+  /** P7b custom columns: the board column (within `column`, the stage) it lands in; absent: the stage's first. */
+  readonly columnId?: string;
 }
 
 const EMPTY_IDS: readonly string[] = Object.freeze([]);
@@ -836,7 +838,8 @@ export const setDropIndicator = (projectId: string, next: DropIndicator | null):
       next !== null &&
       prev.cardId === next.cardId &&
       prev.column === next.column &&
-      prev.index === next.index)
+      prev.index === next.index &&
+      prev.columnId === next.columnId)
   ) {
     return;
   }
@@ -1029,6 +1032,8 @@ const serverIndex = (entry: Entry, cardId: string, toColumn: BoardColumn, toInde
 
 export interface MoveOptions {
   readonly confirmInterrupt?: boolean;
+  /** P7b custom columns: the board column to land in, one that counts as `toColumn`. */
+  readonly columnId?: string;
   /**
    * `CardBusy("running")`: called before the move's placement is dropped, with no toast, so the
    * caller can hold the lists and ask to confirm without the card jumping back first.
@@ -1067,6 +1072,7 @@ export const moveCard = async (
       toColumn,
       toIndex: sendIndex,
       ...(opts.confirmInterrupt === true ? { confirmInterrupt: true } : {}),
+      ...(opts.columnId !== undefined ? { columnId: opts.columnId } : {}),
     }),
   );
   const mine = entry.placements.get(cardId) === placement;

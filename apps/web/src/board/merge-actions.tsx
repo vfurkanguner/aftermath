@@ -16,7 +16,7 @@ import {
 } from "./merge-view";
 
 const BUTTON_CLASS =
-  "h-6 min-w-6 rounded-md border border-border px-2 text-ui-xs text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50";
+  "h-6 min-w-6 rounded-md border border-sidebar-line px-2 text-ui-xs text-text outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50";
 
 /** C3 §4 Merge (`card-merge`): a Done card the queue does not hold joins it as the owner's. */
 export function CardMergeButton({ cardId }: { cardId: string }) {
@@ -116,13 +116,13 @@ export function CardRevertButton({ cardId, merge }: { cardId: string; merge: Car
         }}
       >
         <label className="flex flex-col gap-1">
-          <span className="text-[12px] text-text">{REVERT_REASON_LABEL}</span>
+          <span className="text-ui-sm text-text">{REVERT_REASON_LABEL}</span>
           <Textarea
             data-testid="card-revert-reason"
             value={reason}
             disabled={busy}
             rows={3}
-            className="text-[12px] md:text-[12px]"
+            className="text-ui-sm md:text-ui-sm"
             onChange={(e) => setReason(e.target.value)}
           />
         </label>

@@ -4,6 +4,8 @@ import {
   BOARD_COLUMNS,
   type BoardCard as BoardCardData,
   type BoardColumn as BoardColumnId,
+  type BoardColumnDef,
+  resolveCardColumn,
 } from "@aftermath/contracts";
 import {
   type DragEndEvent,
@@ -34,7 +36,8 @@ import {
 } from "@/data/board";
 import { type BoardActions, BoardActionsContext } from "./board-context";
 import { CARD_CLASS, CardFace, HANDLE_CLASS, cardElement } from "./board-card";
-import { BoardColumn } from "./board-column";
+import { BoardColumn, LANE_DROP_PREFIX } from "./board-column";
+import { useBoardColumns } from "@/data/board-columns";
 import { BoardToolbar } from "./board-toolbar";
 import { BoardJoinBanner } from "./board-join-banner";
 import { E2eScriptBanner } from "./e2e-script-banner";
@@ -232,6 +235,7 @@ interface PendingConfirm {
   readonly title: string;
   readonly toColumn: BoardColumnId;
   readonly toIndex: number;
+  readonly columnId?: string;
   readonly release: () => void;
 }
 
@@ -255,10 +259,32 @@ const computeDrop = (
   event: DragEventLike,
   cardId: string,
   previous: DropIndicator | null,
+  lanes: readonly BoardColumnDef[] | null = null,
+): DropIndicator | null => {
+  const at0 = computeStageDrop(projectId, event, cardId, previous);
+  if (at0 === null || at0 === previous || lanes === null) return at0;
+  // P7b custom columns: which of the stage's columns. A custom column's own body, else the column
+  // of the card it lands by (its own when over itself), else the stage's first.
+  const target = event.operation.target;
+  const targetId = target === null ? "" : String(target.id);
+  if (targetId.startsWith(LANE_DROP_PREFIX)) return { ...at0, columnId: targetId.slice(LANE_DROP_PREFIX.length) };
+  const over = getBoardCard(projectId, targetId);
+  const lane = over === undefined ? undefined : resolveCardColumn(lanes, over.column, over.columnId);
+  return lane === undefined || lane.countsAs !== at0.column ? at0 : { ...at0, columnId: lane.id };
+};
+
+/** Where in the stage lists (see `computeDrop`): the stage and index, before P7b's columns. */
+const computeStageDrop = (
+  projectId: string,
+  event: DragEventLike,
+  cardId: string,
+  previous: DropIndicator | null,
 ): DropIndicator | null => {
   const target = event.operation.target;
   if (target === null) return previous;
-  const targetId = String(target.id);
+  const rawId = String(target.id);
+  // A custom column's body counts as its stage's (its id is `lane:<column id>`).
+  const targetId = rawId.startsWith(LANE_DROP_PREFIX) ? (laneStageOf(projectId, rawId.slice(LANE_DROP_PREFIX.length)) ?? rawId) : rawId;
   const shown = getShownLists(projectId);
   const from = shownPosition(projectId, cardId);
   if (targetId === cardId) return from === null ? null : { cardId, column: from.column, index: from.index };
@@ -298,6 +324,12 @@ const computeDrop = (
   const below = target.shape !== null && target.shape !== undefined && point.y > target.shape.center.y;
   return { cardId, column: at.column, index: below ? slot + 1 : slot };
 };
+
+/** P7b: the stage a custom column counts as, from the board's columns (set while a board is shown). */
+const shownLanes = new Map<string, readonly BoardColumnDef[]>();
+const lanesOf = (projectId: string): readonly BoardColumnDef[] | null => shownLanes.get(projectId) ?? null;
+const laneStageOf = (projectId: string, columnId: string): BoardColumnId | null =>
+  lanesOf(projectId)?.find((c) => c.id === columnId)?.countsAs ?? null;
 
 /** The card under the pointer while dragging. */
 function OverlayCard({ projectId, id }: { projectId: string; id: string }) {
@@ -370,7 +402,7 @@ function DragMoveWatcher({ projectId, dragging }: { projectId: string; dragging:
       const { to, by } = event;
       const from = event.operation.position.current;
       refreshAt(to ?? { x: from.x + (by?.x ?? 0), y: from.y + (by?.y ?? 0) });
-      setDropIndicator(projectId, computeDrop(projectId, event, cardId, getDropIndicator(projectId)));
+      setDropIndicator(projectId, computeDrop(projectId, event, cardId, getDropIndicator(projectId), lanesOf(projectId)));
     });
     const offEnd = manager.monitor.addEventListener("dragend", cancelFrames);
     return () => {
@@ -437,21 +469,22 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
 
   /** Asks before stopping an agent; the card shows at its new place while the dialog is open. */
   const askConfirm = useCallback(
-    (cardId: string, toColumn: BoardColumnId, toIndex: number) => {
+    (cardId: string, toColumn: BoardColumnId, toIndex: number, columnId?: string) => {
       const card = getBoardCard(projectId, cardId);
       confirmRef.current?.release();
       const release = holdLists(projectId);
       previewPlacement(projectId, cardId, toColumn, toIndex);
-      setConfirm({ cardId, title: card?.title ?? "", toColumn, toIndex, release });
+      setConfirm({ cardId, title: card?.title ?? "", toColumn, toIndex, ...(columnId === undefined ? {} : { columnId }), release });
     },
     [projectId],
   );
 
   /** Sends the move; a refusal because the agent runs turns into the confirm, without a jump. */
   const commit = useCallback(
-    (cardId: string, toColumn: BoardColumnId, toIndex: number) => {
+    (cardId: string, toColumn: BoardColumnId, toIndex: number, columnId?: string) => {
       void moveCard(cardId, toColumn, toIndex, {
-        onBusyRunning: () => askConfirm(cardId, toColumn, toIndex),
+        onBusyRunning: () => askConfirm(cardId, toColumn, toIndex, columnId),
+        ...(columnId === undefined ? {} : { columnId }),
       }).then(() => focusCard(cardId));
     },
     [askConfirm, focusCard],
@@ -470,7 +503,9 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
     if (c === null) return;
     setConfirm(null);
     // The move's placement is in place before the dialog's hold is released: no jump.
-    void moveCard(c.cardId, c.toColumn, c.toIndex, { confirmInterrupt: true }).then(() => focusCard(c.cardId));
+    void moveCard(c.cardId, c.toColumn, c.toIndex, { confirmInterrupt: true, ...(c.columnId === undefined ? {} : { columnId: c.columnId }) }).then(() =>
+      focusCard(c.cardId),
+    );
     c.release();
   }, [focusCard]);
 
@@ -561,7 +596,7 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
       event.preventDefault();
       const d = drag.current;
       if (d === null) return;
-      setDropIndicator(projectId, computeDrop(projectId, event, d.cardId, getDropIndicator(projectId)));
+      setDropIndicator(projectId, computeDrop(projectId, event, d.cardId, getDropIndicator(projectId), lanesOf(projectId)));
     },
     [projectId],
   );
@@ -575,14 +610,19 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
       setDropIndicator(projectId, null);
       if (d === null) return;
       ended.current = { cardId: d.cardId, from: d.from, to };
+      // P7b: within one stage, a move to another of its columns is a move too.
+      const lanes = lanesOf(projectId);
+      const dragged = getBoardCard(projectId, d.cardId);
+      const fromLane = lanes === null || dragged === undefined ? undefined : resolveCardColumn(lanes, dragged.column, dragged.columnId)?.id;
+      const laneChanged = to?.columnId !== undefined && to.columnId !== fromLane;
       const moved =
         !event.canceled &&
         to !== null &&
         to.cardId === d.cardId &&
-        (d.from === null || to.column !== d.from.column || to.index !== d.from.index);
+        (d.from === null || to.column !== d.from.column || to.index !== d.from.index || laneChanged);
       if (moved) {
-        if (stopsAgent(getBoardCard(projectId, d.cardId), to.column)) askConfirm(d.cardId, to.column, to.index);
-        else commit(d.cardId, to.column, to.index);
+        if (stopsAgent(dragged, to.column)) askConfirm(d.cardId, to.column, to.index, to.columnId);
+        else commit(d.cardId, to.column, to.index, to.columnId);
       }
       d.release();
     },
@@ -609,7 +649,7 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
         const id = sourceId(event);
         if (id === null) return undefined;
         // Runs before the board's own handler: the same computation it is about to make.
-        const next = computeDrop(projectId, event, id, getDropIndicator(projectId));
+        const next = computeDrop(projectId, event, id, getDropIndicator(projectId), lanesOf(projectId));
         if (next === null) return undefined;
         // Still the card's own starting slot (the first dragover fires with the dragstart): say
         // nothing, so "Picked up …" is not overwritten.
@@ -664,6 +704,16 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
 
   const boardSensorList = boardSensors();
   const view = useBoardView(projectId);
+  // P7b: the board's own columns, when it has them; else the fixed ones, as before.
+  const boardColumns = useBoardColumns(projectId);
+  const lanes = boardColumns.custom ? boardColumns.columns : null;
+  useEffect(() => {
+    if (lanes === null) shownLanes.delete(projectId);
+    else shownLanes.set(projectId, lanes);
+    return () => {
+      shownLanes.delete(projectId);
+    };
+  }, [projectId, lanes]);
   return (
     <BoardActionsContext.Provider value={actions}>
       <div
@@ -691,11 +741,12 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
           ) : (
             <div
               data-testid="board-columns"
-              className="board-columns flex min-h-0 flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden px-4 pt-1 pb-4"
+              data-custom-columns={lanes === null ? undefined : "true"}
+              className="board-columns flex min-h-0 flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden px-4 pt-3.5"
             >
-              {BOARD_COLUMNS.map((column) => (
-                <BoardColumn key={column} projectId={projectId} column={column} />
-              ))}
+              {lanes === null
+                ? BOARD_COLUMNS.map((column) => <BoardColumn key={column} projectId={projectId} column={column} />)
+                : lanes.map((lane) => <BoardColumn key={lane.id} projectId={projectId} column={lane.countsAs} lane={lane} lanes={lanes} />)}
             </div>
           )}
           <DragOverlay>

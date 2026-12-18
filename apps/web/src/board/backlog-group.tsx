@@ -49,7 +49,7 @@ export const BacklogGroup = memo(function BacklogGroup(p: {
       data-count={p.ids.length}
       data-open={open ? "true" : "false"}
       aria-label={p.heading}
-      className="mx-2 mb-2 shrink-0 rounded-md border border-border px-2 py-0.5"
+      className="mx-2 mb-2 shrink-0 rounded-md border border-sidebar-line px-2 py-0.5"
     >
       <button
         type="button"

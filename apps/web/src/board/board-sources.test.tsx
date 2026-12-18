@@ -81,11 +81,11 @@ describe("the row", () => {
     expect(html).not.toContain("board-whose");
   });
 
-  test("a shared board adds Everyone / Mine / My agents after the Import button", () => {
+  test("a shared board starts the row with Everyone / Mine / My agents, then the Import button (UI v3)", () => {
     const html = renderToStaticMarkup(<BoardSources projectId={P} sharing={{ people: [], agents: 0 }} />);
     expect(html).toContain('aria-label="Whose cards"');
     for (const label of ["Everyone", "Mine", "My agents"]) expect(html).toContain(label);
-    expect(html.indexOf("board-import")).toBeLessThan(html.indexOf("board-whose"));
+    expect(html.indexOf("board-whose")).toBeLessThan(html.indexOf("board-import"));
   });
 
   test("the menu names each tracker", () => {

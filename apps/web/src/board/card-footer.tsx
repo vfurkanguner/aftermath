@@ -56,7 +56,7 @@ export const CardFooter = memo(function CardFooter({ card }: { card: BoardCard }
   const shown = card.agedPriority ?? priority;
   const priorityLabel = priorityTitle(priority, card.agedPriority);
   return (
-    <div data-testid="card-footer" className="mt-3 flex min-w-0 items-center gap-2 text-text-muted">
+    <div data-testid="card-footer" className="mt-3 flex min-w-0 items-center gap-1.5 text-s3-muted">
       <span data-testid="card-source" data-source={source} title={BOARD_SOURCE_NAME[source]} className="inline-flex shrink-0">
         <SourceGlyph source={source} />
         <span className="sr-only">{BOARD_SOURCE_NAME[source]}</span>
@@ -64,7 +64,7 @@ export const CardFooter = memo(function CardFooter({ card }: { card: BoardCard }
       {/* Card keys: the card's key ("AFT-12") in the footer's row, as Jira shows it, so the face
           stays the title, one status row and the footer (ui-7-board e2e). */}
       {card.key !== undefined ? (
-        <span data-testid="card-key" className="shrink-0 font-mono text-ui-sm text-text-muted">
+        <span data-testid="card-key" className="shrink-0 font-mono text-ui-sm text-s3-muted">
           {card.key}
         </span>
       ) : null}
