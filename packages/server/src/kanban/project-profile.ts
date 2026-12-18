@@ -99,15 +99,50 @@ const expandPattern = async (root: string, pattern: string): Promise<ReadonlyArr
 const hasDependency = (pkg: PackageJson | null, name: string) =>
   [pkg?.dependencies, pkg?.devDependencies].some((deps) => isRecord(deps) && name in deps);
 
+/** The workspace globs of the checkout at `root` and the package folders they name (sorted). */
+const workspaceDirs = async (
+  root: string,
+  pm: ProjectPackageManager,
+  pkg: PackageJson | null,
+): Promise<{ readonly patterns: ReadonlyArray<string>; readonly dirs: ReadonlyArray<string> }> => {
+  const pnpmWorkspace = pm === "pnpm" ? await readFile(join(root, "pnpm-workspace.yaml"), "utf8").catch(() => null) : null;
+  const patterns = workspacePatterns(pnpmWorkspace, pkg);
+  const dirs = [...new Set((await Promise.all(patterns.map((p) => expandPattern(root, p)))).flat())].sort();
+  return { patterns, dirs };
+};
+
+/** One workspace package: its folder (relative to the root) and its package.json `name` (null: none). */
+export interface WorkspacePackage {
+  readonly name: string | null;
+  readonly path: string;
+}
+
+/**
+ * UI v3 board setup: the workspace packages of the checkout at `root` (the same globs the profile
+ * reads), only folders with a readable package.json, by folder.
+ */
+export const workspacePackages = (root: string): Effect.Effect<ReadonlyArray<WorkspacePackage>> =>
+  Effect.gen(function* () {
+    const pm = yield* detectPackageManager(root);
+    return yield* Effect.promise(async () => {
+      const { dirs } = await workspaceDirs(root, pm.name, await readJson(join(root, "package.json")));
+      const out: WorkspacePackage[] = [];
+      for (const dir of dirs) {
+        const pkg = await readJson(join(root, dir, "package.json"));
+        if (pkg === null) continue;
+        out.push({ name: unitTestPackage(pkg).name, path: dir });
+      }
+      return out;
+    });
+  });
+
 /** The profile of the checkout at `root` (a checkout with no package.json: npm, no scripts). */
 export const detectProfile = (root: string): Effect.Effect<ProjectProfile> =>
   Effect.gen(function* () {
     const pm = yield* detectPackageManager(root);
     return yield* Effect.promise(async (): Promise<ProjectProfile> => {
       const pkg = await readJson(join(root, "package.json"));
-      const pnpmWorkspace = pm.name === "pnpm" ? await readFile(join(root, "pnpm-workspace.yaml"), "utf8").catch(() => null) : null;
-      const patterns = workspacePatterns(pnpmWorkspace, pkg);
-      const dirs = [...new Set((await Promise.all(patterns.map((p) => expandPattern(root, p)))).flat())].sort();
+      const { patterns, dirs } = await workspaceDirs(root, pm.name, pkg);
       const workspaceScripts = new Set<string>();
       for (const dir of dirs) for (const s of profileScripts(await readJson(join(root, dir, "package.json")))) workspaceScripts.add(s);
       const taskRunner =

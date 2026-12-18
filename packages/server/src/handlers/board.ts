@@ -27,6 +27,7 @@ import { cleanProfile } from "../kanban/project-profile.js";
 import { projectProfileState } from "../kanban/project-profile-store.js";
 import { cleanMergeChecks, parseMergeAuto, parseMergeChecks, parseMergePaused } from "../kanban/merge-queue.js";
 import { saveMergeSettings } from "../kanban/merge-settings.js";
+import { applyBoardSetupInvalid, detectBoardSetup, makeBoardSetupScans } from "../kanban/board-setup.js";
 import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import * as AllowedPaths from "../db/allowed-paths.js";
@@ -98,6 +99,10 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           pinnedPackageManager: profile.pinned,
         };
       }).pipe(Effect.provideContext(db));
+    /** UI v3 board setup: each project's last scan of its checkout, until a rescan. */
+    const setupScans = makeBoardSetupScans();
+    const boardSetupOf = (projectId: string, rescan: boolean) =>
+      requireProject(projectId).pipe(Effect.andThen(detectBoardSetup(setupScans, projectId, rescan).pipe(Effect.provideContext(db))));
     /** A project's presets as stored, with the shipped defaults. */
     const presetsOf = (projectId: string) =>
       requireProject(projectId).pipe(
@@ -421,6 +426,30 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           if (!saved) return yield* Effect.fail(new CardInvalid({ reason: "merge-checks" }));
           return yield* mergeSettingsOf(projectId);
         }).pipe(dbBoundary("SetMergeSettings")),
+      // UI v3 (owner only by access class): the board setup screen.
+      DetectBoardSetup: ({ projectId, rescan }) => boardSetupOf(projectId, rescan === true).pipe(dbBoundary("DetectBoardSetup")),
+      ApplyBoardSetup: ({ projectId, mergeChecks, autoMerge, e2eCommand, worktreeSetup }) =>
+        Effect.gen(function* () {
+          yield* requireProject(projectId);
+          // Every field checked before any is written: a bad one writes nothing.
+          const invalid = applyBoardSetupInvalid({ mergeChecks, e2eCommand, worktreeSetup });
+          if (invalid !== null) return yield* Effect.fail(new CardInvalid({ reason: invalid }));
+          // The test settings first: they check the stored app fields too, and may refuse.
+          if (e2eCommand !== undefined || worktreeSetup !== undefined) {
+            yield* board.setTestSettings({
+              projectId,
+              ...(e2eCommand === undefined ? {} : { e2eCommand }),
+              ...(worktreeSetup === undefined ? {} : { worktreeSetup }),
+            });
+          }
+          if (mergeChecks !== undefined || autoMerge !== undefined) {
+            const saved = yield* saveMergeSettings(engine.mergeHooks, { projectId, auto: autoMerge, checks: mergeChecks }).pipe(
+              Effect.provideContext(db),
+            );
+            if (!saved) return yield* Effect.fail(new CardInvalid({ reason: "merge-checks" }));
+          }
+          return yield* boardSetupOf(projectId, false);
+        }).pipe(dbBoundary("ApplyBoardSetup")),
       SetBoardSettings: ({ maxRunning, maxTestRuns, agentsManageCards, agentRunDepth, autoPipeline, updateFromMain, autoRounds, watchdog }) =>
         Effect.gen(function* () {
           // Every field is checked before any is written: one bad field writes nothing.
