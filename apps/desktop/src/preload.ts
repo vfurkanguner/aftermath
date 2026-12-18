@@ -39,6 +39,9 @@ import {
   OPEN_MAIL_APP_CHANNEL,
   OPEN_REMOTE_WINDOW_CHANNEL,
   PICK_FOLDER_CHANNEL,
+  SPEECH_OUT_SPEAK_CHANNEL,
+  SPEECH_OUT_STOP_CHANNEL,
+  type SpeechOutResult,
   OPEN_PRIVACY_PANE_CHANNEL,
   WINDOW_BACKGROUND_CHANNEL,
   type RendererConfig,
@@ -182,5 +185,13 @@ contextBridge.exposeInMainWorld("aftermathShell", {
         ipcRenderer.removeListener(DICTATION_EVENT_CHANNEL, handler);
       };
     },
+  },
+  /**
+   * Voice mode (UI v3 P8d): a reply read aloud by macOS's own speech. `speak` resolves when the
+   * speech ends (`completed`), is stopped, or cannot run; a new one stops the last.
+   */
+  speechOut: {
+    speak: (id: string, text: string): Promise<SpeechOutResult> => ipcRenderer.invoke(SPEECH_OUT_SPEAK_CHANNEL, { id, text }),
+    stop: (): void => ipcRenderer.send(SPEECH_OUT_STOP_CHANNEL),
   },
 });

@@ -64,7 +64,8 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   wt.branch AS worktreeBranch, wt.card_id AS worktreeCardId, wt.origin AS worktreeOrigin,
   wt.base_dirty AS worktreeBaseDirty,
   threads.scheduled_task_id AS scheduledTaskId, st.title AS scheduledTaskTitle, threads.unattended AS unattendedFlag,
-  threads.move_state AS moveState, threads.moved_to AS movedTo`;
+  threads.move_state AS moveState, threads.moved_to AS movedTo,
+  threads.archived_at AS archivedAt, threads.pinned_files AS pinnedFiles`;
 /**
  * With the thread's worktree (phase 6, `worktrees.thread_id` is unique): branch, card, origin
  * and the dirty-base flag only, never a path. With the card whose main thread it is
@@ -86,6 +87,8 @@ const {
   scheduledTask: _scheduledTask,
   unattended: _unattended,
   move: _move,
+  archivedAt: _archivedAt,
+  pinnedFiles: _pinnedFiles,
   ...rowFields
 } = ThreadRow.fields;
 const UsageCount = Schema.NullOr(Schema.Number);
@@ -122,7 +125,22 @@ const StoredRow = Schema.Struct({
   /** 0048 thread move: `moving|moved|arriving`, NULL for a normal thread; the peer as JSON. */
   moveState: Schema.NullOr(Schema.String),
   movedTo: Schema.NullOr(Schema.String),
+  /** 0086: when the owner archived the chat; NULL while not archived. */
+  archivedAt: Schema.NullOr(Schema.String),
+  /** 0086: the pinned files as a JSON array of paths; NULL when none. */
+  pinnedFiles: Schema.NullOr(Schema.String),
 });
+
+/** 0086: the stored pinned files, read leniently (anything but an array of strings reads as none). */
+const pinnedFilesOf = (stored: string | null): ReadonlyArray<string> => {
+  if (stored === null) return [];
+  try {
+    const raw: unknown = JSON.parse(stored);
+    return Array.isArray(raw) ? raw.filter((p): p is string => typeof p === "string") : [];
+  } catch {
+    return [];
+  }
+};
 
 /** 0048: the stored move state and peer, read leniently (a malformed peer reads as unknown). */
 const moveOf = (state: string | null, peer: string | null): ThreadRow["move"] => {
@@ -166,10 +184,20 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     moveState,
     movedTo,
     lastTurnErrored,
+    archivedAt,
+    pinnedFiles,
     ...fields
   } = stored;
   const move = moveOf(moveState, movedTo);
-  const moved: ThreadRow = move === undefined ? { ...fields, hidden: hiddenAt !== null } : { ...fields, hidden: hiddenAt !== null, move };
+  // An archived chat is out of the sidebar like a hidden one (every sidebar list reads `hidden`).
+  const hidden = hiddenAt !== null || archivedAt !== null;
+  const pins = pinnedFilesOf(pinnedFiles);
+  const base: typeof fields & Pick<ThreadRow, "archivedAt" | "pinnedFiles"> = {
+    ...fields,
+    ...(archivedAt === null ? {} : { archivedAt }),
+    ...(pins.length === 0 ? {} : { pinnedFiles: pins }),
+  };
+  const moved: ThreadRow = move === undefined ? { ...base, hidden } : { ...base, hidden, move };
   const shown: ThreadRow = lastTurnErrored === 1 ? { ...moved, lastTurnErrored: true } : moved;
   const imported: ThreadRow = origin === "terminal" ? { ...shown, origin: "terminal" } : shown;
   const scheduled: ThreadRow =
@@ -457,6 +485,33 @@ export const setPinned = (id: string, pinned: boolean) =>
           WHERE id = ${id} AND parent_thread_id IS NULL AND hidden_at IS NULL`
       : sql`UPDATE threads SET pinned_at = NULL WHERE id = ${id}`,
   );
+
+/**
+ * UI v3 P8d: archives (keeping an earlier archive time) or unarchives. Archiving unpins, as hiding
+ * does. Does not bump `updated_at`.
+ */
+export const setArchived = (id: string, archived: boolean) =>
+  update((sql, now) =>
+    archived
+      ? sql`UPDATE threads SET archived_at = COALESCE(archived_at, ${now}), pinned_at = NULL WHERE id = ${id}`
+      : sql`UPDATE threads SET archived_at = NULL WHERE id = ${id}`,
+  );
+
+/** UI v3 P8d: the pinned files, already checked (`validPinnedFile`); an empty list stores NULL. */
+export const setPinnedFiles = (id: string, paths: ReadonlyArray<string>) =>
+  update((sql) => sql`UPDATE threads SET pinned_files = ${paths.length === 0 ? null : JSON.stringify(paths)} WHERE id = ${id}`);
+
+/** UI v3 P8d: moves the thread to another project; bumps `updated_at` (it shows at the top there). */
+export const setProject = (id: string, projectId: string) =>
+  update((sql, now) => sql`UPDATE threads SET project_id = ${projectId}, updated_at = ${now} WHERE id = ${id}`);
+
+/** UI v3 P8d: whether any thread hangs under this one (`parent_thread_id`). */
+export const hasChildren = (id: string) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    sql<{ n: number }>`SELECT COUNT(*) AS n FROM threads WHERE parent_thread_id = ${id}`.pipe(
+      Effect.map((rows) => (rows[0]?.n ?? 0) > 0),
+    ),
+  ).pipe(Effect.orDie);
 
 /**
  * Moves the thread to another account. Does not bump `updated_at`. The session id stays: the

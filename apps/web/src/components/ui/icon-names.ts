@@ -91,6 +91,9 @@ export const ICON_NAMES = [
   "attach",
   "addImage",
   "mic",
+  // UI v3 P8d voice mode: the closed microphone (Mute) and the voice-mode button.
+  "micOff",
+  "waveform",
   "pin",
   "unpin",
   "clear",

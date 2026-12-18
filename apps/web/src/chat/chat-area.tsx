@@ -1,5 +1,5 @@
 import { type DockPanelParams, newChatMode } from "@aftermath/contracts";
-import { type ComponentProps, type ReactNode, useMemo, useState } from "react";
+import { type ComponentProps, type ReactNode, useCallback, useMemo, useState } from "react";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { ThreadEmpty } from "./thread-empty";
 import { cn } from "@/lib/utils";
@@ -13,6 +13,7 @@ import { useAgents, useProject, useThreadMeta } from "@/data/store";
 import { useThreadSnapshot } from "@/data/use-thread";
 import { composerSuggestion } from "./suggestion";
 import { HomeScreen } from "@/shell/home-screen";
+import { ChatDetails } from "./chat-details";
 import { ChatHeader, type ReviewToggle } from "./chat-header";
 import { Composer, type DraftValues } from "./composer";
 import { PendingApprovals } from "./pending-approvals";
@@ -71,6 +72,11 @@ export function ChatArea({
   const mode = thread?.permissionMode ?? effectiveDraft?.mode ?? startMode;
   const running = thread !== undefined && thread.status !== "idle";
 
+  // UI v3 P8d: the chat's details panel, opened from the header's info button.
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const closeDetails = useCallback(() => setDetailsOpen(false), []);
+  const details = useMemo(() => ({ open: detailsOpen, onToggle: () => setDetailsOpen((o) => !o) }), [detailsOpen]);
+
   const fallbackDraft: DraftValues = effectiveDraft ?? {
     agent: "claude",
     model: "default",
@@ -79,7 +85,7 @@ export function ChatArea({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col items-center">
+    <div className="relative flex min-h-0 flex-1 flex-col items-center">
       <div className="w-full">
         <ChatHeader
           projectId={projectId}
@@ -88,8 +94,10 @@ export function ChatArea({
           projectName={project?.name ?? ""}
           review={review}
           usage={thread?.usage}
+          details={threadId === null ? null : details}
         />
       </div>
+      {threadId !== null && detailsOpen ? <ChatDetails threadId={threadId} onClose={closeDetails} /> : null}
       {threadId === null ? (
         // A new chat, before its first message: Home's screen, its composer preset to this project
         // (the chip and the Worktree toggle write the panel's params). The first send turns the panel

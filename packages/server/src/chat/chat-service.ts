@@ -22,6 +22,10 @@ import {
   type AttachmentRejected,
   E2E_TELEMETRY_ENV,
   InvalidTitle,
+  InvalidPinnedFiles,
+  PINNED_FILES_MAX,
+  ThreadActionRefused,
+  validPinnedFile,
   NotFound,
   NotGitRepo,
   type OwnerOnlySetting,
@@ -114,7 +118,7 @@ import {
 import { gitRoot } from "./git.js";
 import { makeTimingRing, ThreadHub } from "./hub.js";
 import { revokeComputerChat } from "../computer/grants.js";
-import { copySessionTranscript } from "./session-move.js";
+import { copySessionToCwd, copySessionTranscript } from "./session-move.js";
 import { LOCAL_QUEUE_CALLER, makeMessageQueue, type QueueCaller } from "./message-queue.js";
 import {
   UNPROMPTED_LOST_NOTICE,
@@ -424,6 +428,9 @@ export const toThread = (
   ...(row.unattended === true ? { unattended: true as const } : {}),
   // Thread move: a moving, moved or arriving thread says so (the banner where its composer was).
   ...(row.move === undefined ? {} : { move: row.move }),
+  // UI v3 P8d (chat details): archived, and the pinned files.
+  ...(row.archivedAt === undefined ? {} : { archivedAt: row.archivedAt }),
+  ...(row.pinnedFiles === undefined ? {} : { pinnedFiles: row.pinnedFiles }),
 });
 
 /** `CreateThread`'s title rule (also run by a worktree chat's create, before any git call). */
@@ -532,6 +539,12 @@ export interface ChatServiceShape {
   ) => Effect.Effect<Thread, NotFound | InvalidTitle | ThreadBusy>;
   /** Pins the thread to the top of its project's list, or unpins it. */
   readonly setPinned: (threadId: string, pinned: boolean) => Effect.Effect<Thread, NotFound>;
+  /** UI v3 P8d: archives or unarchives an idle root chat that is no card's (`SetThreadArchived`). */
+  readonly setArchived: (threadId: string, archived: boolean) => Effect.Effect<Thread, NotFound | ThreadBusy | ThreadActionRefused>;
+  /** UI v3 P8d: moves an idle root chat to another project (`MoveThreadToProject`). */
+  readonly moveToProject: (threadId: string, projectId: string) => Effect.Effect<Thread, NotFound | ThreadBusy | ThreadActionRefused>;
+  /** UI v3 P8d: the chat's pinned files, the whole list (`SetThreadPinnedFiles`). */
+  readonly setPinnedFiles: (threadId: string, paths: ReadonlyArray<string>) => Effect.Effect<Thread, NotFound | InvalidPinnedFiles>;
   /**
    * Moves an idle non-card thread to another live account of its kind, copying its session
    * transcript into that account's config dir (`session-move.ts`).
@@ -2293,6 +2306,91 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return yield* threadView(threadId);
       });
 
+    /** A turn, a hold or a thread move on it: archive and move-to-project wait. */
+    const claimIdle = (threadId: string) =>
+      Effect.suspend(() => {
+        if (turns.has(threadId) || held.has(threadId) || moveHeld.has(threadId) || hub.status(threadId) !== "idle") {
+          return Effect.fail(new ThreadBusy({ threadId }));
+        }
+        held.add(threadId);
+        return Effect.void;
+      });
+
+    /** What keeps a chat from being archived or moved: a card's chat, or a sub-chat. */
+    const rootChatRefusal = (thread: Threads.ThreadRow) =>
+      Effect.gen(function* () {
+        if (thread.parentThreadId !== null) return "sub-chat" as const;
+        if (thread.card !== undefined || (yield* Threads.isCardThread(thread.id).pipe(withDb))) return "card" as const;
+        return null;
+      });
+
+    const setArchived: ChatServiceShape["setArchived"] = (threadId, archived) =>
+      Effect.gen(function* () {
+        const thread = yield* getThread(threadId);
+        if (archived) {
+          const refusal = yield* rootChatRefusal(thread);
+          if (refusal !== null) return yield* Effect.fail(new ThreadActionRefused({ threadId, reason: refusal }));
+          yield* claimIdle(threadId);
+          yield* Threads.setArchived(threadId, true).pipe(withDb, Effect.ensuring(releaseHold(threadId)));
+        } else {
+          yield* Threads.setArchived(threadId, false).pipe(withDb);
+        }
+        yield* hub.workspaceChanged;
+        return yield* threadView(threadId);
+      });
+
+    const moveToProject: ChatServiceShape["moveToProject"] = (threadId, projectId) =>
+      Effect.gen(function* () {
+        const thread = yield* getThread(threadId);
+        const target = yield* Projects.get(projectId).pipe(
+          withDb,
+          Effect.flatMap(Option.match({ onNone: () => Effect.fail(new NotFound({ what: "project", id: projectId })), onSome: Effect.succeed })),
+        );
+        const refuse = (reason: ThreadActionRefused["reason"]) => Effect.fail(new ThreadActionRefused({ threadId, reason }));
+        if (thread.projectId === projectId) return yield* refuse("same-project");
+        const refusal = yield* rootChatRefusal(thread);
+        if (refusal !== null) return yield* refuse(refusal);
+        // A worktree is its project's (its folder and branch live there): the chat stays with it.
+        if (thread.worktree !== undefined) return yield* refuse("worktree");
+        if (yield* Threads.hasChildren(threadId).pipe(withDb)) return yield* refuse("has-sub-chats");
+        yield* claimIdle(threadId);
+        yield* Effect.gen(function* () {
+          // The open session runs in the old folder: it ends before its transcript is copied.
+          jobs.expectEnd(threadId, "chat-moved");
+          background.closeThread(threadId, registry.get(thread.agent));
+          const current = yield* getThread(threadId);
+          const source = yield* Projects.get(current.projectId).pipe(withDb);
+          const sessionId = current.agentSessionId;
+          if (sessionId !== null && Option.isSome(source)) {
+            const context = yield* accounts.contextFor(current.accountId).pipe(Effect.option);
+            // Only Claude's transcript layout is known here (as for an account move).
+            const copied =
+              current.agent === "claude" && Option.isSome(context)
+                ? yield* Effect.promise(() => copySessionToCwd(context.value.configDir, sessionId, source.value.path, target.path))
+                : false;
+            yield* log(`thread moved to another project; session transcript ${copied ? "copied" : "not copied (next turn starts fresh)"}`);
+          }
+          yield* Threads.setProject(threadId, projectId).pipe(withDb);
+        }).pipe(Effect.ensuring(releaseHold(threadId)));
+        yield* hub.workspaceChanged;
+        return yield* threadView(threadId);
+      });
+
+    const setPinnedFiles: ChatServiceShape["setPinnedFiles"] = (threadId, raw) =>
+      Effect.gen(function* () {
+        yield* getThread(threadId);
+        const paths: string[] = [];
+        for (const r of raw) {
+          const path = validPinnedFile(r);
+          if (path === null) return yield* Effect.fail(new InvalidPinnedFiles({ reason: "path" }));
+          if (!paths.includes(path)) paths.push(path);
+        }
+        if (paths.length > PINNED_FILES_MAX) return yield* Effect.fail(new InvalidPinnedFiles({ reason: "too-many" }));
+        yield* Threads.setPinnedFiles(threadId, paths).pipe(withDb);
+        yield* hub.workspaceChanged;
+        return yield* threadView(threadId);
+      });
+
     /**
      * `announceIdle`: publish `thread-idle` once the hold is released. False only at a turn's end,
      * which publishes its own `thread-idle` after the move (no second one).
@@ -2547,6 +2645,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, true),
       renameThread,
       setPinned,
+      setArchived,
+      moveToProject,
+      setPinnedFiles,
       setAccount,
       moveCardThreadAccount,
       deleteThread,

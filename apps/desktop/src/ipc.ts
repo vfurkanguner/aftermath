@@ -101,6 +101,19 @@ export const DICTATION_CANCEL_CHANNEL = "aftermath:dictation-cancel";
 /** Main → renderer: a `DictationEvent` for the dictation this window started. */
 export const DICTATION_EVENT_CHANNEL = "aftermath:dictation-event";
 
+/**
+ * Voice mode (UI v3 P8d): the agent's reply read aloud by macOS's own speech (`say`). Renderer →
+ * main, invoke: `{ id, text }` (a fresh id per utterance; it replaces any this window speaks).
+ * Resolves to a `SpeechOutResult` when the speech ends, is stopped, or cannot run.
+ */
+export const SPEECH_OUT_SPEAK_CHANNEL = "aftermath:speech-out-speak";
+/** Renderer → main, send: no payload. Stops what this window speaks; its `speak` resolves `completed: false`. */
+export const SPEECH_OUT_STOP_CHANNEL = "aftermath:speech-out-stop";
+
+export type SpeechOutResult =
+  | { readonly ok: true; readonly completed: boolean }
+  | { readonly ok: false; readonly reason: "unsupported-os" | "invalid" | "failed" };
+
 /** Why dictation cannot start; the renderer words each one. */
 export type DictationUnavailable =
   | "unsupported-os"
