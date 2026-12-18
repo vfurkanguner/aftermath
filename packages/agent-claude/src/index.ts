@@ -736,6 +736,13 @@ interface Session {
   turn: AttachedTurn | undefined;
   /** Frames of work the agent started on its own while no turn was attached. */
   buffer: SDKMessage[];
+  /**
+   * AFT-603: an unprompted answer was refused (the thread's options changed) while other
+   * background work still runs: the rest of that answer, up to its result, is dropped rather than
+   * buffered again (a refilled buffer would ask for another turn, and the engine would close the
+   * session and cut that work).
+   */
+  discarding: boolean;
   /** Results of that work: they never end a turn a message started. */
   readonly unpromptedResults: WeakSet<SDKMessage>;
   /** Set once a result named the client uuids it answers: this CLI stamps them. */
@@ -842,6 +849,19 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
    * Ends the session's child. Its running subagents die with it (their lines end as failed); an
    * attached turn's feed ends, so the turn ends without a result. Never throws.
    */
+  /**
+   * AFT-603: the unprompted answer waiting in `s` is dropped (as a close would), the part still to
+   * come included, but the session and its other background work stay. A refilled buffer would
+   * ask for another turn, and the engine would close the session (`pendingTurn`), cutting that
+   * work. The agent's next answer asks for a turn again.
+   */
+  const dropAnswer = (s: Session): void => {
+    if (s.closed || s.turn !== undefined) return;
+    s.discarding = s.buffer.length > 0 && !s.buffer.some((m) => m.type === "result");
+    s.buffer = [];
+    scheduleIdle(s);
+  };
+
   const closeSession = (s: Session): void => {
     if (s.closed) return;
     s.closed = true;
@@ -983,6 +1003,14 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     // Between turns: a subagent's lifecycle changed what keeps the child alive.
     if (signal !== null) {
       scheduleIdle(s);
+      return;
+    }
+    // AFT-603: the rest of a refused answer goes, up to and with its result.
+    if (s.discarding) {
+      if (msg.type === "result") {
+        s.discarding = false;
+        scheduleIdle(s);
+      }
       return;
     }
     // Anything else between turns (status frames, a background subagent's own steps, a late
@@ -1132,9 +1160,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         if (open !== undefined && !open.closed && open.turn === undefined) {
           if (openBusy) {
             logSessionKept(ctx.threadId, `unprompted turn not run; changed: ${changed.join(", ")}; background work running`);
-            // Its answer is dropped (as a close would); the next one asks for a turn again.
-            open.buffer = [];
-            scheduleIdle(open);
+            dropAnswer(open);
           } else {
             logSessionReplaced(ctx.threadId, `unprompted turn; changed: ${changed.join(", ") || "none"}`);
             closeSession(open);
@@ -1178,6 +1204,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       // Attach: the callbacks now answer for this turn.
       cancelIdle(s);
       s.ctx = ctx;
+      s.discarding = false;
       // A new turn: the last one's suggestion, if it still comes, is stale.
       s.awaitingSuggestion = null;
       // The mode is the turn's own (plan or not), set on the open child: switching it between
@@ -1488,6 +1515,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       ctx,
       turn: undefined,
       buffer: [],
+      discarding: false,
       unpromptedResults: new WeakSet(),
       stampsUuids: false,
       sessionId: ctx.resumeSessionId,
@@ -1669,6 +1697,14 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     pendingTurn: (threadId) => {
       const s = sessions.get(threadId);
       return s !== undefined && !s.closed && s.turn === undefined && s.buffer.length > 0;
+    },
+    backgroundRunning: (threadId) => {
+      const s = sessions.get(threadId);
+      return s !== undefined && !s.closed && (anyRunning(s.state.tasks) || anyShellRunning(s.state.shells));
+    },
+    dropPendingTurn: (threadId) => {
+      const s = sessions.get(threadId);
+      if (s !== undefined) dropAnswer(s);
     },
   };
 };

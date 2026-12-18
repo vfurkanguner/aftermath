@@ -8,6 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Effect, Fiber, Stream } from "effect";
 import { reviewToolServer, submitRefusal } from "../kanban/review-tool.js";
+import { UNPROMPTED_LOST_NOTICE, UNPROMPTED_NOT_SHOWN_NOTICE, makeBackgroundTurns, unpromptedLostNotice } from "../chat/background-turns.js";
 import { expect, test } from "vite-plus/test";
 
 /*
@@ -1165,6 +1166,76 @@ test("AFT-603: an unprompted turn whose prompt text changed takes the open sessi
     await collect(adapter.startTurn(ctxFor({ resumeSessionId: SID, systemPromptAppend: BASE, sandbox: { allowWrite: ["/tmp/project"], denyWrite: [], denyRead: [], allowRead: [] } })));
     expect(child().closed()).toBe(true);
     expect(log.lines.some((l) => l.includes(`thread ${THREAD} session replaced (changed: sandbox; background work cut)`))).toBe(true);
+  } finally {
+    log.restore();
+  }
+});
+
+test("AFT-603: a refused unprompted answer that keeps streaming never makes the engine close a session still running other subagents", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    child.emit(agentCall("ta1", "Research A"));
+    child.emit(taskStarted("task1", "ta1", "Research A"));
+    child.emit(agentCall("ta2", "Research B"));
+    child.emit(taskStarted("task2", "ta2", "Research B"));
+    child.emit(result([msg.uuid as string], "Started two."));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const heard = listenAll(adapter);
+  const engine = makeBackgroundTurns({
+    blocked: () => false,
+    adapterOf: () => Effect.succeed(adapter),
+    sendUnprompted: () => Effect.void,
+    taskIdOf: () => undefined,
+    log: () => Effect.void,
+  });
+  const sandboxOn = { allowWrite: ["/tmp/project"], denyWrite: [], denyRead: [], allowRead: [] };
+  const log = captureErrors();
+  const child = () => cli.children[0] as FakeChild;
+  try {
+    await collect(adapter.startTurn(ctxFor({ systemPromptAppend: BASE })));
+    // A ends; the agent starts answering it while B still runs.
+    child().emit(taskNotification("task1", "ta1", "completed"));
+    child().emit(text("A is done, "));
+    await flush();
+    // The sandbox changed meanwhile: the unprompted turn is refused, the child stays.
+    const refused = await collect(
+      adapter.startTurn(ctxFor({ unprompted: true, resumeSessionId: SID, systemPromptAppend: BASE, sandbox: sandboxOn, input: { text: "", attachments: [] } })),
+    );
+    expect(refused).toEqual([{ type: "turn-completed" }]);
+    // The rest of that answer still streams after the refusal.
+    child().emit(text("and here is what it found."));
+    child().emit(result(undefined, "A is done, and here is what it found."));
+    await flush();
+    expect(adapter.pendingTurn?.(THREAD)).toBe(false);
+    // The engine's step after a silent unprompted turn: B is not cut.
+    engine.afterUnprompted(THREAD, false, adapter);
+    expect(child().closed()).toBe(false);
+    expect(heard.filter((h) => h.startsWith("ended") || h.endsWith("failed"))).toEqual([]);
+    expect(unpromptedLostNotice(adapter, THREAD)).toBe(UNPROMPTED_NOT_SHOWN_NOTICE);
+
+    // A refusal the engine made itself (before the adapter ran) with an answer waiting: the
+    // answer goes, the session and B stay.
+    child().emit(text("Still thinking about A."));
+    await flush();
+    expect(adapter.pendingTurn?.(THREAD)).toBe(true);
+    engine.afterUnprompted(THREAD, false, adapter);
+    expect(adapter.pendingTurn?.(THREAD)).toBe(false);
+    child().emit(result(undefined, "Still thinking about A."));
+    await flush();
+    expect(adapter.pendingTurn?.(THREAD)).toBe(false);
+    expect(child().closed()).toBe(false);
+
+    // B ends and the agent answers it: that answer asks for a turn again.
+    child().emit(taskNotification("task2", "ta2", "completed"));
+    child().emit(text("B is done."));
+    await flush();
+    expect(adapter.pendingTurn?.(THREAD)).toBe(true);
+    expect(heard.filter((h) => h === "turn")).toHaveLength(3);
+    // Nothing runs now: a silent turn's step closes the session as before.
+    expect(unpromptedLostNotice(adapter, THREAD)).toBe(UNPROMPTED_LOST_NOTICE);
+    engine.afterUnprompted(THREAD, false, adapter);
+    expect(child().closed()).toBe(true);
+    expect(heard.filter((h) => h.endsWith("failed"))).toEqual([]);
   } finally {
     log.restore();
   }
