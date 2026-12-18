@@ -2,7 +2,7 @@ import type { Thread } from "@aftermath/contracts";
 
 /*
  * UI v2 sidebar panel, pure: what the Board card and its Boards menu count, how Recent is ordered (running chats
- * on top), and how the 5-hour bar reads. No React, so each rule is tested on its own.
+ * on top). No React, so each rule is tested on its own.
  */
 
 /**
@@ -256,6 +256,3 @@ export const headerGitText = (
   const head = [view.branch, view.ahead > 0 ? `↑${view.ahead}` : "", view.behind > 0 ? `↓${view.behind}` : ""].filter((s) => s !== "").join(" ");
   return `${head} · ${view.dirty > 0 ? "uncommitted" : "clean"}`;
 };
-
-/** The 5-hour bar's figure: `42% used`, or `—` before any reading. */
-export const fiveHourText = (left: number | null): string => (left === null ? "—" : `${100 - left}% used`);

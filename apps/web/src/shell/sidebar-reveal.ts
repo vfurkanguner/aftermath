@@ -9,8 +9,7 @@ import { getSideLayout, toggleLeft } from "@/side/side-layout-store";
 export type SidebarRevealTarget =
   | { readonly kind: "thread"; readonly projectId: string; readonly threadId: string; readonly parentThreadId?: string }
   | { readonly kind: "board"; readonly projectId: string }
-  | { readonly kind: "project"; readonly projectId: string }
-  | { readonly kind: "usage" };
+  | { readonly kind: "project"; readonly projectId: string };
 
 /** Sent on `window`; the mounted sidebar opens the entry's project accordion and its parent. */
 export const SIDEBAR_REVEAL_EVENT = "am:sidebar-reveal";
@@ -30,8 +29,6 @@ const selectorOf = (t: SidebarRevealTarget): string => {
     case "project":
       // A project is its accordion row under the panel's Projects (the rail has no project tiles).
       return `[data-testid="sidebar-project"][data-project-id="${CSS.escape(t.projectId)}"] [data-testid="sidebar-project-toggle"]`;
-    case "usage":
-      return '[data-testid="open-usage"]';
   }
 };
 

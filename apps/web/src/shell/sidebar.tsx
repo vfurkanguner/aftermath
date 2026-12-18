@@ -57,7 +57,6 @@ import {
   RowCount,
   RowIcon,
   TOP_ROW,
-  UsageBar,
   WorkspaceHeader,
 } from "./sidebar-panel";
 import {
@@ -1506,9 +1505,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
         )}
       </div>
 
-      {/* UI v3: the 5-hour bar, then the account picker with Git and Docs beside it. */}
+      {/* UI v3: the account picker with Git and Docs beside it. Usage is the status bar's "Used" chip. */}
       <div data-testid="sidebar-footer" className="no-drag flex flex-col gap-2 border-t border-sidebar-line px-3 py-2.5">
-        <UsageBar />
         <div className="flex items-center gap-0.5">
           <AccountButton app={app} owner={hostOwner && !isRemoteWindow()} />
           <FooterIcons owner={hostOwner} reviews={reviewsWaiting(projects)} />

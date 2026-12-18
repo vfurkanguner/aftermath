@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { press } from "./helpers/dock";
+import { press, openUsageFromStatusBar } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { seedMediaRepo } from "./helpers/media";
 import { rawRpc } from "./helpers/observe";
@@ -269,7 +269,7 @@ test("perf-usage-10k", { tag: PERF_TAG }, async () => {
         }),
       { bars: BARS, timeoutMs: OPEN_TIMEOUT_MS },
     );
-    await page.getByTestId("open-usage").click();
+    await openUsageFromStatusBar(page);
     const openMs = await ready;
     await sleep(LONG_TASK_SETTLE_MS);
     const longTaskMaxMs = await page.evaluate(() => (window as unknown as { __uLongMax?: number }).__uLongMax ?? 0);

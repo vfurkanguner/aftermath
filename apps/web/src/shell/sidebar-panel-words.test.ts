@@ -8,7 +8,6 @@ import {
   boardMenuRows,
   splitArchivedBoards,
   chatActivity,
-  fiveHourText,
   headerGitText,
   inProgressCount,
   inProgressText,
@@ -90,12 +89,6 @@ test("headerGitText reads branch, ahead/behind arrows and whether the checkout i
   expect(headerGitText({ branch: "main", ahead: 0, behind: 1, dirty: 0 })).toBe("main ↓1 · clean");
   expect(headerGitText({ branch: "dev", ahead: 1, behind: 4, dirty: 0 })).toBe("dev ↑1 ↓4 · clean");
   expect(headerGitText(null)).toBeNull();
-});
-
-test("fiveHourText shows the share used, or a dash before any reading", () => {
-  expect(fiveHourText(58)).toBe("42% used");
-  expect(fiveHourText(100)).toBe("0% used");
-  expect(fiveHourText(null)).toBe("—");
 });
 
 test("chatActivity reads the newest running subagent's task, else waiting, else Working", () => {

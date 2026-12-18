@@ -97,14 +97,15 @@ test("ui1-scheduled-global-entry", async () => {
   const t = "ui1-scheduled-global-entry";
   const { page, a, b } = await setup();
 
-  // Scheduled is one row in the sidebar (UI v3, moved from the rail), Usage the 5-hour bar in the
-  // panel's footer (UI v2); nothing per project. From terminal has no entry in the rail or the
+  // Scheduled is one row in the sidebar (UI v3, moved from the rail); Usage is the status bar's
+  // Used chip, not in the sidebar (UI v3: no 5-hour bar in its footer); nothing per project. From terminal has no entry in the rail or the
   // panel (owner 2026-12-15): the Home row and ⌘K open it.
   const sidebar = page.getByTestId("sidebar");
   await expect(sidebar.getByTestId("open-scheduled")).toHaveCount(1);
   await expect(page.getByTestId("rail").getByTestId("open-from-terminal")).toHaveCount(0);
   await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(0);
-  await expect(page.getByTestId("sidebar-footer").getByTestId("open-usage")).toBeVisible();
+  await expect(page.getByTestId("sidebar").getByTestId("usage-five-hour-text")).toHaveCount(0);
+  await expect(page.getByTestId("status-bar").getByTestId("status-usage")).toBeVisible();
   await expect(page.getByTestId("sidebar").locator('[data-testid="scheduled-toggle"], [data-testid="from-terminal-toggle"], [data-testid="scheduled-tasks"]')).toHaveCount(0);
   await expect(sidebar.getByTestId("scheduled-count")).toHaveCount(0);
 

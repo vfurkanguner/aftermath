@@ -71,17 +71,18 @@ test("status-bar-layout", async () => {
   // Inter, the system UI font where Inter is not installed.
   expect(await bar.evaluate((el) => getComputedStyle(el).fontFamily)).toMatch(/^Inter,/);
 
-  // "Used": the sidebar's 5-hour share, as a bare percent ("42% used" → "42%", "—" → "—").
+  // "Used": always there (the only way into Usage now the sidebar has no 5-hour bar); it leads
+  // with the selected Claude account's 5-hour share, a bare percent or "—".
   const usage = bar.getByTestId("status-usage");
-  if ((await usage.count()) > 0) {
-    const sidebar = (await page.getByTestId("usage-five-hour-text").textContent())?.trim() ?? "";
-    await expect(bar.getByTestId("status-usage-percent")).toHaveText(sidebar.replace(" used", ""));
-    await expect(usage).toContainText("Used");
-    // The demo has a Claude account only: its logo, then its share.
-    await expect(usage.getByTestId("status-usage-logo")).toHaveCount(1);
-    await expect(usage.getByTestId("status-usage-logo")).toHaveAttribute("data-kind", "claude");
-    await expectHint(page, "status-usage", "Claude usage this 5-hour window");
-  }
+  await expect(usage).toBeVisible();
+  await expect(page.getByTestId("sidebar").getByTestId("usage-five-hour-text")).toHaveCount(0);
+  await expect(usage.getByTestId("usage-five-hour-text")).toHaveText(/^(\d+%|—)$/);
+  await expect(usage.getByTestId("status-usage-percent")).toHaveText(/^(\d+%|—)$/);
+  await expect(usage).toContainText("Used");
+  // The demo has a Claude account only: its logo, then its share.
+  await expect(usage.getByTestId("status-usage-logo")).toHaveCount(1);
+  await expect(usage.getByTestId("status-usage-logo")).toHaveAttribute("data-kind", "claude");
+  await expectHint(page, "status-usage", "Claude usage this 5-hour window");
 
   await expect(bar.getByTestId("status-refresh")).toBeVisible();
   await expect(bar.getByTestId("status-keep-awake")).toBeVisible();
@@ -138,18 +139,16 @@ test("status-bar-actions", async () => {
   await expect(page.locator('[data-testid="settings-tab"][data-tab="machines"]')).toHaveAttribute("aria-selected", "true", { timeout: UI_MS });
   await page.keyboard.press("Escape");
 
-  if ((await bar.getByTestId("status-usage").count()) > 0) {
-    await bar.getByTestId("status-usage").click();
-    const pop = page.getByTestId("status-usage-popover");
-    await expect(pop).toBeVisible({ timeout: UI_MS });
-    // Above the chip, growing upward from the bar.
-    const popBox = (await pop.boundingBox())!;
-    expect(popBox.y + popBox.height).toBeLessThanOrEqual((await bar.boundingBox())!.y);
-    await screenshot(page, "status-bar-actions", "usage-popover");
-    await pop.getByTestId("status-usage-open").click();
-    await expect(pop).toBeHidden({ timeout: UI_MS });
-    await expect(page.getByTestId("usage-panel")).toBeVisible({ timeout: UI_MS });
-  }
+  await bar.getByTestId("status-usage").click();
+  const pop = page.getByTestId("status-usage-popover");
+  await expect(pop).toBeVisible({ timeout: UI_MS });
+  // Above the chip, growing upward from the bar.
+  const popBox = (await pop.boundingBox())!;
+  expect(popBox.y + popBox.height).toBeLessThanOrEqual((await bar.boundingBox())!.y);
+  await screenshot(page, "status-bar-actions", "usage-popover");
+  await pop.getByTestId("open-usage").click();
+  await expect(pop).toBeHidden({ timeout: UI_MS });
+  await expect(page.getByTestId("usage-panel")).toBeVisible({ timeout: UI_MS });
   evidence("status-bar-actions", { ok: true });
 });
 

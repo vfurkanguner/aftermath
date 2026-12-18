@@ -12,6 +12,8 @@ const KIND_NAME: Readonly<Record<AccountKind, string>> = { claude: "Claude", cod
 /** The "Used" chip's tooltip: the chip reads the first agent's 5-hour window. */
 export const usageHint = (kind: AccountKind): string => `${KIND_NAME[kind]} usage this 5-hour window`;
 export const USAGE_HINT = usageHint("claude");
+/** The chip's tooltip with no account yet: it still opens the popover and Usage. */
+export const USAGE_EMPTY_HINT = "Usage";
 export const REFRESH_HINT = "Refresh";
 export const KEEP_AWAKE_HINT = "Keep this Mac awake while agents run";
 export const SHORTCUTS_HINT = "Keyboard shortcuts";

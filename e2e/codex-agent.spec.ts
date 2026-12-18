@@ -19,8 +19,8 @@
 // - on a Codex card, the comments' @ menu offers Claude (not the card's agent), picking it does not
 //   put `@Codex` in the text, or the server does not read `@Codex` as the card's agent;
 // - Usage › Plan left leaves Codex accounts out, or does not say limits come from Codex (and not
-//   with an API key); the sidebar's 5-hour bar reads a Codex account's numbers (it reads the
-//   selected Claude account's only: the plan chip left the sidebar with Sidebar panel v2).
+//   with an API key); the status bar's Used chip leads with a Codex account's numbers (it leads
+//   with the selected Claude account's: the 5-hour bar left the sidebar with UI v3).
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
@@ -29,6 +29,7 @@ import { rawRpc } from "./helpers/observe";
 import { openSettings, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { disposeP13, e2eLaunchEnv, newP13Tracker, p13, setupP13, setWindowSize, UI_MS, WINDOW_WIDE, type P13Env } from "./helpers/phase13";
 import { PIPELINE_ENV, PIPELINE_TURN_MS, pipelineDetail, setBoardSettings, threadOfCard } from "./helpers/pipeline";
+import { openUsageFromStatusBar } from "./helpers/dock";
 
 const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
@@ -294,7 +295,7 @@ test("codex-account-in-settings-and-usage", async () => {
   await expect(e.page.getByTestId("settings-panel")).toHaveCount(0, { timeout: UI_MS });
 
   // Usage › Plan left: a card for the Codex account, saying where its limits come from.
-  await e.page.getByTestId("open-usage").click();
+  await openUsageFromStatusBar(e.page);
   await expect(e.page.locator('[data-testid="usage-panel"][data-state="ready"]')).toBeVisible({ timeout: UI_MS });
   const plan = e.page.getByTestId("rate-limits-account-codex-default");
   await expect(plan).toBeVisible({ timeout: UI_MS });
@@ -308,7 +309,7 @@ test("codex-account-in-settings-and-usage", async () => {
   );
   await screenshot(e.page, "codex-account-in-settings-and-usage", "usage");
 
-  // The sidebar's 5-hour bar reads the selected Claude account (no reading yet), never Codex's.
+  // The status bar's Used chip reads the selected Claude account (no reading yet), never Codex's.
   await expect(e.page.getByTestId("usage-five-hour-text")).toHaveText("—");
   await expect(e.page.getByTestId("sidebar-account-name")).not.toContainText("Codex");
   await screenshot(e.page, "codex-account-in-settings-and-usage", "sidebar-bar");

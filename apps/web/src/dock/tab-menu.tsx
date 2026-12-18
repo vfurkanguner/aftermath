@@ -354,8 +354,7 @@ function kindItems(panelId: string, p: DockPanelParams | null): ReactNode {
       return (
         <Entry testId="tab-menu-reveal" icon="locate" label="Reveal in sidebar" onSelect={() => revealInSidebar({ kind: "project", projectId: p.projectId })} />
       );
-    case "usage":
-      return <Entry testId="tab-menu-reveal" icon="locate" label="Reveal in sidebar" onSelect={() => revealInSidebar({ kind: "usage" })} />;
+    // No "usage": Usage has no place in the sidebar (the status bar's "Used" chip opens it).
     // No "settings": Settings is a modal now, and a saved Settings panel is dropped on restore
     // (`RetiredPanel`), so no Settings tab is ever there to reveal.
     default:
