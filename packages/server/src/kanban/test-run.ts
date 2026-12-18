@@ -512,14 +512,28 @@ export const declaredEnv = (dir: string): Record<string, string> => {
   return env;
 };
 
-/** A sandboxed suite's env: the minimal keys, the project's declared env, `extra`, telemetry off. */
+/**
+ * AFT-597: watchman off for sandboxed suites and checks. Jest (jest-haste-map) uses watchman when
+ * it is installed and has no env switch; watchman's client then starts its daemon through
+ * launchd, which the sandbox refuses (`/bin/launchctl` is exec-denied: `posix_spawnp: Operation
+ * not permitted` killed broworks' jest), and an already running daemon's socket is outside the
+ * socket dirs anyway. With `WATCHMAN_SOCK` set, fb-watchman connects there and never spawns; this
+ * path can never exist (`/dev/null` is no dir), so the crawl fails at once and jest falls back to
+ * its node crawler.
+ */
+export const SANDBOXED_TOOL_ENV: Readonly<Record<string, string>> = { WATCHMAN_SOCK: "/dev/null/watchman" };
+
+/**
+ * A sandboxed suite's env: the minimal keys, watchman off (`SANDBOXED_TOOL_ENV`), the project's
+ * declared env, `extra`, telemetry off.
+ */
 export const sandboxedChildEnv = (dir: string, extra: Readonly<Record<string, string>> = {}): Record<string, string> => {
   const env: Record<string, string> = {};
   for (const key of SANDBOX_ENV_KEYS) {
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
-  return { ...env, ...declaredEnv(dir), ...extra, ...E2E_TELEMETRY_ENV };
+  return { ...env, ...SANDBOXED_TOOL_ENV, ...declaredEnv(dir), ...extra, ...E2E_TELEMETRY_ENV };
 };
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -794,6 +808,12 @@ export const seatbeltProfile = (policy: SandboxPolicy): string => {
     `(allow file-write* ${subpaths(policy.allowWrite)} ${DEVICE_WRITES})`,
     ...(policy.denyWrite.length === 0 ? [] : [`(deny file-write* ${subpaths(policy.denyWrite)})`]),
     ...ESCAPE_RULES,
+    // AFT-597: after ESCAPE_RULES' unix-socket deny (the later rule wins), connects re-opened only
+    // under the policy's socket dirs (the worktree, the CLI's sandbox temp dir); docker.sock and
+    // every other daemon's socket stay denied. `sandboxPolicyFor`'s `unixSocketDirsFor` says why.
+    ...((policy.allowUnixSockets ?? []).length === 0
+      ? []
+      : [`(allow network-outbound (remote unix-socket ${(policy.allowUnixSockets ?? []).map((p) => `(subpath ${sbplString(p)})`).join(" ")}))`]),
     ...GIT_EXEC_RULES,
     OTHER_BROWSER_RULE,
     // Computer use (review round 4): last, so nothing re-allows it: a suite never runs or reads the
@@ -823,6 +843,50 @@ export const doctorBrowsers = (stdout: string): ReadonlyArray<string> | null => 
   } catch {
     return null;
   }
+};
+
+/**
+ * Whether every target the doctor resolved is engine-less (an API-only target: no `engine` in its
+ * `config` check's `targets`, e2e doctor-1). Null when the report names no targets (an older e2e,
+ * a failed config load): then nothing is known and nothing is assumed.
+ */
+export const doctorTargetsEngineless = (stdout: string): boolean | null => {
+  try {
+    const doc = JSON.parse(stdout) as { checks?: unknown };
+    if (!Array.isArray(doc.checks)) return null;
+    const config = doc.checks.find(
+      (c): c is { id: string; status?: unknown; targets: unknown[] } =>
+        typeof c === "object" && c !== null && (c as { id?: unknown }).id === "config" && Array.isArray((c as { targets?: unknown }).targets),
+    );
+    if (config === undefined || config.status !== "pass") return null;
+    return config.targets.every((t) => typeof t === "object" && t !== null && (t as { engine?: unknown }).engine === undefined);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Ruling K-R13's browser gate before a sandboxed suite, on `e2e doctor --json`'s output: `ok`, the
+ * doctor's report unreadable (`doctor-failed`), or a browser the sandbox does not allow
+ * (`browser`).
+ *
+ * AFT-597: a project whose every target is engine-less (an API-only e2e: HTTP calls, no browser)
+ * passes with no browser named. Security review M3 failed it closed (zero browsers named), which
+ * refused broworks' API-only suite and made the owner turn the sandbox off. The WebKit rule exists
+ * to stop a browser that turns its own sandbox off; an engine-less target starts none. A target
+ * with an engine and no browser named still fails closed (its browser is unknown). The doctor's
+ * answer is agent-written config's, so this only keeps the copy honest: the seatbelt profile still
+ * refuses every Chromium/Firefox/Edge binary (`OTHER_BROWSER_RULE`) whatever the config claims.
+ */
+export const sandboxedDoctorVerdict = (
+  stdout: string,
+  allowed: ReadonlyArray<string>,
+): "ok" | "doctor-failed" | "browser" => {
+  const browsers = doctorBrowsers(stdout);
+  if (browsers === null) return "doctor-failed";
+  if (browsers.some((b) => !allowed.includes(b))) return "browser";
+  if (browsers.length > 0) return "ok";
+  return doctorTargetsEngineless(stdout) === true ? "ok" : "browser";
 };
 
 /**
@@ -1611,12 +1675,11 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       doctor.on("close", () => {
         clearTimeout(timer);
         if (settled) return;
-        const browsers = doctorBrowsers(out);
-        if (browsers === null) return settle({ kind: "error", message: DOCTOR_FAILED_COPY });
-        // Security review M3: no browser named at all fails closed too (the profile still refuses
-        // every other browser; this keeps the copy honest).
-        const allowed = sandboxBrowsersFor(process.platform);
-        if (browsers.length === 0 || browsers.some((b) => !allowed.includes(b))) {
+        // Security review M3 / AFT-597: no browser named fails closed unless every target is
+        // engine-less (`sandboxedDoctorVerdict`).
+        const verdict = sandboxedDoctorVerdict(out, sandboxBrowsersFor(process.platform));
+        if (verdict === "doctor-failed") return settle({ kind: "error", message: DOCTOR_FAILED_COPY });
+        if (verdict === "browser") {
           return settle({
             kind: "error",
             message: process.platform === "linux" ? SANDBOXED_TESTS_NEED_CHROMIUM_OR_WEBKIT_COPY : SANDBOXED_TESTS_NEED_WEBKIT_COPY,
