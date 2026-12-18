@@ -10,7 +10,7 @@ import { skillUsesMigration } from "./migrations.js";
 import * as Projects from "./projects.js";
 import { usesSince } from "./skill-uses.js";
 
-/** P8c: migration 0086's `skill_uses`, its trigger on `messages` and its back-fill. */
+/** P8c: migration 0087's `skill_uses`, its trigger on `messages` and its back-fill. */
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -61,7 +61,7 @@ test("the migration back-fills the uses already in chats, once", async () => {
   const uses = await boot(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      // As before 0086: no table and no trigger, while chats already hold Skill calls.
+      // As before 0087: no table and no trigger, while chats already hold Skill calls.
       yield* sql`DROP TRIGGER messages_skill_use_ai`;
       yield* sql`DROP TABLE skill_uses`;
       yield* call("Skill", { skill: "release-notes" }, "a");

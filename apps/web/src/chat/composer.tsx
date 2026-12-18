@@ -84,6 +84,8 @@ import { noteComposerFocus } from "@/voice/dictation-hotkey";
 import { needsSpaceBefore } from "@/voice/transcript";
 import { DictationButton, DictationStrip } from "@/voice/dictation-ui";
 import { type PanelVoiceActions, registerPanelVoice } from "@/voice/voice-targets";
+import { startVoiceMode, useVoiceMode, voiceModeAvailable } from "@/voice/voice-mode";
+import { VoiceNotice, VoiceOverlay } from "@/voice/voice-overlay";
 import { announceMessageSent } from "./sent-signal";
 import { awaitUserMessage, turnCount } from "@/data/use-thread";
 import { Icon } from "@/components/ui/icon";
@@ -362,6 +364,7 @@ const SEND_CLASS =
   "h-7.5 w-8 shrink-0 rounded-md bg-text text-bg hover:bg-text/90 disabled:bg-s3-fill-2 disabled:text-text-muted disabled:opacity-100";
 
 const HIDE_LABEL = "Hide composer";
+const VOICE_MODE_LABEL = "Start voice mode";
 const SHOW_LABEL = "Show composer";
 const SHOW_KEPT_HINT = "Show composer: your unsent message is kept";
 
@@ -619,6 +622,9 @@ export function Composer({
   const [starting, setStarting] = useState(false);
   /** The dock panel this composer sits in (read from the DOM once mounted). */
   const [panelId, setPanelId] = useState<string | null>(null);
+  // UI v3 P8d: voice mode on this chat puts its overlay where the input was.
+  const voiceMode = useVoiceMode();
+  const voiceHere = target.kind === "thread" && panelId !== null && voiceMode.active && voiceMode.panelId === panelId;
   // Unused key "" for a composer outside a panel: no set, no terminal.
   const draftHasSideTerminal = useHasSideTerminal(panelId === null ? "" : draftKey(panelId));
   const startingRef = useRef(false);
@@ -1181,11 +1187,13 @@ export function Composer({
       {target.kind === "thread" ? <HeldGuestMessages threadId={target.threadId} /> : null}
       {/* Last before the input: the pending approvals' tray docks on the composer's top edge. */}
       {above}
+      <VoiceNotice panelId={panelId} />
+      {voiceHere && target.kind === "thread" && panelId !== null ? <VoiceOverlay panelId={panelId} threadId={target.threadId} /> : null}
       <div
         ref={composerRef}
         data-testid="composer"
         data-composer-hidden={hidden ? "true" : undefined}
-        className={cn("relative", hidden && "hidden")}
+        className={cn("relative", (hidden || voiceHere) && "hidden")}
         onDragOver={(e) => e.preventDefault()}
       >
         <ChatDropOverlay zone={dropZone} onFiles={addFiles} disabled={starting} />
@@ -1536,12 +1544,32 @@ export function Composer({
                 <TooltipContent side="top">{blockedHint}</TooltipContent>
               </Tooltip>
             ) : (
-              <PromptInputSubmit
-                data-testid="composer-send"
-                disabled={(text.trim() === "" && tray.readyIds.length === 0) || tray.blocking || noProject}
-                // UI v3 (ComposerSlack `.s3-send`): the text colour's flat fill, quiet while empty.
-                className={SEND_CLASS}
-              />
+              <>
+                {/* UI v3 (ComposerSlack `voiceBtn`): an idle chat with nothing typed offers voice mode. */}
+                {target.kind === "thread" && panelId !== null && text.trim() === "" && tray.readyIds.length === 0 && voiceModeAvailable() ? (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        size="icon"
+                        data-testid="composer-voice-mode"
+                        aria-label={VOICE_MODE_LABEL}
+                        className={SEND_CLASS}
+                        onClick={() => startVoiceMode(panelId, target.threadId)}
+                      >
+                        <Icon name="waveform" size="sm" aria-hidden="true" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent side="top">{VOICE_MODE_LABEL}</TooltipContent>
+                  </Tooltip>
+                ) : null}
+                <PromptInputSubmit
+                  data-testid="composer-send"
+                  disabled={(text.trim() === "" && tray.readyIds.length === 0) || tray.blocking || noProject}
+                  // UI v3 (ComposerSlack `.s3-send`): the text colour's flat fill, quiet while empty.
+                  className={SEND_CLASS}
+                />
+              </>
             )}
           </PromptInputFooter>
         </PromptInput>

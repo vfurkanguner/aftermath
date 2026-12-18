@@ -27,6 +27,8 @@ declare global {
       openMailApp?: () => Promise<boolean>;
       /** Dictation in the composer: the desktop's on-device recogniser (absent in a browser). */
       dictation?: DictationBridge;
+      /** Voice mode (UI v3 P8d): the agent's reply read aloud by macOS's speech (absent in a browser). */
+      speechOut?: SpeechOutBridge;
       /** The browser pane (this Mac's own window only; absent in a host's window or a browser). */
       browser?: BrowserBridge;
       /** Chrome session import (this Mac's own window only): names and counts, never a cookie value. */
@@ -141,6 +143,17 @@ declare global {
     ) => Promise<{ readonly ok: true; readonly sites: readonly { readonly site: string; readonly cookies: number }[] } | { readonly ok: false; readonly reason: ChromeImportFailure }>;
     run: (profileDir: string, profileName: string, sites: readonly string[] | null, projectIds: readonly string[]) => Promise<ChromeImportResult>;
     remove: () => Promise<ChromeImportStatus>;
+  }
+
+  type SpeechOutResult =
+    | { readonly ok: true; readonly completed: boolean }
+    | { readonly ok: false; readonly reason: "unsupported-os" | "invalid" | "failed" };
+
+  interface SpeechOutBridge {
+    /** Speaks `text` (a fresh `id` each time; it stops any other); resolves when it ends or is stopped. */
+    speak: (id: string, text: string) => Promise<SpeechOutResult>;
+    /** Stops what this window speaks. */
+    stop: () => void;
   }
 
   interface DictationBridge {

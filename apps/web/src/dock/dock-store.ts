@@ -690,6 +690,20 @@ export const setDraftWorktree = (panelId: string, worktree: boolean): void => {
 };
 
 /**
+ * UI v3 P8d: a chat moved to another project; its open panels follow it (their header, side tabs
+ * and links read the panel's project).
+ */
+export const setThreadPanelsProject = (threadId: string, projectId: string): void => {
+  const api = dockApi;
+  if (api === null) return;
+  for (const panel of api.panels) {
+    const p = panelParams(panel);
+    if (p?.kind === "thread" && p.threadId === threadId && p.projectId !== projectId) panel.api.updateParameters({ ...p, projectId });
+  }
+  refresh();
+};
+
+/**
  * The draft composer's project chip (UI v2): the draft moves to `projectId`, keeping its text and
  * attachments (the composer stays mounted). Its "Worktree" toggle goes off: the new project may
  * not be a git repository. A no-op unless `panelId` is a draft.

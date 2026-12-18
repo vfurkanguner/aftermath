@@ -1420,6 +1420,18 @@ const cardColumnDefMigration = Effect.gen(function* () {
 });
 
 /**
+ * 0086 chat details (UI v3 P8d): `threads.archived_at`, when the owner archived the chat (NULL:
+ * not archived; an archived chat reads as hidden), and `threads.pinned_files`, the chat's pinned
+ * file paths as a JSON array (NULL: none). Idempotent.
+ */
+const chatDetailsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('threads')`;
+  if (!columns.some((c) => c.name === "archived_at")) yield* sql`ALTER TABLE threads ADD COLUMN archived_at TEXT`;
+  if (!columns.some((c) => c.name === "pinned_files")) yield* sql`ALTER TABLE threads ADD COLUMN pinned_files TEXT`;
+});
+
+/**
  * 0055 goal cards (owner decision 2026-12-11): `cards.kind` may be `goal`, and `cards.parent_id`
  * points a child card at its goal (NULL: no goal). Exactly two levels, checked by the server
  * (`kanban/goals.ts`). No foreign key (a column with one cannot be dropped again): a deleted goal
@@ -1457,7 +1469,7 @@ const goalPlansMigration = Effect.gen(function* () {
 });
 
 /**
- * 0086 skill uses (UI v3 P8c, Skills' "N uses"): one row per `Skill` tool call an agent made, kept
+ * 0087 skill uses (UI v3 P8c, Skills' "N uses"): one row per `Skill` tool call an agent made, kept
  * by a trigger on `messages` (a `tool-call` event whose tool is `Skill`; the skill's name is its
  * input's `skill`, or `command` as older CLIs sent it), so Skills counts the last 30 days with one
  * index range instead of scanning every chat. Existing chats are back-filled once. Rows are not tied
@@ -1570,5 +1582,6 @@ export const migrations = {
   "0083_background_jobs": backgroundJobsMigration,
   "0084_card_needs_decision": cardNeedsDecisionMigration,
   "0085_card_column_def": cardColumnDefMigration,
-  "0086_skill_uses": skillUsesMigration,
+  "0086_chat_details": chatDetailsMigration,
+  "0087_skill_uses": skillUsesMigration,
 };

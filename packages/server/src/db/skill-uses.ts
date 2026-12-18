@@ -5,7 +5,7 @@ import { SqlClient } from "effect/sql";
 export const SKILL_USES_DAYS = 30;
 
 /**
- * Skill name → how many times an agent loaded it since `sinceMs` (migration 0086's `skill_uses`,
+ * Skill name → how many times an agent loaded it since `sinceMs` (migration 0087's `skill_uses`,
  * one index range). Skills never loaded are absent.
  */
 export const usesSince = (sinceMs: number) =>

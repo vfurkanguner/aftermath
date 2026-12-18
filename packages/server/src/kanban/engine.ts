@@ -1076,6 +1076,12 @@ export const ARCHIVED_MESSAGE = "Archived by the owner: it is not started or mer
 /** An agent's move to Done never ends a live turn in one of the card's chats but its own. */
 const AGENT_DONE_BUSY_COPY = "A chat of this card has a turn running; it can be moved to Done once that turn ends (or by the owner).";
 
+/** P7f: the nightly opened the project's "main is red" card (`KanbanEngineShape.mainRedOpened`). */
+export interface MainRedOpened {
+  readonly projectId: string;
+  readonly cardId: string;
+}
+
 /** An agent move the engine refuses; `message` is the tool error the agent gets. */
 export class AgentMoveRefused extends Data.TaggedError("AgentMoveRefused")<{ readonly message: string }> {}
 
@@ -1141,6 +1147,8 @@ export interface KanbanEngineShape {
   readonly changed: (projectId: string) => Effect.Effect<void>;
   /** A subscription to board change signals (project ids, or `ALL_PROJECTS`). */
   readonly subscribe: Effect.Effect<PubSub.Subscription<string>, never, Scope.Scope>;
+  /** P7f: each "main is red" card the nightly opens (`reportMainRed`), for the board's rules (`rules-watch.ts`). */
+  readonly mainRedOpened: Effect.Effect<PubSub.Subscription<MainRedOpened>, never, Scope.Scope>;
   readonly liveRunOf: (cardId: string) => LiveRun | undefined;
   /**
    * The card's account changed (its root chat moved, `Cards.followRootAccount`): a run of it that
@@ -2437,6 +2445,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const starts = yield* FiberSet.make();
     const signals = yield* PubSub.unbounded<string>();
     yield* Effect.addFinalizer(() => PubSub.shutdown(signals));
+    const mainRedSignals = yield* PubSub.unbounded<MainRedOpened>();
+    yield* Effect.addFinalizer(() => PubSub.shutdown(mainRedSignals));
 
     const lockOf = (locks: Map<string, Semaphore.Semaphore>, key: string) => {
       let lock = locks.get(key);
@@ -7349,6 +7359,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         mainRedReadAt.delete(p.projectId);
         if (made !== null) {
           yield* changed(p.projectId);
+          // P7f: a newly opened red card is the rules' "main is red" (an update of an open one is not).
+          if (made.opened) yield* PubSub.publish(mainRedSignals, { projectId: p.projectId, cardId: made.id });
           // Harness 2026-12-14: the card has no attention, so it starts now (Urgent: the next slot).
           yield* requestDispatch();
         }
@@ -9053,6 +9065,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       withGit,
       changed,
       subscribe: PubSub.subscribe(signals),
+      mainRedOpened: PubSub.subscribe(mainRedSignals),
       liveRunOf,
       followCardAccount: (cardId, accountId) => {
         const run = liveRunOf(cardId);

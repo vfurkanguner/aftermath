@@ -63,6 +63,21 @@ export class ThreadOnActiveCard extends Schema.TaggedError<ThreadOnActiveCard>()
   threadId: Schema.String,
   cardId: Schema.String,
 }) {}
+/**
+ * UI v3 P8d: archive or move-to-project refused for what the thread is. `card`: a card's chat (the
+ * board owns it); `sub-chat`: it hangs under another chat; `worktree`: it works in its own
+ * worktree, which belongs to its project; `has-sub-chats`: chats hang under it (they would stay
+ * behind); `same-project`: it is already there; `scheduled`: a scheduled task's chat (the task is its project's).
+ */
+export const THREAD_ACTION_REFUSALS = ["card", "sub-chat", "worktree", "has-sub-chats", "same-project", "scheduled"] as const;
+export class ThreadActionRefused extends Schema.TaggedError<ThreadActionRefused>()("ThreadActionRefused", {
+  threadId: Schema.String,
+  reason: Schema.Literals(THREAD_ACTION_REFUSALS),
+}) {}
+/** `SetThreadPinnedFiles`: a path that is not a checkout-relative file path, or too many. */
+export class InvalidPinnedFiles extends Schema.TaggedError<InvalidPinnedFiles>()("InvalidPinnedFiles", {
+  reason: Schema.Literals(["path", "too-many"]),
+}) {}
 export class ApprovalNotPending extends Schema.TaggedError<ApprovalNotPending>()(
   "ApprovalNotPending",
   { requestId: Schema.String },
@@ -172,6 +187,40 @@ export const ChatRpcs = RpcGroup.make(
     payload: { threadId: Schema.String, pinned: Schema.Boolean },
     success: Thread,
     error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
+  }),
+  /**
+   * UI v3 P8d (chat details): archives the chat (it leaves the sidebar, `hidden` and `archivedAt`
+   * set, and is unpinned) or brings it back. Does not bump `updatedAt`. Refused while a turn runs
+   * (`ThreadBusy`), for a card's chat or a sub-chat (`ThreadActionRefused`), and for a remote
+   * non-owner (`OwnerOnlySetting`). Unarchiving is never refused for what the thread is.
+   */
+  Rpc.make("SetThreadArchived", {
+    payload: { threadId: Schema.String, archived: Schema.Boolean },
+    success: Thread,
+    error: Schema.Union([NotFound, ThreadBusy, ThreadActionRefused, OwnerOnlySetting, DbError]),
+  }),
+  /**
+   * UI v3 P8d (chat details): moves a root chat to another project. Its next turn runs in that
+   * project's folder; a Claude session's transcript is copied to the CLI's folder for the new
+   * path, else the next turn starts a fresh session with a notice. Refused while a turn runs or a
+   * thread move holds it (`ThreadBusy`), for a card chat, a sub-chat, a worktree chat or a chat with
+   * sub-chats, a scheduled task's chat, or to its own project (`ThreadActionRefused`); `NotFound` for an unknown project. A
+   * remote non-owner may not (`OwnerOnlySetting`).
+   */
+  Rpc.make("MoveThreadToProject", {
+    payload: { threadId: Schema.String, projectId: Schema.String },
+    success: Thread,
+    error: Schema.Union([NotFound, ThreadBusy, ThreadActionRefused, OwnerOnlySetting, DbError]),
+  }),
+  /**
+   * UI v3 P8d (chat details): the chat's pinned files, the whole list in order (`[]` unpins all).
+   * Each path is checked and normalised by `validPinnedFile`; duplicates keep their first place; at
+   * most `PINNED_FILES_MAX`. The files are not read: a pinned path may not exist (yet).
+   */
+  Rpc.make("SetThreadPinnedFiles", {
+    payload: { threadId: Schema.String, paths: Schema.Array(Schema.String) },
+    success: Thread,
+    error: Schema.Union([NotFound, InvalidPinnedFiles, OwnerOnlySetting, DbError]),
   }),
   /**
    * Moves the thread to another live account of its agent's kind, from its next turn. Its session

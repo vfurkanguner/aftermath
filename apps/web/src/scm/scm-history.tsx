@@ -2,7 +2,10 @@ import { type ScmCommitDetail, type ScmLogRow, type ScmTarget } from "@aftermath
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
+import { Icon } from "@/components/ui/icon";
+import { ConfirmDialog } from "@/board/confirm-dialog";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { type Hue, HUES } from "@/components/ui/hue";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
@@ -33,7 +36,23 @@ const color = (i: number) => `var(--hue-${HUES[i % HUES.length]}-fg)`;
 const refHue = (c: { readonly head: boolean; readonly tag: boolean; readonly remote: boolean }): Hue =>
   c.head ? "green" : c.tag ? "amber" : c.remote ? "blue" : "violet";
 
-export function ScmHistory({ projectId, target, nonce }: { projectId: string; target: ScmTarget; nonce: number }) {
+export function ScmHistory({
+  projectId,
+  target,
+  nonce,
+  revertDisabled,
+  onRevert,
+}: {
+  projectId: string;
+  target: ScmTarget;
+  nonce: number;
+  /** P8b: why Revert is off (an agent runs here, an action is busy), or null. */
+  revertDisabled?: string | null;
+  /** P8b: reverts the commit on the checked-out branch (after the owner confirmed); resolves whether it did. */
+  onRevert?: (sha: string) => Promise<boolean>;
+}) {
+  const [reverting, setReverting] = useState<{ readonly sha: string; readonly subject: string } | null>(null);
+  const [revertBusy, setRevertBusy] = useState(false);
   const [rows, setRows] = useState<ReadonlyArray<ScmLogRow>>([]);
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -184,7 +203,26 @@ export function ScmHistory({ projectId, target, nonce }: { projectId: string; ta
       {open !== null ? (
         <div data-testid="scm-commit-detail" data-sha={open.sha} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
           <div className="flex shrink-0 flex-col gap-1.5 rounded-xl bg-surface px-4 py-3.5 shadow-hairline">
-            <span className="text-ui-lg font-bold text-text">{subject}</span>
+            <span className="flex items-start gap-2">
+              <span className="min-w-0 flex-1 text-ui-lg font-bold text-text">{subject}</span>
+              {onRevert === undefined ? null : (
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="outline"
+                  data-testid="scm-commit-revert"
+                  disabled={revertDisabled != null || open.parents.length > 1 || open.parents.length === 0}
+                  title={
+                    revertDisabled ??
+                    (open.parents.length > 1 ? "A merge commit can't be reverted here" : open.parents.length === 0 ? "The first commit can't be reverted" : "Undo this commit's changes in a new commit")
+                  }
+                  onClick={() => setReverting({ sha: open.sha, subject: subject ?? "" })}
+                >
+                  <Icon name="undo" size="sm" />
+                  Revert
+                </Button>
+              )}
+            </span>
             {body.join("\n").trim() === "" ? null : (
               <pre className="max-h-32 overflow-auto font-sans text-ui-sm break-words whitespace-pre-wrap text-s3-muted">{body.join("\n").trim()}</pre>
             )}
@@ -248,6 +286,27 @@ export function ScmHistory({ projectId, target, nonce }: { projectId: string; ta
           </div>
         </div>
       ) : null}
+      <ConfirmDialog
+        open={reverting !== null}
+        title="Revert commit"
+        description={
+          reverting === null
+            ? ""
+            : `Make a new commit on this branch that undoes “${reverting.subject}” (${reverting.sha.slice(0, 7)})? Nothing is pushed, and you can undo it.`
+        }
+        confirmLabel="Revert"
+        busy={revertBusy}
+        testId="scm-revert-confirm"
+        onConfirm={() => {
+          if (reverting === null || onRevert === undefined) return;
+          setRevertBusy(true);
+          void onRevert(reverting.sha).finally(() => {
+            setRevertBusy(false);
+            setReverting(null);
+          });
+        }}
+        onCancel={() => setReverting(null)}
+      />
     </div>
   );
 }

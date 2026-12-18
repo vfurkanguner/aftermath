@@ -284,6 +284,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // A grantee reaches the thread; the handler then refuses a non-owner (`OwnerOnlySetting`).
   SetThreadPinned: project("thread"),
   SetThreadAccount: project("thread"),
+  // UI v3 P8d: the handlers refuse a non-owner (`OwnerOnlySetting`), as pins do.
+  SetThreadArchived: project("thread"),
+  MoveThreadToProject: project("thread"),
+  SetThreadPinnedFiles: project("thread"),
   DeleteThread: project("thread"),
   SetPermissionMode: project("thread"),
   SetThreadSandbox: project("thread"),
@@ -405,6 +409,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // P7b: anyone on the board sees its columns; what runs in them is the owner's.
   GetBoardColumns: project("project"),
   SetBoardColumns: OWNER_REMOTE,
+  // P7f: anyone on the board sees its rules; what they do (moves, runs, notifications) is the owner's.
+  GetBoardRules: project("project"),
+  SetBoardRules: OWNER_REMOTE,
   // C1 dispatcher: anyone on the board sees the switch; turning it on starts runs by itself: the owner's.
   GetBoardAutoPull: project("project"),
   SetBoardAutoPull: OWNER_REMOTE,
@@ -604,6 +611,12 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ScmPrList: OWNER_REMOTE,
   ScmIssueList: OWNER_REMOTE,
   ScmWorktreeList: OWNER_REMOTE,
+  ScmBranchDetails: OWNER_REMOTE,
+  ScmWorktreeSizes: OWNER_REMOTE,
+  ScmWorktreePrune: OWNER_REMOTE,
+  ScmWorktreeAdd: OWNER_REMOTE,
+  ScmIssueAddToBoard: OWNER_REMOTE,
+  ScmRevert: OWNER_REMOTE,
   ScmPrDraft: OWNER_REMOTE,
   ScmPrCreate: OWNER_REMOTE,
   ScmLog: OWNER_REMOTE,
