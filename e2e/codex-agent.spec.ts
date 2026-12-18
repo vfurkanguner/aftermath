@@ -158,7 +158,7 @@ test("codex-card-runs-on-codex", async () => {
   // The project's default card agent: a new card with none named is Codex's.
   const set = await rawRpc(e.page, "SetBoardAgents", { projectId: e.projectId, defaultAgent: "codex" });
   expect(set.ok).toBe(true);
-  expect(set.ok ? set.value : null).toEqual({ defaultAgent: "codex", reviewAgent: "same" });
+  expect(set.ok ? set.value : null).toEqual({ defaultAgent: "codex", reviewAgent: "same", defaultAccountId: null });
   const next = await rpcCard(e.page, e.projectId, "echo default agent card", { column: "backlog" });
   expect((next as unknown as { agent: string }).agent).toBe("codex");
 
@@ -224,7 +224,7 @@ test("board-agents-dialog-sets-card-agent-and-reviewer", async () => {
       const r = await rawRpc(e.page, "GetBoardAgents", { projectId: e.projectId });
       return r.ok ? r.value : null;
     }, { timeout: UI_MS, ...POLL })
-    .toEqual({ defaultAgent: "codex", reviewAgent: "other" });
+    .toEqual({ defaultAgent: "codex", reviewAgent: "other", defaultAccountId: null });
   await screenshot(e.page, "board-agents-dialog-sets-card-agent-and-reviewer", "picked");
 
   // Reopened: the stored picks are shown.

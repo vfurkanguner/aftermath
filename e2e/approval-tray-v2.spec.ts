@@ -10,7 +10,7 @@ import { createReporter } from "./helpers/report";
  * pending request docked on the composer reads "<agent> wants to run <tool>" beside the needs-you
  * lamp, shows the call on its own code line ("$" before a shell command, the tool's icon otherwise),
  * and its answers sit on a row under it, right-aligned: Always allow, Deny, then Approve last. The
- * tray takes the sidebar's quiet fill, not a warning tint.
+ * tray takes the surface fill (UI v3 ChatSlack `.s3-ask`), not a warning tint.
  */
 
 const { screenshot, evidence, record, writeReport } = createReporter("approval-tray-v2");
@@ -49,11 +49,11 @@ async function askChat(): Promise<Page> {
   return page;
 }
 
-/** The computed background of `var(--sidebar)` in this page's theme. */
-const sidebarFill = (page: Page): Promise<string> =>
+/** The computed background of `var(--surface)` in this page's theme. */
+const surfaceFill = (page: Page): Promise<string> =>
   page.evaluate(() => {
     const probe = document.createElement("div");
-    probe.style.background = "var(--sidebar)";
+    probe.style.background = "var(--surface)";
     document.body.append(probe);
     const fill = getComputedStyle(probe).backgroundColor;
     probe.remove();
@@ -102,8 +102,8 @@ test("approval-tray-v2-bash", async () => {
   expect(Math.round(approveBox.height)).toBe(28);
   expect(Math.round(denyBox.height)).toBe(28);
 
-  // The tray's fill is the sidebar's, not a warning tint.
-  const fill = await sidebarFill(page);
+  // The tray's fill is the surface (UI v3 ChatSlack `.s3-ask`), not a warning tint.
+  const fill = await surfaceFill(page);
   await expect(tray).toHaveCSS("background-color", fill);
   await screenshot(page, "approval-tray-v2-bash", "tray");
   evidence("approval-tray-v2-bash", {
