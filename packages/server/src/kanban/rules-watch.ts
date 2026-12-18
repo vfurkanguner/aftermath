@@ -8,7 +8,7 @@ import {
   NOTIFY_BODY_MAX,
   NOTIFY_TITLE_MAX,
 } from "@aftermath/contracts";
-import { Cause, Duration, Effect, PubSub, type Scope, Stream } from "effect";
+import { Cause, Duration, Effect, PubSub, type Scope, Semaphore, Stream } from "effect";
 import {
   actionTouchesCard,
   ChainGuard,
@@ -108,9 +108,21 @@ export const ruleActivityLine = (rule: Pick<BoardRule, "name">, action: BoardRul
 const hasTimedTrigger = (rules: ReadonlyArray<BoardRule>) =>
   rules.some((r) => r.enabled && (r.trigger.kind === "needs-you" || r.trigger.kind === "schedule"));
 
-export const watchBoardRules = (deps: BoardRulesDeps): Effect.Effect<{ readonly stats: () => { readonly projects: number; readonly cards: number; readonly chains: number } }, never, Scope.Scope> =>
+export interface BoardRulesWatch {
+  readonly stats: () => { readonly projects: number; readonly cards: number; readonly chains: number };
+  /**
+   * The rules were just saved (`SetBoardRules`): a board with an enabled rule that the watch does
+   * not know yet takes its first (silent) look now, so a move right after the save fires. A known
+   * board keeps its last look. Never fails (a failed read is logged; the next change looks).
+   */
+  readonly baseline: (projectId: string, rules: ReadonlyArray<BoardRule>) => Effect.Effect<void>;
+}
+
+export const watchBoardRules = (deps: BoardRulesDeps): Effect.Effect<BoardRulesWatch, never, Scope.Scope> =>
   Effect.gen(function* () {
     const now = deps.now ?? Date.now;
+    // A pass and a save's baseline never interleave (a pass's `forgetExcept` would drop a fresh look).
+    const lock = yield* Semaphore.make(1);
     const tracker = new RulesTracker();
     const guard = new ChainGuard();
     let all = true;
@@ -271,7 +283,7 @@ export const watchBoardRules = (deps: BoardRulesDeps): Effect.Effect<{ readonly 
       for (const projectId of projects) yield* passProject(projectId, active.get(projectId) ?? [], timed);
     });
     // A defect in a pass (a stored time zone the runtime refuses, say) is logged by tag; the watch goes on.
-    const pass = passBody.pipe(
+    const pass = Semaphore.withPermit(lock, passBody).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause as Cause.Cause<never>) : deps.log(`rules: pass failed (${errorTag(cause)})`),
       ),
@@ -298,7 +310,18 @@ export const watchBoardRules = (deps: BoardRulesDeps): Effect.Effect<{ readonly 
         ),
       ),
     );
-    return { stats: () => ({ ...tracker.size(), chains: guard.size() }) };
+    const baseline = (projectId: string, rules: ReadonlyArray<BoardRule>): Effect.Effect<void> =>
+      Semaphore.withPermit(
+        lock,
+        Effect.gen(function* () {
+          if (!rules.some((r) => r.enabled) || tracker.knows(projectId)) return;
+          const board = yield* quiet("snapshot", Effect.map(deps.snapshot(projectId), (b): Board | null => b), null);
+          if (board === null) return;
+          // The first look: silent, and where the board's later changes are read from.
+          tracker.observe(projectId, ruleCardsOf(board, deps.columns(projectId)), now());
+        }),
+      );
+    return { stats: () => ({ ...tracker.size(), chains: guard.size() }), baseline };
   });
 
 /** A failure's tag for the log (`CardBusy`, …), never its message. */

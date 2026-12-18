@@ -97,10 +97,8 @@ test("automations-rule-built-in-the-sheet-labels-a-card-entering-review", async 
   const c = await rpcCard(e.page, e.projectId, title);
   await expect(card(e.page, title)).toBeVisible({ timeout: UI_MS });
   await expect(card(e.page, title).getByTestId("card-type")).toHaveCount(0);
-  // The rules' watch takes a board's first look (silent: no events) one throttle (1 s,
-  // `BOARD_RULES_THROTTLE_MS`) after the save; a card that changed before that look is its past.
-  // Nothing on screen tells that look happened, so the move waits it out.
-  await e.page.waitForTimeout(2_500);
+  // The save's reply comes after the rules' watch took the board's first (silent) look, so the
+  // move needs no wait.
   await rpcMove(e.page, c.id, "review", 0);
   await expect(card(e.page, title).getByTestId("card-type")).toHaveAttribute("data-type", "bug", { timeout: 30_000 });
   await screenshot(e.page, "automations-rule-built-in-the-sheet-labels-a-card-entering-review", "fired");

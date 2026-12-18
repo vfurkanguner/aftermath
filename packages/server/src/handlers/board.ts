@@ -382,8 +382,9 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       SetBoardRules: ({ projectId, rules }) =>
         requireProject(projectId).pipe(
           Effect.andThen(writeBoardRules(projectId, rules, engine.boardColumns(projectId).columns).pipe(Effect.provideContext(db))),
-          // The rules' watch takes the board's first (silent) look now, not at its next change.
-          Effect.tap(() => engine.changed(projectId)),
+          // The rules' watch takes the board's first (silent) look before the reply, not at its next
+          // change: a card moved right after the save fires the rule.
+          Effect.tap((saved) => engine.rulesSaved(projectId, saved.rules)),
           dbBoundary("SetBoardRules"),
         ),
       GetBoardAutoPull: ({ projectId }) =>

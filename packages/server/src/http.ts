@@ -1581,7 +1581,12 @@ export const startServer = (
           throttleMs: BOARD_RULES_THROTTLE_MS,
           tickMs: BOARD_RULES_TICK_MS,
           log: (line) => Effect.sync(() => console.error(`[server] ${line}`)),
-        }).pipe(Scope.provide(scope), Effect.forkIn(scope));
+        }).pipe(
+          // A save's baseline (`SetBoardRules`) once the watch is up; its first pass looks at every board.
+          Effect.tap((watch) => Effect.sync(() => board.setRulesBaseline(watch.baseline))),
+          Scope.provide(scope),
+          Effect.forkIn(scope),
+        );
       }
       // Scheduled tasks: recovery, then the tick loop (its first tick claims what came due while off).
       yield* scheduler.start.pipe(Scope.provide(scope));

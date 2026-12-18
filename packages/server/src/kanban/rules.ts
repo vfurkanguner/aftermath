@@ -327,6 +327,11 @@ export class RulesTracker {
     return this.projects.get(projectId)?.cards ?? new Map();
   }
 
+  /** Whether the project has had its first look (and is not forgotten since). */
+  knows(projectId: string): boolean {
+    return this.projects.has(projectId);
+  }
+
   /** Forgets a project: its next look is silent again. */
   forget(projectId: string): void {
     this.projects.delete(projectId);

@@ -57,6 +57,7 @@ import {
   RESUME_AFTER_RESTART_DEFAULT,
   type BoardColumn,
   type BoardColumnDef,
+  type BoardRule,
   type BoardColumns,
   type BoardProjectSettingField,
   defaultBoardColumns,
@@ -1562,6 +1563,14 @@ export interface KanbanEngineShape {
    * once at boot; until then nothing is synced. Never fails.
    */
   readonly setSyncBase: (hook: (projectId: string) => Effect.Effect<void>) => void;
+  /**
+   * P7f: the rules' watch takes a board's first (silent) look when its rules are saved
+   * (`rules-watch.ts`'s `baseline`), so a move right after the save fires. Set once at boot; until
+   * then a save only signals the board.
+   */
+  readonly setRulesBaseline: (hook: (projectId: string, rules: ReadonlyArray<BoardRule>) => Effect.Effect<void>) => void;
+  /** The board's rules were saved: the watch's baseline (`setRulesBaseline`), then a board signal. Never fails. */
+  readonly rulesSaved: (projectId: string, rules: ReadonlyArray<BoardRule>) => Effect.Effect<void>;
   /**
    * C2 §5: the git sync's hooks, set once at boot. `refresh` re-reads the project's git status
    * line (and its cards' stale bases) and hands it to `setGit`; `fetchNow` is the owner's
@@ -5436,6 +5445,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     let beforeDispatchStart: (projectId: string) => Effect.Effect<void> = () => Effect.void;
     /** AFT-581: the base sync before a card is read against its base (`setSyncBase`); none until boot sets it. */
     let syncBaseHook: (projectId: string) => Effect.Effect<void> = () => Effect.void;
+    /** P7f: the rules' watch's baseline on a save (`setRulesBaseline`); none until boot sets it. */
+    let rulesBaselineHook: (projectId: string, rules: ReadonlyArray<BoardRule>) => Effect.Effect<void> = () => Effect.void;
     const syncBase = (projectId: string): Effect.Effect<void> =>
       syncBaseHook(projectId).pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)));
 
@@ -9311,6 +9322,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       setSyncBase: (hook) => {
         syncBaseHook = hook;
       },
+      setRulesBaseline: (hook) => {
+        rulesBaselineHook = hook;
+      },
+      rulesSaved: (projectId, rules) =>
+        Effect.suspend(() => rulesBaselineHook(projectId, rules)).pipe(
+          // Waits on the watch's pass at most this long; past it, the board signal looks as before.
+          Effect.timeout(Duration.seconds(2)),
+          Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause as Cause.Cause<never>) : Effect.void)),
+          Effect.andThen(changed(projectId)),
+        ),
       setBeforeDispatchStart: (hook) => {
         beforeDispatchStart = hook;
       },

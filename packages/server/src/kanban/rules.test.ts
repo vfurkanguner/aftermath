@@ -359,6 +359,81 @@ describe("loop guard", () => {
   });
 });
 
+describe("baseline on save", () => {
+  const notifyOnTodo = [rule("on-todo", { trigger: { kind: "enters-column", columnId: "todo" }, actions: [{ kind: "notify", to: "me" }] })];
+  /** The watch over one board `p`; `stored` is what the rules store reads, and may change. */
+  const watchOne = (stages: Record<string, BoardColumn>, stored: { rules: ReadonlyArray<BoardRule> }, notified: string[]) =>
+    Effect.gen(function* () {
+      const hub = yield* PubSub.unbounded<string>();
+      const reds = yield* PubSub.unbounded<{ projectId: string; cardId: string }>();
+      const board = (): Board =>
+        ({
+          projectId: "p",
+          cards: Object.entries(stages).map(([id, column]) => ({ id, column, title: id, badge: null }) as unknown as BoardCard),
+        }) as unknown as Board;
+      const watch = yield* watchBoardRules({
+        signals: Effect.map(PubSub.subscribe(hub), Stream.fromSubscription),
+        all: "*",
+        mainRed: Effect.map(PubSub.subscribe(reds), Stream.fromSubscription),
+        rules: Effect.sync(() => new Map([["p", stored.rules]])),
+        columns: () => defaultBoardColumns(),
+        snapshot: () => Effect.sync(board),
+        projectName: () => Effect.succeed(undefined),
+        endedRuns: () => Effect.succeed([]),
+        act: {
+          move: () => Effect.void,
+          setLabel: () => Effect.void,
+          runColumnAction: () => Effect.void,
+          notify: (_to, text) => Effect.sync(() => void notified.push(text.title)),
+          addCard: () => Effect.succeed("x"),
+          activity: () => Effect.void,
+        },
+        throttleMs: 5,
+        tickMs: 60_000,
+        log: () => Effect.void,
+      });
+      return { watch, signal: PubSub.publish(hub, "p") };
+    });
+
+  test("a card moved right after the rules are saved fires the rule", async () => {
+    const stages: Record<string, BoardColumn> = { a: "backlog" };
+    const stored: { rules: ReadonlyArray<BoardRule> } = { rules: [] };
+    const notified: string[] = [];
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { watch, signal } = yield* watchOne(stages, stored, notified);
+          // The save: stored, then the baseline (as `SetBoardRules` does), then the move at once.
+          stored.rules = notifyOnTodo;
+          yield* watch.baseline("p", notifyOnTodo);
+          stages.a = "todo";
+          yield* signal;
+          yield* Effect.sleep("100 millis");
+        }),
+      ),
+    );
+    expect(notified).toEqual(["Automation: Rule on-todo"]);
+  });
+
+  test("the startup look stays silent, and a later baseline keeps it", async () => {
+    const stages: Record<string, BoardColumn> = { a: "todo" };
+    const stored: { rules: ReadonlyArray<BoardRule> } = { rules: notifyOnTodo };
+    const notified: string[] = [];
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { watch, signal } = yield* watchOne(stages, stored, notified);
+          // Started with the card already in To do: nothing fires; a later baseline keeps the known look.
+          yield* watch.baseline("p", notifyOnTodo);
+          yield* signal;
+          yield* Effect.sleep("100 millis");
+        }),
+      ),
+    );
+    expect(notified).toEqual([]);
+  });
+});
+
 describe("store", () => {
   const dirs: string[] = [];
   afterEach(() => {
