@@ -4,8 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vit
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 /*
- * The sidebar's Board card is split in two (owner 2026-12-15, owner-refs/2026-12-15-board-card-split.png):
- * the main part opens the selected board in the dock, the caret part opens the Boards menu.
+ * The sidebar's Board card is split in two (owner 2026-12-15; UI v3 SidebarSlack.dc.html): the main
+ * part opens the selected board in the dock, the caret part opens the Boards menu.
  */
 
 const opened = vi.hoisted(() => [] as string[]);
@@ -74,10 +74,14 @@ describe("Board card", () => {
     expect(pick).toContain('aria-haspopup="menu"');
     expect(pick).toContain('aria-expanded="false"');
 
-    // The board's name sits in the main part; the line between the parts shows on hover only.
-    expect(html.indexOf('data-testid="sidebar-board-name"')).toBeGreaterThan(html.indexOf('data-testid="sidebar-board-open"'));
-    expect(html.indexOf('data-testid="sidebar-board-name"')).toBeLessThan(html.indexOf('data-testid="sidebar-board-switch"'));
-    expect(tagOf(html, "sidebar-board-divider")).toMatch(/opacity-0 .*group-hover\/board:opacity-100/);
+    // The board's name and its summary sit in the main part, a hairline before the caret (UI v3).
+    for (const id of ["sidebar-board-name", "sidebar-board-summary", "sidebar-board-divider"]) {
+      expect(html.indexOf(`data-testid="${id}"`), id).toBeGreaterThan(html.indexOf('data-testid="sidebar-board-open"'));
+      expect(html.indexOf(`data-testid="${id}"`), id).toBeLessThan(html.indexOf('data-testid="sidebar-board-switch"'));
+    }
+    expect(tagOf(html, "sidebar-board-divider")).not.toContain("opacity-0");
+    // Before the board's first snapshot the summary reads the chats' counts.
+    expect(html).toContain(">0 open<");
     // Rendering opens nothing.
     expect(opened).toEqual([]);
   });

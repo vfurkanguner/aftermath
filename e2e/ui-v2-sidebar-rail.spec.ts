@@ -100,12 +100,12 @@ test("rail-v2-layout", async () => {
   await expect(page.getByTestId("sidebar-project")).toHaveCount(projects.length);
   await showSidebarTab(page, "projects");
   await expect(page.getByTestId("sidebar-projects").getByTestId("add-project")).toBeVisible();
-  // Scheduled is a rail entry only; From terminal is nowhere in the sidebar (⌘K and Home open it).
+  // Scheduled is a sidebar row (UI v3, moved from the rail); From terminal is nowhere in the
+  // sidebar (⌘K and Home open it).
   const sidebar = page.getByTestId("sidebar");
-  await expect(sidebar.getByTestId("open-scheduled")).toHaveCount(0);
+  await expect(sidebar.getByTestId("open-scheduled")).toHaveCount(1);
   await expect(sidebar.getByTestId("open-from-terminal")).toHaveCount(0);
   await expect(sidebar.getByText("From terminal", { exact: true })).toHaveCount(0);
-  await expect(sidebar.getByText("Scheduled", { exact: true })).toHaveCount(0);
   await screenshot(page, "rail-v2-layout", "rail");
 
   // The update tile: a dev build checks no release, so no update: inactive, no dot, "Up to date",

@@ -14,8 +14,10 @@
 //    Owner 2026-12-15: the card is split in two, its main part opens the named board in one click,
 //    its caret opens the Boards menu; each part lights on its own on hover.
 //    Owner 2026-12-14: no Running section. Owner 2026-12-15 (two tabs): Recents is one flat list,
-//    every project's chats newest activity first, each a two-line row whose second line is its
-//    project; all rows the same height; no row moves while the pointer is on the list.
+//    every project's chats newest activity first; no row moves while the pointer is on the list.
+//    UI v3 (SidebarSlack.dc.html): rows are one roomy 36 px line (the project is on the hover
+//    line), the card's summary line reads "N open · …", the divider always shows, the Boards menu
+//    ends with New board, Pinned (a folding heading, no count) sits above the Chats | Projects tabs.
 //  - ui10-sidebar-keyboard: arrows move along the flat Recent list, Enter opens the focused chat;
 //    the focused row draws a visible ring.
 //  - ui10-sidebar-themes: the sidebar (an inset card) in every theme, on the Recents tab and on
@@ -119,7 +121,10 @@ test("ui10-sidebar-details", async () => {
       .getByTestId("sidebar-panel-top")
       .evaluate((top) => [...top.querySelectorAll('[data-testid="sidebar-all-header"], [data-testid="sidebar-board"], [data-testid="new-chat"]')].map((el) => (el as HTMLElement).dataset.testid));
     expect(order).toEqual(["sidebar-all-header", "sidebar-board", "new-chat"]);
-    expect(Math.round((await page.getByTestId("sidebar-board").boundingBox())!.height)).toBe(56);
+    const cardHeight = Math.round((await page.getByTestId("sidebar-board").boundingBox())!.height);
+    expect(cardHeight).toBeGreaterThanOrEqual(52);
+    expect(cardHeight).toBeLessThanOrEqual(64);
+    await expect(page.getByTestId("sidebar-board-summary")).toHaveText(/^\d+ open( · \d+ running)?( · \d+ need you)?$/, { timeout: UI_MS });
     await expect(page.getByTestId("sidebar-project-header")).toHaveCount(projects.length);
     await expect(page.getByTestId("project-row")).toHaveCount(0);
     await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(0);
@@ -131,9 +136,9 @@ test("ui10-sidebar-details", async () => {
     // The whole list: every project's chats mixed, newest activity first (a chat with its card chats
     // at the newest of them), checked against the stored times.
     await expectRecentsNewestFirst(page, dataDir, UI_MS);
-    // Every Recents row's second line is its project (owner ref 2026-12-15: projects mixed).
-    await expect(row(page, running).getByTestId("thread-row-project")).toHaveText(cometName);
-    await expect(row(page, waiting).getByTestId("thread-row-project")).toHaveText(cometName);
+    // Every Recents row names its project on its hover line (projects mixed).
+    await expect(row(page, running)).toHaveAttribute("title", new RegExp(`\n${cometName}$`));
+    await expect(row(page, waiting)).toHaveAttribute("title", new RegExp(`\n${cometName}$`));
     // Chat status as glyphs, with the time on the right and the agent on hover.
     await expect(row(page, running).locator('[data-status-glyph="running"]')).toHaveCount(1);
     await expect(row(page, waiting).locator('[data-status-glyph="needs-you"]')).toHaveCount(1);
@@ -144,14 +149,11 @@ test("ui10-sidebar-details", async () => {
     // An idle chat (a card chat whose run failed shows the failed glyph instead): a hollow dot.
     const idle = page.locator('[data-testid="thread-row"][data-status="idle"]:not([data-parent-id]):has([data-status-glyph="idle"])').first();
     await expect(idle).toBeVisible();
-    await expect(idle.getByTestId("thread-row-project")).toHaveCount(1);
-    // Rows are two lines (title over project), all the same height: equal spacing down the list.
+    // Rows are one roomy line (UI v3: 36 px), all the same height: equal spacing down the list.
     const heights = await page
       .locator('[data-testid="thread-tree"] [data-testid="thread-row"][data-status="idle"][aria-level="1"]')
       .evaluateAll((els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().height)))]);
-    expect(heights).toHaveLength(1);
-    expect(heights[0]).toBeGreaterThanOrEqual(56);
-    expect(heights[0]).toBeLessThanOrEqual(64);
+    expect(heights).toEqual([36]);
     // The summary: the waiting chat, counted; no running count badge.
     await expect(page.getByTestId("sidebar-needs-you")).toHaveAttribute("data-count", "1");
     await expect(page.getByTestId("sidebar-running")).toHaveCount(0);
@@ -194,7 +196,7 @@ test("ui10-sidebar-details", async () => {
     await page.mouse.move(2, 2);
     expect((await rawRpc(page, "SetThreadPinned", { threadId: pinId, pinned: true })).ok, "SetThreadPinned").toBe(true);
     await expect(pinnedSection).toBeVisible({ timeout: UI_MS });
-    await expect(page.getByTestId("sidebar-pinned-header")).toHaveText(/^Pinned\s*1$/);
+    await expect(page.getByTestId("sidebar-pinned-header")).toHaveText(/^Pinned$/);
     await expect(pinnedTree.locator(`[data-testid="thread-row"][data-thread-id="${pinId}"]`)).toHaveAttribute("data-pinned", "true");
     await expect(recentTree.locator(`[data-testid="thread-row"][data-thread-id="${pinId}"]`)).toHaveCount(0);
     // Pinned sits above Recents.
@@ -216,12 +218,12 @@ test("ui10-sidebar-details", async () => {
     await expect(switchPart).toHaveAccessibleName("Switch board");
     const cardWidth = (await boardCard.boundingBox())!.width;
     expect((await openPart.boundingBox())!.width / cardWidth).toBeGreaterThan(0.8);
-    // Hover lights only the part under the pointer; the line between them shows on hover only.
+    // Hover lights only the part under the pointer; the hairline between them always shows.
     const divider = page.getByTestId("sidebar-board-divider");
     const fill = (l: Locator) => l.evaluate((el) => getComputedStyle(el).backgroundColor);
     await page.mouse.move(0, 0);
     const rest = await fill(openPart);
-    await expect.poll(() => divider.evaluate((el) => getComputedStyle(el).opacity)).toBe("0");
+    await expect.poll(() => divider.evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
     await openPart.hover();
     await expect.poll(() => fill(openPart)).not.toBe(rest);
     expect(await fill(switchPart)).toBe(rest);
@@ -267,14 +269,14 @@ test("ui10-sidebar-details", async () => {
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
     await expect(switchPart).toHaveAttribute("aria-expanded", "false");
-    // The Boards menu: one row per project board with its counts, the selected one ticked, then Connect a tracker.
+    // The Boards menu: one row per project board with its counts, the selected one ticked, then New board.
     await switchPart.click();
     const options = page.getByTestId("sidebar-board-option");
     await expect(options).toHaveCount(projects.length, { timeout: UI_MS });
     await expect(page.locator('[data-testid="sidebar-board-option"][aria-checked="true"]')).toHaveCount(1);
     await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`)).toHaveAttribute("aria-checked", "true");
     await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`).getByTestId("sidebar-board-option-meta")).toHaveText(/^(No cards|\d+ cards?( · \d+ in progress)?( · \d+ needs? you)?)$/, { timeout: UI_MS });
-    await expect(page.getByTestId("sidebar-board-connect")).toHaveText("Connect a tracker");
+    await expect(page.getByTestId("sidebar-board-new")).toHaveText("New board");
     await screenshot(page, "ui10-sidebar-details", "boards-menu");
     // Picking a board opens it in the dock, and the card then names it.
     const other = projects.find((id) => id !== comet)!;
@@ -351,8 +353,8 @@ test("ui10-sidebar-keyboard", async () => {
 /*
  * UI v2 audit follow-up (2026-12-14, §3 Sidebar, Sidebar.dc.html), read from computed styles and
  * boxes: the rail's and the panel's top chrome are the card's 48 px top row (the traffic lights
- * and the sidebar toggle in it, owner 2026-12-15); the Board card has 12 px corners and a
- * 10 px gap; New chat and chat rows have 8 px corners; the list starts 20 px below New chat; the
+ * and the sidebar toggle in it, owner 2026-12-15); the Board card has 10 px corners (UI v3);
+ * New chat and chat rows have 8 px corners; the tabs start 14 px below the top rows; the
  * footer buttons and the account button have 9 px corners, the account avatar is 26 px; the rail's
  * Needs you badge is 15 px tall. (A child row's 30 px is checked in subchat-row-under-parent.)
  */
@@ -367,19 +369,18 @@ test("ui10-sidebar-spacing-ui-v2", async () => {
     // Top chrome: the strip above the rail's tiles, and above the panel's inset card.
     expect(await rail.evaluate((el) => Math.round(el.firstElementChild!.getBoundingClientRect().height))).toBe(TOP_ROW_HEIGHT);
     expect(await panel.evaluate((el) => Math.round(el.getBoundingClientRect().top - el.parentElement!.getBoundingClientRect().top))).toBe(TOP_ROW_HEIGHT);
-    // The Board card: 56 px, 12 px corners, 10 px between the fan and the words (in its main part).
+    // The Board card (UI v3): 10 px corners, its name line over its summary 4 px apart.
     const board = page.getByTestId("sidebar-board");
-    expect(Math.round((await box(board)).height)).toBe(56);
-    expect(await style(board, "borderTopLeftRadius")).toBe("12px");
-    expect(await style(page.getByTestId("sidebar-board-open"), "columnGap")).toBe("10px");
+    expect(await style(board, "borderTopLeftRadius")).toBe("10px");
+    expect(await page.getByTestId("sidebar-board-open").evaluate((el) => getComputedStyle(el).rowGap)).toBe("4px");
     // New chat (its frame carries the corners) and the chat rows: 8 px.
     const newChat = page.getByTestId("new-chat");
     expect(await newChat.evaluate((el) => getComputedStyle(el.parentElement!).borderTopLeftRadius)).toBe("8px");
     expect(await style(row(page, waiting), "borderTopLeftRadius")).toBe("8px");
-    // The tabs sit 12 px below New chat, the list 8 px below the tabs.
+    // The tabs sit 14 px below the top rows (nothing pinned), the list 8 px below the tabs.
     const tabs = await box(page.getByTestId("sidebar-tab-recents").locator(".."));
-    const below = tabs.y - (await newChat.evaluate((el) => el.parentElement!.getBoundingClientRect().bottom));
-    expect(Math.round(below)).toBe(12);
+    const below = tabs.y - (await page.getByTestId("sidebar-panel-top").evaluate((el) => el.getBoundingClientRect().bottom));
+    expect(Math.round(below)).toBe(14);
     expect(Math.round((await box(page.getByTestId("sidebar-list"))).y - (tabs.y + tabs.height))).toBe(8);
     // The footer: 9 px corners on the icon buttons and the account button; a 26 px avatar.
     expect(await style(page.getByTestId("sidebar-docs"), "borderTopLeftRadius")).toBe("9px");
@@ -392,7 +393,7 @@ test("ui10-sidebar-spacing-ui-v2", async () => {
     await expect(badge).toHaveText("1", { timeout: UI_MS });
     expect(Math.round((await box(badge)).height)).toBe(15);
     await screenshot(page, "ui10-sidebar-spacing-ui-v2", "sidebar");
-    evidence("ui10-sidebar-spacing-ui-v2", { chrome: TOP_ROW_HEIGHT, boardRadius: 12, rowRadius: 8, listTop: 20, footerRadius: 9, avatar: 26, badge: 15 });
+    evidence("ui10-sidebar-spacing-ui-v2", { chrome: TOP_ROW_HEIGHT, boardRadius: 10, rowRadius: 8, tabsTop: 14, footerRadius: 9, avatar: 26, badge: 15 });
   } finally {
     await stop(page, running);
     await stop(page, waiting);

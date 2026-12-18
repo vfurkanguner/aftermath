@@ -97,18 +97,18 @@ test("ui1-scheduled-global-entry", async () => {
   const t = "ui1-scheduled-global-entry";
   const { page, a, b } = await setup();
 
-  // Scheduled is one entry in the rail (Sidebar rail v2), Usage the 5-hour bar in the panel's
-  // footer (UI v2); nothing per project. From terminal has no entry in the rail or the panel
-  // (owner 2026-12-15): the Home row and ⌘K open it.
-  await expect(page.getByTestId("rail").getByTestId("open-scheduled")).toHaveCount(1);
-  await expect(page.getByTestId("sidebar").getByTestId("open-scheduled")).toHaveCount(0);
+  // Scheduled is one row in the sidebar (UI v3, moved from the rail), Usage the 5-hour bar in the
+  // panel's footer (UI v2); nothing per project. From terminal has no entry in the rail or the
+  // panel (owner 2026-12-15): the Home row and ⌘K open it.
+  const sidebar = page.getByTestId("sidebar");
+  await expect(sidebar.getByTestId("open-scheduled")).toHaveCount(1);
   await expect(page.getByTestId("rail").getByTestId("open-from-terminal")).toHaveCount(0);
   await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(0);
   await expect(page.getByTestId("sidebar-footer").getByTestId("open-usage")).toBeVisible();
   await expect(page.getByTestId("sidebar").locator('[data-testid="scheduled-toggle"], [data-testid="from-terminal-toggle"], [data-testid="scheduled-tasks"]')).toHaveCount(0);
-  await expect(page.getByTestId("scheduled-count")).toHaveCount(0);
+  await expect(sidebar.getByTestId("scheduled-count")).toHaveCount(0);
 
-  await page.getByTestId("open-scheduled").click();
+  await sidebar.getByTestId("open-scheduled").click();
   const panel = page.getByTestId("scheduled-panel");
   await expect(panel.getByTestId("scheduled-empty")).toBeVisible({ timeout: UI_MS });
   await screenshot(page, t, "empty");
@@ -127,7 +127,7 @@ test("ui1-scheduled-global-entry", async () => {
   await expect(groupA.getByTestId("scheduled-row").getByTestId("scheduled-row-when")).toContainText("next in");
 
   // Two tasks with a next run; the by-hand one has none.
-  await expect(page.getByTestId("scheduled-count")).toHaveText("2", { timeout: UI_MS });
+  await expect(sidebar.getByTestId("scheduled-count")).toHaveText("2", { timeout: UI_MS });
   await screenshot(page, t, "grouped");
 
   // A section folds its rows away and opens again.
@@ -142,7 +142,7 @@ test("ui1-scheduled-global-entry", async () => {
   const alpha = groupA.getByTestId("scheduled-row").first();
   await alpha.getByTestId("scheduled-enabled").click();
   await expect(alpha.getByTestId("scheduled-enabled")).toHaveAttribute("aria-checked", "false", { timeout: UI_MS });
-  await expect(page.getByTestId("scheduled-count")).toHaveText("1", { timeout: UI_MS });
+  await expect(sidebar.getByTestId("scheduled-count")).toHaveText("1", { timeout: UI_MS });
   await expect(alpha.getByTestId("scheduled-row-when")).toContainText("off");
   await screenshot(page, t, "switched-off");
 });
