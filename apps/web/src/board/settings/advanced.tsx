@@ -54,6 +54,10 @@ import {
   USE_E2E_SCRIPT_COPY,
   WORKTREE_SETUP_COPY,
   WORKTREE_SETUP_HINT_COPY,
+  WORKTREE_FILES_COPY,
+  WORKTREE_FILES_HINT_COPY,
+  SERVICES_COPY,
+  SERVICES_HINT_COPY,
 } from "@aftermath/contracts";
 import { type ReactNode, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -453,6 +457,10 @@ type TestForm = {
   testTurn: TestTurnMode;
   requireE2e: boolean;
   worktreeSetup: string;
+  /** AFT-596: one path per line. */
+  worktreeFiles: string;
+  /** AFT-596: one service per line. */
+  services: string;
 };
 type TestTextField = Exclude<keyof TestForm, "suiteUnsandboxed" | "testTurn" | "requireE2e">;
 const NUMERIC: ReadonlySet<TestTextField> = new Set(["timeoutMin", "quarantineReleaseAfter", "flakyRepeat", "mainBatchHours"]);
@@ -470,6 +478,8 @@ const testFormOf = (s: TestSettings): TestForm => ({
   testTurn: s.testTurn,
   requireE2e: s.requireE2e ?? false,
   worktreeSetup: s.worktreeSetup,
+  worktreeFiles: s.worktreeFiles ?? "",
+  services: s.services ?? "",
 });
 
 const intIn = (text: string, min: number, max: number): number | null => {
@@ -549,6 +559,8 @@ function TestsGroup({ projectId }: { projectId: string }) {
         testTurn: form.testTurn,
         requireE2e: form.requireE2e,
         worktreeSetup: form.worktreeSetup,
+        worktreeFiles: form.worktreeFiles,
+        services: form.services,
       }),
     );
     setBusy(false);
@@ -578,6 +590,40 @@ function TestsGroup({ projectId }: { projectId: string }) {
     </Row>
   );
   const suggested = settings?.suggestedWorktreeSetup ?? "";
+  const listField = (key: "worktreeFiles" | "services", label: string, hint: string, suggestion: string) => {
+    const id = `test-settings-${key === "worktreeFiles" ? "worktree-files" : "services"}`;
+    return (
+      <BlockRow
+        label={label}
+        htmlFor={id}
+        hint={hint}
+        aside={
+          form !== null && form[key].trim() === "" && suggestion !== "" ? (
+            <button
+              type="button"
+              data-testid={`${id}-suggested`}
+              disabled={busy}
+              onClick={() => set({ [key]: suggestion })}
+              className="min-h-6 text-ui-sm text-text-muted hover:text-text disabled:opacity-50"
+            >
+              {TEST_COPY.useSuggested}
+            </button>
+          ) : undefined
+        }
+      >
+        <Textarea
+          id={id}
+          data-testid={id}
+          value={form?.[key] ?? ""}
+          placeholder={suggestion || undefined}
+          rows={3}
+          disabled={form === null || busy}
+          className="font-mono text-ui-sm md:text-ui-sm"
+          onChange={(e) => set({ [key]: e.target.value })}
+        />
+      </BlockRow>
+    );
+  };
 
   return (
     <Section title={TEST_COPY.title} data-testid="board-test-settings" data-settings-group="tests">
@@ -630,6 +676,9 @@ function TestsGroup({ projectId }: { projectId: string }) {
         ),
         suggested || undefined,
       )}
+      {/* AFT-596: the gitignored files every card worktree gets, and the services checked before tests. */}
+      {listField("worktreeFiles", WORKTREE_FILES_COPY, WORKTREE_FILES_HINT_COPY, settings?.suggestedWorktreeFiles ?? "")}
+      {listField("services", SERVICES_COPY, SERVICES_HINT_COPY, settings?.suggestedServices ?? "")}
       <Row label={TEST_COPY.testRuns} hint={TEST_COPY.testRunsHint}>
         <Stepper
           testId="test-settings-test-runs"

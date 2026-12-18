@@ -89,7 +89,7 @@ export const templateWrite = (
 
 // ---------------------------------------------------------------- what we found
 
-export type SetupRowId = "packageManager" | "workspaces" | "scripts" | "e2e" | "worktreeSetup" | "mergeChecks";
+export type SetupRowId = "packageManager" | "workspaces" | "scripts" | "e2e" | "worktreeSetup" | "worktreeFiles" | "services" | "mergeChecks";
 
 /** Which rows each scan warning belongs to (`project-missing` is the whole scan's). */
 const WARNING_ROWS: Readonly<Record<BoardSetupWarning["code"], ReadonlyArray<SetupRowId>>> = {
@@ -147,11 +147,21 @@ export const effectiveE2e = (s: BoardSetup): string =>
 /** The worktree setup a card runs: the stored one, else the one the project's files suggest. */
 export const effectiveWorktreeSetup = (s: BoardSetup): string => (s.worktreeSetup.current !== "" ? s.worktreeSetup.current : s.worktreeSetup.suggested);
 
+/** AFT-596: the worktree files (or services) the board uses: the stored ones, else the ones the project suggests. */
+export const effectiveEnv = (s: BoardSetup, key: "worktreeFiles" | "services"): string => {
+  const v = s[key];
+  return v === undefined ? "" : v.current !== "" ? v.current : v.suggested;
+};
+
 // ---------------------------------------------------------------- the owner's edits
 
 export type SetupDraft = {
   readonly e2eCommand: string;
   readonly worktreeSetup: string;
+  /** AFT-596: one gitignored path per line. */
+  readonly worktreeFiles: string;
+  /** AFT-596: one service per line. */
+  readonly services: string;
   /** One check per line. */
   readonly checks: string;
   readonly autoMerge: boolean;
@@ -160,6 +170,8 @@ export type SetupDraft = {
 export const setupDraft = (s: BoardSetup): SetupDraft => ({
   e2eCommand: effectiveE2e(s),
   worktreeSetup: effectiveWorktreeSetup(s),
+  worktreeFiles: effectiveEnv(s, "worktreeFiles"),
+  services: effectiveEnv(s, "services"),
   checks: s.mergeChecks.current.map((c) => c.command).join("\n"),
   autoMerge: s.mergeChecks.autoMerge,
 });
@@ -175,6 +187,8 @@ export type ApplyFields = {
   autoMerge?: boolean;
   e2eCommand?: string;
   worktreeSetup?: string;
+  worktreeFiles?: string;
+  services?: string;
 };
 
 /**
@@ -189,6 +203,11 @@ export const applyFields = (s: BoardSetup, d: SetupDraft): ApplyFields => {
   if (e2e !== effectiveE2e(s).trim() || (!storedE2eRuns && e2e !== "")) out.e2eCommand = e2e;
   const setup = d.worktreeSetup.trim();
   if (setup !== s.worktreeSetup.current.trim()) out.worktreeSetup = setup;
+  // AFT-596: written when it differs from what is stored, so a suggestion found is kept.
+  for (const key of ["worktreeFiles", "services"] as const) {
+    const v = d[key].trim();
+    if (s[key] !== undefined && v !== s[key].current.trim()) out[key] = v;
+  }
   const checks = parseChecks(d.checks);
   const now = s.mergeChecks.current.map((c) => c.command);
   if (checks.length !== now.length || checks.some((c, i) => c !== now[i])) out.mergeChecks = [...checks];

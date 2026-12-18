@@ -109,4 +109,19 @@ describe("applyFields", () => {
     });
     expect(parseChecks(" a \n\nb")).toEqual(["a", "b"]);
   });
+
+  // AFT-596: a project like Rovenue: the files and services the scan found are drafted and kept.
+  test("the suggested worktree files and services are written on Create board; stored ones stay", () => {
+    const s = setup({
+      worktreeFiles: { suggested: ".env\napps/ios/Generated", current: "" },
+      services: { suggested: "Postgres 127.0.0.1:5437\nRedis 127.0.0.1:6381", current: "" },
+    });
+    const d = setupDraft(s);
+    expect(d.worktreeFiles).toBe(".env\napps/ios/Generated");
+    expect(applyFields(s, d)).toMatchObject({ worktreeFiles: ".env\napps/ios/Generated", services: "Postgres 127.0.0.1:5437\nRedis 127.0.0.1:6381" });
+    const stored = setup({ worktreeFiles: { suggested: ".env", current: ".env" }, services: { suggested: "", current: "Docker" } });
+    const out = applyFields(stored, setupDraft(stored));
+    expect(out.worktreeFiles).toBeUndefined();
+    expect(out.services).toBeUndefined();
+  });
 });

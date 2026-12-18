@@ -59,6 +59,8 @@ const COPY = {
     scripts: "Scripts",
     e2e: "E2E tests",
     worktreeSetup: "Worktree setup",
+    worktreeFiles: "Worktree files",
+    services: "Services",
     mergeChecks: "Merge checks",
   } satisfies Record<SetupRowId, string>,
   noScripts: "None found",
@@ -67,6 +69,12 @@ const COPY = {
   noE2e: "None: cards skip the suite",
   noSetup: "None",
   setupDetail: "Runs once in each card worktree, before the agent starts",
+  filesDetail: "Gitignored files copied from the checkout into each card worktree and the merge tree",
+  noFiles: "None",
+  filesHint: "One path per line (.env, apps/ios/Generated)",
+  servicesDetail: "Checked before each Test run and merge check; a card waits while one is down",
+  noServices: "None",
+  servicesHint: "One per line: Postgres 127.0.0.1:5437, or Docker",
   noChecks: "None: cards merge unchecked",
   autoMerge: "Merge automatically",
   autoMergeOff: "A Merge button on each card",
@@ -502,6 +510,58 @@ function Found({
       >
         {draft.worktreeSetup.trim() === "" ? <span className="text-s3-muted">{COPY.noSetup}</span> : <Code>{draft.worktreeSetup}</Code>}
       </Row>
+      {setup.worktreeFiles === undefined ? null : (
+        <Row
+          id="worktreeFiles"
+          detail={COPY.filesDetail}
+          editing={editing === "worktreeFiles"}
+          disabled={disabled}
+          onToggle={() => toggle("worktreeFiles")}
+          editor={
+            <Textarea
+              data-testid="board-setup-files-input"
+              autoFocus
+              rows={Math.max(3, draft.worktreeFiles.split("\n").length + 1)}
+              className="font-mono text-ui-sm"
+              value={draft.worktreeFiles}
+              placeholder={setup.worktreeFiles.suggested || COPY.filesHint}
+              onChange={(e) => onDraft({ worktreeFiles: e.target.value })}
+            />
+          }
+        >
+          {draft.worktreeFiles.trim() === "" ? (
+            <span className="text-s3-muted">{COPY.noFiles}</span>
+          ) : (
+            <Code>{draft.worktreeFiles.trim().split("\n").join(", ")}</Code>
+          )}
+        </Row>
+      )}
+      {setup.services === undefined ? null : (
+        <Row
+          id="services"
+          detail={COPY.servicesDetail}
+          editing={editing === "services"}
+          disabled={disabled}
+          onToggle={() => toggle("services")}
+          editor={
+            <Textarea
+              data-testid="board-setup-services-input"
+              autoFocus
+              rows={Math.max(3, draft.services.split("\n").length + 1)}
+              className="font-mono text-ui-sm"
+              value={draft.services}
+              placeholder={setup.services.suggested || COPY.servicesHint}
+              onChange={(e) => onDraft({ services: e.target.value })}
+            />
+          }
+        >
+          {draft.services.trim() === "" ? (
+            <span className="text-s3-muted">{COPY.noServices}</span>
+          ) : (
+            <Code>{draft.services.trim().split("\n").join(", ")}</Code>
+          )}
+        </Row>
+      )}
       <Row
         id="mergeChecks"
         warning={warnings.mergeChecks}

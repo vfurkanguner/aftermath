@@ -367,6 +367,7 @@ const RUN_WAITING_COPY: Readonly<Record<NonNullable<BoardCard["waitingFor"]>, st
   "thread-busy": "its run waits for its chat's turn to end",
   "card-moved": "its run waits for its card to be back in its column",
   dispatcher: "its run waits for the next dispatch",
+  service: "its Test run waits for a service its tests need",
 };
 
 /**

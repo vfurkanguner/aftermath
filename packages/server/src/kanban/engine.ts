@@ -707,6 +707,8 @@ export interface KanbanEngineOptions {
   readonly watchdogIdleMs?: number | undefined;
   /** E2E only (`ServerConfig.testSuiteIdleMs`): replaces the suite runner's silence limit (harness 2026-12-13). */
   readonly suiteIdleMs?: number | undefined;
+  /** TEST only (AFT-596): replaces how often a Test run held for a service checks again (`SERVICE_RECHECK_MS`). */
+  readonly serviceRecheckMs?: number | undefined;
   /**
    * Tests only: replace `PRECHECK_TURN_MARGIN_MS` and `PRECHECK_MIN_RUN_MS` (a pre-review run's
    * margin before its turn's limit, and the least time it needs) (harness 2026-12-14).
@@ -2971,6 +2973,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * again, which checks again. The card says which service is down (`waitingFor: "service"`), and
      * its activity says so once per hold.
      */
+    const serviceRecheckMs = opts.serviceRecheckMs ?? SERVICE_RECHECK_MS;
     const holdForServices = (run: LiveRun, reason: string) =>
       Effect.gen(function* () {
         const held = yield* withProject(
@@ -2978,7 +2981,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           Effect.gen(function* () {
             if (!stillStarting(run)) return false;
             run.phase = "queued";
-            run.notBeforeMs = Date.now() + SERVICE_RECHECK_MS;
+            run.notBeforeMs = Date.now() + serviceRecheckMs;
             releaseTest(run);
             yield* logRun(run.id, "queued:service");
             return true;
@@ -2989,7 +2992,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         run.serviceDown = reason;
         if (first) yield* CardActivity.add(run.cardId, servicesHeldLine(reason)).pipe(withDb, Effect.ignore);
         yield* changed(run.projectId);
-        yield* Effect.sleep(Duration.millis(SERVICE_RECHECK_MS + TIMER_MARGIN_MS)).pipe(
+        yield* Effect.sleep(Duration.millis(serviceRecheckMs + TIMER_MARGIN_MS)).pipe(
           Effect.andThen(changed(run.projectId)),
           Effect.andThen(promote),
           Effect.forkIn(scope),
