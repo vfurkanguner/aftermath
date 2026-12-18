@@ -273,8 +273,8 @@ test("ui10-sidebar-details", async () => {
     await switchPart.click();
     const options = page.getByTestId("sidebar-board-option");
     await expect(options).toHaveCount(projects.length, { timeout: UI_MS });
-    await expect(page.locator('[data-testid="sidebar-board-option"][aria-checked="true"]')).toHaveCount(1);
-    await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`)).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator('[data-testid="sidebar-board-option"][data-checked="true"]')).toHaveCount(1);
+    await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`)).toHaveAttribute("data-checked", "true");
     await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`).getByTestId("sidebar-board-option-meta")).toHaveText(/^(No cards|\d+ cards?( · \d+ in progress)?( · \d+ needs? you)?)$/, { timeout: UI_MS });
     await expect(page.getByTestId("sidebar-board-new")).toHaveText("New board");
     await screenshot(page, "ui10-sidebar-details", "boards-menu");
@@ -288,8 +288,8 @@ test("ui10-sidebar-details", async () => {
     const otherName = (await page.locator(`[data-testid="sidebar-project"][data-project-id="${other}"]`).getAttribute("data-project-name"))!;
     await expect(page.getByTestId("sidebar-board-name")).toHaveText(otherName);
     await switchPart.click();
-    await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${other}"]`)).toHaveAttribute("aria-checked", "true", { timeout: UI_MS });
-    await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`)).toHaveAttribute("aria-checked", "false");
+    await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${other}"]`)).toHaveAttribute("data-checked", "true", { timeout: UI_MS });
+    await expect(page.locator(`[data-testid="sidebar-board-option"][data-project-id="${comet}"]`)).toHaveAttribute("data-checked", "false");
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("sidebar-boards-menu")).toHaveCount(0);
     // The chat menu leads with Open / Open in a split.

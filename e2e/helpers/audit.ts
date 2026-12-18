@@ -123,8 +123,8 @@ async function openDemoBoard(ctx: AuditContext): Promise<Locator> {
   // The project's rail tile, then the Board card and its Boards menu's row, by their event handlers:
   // after the terminal screen the pointer click on the sidebar timed out at every viewport (seen
   // 2026-12-07, `reach-failed board-busy`), and the screen under test is the board, not the way to
-  // it. The card's caret opens its menu on pointerdown (Radix), its row picks on click.
-  await page.getByTestId("sidebar-board-switch").first().dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
+  // it. The card's caret opens its picker on click (a Radix popover), its row picks on click.
+  await page.getByTestId("sidebar-board-switch").first().dispatchEvent("click");
   await page.locator(`[data-testid="sidebar-board-option"][data-project-id="${seed.boardProjectId}"]`).first().dispatchEvent("click");
   await expect(board).toBeVisible({ timeout: UI_MS });
   return board;
@@ -609,19 +609,19 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
             await expect(page.getByTestId("sidebar-board")).toBeVisible({ timeout: UI_MS });
           }
           if (view === "boards") {
-            await page.getByTestId("sidebar-board-switch").first().dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
+            await page.getByTestId("sidebar-board-switch").first().dispatchEvent("click");
             await expect(page.getByTestId("sidebar-board-option").first()).toBeVisible({ timeout: UI_MS });
             await expect(page.getByTestId("sidebar-board-new")).toBeVisible();
           }
         },
         leave: async ({ page }) => {
           // The Boards menu closes first (Escape), so the next screen starts with none open. Opened by a
-          // dispatched pointerdown, the menu may not hold the focus: the card's caret toggle closes it then.
+          // dispatched click, the picker may not hold the focus: the card's caret toggle closes it then.
           const menu = page.getByTestId("sidebar-boards-menu");
           if (await menu.isVisible().catch(() => false)) {
             await page.keyboard.press("Escape");
             if (await menu.isVisible().catch(() => false)) {
-              await page.getByTestId("sidebar-board-switch").first().dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
+              await page.getByTestId("sidebar-board-switch").first().dispatchEvent("click");
             }
           }
           await expect(menu).toHaveCount(0, { timeout: UI_MS });

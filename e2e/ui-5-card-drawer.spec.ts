@@ -305,7 +305,7 @@ const detailValues = (drawer: Locator) =>
       const clipped = boxes.some((b) => b.scrollWidth > b.clientWidth + 1);
       const title = trigger.closest<HTMLElement>("[title]")?.getAttribute("title") ?? null;
       // The value alone (the account's avatar initial is not part of it).
-      const value = trigger.querySelector<HTMLElement>('[data-slot="select-value"]') ?? trigger;
+      const value = trigger.querySelector<HTMLElement>('[data-slot="select-value"], [data-slot="combobox-value"]') ?? trigger;
       return { id, text: (value.textContent ?? "").trim(), clipped, title };
     });
   });
@@ -326,7 +326,7 @@ test("drawer-details-values-read-in-full-and-long-ones-truncate-with-a-tooltip",
   await expect(drawer.getByTestId("drawer-agent")).toHaveText("Claude");
   await expect(drawer.getByTestId("drawer-model")).toHaveText("Default");
   // The account's avatar initials sit beside its name: the name itself, in full.
-  await expect(drawer.getByTestId("card-account").locator('[data-slot="select-value"]')).toHaveText("Claude (default)");
+  await expect(drawer.getByTestId("card-account").locator('[data-slot="select-value"], [data-slot="combobox-value"]')).toHaveText("Claude (default)");
 
   // 2026-12-15 (owner): "Cla…", "Def…", "Muhas…", "Hig", "Featur" at the default width. Every
   // value reads in full, in every theme, and each picker's tooltip names it.

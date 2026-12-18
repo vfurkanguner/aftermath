@@ -12,6 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Combobox } from "@/components/ui/combobox";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SourceFan } from "@/components/source-logos";
@@ -287,21 +288,18 @@ function WorkspaceHeaderView({
               </DropdownMenuItem>
             );
           })}
-          <DropdownMenuSeparator className="mx-1.5 my-1 bg-sidebar-line" />
+          <DropdownMenuSeparator />
           {current.organization ? (
             <>
-              <DropdownMenuItem data-testid="sidebar-workspace-invite" onSelect={() => openSettingsTab("org")} className="h-8 gap-2 rounded-lg px-2 py-0">
-                <Icon name="accounts" size="sm" className="text-text-muted" />
+              <DropdownMenuItem data-testid="sidebar-workspace-invite" icon="accounts" onSelect={() => openSettingsTab("org")}>
                 Invite people
               </DropdownMenuItem>
-              <DropdownMenuItem data-testid="sidebar-workspace-settings" onSelect={() => openSettingsTab("org")} className="h-8 gap-2 rounded-lg px-2 py-0">
-                <Icon name="settings" size="sm" className="text-text-muted" />
+              <DropdownMenuItem data-testid="sidebar-workspace-settings" icon="settings" onSelect={() => openSettingsTab("org")}>
                 Organization settings
               </DropdownMenuItem>
             </>
           ) : null}
-          <DropdownMenuItem data-testid="sidebar-create-organization" onSelect={() => setCreating(true)} className="h-8 gap-2 rounded-lg px-2 py-0">
-            <Icon name="organization" size="sm" className="text-text-muted" />
+          <DropdownMenuItem data-testid="sidebar-create-organization" icon="organization" onSelect={() => setCreating(true)}>
             Create an organization
           </DropdownMenuItem>
         </DropdownMenuContent>
@@ -443,6 +441,10 @@ export const openCardBoard = (projectId: string): void => {
   openBoard(projectId);
 };
 
+/** The Boards picker's archived rows: their value and section. */
+const ARCHIVED_PREFIX = "archived:";
+const ARCHIVED_GROUP = "Archived";
+
 /** The Board card's two buttons, named for what they do. */
 export const boardCardNames = (boardName: string) =>
   ({ open: `Open ${boardName} board`, openTip: "Open board", switch: "Switch board" }) as const;
@@ -513,11 +515,23 @@ export function BoardCard({
         <TooltipContent side="bottom">{names.openTip}</TooltipContent>
       </Tooltip>
       <span aria-hidden data-testid="sidebar-board-divider" className="my-2.5 w-px shrink-0 bg-sidebar-line" />
-      {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
-      <DropdownMenu modal={false}>
-        <Tooltip disableHoverableContent>
-          <TooltipTrigger asChild>
-            <DropdownMenuTrigger asChild>
+      {/* The Boards picker: a searchable list, as wide as the whole card, its right edge on the caret's. */}
+      <Tooltip disableHoverableContent>
+        <Combobox
+          aria-label="Boards"
+          align="end"
+          sideOffset={4}
+          contentTestId="sidebar-boards-menu"
+          contentClassName="w-(--board-card-width) min-w-(--board-card-width)"
+          searchPlaceholder="Find a board…"
+          emptyText="No boards match"
+          value={selected.project.id}
+          onValueChange={(v) => {
+            if (v.startsWith(ARCHIVED_PREFIX)) void setBoardArchived(v.slice(ARCHIVED_PREFIX.length), false);
+            else openBoard(v);
+          }}
+          trigger={
+            <TooltipTrigger asChild>
               <button
                 type="button"
                 data-testid="sidebar-board-switch"
@@ -526,69 +540,32 @@ export function BoardCard({
               >
                 <Icon name="chevronUpDown" size="sm" className="shrink-0" />
               </button>
-            </DropdownMenuTrigger>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{names.switch}</TooltipContent>
-        </Tooltip>
-        {/* As wide as the whole card (--board-card-width), its right edge on the caret's. */}
-        <DropdownMenuContent
-          data-testid="sidebar-boards-menu"
-          aria-label="Boards"
-          align="end"
-          sideOffset={4}
-          className="flex w-(--board-card-width) flex-col gap-px rounded-xl border-sidebar-line bg-surface p-1 shadow-board-menu"
-        >
-          {rows.map((row) => (
-            <DropdownMenuItem
-              key={row.projectId}
-              role="menuitemradio"
-              aria-checked={row.checked}
-              data-testid="sidebar-board-option"
-              data-project-id={row.projectId}
-              data-checked={row.checked ? "true" : "false"}
-              onSelect={() => openBoard(row.projectId)}
-              className="items-start gap-2.5 rounded-lg px-2 py-1.5 text-text"
-            >
-              <BoardMark icon={iconOf.get(row.projectId)} testId="sidebar-board-option-mark" />
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span title={row.name} className="truncate text-ui-base">
-                  {row.name}
-                </span>
-                <BoardRowCounts projectId={row.projectId} threads={threadsOf.get(row.projectId) ?? []} />
-              </span>
-              <Icon name="check" size="auto" className={cn("mt-1 size-3 shrink-0 text-text", !row.checked && "opacity-0")} />
-            </DropdownMenuItem>
-          ))}
-          {archived.length === 0 ? null : (
-            <>
-              <DropdownMenuSeparator className="mx-1.5 my-1 bg-sidebar-line" />
-              <DropdownMenuLabel data-testid="sidebar-boards-archived" className="px-2 py-1 text-ui-sm font-normal text-text-muted">
-                Archived
-              </DropdownMenuLabel>
-              {archived.map(({ project }) => (
-                <DropdownMenuItem
-                  key={project.id}
-                  data-testid="sidebar-board-archived"
-                  data-project-id={project.id}
-                  onSelect={() => void setBoardArchived(project.id, false)}
-                  className="h-8 gap-2.5 rounded-lg px-2 py-0 text-text-muted"
-                >
-                  <BoardMark icon={project.icon} />
-                  <span title={project.name} className="min-w-0 flex-1 truncate text-ui-base">
-                    {project.name}
-                  </span>
-                  <span className="text-ui-sm">Restore</span>
-                </DropdownMenuItem>
-              ))}
-            </>
-          )}
-          <DropdownMenuSeparator className="mx-1.5 my-1 bg-sidebar-line" />
-          <DropdownMenuItem data-testid="sidebar-board-new" onSelect={openNewBoardSheet} className="h-8 gap-2 rounded-lg px-2 py-0 text-text">
-            <RowIcon name="add" />
-            New board
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+            </TooltipTrigger>
+          }
+          groups={{ [ARCHIVED_GROUP]: { testId: "sidebar-boards-archived" } }}
+          options={[
+            ...rows.map((row) => ({
+              value: row.projectId,
+              label: row.name,
+              icon: <BoardMark icon={iconOf.get(row.projectId)} testId="sidebar-board-option-mark" />,
+              description: <BoardRowCounts projectId={row.projectId} threads={threadsOf.get(row.projectId) ?? []} />,
+              testId: "sidebar-board-option",
+              data: { "data-project-id": row.projectId, "data-checked": row.checked ? "true" : "false" },
+            })),
+            ...archived.map(({ project }) => ({
+              value: `${ARCHIVED_PREFIX}${project.id}`,
+              label: project.name,
+              icon: <BoardMark icon={project.icon} />,
+              meta: "Restore",
+              group: ARCHIVED_GROUP,
+              testId: "sidebar-board-archived",
+              data: { "data-project-id": project.id },
+            })),
+          ]}
+          actions={[{ id: "new", label: "New board", icon: "add", onSelect: openNewBoardSheet, testId: "sidebar-board-new" }]}
+        />
+        <TooltipContent side="bottom">{names.switch}</TooltipContent>
+      </Tooltip>
     </div>
   );
 }
