@@ -24,6 +24,7 @@ import * as Threads from "../db/threads.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { agentToolsLayer, NOTHING_PAUSED, ownerResumeLine, ownerResumeNowLine, resumeBusyCopy } from "./agent-tools.js";
 import { boardServiceLayer } from "./board-service.js";
+import { boardSetupAgentLayer } from "./board-setup-agent-service.js";
 import { KanbanEngine } from "./engine.js";
 import { goalPlannerLayer } from "./goal-planner.js";
 
@@ -147,6 +148,7 @@ const harness = <A>(body: (h: Harness) => Effect.Effect<A, unknown, SqlClient.Sq
       yield* Layer.build(
         agentToolsLayer.pipe(
           Layer.provideMerge(goalPlannerLayer),
+          Layer.provideMerge(boardSetupAgentLayer),
           Layer.provideMerge(boardServiceLayer()),
           Layer.provideMerge(deps),
           Layer.provide(Layer.succeedContext(db)),
