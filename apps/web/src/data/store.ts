@@ -114,6 +114,10 @@ const findThread = (workspace: Workspace, threadId: string): Thread | undefined 
 export const getThreadMeta = (threadId: string): Thread | undefined =>
   state.workspace === null ? undefined : findThread(state.workspace, threadId);
 
+/** The workspace's record of a project, outside React (undefined when unknown). */
+export const getProjectMeta = (projectId: string): Project | undefined =>
+  state.workspace?.projects.find((e) => e.project.id === projectId)?.project;
+
 /** Whether the workspace has this project right now, outside React (false before it loads). */
 export const hasProject = (projectId: string): boolean =>
   state.workspace !== null && state.workspace.projects.some((e) => e.project.id === projectId);

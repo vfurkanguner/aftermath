@@ -22,6 +22,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpat
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { closeBoardSettings, commitField, openBoardSettings } from "./helpers/board-settings";
 import { boardSnapshot, card, cardDetail, column, dragCard, drawerTab, git, makeBoardRepo, rpcCard, rpcDetailed, rpcMove } from "./helpers/board";
 import { pipelineDetail } from "./helpers/pipeline";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, sleep, UI_MS, waitColumn } from "./helpers/phase13";
@@ -1108,9 +1109,9 @@ function makePnpmRepo(): string {
 test("merge-queue-board-settings-project-profile-and-its-default-checks", async () => {
   test.setTimeout(120_000);
   const e = await setupP13(tr, {}, makePnpmRepo);
+  // Board settings › Advanced › Before merging › Project profile (2026-12-19): each pick saves at once.
   const open = async () => {
-    await e.page.getByTestId("board-menu").click();
-    await e.page.getByTestId("board-merge-settings-open").click();
+    await openBoardSettings(e.page, "advanced", { more: "merge-settings-more" });
     await expect(e.page.getByTestId("board-merge-settings")).toBeVisible({ timeout: UI_MS });
     await expect(e.page.getByTestId("merge-settings-profile")).toBeVisible({ timeout: UI_MS });
   };
@@ -1129,10 +1130,10 @@ test("merge-queue-board-settings-project-profile-and-its-default-checks", async 
   expect(await checks.inputValue()).not.toMatch(/npx/);
   await screenshot(e.page, "merge-queue-board-settings-project-profile-and-its-default-checks", "detected");
 
-  // Edited: npm. Saved, it is the profile in use; Reset to default gives its checks.
+  // Edited: npm, saved at once; it is the profile in use, and the default checks follow it.
   await pm.selectOption("npm");
-  await e.page.getByTestId("merge-settings-save").click();
-  await expect(e.page.getByTestId("board-merge-settings")).toBeHidden({ timeout: UI_MS });
+  await expect(source).toHaveText("(Edited)", { timeout: UI_MS });
+  await closeBoardSettings(e.page);
   const edited = await rpcDetailed(e.page, "GetMergeSettings", { projectId: e.projectId });
   const view = (r: typeof edited) => {
     if (!r.ok) return r.tag;
@@ -1143,16 +1144,16 @@ test("merge-queue-board-settings-project-profile-and-its-default-checks", async 
   await open();
   await expect(source).toHaveText("(Edited)");
   await expect(pm).toHaveValue("npm");
-  await e.page.getByTestId("merge-settings-reset").click();
+  // The checks are the defaults (nothing of the owner's stored): no Reset.
   await expect(checks).toHaveValue("npm run typecheck\nnpm run test");
+  await expect(e.page.getByTestId("merge-settings-reset")).toHaveCount(0);
   await screenshot(e.page, "merge-queue-board-settings-project-profile-and-its-default-checks", "edited");
 
-  // Use detected: back to pnpm, the edit forgotten on Save.
+  // Use detected: back to pnpm, the edit forgotten at once.
   await e.page.getByTestId("merge-settings-profile-detected").click();
-  await expect(pm).toHaveValue("pnpm");
+  await expect(pm).toHaveValue("pnpm", { timeout: UI_MS });
   await expect(source).toHaveText("(Detected)");
-  await e.page.getByTestId("merge-settings-save").click();
-  await expect(e.page.getByTestId("board-merge-settings")).toBeHidden({ timeout: UI_MS });
+  await closeBoardSettings(e.page);
   const back = await rpcDetailed(e.page, "GetMergeSettings", { projectId: e.projectId });
   expect(view(back)).toEqual({ defaultChecks: ["pnpm run typecheck", "pnpm run test"], edited: false, pm: "pnpm", detected: "pnpm" });
 
@@ -1178,8 +1179,7 @@ test("merge-queue-board-settings-project-profile-and-its-default-checks", async 
 test("merge-queue-board-settings-shows-the-pinned-package-manager", async () => {
   test.setTimeout(120_000);
   const e = await setupP13(tr, {}, makePinnedPnpmRepo);
-  await e.page.getByTestId("board-menu").click();
-  await e.page.getByTestId("board-merge-settings-open").click();
+  await openBoardSettings(e.page, "advanced", { more: "merge-settings-more" });
   await expect(e.page.getByTestId("board-merge-settings")).toBeVisible({ timeout: UI_MS });
   await expect(e.page.getByTestId("merge-settings-profile")).toBeVisible({ timeout: UI_MS });
   const line = e.page.getByTestId("merge-settings-pinned-manager");
@@ -1209,8 +1209,7 @@ test("merge-queue-board-settings-shows-the-pinned-package-manager", async () => 
 test("merge-queue-board-settings-unpinned-project-runs-the-path-manager", async () => {
   test.setTimeout(120_000);
   const e = await setupP13(tr, {}, makePnpmRepo);
-  await e.page.getByTestId("board-menu").click();
-  await e.page.getByTestId("board-merge-settings-open").click();
+  await openBoardSettings(e.page, "advanced", { more: "merge-settings-more" });
   await expect(e.page.getByTestId("board-merge-settings")).toBeVisible({ timeout: UI_MS });
   const line = e.page.getByTestId("merge-settings-pinned-manager");
   await expect(line).toHaveText("No packageManager field: installs run the package manager on PATH.", { timeout: UI_MS });
@@ -1225,9 +1224,8 @@ test("merge-queue-board-settings-merge-button-and-pause", async () => {
   const e = await setupP13(tr);
 
   // The Merge settings: auto merge on and the default checks, until changed here.
-  // UI 7: the board's settings are in the toolbar's `…` menu.
-  await e.page.getByTestId("board-menu").click();
-  await e.page.getByTestId("board-merge-settings-open").click();
+  // Board settings › Advanced › Before merging (the board's `…` menu is gone, 2026-12-19).
+  await openBoardSettings(e.page, "advanced");
   const dialog = e.page.getByTestId("board-merge-settings");
   await expect(dialog).toBeVisible({ timeout: UI_MS });
   const auto = e.page.getByTestId("merge-settings-auto");
@@ -1237,8 +1235,15 @@ test("merge-queue-board-settings-merge-button-and-pause", async () => {
   await expect(checks).toHaveValue("");
   await auto.uncheck();
   await checks.fill("  make check  \n\nnpm test\n");
+  await commitField(checks);
+  await expect
+    .poll(async () => {
+      const r = await rpcDetailed(e.page, "GetMergeSettings", { projectId: e.projectId });
+      return r.ok ? (r.value as { checks: string[] }).checks : null;
+    }, { timeout: UI_MS })
+    .toEqual(["make check", "npm test"]);
   await screenshot(e.page, "merge-queue-board-settings-merge-button-and-pause", "settings");
-  await e.page.getByTestId("merge-settings-save").click();
+  await closeBoardSettings(e.page);
   await expect(dialog).toBeHidden({ timeout: UI_MS });
   const stored = await rpcDetailed(e.page, "GetMergeSettings", { projectId: e.projectId });
   expect(stored.ok ? { auto: (stored.value as { auto: boolean }).auto, checks: (stored.value as { checks: string[] }).checks } : stored.tag).toEqual({
