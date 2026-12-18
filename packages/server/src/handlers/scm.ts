@@ -26,6 +26,7 @@ import { projectGitDir, workdirGitCheck } from "../git/project-git-dir.js";
 import { layoutLanes } from "../git/scm/graph-lanes.js";
 import * as Pr from "../git/scm/pr.js";
 import * as Scm from "../git/scm/scm-service.js";
+import { worktreeList } from "../git/scm/worktree-list.js";
 import { NO_MOVE_LOG, type RefMoveLog } from "../git/sync.js";
 import { projectReadContext } from "../git/worktree.js";
 import { callerOf, KanbanEngine, type KanbanEngineShape } from "../kanban/engine.js";
@@ -360,6 +361,38 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             );
             return { items: [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), unavailable };
           }).pipe(dbBoundary("ScmPrList")),
+
+        // UI v3 Issues: as `ScmPrList`, everyone's issues; one project's when `projectId` is given.
+        ScmIssueList: ({ state, projectId }) =>
+          Effect.gen(function* () {
+            const all = yield* Projects.list().pipe(withSql);
+            const projects = projectId === undefined ? all : all.filter((p) => p.id === projectId);
+            if (projectId !== undefined && projects.length === 0) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
+            const results = yield* Effect.forEach(
+              projects,
+              (project) =>
+                Effect.gen(function* () {
+                  const r = yield* resolve(project.id, { kind: "project" }).pipe(Effect.option);
+                  // A project that is not a git checkout has no issues to list.
+                  if (Option.isNone(r) || r.value.kind !== "ok") return null;
+                  return { project, listed: yield* Pr.issueList(r.value.repo, project, state) };
+                }),
+              { concurrency: 4 },
+            );
+            const items = results.flatMap((x) => (x !== null && "items" in x.listed ? x.listed.items : []));
+            const unavailable = results.flatMap((x) =>
+              x !== null && "hint" in x.listed ? [{ projectId: x.project.id, projectName: x.project.name, hint: x.listed.hint }] : [],
+            );
+            return { items: [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), unavailable };
+          }).pipe(dbBoundary("ScmIssueList")),
+
+        // UI v3 Worktrees: the project repository's git worktrees, linked to their cards and chats.
+        ScmWorktreeList: ({ projectId, dirty }) =>
+          Effect.gen(function* () {
+            const r = yield* repoFor(projectId, { kind: "project" });
+            const rows = yield* Worktrees.listNotRemoved(projectId).pipe(withSql);
+            return yield* worktreeList(r.repo, rows, { dirty: dirty === true });
+          }).pipe(dbBoundary("ScmWorktreeList")),
 
         ScmPrDraft: ({ projectId }) =>
           repoFor(projectId, { kind: "project" }).pipe(Effect.flatMap((r) => Pr.prDraft(r.repo)), dbBoundary("ScmPrDraft")),

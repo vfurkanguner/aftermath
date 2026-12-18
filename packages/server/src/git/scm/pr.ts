@@ -1,9 +1,21 @@
-import { SCM_MESSAGE_MAX, SCM_PR_LIST_LIMIT, type ScmPr, type ScmPrListItem, type ScmPrListState, ScmRefused } from "@aftermath/contracts";
+import {
+  SCM_ISSUE_LIST_LIMIT,
+  SCM_MESSAGE_MAX,
+  SCM_PR_LIST_LIMIT,
+  type ScmIssueListItem,
+  type ScmIssueListState,
+  type ScmPr,
+  type ScmPrListItem,
+  type ScmPrListState,
+  ScmRefused,
+} from "@aftermath/contracts";
 import { Effect } from "effect";
 import {
   CHECKS_PENDING_EXIT,
   checksFrom,
+  ISSUE_LIST_FIELDS,
   isNoPr,
+  parseIssueList,
   parsePrList,
   parsePrView,
   PR_CHECK_FIELDS,
@@ -110,6 +122,23 @@ export const prList = (
     return yield* Effect.try({ try: () => parsePrList(r.stdout, project, agentBranches), catch: () => null }).pipe(
       // `gh pr list --state closed` answers CLOSED and MERGED alike; merged ones have their own tab.
       Effect.map((items) => ({ items: state === "closed" ? items.filter((i) => i.prState === "CLOSED") : items })),
+      Effect.catch(() => Effect.succeed({ hint: "gh answered something unreadable" })),
+    );
+  });
+
+/**
+ * UI v3 Issues: the issues of one project's repository in `state`, everyone's (`gh issue list`).
+ * Never fails: a `gh` that cannot answer is the project's hint (as `prList`).
+ */
+export const issueList = (
+  repo: ScmRepo,
+  project: { readonly id: string; readonly name: string },
+  state: ScmIssueListState,
+): Effect.Effect<{ readonly items: readonly ScmIssueListItem[] } | { readonly hint: string }> =>
+  Effect.gen(function* () {
+    const r = yield* runGh(repo.dir, ["issue", "list", "--state", state, "--limit", String(SCM_ISSUE_LIST_LIMIT), "--json", ISSUE_LIST_FIELDS]);
+    if (!r.ok) return { hint: unavailable(r).hint };
+    return yield* Effect.try({ try: () => ({ items: parseIssueList(r.stdout, project) }), catch: () => null }).pipe(
       Effect.catch(() => Effect.succeed({ hint: "gh answered something unreadable" })),
     );
   });

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { access, constants } from "node:fs/promises";
 import { join } from "node:path";
-import type { ScmPr, ScmPrCheck, ScmPrListItem } from "@aftermath/contracts";
+import type { ScmIssueListItem, ScmPr, ScmPrCheck, ScmPrListItem } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { childPathDirs } from "../login-path.js";
 import { killGroup } from "./remote.js";
@@ -218,6 +218,30 @@ export const parsePrList = (
       byAgent: agentBranches.has(head),
     };
   });
+};
+
+export const ISSUE_LIST_FIELDS = "number,url,title,state,author,assignees,labels,updatedAt,createdAt";
+
+const logins = (v: unknown): string[] =>
+  Array.isArray(v) ? v.map((x) => str((x as Record<string, unknown> | null)?.login)).filter((l) => l !== "") : [];
+
+/** `gh issue list --json ISSUE_LIST_FIELDS` (pure). */
+export const parseIssueList = (text: string, project: { readonly id: string; readonly name: string }): ScmIssueListItem[] => {
+  const j = JSON.parse(text) as unknown;
+  if (!Array.isArray(j)) return [];
+  return (j as Array<Record<string, unknown>>).map((i) => ({
+    projectId: project.id,
+    projectName: project.name,
+    number: count(i.number),
+    url: str(i.url),
+    title: str(i.title),
+    issueState: str(i.state),
+    author: str((i.author as Record<string, unknown> | null | undefined)?.login),
+    assignees: logins(i.assignees),
+    labels: Array.isArray(i.labels) ? i.labels.map((l) => str((l as Record<string, unknown> | null)?.name)).filter((n) => n !== "") : [],
+    updatedAt: str(i.updatedAt),
+    createdAt: str(i.createdAt),
+  }));
 };
 
 export const PR_VIEW_FIELDS ="number,url,state,title,isDraft,reviewDecision,mergeable,mergeStateStatus,headRefOid,baseRefName";
