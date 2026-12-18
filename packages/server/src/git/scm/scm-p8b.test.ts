@@ -93,11 +93,14 @@ test("isIdleWorktree / keptReason: only a clean, unowned, unlocked, old worktree
     threadId: null,
     dirty: false,
     lastUsedAt: old,
+    branch: "old",
+    detached: false,
   } as const;
   expect(isIdleWorktree(idle, now)).toBe(true);
   expect(keptReason(idle, now)).toBeNull();
   expect(keptReason({ ...idle, isMain: true }, now)).toBe("the main checkout");
   expect(keptReason({ ...idle, locked: true }, now)).toBe("locked");
+  expect(keptReason({ ...idle, detached: true, branch: null }, now)).toBe("detached HEAD");
   expect(keptReason({ ...idle, prunable: true }, now)).toBe("its folder is missing");
   expect(keptReason({ ...idle, origin: "card", cardId: "c" }, now)).toBe(
     "belongs to a card or chat",

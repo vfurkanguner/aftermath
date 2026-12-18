@@ -149,8 +149,10 @@ export const branchDetails = (repo: ScmRepo): Effect.Effect<ScmBranchDetails, Sc
       },
     ).pipe(Effect.mapError(scmToRefused(repo, "git could not list branches")));
     const all = parseBranchRefs(out);
-    const refs = all.slice(0, SCM_BRANCH_DETAIL_MAX);
     const base = yield* baseRef(repo);
+    // The current branch and the base are always listed, whatever the cap leaves out.
+    const pinned = all.filter((b) => b.current || b.ref === base);
+    const refs = [...pinned, ...all.filter((b) => !pinned.includes(b)).slice(0, Math.max(0, SCM_BRANCH_DETAIL_MAX - pinned.length))];
     const branches = yield* Effect.forEach(
       refs,
       ({ ref, ...b }) =>

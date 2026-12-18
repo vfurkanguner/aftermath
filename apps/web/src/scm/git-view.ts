@@ -80,4 +80,4 @@ export const idleWorktrees = (list: ReadonlyArray<ScmWorktree>): ScmWorktree[] =
 
 /** "Prune 2 idle worktrees?" body: what goes and what stays. */
 export const pruneConfirmText = (paths: ReadonlyArray<string>): string =>
-  `${paths.length === 1 ? "This worktree is" : `These ${paths.length} worktrees are`} clean, belong to no card or chat, and have not been used for ${SCM_WORKTREE_IDLE_DAYS} days. Their folders are deleted; their branches and commits stay.`;
+  `${paths.length === 1 ? "This worktree is" : `These ${paths.length} worktrees are`} clean, belong to no card or chat, and have not been used for ${SCM_WORKTREE_IDLE_DAYS} days. Their folders are deleted, ignored files (.env, build output) included; their branches and commits stay.`;

@@ -73,15 +73,18 @@ const DAY_MS = 24 * 60 * 60_000;
 
 /**
  * P8b "Prune idle": whether `w` is one it removes (pure). Not the main checkout, not locked or
- * missing, no card or chat of Aftermath's, known clean, and last used `SCM_WORKTREE_IDLE_DAYS` ago.
+ * missing, on a named branch (its commits stay reachable), no card or chat of Aftermath's, known clean, and last used `SCM_WORKTREE_IDLE_DAYS` ago.
  */
 export const isIdleWorktree = (
-  w: Pick<ScmWorktree, "isMain" | "locked" | "prunable" | "origin" | "cardId" | "threadId" | "dirty" | "lastUsedAt">,
+  w: Pick<ScmWorktree, "isMain" | "locked" | "prunable" | "origin" | "cardId" | "threadId" | "dirty" | "lastUsedAt" | "branch" | "detached">,
   now: number,
 ): boolean =>
   !w.isMain &&
   !w.locked &&
   !w.prunable &&
+  // On a named branch only: a detached HEAD's commits may be reachable from nowhere else.
+  !w.detached &&
+  w.branch !== null &&
   w.origin === null &&
   w.cardId === null &&
   w.threadId === null &&
@@ -91,12 +94,13 @@ export const isIdleWorktree = (
 
 /** Why "Prune idle" keeps `w` (pure), or null when it is idle. */
 export const keptReason = (
-  w: Pick<ScmWorktree, "isMain" | "locked" | "prunable" | "origin" | "cardId" | "threadId" | "dirty" | "lastUsedAt">,
+  w: Pick<ScmWorktree, "isMain" | "locked" | "prunable" | "origin" | "cardId" | "threadId" | "dirty" | "lastUsedAt" | "branch" | "detached">,
   now: number,
 ): string | null => {
   if (w.isMain) return "the main checkout";
   if (w.locked) return "locked";
   if (w.prunable) return "its folder is missing";
+  if (w.detached || w.branch === null) return "detached HEAD";
   if (w.origin !== null || w.cardId !== null || w.threadId !== null) return "belongs to a card or chat";
   if (w.dirty !== false) return "has uncommitted changes";
   if (!isIdleWorktree(w, now)) return "used recently";
