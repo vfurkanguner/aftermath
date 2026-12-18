@@ -12,7 +12,22 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Select, SelectContent, SelectItem, SelectLabel, SelectGroup, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Field, SettingRow } from "@/components/ui/field";
 import { HUE_TEXT, HUE_TINT, HUES } from "@/components/ui/hue";
@@ -202,6 +217,8 @@ export function DesignGallery({ onClose }: { readonly onClose: () => void }) {
           done={["welcome"]}
         />
 
+        <MenuShowcase />
+
         <div className="grid grid-cols-2 gap-6">
           <div data-testid="ds-list" className="flex flex-col gap-0.5 rounded-xl border border-border bg-surface p-1">
             <ContextMenu>
@@ -211,18 +228,15 @@ export function DesignGallery({ onClose }: { readonly onClose: () => void }) {
                 </ListItem>
               </ContextMenuTrigger>
               <ContextMenuContent data-testid="ds-context-menu">
-                <ContextMenuItem onSelect={() => setLastAction("rename")}>
-                  <Icon name="edit" size="auto" />
+                <ContextMenuItem icon="edit" onSelect={() => setLastAction("rename")}>
                   Rename
                   <ContextMenuShortcut>⌘R</ContextMenuShortcut>
                 </ContextMenuItem>
-                <ContextMenuItem onSelect={() => setLastAction("copy")}>
-                  <Icon name="copy" size="auto" />
+                <ContextMenuItem icon="copy" description="fix/login-redirect" onSelect={() => setLastAction("copy")}>
                   Copy name
                 </ContextMenuItem>
                 <ContextMenuSeparator />
-                <ContextMenuItem variant="destructive" onSelect={() => setLastAction("delete")}>
-                  <Icon name="delete" size="auto" />
+                <ContextMenuItem icon="delete" variant="destructive" onSelect={() => setLastAction("delete")}>
                   Delete
                 </ContextMenuItem>
               </ContextMenuContent>
@@ -243,6 +257,127 @@ export function DesignGallery({ onClose }: { readonly onClose: () => void }) {
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+const BRANCHES: ReadonlyArray<ComboboxOption> = [
+  { value: "main", label: "main", icon: "branch", meta: "Default", group: "Local" },
+  { value: "fix/login-redirect", label: "fix/login-redirect", icon: "branch", description: "2 ahead · 1 hour ago", group: "Local" },
+  { value: "feature/menus-combobox", label: "feature/menus-combobox", icon: "branch", description: "Draft PR #412", group: "Local" },
+  { value: "origin/release-0.0.7", label: "origin/release-0.0.7", icon: "cloud", group: "Remote" },
+  { value: "origin/ui-v3", label: "origin/ui-v3", icon: "cloud", group: "Remote" },
+];
+const LABELS: ReadonlyArray<ComboboxOption> = ["bug", "feature", "chore", "docs", "design", "perf"].map((l) => ({ value: l, label: l }));
+
+/** Menus, selects and comboboxes (UI v3: SidebarSlack, ComposerSlack, GitSlack), open by hand. */
+function MenuShowcase() {
+  const [branch, setBranch] = useState("main");
+  const [labels, setLabels] = useState<string[]>(["bug"]);
+  const [extra, setExtra] = useState<ComboboxOption[]>([]);
+  const [model, setModel] = useState("opus");
+  const [view, setView] = useState("board");
+  const [compact, setCompact] = useState(false);
+  const [picked, setPicked] = useState("none");
+  return (
+    <div data-testid="ds-menus" className="flex flex-wrap items-center gap-3">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="secondary" size="sm" data-testid="ds-dropdown-trigger">
+            Workspace
+            <Icon name="chevronDown" size="sm" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent data-testid="ds-dropdown-menu" align="start" className="w-64">
+          <DropdownMenuLabel>Workspace</DropdownMenuLabel>
+          <DropdownMenuItem icon="organization" description="6 members · 3 projects" onSelect={() => setPicked("acme")}>
+            Acme
+          </DropdownMenuItem>
+          <DropdownMenuItem icon="compose" shortcut="⌘N" onSelect={() => setPicked("new chat")}>
+            New chat
+          </DropdownMenuItem>
+          <DropdownMenuItem icon="board" meta="12 open" onSelect={() => setPicked("board")}>
+            Open board
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel>View</DropdownMenuLabel>
+          <DropdownMenuRadioGroup value={view} onValueChange={setView}>
+            <DropdownMenuRadioItem value="board" icon="board">
+              Board
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="list" icon="tasks">
+              List
+            </DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+          <DropdownMenuCheckboxItem checked={compact} onCheckedChange={setCompact}>
+            Compact cards
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger icon="move">Move to</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              <DropdownMenuItem icon="folder">aftermath</DropdownMenuItem>
+              <DropdownMenuItem icon="folder">posely-backend</DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem icon="delete" variant="destructive" shortcut="⌘⌫" onSelect={() => setPicked("delete")}>
+            Delete board
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <Select value={model} onValueChange={setModel}>
+        <SelectTrigger data-testid="ds-select" aria-label="Model" size="sm" icon="model" className="w-44">
+          <SelectValue placeholder="Model" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectGroup>
+            <SelectLabel>Claude</SelectLabel>
+            <SelectItem value="opus">Opus 5.5</SelectItem>
+            <SelectItem value="sonnet" description="Faster, cheaper">
+              Sonnet 5.5
+            </SelectItem>
+            <SelectItem value="haiku">Haiku 5.5</SelectItem>
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+
+      <Combobox
+        data-testid="ds-combobox"
+        contentTestId="ds-combobox-list"
+        aria-label="Branch"
+        size="sm"
+        className="w-56"
+        searchPlaceholder="Find a branch…"
+        emptyText="No branches match"
+        options={[...BRANCHES, ...extra]}
+        value={branch}
+        onValueChange={setBranch}
+        onCreate={(q) => {
+          setExtra((x) => [...x, { value: q, label: q, icon: "newBranch", group: "Local" }]);
+          setBranch(q);
+        }}
+        createLabel={(q) => <>Create branch “{q}”</>}
+        actions={[{ id: "fetch", label: "Fetch remotes", icon: "refresh", onSelect: () => setPicked("fetch"), testId: "ds-combobox-fetch" }]}
+      />
+
+      <Combobox
+        multiple
+        data-testid="ds-combobox-multi"
+        aria-label="Labels"
+        size="sm"
+        className="w-44"
+        placeholder="Labels"
+        options={LABELS}
+        value={labels}
+        onValueChange={setLabels}
+      />
+
+      <Combobox data-testid="ds-combobox-loading" aria-label="Repository" size="sm" className="w-44" placeholder="Repository" loading options={[]} value={null} onValueChange={() => undefined} />
+
+      <span data-testid="ds-menu-last" className="text-ui-xs text-text-muted">
+        Picked: {picked} · {branch}
+      </span>
+    </div>
   );
 }
 

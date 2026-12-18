@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { useOverlayRoot } from "./overlay-root";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
 import { Icon } from "./icon";
+import { MENU_LABEL, MENU_ROW, MENU_SURFACE, MenuRowBody, MenuRowCheck, MenuRowChildren, MenuShortcutKeys, hasRowSlots, type MenuRowSlots } from "./menu-row";
 
 /*
  * A right-click menu with the same look as `dropdown-menu` (the macOS layer in styles.css styles
@@ -102,7 +103,8 @@ function ContextMenuContent({ className, onFocus, ...props }: React.ComponentPro
           e.currentTarget.querySelector<HTMLElement>('[role^="menuitem"]:not([data-disabled])')?.focus({ preventScroll: true });
         }}
         className={cn(
-          "z-50 max-h-(--radix-context-menu-content-available-height) min-w-48 origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto text-popover-foreground",
+          MENU_SURFACE,
+          "max-h-(--radix-context-menu-content-available-height) min-w-48 origin-(--radix-context-menu-content-transform-origin)",
           className,
         )}
         {...props}
@@ -110,9 +112,6 @@ function ContextMenuContent({ className, onFocus, ...props }: React.ComponentPro
     </ContextMenuPrimitive.Portal>
   );
 }
-
-const ITEM =
-  "relative flex cursor-default items-center gap-2 px-2 py-1.5 outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-icon-md";
 
 /**
  * `disabledReason` (with `disabled`): why the item cannot run, as a tooltip on hover and in its
@@ -123,13 +122,19 @@ function ContextMenuItem({
   inset,
   variant = "default",
   disabledReason,
+  icon,
+  description,
+  meta,
+  shortcut,
   children,
   ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.Item> & {
-  inset?: boolean;
-  variant?: "default" | "destructive";
-  disabledReason?: string;
-}) {
+}: React.ComponentProps<typeof ContextMenuPrimitive.Item> &
+  MenuRowSlots & {
+    inset?: boolean;
+    variant?: "default" | "destructive";
+    disabledReason?: string;
+  }) {
+  const slots = { icon, description, meta, shortcut };
   const reasonId = React.useId();
   const explained = props.disabled === true && disabledReason !== undefined;
   const item = (
@@ -140,15 +145,15 @@ function ContextMenuItem({
       data-disabled-reason={explained ? disabledReason : undefined}
       aria-describedby={explained ? reasonId : undefined}
       className={cn(
-        ITEM,
-        "data-[inset]:pl-8 data-[variant=destructive]:text-danger-text [&_svg:not([class*='text-'])]:text-text-muted",
+        MENU_ROW,
+        "data-[inset]:pl-8 data-[variant=destructive]:text-danger-text [&_svg:not([class*='text-'])]:text-text-muted data-[variant=destructive]:[&_[data-slot=menu-row-icon]]:text-danger-text",
         // The tooltip needs the pointer: the item still does nothing (Radix ignores a disabled select).
         explained && "data-[disabled]:pointer-events-auto",
         className,
       )}
       {...props}
     >
-      {children}
+      {hasRowSlots(slots) ? <MenuRowBody {...slots}>{children}</MenuRowBody> : children}
       {explained ? (
         <span id={reasonId} hidden>
           {disabledReason}
@@ -165,15 +170,29 @@ function ContextMenuItem({
   );
 }
 
-function ContextMenuCheckboxItem({ className, children, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.CheckboxItem>) {
+/** A toggle row: the check sits at the row's right end when it is on. */
+function ContextMenuCheckboxItem({
+  className,
+  children,
+  icon,
+  description,
+  meta,
+  ...props
+}: React.ComponentProps<typeof ContextMenuPrimitive.CheckboxItem> & Omit<MenuRowSlots, "shortcut">) {
   return (
-    <ContextMenuPrimitive.CheckboxItem data-slot="context-menu-checkbox-item" className={cn(ITEM, "pl-8", className)} {...props}>
-      <span className="pointer-events-none absolute left-2 flex size-icon-sm items-center justify-center">
-        <ContextMenuPrimitive.ItemIndicator>
-          <Icon name="check" className="size-icon-md" />
+    <ContextMenuPrimitive.CheckboxItem
+      data-slot="context-menu-checkbox-item"
+      className={cn(MENU_ROW, "[&_svg:not([class*='text-'])]:text-text-muted", className)}
+      {...props}
+    >
+      <MenuRowChildren icon={icon} description={description} meta={meta}>
+        {children}
+      </MenuRowChildren>
+      <MenuRowCheck>
+        <ContextMenuPrimitive.ItemIndicator className="flex">
+          <Icon name="check" size="sm" className="text-text" />
         </ContextMenuPrimitive.ItemIndicator>
-      </span>
-      {children}
+      </MenuRowCheck>
     </ContextMenuPrimitive.CheckboxItem>
   );
 }
@@ -182,15 +201,29 @@ function ContextMenuRadioGroup(props: React.ComponentProps<typeof ContextMenuPri
   return <ContextMenuPrimitive.RadioGroup data-slot="context-menu-radio-group" {...props} />;
 }
 
-function ContextMenuRadioItem({ className, children, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.RadioItem>) {
+/** One choice of a radio group: the chosen row carries a check at its right end. */
+function ContextMenuRadioItem({
+  className,
+  children,
+  icon,
+  description,
+  meta,
+  ...props
+}: React.ComponentProps<typeof ContextMenuPrimitive.RadioItem> & Omit<MenuRowSlots, "shortcut">) {
   return (
-    <ContextMenuPrimitive.RadioItem data-slot="context-menu-radio-item" className={cn(ITEM, "pl-8", className)} {...props}>
-      <span className="pointer-events-none absolute left-2 flex size-icon-sm items-center justify-center">
-        <ContextMenuPrimitive.ItemIndicator>
-          <Icon name="dot" weight="fill" className="size-2" />
+    <ContextMenuPrimitive.RadioItem
+      data-slot="context-menu-radio-item"
+      className={cn(MENU_ROW, "[&_svg:not([class*='text-'])]:text-text-muted", className)}
+      {...props}
+    >
+      <MenuRowChildren icon={icon} description={description} meta={meta}>
+        {children}
+      </MenuRowChildren>
+      <MenuRowCheck>
+        <ContextMenuPrimitive.ItemIndicator className="flex">
+          <Icon name="check" size="sm" className="text-text" />
         </ContextMenuPrimitive.ItemIndicator>
-      </span>
-      {children}
+      </MenuRowCheck>
     </ContextMenuPrimitive.RadioItem>
   );
 }
@@ -200,18 +233,24 @@ function ContextMenuLabel({ className, inset, ...props }: React.ComponentProps<t
     <ContextMenuPrimitive.Label
       data-slot="context-menu-label"
       data-inset={inset}
-      className={cn("px-2 py-1.5 data-[inset]:pl-8", className)}
+      className={cn(MENU_LABEL, "data-[inset]:pl-8", className)}
       {...props}
     />
   );
 }
 
 function ContextMenuSeparator({ className, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Separator>) {
-  return <ContextMenuPrimitive.Separator data-slot="context-menu-separator" className={cn("h-px bg-border", className)} {...props} />;
+  return <ContextMenuPrimitive.Separator data-slot="context-menu-separator" className={cn("mx-1.5 my-1 h-px bg-sidebar-line", className)} {...props} />;
 }
 
-function ContextMenuShortcut({ className, ...props }: React.ComponentProps<"span">) {
-  return <span data-slot="context-menu-shortcut" className={cn("ml-auto text-ui-sm text-text-muted", className)} {...props} />;
+/** The right-side shortcut of a row: a string ("⌘R") is drawn as keycaps, other children as given. */
+function ContextMenuShortcut({ className, children, ...props }: React.ComponentProps<"span">) {
+  if (typeof children === "string") return <MenuShortcutKeys keys={children} className={className} />;
+  return (
+    <span data-slot="context-menu-shortcut" className={cn("ml-auto pl-3 text-ui-sm text-text-muted", className)} {...props}>
+      {children}
+    </span>
+  );
 }
 
 function ContextMenuGroup(props: React.ComponentProps<typeof ContextMenuPrimitive.Group>) {
@@ -228,8 +267,12 @@ function ContextMenuSubTrigger({
   inset,
   children,
   disabledReason,
+  icon,
+  description,
+  meta,
   ...props
-}: React.ComponentProps<typeof ContextMenuPrimitive.SubTrigger> & { inset?: boolean; disabledReason?: string }) {
+}: React.ComponentProps<typeof ContextMenuPrimitive.SubTrigger> & Omit<MenuRowSlots, "shortcut"> & { inset?: boolean; disabledReason?: string }) {
+  const slots = { icon, description, meta };
   const reasonId = React.useId();
   const explained = props.disabled === true && disabledReason !== undefined;
   const trigger = (
@@ -238,11 +281,16 @@ function ContextMenuSubTrigger({
       data-inset={inset}
       data-disabled-reason={explained ? disabledReason : undefined}
       aria-describedby={explained ? reasonId : undefined}
-      className={cn(ITEM, "data-[inset]:pl-8", explained && "data-[disabled]:pointer-events-auto", className)}
+      className={cn(
+        MENU_ROW,
+        "data-[inset]:pl-8 data-[state=open]:bg-s3-fill-2 [&_svg:not([class*='text-'])]:text-text-muted",
+        explained && "data-[disabled]:pointer-events-auto",
+        className,
+      )}
       {...props}
     >
-      {children}
-      <Icon name="chevronRight" className="ml-auto size-icon-md" />
+      {hasRowSlots(slots) ? <MenuRowBody {...slots}>{children}</MenuRowBody> : children}
+      <Icon name="chevronRight" size="sm" className={hasRowSlots(slots) ? "ml-1" : "ml-auto"} />
       {explained ? (
         <span id={reasonId} hidden>
           {disabledReason}
@@ -263,7 +311,7 @@ function ContextMenuSubContent({ className, ...props }: React.ComponentProps<typ
   return (
     <ContextMenuPrimitive.SubContent
       data-slot="context-menu-sub-content"
-      className={cn("z-50 min-w-48 origin-(--radix-context-menu-content-transform-origin) overflow-hidden text-popover-foreground", className)}
+      className={cn(MENU_SURFACE, "min-w-44 origin-(--radix-context-menu-content-transform-origin)", className)}
       {...props}
     />
   );
