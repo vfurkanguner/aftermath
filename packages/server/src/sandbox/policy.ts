@@ -1,7 +1,7 @@
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { sandboxPathShapeIssue } from "@aftermath/agent-claude";
+import { insideWriteRoot, sandboxPathShapeIssue } from "@aftermath/agent-claude";
 import { RISK_POLICY_FILE, type SandboxPathIssue, type SandboxPolicy, type SandboxPrefs } from "@aftermath/contracts";
 import { ATTACHMENTS_DIR, attachmentThreadFolder } from "../config.js";
 import { childPathDirs } from "../login-path.js";
@@ -749,8 +749,12 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
  *   on the socket's vnode, so the rule matches the socket's real path. A hardlink cannot be
  *   planted either: the sandbox refuses `link` from a file outside its write roots (measured on a
  *   card run: `ln ~/.docker/run/docker.sock $TMPDIR/x` is EPERM).
- * - Each entry sits inside an `allowWrite` entry (the CLI's dir under `/private/tmp`), so this
- *   never opens a dir the sandbox could not already write; an entry outside them is left out.
+ * - Each entry sits inside an `allowWrite` entry as spelled (`insideWriteRoot`, the adapter's own
+ *   `policyIsSound` rule: the two must agree, or every turn ends sandbox-unavailable), so this
+ *   never opens a dir the sandbox could not already write; an entry outside them is left out. A
+ *   cwd reached through a symlink is offered as spelled only (its real path is under no write
+ *   root as spelled): the CLI resolves each entry for its seatbelt, and the suite profile adds
+ *   the real paths itself (`seatbeltProfile`).
  * - macOS only: on Linux the sandbox cannot filter sockets by path, so none is offered there.
  */
 export const unixSocketDirsFor = (
@@ -761,7 +765,5 @@ export const unixSocketDirsFor = (
 ): string[] => {
   const cliTemp = cliSandboxTempDirFor(platform, uid);
   if (cliTemp === null) return [];
-  return dedupe([...withRealpaths([cwd]), cliTemp]).filter((dir) =>
-    allowWrite.some((root) => atOrUnder(dir, root) || withRealpaths([root]).some((r) => atOrUnder(dir, r))),
-  );
+  return dedupe([...withRealpaths([cwd]), cliTemp]).filter((dir) => insideWriteRoot(dir, allowWrite));
 };

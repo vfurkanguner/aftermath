@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { userInfo } from "node:os";
 import { copyFile, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
@@ -36,7 +37,7 @@ import {
 } from "./suite-pids.js";
 import { forgetTestTree, registerTestTree } from "../resources/live-tests.js";
 import { bwrapArgs, sandboxBrowsersFor, sandboxedArgv, type SuiteSandbox } from "../sandbox/suite-sandbox.js";
-import { computerUseBundleDenied } from "../sandbox/policy.js";
+import { cliSandboxTempDirFor, computerUseBundleDenied, realpathOrSelf } from "../sandbox/policy.js";
 
 /*
  * The suite runner: Aftermath, not the agent, runs the project's e2e suite in the card's worktree
@@ -524,6 +525,29 @@ export const declaredEnv = (dir: string): Record<string, string> => {
 export const SANDBOXED_TOOL_ENV: Readonly<Record<string, string>> = { WATCHMAN_SOCK: "/dev/null/watchman" };
 
 /**
+ * AFT-597: a sandboxed suite's or check's `TMPDIR`: the CLI's sandbox temp dir when the policy
+ * lets unix sockets open there, so tools that put their IPC socket under `TMPDIR` (tsx's
+ * `tsx-<uid>/<pid>.pipe`) can connect to it, as in the agent's own Bash. The server's own
+ * `TMPDIR` (`/var/folders/…/T`) is no socket dir (other apps' sockets live there:
+ * `unixSocketDirsFor`). Created when missing (0700, as the CLI makes it); none when the policy
+ * names no such dir or it cannot be made (the inherited `TMPDIR` then stays).
+ */
+export const suiteTempEnv = (
+  policy: SandboxPolicy,
+  platform: NodeJS.Platform = process.platform,
+  uid: number = userInfo().uid,
+): Record<string, string> => {
+  const dir = cliSandboxTempDirFor(platform, uid);
+  if (dir === null || !(policy.allowUnixSockets ?? []).includes(dir)) return {};
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch {
+    return {};
+  }
+  return { TMPDIR: dir };
+};
+
+/**
  * A sandboxed suite's env: the minimal keys, watchman off (`SANDBOXED_TOOL_ENV`), the project's
  * declared env, `extra`, telemetry off.
  */
@@ -797,6 +821,7 @@ const OTHER_BROWSER_RULE =
  */
 export const seatbeltProfile = (policy: SandboxPolicy): string => {
   const subpaths = (paths: ReadonlyArray<string>) => paths.map((p) => `(subpath ${sbplString(p)})`).join(" ");
+  const socketDirs = [...new Set((policy.allowUnixSockets ?? []).flatMap((p) => [p, realpathOrSelf(p)]))];
   return [
     "(version 1)",
     "(allow default)",
@@ -811,9 +836,11 @@ export const seatbeltProfile = (policy: SandboxPolicy): string => {
     // AFT-597: after ESCAPE_RULES' unix-socket deny (the later rule wins), connects re-opened only
     // under the policy's socket dirs (the worktree, the CLI's sandbox temp dir); docker.sock and
     // every other daemon's socket stay denied. `sandboxPolicyFor`'s `unixSocketDirsFor` says why.
-    ...((policy.allowUnixSockets ?? []).length === 0
+    // Each dir by its real path too: the kernel checks a socket by its real path, and a cwd reached
+    // through a symlink is in the policy as spelled only (`unixSocketDirsFor`).
+    ...(socketDirs.length === 0
       ? []
-      : [`(allow network-outbound (remote unix-socket ${(policy.allowUnixSockets ?? []).map((p) => `(subpath ${sbplString(p)})`).join(" ")}))`]),
+      : [`(allow network-outbound (remote unix-socket ${socketDirs.map((p) => `(subpath ${sbplString(p)})`).join(" ")}))`]),
     ...GIT_EXEC_RULES,
     OTHER_BROWSER_RULE,
     // Computer use (review round 4): last, so nothing re-allows it: a suite never runs or reads the
@@ -1577,7 +1604,8 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     const shotsOf = async (doc: ReportDocument): Promise<{ readonly shots?: KeptScreenshots }> =>
       spec.keepScreenshots === undefined ? {} : { shots: await keepAllScreenshots(doc, outputDir, spec.reportDir) };
     // A sandboxed suite gets the minimal env and the project's declared one (K-R13 hardening M2).
-    const env = spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, appEnv);
+    const env =
+      spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, { ...suiteTempEnv(spec.sandbox.policy), ...appEnv });
     const sandbox = spec.sandbox === null ? undefined : suiteSandboxFor(spec.sandbox.policy);
     const spawnOpts = { cwd: spec.cwd, env, ...(sandbox === undefined ? {} : { sandbox }) };
     let appExited = false;

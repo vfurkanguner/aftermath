@@ -37,6 +37,15 @@ export const sandboxPathShapeIssue = (
 };
 
 /**
+ * AFT-597: whether `path` is at or under an `allowWrite` entry, as spelled (no realpath, no case
+ * folding). The one rule both the server's `unixSocketDirsFor` (which keeps only such dirs) and
+ * `policyIsSound` (which refuses any other) apply, so a dir the server offers is never one this
+ * adapter then refuses (a symlinked cwd once made them disagree and ended every turn).
+ */
+export const insideWriteRoot = (path: string, allowWrite: ReadonlyArray<string>): boolean =>
+  allowWrite.some((w) => w !== ROOT && (path === w || path.startsWith(`${w}/`)));
+
+/**
  * The adapter's own last check of the policy it was handed (ruling R9-3): every entry passes the
  * shape checks, and no `allowWrite` entry is `/`. Anything else ends the turn as
  * `sandbox-unavailable`; an entry is never dropped or passed through.
@@ -48,7 +57,7 @@ export const policyIsSound = (policy: SandboxPolicy): boolean =>
   policy.allowRead.every((p) => sandboxPathShapeIssue(p) === null && p !== ROOT) &&
   // AFT-597: a socket dir is never `/` and always inside a write root (`unixSocketDirsFor`).
   (policy.allowUnixSockets ?? []).every(
-    (p) => sandboxPathShapeIssue(p) === null && p !== ROOT && policy.allowWrite.some((w) => w !== ROOT && (p === w || p.startsWith(`${w}/`))),
+    (p) => sandboxPathShapeIssue(p) === null && p !== ROOT && insideWriteRoot(p, policy.allowWrite),
   );
 
 /**

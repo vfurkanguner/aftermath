@@ -1,6 +1,10 @@
 import type { SandboxPolicy } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { sandboxedChildEnv, sandboxedDoctorVerdict, seatbeltProfile } from "./test-run.js";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { physicalPath } from "../fs/physical-path.js";
+import { sandboxedChildEnv, sandboxedDoctorVerdict, seatbeltProfile, suiteTempEnv } from "./test-run.js";
 
 /*
  * AFT-597: a card's sandbox let its project's own test tooling run.
@@ -84,5 +88,45 @@ describe("seatbeltProfile: unix sockets", () => {
 
   test("a policy without socket dirs keeps every unix-socket connect denied", () => {
     expect(seatbeltProfile(base)).not.toContain("(allow network-outbound (remote unix-socket");
+  });
+});
+
+test("a symlinked socket dir is allowed in the suite profile by its real path too", () => {
+  const dir = physicalPath(mkdtempSync(join(tmpdir(), "aft597-")));
+  try {
+    symlinkSync(join(dir), join(dir, "..", `${dir.split("/").pop()}-link`));
+    const link = `${dir}-link`;
+    const profile = seatbeltProfile({ allowWrite: [link], denyWrite: [], denyRead: [], allowRead: [], allowUnixSockets: [link] });
+    expect(profile).toContain(`(subpath "${link}") (subpath "${dir}")`);
+    rmSync(link);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/*
+ * AFT-597 review: a sandboxed suite inherited the server's `TMPDIR` (`/var/folders/…/T`), no socket
+ * dir, so tsx's IPC pipe under it still failed in the Test stage. It now gets the CLI's sandbox
+ * temp dir, when the policy lets sockets open there.
+ */
+describe("suiteTempEnv", () => {
+  const policy = (sockets: ReadonlyArray<string>): SandboxPolicy => ({
+    allowWrite: ["/w/repo", "/private/tmp"],
+    denyWrite: [],
+    denyRead: [],
+    allowRead: [],
+    allowUnixSockets: sockets,
+  });
+
+  test.runIf(process.platform === "darwin")("points TMPDIR at the CLI's sandbox temp dir when it is a socket dir", () => {
+    const uid = process.getuid?.() ?? 501;
+    expect(suiteTempEnv(policy(["/w/repo", `/private/tmp/claude-${uid}`]), "darwin", uid)).toEqual({
+      TMPDIR: `/private/tmp/claude-${uid}`,
+    });
+  });
+
+  test("leaves TMPDIR alone when the policy names no such dir, or off macOS", () => {
+    expect(suiteTempEnv(policy(["/w/repo"]), "darwin", 501)).toEqual({});
+    expect(suiteTempEnv(policy(["/w/repo", "/private/tmp/claude-501"]), "linux", 501)).toEqual({});
   });
 });

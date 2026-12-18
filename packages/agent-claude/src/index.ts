@@ -110,6 +110,7 @@ export { buildMcpOption, type SharedMcpServers, withProjectMcp, withTurnMcp } fr
 export {
   SANDBOX_NETWORK,
   SANDBOX_UNAVAILABLE_MESSAGE,
+  insideWriteRoot,
   policyIsSound,
   sandboxOption,
   sandboxPathShapeIssue,
