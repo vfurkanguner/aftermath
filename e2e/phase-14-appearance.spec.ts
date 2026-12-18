@@ -378,12 +378,14 @@ test("composer-unified-controls-row", async () => {
   const panel = page.locator('[data-testid="chat-panel"][data-panel-kind="draft"]').first();
   await expect(panel).toHaveAttribute("data-project-id", /.+/, { timeout: UI_MS });
   const before = (await panel.getAttribute("data-project-id"))!;
-  // The controls sit under the message box, not inside it.
+  // UI v3 (ComposerSlack): the controls sit in the message box's bottom row, under the field.
   const controls = panel.getByTestId("composer-controls");
   const frame = panel.locator(".am-composer-frame");
   const frameBox = (await frame.boundingBox())!;
   const rowBox = (await controls.boundingBox())!;
-  expect(rowBox.y, "the controls row is below the box").toBeGreaterThanOrEqual(frameBox.y + frameBox.height - 1);
+  const fieldBox = (await panel.getByTestId("composer-input").boundingBox())!;
+  expect(rowBox.y, "the controls row is under the field").toBeGreaterThanOrEqual(fieldBox.y + fieldBox.height - 1);
+  expect(rowBox.y + rowBox.height, "the controls row is inside the box").toBeLessThanOrEqual(frameBox.y + frameBox.height + 1);
   const project = controls.getByTestId("composer-project");
   await expect(project).toContainText(basename(second));
   await panel.getByTestId("composer-input").fill("kept across projects");

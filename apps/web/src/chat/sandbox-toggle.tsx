@@ -87,14 +87,15 @@ export function SandboxControl({ threadId }: { threadId: string }) {
             size="icon-sm"
             data-testid="chat-menu"
             aria-label={COPY.menu}
-            className="size-6 shrink-0 text-text-muted"
+            className="size-6 shrink-0 text-text-muted hover:text-text"
           >
-            <Icon name="more" />
+            {/* UI v3 (ChatSlack): the caret beside the title opens the chat's options. */}
+            <Icon name="chevronDown" size="sm" />
           </Button>
         </DropdownMenu.Trigger>
         {/* Not portaled: the item stays inside this chat's panel, where its own tests look for it.
             The data-slot gives it the menus' motion (styles.css), as `ui/dropdown-menu` does. */}
-        <DropdownMenu.Content data-slot="dropdown-menu-content" align="end" sideOffset={4} className={MENU_CLASS}>
+        <DropdownMenu.Content data-slot="dropdown-menu-content" align="start" sideOffset={4} className={MENU_CLASS}>
           <DropdownMenu.Item
             data-testid="sandbox-toggle"
             className={ITEM_CLASS}

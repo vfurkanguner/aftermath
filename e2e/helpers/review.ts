@@ -11,9 +11,9 @@ import type { Locator, Page } from "@playwright/test";
 
 export type ReviewRow = { path: string; status: string; kind: string; name: string };
 
-/** The stat's text as shown (`+1 −1`, `~+20000 −0`). */
+/** The stat's counts as shown (`+1 −1`, `~+20000 −0`), without the chip's "Changes" word (UI v3). */
 export const statText = async (panel: Locator): Promise<string> =>
-  ((await panel.getByTestId("chat-diff-stat").textContent()) ?? "").replace(/\s+/g, " ").trim();
+  ((await panel.getByTestId("chat-diff-stat").getByTestId("chat-diff-counts").textContent()) ?? "").replace(/\s+/g, " ").trim();
 
 /** Every listed file of the review pane, in order. */
 export function reviewFiles(panel: Locator): Promise<ReviewRow[]> {

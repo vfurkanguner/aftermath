@@ -616,13 +616,13 @@ test("four-chats-narrow", async () => {
         // No mode badge in the header: the mode lives in the composer (unslop item 7).
         modeBadges: header.querySelectorAll('[data-testid="chat-mode-badge"]').length,
         heading,
-        // The controls row under the box (UI v2): inside the composer, wrapping rather than overflowing.
+        // The controls row (UI v3, ComposerSlack): inside the message box, wrapping rather than overflowing.
         row: (() => {
           const row = panel.querySelector('[data-testid="composer-controls"]');
           if (row === null) return null;
           return {
             inComposer: inside(rect(row), rect(composer)),
-            belowBox: rect(row).top >= rect(panel.querySelector(".am-composer-frame")!).bottom - 1,
+            inBox: inside(rect(row), rect(panel.querySelector(".am-composer-frame")!)),
             overflows: row.scrollWidth > row.clientWidth + 1,
           };
         })(),
@@ -646,7 +646,7 @@ test("four-chats-narrow", async () => {
     expect(m.clipped, `clipped controls in a ${m.width}px panel`).toEqual([]);
     expect(m.contentCut, `cut-off labels in a ${m.width}px panel`).toEqual([]);
     expect(m.modeBadges).toBe(0);
-    expect(m.row, `the controls row in a ${m.width}px panel`).toEqual({ inComposer: true, belowBox: true, overflows: false });
+    expect(m.row, `the controls row in a ${m.width}px panel`).toEqual({ inComposer: true, inBox: true, overflows: false });
     if (m.kind === "draft") {
       expect(m.heading).not.toBeNull();
       expect(m.heading!.text).toBe("What should we build?");

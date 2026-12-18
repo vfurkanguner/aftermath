@@ -21,9 +21,7 @@ import {
   PromptInputFooter,
   PromptInputSubmit,
   PromptInputTextarea,
-  PromptInputTools,
 } from "@/components/ai-elements/prompt-input";
-import { AccountAvatar } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -46,7 +44,7 @@ import {
   setDraftProject,
   setDraftWorktree,
 } from "@/dock/dock-store";
-import { AgentModelPill, CHIP_CLASS, CHIP_QUIET_CLASS, ChipDivider, ProjectChip } from "./composer-controls";
+import { AgentModelPill, CHIP_CLASS, CHIP_QUIET_CLASS, ProjectChip } from "./composer-controls";
 import { MachinePicker } from "./machine-picker";
 import { openSettingsTab } from "@/settings/settings-store";
 import { useHasSideTerminal } from "@/side/side-tabs-store";
@@ -196,12 +194,18 @@ function AccountPicker({
             : `Account: ${label}${current?.identity?.email ? ` (${current.identity.email})` : ""}${current?.credentialWarning === true ? `. ${CREDENTIAL_WARNING}` : ""}`
         }
         size="sm"
-        className={cn(CHIP_CLASS, "shrink-0 [&>svg:last-child]:text-text-muted", removed && current === undefined && "text-warn")}
+        // UI v3 (ComposerSlack): the account's initial on a round soft fill, then the caret.
+        className={cn(CHIP_CLASS, "shrink-0 bg-transparent px-1.5 dark:bg-transparent [&>svg:last-child]:text-text-muted", removed && current === undefined && "text-warn")}
       >
         {current === undefined ? (
           <Icon name="account" size="sm" className="shrink-0 text-warn" aria-hidden="true" />
         ) : (
-          <AccountAvatar name={label} seed={current.id} className="size-4 before:scale-90" />
+          <span
+            aria-hidden="true"
+            className="flex size-4.5 shrink-0 items-center justify-center rounded-full bg-s3-fill-2 text-ui-xs leading-none font-semibold text-text uppercase"
+          >
+            {label.slice(0, 1)}
+          </span>
         )}
         {/* Moved here from the chat header's account chip (UI v2): its init reported another login. */}
         {current?.credentialWarning === true ? (
@@ -345,6 +349,11 @@ const MODE_HINT: Readonly<Record<PermissionMode, string>> = {
 };
 /** The `DataTransfer` type of a drag that carries files (a dock tab's drag does not). */
 const FILES_DRAG_TYPE = "Files";
+
+const MENTION_LABEL = "Mention a file or note";
+/** UI v3 (ComposerSlack `.s3-send`): send and stop, 32 by 30, the text colour's flat fill. */
+const SEND_CLASS =
+  "h-7.5 w-8 shrink-0 rounded-md bg-text text-bg hover:bg-text/90 disabled:bg-s3-fill-2 disabled:text-text-muted disabled:opacity-100";
 
 const HIDE_LABEL = "Hide composer";
 const SHOW_LABEL = "Show composer";
@@ -836,6 +845,19 @@ export function Composer({
   };
   const inputEl = (): HTMLTextAreaElement | null =>
     composerRef.current?.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR) ?? null;
+  /** The @ button: types an `@` at the caret (a space first after a word) and opens the menu. */
+  const insertMention = (): void => {
+    const input = inputEl();
+    const start = input?.selectionStart ?? text.length;
+    const end = input?.selectionEnd ?? start;
+    const before = text.slice(0, start);
+    const lead = before === "" || /\s$/.test(before) ? "" : " ";
+    const at = start + lead.length;
+    setWalk(null);
+    setText(`${before}${lead}@${text.slice(end)}`);
+    setMention({ at, query: "", active: 0 });
+    pendingCaret.current = at + 1;
+  };
   useLayoutEffect(() => {
     const at = pendingCaret.current;
     // A folded input cannot take focus: the caret waits until it is shown again.
@@ -1086,7 +1108,7 @@ export function Composer({
   return (
     <div
       className={cn(
-        "relative w-full max-w-[768px] px-6 @max-[480px]/panel:px-3",
+        "relative w-full max-w-190 px-5 @max-[480px]/panel:px-3",
         // Folded, only the queue and pending approvals (if any) stay in the column.
         hidden ? "pb-3" : "pb-6 @max-[480px]/panel:pb-3",
         className,
@@ -1172,7 +1194,8 @@ export function Composer({
         <PromptInput
           maxFiles={0}
           onSubmit={() => void submit()}
-          className="am-composer-frame isolate rounded-2xl border border-border bg-surface [&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
+          // UI v3 (ComposerSlack): the panel's own background, 14 px round, the text at 16 % as its edge.
+          className="am-composer-frame isolate rounded-xl border border-control-ring bg-bg [&_[data-slot=input-group]]:rounded-xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
         >
           {tray.items.length > 0 || tray.trayError !== null ? (
             <PromptInputHeader className="p-0">
@@ -1193,8 +1216,8 @@ export function Composer({
               disabled={blockedHint !== undefined}
               // Above the tag highlight; a stable gutter so the mirror wraps at the same width. With
               // the hide button in its top right, text keeps clear of it (the mirror copies padding).
-              // UI v2 (Composer.dc.html): 12 16 4 16, 44 on the right beside the hide button; 56 tall.
-              className={cn("relative z-[1] min-h-14 pt-3 pr-4 pb-1 pl-4 [scrollbar-gutter:stable]", fold !== undefined && "pr-11")}
+              // UI v3 (ComposerSlack): 14 14 8, 44 on the right beside the hide button; three lines (84) tall.
+              className={cn("relative z-[1] min-h-21 pt-3.5 pr-3.5 pb-2 pl-3.5 [scrollbar-gutter:stable]", fold !== undefined && "pr-11")}
               style={{ anchorName: inputAnchor } as CSSProperties}
               placeholder={ghost === null ? PLACEHOLDER : ""}
               // AFT-530: the ghost text is a description, never the field's value or name.
@@ -1251,13 +1274,13 @@ export function Composer({
               <div
                 aria-hidden="true"
                 data-testid="composer-suggestion"
-                className="pointer-events-none absolute z-[2] flex min-w-0 items-center gap-2 pt-3 pl-4 text-sm text-text-muted"
+                className="pointer-events-none absolute z-[2] flex min-w-0 items-center gap-2 pt-3.5 pl-3.5 text-sm text-text-muted"
                 style={
                   {
                     positionAnchor: inputAnchor,
                     top: "anchor(top)",
                     left: "anchor(left)",
-                    right: `calc(anchor(right) + ${fold !== undefined ? 44 : 16}px)`,
+                    right: `calc(anchor(right) + ${fold !== undefined ? 44 : 14}px)`,
                   } as CSSProperties
                 }
               >
@@ -1298,36 +1321,168 @@ export function Composer({
               </Tooltip>
             ) : null}
           </PromptInputBody>
-          {/* UI v2 (Composer.dc.html): the footer sits 4 8 8, tighter than input-group's 12. */}
-          <PromptInputFooter className="px-2 pt-1 pb-2">
-            <PromptInputTools className="flex-1 overflow-hidden">
-              <input
-                ref={fileInput}
-                type="file"
-                multiple
-                hidden
-                data-testid="attach-input"
-                onChange={(e) => {
-                  addFiles([...(e.currentTarget.files ?? [])]);
-                  // The same file picked again must fire change again.
-                  e.currentTarget.value = "";
-                }}
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                data-testid="attach-button"
-                aria-label="Attach files"
-                disabled={starting || blockedHint !== undefined}
-                className="shrink-0"
-                onClick={() => fileInput.current?.click()}
-              >
-                <Icon name="attach" />
-              </Button>
-            </PromptInputTools>
-            {/* Outside the tools row, which clips on a narrow panel: the mic stays reachable. */}
+          {/*
+            * UI v3 (ComposerSlack.dc.html): one row inside the box, 4 8 8: attach and mention, the
+            * controls (account, the project on a draft, the mode with the model, where it runs,
+            * Worktree on a draft), then the microphone and send. The controls wrap on a narrow
+            * panel rather than clip, and the row wraps under them when even one chip cannot fit.
+            */}
+          <PromptInputFooter className="flex-wrap justify-start gap-1 px-2 pt-1 pb-2">
+            <input
+              ref={fileInput}
+              type="file"
+              multiple
+              hidden
+              data-testid="attach-input"
+              onChange={(e) => {
+                addFiles([...(e.currentTarget.files ?? [])]);
+                // The same file picked again must fire change again.
+                e.currentTarget.value = "";
+              }}
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              data-testid="attach-button"
+              aria-label="Attach files"
+              disabled={starting || blockedHint !== undefined}
+              className="size-7.5 shrink-0 rounded-full bg-s3-fill text-text-muted hover:bg-s3-fill-2 hover:text-text"
+              onClick={() => fileInput.current?.click()}
+            >
+              <Icon name="add" size="sm" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              data-testid="composer-mention"
+              aria-label={MENTION_LABEL}
+              title={MENTION_LABEL}
+              disabled={starting || blockedHint !== undefined}
+              className="size-7.5 shrink-0 text-text-muted hover:text-text @max-md/panel:hidden"
+              // Keeps the caret where it was: the input never loses focus to the button.
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={insertMention}
+            >
+              <Icon name="mention" size="sm" />
+            </Button>
+            <div data-testid="composer-controls" className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+              {target.kind === "draft" ? (
+                <AccountPicker
+                  accounts={accounts}
+                  agent={target.draft.agent}
+                  current={resolveDraftAccount(accounts, target.draft.agent, target.draft.accountId)}
+                  onChange={(accountId) => {
+                    target.onDraft({ ...target.draft, accountId });
+                    selectAccount(accountId);
+                  }}
+                />
+              ) : target.accountId !== undefined && accounts !== null ? (
+                // A thread's account: switching moves the chat to it from the next turn. In a card's
+                // chat it moves the card too, with all its chats (the card's runs use its account).
+                <AccountPicker
+                  accounts={accounts}
+                  agent={target.agent}
+                  current={accounts.find((a) => a.id === target.accountId)}
+                  removed={!accounts.some((a) => a.id === target.accountId)}
+                  disabled={target.running || switchingAccount}
+                  disabledHint={ACCOUNT_BUSY_HINT}
+                  onChange={(accountId) => {
+                    setSwitchingAccount(true);
+                    void setThreadAccount(target.threadId, accountId)
+                      .then((moved) => {
+                        if (moved) selectAccount(accountId);
+                      })
+                      .finally(() => setSwitchingAccount(false));
+                  }}
+                />
+              ) : null}
+              {target.kind === "draft" && target.projectId !== null ? (
+                <ProjectChip
+                  projectId={target.projectId}
+                  disabled={starting}
+                  onChange={(projectId) => {
+                    if (target.onProject !== undefined) target.onProject(projectId);
+                    else if (panelId !== null) setDraftProject(panelId, projectId);
+                  }}
+                />
+              ) : null}
+              {/* The mode and the model read as one chip (ComposerSlack: "Ask · Opus 5.5"). */}
+              <span className="flex h-7 min-w-0 shrink items-center rounded-md bg-s3-fill">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="permission-toggle"
+                  data-mode={values.mode}
+                  title={MODE_HINT[values.mode]}
+                  className={cn(CHIP_CLASS, "shrink-0 rounded-r-none bg-transparent pr-1 dark:bg-transparent")}
+                  onClick={toggleMode}
+                >
+                  {/* Auto: tools are allowed (a shield with a check); Ask: Claude raises its hand first. */}
+                  {values.mode === "auto" ? (
+                    <Icon name="trusted" size="sm" className="@max-[440px]/panel:hidden" aria-hidden="true" />
+                  ) : values.mode === "plan" ? (
+                    <Icon name="plan" size="sm" className="@max-[440px]/panel:hidden" aria-hidden="true" />
+                  ) : (
+                    <Icon name="ask" size="sm" className="@max-[440px]/panel:hidden" aria-hidden="true" />
+                  )}
+                  {MODE_LABEL[values.mode]}
+                </Button>
+                <AgentModelPill
+                  agents={agents}
+                  agent={values.agent}
+                  model={values.model}
+                  onChange={
+                    target.kind === "draft"
+                      ? (nextAgent, model) =>
+                          target.onDraft({
+                            ...target.draft,
+                            agent: nextAgent,
+                            model,
+                            // Another agent's accounts are of another kind: its default follows.
+                            accountId: nextAgent === target.draft.agent ? target.draft.accountId : null,
+                          })
+                      : undefined
+                  }
+                />
+              </span>
+              {target.kind === "thread" && target.movable === true ? (
+                // Where the chat runs; picking another machine moves it there. A narrow panel keeps its
+                // icon alone (the name stays in its label and title); the row wraps rather than clip it.
+                <MachinePicker threadId={target.threadId} running={target.running} triggerClassName={CHIP_CLASS} labelClassName="@max-md/panel:hidden" />
+              ) : null}
+              {agent?.scripted === true ? (
+                // A fixture-replay build (E2E switch): never mistakable for real Claude.
+                <span
+                  data-testid="agent-scripted-badge"
+                  // Never read as part of the agent's name, never louder than the controls: a quiet
+                  // mono tag with a hairline (only E2E builds show it).
+                  className="ml-1 shrink-0 rounded-sm border border-border px-1.5 font-mono text-ui-xs leading-5 text-text-muted @max-[440px]/panel:hidden"
+                >
+                  {SCRIPTED_LABEL}
+                </span>
+              ) : null}
+              {target.kind === "draft" && target.projectId !== null ? (
+                <WorktreeToggle
+                  projectId={target.projectId}
+                  on={target.worktree}
+                  locked={starting}
+                  sideTerminal={draftHasSideTerminal}
+                  onToggle={() => {
+                    if (target.onWorktree !== undefined) {
+                      target.onWorktree(!target.worktree);
+                      return;
+                    }
+                    const panelId = composerRef.current?.closest<HTMLElement>(PANEL_ID_SELECTOR)?.dataset.panelId;
+                    if (panelId !== undefined) setDraftWorktree(panelId, !target.worktree);
+                  }}
+                />
+              ) : null}
+            </div>
             <DictationButton panelId={panelId} disabled={starting} />
+            <span aria-hidden="true" className="mx-0.5 h-4.5 w-px shrink-0 bg-sidebar-line" />
             {running ? (
               // While a turn runs, sending queues (Enter too) and Stop still ends the turn.
               <>
@@ -1338,7 +1493,7 @@ export function Composer({
                       data-queue="true"
                       aria-label={QUEUE_LABEL}
                       disabled={(text.trim() === "" && tray.readyIds.length === 0) || tray.blocking}
-                      className="shrink-0 rounded-full"
+                      className="shrink-0 rounded-md"
                       variant="ghost"
                     >
                       <Icon name="queueAdd" />
@@ -1351,7 +1506,7 @@ export function Composer({
                   size="icon"
                   data-testid="composer-stop"
                   aria-label="Stop"
-                  className="shrink-0 rounded-full bg-accent text-accent-foreground"
+                  className={SEND_CLASS}
                   onClick={() => target.kind === "thread" && void interrupt(target.threadId)}
                 >
                   <span className="size-3 rounded-[2px] bg-current" />
@@ -1365,7 +1520,7 @@ export function Composer({
                     <PromptInputSubmit
                       data-testid="composer-send"
                       disabled
-                      className="rounded-full disabled:bg-accent disabled:text-accent-foreground"
+                      className={SEND_CLASS}
                     />
                   </span>
                 </TooltipTrigger>
@@ -1375,133 +1530,12 @@ export function Composer({
               <PromptInputSubmit
                 data-testid="composer-send"
                 disabled={(text.trim() === "" && tray.readyIds.length === 0) || tray.blocking || noProject}
-                // Like a macOS send button: the accent when there is something to send, quiet otherwise.
-                className="shrink-0 rounded-full bg-tint-fill text-tint-foreground hover:bg-tint-fill/90 disabled:bg-accent disabled:text-accent-foreground"
+                // UI v3 (ComposerSlack `.s3-send`): the text colour's flat fill, quiet while empty.
+                className={SEND_CLASS}
               />
             )}
           </PromptInputFooter>
         </PromptInput>
-        {/*
-          * The controls row under the box (UI v2 unified composer): the project (a draft), the
-          * account, the agent and model pill; Worktree (a draft) and the permission mode on the
-          * right. It wraps on a narrow panel rather than clipping. The machine chip ("This Mac ▾",
-          * where the chat runs, `MachinePicker`) goes right after the pill, with `CHIP_CLASS`.
-          */}
-        <div data-testid="composer-controls" className="flex flex-wrap items-center gap-0.5 px-1 pt-2">
-          {target.kind === "draft" && target.projectId !== null ? (
-            <>
-              <ProjectChip
-                projectId={target.projectId}
-                disabled={starting}
-                onChange={(projectId) => {
-                  if (target.onProject !== undefined) target.onProject(projectId);
-                  else if (panelId !== null) setDraftProject(panelId, projectId);
-                }}
-              />
-              <ChipDivider />
-            </>
-          ) : null}
-          {target.kind === "draft" ? (
-            <AccountPicker
-              accounts={accounts}
-              agent={target.draft.agent}
-              current={resolveDraftAccount(accounts, target.draft.agent, target.draft.accountId)}
-              onChange={(accountId) => {
-                target.onDraft({ ...target.draft, accountId });
-                selectAccount(accountId);
-              }}
-            />
-          ) : target.accountId !== undefined && accounts !== null ? (
-            // A thread's account: switching moves the chat to it from the next turn. In a card's
-            // chat it moves the card too, with all its chats (the card's runs use its account).
-            <AccountPicker
-              accounts={accounts}
-              agent={target.agent}
-              current={accounts.find((a) => a.id === target.accountId)}
-              removed={!accounts.some((a) => a.id === target.accountId)}
-              disabled={target.running || switchingAccount}
-              disabledHint={ACCOUNT_BUSY_HINT}
-              onChange={(accountId) => {
-                setSwitchingAccount(true);
-                void setThreadAccount(target.threadId, accountId)
-                  .then((moved) => {
-                    if (moved) selectAccount(accountId);
-                  })
-                  .finally(() => setSwitchingAccount(false));
-              }}
-            />
-          ) : null}
-          <AgentModelPill
-            agents={agents}
-            agent={values.agent}
-            model={values.model}
-            onChange={
-              target.kind === "draft"
-                ? (nextAgent, model) =>
-                    target.onDraft({
-                      ...target.draft,
-                      agent: nextAgent,
-                      model,
-                      // Another agent's accounts are of another kind: its default follows.
-                      accountId: nextAgent === target.draft.agent ? target.draft.accountId : null,
-                    })
-                : undefined
-            }
-          />
-          {target.kind === "thread" && target.movable === true ? (
-            // Where the chat runs; picking another machine moves it there. A narrow panel keeps its
-            // icon alone (the name stays in its label and title); the row wraps rather than clip it.
-            <MachinePicker threadId={target.threadId} running={target.running} triggerClassName={CHIP_CLASS} labelClassName="@max-md/panel:hidden" />
-          ) : null}
-          {agent?.scripted === true ? (
-            // A fixture-replay build (E2E switch): never mistakable for real Claude.
-            <span
-              data-testid="agent-scripted-badge"
-              // Never read as part of the agent's name, never louder than the controls: a quiet
-              // mono tag with a hairline (only E2E builds show it).
-              className="ml-1 shrink-0 rounded-sm border border-border px-1.5 font-mono text-ui-xs leading-5 text-text-muted @max-[440px]/panel:hidden"
-            >
-              {SCRIPTED_LABEL}
-            </span>
-          ) : null}
-          <span className="flex-1" />
-          {target.kind === "draft" && target.projectId !== null ? (
-            <WorktreeToggle
-              projectId={target.projectId}
-              on={target.worktree}
-              locked={starting}
-              sideTerminal={draftHasSideTerminal}
-              onToggle={() => {
-                if (target.onWorktree !== undefined) {
-                  target.onWorktree(!target.worktree);
-                  return;
-                }
-                const panelId = composerRef.current?.closest<HTMLElement>(PANEL_ID_SELECTOR)?.dataset.panelId;
-                if (panelId !== undefined) setDraftWorktree(panelId, !target.worktree);
-              }}
-            />
-          ) : null}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-testid="permission-toggle"
-            data-mode={values.mode}
-            title={MODE_HINT[values.mode]}
-            className={cn(CHIP_CLASS, CHIP_QUIET_CLASS, "shrink-0")}
-            onClick={toggleMode}
-          >
-            {/* Auto: tools are allowed (a shield with a check); Ask: Claude raises its hand first. */}
-            {values.mode === "auto" ? (
-              <Icon name="trusted" size="sm" className="@max-[440px]/panel:hidden" aria-hidden="true" />
-            ) : values.mode === "plan" ? (
-              <Icon name="plan" size="sm" className="@max-[440px]/panel:hidden" aria-hidden="true" />
-            ) : (
-              <Icon name="ask" size="sm" className="@max-[440px]/panel:hidden" aria-hidden="true" />
-            )}
-            {MODE_LABEL[values.mode]}
-          </Button>
-        </div>
       </div>
     </div>
   );

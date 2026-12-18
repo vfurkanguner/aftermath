@@ -690,6 +690,8 @@
   --radius-panel: var(--panel-radius);
   /* UI v3: a dialog's sheet (Settings, Share, Create org, Scheduled; design `*SheetSlack`): 16 px. */
   --radius-dialog: calc(var(--radius) + 6px);
+  /* UI v3: the owner's chat bubble (ChatSlack `.cm-bubble`): 18 px. */
+  --radius-bubble: calc(var(--radius) + 8px);
   /* UI v2: a full frame (the onboarding dialog, 20 px). */
   --radius-frame: calc(var(--radius) + 10px);
 
@@ -1445,54 +1447,135 @@
 }
 
 /*
- * Home v2 (UI v2): the empty dock. Every colour is a mix of
- * the theme's own tokens (the design's --signal and --afterglow are the app's --signal), so all
- * eleven themes, light ones included, draw it in their own palette.
- *  - the dot field: an 18 px grid of the text colour at 22 %, fading out toward the edges;
- *  - the glow: the theme's signal, soft, above the tile;
- *  - the tile: the surfaces with a hairline, a light along its top edge and the signal's glow;
- *  - the pill: the signal's dot in a soft halo; the title: the text colour fading toward the bg;
- *  - the rule: a hairline that lights up in the signal at its middle;
- *  - the cards: the surface with a hairline; "Open" in the signal's text shade.
+ * Home (UI v3, HomeSlack.dc.html): soft beams of the text colour falling from the top right over
+ * a faint wash, a bloom in the corner and a light along the right edge. Every colour is the theme's
+ * own text mixed into transparency, so all eleven themes, light ones included, draw it in their
+ * palette. The beams drift slowly; reduced motion keeps them still.
  */
-.home-dots {
-  background-image: radial-gradient(color-mix(in srgb, var(--text) 22%, transparent) 1px, transparent 1.2px);
-  background-size: 18px 18px;
-  -webkit-mask-image: radial-gradient(ellipse 60% 70% at 50% 40%, #000 0%, transparent 75%);
-  mask-image: radial-gradient(ellipse 60% 70% at 50% 40%, #000 0%, transparent 75%);
+.home-beams-tone {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--text) 1.8%, var(--bg)) 0%, var(--bg) 70%);
 }
-.home-glow {
-  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--signal) 20%, transparent), transparent 68%);
+.home-beams-bloom {
+  position: absolute;
+  right: -300px;
+  top: -260px;
+  width: 820px;
+  height: 820px;
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--text) 10.2%, transparent),
+    color-mix(in srgb, var(--text) 3.6%, transparent) 45%,
+    transparent
+  );
+  filter: blur(12px);
 }
-.home-tile {
-  background: linear-gradient(180deg, var(--surface-2), var(--surface));
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--text) 10%, transparent),
-    0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent),
-    0 18px 40px color-mix(in srgb, var(--bg) 55%, transparent),
-    0 0 64px color-mix(in srgb, var(--signal) 22%, transparent);
+.home-beam {
+  position: absolute;
+  right: -8%;
+  width: 175%;
+  transform-origin: 100% 50%;
+  -webkit-mask-image: linear-gradient(180deg, transparent, #000 30%, #000 70%, transparent);
+  mask-image: linear-gradient(180deg, transparent, #000 30%, #000 70%, transparent);
 }
-.home-pill {
-  background: color-mix(in srgb, var(--surface) 80%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 9%, transparent);
+.home-beam-1 {
+  top: -60px;
+  height: 520px;
+  transform: rotate(-17deg);
+  filter: blur(22px);
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--text) 9%, transparent) 0%,
+    color-mix(in srgb, var(--text) 4.2%, transparent) 28%,
+    color-mix(in srgb, var(--text) 1.5%, transparent) 60%,
+    transparent 88%
+  );
 }
-.home-pill:enabled:hover {
-  background: var(--surface);
+.home-beam-2 {
+  top: 250px;
+  height: 240px;
+  transform: rotate(-23deg);
+  filter: blur(16px);
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--text) 6.6%, transparent) 0%,
+    color-mix(in srgb, var(--text) 2.4%, transparent) 35%,
+    transparent 80%
+  );
 }
-.home-pill-dot {
-  background: var(--signal);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent);
+.home-beam-3 {
+  top: 110px;
+  height: 70px;
+  transform: rotate(-13deg);
+  filter: blur(5px);
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--text) 7.8%, transparent) 0%,
+    color-mix(in srgb, var(--text) 2.4%, transparent) 40%,
+    transparent 75%
+  );
 }
-/* 48 px wherever the 720 px column fits; smaller in a narrow split panel (cqi: the Home screen's width). */
-.home-title {
-  font-size: clamp(28px, 9cqi, 48px);
-  line-height: 1.125;
-  letter-spacing: -0.035em;
-  background-image: linear-gradient(180deg, var(--text) 20%, color-mix(in srgb, var(--text) 58%, var(--bg)));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  padding-bottom: 2px;
+.home-beam-4 {
+  top: 470px;
+  height: 420px;
+  transform: rotate(-27deg);
+  filter: blur(30px);
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--text) 3.6%, transparent) 0%,
+    color-mix(in srgb, var(--text) 1.2%, transparent) 45%,
+    transparent 85%
+  );
+}
+.home-beams-pool {
+  position: absolute;
+  left: -10%;
+  bottom: -180px;
+  width: 80%;
+  height: 360px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--text) 3%, transparent), transparent);
+  filter: blur(20px);
+}
+.home-beams-edge {
+  position: absolute;
+  right: 0;
+  top: 0;
+  height: 560px;
+  width: 1px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--text) 15.6%, transparent),
+    color-mix(in srgb, var(--text) 6%, transparent) 50%,
+    transparent
+  );
+}
+@media (prefers-reduced-motion: no-preference) {
+  .home-beam {
+    animation: home-beam-drift 26s ease-in-out infinite alternate;
+  }
+  .home-beam-2 {
+    animation-duration: 32s;
+    animation-direction: alternate-reverse;
+  }
+  .home-beam-3 {
+    animation-duration: 38s;
+  }
+  .home-beam-4 {
+    animation-duration: 44s;
+  }
+}
+@keyframes home-beam-drift {
+  from {
+    translate: 0 -14px;
+    opacity: 0.88;
+  }
+  to {
+    translate: 0 14px;
+    opacity: 1;
+  }
 }
 
 /* Docs (UI v2): a page's title, larger than the UI type scale. */
@@ -1512,24 +1595,4 @@
   font-size: 32px;
   line-height: 38px;
   letter-spacing: -0.02em;
-}
-.home-rule {
-  background: linear-gradient(
-    90deg,
-    transparent,
-    color-mix(in srgb, var(--text) 18%, transparent) 25%,
-    color-mix(in srgb, var(--signal) 60%, transparent) 50%,
-    color-mix(in srgb, var(--text) 18%, transparent) 75%,
-    transparent
-  );
-}
-.home-card {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 9%, transparent);
-}
-.home-card:hover {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 18%, transparent);
-}
-/* The signal as text: --status-running-fg is it mixed toward the text so small type reads (AA) in every theme. */
-.home-open {
-  color: var(--status-running-fg);
 }

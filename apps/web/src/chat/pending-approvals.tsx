@@ -50,14 +50,15 @@ export function PendingApprovals({ threadId, agentLabel }: { threadId: string; a
       data-testid="pending-approvals"
       aria-label="Pending approvals"
       data-kind={onlyQuestions ? "questions" : "approvals"}
-      className="mx-3 flex max-h-[60vh] flex-col overflow-hidden rounded-t-2xl border border-b-0 border-border bg-sidebar"
+      // UI v3 (ChatSlack `.s3-ask`): the surface with the sidebar hairline, 12 px round on top.
+      className="mx-3 flex max-h-[60vh] flex-col overflow-hidden rounded-t-card border border-b-0 border-sidebar-line bg-surface"
     >
       {pending.length > 1 ? (
         <div data-testid="pending-approvals-count" className="shrink-0 px-4 pt-2.5 text-ui-xs text-text-muted">
           {pending.length} requests waiting
         </div>
       ) : null}
-      <div className="flex min-h-0 flex-col divide-y divide-border overflow-y-auto">
+      <div className="flex min-h-0 flex-col divide-y divide-sidebar-line overflow-y-auto">
         {pending.map((part) => (
           <ApprovalCard key={part.requestId} threadId={threadId} part={part} agentLabel={agentLabel} turnState="running" pinned />
         ))}

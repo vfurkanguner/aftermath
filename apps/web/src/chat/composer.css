@@ -15,9 +15,9 @@
 .am-composer-frame [data-slot="input-group"] {
   box-shadow: none;
 }
+/* UI v3: focus firms the edge only (no glow). */
 .am-composer-frame:focus-within {
   border-color: var(--composer-focus-border);
-  box-shadow: 0 6px 24px -6px var(--composer-focus-glow);
 }
 .am-composer-frame:has([data-slot][aria-invalid="true"]) {
   border-color: var(--danger);

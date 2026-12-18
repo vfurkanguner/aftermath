@@ -200,7 +200,8 @@ function ThreadConversation({
         // so one over-wide line would otherwise let a trackpad swipe shift the whole chat sideways.
         scrollClassName={`${TURN_SCROLL_CLASS} !overflow-x-hidden`}
         className={cn(
-          "mx-auto w-full max-w-[768px] gap-8 px-6 @max-[480px]/panel:px-3",
+          // UI v3 (ChatSlack): a centred 760 px column, 20 px in from its sides.
+          "mx-auto w-full max-w-190 gap-8 px-5 @max-[480px]/panel:px-3",
           // The floating button (44 px, 12 px above the column) never covers the last line.
           composerHidden && "pb-20",
         )}
