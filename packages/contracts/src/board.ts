@@ -2584,6 +2584,11 @@ export class WorktreeError extends Schema.TaggedError<WorktreeError>()("Worktree
     /** The card's worktree is being removed right now. */
     "removing",
   ]),
+  /**
+   * AFT-601: for `unsafe-repo`, which check of the project's `.git` failed (the file, the setting
+   * or the path) and the command that fixes it, for the owner. Absent for every other reason.
+   */
+  detail: Schema.optionalKey(Schema.String),
 }) {}
 
 /**

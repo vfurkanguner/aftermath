@@ -332,7 +332,13 @@ const worktreeErrorCopy = (error: unknown): string | null => {
     typeof error === "object" && error !== null && "reason" in error && typeof error.reason === "string"
       ? error.reason
       : "";
-  return WORKTREE_ERROR_COPY[reason] ?? WORKTREE_ERROR_FALLBACK;
+  const copy = WORKTREE_ERROR_COPY[reason] ?? WORKTREE_ERROR_FALLBACK;
+  // AFT-601: `unsafe-repo` says which check of the project's .git failed and how to fix it.
+  const detail =
+    typeof error === "object" && error !== null && "detail" in error && typeof error.detail === "string"
+      ? error.detail
+      : "";
+  return detail === "" ? copy : `${copy}. ${detail}`;
 };
 
 export type StartThreadResult =

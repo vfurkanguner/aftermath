@@ -1488,7 +1488,8 @@ test("sandbox-git-shape-refusals", async () => {
   const commondir = await refusedTurn(e.page, e.dataDir, thread.id);
   rmSync(join(gitDir, "commondir"));
   expect(commondir.reason).toBe("sandbox-unavailable");
-  expect(commondir.message).toBe(GIT_LINKED_CHECKOUT_TEXT);
+  expect(commondir.message.startsWith(`${GIT_LINKED_CHECKOUT_TEXT} `)).toBe(true);
+  expect(commondir.message).toContain("Fix: rm ");
   expect(commondir.echoed).toBe(false);
   await expect.poll(() => e.launched.output().includes("sandbox refused (git commondir-present)"), { timeout: UI_MS }).toBe(true);
   outcomes.commondir = "linked-checkout copy";
@@ -1507,7 +1508,8 @@ test("sandbox-git-shape-refusals", async () => {
   const include = await refusedTurn(e.page, e.dataDir, thread.id);
   writeFileSync(configFile, configBefore);
   expect(include.reason).toBe("sandbox-unavailable");
-  expect(include.message).toBe(GIT_CONFIG_REDIRECT_TEXT);
+  expect(include.message.startsWith(`${GIT_CONFIG_REDIRECT_TEXT} `)).toBe(true);
+  expect(include.message).toContain(`include.path = ${included}`);
   expect(include.echoed).toBe(false);
   await expect.poll(() => e.launched.output().includes("sandbox refused (git config-redirect)"), { timeout: UI_MS }).toBe(true);
   outcomes.tempInclude = "config copy";
@@ -1535,7 +1537,8 @@ test("sandbox-git-shape-refusals", async () => {
   writeFileSync(pointer, `gitdir: ${evil}\n`);
   const planted = await refusedTurn(e.page, e.dataDir, cardThread);
   expect(planted.reason).toBe("sandbox-unavailable");
-  expect(planted.message).toBe(GIT_WORKTREE_LINK_TEXT);
+  expect(planted.message.startsWith(`${GIT_WORKTREE_LINK_TEXT} `)).toBe(true);
+  expect(planted.message).toContain("commondir is missing");
   expect(planted.echoed).toBe(false);
   await expect.poll(() => e.launched.output().includes("sandbox refused (git worktree-commondir)"), { timeout: UI_MS }).toBe(true);
   outcomes.worktreeNoCommondir = "worktree-link copy";
@@ -1587,7 +1590,8 @@ test("sandbox-git-include-writable-refused", async () => {
     const refused = await refusedTurn(e.page, e.dataDir, thread.id);
     writeFileSync(configFile, configBefore);
     expect(refused.reason, k).toBe("sandbox-unavailable");
-    expect(refused.message, k).toBe(GIT_CONFIG_REDIRECT_TEXT);
+    expect(refused.message.startsWith(`${GIT_CONFIG_REDIRECT_TEXT} `), k).toBe(true);
+    expect(refused.message, k).toContain(`include.path = ${includePath}`);
     expect(refused.echoed, k).toBe(false);
     outcomes[k] = "refused (config copy)";
   }

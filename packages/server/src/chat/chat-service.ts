@@ -90,7 +90,8 @@ import * as Threads from "../db/threads.js";
 import type { ThreadRow } from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import {
-  nestedRepoIssue,
+  nestedRepoDetail,
+  nestedRepoPath,
   nestedRepoState,
   projectGitDenyPaths,
   projectGitDir,
@@ -212,6 +213,12 @@ const GIT_ISSUE_MESSAGES: Readonly<Record<ProjectGitIssue, string>> = {
   "worktree-commondir": GIT_WORKTREE_LINK_MESSAGE,
   "nested-repo": NESTED_REPO_REFUSED_MESSAGE,
 };
+/**
+ * AFT-601: a refusal for the `.git` shape names the cause (the fixed sentence) and then which
+ * check failed with the command that fixes it (the check's own detail).
+ */
+export const gitRefusedMessage = (check: { readonly issue: ProjectGitIssue; readonly detail: string }): string =>
+  `${GIT_ISSUE_MESSAGES[check.issue]} ${check.detail}`;
 /**
  * Review P9-M2: an owner extra write path that was valid when saved and fails the same check now
  * (the login PATH or the R9-7 lists as they stand): the turn names the path and where to fix it;
@@ -1258,7 +1265,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               yield* log(`turn ${turnId} sandbox refused (git ${check.issue})`);
               return yield* done({
                 ok: false as const,
-                terminal: failedWith("sandbox-unavailable", GIT_ISSUE_MESSAGES[check.issue], thread.accountId),
+                terminal: failedWith("sandbox-unavailable", gitRefusedMessage(check), thread.accountId),
               });
             }
             if (Option.isSome(worktree)) commonDir = check.gitDir;
@@ -1282,11 +1289,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 terminal: failedWith("sandbox-unavailable", NESTED_SCAN_FAILED_MESSAGE, thread.accountId),
               });
             }
-            if (nestedRepoIssue(cwd, check.gitDir, state)) {
+            const nestedPath = nestedRepoPath(cwd, check.gitDir, state);
+            if (nestedPath !== null) {
               yield* log(`turn ${turnId} sandbox refused (git nested-repo)`);
               return yield* done({
                 ok: false as const,
-                terminal: failedWith("sandbox-unavailable", NESTED_REPO_REFUSED_MESSAGE, thread.accountId),
+                terminal: failedWith(
+                  "sandbox-unavailable",
+                  `${NESTED_REPO_REFUSED_MESSAGE} ${nestedRepoDetail(cwd, nestedPath)}`,
+                  thread.accountId,
+                ),
               });
             }
             if (nested === undefined) nested = { cwd, before: state };
