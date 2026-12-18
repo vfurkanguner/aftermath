@@ -155,6 +155,8 @@ export function GitPage({
    */
   const [reveal, setReveal] = useState<(ScmReveal & { readonly after: number }) | null>(null);
   /** The box as it is now (a ✨ draft lands seconds later; text typed meanwhile must not be lost). */
+  /** A conflict's sides are being read: the first file is not picked meanwhile. */
+  const conflictOpening = useRef(false);
   const messageRef = useRef(message);
   messageRef.current = message;
 
@@ -243,7 +245,11 @@ export function GitPage({
     },
     [projectId],
   );
+  // Read once the page is first shown (a hidden restored panel costs no gh call).
+  const counted = useRef(false);
   useEffect(() => {
+    if (!visible || counted.current) return;
+    counted.current = true;
     let alive = true;
     void loadBranches();
     void loadWorktrees(false);
@@ -256,7 +262,7 @@ export function GitPage({
     return () => {
       alive = false;
     };
-  }, [projectId, loadBranches, loadWorktrees]);
+  }, [visible, projectId, loadBranches, loadWorktrees]);
   useEffect(() => {
     if (!visible) return;
     if (tab === "branches") void loadBranches();
@@ -283,6 +289,10 @@ export function GitPage({
       if (id === projectId) take();
     });
   }, [projectId, refresh]);
+  // A reveal into a checkout that cannot be read (no git, gone) is dropped, not kept for later.
+  useEffect(() => {
+    if (reveal !== null && status !== null && status.state !== "ok") setReveal(null);
+  }, [reveal, status]);
   useEffect(() => {
     if (reveal === null || ok === null || statusSeq.current <= reveal.after) return;
     if (statusFor.current !== targetValue(reveal.target) || targetValue(target) !== targetValue(reveal.target)) return;
@@ -336,8 +346,14 @@ export function GitPage({
   // UI v3: the diff beside the list is never empty while there are changes: the first file shows
   // until the owner picks one (a conflict waits for its Resolve; a reveal picks its own).
   useEffect(() => {
-    if (reveal !== null || conflictSides !== null) return;
+    if (reveal !== null || conflictSides !== null || conflictOpening.current) return;
     if (selected !== null && selectedStillListed) return;
+    // Staged or unstaged: the file is followed to its other side.
+    const moved = selected === null ? undefined : groups.flatMap((g) => g.rows).find((r) => r.entry.path === selected.path && r.group !== "conflicts");
+    if (moved !== undefined) {
+      setSelected({ path: moved.entry.path, side: moved.side });
+      return;
+    }
     const first = groups.filter((g) => g.id !== "conflicts").flatMap((g) => g.rows)[0];
     setSelected(first === undefined ? null : { path: first.entry.path, side: first.side });
   }, [groups, selected, selectedStillListed, reveal, conflictSides]);
@@ -434,8 +450,10 @@ export function GitPage({
   };
 
   const openConflict = async (path: string) => {
+    conflictOpening.current = true;
     setSelected(null);
     const r = await call((c) => c.ScmConflictFile({ projectId, target, path }));
+    conflictOpening.current = false;
     if (r.ok) setConflictSides(r.value);
     else setNotice({ kind: "error", text: errorText(r.error) });
   };
@@ -647,7 +665,7 @@ export function GitPage({
           onOpenCount={setPrCount}
           thisBranch={
             project ? (
-              <div className="shrink-0 px-5 pb-4">
+              <div className="shrink-0 px-5 pt-4 pb-4">
                 <PrCard projectId={projectId} visible={visible} nonce={prNonce} readOnly={readOnly} />
               </div>
             ) : null

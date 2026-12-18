@@ -112,7 +112,7 @@ export function GitPullRequests({
 }: {
   readonly projectId: string;
   readonly visible: boolean;
-  /** The checked-out branch's own pull request card (the project checkout only). */
+  /** The checked-out branch's own pull request card (the project checkout only), under the list. */
   readonly thisBranch: ReactNode;
   /** Everyone's open pull requests, for the tab's count. */
   readonly onOpenCount: (n: number) => void;
@@ -144,7 +144,7 @@ export function GitPullRequests({
       <GitBar>
         <SegmentedControl size="sm" aria-label="Whose pull requests" value={scope} onValueChange={(v) => setScope(v as PrScope)}>
           {SCOPES.map((s) => (
-            <SegmentedControlItem key={s.value} value={s.value} data-testid={`pull-requests-scope-${s.value}`}>
+            <SegmentedControlItem key={s.value} value={s.value} data-testid={`pull-requests-scope-${s.value}`} className="flex-none">
               {s.label}
             </SegmentedControlItem>
           ))}
@@ -152,7 +152,7 @@ export function GitPullRequests({
         <span className="flex-1" />
         <SegmentedControl size="sm" aria-label="Pull request state" value={state} onValueChange={(v) => setState(v as ScmPrListState)}>
           {PR_STATES.map((s) => (
-            <SegmentedControlItem key={s.value} value={s.value} data-testid={`pull-requests-${s.value}`}>
+            <SegmentedControlItem key={s.value} value={s.value} data-testid={`pull-requests-${s.value}`} className="flex-none">
               {s.value === "open" && state === "open" && list !== null ? `${s.label} · ${all.length}` : s.label}
             </SegmentedControlItem>
           ))}
@@ -186,8 +186,6 @@ export function GitPullRequests({
         ) : null}
         {state !== "open" || trouble === "" ? null : <span className="pb-2.5 text-s3-muted">{trouble}</span>}
       </div>
-
-      {thisBranch}
 
       {error !== null ? (
         <p data-testid="pull-requests-error" role="alert" className="px-5 py-2 text-ui-sm text-status-danger">
@@ -227,6 +225,8 @@ export function GitPullRequests({
           description={hints.length > 0 ? hints[0] : "Pull requests opened on GitHub show here."}
         />
       ) : null}
+
+      {thisBranch}
 
       {hints.length > 0 && all.length > 0 ? (
         <ul data-testid="pull-requests-unavailable" className="flex flex-col gap-1 px-5 py-3 text-ui-sm text-s3-muted">

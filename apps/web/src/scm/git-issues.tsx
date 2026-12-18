@@ -74,7 +74,7 @@ export function GitIssues({ projectId, visible, onOpenCount }: { readonly projec
       <GitBar>
         <SegmentedControl size="sm" aria-label="Whose issues" value={scope} onValueChange={(v) => setScope(v as Scope)}>
           {SCOPES.map((s) => (
-            <SegmentedControlItem key={s.value} value={s.value} data-testid={`git-issues-scope-${s.value}`}>
+            <SegmentedControlItem key={s.value} value={s.value} data-testid={`git-issues-scope-${s.value}`} className="flex-none">
               {s.label}
             </SegmentedControlItem>
           ))}
@@ -108,7 +108,7 @@ export function GitIssues({ projectId, visible, onOpenCount }: { readonly projec
         <span className="flex-1" />
         <SegmentedControl size="sm" aria-label="Issue state" value={state} onValueChange={(v) => setState(v as ScmIssueListState)}>
           {STATES.map((s) => (
-            <SegmentedControlItem key={s.value} value={s.value} data-testid={`git-issues-${s.value}`}>
+            <SegmentedControlItem key={s.value} value={s.value} data-testid={`git-issues-${s.value}`} className="flex-none">
               {s.value === "open" && state === "open" && list !== null ? `${s.label} · ${all.length}` : s.label}
             </SegmentedControlItem>
           ))}

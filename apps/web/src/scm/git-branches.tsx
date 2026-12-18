@@ -1,5 +1,5 @@
 import type { ScmBranch } from "@aftermath/contracts";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
@@ -36,9 +36,14 @@ export function GitBranches({
   const create = () => {
     if (busy || trimmed === "") return;
     onSwitch(trimmed, true);
+  };
+  // The field closes once the branch is there; a refusal keeps what was typed.
+  const made = creating && trimmed !== "" && branches.some((b) => b.name === trimmed);
+  useEffect(() => {
+    if (!made) return;
     setName("");
     setCreating(false);
-  };
+  }, [made]);
 
   return (
     <div data-testid="git-branches" className="flex min-h-0 flex-1 flex-col">

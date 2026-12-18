@@ -71,6 +71,9 @@ export function ScmHistory({ projectId, target, nonce }: { projectId: string; ta
 
   useEffect(() => {
     setOpen(null);
+    // The old rows go too: the newest commit opens from the new list, not the old one.
+    setRows([]);
+    setHasMore(false);
     picked.current = false;
     asked.current += 1;
     void pager.reset();
