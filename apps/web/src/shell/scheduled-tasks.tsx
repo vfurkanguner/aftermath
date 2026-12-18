@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   accountLabel,
   instantToLocalDateTime,
@@ -22,15 +22,15 @@ import {
 } from "@aftermath/contracts";
 import { StatusGlyph } from "@/components/run-lamp";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { EmptyState } from "@/components/ui/empty-state";
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
-import { CollapsibleSection } from "@/components/ui/section";
+import { Input } from "@/components/ui/input";
+import { PageBody, PageEmpty, PageHeader } from "@/components/ui/page";
+import { SectionGroup } from "@/components/ui/section";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { useAccounts } from "@/data/accounts";
 import { call } from "@/data/connection";
 import { useAgents, useWorkspace } from "@/data/store";
@@ -45,9 +45,11 @@ import { SCHEDULED_KIND_ICON, scheduledTaskKind } from "./scheduled-task-kind";
 /*
  * Scheduled tasks (spec 2026-12-06-scheduled-tasks-design.md §1): a project's saved prompts run
  * on a schedule, once, or by hand. One Scheduled entry (the rail) opens this dock panel, every
- * project's tasks in a collapsible section each. UI v2: a 20 px title and its line, Nightly
- * e2e and New task on the right; a project's rows on one rounded surface. The form asks for the project ("In"), reads plain words
- * (EN/TR) or cron and shows the next 3 runs as you type, with the same maths the server uses.
+ * project's tasks in a collapsible group each. UI v3 (design `ScheduledSlack`): the 52 px page head
+ * (Scheduled, Nightly e2e and New task), a project's rows on one grouped surface, and the neutral
+ * empty drawing. The sheet (`ScheduledTaskSheetSlack`) asks for the project ("In"), reads plain words
+ * (EN/TR) or cron and shows the next 3 runs as you type, with the same maths the server uses; the
+ * run's agent settings fold under More options.
  */
 
 const MINUTE_MS = 60_000;
@@ -90,14 +92,14 @@ interface ProjectRef {
   readonly name: string;
 }
 
-/** A project's letter tile (the design's `.tile`): its initial on the raised fill. */
+/** A project's letter tile (the design's 18 px tile): its initial on the pressed fill. */
 function ProjectLetter({ name, small = false }: { readonly name: string; readonly small?: boolean }) {
   return (
     <span
       aria-hidden="true"
       className={cn(
-        "inline-flex shrink-0 items-center justify-center bg-surface-2 font-semibold text-text",
-        small ? "size-3.5 rounded-sm text-ui-xs leading-none" : "size-4.5 rounded-sm text-ui-xs leading-none",
+        "inline-flex shrink-0 items-center justify-center rounded-sm bg-s3-fill-2 text-ui-xs leading-none font-bold text-text",
+        small ? "size-3.5" : "size-4.5",
       )}
     >
       {name.slice(0, 1).toLowerCase()}
@@ -106,14 +108,16 @@ function ProjectLetter({ name, small = false }: { readonly name: string; readonl
 }
 
 /**
- * The last or live run as a quiet pill: a glyph whose shape says the state, then the word. Failed,
- * running and waiting read in the text colour; the rest stay muted. The title carries the detail.
+ * The last or live run as a quiet label (`.s3-lbl`): a glyph whose shape says the state, then the
+ * word. Failed and running read in the text colour; the rest stay muted. The title carries the detail.
  */
 function RunPill({ run }: { readonly run: ScheduledRun }) {
   const loud = run.status === "failed" || run.status === "running" || run.status === "claimed" || run.status === "waiting";
   const glyph =
     run.status === "done" ? (
-      <Icon name="check" size="sm" />
+      <Icon name="check" size="auto" className="size-3" />
+    ) : run.status === "missed" ? (
+      <Icon name="clock" size="auto" className="size-3" />
     ) : run.status === "failed" ? (
       <StatusGlyph state="failed" aria-hidden="true" />
     ) : run.status === "running" || run.status === "claimed" ? (
@@ -129,8 +133,8 @@ function RunPill({ run }: { readonly run: ScheduledRun }) {
       data-status={run.status}
       title={runStatusLabel(run)}
       className={cn(
-        "inline-flex h-5.5 shrink-0 items-center gap-1.5 rounded-md bg-surface-2 px-2 text-ui-xs whitespace-nowrap",
-        loud ? "text-text" : "text-text-muted",
+        "inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-s3-fill px-1.75 text-ui-xs font-medium whitespace-nowrap",
+        loud ? "text-text" : "text-s3-muted",
       )}
     >
       {glyph}
@@ -139,10 +143,7 @@ function RunPill({ run }: { readonly run: ScheduledRun }) {
   );
 }
 
-/**
- * What the task does, at a glance (design sync 2026-12-14): a 32 px tile, 9 px corners, the
- * canvas's hover wash (`--sb-hover`) with the glyph in the muted text colour, in every theme.
- */
+/** What the task does, at a glance: a 32 px tile, 9 px corners, the soft fill, the glyph in the text colour. */
 function TaskKindTile({ task }: { readonly task: ScheduledTask }) {
   const kind = scheduledTaskKind(task);
   return (
@@ -150,9 +151,9 @@ function TaskKindTile({ task }: { readonly task: ScheduledTask }) {
       aria-hidden="true"
       data-testid="scheduled-row-kind"
       data-kind={kind}
-      className="inline-flex size-8 shrink-0 items-center justify-center rounded-tile bg-sidebar-hover text-text-muted"
+      className="inline-flex size-8 shrink-0 items-center justify-center rounded-tile bg-s3-fill text-text"
     >
-      <Icon name={SCHEDULED_KIND_ICON[kind]} size="md" />
+      <Icon name={SCHEDULED_KIND_ICON[kind]} size="sm" />
     </span>
   );
 }
@@ -170,24 +171,21 @@ function TaskRow({ task, now, onEdit }: { readonly task: ScheduledTask; readonly
       data-testid="scheduled-row"
       data-task-id={task.id}
       data-project-id={task.projectId}
-      className="flex min-h-15 items-center gap-3 py-2 pr-3 pl-4"
+      className={cn("flex min-h-14.5 items-center gap-3 px-3.5 py-2", !task.enabled && "opacity-60")}
     >
       <TaskKindTile task={task} />
-      <span className="flex min-w-0 flex-1 flex-col gap-1">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <button
           type="button"
           data-testid="scheduled-row-open"
           onClick={onEdit}
           title={task.prompt}
-          className={cn(
-            "w-full truncate rounded-sm text-left text-ui-base outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50",
-            task.enabled ? "text-text" : "text-text-muted",
-          )}
+          className="w-full truncate rounded-sm text-left text-ui-base font-medium text-text outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
         >
           {task.title}
         </button>
         {error === null ? (
-          <span data-testid="scheduled-row-when" className="truncate text-ui-sm text-text-muted">
+          <span data-testid="scheduled-row-when" className="truncate text-ui-sm text-s3-muted">
             {whenLine(task, now)}
           </span>
         ) : (
@@ -199,14 +197,14 @@ function TaskRow({ task, now, onEdit }: { readonly task: ScheduledTask; readonly
       {run === null ? null : <RunPill run={run} />}
       <Button
         data-testid="scheduled-run-now"
-        variant="ghost"
-        size="sm"
+        variant="quiet"
+        size="row"
         aria-label={`Run ${task.title} now`}
         disabled={task.activeRun !== null}
         onClick={() => void runNow()}
-        className="h-7 gap-1.5 px-2 text-ui-sm font-normal text-text-muted has-[>svg]:px-2"
+        className="px-2.5 font-normal has-[>svg]:px-2.5"
       >
-        <Icon name="play" size="sm" />
+        <Icon name="play" size="auto" className="size-3" />
         Run now
       </Button>
       <Switch
@@ -219,7 +217,52 @@ function TaskRow({ task, now, onEdit }: { readonly task: ScheduledTask; readonly
   );
 }
 
-/** The Scheduled dock panel: every project's tasks, a collapsible section per project. */
+/** A project's tasks: the fold toggle (`.s3-sec`: caret, letter tile, name, count), then its rows. */
+function ProjectGroup({
+  project,
+  count,
+  open,
+  onOpenChange,
+  children,
+}: {
+  readonly project: ProjectRef;
+  readonly count: number;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly children: ReactNode;
+}) {
+  const bodyId = useId();
+  return (
+    <section
+      data-testid="scheduled-group"
+      data-project-id={project.id}
+      data-state={open ? "open" : "closed"}
+      aria-label={project.name}
+      className="flex flex-col gap-2"
+    >
+      <button
+        type="button"
+        data-slot="section-toggle"
+        aria-expanded={open}
+        aria-controls={bodyId}
+        onClick={() => onOpenChange(!open)}
+        className="flex h-7 max-w-full min-w-0 items-center gap-1.5 self-start rounded-md pr-2 pl-0.5 text-ui-base font-medium text-s3-muted outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50"
+      >
+        <Icon name="chevronDown" size="auto" className={cn("size-3 text-s3-muted transition-transform duration-(--motion-fast)", !open && "-rotate-90")} />
+        <ProjectLetter name={project.name} />
+        <span className="truncate text-text">{project.name}</span>
+        <span data-slot="section-count" className="tabular-nums">
+          {count}
+        </span>
+      </button>
+      <div id={bodyId} hidden={!open}>
+        <SectionGroup className="overflow-hidden">{children}</SectionGroup>
+      </div>
+    </section>
+  );
+}
+
+/** The Scheduled dock panel: every project's tasks, a collapsible group per project. */
 export function ScheduledPanel() {
   const workspace = useWorkspace();
   const projects = useMemo<ReadonlyArray<ProjectRef>>(
@@ -245,65 +288,56 @@ export function ScheduledPanel() {
   const loading = projects.some((p) => lists.get(p.id)?.items == null && lists.get(p.id)?.error == null);
   // New task opens the form at once; the form asks which project ("In"), the first by default.
   const first = projects[0];
-  const newTask = (
+  const openNew = () => first !== undefined && setEditing({ projectId: first.id, task: null });
+  const newTask = (big: boolean) => (
     <Button
       data-testid="scheduled-new"
       variant="primary"
-      size="sm"
+      size="row"
       disabled={first === undefined}
-      onClick={() => first !== undefined && setEditing({ projectId: first.id, task: null })}
-      className="h-7.5 gap-1.5 rounded-md px-3 text-ui-sm has-[>svg]:px-3"
+      onClick={openNew}
+      className={cn("font-semibold", big ? "h-8 px-3.5 text-ui-base has-[>svg]:px-3.5" : "px-3 has-[>svg]:px-3")}
     >
-      <Icon name="add" size="sm" />
+      <Icon name="add" size="auto" className="size-3" />
       New task
     </Button>
   );
 
   return (
-    <div data-testid="scheduled-panel" className="h-full min-h-0 overflow-y-auto bg-bg">
-      <div className="mx-auto flex max-w-205 flex-col gap-7 px-8 pt-8 pb-12">
-        <header className="flex items-center gap-2">
-          <div className="mr-auto flex min-w-0 flex-col gap-1">
-            <h2 className="screen-title truncate font-semibold text-text">Scheduled tasks</h2>
-            <span className="text-ui-sm text-text-muted">Saved prompts that run on a schedule, once, or when you press Run now</span>
-          </div>
-          <Button
-            data-testid="scheduled-new-nightly"
-            variant="ghost"
-            size="sm"
-            disabled={first === undefined}
-            title="Run the whole e2e suite on main every night; a red night opens one card"
-            onClick={() => first !== undefined && setEditing({ projectId: first.id, task: null, action: "main-e2e" })}
-            className="h-7.5 gap-1.5 rounded-md px-2.5 text-ui-sm font-normal text-text-muted has-[>svg]:px-2.5"
-          >
-            <Icon name="alarm" size="sm" />
-            Nightly e2e
-          </Button>
-          {newTask}
-        </header>
-        {groups.length === 0 ? (
-          loading ? (
-            <p className="text-ui-sm text-text-muted">Loading…</p>
-          ) : (
-            <EmptyState
-              data-testid="scheduled-empty"
-              icon="scheduled"
-              title="No scheduled tasks"
-              description={projects.length === 0 ? "Add a project first, then run a saved prompt in it on a schedule." : "Run a saved prompt on a schedule, once, or by hand."}
-              action={projects.length === 0 ? undefined : newTask}
-            />
-          )
+    <div data-testid="scheduled-panel" className="flex h-full min-h-0 flex-col bg-bg">
+      <PageHeader icon="scheduled" title="Scheduled">
+        <Button
+          data-testid="scheduled-new-nightly"
+          variant="quiet"
+          size="row"
+          disabled={first === undefined}
+          title="Run the whole e2e suite on main every night; a red night opens one card"
+          onClick={() => first !== undefined && setEditing({ projectId: first.id, task: null, action: "main-e2e" })}
+          className="px-2.5 font-normal has-[>svg]:px-2.5"
+        >
+          <Icon name="alarm" size="auto" className="size-3" />
+          Nightly e2e
+        </Button>
+        {newTask(false)}
+      </PageHeader>
+      {groups.length === 0 ? (
+        loading ? (
+          <p className="px-6 pt-5.5 text-ui-sm text-s3-muted">Loading…</p>
         ) : (
-          groups.map(({ project, list }) => (
-            <CollapsibleSection
+          <PageEmpty
+            data-testid="scheduled-empty"
+            icon="scheduled"
+            title={projects.length === 0 ? "Add a project first" : "No scheduled tasks"}
+            action={projects.length === 0 ? undefined : newTask(true)}
+          />
+        )
+      ) : (
+        <PageBody>
+          {groups.map(({ project, list }) => (
+            <ProjectGroup
               key={project.id}
-              data-testid="scheduled-group"
-              data-project-id={project.id}
-              title={project.name}
-              leading={<ProjectLetter name={project.name} />}
+              project={project}
               count={list?.items?.length ?? 0}
-              grouped={false}
-              className="gap-2"
               open={!closed.has(project.id)}
               onOpenChange={(open) =>
                 setClosed((prev) => {
@@ -314,22 +348,20 @@ export function ScheduledPanel() {
                 })
               }
             >
-              <Card className="overflow-hidden rounded-2xl">
-                {list?.error != null ? (
-                  <p data-testid="scheduled-error" className="px-4 py-3 text-ui-sm text-status-danger">
-                    {list.error}
-                  </p>
-                ) : null}
-                <ul className="divide-y divide-border">
-                  {(list?.items ?? []).map((task) => (
-                    <TaskRow key={task.id} task={task} now={now} onEdit={() => setEditing({ projectId: project.id, task })} />
-                  ))}
-                </ul>
-              </Card>
-            </CollapsibleSection>
-          ))
-        )}
-      </div>
+              {list?.error != null ? (
+                <p data-testid="scheduled-error" className="px-3.5 py-3 text-ui-sm text-status-danger">
+                  {list.error}
+                </p>
+              ) : null}
+              <ul data-slot="section-group" className="flex flex-col">
+                {(list?.items ?? []).map((task) => (
+                  <TaskRow key={task.id} task={task} now={now} onEdit={() => setEditing({ projectId: project.id, task })} />
+                ))}
+              </ul>
+            </ProjectGroup>
+          ))}
+        </PageBody>
+      )}
       {editing !== null ? (
         <TaskDialog
           projects={projects}
@@ -390,10 +422,10 @@ function Segmented<T extends string>({
   );
 }
 
-const inputClass =
-  "h-8.5 w-full rounded-lg border border-border bg-bg px-2.5 text-ui-base text-text outline-none placeholder:text-text-muted focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50";
-const selectClass = "h-8.5 w-full rounded-lg bg-bg text-ui-base";
-const labelClass = "text-ui-sm font-medium text-text";
+/** A choice that reads as a chip (`.s3-chip`): the "In" project. */
+const chipClass = "inline-flex h-7 w-auto items-center gap-1.5 rounded-md border-0 bg-s3-fill px-2.5 text-ui-sm text-text shadow-none";
+const selectClass = "w-full text-ui-base";
+const labelClass = "text-ui-sm font-semibold text-text";
 
 function FieldError({ text, testId }: { readonly text: string | undefined; readonly testId: string }) {
   return text === undefined ? null : (
@@ -446,6 +478,9 @@ function TaskDialog({
   const [errors, setErrors] = useState<FieldErrors>({});
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  /** The run's agent settings fold away (the design shows the essentials only); an error opens them. */
+  const [more, setMore] = useState(false);
+  const moreShown = more || errors.account !== undefined || errors.maxTurns !== undefined || errors.dailyCap !== undefined;
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -542,29 +577,27 @@ function TaskDialog({
       <DialogContent
         data-testid="scheduled-dialog"
         showCloseButton={false}
-        className="flex max-h-5/6 flex-col gap-0 overflow-hidden rounded-2xl border-border bg-surface p-0 sm:max-w-150"
+        aria-describedby={undefined}
+        className="flex max-h-5/6 flex-col gap-0 overflow-hidden rounded-dialog border-sidebar-line bg-bg p-0 sm:max-w-140"
       >
-        <header className="flex shrink-0 items-start gap-3 pt-5 pr-4 pb-4 pl-6">
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <DialogTitle className="text-ui-lg leading-tight font-semibold text-text">
-              {task === null ? (nightly ? "New nightly e2e" : "New scheduled task") : "Scheduled task"}
-            </DialogTitle>
-            <DialogDescription className="text-ui-sm text-text-muted">A saved prompt that runs on a schedule, once, or when you press Run now</DialogDescription>
-          </div>
+        <header className="flex shrink-0 items-start gap-3 pt-4.5 pr-3.5 pb-3.5 pl-6">
+          <DialogTitle className="min-w-0 flex-1 text-ui-headline font-bold text-text">
+            {task === null ? (nightly ? "New nightly e2e" : "New scheduled task") : "Scheduled task"}
+          </DialogTitle>
           <DialogClose asChild>
-            <Button variant="ghost" size="icon-sm" aria-label="Close" className="text-text-muted">
+            <Button variant="quiet" size="icon-compact" aria-label="Close">
               <Icon name="close" />
             </Button>
           </DialogClose>
         </header>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 pt-1 pb-6">
-          <div className="flex items-center gap-2 text-ui-sm text-text-muted">
+        <div className="flex min-h-0 flex-1 flex-col gap-4.5 overflow-y-auto px-6 pt-1 pb-5.5">
+          <div className="flex items-center gap-2 text-ui-sm text-s3-muted">
             <span>In</span>
             {task === null && projects.length > 1 ? (
               <Select value={projectId} onValueChange={setProjectId}>
-                <SelectTrigger data-testid="scheduled-project" aria-label="Project" size="sm" className="h-6 gap-1.5 rounded-md px-2 text-ui-sm text-text">
-                  <ProjectLetter name={project?.name ?? "?"} small />
+                <SelectTrigger data-testid="scheduled-project" aria-label="Project" size="sm" className={chipClass}>
+                  <Icon name="folder" size="auto" className="size-3 text-s3-muted" />
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -576,8 +609,8 @@ function TaskDialog({
                 </SelectContent>
               </Select>
             ) : (
-              <span data-testid="scheduled-project" className="inline-flex h-6 items-center gap-1.5 rounded-md border border-border px-2 text-text">
-                <ProjectLetter name={project?.name ?? "?"} small />
+              <span data-testid="scheduled-project" className={chipClass}>
+                <Icon name="folder" size="auto" className="size-3 text-s3-muted" />
                 {project?.name ?? "Project"}
               </span>
             )}
@@ -585,45 +618,43 @@ function TaskDialog({
 
           <label className="flex flex-col gap-1.5">
             <span className={labelClass}>Title</span>
-            <input data-testid="scheduled-title" value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} className={inputClass} placeholder="Daily report" />
+            <Input data-testid="scheduled-title" value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} className="text-ui-base" placeholder="Daily report" />
             <FieldError text={errors.title} testId="scheduled-title-error" />
           </label>
           {isAction ? (
             // 2026-12-08: a harness action (the weekly follow-ups batch): no prompt, no agent turn.
-            <p data-testid="scheduled-action" className="rounded-lg bg-surface-2 px-3.5 py-3 text-ui-sm text-text-muted">
+            <p data-testid="scheduled-action" className="rounded-field bg-s3-fill px-3 py-2.5 text-ui-sm text-s3-muted">
               {task?.prompt ?? prompt}
             </p>
           ) : (
             <label className="flex flex-col gap-1.5">
               <span className={labelClass}>Prompt</span>
-              <textarea
+              <Textarea
                 data-testid="scheduled-prompt"
                 value={prompt}
-                rows={5}
+                rows={4}
                 onChange={(e) => setPrompt(e.target.value)}
-                className={cn(inputClass, "h-auto resize-none py-2.5 leading-5")}
+                className="min-h-21 resize-none py-2.5 text-ui-base leading-5"
                 placeholder="Summarise yesterday's commits on {{date}}…"
               />
-              <span className="text-ui-sm text-text-muted">
-                Placeholders: <span className="font-mono">{"{{date}}, {{time}}, {{lastRunAt}}, {{project}}"}</span>
+              <span className="text-ui-sm text-s3-muted">
+                Placeholders: <span className="font-mono text-ui-xs">date · time · lastRunAt · project</span>
               </span>
               <FieldError text={errors.prompt} testId="scheduled-prompt-error" />
             </label>
           )}
 
-          <Separator />
-
-          <div className="flex flex-col gap-2.5">
+          <div className="flex flex-col gap-2">
             <span className={labelClass}>When</span>
             <Segmented value={trigger} options={TRIGGERS} onChange={setTrigger} testId="scheduled-trigger" label="When" />
             {trigger === "cron" ? (
               <>
-                <input
+                <Input
                   data-testid="scheduled-schedule"
                   aria-label="Schedule"
                   value={scheduleText}
                   onChange={(e) => setScheduleText(e.target.value)}
-                  className={inputClass}
+                  className="text-ui-base"
                   placeholder="every weekday at 9:00 · hafta içi her gün 09:00 · 0 9 * * 1-5"
                 />
                 <div className="flex flex-wrap gap-1.5">
@@ -637,8 +668,8 @@ function TaskDialog({
                         aria-pressed={on}
                         onClick={() => setScheduleText(p.text)}
                         className={cn(
-                          "h-6.5 rounded-md border border-border px-2.5 text-ui-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-                          on ? "bg-surface-2 text-text" : "text-text-muted hover:bg-surface-2 hover:text-text",
+                          "h-7 rounded-md px-2.5 text-ui-sm text-text outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+                          on ? "bg-s3-fill" : "shadow-hairline hover:bg-s3-fill",
                         )}
                       >
                         {p.label}
@@ -648,40 +679,45 @@ function TaskDialog({
                 </div>
               </>
             ) : trigger === "once" ? (
-              <input
+              <Input
                 data-testid="scheduled-run-at"
                 aria-label="Run at"
                 type="datetime-local"
                 value={runAtText}
                 onChange={(e) => setRunAtText(e.target.value)}
-                className={inputClass}
+                className="text-ui-base"
               />
             ) : null}
-            <div data-testid="scheduled-preview" className="flex flex-col gap-2 rounded-lg bg-surface-2 px-3.5 py-3 text-ui-base">
+            <div data-testid="scheduled-preview" className="flex flex-col gap-1 text-ui-sm text-s3-muted">
               {preview.kind === "error" ? (
                 <span data-testid="scheduled-preview-error" className="text-status-danger">
                   {preview.error}
                 </span>
-              ) : preview.kind === "manual" ? (
-                <span className="text-text-muted">Runs only when you press Run now.</span>
-              ) : preview.kind === "once" ? (
-                <span className="flex items-center gap-2 text-text">
+              ) : preview.kind === "manual" ? null : preview.kind === "once" ? (
+                <span className="flex items-center gap-1.5">
                   <StatusGlyph state="scheduled" aria-hidden="true" />
                   Once on {whenLabel(preview.at, tz)}
                 </span>
               ) : (
                 <>
-                  <span className="flex items-center gap-2 text-text">
+                  <span className="flex min-w-0 items-center gap-1.5">
                     <StatusGlyph state="scheduled" aria-hidden="true" />
-                    <span data-testid="scheduled-preview-words">{preview.words}</span>
+                    <span data-testid="scheduled-preview-words" className="shrink-0 text-text">
+                      {preview.words}
+                    </span>
+                    <ul data-testid="scheduled-preview-runs" className="flex min-w-0 truncate font-mono text-ui-xs">
+                      {preview.runs.map((ms) => (
+                        <li key={ms} className="whitespace-nowrap">
+                          <span aria-hidden="true" className="px-1.5">
+                            ·
+                          </span>
+                          {whenLabel(ms, tz)}
+                        </li>
+                      ))}
+                    </ul>
                   </span>
-                  <ul data-testid="scheduled-preview-runs" className="flex flex-col gap-1 pl-5 font-mono text-ui-xs text-text-muted">
-                    {preview.runs.map((ms) => (
-                      <li key={ms}>{whenLabel(ms, tz)}</li>
-                    ))}
-                  </ul>
                   {preview.short ? (
-                    <span data-testid="scheduled-preview-short" className="pl-5 text-ui-sm text-status-warning">
+                    <span data-testid="scheduled-preview-short" className="text-status-warning">
                       Runs more often than every {SHORT_INTERVAL_MINUTES} minutes: each run uses a slot and tokens.
                     </span>
                   ) : null}
@@ -692,119 +728,124 @@ function TaskDialog({
           </div>
 
           {isAction ? null : (
-            <>
-              <Separator />
-              <div className="flex flex-col gap-2.5">
+            <div className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-3">
                 <span className={labelClass}>Each run</span>
                 <Segmented value={target} options={TARGETS} onChange={setTarget} testId="scheduled-target" label="Each run" />
-                <span className="text-ui-sm text-text-muted">{TARGETS.find((t) => t.id === target)?.hint}</span>
-                {target === "card" ? (
-                  <div className="flex items-center gap-2.5">
-                    <span className="text-ui-sm text-text-muted">Put it in</span>
-                    <Segmented value={cardColumn} options={COLUMNS} onChange={setCardColumn} testId="scheduled-card-column" label="Card column" />
-                  </div>
-                ) : null}
               </div>
-            </>
+              {target === "card" ? (
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-ui-sm text-s3-muted">Put it in</span>
+                  <Segmented value={cardColumn} options={COLUMNS} onChange={setCardColumn} testId="scheduled-card-column" label="Card column" />
+                </div>
+              ) : null}
+            </div>
           )}
 
-          <Separator />
-
-          <div className="grid grid-cols-2 gap-x-4 gap-y-3.5">
-            {accounts.length > 1 ? (
-              <label className="flex flex-col gap-1.5">
-                <span className={labelClass}>Account</span>
-                <Select value={account?.id ?? "__default"} onValueChange={(v) => setAccountId(v === "__default" ? null : v)}>
-                  <SelectTrigger data-testid="scheduled-account" className={selectClass}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="__default">Default account</SelectItem>
-                    {accounts.map((a) => (
-                      <SelectItem key={a.id} value={a.id}>
-                        {accountLabel(a)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <FieldError text={errors.account} testId="scheduled-account-error" />
-              </label>
+          <div className="flex flex-col gap-3">
+            <button
+              type="button"
+              data-testid="scheduled-more"
+              aria-expanded={moreShown}
+              onClick={() => setMore(!moreShown)}
+              className="flex h-7 items-center gap-1.5 self-start rounded-md pr-2 pl-0.5 text-ui-sm font-medium text-s3-muted outline-none hover:bg-s3-fill hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <Icon name="chevronDown" size="auto" className={cn("size-3 transition-transform duration-(--motion-fast)", !moreShown && "-rotate-90")} />
+              More options
+            </button>
+            {moreShown ? (
+              <div className="grid grid-cols-2 gap-x-4 gap-y-3.5">
+                {accounts.length > 1 ? (
+                  <label className="flex flex-col gap-1.5">
+                    <span className={labelClass}>Account</span>
+                    <Select value={account?.id ?? "__default"} onValueChange={(v) => setAccountId(v === "__default" ? null : v)}>
+                      <SelectTrigger data-testid="scheduled-account" className={selectClass}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__default">Default account</SelectItem>
+                        {accounts.map((a) => (
+                          <SelectItem key={a.id} value={a.id}>
+                            {accountLabel(a)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <FieldError text={errors.account} testId="scheduled-account-error" />
+                  </label>
+                ) : null}
+                {agent !== undefined && agent.models.length > 1 ? (
+                  <label className="flex flex-col gap-1.5">
+                    <span className={labelClass}>Model</span>
+                    <Select value={model} onValueChange={setModel}>
+                      <SelectTrigger data-testid="scheduled-model" className={selectClass}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {agent.models.map((m) => (
+                          <SelectItem key={m.id} value={m.id}>
+                            {m.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </label>
+                ) : null}
+                <label className="flex flex-col gap-1.5">
+                  <span className={labelClass}>Permission mode</span>
+                  <Select value={mode} onValueChange={(v) => setMode(v as PermissionMode)}>
+                    <SelectTrigger data-testid="scheduled-mode" className={selectClass}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {MODES.map((m) => (
+                        <SelectItem key={m.id} value={m.id}>
+                          {m.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className={labelClass}>Max turns</span>
+                  <Input data-testid="scheduled-max-turns" inputMode="numeric" value={maxTurns} onChange={(e) => setMaxTurns(e.target.value)} className="text-ui-base" placeholder="No limit" />
+                  <FieldError text={errors.maxTurns} testId="scheduled-max-turns-error" />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className={labelClass}>Runs per day at most</span>
+                  <Input data-testid="scheduled-daily-cap" inputMode="numeric" value={dailyCap} onChange={(e) => setDailyCap(e.target.value)} className="text-ui-base" />
+                  <FieldError text={errors.dailyCap} testId="scheduled-daily-cap-error" />
+                </label>
+              </div>
             ) : null}
-            {agent !== undefined && agent.models.length > 1 ? (
-              <label className="flex flex-col gap-1.5">
-                <span className={labelClass}>Model</span>
-                <Select value={model} onValueChange={setModel}>
-                  <SelectTrigger data-testid="scheduled-model" className={selectClass}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {agent.models.map((m) => (
-                      <SelectItem key={m.id} value={m.id}>
-                        {m.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </label>
-            ) : null}
-            <label className="flex flex-col gap-1.5">
-              <span className={labelClass}>Permission mode</span>
-              <Select value={mode} onValueChange={(v) => setMode(v as PermissionMode)}>
-                <SelectTrigger data-testid="scheduled-mode" className={selectClass}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {MODES.map((m) => (
-                    <SelectItem key={m.id} value={m.id}>
-                      {m.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className={labelClass}>Max turns (optional)</span>
-              <input data-testid="scheduled-max-turns" inputMode="numeric" value={maxTurns} onChange={(e) => setMaxTurns(e.target.value)} className={inputClass} placeholder="No limit" />
-              <FieldError text={errors.maxTurns} testId="scheduled-max-turns-error" />
-            </label>
-            <label className="flex flex-col gap-1.5">
-              <span className={labelClass}>Runs per day at most</span>
-              <input data-testid="scheduled-daily-cap" inputMode="numeric" value={dailyCap} onChange={(e) => setDailyCap(e.target.value)} className={inputClass} />
-              <FieldError text={errors.dailyCap} testId="scheduled-daily-cap-error" />
-            </label>
           </div>
           {errors.form !== undefined ? (
             <p data-testid="scheduled-form-error" role="alert" className="text-ui-sm text-status-danger">
               {errors.form}
             </p>
           ) : null}
-          {task !== null ? (
-            <>
-              <Separator />
-              <RunHistory task={task} projectId={projectId} onOpen={onClose} />
-            </>
-          ) : null}
+          {task !== null ? <RunHistory task={task} projectId={projectId} onOpen={onClose} /> : null}
         </div>
 
-        <footer className="flex shrink-0 items-center gap-2 border-t border-border py-3.5 pr-4 pl-6">
-          <span data-testid="scheduled-next-run" className="min-w-0 flex-1 truncate text-ui-sm text-text-muted">
+        <footer className="flex shrink-0 items-center gap-2 border-t border-sidebar-line px-5 py-3.5">
+          <span data-testid="scheduled-next-run" className="min-w-0 flex-1 truncate text-ui-sm text-s3-muted">
             {nextRun}
           </span>
           {task !== null ? (
             confirmDelete ? (
-              <Button data-testid="scheduled-delete-confirm" variant="danger" size="sm" disabled={busy} onClick={() => void remove()}>
+              <Button data-testid="scheduled-delete-confirm" variant="danger" size="row" disabled={busy} onClick={() => void remove()} className="px-3 font-semibold">
                 Delete for good
               </Button>
             ) : (
-              <Button data-testid="scheduled-delete" variant="ghost" size="sm" disabled={busy} onClick={() => setConfirmDelete(true)} className="text-text-muted">
+              <Button data-testid="scheduled-delete" variant="quiet" size="row" disabled={busy} onClick={() => setConfirmDelete(true)} className="px-3">
                 Delete
               </Button>
             )
           ) : null}
-          <Button variant="outline" size="sm" onClick={onClose} disabled={busy} className="rounded-lg px-3.5">
+          <Button variant="outline" size="row" onClick={onClose} disabled={busy} className="px-3 font-semibold">
             Cancel
           </Button>
-          <Button data-testid="scheduled-save" variant="primary" size="sm" onClick={() => void save()} disabled={busy || project === undefined} className="rounded-lg px-4">
+          <Button data-testid="scheduled-save" variant="primary" size="row" onClick={() => void save()} disabled={busy || project === undefined} className="px-3 font-semibold">
             {task === null ? "Create" : "Save"}
           </Button>
         </footer>
@@ -827,51 +868,56 @@ function RunHistory({ task, projectId, onOpen }: { readonly task: ScheduledTask;
     };
   }, [task.id, stamp]);
   return (
-    <div className="flex flex-col gap-2.5">
+    <div className="flex flex-col gap-2">
       <div className="flex items-baseline justify-between">
         <span className={labelClass}>Run history</span>
-        {task.totalTokens > 0 ? <span className="text-ui-sm text-text-muted">{task.totalTokens.toLocaleString()} tokens in all</span> : null}
+        {task.totalTokens > 0 ? <span className="text-ui-sm text-s3-muted">{task.totalTokens.toLocaleString()} tokens in all</span> : null}
       </div>
       {runs === null ? (
-        <p className="text-ui-sm text-text-muted">Loading…</p>
+        <p className="text-ui-sm text-s3-muted">Loading…</p>
       ) : runs.length === 0 ? (
-        <p data-testid="scheduled-history-empty" className="text-ui-sm text-text-muted">
+        <p data-testid="scheduled-history-empty" className="text-ui-sm text-s3-muted">
           No runs yet.
         </p>
       ) : (
-        <ul data-testid="scheduled-history" className="flex max-h-48 flex-col divide-y divide-border overflow-y-auto rounded-lg border border-border text-ui-sm">
+        <ul data-testid="scheduled-history" className="flex max-h-48 flex-col overflow-y-auto rounded-card border border-sidebar-line bg-surface text-ui-sm">
           {runs.map((run) => (
-            <li key={run.id} data-testid="scheduled-history-row" data-status={run.status} className="flex items-center gap-2 px-3 py-1.5">
+            <li
+              key={run.id}
+              data-testid="scheduled-history-row"
+              data-status={run.status}
+              className="flex min-h-9 items-center gap-2 px-3 [&+&]:border-t [&+&]:border-sidebar-line"
+            >
               <span className="w-32 shrink-0 text-text">{whenLabel(run.startedAt ?? run.scheduledFor, task.timezone)}</span>
-              <span className="w-28 shrink-0 truncate text-ui-xs text-text-muted">{TRIGGER_COPY[run.trigger]}</span>
+              <span className="w-28 shrink-0 truncate text-ui-xs text-s3-muted">{TRIGGER_COPY[run.trigger]}</span>
               <span className={cn("min-w-0 flex-1 truncate", statusTone(run))} title={run.error ?? undefined}>
                 {runStatusLabel(run)}
                 {run.error !== null && run.status === "failed" ? `: ${run.error}` : ""}
               </span>
               {run.threadId !== null ? (
-                <button
-                  type="button"
+                <Button
                   data-testid="scheduled-history-open-chat"
+                  variant="quiet"
+                  size="xs"
                   onClick={() => {
                     onOpen();
                     openThread(run.threadId as string, projectId);
                   }}
-                  className="shrink-0 text-ui-xs text-text underline-offset-2 hover:underline"
                 >
                   Open chat
-                </button>
+                </Button>
               ) : run.cardId !== null ? (
-                <button
-                  type="button"
+                <Button
                   data-testid="scheduled-history-open-card"
+                  variant="quiet"
+                  size="xs"
                   onClick={() => {
                     onOpen();
                     openCardTarget(run.cardId as string, projectId);
                   }}
-                  className="shrink-0 text-ui-xs text-text underline-offset-2 hover:underline"
                 >
                   Open card
-                </button>
+                </Button>
               ) : null}
             </li>
           ))}

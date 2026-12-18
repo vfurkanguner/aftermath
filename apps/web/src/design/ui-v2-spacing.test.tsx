@@ -99,7 +99,7 @@ describe("screens", () => {
     ["onboarding/sign-in-screens.tsx", "Skip for now 30 px", 'data-testid="sign-in-skip" variant="ghost" size="compact"', 'data-testid="sign-in-skip" variant="ghost" size="sm"'],
     ["usage/usage-panel.tsx", "range and metric `.seg.sm`", '<SegmentedControl\n      size="sm"', "\u0000"],
     ["shell/pull-requests.tsx", "summary chip 30 px, 8 px", "h-7.5 items-center gap-2 rounded-md", "h-8 items-center gap-2 rounded-lg"],
-    ["shell/scheduled-tasks.tsx", "New task and filters 8 px", "h-7.5 gap-1.5 rounded-md px-3", "h-7.5 gap-1.5 rounded-lg px-3"],
+    ["shell/scheduled-tasks.tsx", "UI v3: the 52 px page head, no 20 px screen title", '<PageHeader icon="scheduled" title="Scheduled">', "screen-title"],
     ["docs/docs-panel.tsx", "Edit 30 px", 'size="compact"', "\u0000"],
     ["machines/machines-section.tsx", "Add a machine 30 px; state chip 6 px", 'variant="primary" size="compact"', 'data-testid="machines-add" variant="primary" size="sm"'],
     ["settings/settings-dialog.tsx", "close button 32 px", "inline-flex size-8 items-center", "inline-flex size-7 items-center"],
