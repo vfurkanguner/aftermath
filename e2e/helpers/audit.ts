@@ -713,6 +713,11 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
         await applyTheme(page, theme);
         // A dispatched click: the sidebar footer may sit under an earlier screen's overlay at a narrow viewport.
         await page.getByTestId("sidebar-pull-requests").first().dispatchEvent("click");
+        // UI v3: Git opens the Git page (scm/git-page.tsx); its Pull requests tab, whichever tab
+        // an earlier screen left it on.
+        const prTab = page.getByTestId("scm-tab-pr").first();
+        await expect(prTab).toBeVisible({ timeout: UI_MS });
+        if ((await prTab.getAttribute("data-state")) !== "active") await prTab.click();
         const screen = page.getByTestId("pull-requests");
         await expect(screen).toBeVisible({ timeout: UI_MS });
         await expect(screen.getByTestId("pull-requests-refresh")).toBeVisible({ timeout: UI_MS });
@@ -722,6 +727,10 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       leave: async ({ page }) => {
         await resetScreen(page);
         await expect(page.locator('[role="menu"]')).toHaveCount(0, { timeout: UI_MS });
+        // Closed (UI v3: the Git page is a dock tab), so the next screens never show it.
+        const tab = page.locator('[data-testid="dock-tab"][data-panel-id="prs"]');
+        for (let i = await tab.count(); i > 0; i--) await tab.first().getByTestId("dock-tab-close").dispatchEvent("click");
+        await expect(page.getByTestId("pull-requests")).toHaveCount(0, { timeout: UI_MS });
         const back = dsPrevious.theme;
         dsPrevious.theme = null;
         if (back !== null) await page.evaluate(({ id, scheme }) => Object.assign(document.documentElement.dataset, { theme: id, scheme }), back);

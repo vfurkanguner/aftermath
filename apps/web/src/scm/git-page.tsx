@@ -629,7 +629,9 @@ export function GitPage({
           <Tabs value={tab} onValueChange={(v) => setTab(v as GitTab)} className="min-w-0 flex-1 gap-0">
             <TabsList variant="underline" aria-label="Git" className="h-10 border-b-0 px-5">
               {GIT_TABS.map((t) => (
-                <TabsTrigger key={t.value} value={t.value} variant="underline" data-testid={`scm-tab-${t.value}`}>
+                // No TabsContent: each tab's body renders below on its own, so no aria-controls
+                // naming a panel that is not in the DOM (axe aria-valid-attr-value).
+                <TabsTrigger key={t.value} value={t.value} variant="underline" aria-controls={undefined} data-testid={`scm-tab-${t.value}`}>
                   {t.label}
                   {counts[t.value] !== null && counts[t.value] !== 0 ? <span className="text-ui-sm font-normal text-s3-muted tabular-nums">{counts[t.value]}</span> : null}
                 </TabsTrigger>
@@ -820,7 +822,7 @@ export function GitPage({
                 <div
                   data-testid="scm-diff"
                   data-path={diff.file.path}
-                  className="flex min-w-0 flex-col overflow-hidden rounded-card bg-surface shadow-hairline @2xl:min-h-0 @2xl:flex-1"
+                  className="@container/diff flex min-w-0 flex-col overflow-hidden rounded-card bg-surface shadow-hairline @2xl:min-h-0 @2xl:flex-1"
                 >
                   <div className="flex h-10 shrink-0 items-center gap-2.5 border-b border-sidebar-line pr-2.5 pl-3.5 text-ui-sm">
                     <FileIcon path={diff.file.path} size="sm" />
@@ -828,13 +830,14 @@ export function GitPage({
                       {diff.file.path}
                     </span>
                     {diff.file.additions !== null ? (
-                      <span className="shrink-0 font-mono text-s3-muted tabular-nums">
+                      <span className="sr-only shrink-0 font-mono text-s3-muted tabular-nums @md/diff:not-sr-only">
                         +{diff.file.additions} −{diff.file.deletions ?? 0}
                       </span>
                     ) : null}
                     <span data-testid="scm-diff-side" className="flex shrink-0 items-center gap-1.5 text-s3-muted">
                       <Icon name={selected.side === "staged" ? "check" : "fileEdit"} size="sm" />
-                      {selected.side === "staged" ? "Staged" : "Working tree"}
+                      {/* A narrow diff: the icon alone (the word stays for screen readers), so the row never clips. */}
+                      <span className="sr-only @md/diff:not-sr-only">{selected.side === "staged" ? "Staged" : "Working tree"}</span>
                     </span>
                     <ChangeBadge change={changeOfDiffStatus(diff.file.status)} />
                     <SegmentedControl size="sm" aria-label="Diff layout" value={diffStyle} onValueChange={(v) => setDiffStyle(v as DiffStyle)}>

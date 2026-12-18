@@ -14,6 +14,7 @@ function Section({
   description,
   actions,
   grouped = true,
+  level = 3,
   className,
   children,
   ...props
@@ -25,10 +26,12 @@ function Section({
   readonly actions?: React.ReactNode;
   /** Rows in one bordered surface with hairlines between them (default), or free content. */
   readonly grouped?: boolean;
+  /** The title's heading level: 3 (default, under a page's h2), or 2 straight under a page's h1. */
+  readonly level?: 2 | 3;
 }) {
   return (
     <section data-slot="section" aria-label={title} className={cn("flex flex-col gap-2.5", className)} {...props}>
-      <SectionHeader title={title} icon={icon} description={description} actions={actions} />
+      <SectionHeader title={title} icon={icon} description={description} actions={actions} level={level} />
       {grouped ? <SectionGroup>{children}</SectionGroup> : children}
     </section>
   );
@@ -40,6 +43,7 @@ function SectionHeader({
   icon,
   description,
   actions,
+  level = 3,
   className,
   ...props
 }: Omit<React.ComponentProps<"div">, "title"> & {
@@ -47,12 +51,14 @@ function SectionHeader({
   readonly icon?: React.ReactNode;
   readonly description?: React.ReactNode;
   readonly actions?: React.ReactNode;
+  readonly level?: 2 | 3;
 }) {
+  const Heading = level === 2 ? "h2" : "h3";
   return (
     <div data-slot="section-header" className={cn("flex gap-3", icon === undefined ? "items-end" : "items-center", className)} {...props}>
       {icon === undefined ? null : <span className="flex shrink-0 items-center">{icon}</span>}
       <div className="flex min-w-0 flex-1 flex-col gap-0.75">
-        <h3 className="text-ui-base font-semibold text-text">{title}</h3>
+        <Heading className="text-ui-base font-semibold text-text">{title}</Heading>
         {description === undefined ? null : <p className="text-ui-sm text-text-muted">{description}</p>}
       </div>
       {actions === undefined ? null : <div className="flex shrink-0 items-center gap-2">{actions}</div>}

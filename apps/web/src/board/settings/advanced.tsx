@@ -237,7 +237,7 @@ function MergeGroup({ projectId }: { projectId: string }) {
             data-testid="merge-settings-reset"
             disabled={loading}
             onClick={() => settings !== null && setChecks(checksText(settings.defaultChecks))}
-            className="text-ui-sm text-text-muted hover:text-text disabled:opacity-50"
+            className="min-h-6 text-ui-sm text-text-muted hover:text-text disabled:opacity-50"
           >
             {RESET_TO_DEFAULT_COPY}
           </button>
@@ -274,7 +274,7 @@ function MergeGroup({ projectId }: { projectId: string }) {
                 showProfile(settings.detectedProfile);
                 setUseDetected(true);
               }}
-              className="text-ui-sm text-text-muted hover:text-text disabled:opacity-50"
+              className="min-h-6 text-ui-sm text-text-muted hover:text-text disabled:opacity-50"
             >
               {MERGE_COPY.useDetected}
             </button>
@@ -679,7 +679,7 @@ function TestsGroup({ projectId }: { projectId: string }) {
               type="radio"
               name="test-turn"
               data-testid={`test-settings-test-turn-${mode}`}
-              className="size-4 shrink-0 accent-text"
+              className="size-6 shrink-0 accent-text"
               checked={(form?.testTurn ?? "auto") === mode}
               disabled={form === null || busy}
               onChange={() => set({ testTurn: mode })}
@@ -822,7 +822,7 @@ function AgentsGroup({ projectId, openDialog }: { projectId: string; openDialog:
             data-testid="agent-settings-use-default"
             disabled={busy}
             onClick={() => void save({ reset: overridden })}
-            className="text-ui-sm text-text-muted hover:text-text disabled:opacity-50"
+            className="min-h-6 text-ui-sm text-text-muted hover:text-text disabled:opacity-50"
           >
             {AGENT_COPY.useDefault}
           </button>
@@ -860,7 +860,7 @@ function AgentsGroup({ projectId, openDialog }: { projectId: string; openDialog:
                   type="radio"
                   name="default-agent"
                   data-testid={`agent-settings-default-agent-${a.id}`}
-                  className="size-4 shrink-0 accent-text"
+                  className="size-6 shrink-0 accent-text"
                   checked={boardAgents?.defaultAgent === a.id}
                   disabled={boardAgents === null || busy}
                   onChange={() => void saveAgents({ defaultAgent: a.id })}
@@ -877,7 +877,7 @@ function AgentsGroup({ projectId, openDialog }: { projectId: string; openDialog:
                   type="radio"
                   name="review-agent"
                   data-testid={`agent-settings-review-agent-${mode}`}
-                  className="size-4 shrink-0 accent-text"
+                  className="size-6 shrink-0 accent-text"
                   checked={boardAgents?.reviewAgent === mode}
                   disabled={boardAgents === null || busy}
                   onChange={() => void saveAgents({ reviewAgent: mode })}

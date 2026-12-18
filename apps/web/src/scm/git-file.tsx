@@ -27,6 +27,8 @@ export function ChangeBadge({ change, className, ...props }: Omit<React.Componen
     <Badge
       hue={look.hue}
       data-change={change}
+      // A named image: a bare span may not carry aria-label (axe aria-prohibited-attr).
+      role="img"
       aria-label={look.label}
       title={look.label}
       className={cn("h-5 w-5 px-0", className)}
