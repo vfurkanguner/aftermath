@@ -565,7 +565,7 @@ function ThreadRow({
         >
           <OpenItems thread={thread} />
           <DropdownMenuSeparator />
-          <DropdownMenuItem data-testid="thread-menu-pin" onSelect={() => void setPinned(thread.id, !pinned)}>
+          <DropdownMenuItem data-testid="thread-menu-pin" onSelect={() => void setPinned(thread.id, !pinned).then(() => focusMovedRow(thread.id, pinned ? "Recent" : "Pinned"))}>
             <Icon name={pinned ? "unpin" : "pin"} />
             {pinned ? "Unpin" : "Pin"}
           </DropdownMenuItem>
@@ -781,6 +781,19 @@ function OpenItems({ thread }: { thread: Thread }) {
     </>
   );
 }
+
+/**
+ * Pin and Unpin move a chat's row to the other tree (Pinned or Recent), unmounting the row the
+ * menu would give focus back to: the keyboard follows it to its new place, for a few frames
+ * while the workspace update lands.
+ */
+const focusMovedRow = (threadId: string, tree: "Pinned" | "Recent", frames = 30): void => {
+  const row = document.querySelector<HTMLElement>(
+    `#${SIDEBAR_ID} [role="tree"][aria-label="${tree}"] [role="treeitem"][data-tree-id="${CSS.escape(threadId)}"]`,
+  );
+  if (row !== null) row.focus();
+  else if (frames > 0) requestAnimationFrame(() => focusMovedRow(threadId, tree, frames - 1));
+};
 
 /** `aria-keyshortcuts` of a row with a menu: the keys `opensMenu` takes. */
 const MENU_KEYS = "Shift+F10 ContextMenu";
@@ -1009,7 +1022,6 @@ function ThreadListScroller({ children, testId = "sidebar-list" }: { children: R
   return (
     <div
       data-testid={testId}
-      onKeyDown={moveAcrossRows}
       className={cn("no-drag mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto", toastShowing && TOAST_RESERVE_CLASS)}
     >
       {children}
@@ -1074,6 +1086,7 @@ function ProjectAccordion({
   path,
   threads,
   open,
+  shown,
   activeThreadId,
 }: {
   projectId: string;
@@ -1081,6 +1094,8 @@ function ProjectAccordion({
   path: string;
   threads: ReadonlyArray<Thread>;
   open: boolean;
+  /** The Projects tab is showing: only then is a folded project's branch read. */
+  shown: boolean;
   activeThreadId: string | null | undefined;
 }) {
   const activity = activityOf(threads);
@@ -1123,7 +1138,7 @@ function ProjectAccordion({
             {lamp === "idle" ? null : (
               <RunIcon data-testid="sidebar-project-activity" data-state={lamp} state={lamp} aria-hidden="true" className="shrink-0" />
             )}
-            {open ? null : <ProjectBranch projectId={projectId} />}
+            {open || !shown ? null : <ProjectBranch projectId={projectId} />}
           </button>
           {open ? <HeaderGitLine projectId={projectId} projectName={name} className="max-w-28 shrink truncate" /> : null}
         </div>
@@ -1219,7 +1234,7 @@ function ScheduledNavRow({ count }: { count: number }) {
 function PinnedSection({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(true);
   return (
-    <section data-testid="sidebar-pinned" aria-label="Pinned" onKeyDown={moveAcrossRows} className="flex max-h-1/3 min-h-0 shrink-0 flex-col gap-px overflow-y-auto">
+    <section data-testid="sidebar-pinned" aria-label="Pinned" className="flex max-h-1/3 min-h-0 shrink-0 flex-col gap-px overflow-y-auto">
       <button
         type="button"
         data-testid="sidebar-pinned-header"
@@ -1359,7 +1374,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           {hostOwner ? <ScheduledNavRow count={scheduled} /> : null}
         </div>
       </div>
-      <div className="mt-3.5 flex min-h-0 flex-1 flex-col gap-2 px-2">
+      {/* One arrow-key walk over Pinned and the tab's rows (hidden ones are skipped). */}
+      <div onKeyDown={moveAcrossRows} className="mt-3.5 flex min-h-0 flex-1 flex-col gap-2 px-2">
         {error ? (
           <div data-testid="sidebar-error" className="text-xs text-danger">
             {error}
@@ -1471,6 +1487,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                         path={project.path}
                         threads={threads}
                         open={accordionOpen(accordions, project.id, current?.project.id)}
+                        shown={tab === "projects"}
                         activeThreadId={dock.activeThreadId}
                       />
                     ))}

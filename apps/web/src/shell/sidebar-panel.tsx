@@ -428,7 +428,10 @@ function BoardSummary({ projectId, threads }: { readonly projectId: string; read
     BOARD_COLUMNS.reduce((n, column) => (column === "done" ? n : n + lists[column].length), 0),
   );
   const running = useBoardSelect(projectId, (lists) => lists.in_progress.length);
-  const text = boardSummaryText(meta.state === "ready" ? { open, running, needsYou: meta.needsYou.length } : boardCountsFromThreads(threads));
+  // Follow-ups count as open cards, as the Boards menu counts them as cards.
+  const text = boardSummaryText(
+    meta.state === "ready" ? { open: open + meta.followUps.length, running, needsYou: meta.needsYou.length } : boardCountsFromThreads(threads),
+  );
   return (
     <span data-testid="sidebar-board-summary" title={text} className="truncate pl-0.5 text-ui-xs text-text-muted tabular-nums">
       {text}
