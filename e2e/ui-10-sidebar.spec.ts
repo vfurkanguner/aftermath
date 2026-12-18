@@ -15,7 +15,7 @@
 //    its caret opens the Boards menu; each part lights on its own on hover.
 //    Owner 2026-12-14: no Running section. Owner 2026-12-15 (two tabs): Recents is one flat list,
 //    every project's chats newest activity first; no row moves while the pointer is on the list.
-//    UI v3 (SidebarSlack.dc.html): rows are one roomy 36 px line (the project is on the hover
+//    UI v3 (SidebarSlack.dc.html): rows are one roomy 40 px line (the project is on the hover
 //    line), the card's summary line reads "N open · …", the divider always shows, the Boards menu
 //    ends with New board, Pinned (a folding heading, no count) sits above the Chats | Projects tabs.
 //  - ui10-sidebar-keyboard: arrows move along the flat Recent list, Enter opens the focused chat;
@@ -149,11 +149,11 @@ test("ui10-sidebar-details", async () => {
     // An idle chat (a card chat whose run failed shows the failed glyph instead): a hollow dot.
     const idle = page.locator('[data-testid="thread-row"][data-status="idle"]:not([data-parent-id]):has([data-status-glyph="idle"])').first();
     await expect(idle).toBeVisible();
-    // Rows are one roomy line (UI v3: 36 px), all the same height: equal spacing down the list.
+    // Rows are one roomy line (UI v3, roomier 2026-12-19: 40 px), all the same height: equal spacing down the list.
     const heights = await page
       .locator('[data-testid="thread-tree"] [data-testid="thread-row"][data-status="idle"][aria-level="1"]')
       .evaluateAll((els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().height)))]);
-    expect(heights).toEqual([36]);
+    expect(heights).toEqual([40]);
     // The summary: the waiting chat, counted; no running count badge.
     await expect(page.getByTestId("sidebar-needs-you")).toHaveAttribute("data-count", "1");
     await expect(page.getByTestId("sidebar-running")).toHaveCount(0);

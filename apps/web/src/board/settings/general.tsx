@@ -8,7 +8,6 @@ import { useAccounts } from "@/data/accounts";
 import { duplicateBoard, setBoardArchived, setBoardIcon } from "@/data/board-admin";
 import { openBoard } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
-import { remoteHost } from "@/remote/remote-config";
 import { BoardMark } from "../board-mark";
 import { ConfirmDialog } from "../confirm-dialog";
 import { Section } from "@/components/ui/section";
@@ -16,14 +15,15 @@ import { actionErrorCopy, setMaxRunning } from "@/data/board";
 import { call } from "@/data/connection";
 import { useProject } from "@/data/store";
 import { PRESENCE_COPY, presenceText, useBoardSharing } from "../board-presence";
+import { openBoardSetupSheet } from "../board-sheets";
 import { openTicketImport } from "../board-ui-store";
 import { HINT, NATIVE_SELECT, Row, Stepper, useSettingsSheet } from "./rows";
 
 /*
  * General and Sources (UI v3 BoardSettingsSheetSlack). The board is its project: name and folder
- * (read here), its icon, where its agents run (the machine is the one the checkout is on, shown;
- * the account new cards run on is the board's), agents at once (machine-wide), who sees it (the
- * Share sheet manages it), and P8a's Duplicate and Archive.
+ * (read here), its icon, where its agents run (the account new cards run on, the board's; agents at
+ * once, this Mac's), who sees it (the Share dialog manages it), and at the foot P8a's Duplicate and
+ * Archive as quiet buttons.
  */
 
 const GENERAL_COPY = {
@@ -32,25 +32,22 @@ const GENERAL_COPY = {
   icon: "Icon",
   iconNone: "Aftermath",
   folder: "Project folder",
+  setup: "Set up board",
+  setupButton: "Set up…",
+  notSetUp: "Not set up yet",
+  lastScanned: (when: string) => `Last scanned ${when}`,
   where: "Where agents run",
-  machine: "Machine",
-  machineHint: "Cards run where the board's checkout is.",
   account: "Account",
-  accountHint: "New cards run on it when they name none.",
   accountDefault: "Each agent's default",
-  agentsAtOnce: "Agents at once",
-  agentsAtOnceHint: "Across every project.",
+  agentsAtOnce: "Agents at once (this Mac)",
   fewer: "Fewer agents at once",
   more: "More agents at once",
   sharing: "Sharing",
   whoSees: "Who can see it",
   manage: "Manage",
   duplicate: "Duplicate board",
-  duplicateHint: "A new board with these settings, for another checkout of the repository.",
   archive: "Archive board",
   restore: "Restore board",
-  archiveHint: "Leaves the board lists. Cards, chats and settings are kept.",
-  archivedHint: "Archived: hidden from the board lists.",
   archiveTitle: "Archive this board?",
   archiveBody: "It leaves the board lists and no Todo card starts by itself. Its cards, chats and settings are kept; restore it from the boards menu or here.",
 } as const;
@@ -65,7 +62,8 @@ export function GeneralPane({ projectId, openShare }: { projectId: string; openS
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmArchive, setConfirmArchive] = useState(false);
-  const machine = remoteHost()?.hostName ?? "This Mac";
+  /** Board setup (`DetectBoardSetup`, the kept scan): when the checkout was read, or null if not set up. */
+  const [setup, setSetup] = useState<{ readonly setUp: boolean; readonly scannedAt: string } | null>(null);
   useEffect(() => {
     let live = true;
     void call((c) => c.GetBoardSettings({})).then((r) => {
@@ -73,6 +71,12 @@ export function GeneralPane({ projectId, openShare }: { projectId: string; openS
     });
     void call((c) => c.GetBoardAgents({ projectId })).then((r) => {
       if (live && r.ok) setDefaultAccount(r.value.defaultAccountId ?? null);
+    });
+    void call((c) => c.DetectBoardSetup({ projectId })).then((r) => {
+      if (!live || !r.ok) return;
+      const v = r.value;
+      // Set up: something the setup sheet writes is stored (an e2e command, a worktree setup, a profile).
+      setSetup({ setUp: v.e2e.command !== "" || v.worktreeSetup.current !== "" || v.profileEdited, scannedAt: v.scannedAt });
     });
     return () => {
       live = false;
@@ -148,15 +152,34 @@ export function GeneralPane({ projectId, openShare }: { projectId: string; openS
             {project?.path ?? ""}
           </code>
         </Row>
+        {/* Older boards (cards already there) reach Board setup here; the empty board and New board too. */}
+        <Row
+          label={GENERAL_COPY.setup}
+          testId="board-settings-setup"
+          hint={
+            setup === null ? undefined : (
+              <span data-testid="board-settings-setup-state">
+                {setup.setUp ? GENERAL_COPY.lastScanned(new Date(setup.scannedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })) : GENERAL_COPY.notSetUp}
+              </span>
+            )
+          }
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="board-settings-setup-open"
+            onClick={() => {
+              sheet.close();
+              openBoardSetupSheet(projectId);
+            }}
+          >
+            {GENERAL_COPY.setupButton}
+          </Button>
+        </Row>
       </Section>
       <Section title={GENERAL_COPY.where}>
-        <Row label={GENERAL_COPY.machine} hint={GENERAL_COPY.machineHint}>
-          <span data-testid="board-settings-machine" className="flex items-center gap-2 text-ui-base text-text-muted">
-            <Icon name="computer" size="sm" aria-hidden="true" />
-            {machine}
-          </span>
-        </Row>
-        <Row label={GENERAL_COPY.account} hint={GENERAL_COPY.accountHint}>
+        <Row label={GENERAL_COPY.account}>
           <select
             data-testid="board-settings-account"
             aria-label={GENERAL_COPY.account}
@@ -177,9 +200,11 @@ export function GeneralPane({ projectId, openShare }: { projectId: string; openS
             ) : null}
           </select>
         </Row>
-        <Row label={GENERAL_COPY.agentsAtOnce} hint={GENERAL_COPY.agentsAtOnceHint}>
+        {/* The board's old `…` menu stepper (`board-settings`, `-value`, `-dec`, `-inc`). */}
+        <Row label={GENERAL_COPY.agentsAtOnce} testId="board-settings">
           <Stepper
-            testId="general-max-running"
+            testId="board-settings-value"
+            ids={{ dec: "board-settings-dec", inc: "board-settings-inc" }}
             value={max}
             min={MAX_RUNNING_MIN}
             max={MAX_RUNNING_MAX}
@@ -191,33 +216,31 @@ export function GeneralPane({ projectId, openShare }: { projectId: string; openS
         </Row>
       </Section>
       <Section title={GENERAL_COPY.sharing}>
-        <Row label={GENERAL_COPY.whoSees} hint={sharing === null ? PRESENCE_COPY.localHint : PRESENCE_COPY.sharedHint}>
+        <Row label={GENERAL_COPY.whoSees}>
           <span className={HINT}>{sharing === null ? PRESENCE_COPY.local : presenceText(sharing)}</span>
           <Button type="button" size="sm" variant="outline" data-testid="board-settings-share" onClick={openShare}>
             {GENERAL_COPY.manage}
           </Button>
         </Row>
-        <Row label={GENERAL_COPY.duplicate} hint={GENERAL_COPY.duplicateHint}>
-          <Button type="button" size="sm" variant="outline" data-testid="board-settings-duplicate" disabled={busy} onClick={() => void duplicate()}>
-            <Icon name="duplicate" aria-hidden="true" />
-            {GENERAL_COPY.duplicate}
-          </Button>
-        </Row>
-        <Row label={archived ? GENERAL_COPY.restore : GENERAL_COPY.archive} hint={archived ? GENERAL_COPY.archivedHint : GENERAL_COPY.archiveHint}>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="board-settings-archive"
-            data-archived={archived ? "true" : "false"}
-            disabled={busy}
-            onClick={() => (archived ? void archive(false) : setConfirmArchive(true))}
-          >
-            <Icon name="archive" aria-hidden="true" />
-            {archived ? GENERAL_COPY.restore : GENERAL_COPY.archive}
-          </Button>
-        </Row>
       </Section>
+      <div className="flex items-center gap-2">
+        <Button type="button" size="sm" variant="outline" data-testid="board-settings-duplicate" disabled={busy} onClick={() => void duplicate()}>
+          <Icon name="duplicate" aria-hidden="true" />
+          {GENERAL_COPY.duplicate}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          data-testid="board-settings-archive"
+          data-archived={archived ? "true" : "false"}
+          disabled={busy}
+          onClick={() => (archived ? void archive(false) : setConfirmArchive(true))}
+        >
+          <Icon name="archive" aria-hidden="true" />
+          {archived ? GENERAL_COPY.restore : GENERAL_COPY.archive}
+        </Button>
+      </div>
       {error === null ? null : (
         <p role="alert" data-testid="board-settings-general-error" className="text-ui-sm text-danger">
           {error}

@@ -103,7 +103,7 @@ export function AppearanceSection() {
       ?.focus();
   };
   return (
-    <div data-testid="settings-appearance" className="flex flex-col gap-7">
+    <div data-testid="settings-appearance" className="flex flex-col gap-8">
       <Section title="Theme">
         {/* UI v2: dark then light, each theme a small picture of the app in its colours. */}
         <div role="radiogroup" aria-label="Theme" onKeyDown={onKeyDown} className="flex flex-col gap-3 p-4">

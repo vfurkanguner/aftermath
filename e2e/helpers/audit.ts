@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, type ElectronApplication, type Locator, type Page } from "@playwright/test";
 import { card, cardDetail, dragCard, drawerTab, readyBoard, rpcMove } from "./board";
+import { closeBoardSettings, openBoardSettings } from "./board-settings";
 import { SECOND_ACCOUNT, type DemoSeed } from "./demo-seed";
 import { rawRpc } from "./observe";
 import { showSidebarTab } from "./sidebar-tab";
@@ -555,16 +556,13 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     name: "test-settings",
     reach: async (ctx) => {
       await openDemoBoard(ctx);
-      // UI 7: the board's settings are in the toolbar's `…` menu.
-      await ctx.page.getByTestId("board-menu").click();
-      await ctx.page.getByTestId("board-test-settings-open").click();
+      // Board settings › Advanced › Tests (the board's `…` menu is gone, 2026-12-19).
+      await openBoardSettings(ctx.page, "advanced");
       await expect(ctx.page.getByTestId("board-test-settings")).toBeVisible({ timeout: UI_MS });
       await expect(ctx.page.getByTestId("test-settings-detected")).toBeVisible({ timeout: UI_MS });
     },
     leave: async ({ page }) => {
-      const dialog = page.getByTestId("board-test-settings");
-      if (await dialog.isVisible().catch(() => false)) await page.keyboard.press("Escape");
-      await expect(dialog).toBeHidden({ timeout: UI_MS });
+      await closeBoardSettings(page);
     },
   },
   // UI 7: the board (toolbar, columns, cards) in every theme: the default theme is the board's own
@@ -657,16 +655,15 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     }),
   ),
   {
-    // UI 7: the board toolbar's `…` menu (agents at once and the settings dialogs).
-    name: "board-menu",
+    // Board settings at General (the board's old `…` menu, agents at once included, lives here).
+    name: "board-settings",
     reach: async (ctx) => {
       await openDemoBoard(ctx);
-      await ctx.page.getByTestId("board-menu").click();
+      await openBoardSettings(ctx.page, "general");
       await expect(ctx.page.getByTestId("board-settings")).toBeVisible({ timeout: UI_MS });
     },
     leave: async ({ page }) => {
-      if (await page.getByTestId("board-settings").isVisible().catch(() => false)) await page.keyboard.press("Escape");
-      await expect(page.getByTestId("board-settings")).toBeHidden({ timeout: UI_MS });
+      await closeBoardSettings(page);
     },
   },
   {

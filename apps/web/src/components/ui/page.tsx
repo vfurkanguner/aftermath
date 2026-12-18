@@ -4,7 +4,7 @@ import { Icon, type IconName } from "./icon";
 
 /*
  * A global page of the content panel (UI v3, design `ScheduledSlack`, `SkillsSlack`, `UsageSlack`):
- *  - `PageHeader`: the 52 px head (`.s3-head`): a muted glyph and the 16 px bold title on the left,
+ *  - `PageHeader`: the 56 px head (`.s3-head`, roomier): a muted glyph and the 16 px bold title on the left,
  *    the page's controls on the right, a hairline under it.
  *  - `PageBody`: the scrolling column under it, centred at 760 px.
  *  - `PageEmpty`: nothing here yet, centred in the page: the neutral drawing (a soft ring, two faint
@@ -24,7 +24,7 @@ function PageHeader({
   return (
     <header
       data-slot="page-header"
-      className={cn("flex h-13 shrink-0 items-center gap-2.5 border-b border-sidebar-line pr-3.5 pl-5", className)}
+      className={cn("flex h-14 shrink-0 items-center gap-3 border-b border-sidebar-line pr-4 pl-6", className)}
       {...props}
     >
       <h2 className="mr-auto flex min-w-0 items-center gap-1.5 text-ui-dialog font-bold whitespace-nowrap text-text">
@@ -40,7 +40,7 @@ function PageHeader({
 function PageBody({ className, children, ...props }: React.ComponentProps<"div">) {
   return (
     <div data-slot="page-body" className="min-h-0 flex-1 overflow-y-auto" {...props}>
-      <div className={cn("mx-auto flex w-full max-w-190 flex-col gap-5.5 px-6 pt-5.5 pb-6", className)}>{children}</div>
+      <div className={cn("mx-auto flex w-full max-w-190 flex-col gap-6 px-8 pt-7 pb-10", className)}>{children}</div>
     </div>
   );
 }

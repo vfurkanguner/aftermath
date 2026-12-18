@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type Page, test } from "@playwright/test";
+import { closeBoardSettings, openBoardSettings } from "./helpers/board-settings";
 import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { p14 } from "./helpers/phase14";
 import { storedEvents } from "./helpers/phase9";
@@ -675,14 +676,14 @@ test("main-batch-bisects-to-the-merge", async () => {
   // so (not that it runs on main per batch).
   const testSettingsLine = async () => {
     if (!(await readyBoard(page).isVisible().catch(() => false))) await openBoardViaKey(page);
-    await page.getByTestId("board-menu").click();
-    await page.getByTestId("board-test-settings-open").click();
+    // Board settings › Advanced › Tests › More (the board's `…` menu is gone, 2026-12-19).
+    await openBoardSettings(page, "advanced", { more: "test-settings-more" });
     const settings = page.getByTestId("board-test-settings");
     await expect(settings).toBeVisible({ timeout: UI_MS });
     return settings.getByTestId("test-settings-main-batch");
   };
   const closeTestSettings = async () => {
-    await page.keyboard.press("Escape");
+    await closeBoardSettings(page);
     await expect(page.getByTestId("board-test-settings")).toBeHidden({ timeout: UI_MS });
   };
   await expect(await testSettingsLine()).toHaveText(MAIN_BATCH_OFF_TEXT, { timeout: UI_MS });
