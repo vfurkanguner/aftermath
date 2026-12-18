@@ -2,9 +2,9 @@ import AftermathDesign
 import AftermathKit
 import SwiftUI
 
-/// A project's board (spec §7.3): a column picker, the column's cards with their attention flags as
-/// badges; tapping a card opens its thread. "+" adds a card to Backlog or To do (spec §12); cards are
-/// started and moved on the Mac.
+/// A project's board (spec §7.3, Calm v2 card 6): the title with its "Card" pill, the project pill,
+/// the lanes as one segmented well and the lane's cards; tapping a card opens its thread. "Card" adds
+/// a card to Backlog or To do (spec §12); cards are started and moved on the Mac.
 struct BoardView: View {
     let host: HostModel
     @Environment(AppModel.self) private var app
@@ -12,6 +12,8 @@ struct BoardView: View {
     @State private var model: BoardModel?
     @State private var column: BoardColumn?
     @State private var addingCard = false
+    /// When the shown cards arrived (the board loaded, a lane picked): only those rise in.
+    @State private var riseStart: Date?
 
     /// `place`: where this Mac's board was left, so switching tabs and back keeps it.
     init(host: HostModel, place: BoardPlace? = nil) {
@@ -21,7 +23,7 @@ struct BoardView: View {
     }
 
     var body: some View {
-        // Calm redesign 2: the header scrolls away; the goals and the column picker stay pinned.
+        // The header scrolls away; the lane switcher stays pinned.
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 header
@@ -30,20 +32,29 @@ struct BoardView: View {
                         .padding(Theme.Space.s4)
                 }
                 if let board = model?.board {
-                    let shown = column ?? board.suggestedColumn
-                    Section {
-                        CardList(host: host, board: board, cards: board.cards(in: shown), column: shown)
-                    } header: {
-                        // Calm redesign 6: the goal pills over the column filter pills, 10 pt apart,
-                        // on the canvas with a hairline under them.
-                        VStack(spacing: Theme.Space.s2 + Theme.Space.s0_5) {
-                            if !board.goals.isEmpty { GoalsHeader(goals: board.goals) }
-                            ColumnPicker(board: board, selected: shown) { column = $0 }
+                    if board.hasNoCards {
+                        EmptyState(.board, title: "No cards yet") {
+                            if canAddCard {
+                                EmptyStateActions(primary: "Add a card", primaryIdentifier: "board-add-card", onPrimary: { addingCard = true })
+                            }
                         }
-                        .padding(.top, Theme.Space.s1)
-                        .padding(.bottom, Theme.Space.s2 + Theme.Space.s0_5)
-                        .background(Theme.bg)
-                        .overlay(alignment: .bottom) { Hairline() }
+                        .accessibilityIdentifier("board-empty")
+                        .padding(.top, Theme.Space.s8)
+                    } else {
+                        let shown = column ?? board.suggestedColumn
+                        Section {
+                            CardList(host: host, cards: board.cards(in: shown), column: shown)
+                        } header: {
+                            ColumnPicker(board: board, selected: shown) {
+                                riseStart = Date()
+                                column = $0
+                            }
+                                .padding(.horizontal, Theme.Layout.screenEdge)
+                                .padding(.top, Theme.Space.s1)
+                                .padding(.bottom, Theme.Space.s3)
+                                .background(Theme.bg)
+                                .overlay(alignment: .bottom) { Hairline() }
+                        }
                     }
                 } else if host.updateNeeded == nil {
                     VStack(spacing: Theme.Space.s3) {
@@ -60,11 +71,12 @@ struct BoardView: View {
                 }
             }
         }
+        .riseInScope(since: riseStart)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .themedScreen()
         .sheet(isPresented: $addingCard) {
             if let projectId {
-                NewCardSheet(host: host, projectId: projectId, column: shownColumn.flatMap { NewCardColumn(rawValue: $0.rawValue) }) { card in
+                NewCardSheet(host: host, projectId: projectId) { card in
                     // The new card's column shows, so it is seen landing.
                     column = card.columnKind
                 }
@@ -78,31 +90,47 @@ struct BoardView: View {
             remember()
         }
         .onChange(of: column) { remember() }
+        // The board's first cards rise in; set after they are made, so later rows show at once.
+        .onChange(of: model?.board != nil) { _, loaded in riseStart = loaded ? Date() : nil }
         .onDisappear {
             model?.stop()
             model = nil
         }
     }
 
-    /// "Board / 7 open cards", the "Card" pill (a new card), and the project picker with the Mac's name.
+    private var canAddCard: Bool { host.offersNewChat && projectId != nil }
+
+    /// "Board", the "Card" pill (a new card) and the project pill. The pill's menu also lists the
+    /// board's goals with how far along each is (goals are planned and opened on the Mac).
     private var header: some View {
-        ScreenHeader("Board", detail: model?.board.map(\.openCount).map { "\($0) open \($0 == 1 ? "card" : "cards")" }) {
-            if host.offersNewChat, projectId != nil {
+        ScreenHeader("Board") {
+            if canAddCard {
                 HeaderPill("Card", icon: .add) { addingCard = true }
                     .accessibilityIdentifier("new-card-button")
             }
         } below: {
             if !host.projects.isEmpty {
-                HeaderPicker(projectName ?? "Project", note: host.name, choosable: host.projects.count > 1, identifier: "board-project-picker") {
-                    Picker("Project", selection: Binding(get: { projectId ?? "" }, set: { projectId = $0 })) {
-                        ForEach(host.projects) { p in Text(p.name).tag(p.id) }
+                let goals = model?.board?.goals ?? []
+                HeaderPicker(projectName ?? "Project", choosable: host.projects.count > 1 || !goals.isEmpty, identifier: "board-project-picker") {
+                    if host.projects.count > 1 {
+                        Picker("Project", selection: Binding(get: { projectId ?? "" }, set: { projectId = $0 })) {
+                            ForEach(host.projects) { p in Text(p.name).tag(p.id) }
+                        }
+                    }
+                    if !goals.isEmpty {
+                        Section("Goals") {
+                            ForEach(goals) { goal in
+                                let progress = goal.progress ?? GoalProgress(done: 0, total: 0)
+                                Text("\(goal.title)  \(progress.text)")
+                                    .accessibilityLabel("Goal \(goal.title), \(progress.done) of \(progress.total) cards done")
+                                    .accessibilityIdentifier("board-goal-\(goal.id)")
+                            }
+                        }
                     }
                 }
             }
         }
     }
-
-    private var shownColumn: BoardColumn? { column ?? model?.board?.suggestedColumn }
 
     private var projectName: String? {
         host.projects.first { $0.id == projectId }?.name
@@ -126,24 +154,28 @@ struct BoardView: View {
     }
 }
 
-/// The columns as Calm filter pills (36 pt): each with its icon and card count, the selected one
-/// inverse; a warning count badge beside a column whose cards need the owner.
+/// The lanes as one segmented control in a glass well ("Backlog 4 · To do 3 · In progress 3 …"),
+/// scrolling sideways when it doesn't fit; the chosen lane is the selected tile.
 struct ColumnPicker: View {
     let board: BoardSnapshot
     let selected: BoardColumn
     let pick: (BoardColumn) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var well: RoundedRectangle { RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous) }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Theme.Space.s2) {
+                HStack(spacing: 0) {
                     ForEach(BoardColumn.allCases) { col in
-                        chip(col).id(col)
+                        segment(col).id(col)
                     }
                 }
-                .padding(.horizontal, Theme.Space.s4)
+                .padding(Theme.Size.segmentInset)
             }
+            .clipShape(well)
+            .calmWell(in: well)
             .onAppear { proxy.scrollTo(selected, anchor: .center) }
             .onChange(of: selected) { _, col in
                 withThemeAnimation(reduceMotion: reduceMotion) { proxy.scrollTo(col, anchor: .center) }
@@ -151,27 +183,47 @@ struct ColumnPicker: View {
         }
     }
 
-    private func chip(_ col: BoardColumn) -> some View {
+    private func segment(_ col: BoardColumn) -> some View {
         let count = board.cards(in: col).count
         let attention = board.attentionCount(in: col)
         let on = col == selected
-        return Button { pick(col) } label: {
+        return Button {
+            withThemeAnimation(Theme.Motion.ease(), reduceMotion: reduceMotion) { pick(col) }
+        } label: {
             HStack(spacing: Theme.Space.s1_5) {
-                Chip(text: col.label, icon: col.icon, on: on, count: count)
-                if attention > 0 {
-                    StatusBadge(text: "\(attention)", tone: .warning)
-                        .accessibilityLabel("\(attention) need you")
-                }
+                Text(col.laneLabel)
+                    .foregroundStyle(on ? Theme.text : Theme.textSecondary)
+                Text("\(count)")
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.textTertiary)
             }
-            .themeAnimation(Theme.Motion.ease(Theme.Motion.fast), value: on)
+            .font(Theme.Typeface.body.weight(.medium))
+            .lineLimit(1)
+            .padding(.horizontal, Theme.Space.s4)
+            .frame(minHeight: Theme.Size.buttonSmall)
+            .background {
+                if on { Color.clear.calmSelectedTile(in: RoundedRectangle(cornerRadius: Theme.Radius.segment, style: .continuous)) }
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(col.label), \(count) \(count == 1 ? "card" : "cards")" + (attention > 0 ? ", \(attention) need you" : ""))
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
         .accessibilityIdentifier("board-column-\(col.rawValue)")
     }
 }
 
 extension BoardColumn {
+    /// The lane's short name on the phone's switcher ("Review", "Test").
+    var laneLabel: String {
+        switch self {
+        case .review: return "Review"
+        case .test: return "Test"
+        default: return label
+        }
+    }
+
     /// The column's icon (the desktop's column icons).
     var icon: IconName {
         switch self {
@@ -186,171 +238,78 @@ extension BoardColumn {
     }
 }
 
-/// Goals 2: the board's goals over its columns, each with its progress ("3/5"). Goals are planned
-/// and opened on the Mac; here they say how far along they are. Calm redesign 6: each goal is a
-/// neutral pill with a thin progress bar and its count.
-struct GoalsHeader: View {
-    let goals: [BoardCard]
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Theme.Space.s2) {
-                ForEach(goals) { goal in
-                    GoalPill(title: goal.title, progress: goal.progress ?? GoalProgress(done: 0, total: 0))
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel("Goal \(goal.title), \(goal.progress?.done ?? 0) of \(goal.progress?.total ?? 0) cards done")
-                        .accessibilityIdentifier("board-goal-\(goal.id)")
-                }
-            }
-            .padding(.horizontal, Theme.Space.s4)
-        }
-        .accessibilityIdentifier("board-goals")
-    }
-}
-
-/// A goal on the board (Calm): the `hover` pill with the goal's icon, its title, a 34 × 4 bar of
-/// the cards done (primary on the `pressed` track) and the count "1/4" in tertiary figures.
-private struct GoalPill: View {
-    let title: String
-    let progress: GoalProgress
-    @ScaledMetric(relativeTo: .footnote) private var barWidth: CGFloat = 34
-    @ScaledMetric(relativeTo: .footnote) private var barHeight: CGFloat = 4
-
-    var body: some View {
-        HStack(spacing: Theme.Space.s2) {
-            Icon(.goal, size: .sm).foregroundStyle(Theme.textSecondary)
-            Text(title).lineLimit(1).foregroundStyle(Theme.text)
-            Capsule()
-                .fill(Theme.pressed)
-                .frame(width: barWidth, height: barHeight)
-                .overlay(alignment: .leading) {
-                    Capsule().fill(Theme.text).frame(width: barWidth * fraction)
-                }
-                .clipShape(Capsule())
-            Text(progress.text).monospacedDigit().foregroundStyle(Theme.textTertiary)
-        }
-        .font(Theme.Typeface.base.weight(.medium))
-        .padding(.horizontal, Theme.Space.s3)
-        .frame(minHeight: Theme.Size.buttonSmall)
-        .background(Capsule().fill(Theme.hover))
-    }
-
-    private var fraction: CGFloat {
-        guard progress.total > 0 else { return 0 }
-        return min(max(CGFloat(progress.done) / CGFloat(progress.total), 0), 1)
-    }
-}
-
 struct CardList: View {
     let host: HostModel
-    let board: BoardSnapshot
     let cards: [BoardCard]
     let column: BoardColumn
 
     var body: some View {
-        // Inside the board's own scroll (Calm redesign 2), under the pinned column picker.
+        // Inside the board's own scroll, under the pinned lane switcher.
         if cards.isEmpty {
-            EmptyState(icon: column.icon, title: "Nothing in \(column.label)")
+            EmptyState(icon: column.icon, title: "Nothing in \(column.laneLabel)")
                 .frame(maxWidth: .infinity)
                 .padding(.top, Theme.Space.s8)
         } else {
-            Group {
-                LazyVStack(spacing: Theme.Space.s2 + Theme.Space.s0_5) {
-                    ForEach(cards) { card in
-                        if let threadId = card.threadId {
-                            NavigationLink {
-                                ThreadScreen(host: host, threadId: threadId, cardKey: card.key)
-                                    .hidesTabBar()
-                            } label: {
-                                CardRow(card: card, goalTitle: board.goal(of: card)?.title)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("card-\(card.id)")
-                        } else {
-                            CardRow(card: card, goalTitle: board.goal(of: card)?.title)
-                                .accessibilityIdentifier("card-\(card.id)")
+            // The rows go straight into the board's lazy stack: a lazy stack nested in it was one
+            // row to the outer stack, so it was laid out and dropped as a whole while scrolling.
+            ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
+                Group {
+                    if let threadId = card.threadId {
+                        NavigationLink {
+                            ThreadScreen(host: host, threadId: threadId, cardKey: card.key)
+                                .hidesTabBar()
+                        } label: {
+                            CardRow(card: card)
                         }
+                        .buttonStyle(.plain)
+                    } else {
+                        CardRow(card: card)
                     }
                 }
-                .padding(.horizontal, Theme.Space.s4)
-                .padding(.top, Theme.Space.s3 + Theme.Space.s0_5)
-                .padding(.bottom, Theme.Space.s4)
+                .accessibilityIdentifier("card-\(card.id)")
+                .riseIn(index)
+                .padding(.horizontal, Theme.Layout.screenEdge)
+                .padding(.top, index == 0 ? Theme.Space.s5 : Theme.Layout.cardGap)
+                .padding(.bottom, index == cards.count - 1 ? Theme.Space.s4 : 0)
             }
         }
     }
 }
 
-/// A board card (Calm redesign 6): an elevated card with the key, the title in 15/500 (two lines at
-/// most) and a chevron when it opens a thread; under it the run state as a StatePill, then the goal
-/// and the author as tertiary meta, wrapping onto more lines when they don't fit.
+/// A board card (Calm v2): a raised card with the title in 16/500 (two lines at most), a chevron when
+/// it opens a thread, and its one state pill under it.
 struct CardRow: View {
     let card: BoardCard
-    /// Goals 2: the card's goal, a small chip on its meta line (nil: no goal).
-    var goalTitle: String?
 
     var body: some View {
         Card {
-            VStack(alignment: .leading, spacing: Theme.Space.s2 + Theme.Space.s0_5) {
-                HStack(alignment: .top, spacing: Theme.Space.s2 + Theme.Space.s0_5) {
-                    VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
-                        if let key = card.key {
-                            Text(key)
-                                .font(Theme.Typeface.monoSmall)
-                                .foregroundStyle(Theme.textTertiary)
-                                .lineLimit(1)
-                                .accessibilityIdentifier("card-key")
-                        }
-                        Text(card.title.isEmpty ? "Untitled card" : card.title)
-                            .font(Theme.Typeface.md.weight(.medium))
-                            .foregroundStyle(Theme.text)
-                            .lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+            VStack(alignment: .leading, spacing: Theme.Space.s3) {
+                HStack(alignment: .top, spacing: Theme.Space.s3) {
+                    Text(card.title.isEmpty ? "Untitled card" : card.title)
+                        .font(Theme.Typeface.rowTitle)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if card.threadId != nil {
                         Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
                     }
                 }
-                if hasMeta {
-                    MetaFlow(spacing: Theme.Space.s2 + Theme.Space.s0_5) {
-                        if let text = card.badgeText, let badge = card.badge {
-                            BadgeChip(text: text, tone: badge.tone)
-                        }
-                        if card.threadId == nil {
-                            meta(.chat, "No thread yet")
-                        }
-                        if let goalTitle {
-                            meta(.goal, goalTitle)
-                                .accessibilityLabel("Goal: \(goalTitle)")
-                                .accessibilityIdentifier("card-goal-chip")
-                        }
-                        if let by = card.createdBy {
-                            meta(.account, by)
-                        } else if let account = card.createdByAccount {
-                            meta(.account, "by \(account.name)")
-                                .accessibilityIdentifier("card-created-by-account")
-                        }
-                    }
+                if let text = card.badgeText, let badge = card.badge {
+                    BadgeChip(text: text, tone: badge.tone)
+                }
+                // The horizon line, only for running work the host reports a progress for.
+                if card.badge?.tone == .live, let progress = card.progress, progress.total > 0 {
+                    HorizonProgress(value: Double(progress.done) / Double(progress.total), on: Theme.Chrome.raisedBottom)
                 }
             }
         }
-    }
-
-    private var hasMeta: Bool {
-        card.badgeText != nil || card.threadId == nil || goalTitle != nil || card.createdBy != nil || card.createdByAccount != nil
-    }
-
-    private func meta(_ icon: IconName, _ text: String) -> some View {
-        HStack(spacing: Theme.Space.s1) {
-            Icon(icon, size: .sm)
-            Text(text).lineLimit(1)
-        }
-        .font(Theme.Typeface.sm)
-        .foregroundStyle(Theme.textTertiary)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(card.key ?? "")
     }
 }
 
-/// A card's run state as the Calm StatePill: neutral with a pulsing dot while live, the warning
-/// solid pill for "Needs you", a danger dot for failures.
+/// A card's run state as the Calm StatePill: neutral with a breathing dot while live, the needs-you
+/// pill, a danger dot and label for failures.
 struct BadgeChip: View {
     let text: String
     let tone: BadgeTone
@@ -358,60 +317,6 @@ struct BadgeChip: View {
     var body: some View {
         StatusBadge(text: text, tone: tone.status, live: tone == .live)
             .accessibilityIdentifier("card-badge")
-    }
-}
-
-/// Lays its views out in rows, left to right, starting a new row when one doesn't fit (a card's
-/// state and meta at large Dynamic Type sizes).
-private struct MetaFlow: Layout {
-    var spacing: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = arrange(width: proposal.width ?? .infinity, subviews: subviews)
-        let width = rows.map(\.width).max() ?? 0
-        let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0))
-        return CGSize(width: proposal.width ?? width, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for row in arrange(width: bounds.width, subviews: subviews) {
-            var x = bounds.minX
-            for (index, size) in row.items {
-                subviews[index].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
-                x += size.width + spacing
-            }
-            y += row.height + spacing
-        }
-    }
-
-    private struct Row {
-        var items: [(Int, CGSize)] = []
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-    }
-
-    private func arrange(width: CGFloat, subviews: Subviews) -> [Row] {
-        var rows: [Row] = []
-        var row = Row()
-        for index in subviews.indices {
-            var size = subviews[index].sizeThatFits(.unspecified)
-            // A view wider than the row is narrowed to it (its text truncates).
-            if size.width > width {
-                size = subviews[index].sizeThatFits(ProposedViewSize(width: width, height: nil))
-                size.width = min(size.width, width)
-            }
-            let needed = row.items.isEmpty ? size.width : row.width + spacing + size.width
-            if !row.items.isEmpty, needed > width {
-                rows.append(row)
-                row = Row()
-            }
-            row.width = row.items.isEmpty ? size.width : row.width + spacing + size.width
-            row.height = max(row.height, size.height)
-            row.items.append((index, size))
-        }
-        if !row.items.isEmpty { rows.append(row) }
-        return rows
     }
 }
 
@@ -438,7 +343,7 @@ struct BoardTab: View {
                 ScrollView {
                     VStack(spacing: 0) {
                         ScreenHeader("Board")
-                        EmptyState(illustration: .machines, title: "No Mac yet", message: "Add a Mac running Aftermath to see its boards here.")
+                        EmptyState(.macs, title: "No Mac yet")
                             .padding(.top, Theme.Space.s8)
                     }
                 }
@@ -451,8 +356,6 @@ struct BoardTab: View {
 }
 
 extension BoardSnapshot {
-    /// Cards not done yet (the Board header's "7 open cards"); goals and archived cards aside.
-    var openCount: Int {
-        cards.filter { !$0.isGoal && !$0.isArchived && $0.column != BoardColumn.done.rawValue }.count
-    }
+    /// No card in any lane (goals aside): the board's empty state instead of its lanes.
+    var hasNoCards: Bool { !cards.contains { !$0.isGoal } }
 }

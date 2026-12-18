@@ -13,7 +13,7 @@ struct MarkdownView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: prose ? Theme.Space.s3 : Theme.Space.s2) {
-            ForEach(Array(Markdown.blocks(text).enumerated()), id: \.offset) { _, block in
+            ForEach(Array(MarkdownCache.blocks(text).enumerated()), id: \.offset) { _, block in
                 BlockView(block: block)
             }
         }
@@ -73,7 +73,50 @@ struct BlockView: View {
     }
 
     func inline(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        MarkdownCache.inline(text)
+    }
+}
+
+/// Parsed markdown, kept by its text: a lazy transcript makes a turn's rows again each time they
+/// scroll back into view, and parsing every block and inline run then cost frames mid-scroll.
+@MainActor
+enum MarkdownCache {
+    private final class Blocks {
+        let value: [MarkdownBlock]
+        init(_ value: [MarkdownBlock]) { self.value = value }
+    }
+
+    private final class Inline {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    private static let blockCache: NSCache<NSString, Blocks> = {
+        let c = NSCache<NSString, Blocks>()
+        c.countLimit = 500
+        return c
+    }()
+
+    private static let inlineCache: NSCache<NSString, Inline> = {
+        let c = NSCache<NSString, Inline>()
+        c.countLimit = 4000
+        return c
+    }()
+
+    static func blocks(_ text: String) -> [MarkdownBlock] {
+        let key = text as NSString
+        if let hit = blockCache.object(forKey: key) { return hit.value }
+        let value = Markdown.blocks(text)
+        blockCache.setObject(Blocks(value), forKey: key)
+        return value
+    }
+
+    static func inline(_ text: String) -> AttributedString {
+        let key = text as NSString
+        if let hit = inlineCache.object(forKey: key) { return hit.value }
+        let value = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        inlineCache.setObject(Inline(value), forKey: key)
+        return value
     }
 }
 

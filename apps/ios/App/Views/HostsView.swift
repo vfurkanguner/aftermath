@@ -2,23 +2,19 @@ import AftermathDesign
 import AftermathKit
 import SwiftUI
 
-/// The Macs tab (spec §7.3, Calm redesign 2): "Macs / 2 connected" with the "Add" pill, one card
-/// per Mac (a tap shows its chats), the account's other Macs, and sign-in. With no Mac yet "Add a
-/// Mac" is the screen's own big button, as before.
+/// The Macs tab (Calm v2, `iOS-Macs`): "Macs" with the "Add" pill, one raised row per Mac (a
+/// tap shows its chats), then the account's Macs that are not on this iPhone yet. With no Mac, the
+/// empty state pairs one.
 struct HostsView: View {
     @Environment(AppModel.self) private var model
     @State private var signingIn = false
 
-    private var connected: Int { model.hosts.filter(\.isConnected).count }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                ScreenHeader("Macs", detail: model.hosts.isEmpty ? nil : "\(connected) connected") {
-                    if !model.hosts.isEmpty {
-                        HeaderPill("Add", icon: .scan) { model.addMac() }
-                            .accessibilityIdentifier("add-mac")
-                    }
+                ScreenHeader("Macs") {
+                    HeaderPill("Add", icon: .add) { model.addMac() }
+                        .accessibilityIdentifier("add-mac")
                 }
                 list
                     .padding(.horizontal, Theme.Space.s4)
@@ -32,13 +28,19 @@ struct HostsView: View {
         .navigationTitle("Macs")
     }
 
-    private var list: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s4) {
+    private var offersSignIn: Bool { model.account.available && !model.account.signedIn }
+
+    @ViewBuilder private var list: some View {
+        VStack(alignment: .leading, spacing: Theme.Layout.cardGap) {
             if model.hosts.isEmpty {
-                EmptyState(illustration: .machines, title: "No Mac yet", message: "Add a Mac running Aftermath with its QR code, or sign in to find yours.")
-                    .padding(.top, Theme.Space.s8)
+                EmptyState(.macs, title: "No Macs yet") {
+                    EmptyStateActions(
+                        primary: "Pair a Mac", primaryIdentifier: "hosts-pair-mac", onPrimary: { model.addMac() },
+                        link: offersSignIn ? "Sign in to find your Macs" : nil, linkIdentifier: "hosts-sign-in", onLink: { signingIn = true }
+                    )
+                }
             } else {
-                ForEach(model.hosts) { host in
+                ForEach(Array(model.hosts.enumerated()), id: \.element.id) { i, host in
                     Button {
                         model.choose(hostId: host.id)
                     } label: {
@@ -47,94 +49,125 @@ struct HostsView: View {
                     .buttonStyle(.plain)
                     .disabled(!host.canOpen)
                     .accessibilityIdentifier("host-\(host.id)")
+                    .riseIn(i + 1)
+                }
+                if offersSignIn {
+                    Button("Sign in to find your Macs") { signingIn = true }
+                        .buttonStyle(TextButtonStyle())
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, Theme.Space.s2)
+                        .accessibilityIdentifier("hosts-sign-in")
                 }
             }
             AccountMacsSection()
-            VStack(spacing: Theme.Space.s3) {
-                if model.hosts.isEmpty {
-                    PrimaryButton("Add a Mac", icon: .scan, fullWidth: true) { model.addMac() }
-                        .accessibilityIdentifier("add-mac")
-                }
-                if model.account.available, !model.account.signedIn {
-                    SecondaryButton("Sign in to find your Macs", icon: .account, fullWidth: true) { signingIn = true }
-                        .accessibilityIdentifier("hosts-sign-in")
-                }
-                if model.hosts.isEmpty {
-                    Text("On your Mac, open Aftermath → Settings → Remote access → Pair a phone, then scan the code.")
-                        .font(Theme.Typeface.base)
-                        .foregroundStyle(Theme.textMuted)
-                        .multilineTextAlignment(.center)
-                }
-            }
-            .padding(.top, Theme.Space.s2)
         }
     }
 }
 
-/// A Mac (Calm card, Calm redesign 3): its name, its connection as a StatePill ("Connected", or
-/// "Unreachable" with the warning dot), what that means in a line, and how the phone reaches it
-/// (Tailscale or LAN, end-to-end encrypted with Noise) as small neutral pills.
+/// A Mac (Calm v2 `.mrow`): one raised row with the laptop, its name 17/600 and how many chats run
+/// there, its state at the right ("Connected" with a green dot, "Offline" with a hollow one), and a
+/// chevron when there is something to open. No descriptions, no route chips.
 struct HostCard: View {
     let host: HostModel
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        Card {
-            VStack(alignment: .leading, spacing: Theme.Space.s2) {
-                // At accessibility sizes the pill goes under the name, so neither clips.
-                if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: Theme.Space.s2) {
-                        HStack(spacing: Theme.Space.s3) { title; chevron }
-                        pill
-                    }
-                } else {
-                    HStack(spacing: Theme.Space.s3) { title; pill; chevron }
+        MacRow(name: host.name, extra: extra) {
+            HostStateLabel(host: host)
+        } chevron: {
+            host.canOpen
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var extra: String? {
+        let running = host.runningCount
+        return host.isConnected && running > 0 ? "\(running) running" : nil
+    }
+}
+
+/// A Mac's state in a word, with its dot.
+struct HostStateLabel: View {
+    let host: HostModel
+
+    private enum Dot { case solid(Color), hollow }
+
+    private var look: (text: String, dot: Dot, muted: Bool) {
+        switch host.state {
+        case .connected: return ("Connected", .solid(Theme.status(.success).fg), false)
+        case .connecting: return ("Connecting", .solid(Theme.textTertiary), false)
+        case .unreachable, .stopped: return ("Offline", .hollow, true)
+        case .updateNeeded: return ("Update needed", .solid(Theme.status(.danger).fg), false)
+        case .unpaired: return ("Not paired", .hollow, true)
+        }
+    }
+
+    var body: some View {
+        let look = look
+        HStack(spacing: Theme.Space.s1_5) {
+            switch look.dot {
+            case let .solid(color):
+                Circle().fill(color).frame(width: Theme.Size.pillDot, height: Theme.Size.pillDot)
+            case .hollow:
+                Circle().strokeBorder(Theme.textMuted, lineWidth: Theme.hairline).frame(width: Theme.Size.pillDot, height: Theme.Size.pillDot)
+            }
+            Text(look.text)
+                .lineLimit(1)
+                .accessibilityIdentifier("host-state")
+        }
+        .font(Theme.Typeface.md)
+        .foregroundStyle(look.muted ? Theme.textMuted : Theme.textSecondary)
+    }
+}
+
+/// The Macs tab's row: laptop, name (and an optional line under it), a trailing state, a chevron.
+/// At accessibility sizes the state goes under the name, so neither clips.
+struct MacRow<Trailing: View>: View {
+    let name: String
+    var extra: String?
+    let trailing: Trailing
+    let chevron: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(name: String, extra: String? = nil, @ViewBuilder trailing: () -> Trailing, chevron: () -> Bool) {
+        self.name = name
+        self.extra = extra
+        self.trailing = trailing()
+        self.chevron = chevron()
+    }
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s3 + Theme.Space.s0_5) {
+            Icon(.computer, size: .lg)
+                .foregroundStyle(Theme.textSecondary)
+            VStack(alignment: .leading, spacing: Theme.Space.s0_5) {
+                Text(name)
+                    .font(Theme.Typeface.title)
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(2)
+                if let extra {
+                    Text(extra)
+                        .font(Theme.Typeface.base)
+                        .foregroundStyle(Theme.textMuted)
+                        .monospacedDigit()
                 }
-                Text(host.stateText)
-                    .font(Theme.Typeface.md)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(3)
-                    .accessibilityIdentifier("host-state")
-                if host.isConnected {
-                    HStack(spacing: Theme.Space.s1_5) {
-                        if let route = host.routeKind {
-                            Chip(text: route.label, icon: route == .lan ? .lan : .remote, compact: true)
-                                .accessibilityIdentifier("host-route")
-                        }
-                        Chip(text: "Encrypted", icon: .lock, compact: true)
-                    }
-                    .padding(.top, Theme.Space.s0_5)
-                }
+                if typeSize.isAccessibilitySize { trailing }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !typeSize.isAccessibilitySize { trailing.fixedSize() }
+            if chevron {
+                Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
             }
         }
-    }
-
-    private var title: some View {
-        HStack(spacing: Theme.Space.s3) {
-            Icon(.computer, size: .lg)
-                .foregroundStyle(Theme.text)
-            Text(host.name)
-                .font(Theme.Typeface.title)
-                .foregroundStyle(Theme.text)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var pill: some View {
-        StatusBadge(text: host.stateBadge, tone: host.stateTone, icon: host.stateIcon, live: host.state == .connecting, quiet: true)
-            .fixedSize()
-    }
-
-    @ViewBuilder private var chevron: some View {
-        if host.canOpen {
-            Icon(.chevronRight, size: .sm).foregroundStyle(Theme.iconMuted)
-        }
+        .padding(.horizontal, Theme.Layout.rowHorizontal)
+        .padding(.vertical, Theme.Space.s3)
+        .frame(maxWidth: .infinity, minHeight: Theme.Layout.rowMin, alignment: .leading)
+        .raisedSurface(in: RoundedRectangle(cornerRadius: Theme.Layout.groupRadius, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Layout.groupRadius, style: .continuous))
     }
 }
 
 /// The signed-in account's Macs that are not on this iPhone yet, each one tap from connecting
-/// (spec 2026-12-11). A Mac that does not answer asks "Is Tailscale on, on both devices?".
+/// (spec 2026-12-11), under "Not paired". A Mac that does not answer asks "Is Tailscale on, on both devices?".
 struct AccountMacsSection: View {
     @Environment(AppModel.self) private var model
     @State private var problem: Problem?
@@ -150,20 +183,34 @@ struct AccountMacsSection: View {
         let account = model.account
         let fresh = account.entries(paired: model.hosts.map(\.paired)).filter { $0.status == .new }
         if account.signedIn, !fresh.isEmpty || isFailed {
-            VStack(alignment: .leading, spacing: Theme.Space.s3) {
-                SectionHeader("On your account")
+            VStack(alignment: .leading, spacing: Theme.Layout.cardGap) {
+                SectionHeader("Not paired")
+                    .padding(.horizontal, Theme.Space.s3)
                 if case let .failed(why) = account.macsState {
                     InlineNotice(text: why)
                 }
                 ForEach(fresh) { entry in
                     Button { connect(entry.mac) } label: {
-                        DirectoryMacCard(entry: entry, connecting: account.connecting == entry.id)
+                        MacRow(name: entry.mac.name) {
+                            if account.connecting == entry.id {
+                                Spinner(tone: .running)
+                            } else {
+                                Text("Pair")
+                                    .font(Theme.Typeface.md)
+                                    .foregroundStyle(Theme.link)
+                            }
+                        } chevron: {
+                            true
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityHint("Connects this iPhone with your account")
                     }
                     .buttonStyle(.plain)
                     .disabled(account.connecting != nil)
                     .accessibilityIdentifier("directory-mac-\(entry.id)")
                 }
             }
+            .padding(.top, Theme.Layout.sectionGap - Theme.Layout.cardGap)
             .alert(item: $problem) { p in
                 Alert(
                     title: Text(p.title),
@@ -205,18 +252,6 @@ extension HostModel {
         }
     }
 
-    /// The connection in a word or two (the badge; `stateText` says the rest).
-    var stateBadge: String {
-        switch state {
-        case .connected: return "Connected"
-        case .connecting: return "Connecting"
-        case .unreachable: return "Unreachable"
-        case .updateNeeded: return "Update needed"
-        case .unpaired: return "Not paired"
-        case .stopped: return "Stopped"
-        }
-    }
-
     var stateTone: StatusTone {
         switch state {
         case .connected: return .success
@@ -236,11 +271,5 @@ extension HostModel {
         case .unreachable: return .warning
         case .stopped: return .stop
         }
-    }
-
-    /// LAN or tailnet, from the live route.
-    var routeKind: RouteKind? {
-        if case let .connected(route) = state { return RouteKind(route: route) }
-        return nil
     }
 }

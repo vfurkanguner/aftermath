@@ -47,8 +47,9 @@ private struct PillFrame: ViewModifier {
     }
 }
 
-/// The one thing to do (Calm primary): the inverse pill, `tint` with `onTint` text; or the danger
-/// solid for a destructive one. Disabled: the `hover` fill with the disabled label.
+/// The one thing to do (Calm v2 primary): the inverse pill with a slight metal sheen (white →
+/// #DCDCDC on dark, `SheenFill`) and `onTint` text; or the danger solid for a destructive one.
+/// Disabled: the `hover` fill with the disabled label.
 struct PrimaryButtonStyle: ButtonStyle {
     var destructive = false
     var fullWidth = false
@@ -59,16 +60,20 @@ struct PrimaryButtonStyle: ButtonStyle {
         configuration.label
             .modifier(PillFrame(size: size ?? .default(fullWidth: fullWidth), fullWidth: fullWidth))
             .foregroundStyle(isEnabled ? Theme.onTint : Theme.textDisabled)
-            .background(Capsule().fill(fill(pressed: configuration.isPressed)))
+            .background { fill(pressed: configuration.isPressed) }
             .frame(minHeight: Theme.Size.touch)
             .contentShape(Rectangle())
             .themeAnimation(Theme.Motion.ease(Theme.Motion.fast), value: configuration.isPressed)
     }
 
-    private func fill(pressed: Bool) -> Color {
-        if !isEnabled { return Theme.hover }
-        if destructive { return Theme.dangerFill }
-        return pressed ? Theme.tintPressed : Theme.tint
+    @ViewBuilder private func fill(pressed: Bool) -> some View {
+        if !isEnabled {
+            Capsule().fill(Theme.hover)
+        } else if destructive {
+            Capsule().fill(Theme.dangerFill).brightness(pressed ? Theme.pressedBrightness : 0)
+        } else {
+            SheenFill(shape: Capsule(), pressed: pressed)
+        }
     }
 }
 

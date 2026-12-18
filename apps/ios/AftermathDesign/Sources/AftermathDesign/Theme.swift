@@ -42,6 +42,39 @@ public enum Theme {
     public static let brandClaude = dynamic(\.brandClaude)
     public static let selection = dynamic(\.selection)
     public static let shadow = dynamic(\.shadow)
+    /// Dividers and card edges (`hairline`, the same as `border`).
+    public static let hairlineColor = dynamic(\.hairline)
+
+    /// Calm v2's neutral light: glass, raised surfaces, sheens, wells, the illustrations' greys
+    /// (`ChromeColors`). Use the modifiers in `App/DesignSystem/Glass.swift` rather than these.
+    public enum Chrome {
+        public static let glassTint = dynamic(\.chrome.glassTint)
+        public static let glassSheenTop = dynamic(\.chrome.glassSheenTop)
+        public static let glassSheenBottom = dynamic(\.chrome.glassSheenBottom)
+        public static let glassHighlight = dynamic(\.chrome.glassHighlight)
+        public static let glassEdge = dynamic(\.chrome.glassEdge)
+        public static let glassShadow = dynamic(\.chrome.glassShadow)
+        public static let selectedTop = dynamic(\.chrome.selectedTop)
+        public static let selectedBottom = dynamic(\.chrome.selectedBottom)
+        public static let selectedHighlight = dynamic(\.chrome.selectedHighlight)
+        public static let raisedTop = dynamic(\.chrome.raisedTop)
+        public static let raisedBottom = dynamic(\.chrome.raisedBottom)
+        public static let raisedHighlight = dynamic(\.chrome.raisedHighlight)
+        public static let raisedEdge = dynamic(\.chrome.raisedEdge)
+        public static let sheenTop = dynamic(\.chrome.sheenTop)
+        public static let sheenBottom = dynamic(\.chrome.sheenBottom)
+        public static let sheenEdge = dynamic(\.chrome.sheenEdge)
+        public static let sheenShadow = dynamic(\.chrome.sheenShadow)
+        public static let wellTop = dynamic(\.chrome.wellTop)
+        public static let wellBottom = dynamic(\.chrome.wellBottom)
+        public static let wellHighlight = dynamic(\.chrome.wellHighlight)
+        public static let pool = dynamic(\.chrome.pool)
+        public static let band = dynamic(\.chrome.band)
+        public static let sunGlow = dynamic(\.chrome.sunGlow)
+        public static let fade = dynamic(\.chrome.fade)
+        public static let scrim = dynamic(\.chrome.scrim)
+        public static let illustrationShadow = dynamic(\.chrome.illustrationShadow)
+    }
 
     /// A status tone's colours (`--status-{tone}-fg/bg/border`).
     public static func status(_ tone: StatusTone) -> ToneColors { ToneColors(tone: tone) }
@@ -96,8 +129,30 @@ public enum Theme {
         public static let composer: CGFloat = 26
     }
 
-    /// A card's padding: 16 top and bottom, 18 at the sides (Calm `.ios-card`).
-    public static let cardInsets = EdgeInsets(top: Space.s4, leading: 18, bottom: Space.s4, trailing: 18)
+    /// A card's padding: 20 all round (Calm v2 roomy pass, `.ios-card`).
+    public static let cardInsets = EdgeInsets(top: Layout.cardPadding, leading: Layout.cardPadding, bottom: Layout.cardPadding, trailing: Layout.cardPadding)
+
+    /// Calm v2's roomy layout (spec "Spacing"): screen edges 20, rows 64–72, cards padding 20 with
+    /// radius 22, section gaps 28.
+    public enum Layout {
+        /// From the screen's edge to content (headers, search, flat lists, chips).
+        public static let screenEdge: CGFloat = 20
+        /// A list row's height: at least `rowMin`; a two-line row (chat, Mac) up to `rowMax`.
+        public static let rowMin: CGFloat = 64
+        public static let rowMax: CGFloat = 72
+        /// A row's padding (Calm `.ios-row`: 14 top and bottom, 18 at the sides).
+        public static let rowVertical: CGFloat = 14
+        public static let rowHorizontal: CGFloat = 18
+        /// A card's padding and radius.
+        public static let cardPadding: CGFloat = 20
+        public static let cardRadius: CGFloat = Radius.xl
+        /// A grouped list's radius (Calm `.ios-group`, roomy pass).
+        public static let groupRadius: CGFloat = 20
+        /// Between sections.
+        public static let sectionGap: CGFloat = 28
+        /// Between two stacked cards.
+        public static let cardGap: CGFloat = 12
+    }
 
     /// A hairline (`border` width).
     public static let hairline: CGFloat = 1
@@ -107,6 +162,10 @@ public enum Theme {
     public static let pressedBrightness: Double = -0.06
     /// Content shown but not current (an answered pairing code, a done chip).
     public static let dimmedOpacity: Double = 0.5
+    /// A breathing dot at the bottom of its breath (Calm `ios-breathe`), and the needs-you ring's
+    /// starting opacity (`ios-ring`).
+    public static let breathOpacity: Double = 0.35
+    public static let ringOpacity: Double = 0.55
 
     // MARK: sizes the phone adds (each a token, not a number in a view)
 
@@ -126,6 +185,11 @@ public enum Theme {
         public static let pillDot: CGFloat = 6
         /// A count badge ("needs you" on a tab), at least.
         public static let countBadge: CGFloat = 18
+        /// The tab bar's smaller count badge (Calm `.ios-tabs .bd`).
+        public static let tabBadge: CGFloat = 16
+        /// A filter / choice chip (Calm v2 `.chip`, roomy pass) and its compact fact size.
+        public static let chip: CGFloat = 34
+        public static let chipCompact: CGFloat = 26
         /// A row's leading tile.
         public static let tile: CGFloat = 38
         /// A grouped list's row, at least.
@@ -162,18 +226,44 @@ public enum Theme {
         public static let mark: CGFloat = 132
         /// A meter's track.
         public static let meter: CGFloat = 6
-        /// The floating tab bar (Calm redesign 2): 52 pt tall, inset 40 pt from the sides and 28 pt
-        /// from the screen's bottom edge, its items 3 pt inside it.
-        public static let tabBar: CGFloat = 52
+        /// The floating tab bar (Calm v2): icon-only glass capsule, 58 pt tall, inset 40 pt from the
+        /// sides and 28 pt from the screen's bottom edge, its items 4 pt inside it on a 50 pt tile.
+        public static let tabBar: CGFloat = 58
+        /// The icon in the system tab bar (Calm v2, icons only).
+        public static let nativeTabIcon: CGFloat = 26
         public static let tabBarSideInset: CGFloat = 40
         public static let tabBarBottomInset: CGFloat = 28
-        public static let tabBarPadding: CGFloat = 3
-        /// Between a tab's icon and its label.
-        public static let tabBarLabelGap: CGFloat = 2
-        /// The tab bar's floating shadow.
+        public static let tabBarPadding: CGFloat = 4
+        /// The selected item's capsule tile (the bar less its padding).
+        public static let tabBarItem: CGFloat = 50
+        /// The fade from content into the canvas behind the tab bar (Calm `.ios-fade`).
+        public static let tabBarFade: CGFloat = 130
+        /// The tab bar's floating shadow (blur radius; it falls `floatingShadowY`).
         public static let tabBarShadow: CGFloat = 16
-        /// A floating surface's shadow (the thread's composer pill), as the tab bar's.
+        /// A floating surface's shadow (glass: tab bar, composer, wait bar).
         public static let floatingShadow: CGFloat = 16
+        public static let floatingShadowY: CGFloat = 12
+        /// A primary pill's sheen shadow (Calm `0 1px 2px`).
+        public static let sheenShadow: CGFloat = 1
+        /// The horizon line (Calm v2 signature): a 2 pt track, an 8 pt sun with a 3 pt ring in the
+        /// surface's colour and a 12 pt glow; 10 pt above it in a row, 14 pt in a card.
+        public static let horizon: CGFloat = 2
+        public static let horizonSun: CGFloat = 8
+        public static let horizonRing: CGFloat = 3
+        public static let horizonGlow: CGFloat = 6
+        /// An empty state's illustration (240 × 180, `ill.py`'s viewBox) and the pool of light
+        /// behind it.
+        public static let emptyIllustration = CGSize(width: 240, height: 180)
+        public static let emptyPool = CGSize(width: 420, height: 300)
+        /// The illustration's drop shadow (Calm `0 18px 30px`).
+        public static let illustrationShadow: CGFloat = 15
+        public static let illustrationShadowY: CGFloat = 18
+        /// An empty state's room at the sides, and the most its copy runs.
+        public static let emptySide: CGFloat = 36
+        public static let emptyCopy: CGFloat = 300
+        /// The "needs you" dot (6 pt in a pill, 10 pt on a row's tile) and how far its ring grows.
+        public static let needsDot: CGFloat = 10
+        public static let needsRingScale: CGFloat = 2.8
         /// The owner's message bubble, at most this share of the transcript's width (Calm `.bub`).
         public static let bubbleMaxFraction: CGFloat = 0.72
         /// The fade from the transcript into the composer's canvas (Calm `.composer`).
@@ -215,9 +305,10 @@ public enum Theme {
         public static let monoSmall = Font.system(.caption, design: .monospaced)
         /// The pairing comparison code.
         public static let code = Font.system(.largeTitle, design: .monospaced).weight(.semibold)
-        /// 9 pt medium: a tab bar item's label. Fixed, as the system tab bar's (its large content
-        /// viewer carries Dynamic Type).
-        public static let tabLabel = Font.system(size: 9, weight: .medium)
+        /// 10 pt semibold: the tab bar's count badge. Fixed, as the bar's icons.
+        public static let tabBadge = Font.system(size: 10, weight: .semibold)
+        /// 16/500: a chat row's title, a mode option (Calm v2 `.crow-1 .t`).
+        public static let rowTitle = Font.callout.weight(.medium)
     }
 
     /// Letter spacing in points (em × size, Calm §5).
@@ -226,9 +317,14 @@ public enum Theme {
         public static let largeTitle: CGFloat = -0.75
         /// −0.014 em at 20 pt.
         public static let title3: CGFloat = -0.28
+        /// −0.016 em at 22 pt (an empty state's title).
+        public static let display: CGFloat = -0.35
     }
 
     // MARK: motion (`--motion-*`), zero under Reduce Motion
+    // Calm v2: one ease, `cubic-bezier(.2, .8, .2, 1)`, springs with no bounce. Lists rise once;
+    // nothing loops except live state (needs-you ring, running breath) and the empty states' small
+    // loops. Reduce Motion turns all of it off.
 
     public enum Motion {
         public static let fast: Double = 0.12
@@ -239,13 +335,36 @@ public enum Theme {
         /// How long a toast stays.
         public static let toast: Double = 2.0
 
-        /// `cubic-bezier(0.2, 0, 0, 1)`.
+        /// Content arriving (a list's rise-in, a sheet) and the horizon filling.
+        public static let rise: Double = 0.42
+        public static let fill: Double = 1.2
+        /// The rise-in's stagger between items, its first item's delay, how many steps it takes at
+        /// most (later items arrive with the fifth), and how far items rise (points).
+        public static let riseStagger: Double = 0.04
+        public static let riseDelay: Double = 0.06
+        public static let riseSteps = 5
+        public static let riseOffset: CGFloat = 8
+        /// The horizon's start delay.
+        public static let fillDelay: Double = 0.3
+        /// Live state: the needs-you dot's ring (2 s) and a running dot's breath (1.4 s).
+        public static let ring: Double = 2.0
+        public static let breathe: Double = 1.4
+        /// The count badge's pop when its count changes: 0.4 s, from 0.4× over 1.08× to 1×.
+        public static let pop: Double = 0.4
+        public static let popFrom: CGFloat = 0.4
+        public static let popOver: CGFloat = 1.08
+        /// The empty states' small loops: the lifted card floats, the z's rise, the caret blinks.
+        public static let float: Double = 3.2
+        public static let drift: Double = 2.4
+        public static let blink: Double = 1.0
+
+        /// The one ease: `cubic-bezier(.2, .8, .2, 1)`.
         public static func ease(_ duration: Double = base) -> Animation {
-            .timingCurve(0.2, 0, 0, 1, duration: duration)
+            .timingCurve(0.2, 0.8, 0.2, 1, duration: duration)
         }
 
-        /// The one spring: expanding, a toast arriving.
-        public static let spring = Animation.spring(response: 0.32, dampingFraction: 0.86)
+        /// The one spring, no bounce: expanding, a toast arriving, a sheet.
+        public static let spring = Animation.spring(response: 0.36, dampingFraction: 1)
 
         /// The animation to use, or none under Reduce Motion.
         public static func animation(_ animation: Animation, reduceMotion: Bool) -> Animation? {

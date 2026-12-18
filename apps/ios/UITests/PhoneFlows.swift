@@ -296,7 +296,9 @@ final class PhoneFlows: XCTestCase {
             let board = element("board-button")
             XCTAssertTrue(board.waitForExistence(timeout: uiWait), "the Board tab shows")
             board.tap()
-            XCTAssertTrue(element("board-column-backlog").waitForExistence(timeout: uiWait), "the board's columns show")
+            // Calm v2: a board with no cards shows its empty state instead of the lanes.
+            let lanesOrEmpty = app.descendants(matching: .any).matching(NSPredicate(format: "identifier IN %@", ["board-column-backlog", "board-empty"])).firstMatch
+            XCTAssertTrue(lanesOrEmpty.waitForExistence(timeout: uiWait), "the board's lanes (or its empty state) show")
             try await shot("board-\(name)")
 
             // Calm redesign 6: the board's "Card" pill opens the new-card sheet (its title focused).
@@ -322,6 +324,8 @@ final class PhoneFlows: XCTestCase {
             XCTAssertTrue(project.waitForExistence(timeout: uiWait), "the project chip lists the projects")
             try await Task.sleep(for: .seconds(1))
             try await shot("new-chat-project-\(name)")
+            // Calm v2: the project list's Back returns to the message, whose Cancel closes the sheet.
+            element("new-chat-project-back").tap()
             element("new-chat-cancel").tap()
 
             openSettings()
@@ -332,10 +336,9 @@ final class PhoneFlows: XCTestCase {
             XCTAssertTrue(hosts.waitForExistence(timeout: uiWait), "the Macs tab shows")
             hosts.tap()
             XCTAssertTrue(element("add-mac").waitForExistence(timeout: uiWait), "the hosts list shows")
-            // Calm redesign 3: the Mac card's StatePill and its Encrypted pill (read by label: the
-            // card's button may merge them into its own).
-            XCTAssertTrue(text(containing: "Connected").waitForExistence(timeout: uiWait), "the Mac card's pill says Connected")
-            XCTAssertTrue(text(containing: "Encrypted").waitForExistence(timeout: uiWait), "the Mac card shows the Encrypted pill")
+            // Calm v2: one row per Mac with its state (read by label: the row's button may merge it
+            // into its own). The Encrypted pill is gone from the design.
+            XCTAssertTrue(text(containing: "Connected").waitForExistence(timeout: uiWait), "the Mac row says Connected")
             try await shot("hosts-\(name)")
         }
         XCUIDevice.shared.appearance = .light
@@ -359,7 +362,7 @@ final class PhoneFlows: XCTestCase {
             ("setup-sign-in", ["-AftermathTestOnboardingStep", "signIn"], "signin-qr"),
             ("setup-no-answer", ["-AftermathTestOnboardingStep", "noAnswer"], "no-answer-retry"),
             ("setup-notifications", ["-AftermathTestOnboardingStep", "notifications"], "notifications-allow"),
-            ("pair-scan", ["-AftermathTestPairPhase", "scan"], "pair-link-field"),
+            ("pair-scan", ["-AftermathTestPairPhase", "scan"], "pair-enter-code"),
             ("pair-code", ["-AftermathTestPairPhase", "code"], "codes-match"),
             ("pair-wait", ["-AftermathTestPairPhase", "wait"], "approve-on-host"),
             ("pair-done", ["-AftermathTestPairPhase", "done"], "paired"),
@@ -687,8 +690,13 @@ final class PhoneFlows: XCTestCase {
         return XCTWaiter().wait(for: [match], timeout: uiWait) == .completed
     }
 
+    /// Calm v2: the tabs are the system tab bar's buttons (icons only, named by their label), so the
+    /// old tab identifiers resolve to those buttons.
+    private static let tabLabels = ["tab-chats": "Chats", "board-button": "Board", "hosts-button": "Macs", "settings-button": "Settings"]
+
     private func element(_ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
+        if let label = Self.tabLabels[id] { return app.tabBars.buttons[label].firstMatch }
+        return app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
     private func text(containing s: String) -> XCUIElement {

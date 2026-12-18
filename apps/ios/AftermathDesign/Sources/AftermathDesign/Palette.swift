@@ -113,7 +113,8 @@ public struct Palette: Equatable, Sendable {
     public let onTint: RGB
     /// Danger behind `onTint` text (a destructive primary button: `--status-danger-solid`).
     public let dangerFill: RGB
-    /// "Needs you": the warning solid fill (`--status-warning-solid`) and the text on it.
+    /// "Needs you" (no yellow, Calm v2): the neutral `hover` fill and the primary text on it. The
+    /// names stay so call sites keep compiling; pair them with a `hairlineStrong` edge.
     public let warningSolid: RGB
     public let onWarningSolid: RGB
     /// The selected segment of a segmented control (`--control-segment-selected`).
@@ -125,6 +126,8 @@ public struct Palette: Equatable, Sendable {
     /// The shadow under a lifted thing (toast, splash mark, a floating composer).
     public let shadow: RGB
     public let status: [StatusTone: StatusColors]
+    /// Glass, raised surfaces, sheens and the illustrations' greys (Calm v2 "GLASS + GRADIENT").
+    public let chrome: ChromeColors
     /// The categorical palette (`--hue-*`), the tint mixed over `surface` as the CSS mixes it.
     public let hues: [Hue: HueColors]
 
@@ -151,35 +154,56 @@ public struct Palette: Equatable, Sendable {
     public var illoPaper: RGB { surface }
     public var illoShade: RGB { surface2 }
 
-    /// Calm dark.
+    /// Calm dark: the Carbon palette (spec 2026-12-16, "Calm tokens: the Carbon palette"). True
+    /// black, near-black cards, no tint. The name `graphite` stays for the call sites; `carbon` is
+    /// the same palette.
     public static let graphite: Palette = {
-        let elevated = RGB(hex: 0x1C1C1E)
-        let hover = RGB(hex: 0x232325)
-        let text = RGB(hex: 0xF5F5F7)
-        let textSecondary = RGB(hex: 0xAEAEB2)
-        let textTertiary = RGB(hex: 0x98989D)
+        let elevated = RGB(hex: 0x111111)
+        let hover = RGB(hex: 0x191919)
+        let text = RGB(hex: 0xFAFAFA)
+        let textSecondary = RGB(hex: 0xA8A8A8)
+        let textTertiary = RGB(hex: 0x8A8A8A)
         let success = RGB(hex: 0x4ADE80)
         let danger = RGB(hex: 0xF87171)
+        let hairline = RGB(hex: 0xFFFFFF, alpha: 0.07)
+        let hairlineStrong = RGB(hex: 0xFFFFFF, alpha: 0.14)
         let fg: [StatusTone: RGB] = [
             .info: RGB(hex: 0x60A5FA),
             .success: success,
-            .warning: RGB(hex: 0xFACC15),
+            .warning: text, // no yellow: "needs you" is a neutral mark
             .danger: danger,
             .neutral: textTertiary,
             .running: textSecondary,
         ]
+        let white = RGB(hex: 0xFFFFFF)
+        let black = RGB(hex: 0x000000)
         return Palette(
-            bg: RGB(hex: 0x0A0A0A), subtle: RGB(hex: 0x141414), elevated: elevated, hover: hover,
-            active: RGB(hex: 0x2C2C2E), pressed: RGB(hex: 0x3A3A3C),
-            hairline: RGB(hex: 0xFFFFFF, alpha: 0.08), hairlineStrong: RGB(hex: 0xFFFFFF, alpha: 0.16),
+            bg: RGB(hex: 0x000000), subtle: RGB(hex: 0x0B0B0B), elevated: elevated, hover: hover,
+            active: RGB(hex: 0x222222), pressed: RGB(hex: 0x2C2C2C),
+            hairline: hairline, hairlineStrong: hairlineStrong,
             text: text, textSecondary: textSecondary, textTertiary: textTertiary,
-            textDisabled: RGB(hex: 0x636366), iconMuted: RGB(hex: 0x6E6E73),
-            link: RGB(hex: 0x409CFF), tint: text, tintPressed: RGB(hex: 0xC7C7CC), onTint: RGB(hex: 0x0A0A0A),
+            textDisabled: RGB(hex: 0x5A5A5A), iconMuted: RGB(hex: 0x666666),
+            link: RGB(hex: 0x409CFF), tint: text, tintPressed: RGB(hex: 0xD4D4D4), onTint: RGB(hex: 0x000000),
             dangerFill: RGB(hex: 0xEF4444),
-            warningSolid: RGB(hex: 0xFACC15), onWarningSolid: RGB(hex: 0x0A0A0A),
-            segmentSelected: RGB(hex: 0x3A3A3C), knob: RGB(hex: 0xFFFFFF),
-            brandClaude: RGB(hex: 0xD97757), shadow: RGB(hex: 0x000000, alpha: 0.6),
-            status: statuses(fg, mix: 14, edge: 30, surface: elevated, neutral: hover),
+            warningSolid: hover, onWarningSolid: text,
+            segmentSelected: RGB(hex: 0x2C2C2C), knob: RGB(hex: 0xFFFFFF),
+            brandClaude: RGB(hex: 0xD97757), shadow: black.opacity(0.6),
+            status: statuses(fg, mix: 14, edge: 30, surface: elevated, neutral: hover, needsEdge: hairlineStrong),
+            chrome: ChromeColors(
+                glassTint: RGB(hex: 0x141414, alpha: 0.55),
+                glassSheenTop: white.opacity(0.09), glassSheenBottom: white.opacity(0.03),
+                glassHighlight: white.opacity(0.10), glassEdge: white.opacity(0.06), glassShadow: black.opacity(0.8),
+                selectedTop: white.opacity(0.16), selectedBottom: white.opacity(0.08), selectedHighlight: white.opacity(0.12),
+                raisedTop: RGB(hex: 0x171717), raisedBottom: RGB(hex: 0x101010),
+                raisedHighlight: white.opacity(0.07), raisedEdge: white.opacity(0.04),
+                sheenTop: RGB(hex: 0xFFFFFF), sheenBottom: RGB(hex: 0xDCDCDC),
+                sheenEdge: black.opacity(0.12), sheenShadow: black.opacity(0.5),
+                wellTop: white.opacity(0.07), wellBottom: white.opacity(0.035), wellHighlight: white.opacity(0.05),
+                pool: white.opacity(0.06), band: white.opacity(0.06), sunGlow: white.opacity(0.35),
+                fade: black.opacity(0.7), scrim: black.opacity(0.45), illustrationShadow: black.opacity(0.6),
+                ill0: RGB(hex: 0x0B0B0B), ill1: RGB(hex: 0x161616), ill2: RGB(hex: 0x232323), ill3: RGB(hex: 0x343434),
+                illHi: RGB(hex: 0xFAFAFA), illLine: white.opacity(0.10), illOnHi: black
+            ),
             hues: hues([
                 .blue: RGB(hex: 0x8CC4FF), .teal: RGB(hex: 0x5EE0C8), .green: success,
                 .amber: RGB(hex: 0xF2D26A), .orange: RGB(hex: 0xFDB27A), .red: danger,
@@ -187,6 +211,9 @@ public struct Palette: Equatable, Sendable {
             ], mix: 16, surface: elevated)
         )
     }()
+
+    /// The Carbon palette (Calm dark), by its design name.
+    public static var carbon: Palette { graphite }
 
     /// Calm light.
     public static let daylight: Palette = {
@@ -197,26 +224,44 @@ public struct Palette: Equatable, Sendable {
         let textTertiary = RGB(hex: 0x66666B)
         let success = RGB(hex: 0x12703A)
         let danger = RGB(hex: 0xC81E1E)
+        let hairlineStrong = RGB(hex: 0x000000, alpha: 0.14)
         let fg: [StatusTone: RGB] = [
             .info: RGB(hex: 0x1D4ED8),
             .success: success,
-            .warning: RGB(hex: 0x8F5E00),
+            .warning: text, // no yellow: "needs you" is a neutral mark
             .danger: danger,
             .neutral: textTertiary,
             .running: textSecondary,
         ]
+        let white = RGB(hex: 0xFFFFFF)
+        let black = RGB(hex: 0x000000)
         return Palette(
             bg: RGB(hex: 0xFFFFFF), subtle: RGB(hex: 0xF5F5F7), elevated: elevated, hover: hover,
             active: RGB(hex: 0xE8E8EB), pressed: RGB(hex: 0xDCDCE0),
-            hairline: RGB(hex: 0x000000, alpha: 0.08), hairlineStrong: RGB(hex: 0x000000, alpha: 0.14),
+            hairline: RGB(hex: 0x000000, alpha: 0.08), hairlineStrong: hairlineStrong,
             text: text, textSecondary: textSecondary, textTertiary: textTertiary,
             textDisabled: RGB(hex: 0xA1A1A6), iconMuted: RGB(hex: 0x86868B),
             link: RGB(hex: 0x0066CC), tint: text, tintPressed: RGB(hex: 0x3A3A3C), onTint: RGB(hex: 0xFFFFFF),
             dangerFill: RGB(hex: 0xDC2626),
-            warningSolid: RGB(hex: 0xFFB800), onWarningSolid: RGB(hex: 0x0A0A0A),
+            warningSolid: hover, onWarningSolid: text,
             segmentSelected: RGB(hex: 0xFFFFFF), knob: RGB(hex: 0xFFFFFF),
-            brandClaude: RGB(hex: 0xB5532F), shadow: RGB(hex: 0x000000, alpha: 0.12),
-            status: statuses(fg, mix: 10, edge: 24, surface: elevated, neutral: hover),
+            brandClaude: RGB(hex: 0xB5532F), shadow: black.opacity(0.12),
+            status: statuses(fg, mix: 10, edge: 24, surface: elevated, neutral: hover, needsEdge: hairlineStrong),
+            chrome: ChromeColors(
+                glassTint: white.opacity(0.55),
+                glassSheenTop: white.opacity(0.55), glassSheenBottom: white.opacity(0.2),
+                glassHighlight: white.opacity(0.9), glassEdge: black.opacity(0.07), glassShadow: black.opacity(0.14),
+                selectedTop: black.opacity(0.08), selectedBottom: black.opacity(0.05), selectedHighlight: white.opacity(0.6),
+                raisedTop: RGB(hex: 0xFFFFFF), raisedBottom: RGB(hex: 0xF9F9F9),
+                raisedHighlight: white.opacity(0.9), raisedEdge: black.opacity(0.08),
+                sheenTop: RGB(hex: 0x2E2E2E), sheenBottom: RGB(hex: 0x0A0A0A),
+                sheenEdge: black.opacity(0.3), sheenShadow: black.opacity(0.15),
+                wellTop: black.opacity(0.05), wellBottom: black.opacity(0.035), wellHighlight: white.opacity(0.5),
+                pool: black.opacity(0.035), band: black.opacity(0.04), sunGlow: black.opacity(0.15),
+                fade: white.opacity(0.7), scrim: black.opacity(0.25), illustrationShadow: black.opacity(0.08),
+                ill0: RGB(hex: 0xEDEDED), ill1: RGB(hex: 0xF5F5F5), ill2: RGB(hex: 0xE4E4E4), ill3: RGB(hex: 0xD1D1D1),
+                illHi: RGB(hex: 0x0A0A0A), illLine: black.opacity(0.08), illOnHi: white
+            ),
             hues: hues([
                 .blue: RGB(hex: 0x1D5FA0), .teal: RGB(hex: 0x0F6E66), .green: success,
                 .amber: RGB(hex: 0x6B5300), .orange: RGB(hex: 0xB4460A), .red: danger,
@@ -230,16 +275,73 @@ public struct Palette: Equatable, Sendable {
     }
 
     /// A tone's soft fill is its ink mixed over the card (`-bg`, opaque so contrast can be checked),
-    /// its edge the ink at `edge` percent (`-border`). Neutral is the `hover` pill (§10 StatePill).
-    private static func statuses(_ fg: [StatusTone: RGB], mix: Double, edge: Double, surface: RGB, neutral: RGB) -> [StatusTone: StatusColors] {
+    /// its edge the ink at `edge` percent (`-border`). Neutral and running are the `hover` pill
+    /// (§10 StatePill); warning ("needs you", no yellow) is the `hover` pill with a strong hairline.
+    private static func statuses(_ fg: [StatusTone: RGB], mix: Double, edge: Double, surface: RGB, neutral: RGB, needsEdge: RGB) -> [StatusTone: StatusColors] {
         var out: [StatusTone: StatusColors] = [:]
         for (tone, f) in fg {
-            if tone == .neutral || tone == .running {
+            switch tone {
+            case .warning:
+                out[tone] = StatusColors(fg: f, bg: neutral, border: needsEdge)
+            case .neutral, .running:
                 out[tone] = StatusColors(fg: f, bg: neutral, border: f.opacity(edge / 100))
-            } else {
+            default:
                 out[tone] = StatusColors(fg: f, bg: f.mix(mix, surface), border: f.opacity(edge / 100))
             }
         }
         return out
     }
+}
+
+/// Calm v2's neutral light (spec "Glass and gradients"): white at low opacity over black (dark),
+/// its mirror on light. No hues. Views reach these through `Theme.Chrome`.
+public struct ChromeColors: Equatable, Sendable {
+    /// Floating glass (tab bar, composer, wait bar): the tint over the material, the top-lit
+    /// sheen (top → 60%), the 1 pt lit top edge, the faint ring, and the soft drop shadow.
+    public let glassTint: RGB
+    public let glassSheenTop: RGB
+    public let glassSheenBottom: RGB
+    public let glassHighlight: RGB
+    public let glassEdge: RGB
+    public let glassShadow: RGB
+    /// A selected tile on glass (the tab bar's item): a light gradient with a lit top edge.
+    public let selectedTop: RGB
+    public let selectedBottom: RGB
+    public let selectedHighlight: RGB
+    /// A raised surface (cards, approval, Mac rows): a quiet top-lit tone shift (#171717 → #101010
+    /// dark), a lit top edge and a faint ring.
+    public let raisedTop: RGB
+    public let raisedBottom: RGB
+    public let raisedHighlight: RGB
+    public let raisedEdge: RGB
+    /// A primary pill's metal sheen (white → #DCDCDC dark), its inset bottom line and its shadow.
+    public let sheenTop: RGB
+    public let sheenBottom: RGB
+    public let sheenEdge: RGB
+    public let sheenShadow: RGB
+    /// A glass well (search field, lane switcher): a faint gradient with a lit top edge.
+    public let wellTop: RGB
+    public let wellBottom: RGB
+    public let wellHighlight: RGB
+    /// The soft radial light behind an empty state's illustration.
+    public let pool: RGB
+    /// The faint left-to-right light band on the row that needs you.
+    public let band: RGB
+    /// The glow around the horizon's sun.
+    public let sunGlow: RGB
+    /// The middle stop of the fade from content into the canvas under floating chrome.
+    public let fade: RGB
+    /// The dim behind a sheet.
+    public let scrim: RGB
+    /// The drop shadow under an empty state's illustration.
+    public let illustrationShadow: RGB
+    /// The monochrome illustrations (`ill.py`): ground, body, raised face, details, the one bright
+    /// thing, the outline, and marks drawn on the bright thing.
+    public let ill0: RGB
+    public let ill1: RGB
+    public let ill2: RGB
+    public let ill3: RGB
+    public let illHi: RGB
+    public let illLine: RGB
+    public let illOnHi: RGB
 }

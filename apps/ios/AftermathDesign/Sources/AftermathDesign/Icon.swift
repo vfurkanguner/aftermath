@@ -45,6 +45,8 @@ public enum IconName: String, CaseIterable, Sendable {
     case signOut
     /// A paused queue (the thread's "Paused: …" line).
     case pause
+    /// Voice (phone): dictation's mic, voice mode's mute, its entry, and back to the keyboard.
+    case mic, micOff, waveform, keyboard
 
     /// The Phosphor glyph (`Ph`) this meaning draws.
     public var glyph: Ph {
@@ -138,16 +140,22 @@ public enum IconName: String, CaseIterable, Sendable {
         case .googleSignIn: return .googleLogo
         case .emailSignIn: return .envelope
         case .signOut: return .signOut
+        case .mic: return .microphone
+        case .micOff: return .microphoneSlash
+        case .waveform: return .waveform
+        case .keyboard: return .keyboard
         }
     }
 }
 
 /// The icon sizes (points): `sm` 16 inline with meta, `md` 20 the default, `lg` 24 in toolbars and
-/// buttons, `illustration` for an empty state. Scaled with Dynamic Type.
+/// buttons, `tab` 30 the icon-only tab bar (Calm v2), `illustration` for an empty state. Scaled
+/// with Dynamic Type.
 public enum IconSize: CGFloat, CaseIterable, Sendable {
     case sm = 16
     case md = 20
     case lg = 24
+    case tab = 30
     case illustration = 48
 }
 
