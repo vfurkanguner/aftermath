@@ -48,10 +48,10 @@ function PageBody({ className, children, ...props }: React.ComponentProps<"div">
 /** The theme's text at `pct` % over nothing: the drawing's washes and hairlines. */
 const tone = (pct: number) => `color-mix(in srgb, var(--text) ${pct}%, transparent)`;
 
-/** The neutral empty drawing (200 × 140), its glyph in the duotone weight on the raised tile. */
-function EmptyArt({ icon, label }: { readonly icon: IconName; readonly label: string }) {
+/** The neutral empty drawing (200 × 140), its glyph in the duotone weight on the raised tile; decorative (the title says it). */
+function EmptyArt({ icon }: { readonly icon: IconName }) {
   return (
-    <span data-slot="empty-art" role="img" aria-label={label} className="relative block h-35 w-50 shrink-0">
+    <span data-slot="empty-art" aria-hidden="true" className="relative block h-35 w-50 shrink-0">
       <svg viewBox="0 0 200 140" width="200" height="140" fill="none" aria-hidden="true" className="absolute inset-0">
         <circle cx="100" cy="70" r="64" fill={tone(3)} />
         <circle cx="100" cy="70" r="46" fill={tone(4)} />
@@ -84,7 +84,7 @@ function PageEmpty({
       className={cn("flex min-h-0 flex-1 flex-col items-center justify-center gap-3.5 px-6 pb-15", className)}
       {...props}
     >
-      <EmptyArt icon={icon} label={title} />
+      <EmptyArt icon={icon} />
       <h2 className="text-ui-headline font-bold text-text">{title}</h2>
       {action}
     </div>

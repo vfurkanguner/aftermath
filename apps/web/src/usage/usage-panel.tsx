@@ -170,7 +170,8 @@ function Body({
       };
     });
     const accountNames = new Map(summary.byAccount.map((a) => [a.accountId, accountLabel(a)]));
-    return { byProject, byModel, threads, byAccount, accountNames, modelsByAgent };
+    const accountKinds = new Map(summary.byAccount.map((a) => [a.accountId, a.kind]));
+    return { byProject, byModel, threads, byAccount, accountNames, accountKinds, modelsByAgent };
   }, [summary, agents, accounts]);
 
   const empty = summary.tiles.last30.turns === 0;
@@ -212,6 +213,7 @@ function Body({
             accountId={accountId}
             visible={visible}
             accountNames={lists.accountNames}
+            accountKinds={lists.accountKinds}
             modelsByAgent={lists.modelsByAgent}
           />
           <section role="region" aria-label="Totals" className={cn(CARD, "gap-2.5")}>

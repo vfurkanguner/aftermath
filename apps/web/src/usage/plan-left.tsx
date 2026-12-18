@@ -184,6 +184,7 @@ function AccountCard({
   now,
   current,
   models,
+  kind,
 }: {
   view: PlanAccountView;
   account: Account | undefined;
@@ -193,12 +194,14 @@ function AccountCard({
   current: boolean;
   /** The models its provider's turns used in the range, by label. */
   models: ReadonlyArray<string>;
+  /** Its provider: the live account's, else (a removed account) the usage summary's. */
+  kind: AccountKind;
 }) {
   const [check, setCheck] = useState<CheckState>({ kind: "idle" });
   const name = account === undefined ? (fallbackName ?? REMOVED_ACCOUNT) : accountLabel(account);
   const plan = planName(account?.identity?.plan);
-  const copy = planCopy(account?.kind);
-  const agentLabel = ACCOUNT_KIND_INFO[account?.kind ?? "claude"].label;
+  const copy = planCopy(kind);
+  const agentLabel = ACCOUNT_KIND_INFO[kind].label;
   // Claude names its login (`authMethod`); Codex's API-key state shows only after a check.
   const apiKey = account?.kind === "claude" && account.identity?.authMethod != null && account.identity.authMethod !== "claude.ai";
   const canCheck = account !== undefined && !apiKey;
@@ -231,7 +234,7 @@ function AccountCard({
       className="flex min-w-0 flex-col gap-3 rounded-panel border border-sidebar-line bg-surface p-4"
     >
       <div className="flex min-w-0 items-center gap-2">
-        <AgentMark kind={account?.kind ?? "claude"} className="size-5 [&_svg]:size-3" />
+        <AgentMark kind={kind} className="size-5 [&_svg]:size-3" />
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex min-w-0 items-center gap-2">
             <h3 className="min-w-0 truncate text-ui-base font-semibold text-text">{name}</h3>
@@ -292,6 +295,7 @@ export function PlanLeft({
   accountId,
   visible,
   accountNames,
+  accountKinds,
   modelsByAgent,
 }: {
   limits: ReadonlyArray<RateLimitStatus>;
@@ -301,6 +305,8 @@ export function PlanLeft({
   visible: boolean;
   /** Account id to display name (removed accounts included). */
   accountNames: ReadonlyMap<string, string>;
+  /** Account id to its provider (removed accounts included). */
+  accountKinds: ReadonlyMap<string, AccountKind>;
   /** Provider (agent) to the labels of the models its turns used. */
   modelsByAgent: ReadonlyMap<string, ReadonlyArray<string>>;
 }) {
@@ -317,6 +323,7 @@ export function PlanLeft({
     extras.filter((e) => accountId === null || e.accountId === accountId),
     now,
   );
+  const kindOf = (id: string): AccountKind => live.find((a) => a.id === id)?.kind ?? accountKinds.get(id) ?? "claude";
   return (
     <div data-testid="usage-rate-limits" className="flex flex-col gap-3">
       {views.length === 0 ? (
@@ -332,7 +339,8 @@ export function PlanLeft({
             fallbackName={accountNames.get(v.accountId)}
             now={now}
             current={v.accountId === selectedId}
-            models={modelsByAgent.get(live.find((a) => a.id === v.accountId)?.kind ?? "claude") ?? []}
+            kind={kindOf(v.accountId)}
+            models={modelsByAgent.get(kindOf(v.accountId)) ?? []}
           />
         ))
       )}
