@@ -14,6 +14,7 @@ export const scheduledHandlersLayer = ScheduledRpcs.toLayer(
       DeleteScheduledTask: ({ taskId }) => scheduler.remove(taskId).pipe(dbBoundary("DeleteScheduledTask")),
       SetScheduledTaskEnabled: ({ taskId, enabled }) => scheduler.setEnabled(taskId, enabled).pipe(dbBoundary("SetScheduledTaskEnabled")),
       RunScheduledTaskNow: ({ taskId }) => scheduler.runNow(taskId).pipe(dbBoundary("RunScheduledTaskNow")),
+      CreateLoop: ({ threadId, text, timezone }) => scheduler.createLoop(threadId, text, timezone).pipe(dbBoundary("CreateLoop")),
       ListScheduledTaskRuns: ({ taskId, limit }) => scheduler.runs(taskId, limit ?? 50).pipe(dbBoundary("ListScheduledTaskRuns")),
     };
   }),

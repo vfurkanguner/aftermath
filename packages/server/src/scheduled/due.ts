@@ -30,6 +30,8 @@ export interface DueTask {
   readonly enabled: boolean;
   readonly nextRunAt: number | null;
   readonly dailyCap: number;
+  /** AFT-586: a self-paced loop: its one slot runs, the task stays on (the run's agent sets the next). */
+  readonly loopMode?: "interval" | "self-paced" | null;
 }
 
 export interface DueRow {
@@ -90,6 +92,10 @@ export const planDue = (
     // A task whose stored slot no longer fits its cron (edited meanwhile) still runs that one slot.
     slots = tail.length === 0 ? [t.nextRunAt] : tail;
     nextRunAt = nextRuns(parsed.spec, t.timezone, nowMs, 1)[0] ?? null;
+  } else if (t.loopMode === "self-paced") {
+    // The next slot is set when the run ends (the agent's `board_loop_next`, else the default).
+    slots = [t.nextRunAt];
+    nextRunAt = null;
   } else {
     // `once` (or anything else with a slot): that slot, then off.
     slots = [t.nextRunAt];

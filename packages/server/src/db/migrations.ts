@@ -1443,6 +1443,28 @@ const projectArchiveIconMigration = Effect.gen(function* () {
 });
 
 /**
+ * 0089 loops (AFT-586): a chat's `/loop` is a scheduled task whose runs go to that chat
+ * (`loop_thread_id`), on its cron or self-paced (`loop_mode`), ending itself at `loop_expires_at`.
+ * `loop_reason`: the agent's last reason (or why it ended, `loop_ended_reason`). A run's
+ * `no_change` is the agent's "nothing changed" mark. Idempotent.
+ */
+const loopsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const taskColumns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('scheduled_tasks')`;
+  const add = (name: string) => !taskColumns.some((c) => c.name === name);
+  if (add("loop_thread_id")) yield* sql`ALTER TABLE scheduled_tasks ADD COLUMN loop_thread_id TEXT`;
+  if (add("loop_mode")) yield* sql`ALTER TABLE scheduled_tasks ADD COLUMN loop_mode TEXT`;
+  if (add("loop_expires_at")) yield* sql`ALTER TABLE scheduled_tasks ADD COLUMN loop_expires_at INTEGER`;
+  if (add("loop_reason")) yield* sql`ALTER TABLE scheduled_tasks ADD COLUMN loop_reason TEXT`;
+  if (add("loop_ended_reason")) yield* sql`ALTER TABLE scheduled_tasks ADD COLUMN loop_ended_reason TEXT`;
+  yield* sql`CREATE INDEX IF NOT EXISTS scheduled_tasks_loop_thread ON scheduled_tasks (loop_thread_id) WHERE loop_thread_id IS NOT NULL`;
+  const runColumns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('scheduled_task_runs')`;
+  if (!runColumns.some((c) => c.name === "no_change")) {
+    yield* sql`ALTER TABLE scheduled_task_runs ADD COLUMN no_change INTEGER NOT NULL DEFAULT 0`;
+  }
+});
+
+/**
  * 0055 goal cards (owner decision 2026-12-11): `cards.kind` may be `goal`, and `cards.parent_id`
  * points a child card at its goal (NULL: no goal). Exactly two levels, checked by the server
  * (`kanban/goals.ts`). No foreign key (a column with one cannot be dropped again): a deleted goal
@@ -1596,4 +1618,5 @@ export const migrations = {
   "0086_chat_details": chatDetailsMigration,
   "0087_skill_uses": skillUsesMigration,
   "0088_project_archive_icon": projectArchiveIconMigration,
+  "0089_loops": loopsMigration,
 };

@@ -83,7 +83,8 @@ export type NotifySettings = typeof NotifySettings.Type;
  * its run waits for a slot, a login or a rate limit), under the needs-you switch.
  */
 /** AFT-571: `job-cut`: a chat's background job was cut when its session ended, under the needs-you switch. */
-export const BOARD_NOTICE_KINDS = ["needs-you", "merged", "queue-paused", "queue-failing", "goal-planned", "urgent-stalled", "job-cut"] as const;
+/** AFT-586: `loop`: a chat's `/loop` run failed, or the loop stopped itself (needs-you switch). */
+export const BOARD_NOTICE_KINDS = ["needs-you", "merged", "queue-paused", "queue-failing", "goal-planned", "urgent-stalled", "job-cut", "loop"] as const;
 export type BoardNoticeKind = (typeof BOARD_NOTICE_KINDS)[number];
 
 /** Whether the owner's switches let a board notice of `kind` through (the master switch included). */

@@ -704,6 +704,8 @@ export interface ChatServiceShape {
   readonly stopBackgroundJob: (threadId: string, jobId: string) => Effect.Effect<boolean>;
   /** AFT-571: stops every board job of the thread, silently (its card is done). */
   readonly stopThreadJobs: (threadId: string) => Effect.Effect<void>;
+  /** AFT-586: a notice line in the thread's chat (and its card's activity), as a job's result is posted. */
+  readonly postNotice: (threadId: string, text: string) => Effect.Effect<void>;
   /**
    * Internal (MCP servers, Settings per project): the project's enabled Aftermath-managed servers
    * an owner chat's turn gets (`TurnContext.projectMcpServers`, asked on each attempt), and where
@@ -2678,6 +2680,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       boardJobs,
       stopBackgroundJob: (threadId, jobId) => boardJobs.stop(threadId, jobId),
       stopThreadJobs: (threadId) => boardJobs.stopThread(threadId).pipe(Effect.asVoid),
+      postNotice: jobChatLine,
       setJobCutNotice: (notice) => {
         jobCutNotice = notice;
       },

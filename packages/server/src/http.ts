@@ -1267,8 +1267,35 @@ export const startServer = (
         },
         resolveAccount: (agent, accountId) => resolveAccountFor(accountService, agent, accountId),
         log: (line) => Effect.logInfo(line),
+        // AFT-586: a chat's `/loop`: the owner's prompt sent again in that same chat.
+        loop: {
+          send: (threadId, text) => chatService.sendMessage(threadId, text, []),
+          busy: (threadId) => chatService.turnActivity(threadId) !== null,
+          chatLine: chatService.postNotice,
+          notify: (threadId, text) =>
+            Effect.gen(function* () {
+              const thread = yield* Threads.get(threadId).pipe(Effect.provideContext(db));
+              if (Option.isNone(thread)) return;
+              yield* Context.get(notify, Notifier).boardNotice({
+                kind: "loop",
+                projectId: thread.value.projectId,
+                cardId: null,
+                threadId,
+                title: thread.value.title,
+                reason: text,
+              });
+            }).pipe(Effect.catchCause(() => Effect.void)),
+        },
       });
     })();
+    // AFT-586: a loop's run gets the loop tools (`board_loop_next`, `board_loop_stop`) and is told about them.
+    chatService.addTurnTools(({ threadId }) => scheduler.loopTools(threadId));
+    chatService.addTurnPrompt(({ threadId }) =>
+      Effect.sync(() => {
+        const text = scheduler.loopPrompt(threadId);
+        return text === null ? {} : { systemPromptAppend: text };
+      }),
+    );
     const handlers = Layer.mergeAll(
       makeAppHandlers({
         version: opts.version,
