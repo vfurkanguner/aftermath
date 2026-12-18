@@ -179,3 +179,30 @@ export const dispatchCapacity = (
   ).length;
   return Math.max(0, first.wip - there);
 };
+
+/** UI v3 P8a: the column Undo puts a card back in: `defId` while it counts as `stage`, else null (the stage's first). */
+export const columnBackTo = (columns: ReadonlyArray<BoardColumnDef>, stage: BoardColumn, defId: string | null): string | null =>
+  defId !== null && columns.some((c) => c.id === defId && c.countsAs === stage) ? defId : null;
+
+/**
+ * UI v3 P8a within-stage chaining: the column of the same stage a verdict in the card's column
+ * sends it to before the engine moves it out of the stage, or null (the engine's own routing).
+ * `approve` follows `onApproved` only to a later column of the stage (so a chain of approvals
+ * always ends); `changes` follows `onChangesRequested` to any other column of the stage (each such
+ * step spends a round, so a loop of reviews ends with the rounds).
+ */
+export const inStageNext = (
+  columns: ReadonlyArray<BoardColumnDef>,
+  stage: BoardColumn,
+  fromDefId: string | null,
+  verdict: "approve" | "changes",
+): BoardColumnDef | null => {
+  const from = resolveCardColumn(columns, stage, fromDefId);
+  if (from === undefined) return null;
+  const id = verdict === "approve" ? from.onApproved : from.onChangesRequested;
+  if (id === undefined || id === from.id) return null;
+  const to = columns.find((c) => c.id === id);
+  if (to === undefined || to.countsAs !== stage) return null;
+  if (verdict === "approve" && columns.indexOf(to) < columns.indexOf(from)) return null;
+  return to;
+};

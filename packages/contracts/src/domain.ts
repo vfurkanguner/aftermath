@@ -82,6 +82,13 @@ export const Project = Schema.Struct({
    * (shown in the board's settings). Absent only from an older server.
    */
   worktreesDir: Schema.optionalKey(Schema.String),
+  /**
+   * UI v3 P8a: when the board was archived (ISO). An archived board keeps its cards, chats and
+   * settings but leaves the board lists; absent: not archived (or an older server).
+   */
+  archivedAt: Schema.optionalKey(Schema.String),
+  /** UI v3 P8a: the board's icon, one of `BOARD_ICONS` (board.ts); absent: the Aftermath mark. */
+  icon: Schema.optionalKey(Schema.String),
 });
 export type Project = typeof Project.Type;
 

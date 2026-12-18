@@ -970,7 +970,16 @@ export const REVIEW_AGENT_MODES = ["same", "other"] as const;
 export const ReviewAgentMode = Schema.Literals(REVIEW_AGENT_MODES);
 export type ReviewAgentMode = typeof ReviewAgentMode.Type;
 export const REVIEW_AGENT_DEFAULT: ReviewAgentMode = "same";
-export const BoardAgentSettings = Schema.Struct({ defaultAgent: AgentId, reviewAgent: ReviewAgentMode });
+export const BoardAgentSettings = Schema.Struct({
+  defaultAgent: AgentId,
+  reviewAgent: ReviewAgentMode,
+  /**
+   * UI v3 P8a: the account the board's new cards run on (`board.defaultAccount.<id>`) when the
+   * card names none and the account is of the card's agent's kind; null or absent: the settings'
+   * default account of that kind. A removed account is ignored (the settings' default again).
+   */
+  defaultAccountId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
 export type BoardAgentSettings = typeof BoardAgentSettings.Type;
 export const DEFAULT_AGENT_COPY = "Agent for new cards";
 export const REVIEW_AGENT_COPY = "Review with";
@@ -1913,9 +1922,16 @@ export const BoardColumnDef = Schema.Struct({
   agent: Schema.optionalKey(BoardColumnAgent),
   /** Appended after the board's instructions (the presets) on every turn started here. */
   prompt: Schema.optionalKey(Schema.String),
-  /** The column an approved card lands in, when that column counts as the stage the engine moves it to. */
+  /**
+   * The column an approved card lands in, when that column counts as the stage the engine moves it
+   * to. P8a: a later column of the same stage (Code review → Security review) is a step within the
+   * stage: the card moves there and that column's review runs before the card leaves the stage.
+   */
   onApproved: Schema.optionalKey(Schema.String),
-  /** The column a card sent back lands in, when that column counts as the stage the engine moves it to. */
+  /**
+   * The column a card sent back lands in, when that column counts as the stage the engine moves it
+   * to. P8a: another column of the same stage is a step within it (spending a round, as a fix does).
+   */
   onChangesRequested: Schema.optionalKey(Schema.String),
 });
 export type BoardColumnDef = typeof BoardColumnDef.Type;
@@ -2359,6 +2375,100 @@ export const BoardSetup = Schema.Struct({
   warnings: Schema.Array(BoardSetupWarning),
 });
 export type BoardSetup = typeof BoardSetup.Type;
+
+/*
+ * UI v3 P8a: the board features the sheets left out. A board is its project: archiving, the icon
+ * and duplicating act on the project row; the board's default account is a board setting.
+ */
+
+/** `board.defaultAccount.<projectId>`: the account id new cards of the board run on (see `BoardAgentSettings`). */
+export const BOARD_DEFAULT_ACCOUNT_KEY_PREFIX = "board.defaultAccount";
+
+/** The icons a board may show (semantic icon names; the web maps them to Phosphor glyphs). */
+export const BOARD_ICONS = [
+  "board",
+  "code",
+  "bug",
+  "feature",
+  "web",
+  "phone",
+  "server",
+  "cloud",
+  "docs",
+  "test",
+  "tool",
+  "plan",
+  "goal",
+  "skills",
+  "plugins",
+  "organization",
+  "computer",
+  "ai",
+] as const;
+export const BoardIcon = Schema.Literals(BOARD_ICONS);
+export type BoardIcon = typeof BoardIcon.Type;
+export const isBoardIcon = (raw: string | null | undefined): raw is BoardIcon =>
+  raw !== null && raw !== undefined && (BOARD_ICONS as ReadonlyArray<string>).includes(raw);
+
+/**
+ * `DuplicateBoard` refused: `not-git` (the folder is no git checkout), `taken` (a board already
+ * runs that checkout: one board per checkout, so one merge queue and one worktree folder each).
+ */
+export class BoardDuplicateRefused extends Schema.TaggedError<BoardDuplicateRefused>()("BoardDuplicateRefused", {
+  reason: Schema.Literals(["not-git", "taken"]),
+}) {}
+
+/**
+ * The settings `DuplicateBoard` copies: every board setting kept per project (`<prefix>.<id>`). Not
+ * copied: sharing (`board.shared`, `board.shareOptions`), the merge queue's pause and what the board
+ * remembers of its own runs (`board.keptLocal`, `board.e2eScriptAsked`).
+ */
+export const BOARD_DUPLICATE_KEY_PREFIXES: ReadonlyArray<string> = [
+  "board.appStartCommand",
+  "board.appUrl",
+  "board.autoPull",
+  "board.columns",
+  "board.defaultAgent",
+  "board.reviewAgent",
+  "board.defaultAccount",
+  "board.e2eCommand",
+  "board.e2eFolder",
+  "board.flakyRepeat",
+  "board.mainBatchHours",
+  "board.quarantineReleaseAfter",
+  "board.requireE2e",
+  "board.suiteUnsandboxed",
+  "board.worktreeSetup",
+  "board.rules",
+  "merge.auto",
+  "merge.checks",
+  "project.profile",
+  "goals.autoApprove",
+  "agentEnvAllow",
+];
+
+/** `DryRunBoardSetup`'s steps, in order: the temp worktree, its dependencies, the setup, each check. */
+export const DRY_RUN_STEP_KINDS = ["worktree", "modules", "setup", "check", "cleanup"] as const;
+export const DRY_RUN_STEP_STATES = ["running", "passed", "failed", "skipped"] as const;
+export const DryRunStep = Schema.Struct({
+  /** The step's place in the run (0-based); a later event for the same index replaces the earlier. */
+  index: NonNegativeInt,
+  kind: Schema.Literals(DRY_RUN_STEP_KINDS),
+  label: Schema.String,
+  state: Schema.Literals(DRY_RUN_STEP_STATES),
+  /** A failure's output tail, or why the step was skipped. */
+  detail: Schema.optionalKey(Schema.String),
+  durationMs: Schema.optionalKey(NonNegativeInt),
+});
+export type DryRunStep = typeof DryRunStep.Type;
+/** A `DryRunBoardSetup` event: a step's progress, then one `done` (`ok`: no step failed). */
+export const DryRunEvent = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("step"), step: DryRunStep }),
+  Schema.Struct({ kind: Schema.Literal("done"), ok: Schema.Boolean }),
+]);
+export type DryRunEvent = typeof DryRunEvent.Type;
+/** `DryRunBoardSetup` while another dry run of the board is going. */
+export class DryRunBusy extends Schema.TaggedError<DryRunBusy>()("DryRunBusy", { projectId: Schema.String }) {}
 
 export class CardBusy extends Schema.TaggedError<CardBusy>()("CardBusy", {
   /** `moving`: the card's chat is moving to (or arriving from) another machine (thread move). */
@@ -3298,6 +3408,44 @@ export const BoardRpcs = RpcGroup.make(
    * UI v3 (owner only): what a new board would run, detected from the project's checkout. The
    * scan is kept per project until `rescan` (the stored settings beside it are read every time).
    */
+  /**
+   * UI v3 P8a (owner only): archives or restores the board. An archived board keeps its cards,
+   * chats and settings, leaves the board lists, and the dispatcher pulls none of its cards.
+   */
+  Rpc.make("SetBoardArchived", {
+    payload: { projectId: Schema.String, archived: Schema.Boolean },
+    success: Project,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /** UI v3 P8a (owner only): the board's icon; null goes back to the Aftermath mark. */
+  Rpc.make("SetBoardIcon", {
+    payload: { projectId: Schema.String, icon: Schema.NullOr(BoardIcon) },
+    success: Project,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * UI v3 P8a (owner only): a new board for the checkout at `path` (absolute) with this board's
+   * settings (`BOARD_DUPLICATE_KEY_PREFIXES`: overrides, columns, rules, checks...), its icon and
+   * a card key derived from this one's. No cards, no sharing. One board per checkout: a folder a
+   * board already runs fails `BoardDuplicateRefused("taken")`.
+   */
+  Rpc.make("DuplicateBoard", {
+    payload: { projectId: Schema.String, path: Schema.String, name: Schema.optionalKey(Schema.String) },
+    success: Project,
+    error: Schema.Union([NotFound, BoardDuplicateRefused, DbError]),
+  }),
+  /**
+   * UI v3 P8a (owner only): tries the board's setup without a card: a temp worktree from the
+   * checkout's HEAD, its dependencies mirrored as a card worktree's, the worktree setup, then each
+   * merge check, streamed step by step, then `done`. The worktree is removed at the end (or when
+   * the stream is interrupted). One at a time per board (`DryRunBusy`).
+   */
+  Rpc.make("DryRunBoardSetup", {
+    payload: { projectId: Schema.String },
+    success: DryRunEvent,
+    error: Schema.Union([NotFound, DryRunBusy, DbError]),
+    stream: true,
+  }),
   Rpc.make("DetectBoardSetup", {
     payload: { projectId: Schema.String, rescan: Schema.optionalKey(Schema.Boolean) },
     success: BoardSetup,
@@ -3462,6 +3610,8 @@ export const BoardRpcs = RpcGroup.make(
       projectId: Schema.String,
       defaultAgent: Schema.optionalKey(AgentId),
       reviewAgent: Schema.optionalKey(ReviewAgentMode),
+      /** UI v3 P8a: the board's default account (null: none). An unknown or removed one fails `NotFound("account")`. */
+      defaultAccountId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     },
     success: BoardAgentSettings,
     error: Schema.Union([NotFound, DbError]),

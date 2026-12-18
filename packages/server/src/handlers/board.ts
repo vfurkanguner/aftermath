@@ -1,7 +1,9 @@
 import {
   type Actor,
   actorActivityLine,
+  BoardDuplicateRefused,
   BoardRpcs,
+  DryRunBusy,
   type CardCommentAuthor,
   CardInvalid,
   CardNotFound,
@@ -29,7 +31,13 @@ import { cleanMergeChecks, parseMergeAuto, parseMergeChecks, parseMergePaused } 
 import { saveMergeSettings } from "../kanban/merge-settings.js";
 import { readBoardRules, writeBoardRules } from "../kanban/rules.js";
 import { applyBoardSetupInvalid, detectBoardSetup, makeBoardSetupScans } from "../kanban/board-setup.js";
-import { Effect, Option } from "effect";
+import { Effect, Option, Stream } from "effect";
+import { basename, isAbsolute } from "node:path";
+import { gitRoot } from "../chat/git.js";
+import { createWorktree, removeWorktree, repoFacts } from "../git/worktree.js";
+import { dryRunBoardSetup } from "../kanban/board-dry-run.js";
+import { duplicateBoard } from "../kanban/board-duplicate.js";
+import { readTestSettings } from "../kanban/e2e-config.js";
 import { SqlClient } from "effect/sql";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import * as CardActivity from "../db/card-activity.js";
@@ -107,6 +115,8 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           pinnedPackageManager: profile.pinned,
         };
       }).pipe(Effect.provideContext(db));
+    /** UI v3 P8a: the boards with a dry run going (one at a time per board). */
+    const dryRuns = new Set<string>();
     /** UI v3 board setup: each project's last scan of its checkout, until a rescan. */
     const setupScans = makeBoardSetupScans();
     const boardSetupOf = (projectId: string, rescan: boolean) =>
@@ -464,6 +474,60 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           if (!saved) return yield* Effect.fail(new CardInvalid({ reason: "merge-checks" }));
           return yield* mergeSettingsOf(projectId);
         }).pipe(dbBoundary("SetMergeSettings")),
+      // UI v3 P8a (owner only by access class): archive, icon, duplicate and the setup's dry run.
+      SetBoardArchived: ({ projectId, archived }) =>
+        Effect.gen(function* () {
+          yield* requireProject(projectId);
+          yield* Projects.setArchived(projectId, archived).pipe(Effect.provideContext(db));
+          yield* engine.changed(projectId);
+          if (Option.isSome(chat)) yield* chat.value.workspaceChanged;
+          // Restored: its Todo cards may be pulled again.
+          if (!archived) yield* engine.requestDispatch();
+          return yield* Effect.fromOption(yield* Projects.get(projectId).pipe(Effect.provideContext(db))).pipe(Effect.orDie);
+        }).pipe(dbBoundary("SetBoardArchived")),
+      SetBoardIcon: ({ projectId, icon }) =>
+        Effect.gen(function* () {
+          yield* requireProject(projectId);
+          yield* Projects.setIcon(projectId, icon).pipe(Effect.provideContext(db));
+          if (Option.isSome(chat)) yield* chat.value.workspaceChanged;
+          return yield* Effect.fromOption(yield* Projects.get(projectId).pipe(Effect.provideContext(db))).pipe(Effect.orDie);
+        }).pipe(dbBoundary("SetBoardIcon")),
+      DuplicateBoard: ({ projectId, path, name }) =>
+        Effect.gen(function* () {
+          const source = Option.getOrNull(yield* Projects.get(projectId).pipe(Effect.provideContext(db)));
+          if (source === null) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
+          if (!isAbsolute(path)) return yield* Effect.fail(new BoardDuplicateRefused({ reason: "not-git" }));
+          const real = yield* gitRoot(path).pipe(Effect.mapError(() => new BoardDuplicateRefused({ reason: "not-git" })));
+          const copy = yield* duplicateBoard(source, { path: real, name: name?.trim() || basename(real) }).pipe(Effect.provideContext(db));
+          if (copy === null) return yield* Effect.fail(new BoardDuplicateRefused({ reason: "taken" }));
+          yield* engine.reloadBoardSettings(copy.id);
+          if (Option.isSome(chat)) yield* chat.value.workspaceChanged;
+          return copy;
+        }).pipe(dbBoundary("DuplicateBoard")),
+      DryRunBoardSetup: ({ projectId }) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const project = Option.getOrNull(yield* Projects.get(projectId).pipe(Effect.provideContext(db)));
+            if (project === null) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
+            if (dryRuns.has(projectId)) return yield* Effect.fail(new DryRunBusy({ projectId }));
+            const tests = yield* readTestSettings(projectId).pipe(Effect.provideContext(db));
+            const merge = yield* mergeSettingsOf(projectId);
+            const root = project.path;
+            dryRuns.add(projectId);
+            return dryRunBoardSetup({
+              projectId,
+              root,
+              worktreeSetup: tests.worktreeSetup,
+              checks: merge.checks,
+              profile: merge.profile,
+              sandbox: (cwd) => (Option.isSome(chat) ? chat.value.harnessSandbox(projectId, cwd) : Effect.succeed(null)),
+              head: repoFacts(root).pipe(Effect.map((f) => f.headSha)),
+              addWorktree: (slug, sha) => createWorktree(root, slug, sha),
+              removeWorktree: (wt, branch) => removeWorktree(root, wt, branch, { force: true, deleteBranch: true }).pipe(Effect.asVoid),
+              log: (line) => Effect.logInfo(line),
+            }).pipe(Stream.ensuring(Effect.sync(() => dryRuns.delete(projectId))));
+          }),
+        ).pipe(dbBoundaryStream("DryRunBoardSetup")),
       // UI v3 (owner only by access class): the board setup screen.
       DetectBoardSetup: ({ projectId, rescan }) => boardSetupOf(projectId, rescan === true).pipe(dbBoundary("DetectBoardSetup")),
       ApplyBoardSetup: ({ projectId, mergeChecks, autoMerge, e2eCommand, worktreeSetup }) =>

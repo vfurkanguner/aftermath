@@ -79,7 +79,7 @@ import {
 import * as CardActivity from "../db/card-activity.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import * as Settings from "../db/settings.js";
-import { readBoardAgents, writeBoardAgents } from "./board-agents.js";
+import { boardDefaultAccountFor, readBoardAgents, writeBoardAgents } from "./board-agents.js";
 import {
   defaultSuiteCommand,
   detectConfig,
@@ -409,6 +409,7 @@ export interface BoardServiceShape {
     readonly projectId: string;
     readonly defaultAgent?: AgentId;
     readonly reviewAgent?: ReviewAgentMode;
+    readonly defaultAccountId?: string | null;
   }) => Effect.Effect<BoardAgentSettings, NotFound>;
   /** Diagnostics: open `watch` streams and the snapshot build-and-encode time. */
   readonly stats: () => { readonly watchers: number; readonly snapshot: Timing };
@@ -1063,12 +1064,16 @@ export const boardServiceLayer = (
             return yield* Effect.fail(new CardInvalid({ reason: "too-many-cards" }));
           }
           // The project's default card agent (`board.defaultAgent`), else the first registered.
-          const agent = p.agent ?? (yield* readBoardAgents(p.projectId, registeredAgents()).pipe(withDb)).defaultAgent;
+          const boardAgents = yield* readBoardAgents(p.projectId, registeredAgents()).pipe(withDb);
+          const agent = p.agent ?? boardAgents.defaultAgent;
           const model = p.model ?? DEFAULT_MODEL_ID;
           if (!registry.get(agent).info.models.some((m) => m.id === model)) {
             return yield* Effect.fail(new NotFound({ what: "model", id: model }));
           }
-          const accountId = yield* cardAccount(agent, p.accountId);
+          // UI v3 P8a: no account named, the board's default account when it is of the agent's kind.
+          const live = p.accountId === undefined && boardAgents.defaultAccountId != null ? yield* accounts.list() : [];
+          const boardAccount = boardDefaultAccountFor(boardAgents.defaultAccountId, agent, (id) => live.find((a) => a.id === id)?.kind);
+          const accountId = yield* cardAccount(agent, p.accountId ?? boardAccount);
           const kind = p.kind ?? null;
           // Goals: a goal holds no code, so it is kept in Backlog (no run column ever sees it).
           const column: BoardColumn = kind === "goal" ? "backlog" : p.column;
@@ -1779,6 +1784,10 @@ export const boardServiceLayer = (
         yield* requireProject(p.projectId);
         if (p.defaultAgent !== undefined && !registeredAgents().includes(p.defaultAgent)) {
           return yield* Effect.fail(new NotFound({ what: "agent", id: p.defaultAgent }));
+        }
+        // UI v3 P8a: only a live account may be the board's default.
+        if (p.defaultAccountId !== undefined && p.defaultAccountId !== null && !(yield* accounts.list()).some((a) => a.id === p.defaultAccountId)) {
+          return yield* Effect.fail(new NotFound({ what: "account", id: p.defaultAccountId }));
         }
         yield* writeBoardAgents(p.projectId, p).pipe(withDb);
         return yield* boardAgents(p.projectId);
