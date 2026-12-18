@@ -1410,6 +1410,16 @@ const followUpKindsMigration = Effect.gen(function* () {
 });
 
 /**
+ * 0085 custom columns (UI v3 P7b): `cards.column_def_id`, the board column (`BoardColumnDef.id`)
+ * the card sits in within its stage (`column_id`); NULL: the stage's first column. Idempotent.
+ */
+const cardColumnDefMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const cardColumns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!cardColumns.some((c) => c.name === "column_def_id")) yield* sql`ALTER TABLE cards ADD COLUMN column_def_id TEXT`;
+});
+
+/**
  * 0055 goal cards (owner decision 2026-12-11): `cards.kind` may be `goal`, and `cards.parent_id`
  * points a child card at its goal (NULL: no goal). Exactly two levels, checked by the server
  * (`kanban/goals.ts`). No foreign key (a column with one cannot be dropped again): a deleted goal
@@ -1531,4 +1541,5 @@ export const migrations = {
   "0082_muse_default": museDefaultAccountMigration,
   "0083_background_jobs": backgroundJobsMigration,
   "0084_card_needs_decision": cardNeedsDecisionMigration,
+  "0085_card_column_def": cardColumnDefMigration,
 };

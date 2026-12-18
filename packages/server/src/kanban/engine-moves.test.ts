@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type BoardColumnDef, defaultBoardColumns } from "@aftermath/contracts";
 import { Deferred, Effect, Fiber, Layer, Option } from "effect";
 import type { SqlClient } from "effect/sql";
 import { afterEach, describe, expect, test } from "vite-plus/test";
@@ -300,6 +301,105 @@ describe("AFT-561: a card already on its base lands in Done with no merge state"
         yield* Cards.setAttention("card-1", "failed", "Not merged: git is busy in the checkout.");
         expect(yield* landMergedWrite("card-1", "already")).toBe(true);
         expect(yield* card()).toMatchObject({ column: "done", mergeState: null, mergedSha: null, attention: null });
+      }),
+    );
+  });
+});
+
+/* UI v3 P7a/P7b through the engine: a board's own settings, and moves into custom columns. */
+
+/** The fixed columns plus a Triage column in To do. */
+const columns = (): BoardColumnDef[] => {
+  const cols: BoardColumnDef[] = [...defaultBoardColumns()];
+  cols.splice(2, 0, { id: "triage", name: "Triage", countsAs: "todo", action: "ask" });
+  return cols;
+};
+
+describe("P7a per-board settings", () => {
+  test("a board's override applies to it alone; reset gives it the global value again", async () => {
+    await withEngine("backlog", (engine, projectId) =>
+      Effect.gen(function* () {
+        const global = engine.agentSettings();
+        yield* engine.setProjectBoardSettings(projectId, { autoRounds: 7, autoPipeline: true }, []);
+        expect(engine.agentSettings(projectId)).toMatchObject({ autoRounds: 7, autoPipeline: true });
+        expect(engine.agentSettings()).toEqual(global);
+        expect(engine.agentSettings("other")).toEqual(global);
+        expect(engine.projectOverridden(projectId)).toEqual(["autoPipeline", "autoRounds"]);
+        yield* engine.setProjectBoardSettings(projectId, {}, ["autoRounds", "autoPipeline"]);
+        expect(engine.agentSettings(projectId)).toEqual(global);
+        expect(engine.projectOverridden(projectId)).toEqual([]);
+      }),
+    );
+  });
+  test("concurrent writes for one board keep both fields", async () => {
+    await withEngine("backlog", (engine, projectId) =>
+      Effect.gen(function* () {
+        yield* Effect.all(
+          [
+            engine.setProjectBoardSettings(projectId, { autoPipeline: true }, []),
+            engine.setProjectBoardSettings(projectId, { autoRounds: 6 }, []),
+          ],
+          { concurrency: "unbounded" },
+        );
+        expect(engine.projectOverridden(projectId)).toEqual(["autoPipeline", "autoRounds"]);
+      }),
+    );
+  });
+  test("an out-of-range value fails and writes nothing", async () => {
+    await withEngine("backlog", (engine, projectId) =>
+      Effect.gen(function* () {
+        const err = yield* engine.setProjectBoardSettings(projectId, { autoPipeline: false, autoRounds: 99 }, []).pipe(Effect.flip);
+        expect(err).toMatchObject({ _tag: "CardInvalid", reason: "auto-rounds" });
+        expect(engine.projectOverridden(projectId)).toEqual([]);
+      }),
+    );
+  });
+});
+
+describe("P7b moves into custom columns", () => {
+  test("a move names its column; a reorder keeps it; a stage change clears it", async () => {
+    await withEngine("backlog", (engine, projectId) =>
+      Effect.gen(function* () {
+        expect(engine.boardColumns(projectId)).toMatchObject({ custom: false });
+        yield* engine.setBoardColumns(projectId, columns());
+        expect(engine.boardColumns(projectId)).toMatchObject({ custom: true });
+        yield* engine.move({ cardId: "card-1", toColumn: "todo", toIndex: 0, confirmInterrupt: false, columnId: "triage" });
+        expect(yield* card()).toMatchObject({ column: "todo", columnDefId: "triage" });
+        yield* engine.move({ cardId: "card-1", toColumn: "todo", toIndex: 0, confirmInterrupt: false });
+        expect((yield* card()).columnDefId).toBe("triage");
+        yield* engine.move({ cardId: "card-1", toColumn: "todo", toIndex: 0, confirmInterrupt: false, columnId: "todo" });
+        expect((yield* card()).columnDefId).toBe("todo");
+        yield* engine.move({ cardId: "card-1", toColumn: "backlog", toIndex: 0, confirmInterrupt: false });
+        expect(yield* card()).toMatchObject({ column: "backlog", columnDefId: null });
+      }),
+    );
+  });
+  test("a column of another stage, or an unknown one, is refused and nothing moves", async () => {
+    await withEngine("backlog", (engine, projectId) =>
+      Effect.gen(function* () {
+        yield* engine.setBoardColumns(projectId, columns());
+        const wrong = yield* engine
+          .move({ cardId: "card-1", toColumn: "done", toIndex: 0, confirmInterrupt: false, columnId: "triage" })
+          .pipe(Effect.flip);
+        expect(wrong).toMatchObject({ _tag: "CardInvalid", reason: "board-columns" });
+        const unknown = yield* engine
+          .move({ cardId: "card-1", toColumn: "todo", toIndex: 0, confirmInterrupt: false, columnId: "nope" })
+          .pipe(Effect.flip);
+        expect(unknown).toMatchObject({ _tag: "CardInvalid", reason: "board-columns" });
+        expect((yield* card()).column).toBe("backlog");
+      }),
+    );
+  });
+  test("invalid columns are refused; removing a column moves its cards to the stage's first", async () => {
+    await withEngine("backlog", (engine, projectId) =>
+      Effect.gen(function* () {
+        const err = yield* engine.setBoardColumns(projectId, columns().filter((c) => c.countsAs !== "merge")).pipe(Effect.flip);
+        expect(err).toMatchObject({ _tag: "CardInvalid", reason: "board-columns" });
+        yield* engine.setBoardColumns(projectId, columns());
+        yield* engine.move({ cardId: "card-1", toColumn: "todo", toIndex: 0, confirmInterrupt: false, columnId: "triage" });
+        const back = yield* engine.setBoardColumns(projectId, []);
+        expect(back.custom).toBe(false);
+        expect(yield* card()).toMatchObject({ column: "todo", columnDefId: null });
       }),
     );
   });

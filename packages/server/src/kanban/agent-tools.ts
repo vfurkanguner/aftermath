@@ -583,7 +583,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         const detail = yield* board.detail(target.id).pipe(Effect.option);
         if (Option.isNone(detail)) return refused(NO_CARD);
         saw(turn, target);
-        return ok(cardStatusOf(detail.value, { attention: target.attention, maxRounds: engine.agentSettings().autoRounds }));
+        return ok(cardStatusOf(detail.value, { attention: target.attention, maxRounds: engine.agentSettings(target.projectId).autoRounds }));
       });
 
     /** Metrics 1: the project's pipeline numbers (aggregates and the newest cards), the owner's own chat only. */
@@ -613,7 +613,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (Option.isNone(snapshot)) return refused(TOOL_FAILED);
         const goal = snapshot.value.cards.find((c) => c.id === goalId);
         if (goal === undefined) return refused(NO_CARD);
-        const maxRounds = engine.agentSettings().autoRounds;
+        const maxRounds = engine.agentSettings(caller.thread.projectId).autoRounds;
         const children = snapshot.value.cards.filter((c) => c.parentId === goalId);
         saw(turn, goalRow.value);
         const childViews = children.map((c) => {
@@ -1467,10 +1467,12 @@ export const agentToolsLayer = Layer.effectDiscard(
         name: BoardToolName,
         run: (input: Readonly<Record<string, unknown>>) => Effect.Effect<TurnToolResult, unknown>,
         always = false,
+        /** P7a: the turn's board, whose "Let agents manage cards" applies. */
+        projectId?: string,
       ) =>
       (input: Readonly<Record<string, unknown>>): Effect.Effect<TurnToolResult> =>
         Effect.suspend(() =>
-          always || engine.agentSettings().agentsManageCards
+          always || engine.agentSettings(projectId).agentsManageCards
             ? Effect.flatMap(resolveCardKeys(input).pipe(withDb), run)
             : Effect.succeed(refused(TOOLS_OFF)),
         ).pipe(
@@ -1499,6 +1501,7 @@ export const agentToolsLayer = Layer.effectDiscard(
     } as const;
 
     const serverFor = (
+      projectId: string,
       threadId: string,
       turnId: string,
       caller: TurnCaller,
@@ -1508,6 +1511,8 @@ export const agentToolsLayer = Layer.effectDiscard(
       has: { readonly manage: boolean; readonly progress: boolean; readonly planning?: boolean; readonly problemOnly?: boolean },
     ): TurnToolServer => {
       const turn: TurnState = { threadId, turnId, caller, starterAccountId, origin, cardTurn, seen: new Map(), starts: 0, problems: 0 };
+      const guardedHere = (name: BoardToolName, run: (input: Readonly<Record<string, unknown>>) => Effect.Effect<TurnToolResult, unknown>, always = false) =>
+        guarded(name, run, always, projectId);
       const problemTool: TurnTool = {
         name: PROBLEM_TOOL_NAME,
         description: `Tells Aftermath that this card's environment or task is broken, so the owner sees it: on the card, in Metrics, and, when other runs report the same kind, on one "Harness: …" card in To do. Use it when something outside your code keeps you from doing or checking the work (the browser or app cannot launch, an MCP server did not connect, node_modules or a tool is missing, the sandbox blocks what the task needs), or when the task itself is unclear, contradictory or impossible as written. A failure your own change caused is not a problem to report: fix it. An environment kind never stops or moves the card: carry on with what you can. The task kind on an implement or fix run counts as a question for the owner (as ${ASK_OWNER_TOOL_NAME}): when the turn ends the card waits in In progress for their decision, with no review. At most ${PROBLEMS_PER_TURN_MAX} per turn.`,
@@ -1524,13 +1529,13 @@ export const agentToolsLayer = Layer.effectDiscard(
             required: true,
           },
         ],
-        call: guarded(PROBLEM_TOOL_NAME, (input) => reportProblem(turn, input), true),
+        call: guardedHere(PROBLEM_TOOL_NAME, (input) => reportProblem(turn, input), true),
       };
       const askOwnerTool: TurnTool = {
         name: ASK_OWNER_TOOL_NAME,
         description: `Stops this card for the owner's decision. Use it when the card's own rule says to stop and wait for the owner, or when a choice only the owner can make blocks the work (not for what you can decide from the card, the spec and the repo). When this turn ends, the card stays in In progress with your question in the owner's "Needs you" (on the board, as a notification and on their phone): no review starts and no automatic round is spent. Their answer, written in this card's chat, starts your next run. Put what you found and the options you see in the question, update the progress note, then end your turn. At most ${OWNER_QUESTION_MAX} characters.`,
         params: [{ name: "question", description: "What the owner must decide, with the options you see and what each means.", required: true }],
-        call: guarded(ASK_OWNER_TOOL_NAME, (input) => askOwner(turn, input), true),
+        call: guardedHere(ASK_OWNER_TOOL_NAME, (input) => askOwner(turn, input), true),
       };
       const commentTool: TurnTool = {
         name: COMMENT_TOOL_NAME,
@@ -1540,14 +1545,14 @@ export const agentToolsLayer = Layer.effectDiscard(
           { name: "replyTo", description: "The id of the comment this answers (the comment ids are in your prompt).", required: false },
           { name: "commit", description: "A commit id (sha) this comment is about, to attach it.", required: false },
         ],
-        call: guarded(COMMENT_TOOL_NAME, (input) => comment(turn, input), true),
+        call: guardedHere(COMMENT_TOOL_NAME, (input) => comment(turn, input), true),
       };
       const progressTools: TurnTool[] = [
         {
           name: PROGRESS_TOOL_NAME,
           description: `Replaces this card's progress note: what earlier runs decided, what is done and what comes next. Every later run of this card (after a retry, a restart, a review or a failed test) starts with it. Update it before you end your turn. At most ${CARD_PROGRESS_MAX} characters; an empty text clears it.`,
           params: [{ name: "text", description: "The whole note (it replaces the previous one).", required: true }],
-          call: guarded(PROGRESS_TOOL_NAME, (input) => setProgress(turn, input), true),
+          call: guardedHere(PROGRESS_TOOL_NAME, (input) => setProgress(turn, input), true),
         },
         {
           name: FINDING_OUTCOME_TOOL_NAME,
@@ -1560,13 +1565,13 @@ export const agentToolsLayer = Layer.effectDiscard(
               required: true,
             },
           ],
-          call: guarded(FINDING_OUTCOME_TOOL_NAME, (input) => findingOutcome(turn, input), true),
+          call: guardedHere(FINDING_OUTCOME_TOOL_NAME, (input) => findingOutcome(turn, input), true),
         },
         {
           name: PRECHECK_TOOL_NAME,
           description: `Asks Aftermath to run the e2e tests this card's current changes affect (the same selection the Test stage makes, uncommitted changes included) in this card's worktree, outside the sandbox, where the app and its browser can start. Use it when you changed UI or app behaviour you could not run here and want to see it pass before review, or when the sandbox blocked a check your change needs that the project's E2E command runs beside the tests (in Aftermath's own repo: the iPhone app's simulator build and AftermathKit's swift test for apps/ios changes, the cloud host's Docker smoke for infra/cloud-host, the server CLI or the headless server); skip it for changes no e2e test or check covers. It waits for a free test slot (shared with every card's Test stage; the whole suite runs only when the change touches the e2e harness or the app's boot path) and returns when the run ends, often 5 to 25 minutes: passed or failed, the failing tests with their messages, where the report is (under .aftermath/e2e-precheck in this worktree), and the screenshots the tests saved, passing ones included (at most ${PRECHECK_SCREENSHOTS_KEPT_MAX}, each named with its test and its file there, to Read). It always returns before this turn's time limit: a run not over ${PRECHECK_TURN_MARGIN_MIN} min before that limit (still waiting for a slot or still running) is stopped and answers timed-out (saying whether it was still waiting for a slot or running); a suite still running ${PRECHECK_SUITE_STOP_MIN} min before that limit stops itself and answers incomplete with the tests it ran; and it is refused when too little time is left. It waits at most ${PRECHECK_SLOT_WAIT_MIN} min for a test slot: when none came free by then it answers no-slot at once, naming what holds the slots (main's whole-suite run, another card's Test run, a paused board), and that does not count either. At most ${PRECHECK_RUNS_PER_ROUND} runs per round (a bug card: ${PRECHECK_BUG_RUNS_PER_ROUND}, for its regression test failing without the fix and passing with it), one at a time; a run that timed out, found no slot or was stopped does not count, nor do up to ${PRECHECK_ERRORED_RUNS_PER_ROUND} that errored (after that it is refused for the round). It never moves the card, and the Test stage still runs after review. Needs "Run the test suite outside the sandbox" on for the project.`,
           params: [],
-          call: guarded(PRECHECK_TOOL_NAME, () => runE2e(turn), true),
+          call: guardedHere(PRECHECK_TOOL_NAME, () => runE2e(turn), true),
         },
         problemTool,
         askOwnerTool,
@@ -1575,7 +1580,7 @@ export const agentToolsLayer = Layer.effectDiscard(
           name: TYPE_TOOL_NAME,
           description: `Sets this card's type: ${CARD_TYPES.map((t) => `${t} (${CARD_TYPE_COPY[t]})`).join("; ")}. Set it at the card's first run when it has none, from what the card asks; a type already set stays (only the owner changes it). A bug is done only with a regression test (${BUG_TEST_TOOL_NAME}); a chore may take the light review path.`,
           params: [{ name: "type", description: `One of: ${CARD_TYPES.join(", ")}.`, values: CARD_TYPES, required: true }],
-          call: guarded(TYPE_TOOL_NAME, (input) => setType(turn, input), true),
+          call: guardedHere(TYPE_TOOL_NAME, (input) => setType(turn, input), true),
         },
         {
           name: BUG_TEST_TOOL_NAME,
@@ -1587,7 +1592,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             { name: "failedBefore", description: "What it printed without the fix (failing).", required: true },
             { name: "passedAfter", description: "What it printed with the fix (passing).", required: true },
           ],
-          call: guarded(BUG_TEST_TOOL_NAME, (input) => recordBugTest(turn, input), true),
+          call: guardedHere(BUG_TEST_TOOL_NAME, (input) => recordBugTest(turn, input), true),
         },
       ];
       const manageTools: TurnTool[] = [
@@ -1596,28 +1601,28 @@ export const agentToolsLayer = Layer.effectDiscard(
           description:
             "Lists the cards of this project's board (read-only): id, key (AFT-12: every tool takes it in place of the id), title, column, kind (goal, …) and parentId (the card's goal) when set, a goal's progress (done/total; its column follows its cards), and whether it is this turn's own card or one it created.",
           params: [{ ...COLUMN_PARAM, description: `Only this column (${BOARD_COLUMNS.join(", ")}).`, required: false }],
-          call: guarded("board_list_cards", (input) => listCards(turn, input)),
+          call: guardedHere("board_list_cards", (input) => listCards(turn, input)),
         },
         {
           name: "board_card_status",
           description:
             "One card's status (read-only; omit cardId for this turn's own card): its column, attention and whether it needs the owner (why, and the action that unblocks it), automatic rounds used of the limit, the last review's verdict and findings (severity, file:line, text, new or still not fixed), the last test report's summary, merge state, progress note and recent activity.",
           params: [CARD_ID_PARAM],
-          call: guarded("board_card_status", (input) => cardStatus(turn, input)),
+          call: guardedHere("board_card_status", (input) => cardStatus(turn, input)),
         },
         {
           name: "board_slots",
           description:
             "The e2e test slots now, across every project (read-only): how many may run at once, who holds each slot (a card's Test run, a board_run_e2e run, main's whole-suite run or a bisection probe, with its run and card ids and how long it has held it), the suites outside the Test stage waiting for one in line order, the Test runs queued, the whole-suite slot's holder and line, and whether the board holds every new start (an app update installing). Use it when a test run or board_run_e2e waits and you need to know why.",
           params: [],
-          call: guarded("board_slots", () => Effect.succeed(ok(engine.slotState()))),
+          call: guardedHere("board_slots", () => Effect.succeed(ok(engine.slotState()))),
         },
         {
           name: "board_goal_status",
           description:
             "One goal's status (read-only): its column (derived from its cards: backlog while all are in backlog, in_progress once any is in todo…merge, done when all are done or archived), its progress (done/total), its cards per column, each card with its column and state, and the cards that need the owner (why, and the action that unblocks it).",
           params: [{ name: "goalId", description: "The goal's id or key (AFT-12; from board_list_cards: kind goal).", required: true }],
-          call: guarded("board_goal_status", (input) => goalStatus(turn, input)),
+          call: guardedHere("board_goal_status", (input) => goalStatus(turn, input)),
         },
         {
           name: "board_metrics",
@@ -1630,7 +1635,7 @@ export const agentToolsLayer = Layer.effectDiscard(
               required: false,
             },
           ],
-          call: guarded("board_metrics", (input) => metrics(turn, input)),
+          call: guardedHere("board_metrics", (input) => metrics(turn, input)),
         },
         {
           name: "board_create_card",
@@ -1676,7 +1681,7 @@ export const agentToolsLayer = Layer.effectDiscard(
               required: false,
             },
           ],
-          call: guarded("board_create_card", (input) => createCard(turn, input)),
+          call: guardedHere("board_create_card", (input) => createCard(turn, input)),
         },
         {
           name: "board_move_card",
@@ -1693,7 +1698,7 @@ export const agentToolsLayer = Layer.effectDiscard(
               required: false,
             },
           ],
-          call: guarded("board_move_card", (input) => moveCard(turn, input)),
+          call: guardedHere("board_move_card", (input) => moveCard(turn, input)),
         },
         {
           name: "board_update_card",
@@ -1730,14 +1735,14 @@ export const agentToolsLayer = Layer.effectDiscard(
               description: `${DEPENDS_ON_PARAM.description} Replaces the card's list; an empty string clears it. Omit it to leave the list alone.`,
             },
           ],
-          call: guarded("board_update_card", (input) => updateCard(turn, input)),
+          call: guardedHere("board_update_card", (input) => updateCard(turn, input)),
         },
         {
           name: "board_plan_goal",
           description:
             "Only the owner's own chat, when the owner asks for it: starts a goal's planning run (\"Plan this goal\"; on a goal with cards, a re-plan). A read-only agent turn in the goal's own chat reads the goal's brief, the repo and the docs it names and proposes the goal's cards (1 to 7, with dependencies); the owner approves the plan in the goal drawer, unless the project approves goal plans automatically. It counts as one started run. Refused in a card's chat, a scheduled or unattended run, and a chat that is not the owner's.",
           params: [{ name: "goalId", description: "The goal's id or key (AFT-12; from board_list_cards: kind goal).", required: true }],
-          call: guarded("board_plan_goal", (input) => planGoal(turn, input)),
+          call: guardedHere("board_plan_goal", (input) => planGoal(turn, input)),
         },
         {
           name: "board_stop_card",
@@ -1759,14 +1764,14 @@ export const agentToolsLayer = Layer.effectDiscard(
               required: false,
             },
           ],
-          call: guarded("board_stop_card", (input) => stopCard(turn, input)),
+          call: guardedHere("board_stop_card", (input) => stopCard(turn, input)),
         },
         {
           name: "board_resume_card",
           description:
             "Only when the owner asks for it in this chat: \"Resume now\" on a card whose queued run waits for a retry's backoff or a rate limit's reset. It starts as soon as a slot is free; if the account is still limited it is paused again with a fresh reset time (no round spent). Refused in a card's chat, a scheduled or unattended run, and a chat that is not the owner's.",
           params: [CARD_ID_PARAM],
-          call: guarded("board_resume_card", (input) => resumeCard(turn, input)),
+          call: guardedHere("board_resume_card", (input) => resumeCard(turn, input)),
         },
       ];
       // 2026-12-12: a review run reports problems too (its browser, its tools), and nothing else here.
@@ -1782,7 +1787,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         };
         const readOnly = manageTools
           .filter((t) => PLANNING_READ_TOOLS.includes(t.name))
-          .map((t) => ({ ...t, call: guarded(t.name as BoardToolName, (input) => reads[t.name]!(input), true) }));
+          .map((t) => ({ ...t, call: guardedHere(t.name as BoardToolName, (input) => reads[t.name]!(input), true) }));
         const propose: TurnTool = {
           name: "board_propose_plan",
           description: `Hands in this goal's plan (once; the planning run only). The plan is 1 to ${GOAL_PLAN_CARDS_MAX} cards; with one card the goal is kept whole (say why in reasons). Work too small to merge on its own belongs inside a card, never as a card of its own.`,
@@ -1795,7 +1800,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             },
             { name: "reasons", description: "Why the goal is split so, or why it stays one card.", required: true },
           ],
-          call: guarded("board_propose_plan", (input) => proposePlan(turn, input), true),
+          call: guardedHere("board_propose_plan", (input) => proposePlan(turn, input), true),
         };
         return { name: AGENT_BOARD_SERVER_NAME, tools: [...readOnly, propose] };
       }
@@ -1816,16 +1821,16 @@ export const agentToolsLayer = Layer.effectDiscard(
       if (engine.isReviewThread(threadId)) {
         return engine.reviewCardOf(threadId) === null
           ? []
-          : [serverFor(threadId, turnId, caller, starterAccountId, origin, true, { manage: false, progress: false, problemOnly: true })];
+          : [serverFor(projectId, threadId, turnId, caller, starterAccountId, origin, true, { manage: false, progress: false, problemOnly: true })];
       }
       // Goals 3: a goal's chat (its planning run) gets the planning tools, whatever the setting.
       if (planner.goalOfThread(threadId) !== undefined) {
-        return [serverFor(threadId, turnId, caller, starterAccountId, origin, true, { manage: false, progress: false, planning: true })];
+        return [serverFor(projectId, threadId, turnId, caller, starterAccountId, origin, true, { manage: false, progress: false, planning: true })];
       }
-      const has = { manage: engine.agentSettings().agentsManageCards, progress: cardTurn };
+      const has = { manage: engine.agentSettings(projectId).agentsManageCards, progress: cardTurn };
       // Scheduled tasks §2: an unattended scheduled chat's moves are never the owner's either.
       const notOwner = cardTurn || unattended;
-      return has.manage || has.progress ? [serverFor(threadId, turnId, caller, starterAccountId, origin, notOwner, has)] : [];
+      return has.manage || has.progress ? [serverFor(projectId, threadId, turnId, caller, starterAccountId, origin, notOwner, has)] : [];
     });
   }),
 );

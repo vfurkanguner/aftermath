@@ -1335,6 +1335,8 @@ export const BoardCard = Schema.Struct({
   /** Card keys (2026-12-15): the card's human key, "AFT-12" (`cardKeyOf`). Absent only from an older server. */
   key: Schema.optionalKey(Schema.String),
   column: BoardColumn,
+  /** P7b: the board column the card sits in (`resolveCardColumn`); absent: its stage's first column. */
+  columnId: Schema.optionalKey(Schema.String),
   /** `cards.kind` (2026-12-08); absent for an ordinary card. */
   kind: Schema.optionalKey(CardKindSchema),
   /** Goals (2026-12-11): a child card's goal. Absent: the card belongs to no goal. */
@@ -1789,8 +1791,198 @@ export const BoardSettings = Schema.Struct({
   autoRounds: Schema.Int,
   /** C1 §4: the watchdog's limits (minutes). */
   watchdog: WatchdogLimits,
+  /** P7a: the board (project) these values are for; absent: the global values. */
+  projectId: Schema.optionalKey(Schema.String),
+  /** P7a: with `projectId`, the fields the board overrides (the others are the global values). */
+  overridden: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type BoardSettings = typeof BoardSettings.Type;
+
+/**
+ * P7a per-board settings: the `BoardSettings` fields a board (project) may override. Each is
+ * stored as `<global key>.<projectId>` (`boardProjectSettingKey`) and falls back to the global key.
+ * `maxRunning` and `maxTestRuns` stay machine-wide: they are slot pools every project shares.
+ */
+export const BOARD_PROJECT_SETTING_FIELDS = [
+  "agentsManageCards",
+  "agentRunDepth",
+  "autoPipeline",
+  "updateFromMain",
+  "autoRounds",
+  "watchdog",
+] as const;
+export type BoardProjectSettingField = (typeof BOARD_PROJECT_SETTING_FIELDS)[number];
+export const BoardProjectSettingField = Schema.Literals(BOARD_PROJECT_SETTING_FIELDS);
+/** The global key each per-board field falls back to. */
+export const BOARD_PROJECT_SETTING_GLOBAL_KEYS: Readonly<Record<BoardProjectSettingField, string>> = {
+  agentsManageCards: BOARD_AGENTS_MANAGE_CARDS_KEY,
+  agentRunDepth: BOARD_AGENT_RUN_DEPTH_KEY,
+  autoPipeline: BOARD_AUTO_PIPELINE_KEY,
+  updateFromMain: BOARD_UPDATE_FROM_MAIN_KEY,
+  autoRounds: BOARD_AUTO_ROUNDS_KEY,
+  watchdog: BOARD_WATCHDOG_KEY,
+};
+export const boardProjectSettingKey = (field: BoardProjectSettingField, projectId: string): string =>
+  `${BOARD_PROJECT_SETTING_GLOBAL_KEYS[field]}.${projectId}`;
+
+/*
+ * P7b custom columns. A board's columns are `BoardColumnDef`s; each counts as one built-in
+ * `BoardColumn` (`countsAs`), which stays the stage the engine, the pipeline and the merge queue
+ * see. A card's `columnId` picks the column within its stage; a card with none (or one that no
+ * longer counts as its stage) sits in the stage's first column. Stored as JSON under
+ * `board.columns.<projectId>`; none stored: `defaultBoardColumns()`, the fixed columns.
+ */
+export const BOARD_COLUMNS_KEY_PREFIX = "board.columns";
+export const BOARD_COLUMNS_MAX = 20;
+export const BOARD_COLUMN_NAME_MAX = 40;
+export const BOARD_COLUMN_WIP_MAX = 50;
+/** A column id: lowercase letters, digits, `_` and `-`, up to 40 characters. */
+export const BOARD_COLUMN_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
+/**
+ * What a column does when a card arrives. `build` (In progress), `review` (Review), `tests`
+ * (Test) and `merge` (Merge) are what the stage already runs. `research`, `plan`, `triage`,
+ * `docs` and `release` run as the card's agent turn in a Started column, `security` as a review
+ * turn in a Review column, each with the column prompt and a short built-in instruction.
+ * `ask` (a person approves) and `none` start nothing: cards wait for a person to move them. In
+ * Review both hold the card (no review run starts); in To do `ask` also keeps the dispatcher from
+ * pulling its cards (`none` there is the plain To do the dispatcher pulls from).
+ */
+export const BOARD_COLUMN_ACTIONS = [
+  "none",
+  "triage",
+  "research",
+  "plan",
+  "build",
+  "review",
+  "security",
+  "tests",
+  "docs",
+  "ask",
+  "merge",
+  "release",
+] as const;
+export const BoardColumnAction = Schema.Literals(BOARD_COLUMN_ACTIONS);
+export type BoardColumnAction = typeof BoardColumnAction.Type;
+
+/** The stages each action may sit in (see `BOARD_COLUMN_ACTIONS`). */
+export const BOARD_COLUMN_ACTION_STAGES: Readonly<Record<BoardColumnAction, ReadonlyArray<BoardColumn>>> = {
+  none: ["backlog", "todo", "review", "done"],
+  ask: ["backlog", "todo", "review", "done"],
+  triage: ["in_progress"],
+  research: ["in_progress"],
+  plan: ["in_progress"],
+  build: ["in_progress"],
+  docs: ["in_progress"],
+  release: ["in_progress"],
+  review: ["review"],
+  security: ["review"],
+  tests: ["test"],
+  merge: ["merge"],
+};
+
+/** The action a stage's own column has (the fixed columns'). */
+export const BOARD_STAGE_ACTIONS: Readonly<Record<BoardColumn, BoardColumnAction>> = {
+  backlog: "none",
+  todo: "none",
+  in_progress: "build",
+  review: "review",
+  test: "tests",
+  merge: "merge",
+  done: "none",
+};
+
+export const BOARD_COLUMN_EFFORTS = ["low", "medium", "high", "max"] as const;
+/** The agent a column's turns run with. `effort` is stored for the UI; agents take no effort today. */
+export const BoardColumnAgent = Schema.Struct({
+  provider: AgentId,
+  model: Schema.String,
+  effort: Schema.optionalKey(Schema.Literals(BOARD_COLUMN_EFFORTS)),
+});
+export type BoardColumnAgent = typeof BoardColumnAgent.Type;
+
+export const BoardColumnDef = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  countsAs: BoardColumn,
+  /** Max cards here (WIP), on the first Started column only: the dispatcher pulls no To do card into it while full. */
+  wip: Schema.optionalKey(Schema.Int),
+  /** Absent: the stage's own action (`BOARD_STAGE_ACTIONS`). */
+  action: Schema.optionalKey(BoardColumnAction),
+  agent: Schema.optionalKey(BoardColumnAgent),
+  /** Appended after the board's instructions (the presets) on every turn started here. */
+  prompt: Schema.optionalKey(Schema.String),
+  /** The column an approved card lands in, when that column counts as the stage the engine moves it to. */
+  onApproved: Schema.optionalKey(Schema.String),
+  /** The column a card sent back lands in, when that column counts as the stage the engine moves it to. */
+  onChangesRequested: Schema.optionalKey(Schema.String),
+});
+export type BoardColumnDef = typeof BoardColumnDef.Type;
+
+/** `GetBoardColumns` / `SetBoardColumns`: `custom` false means the fixed columns (none stored). */
+export const BoardColumns = Schema.Struct({
+  projectId: Schema.String,
+  columns: Schema.Array(BoardColumnDef),
+  custom: Schema.Boolean,
+});
+export type BoardColumns = typeof BoardColumns.Type;
+
+/** The fixed columns as `BoardColumnDef`s: each built-in column, counting as itself. */
+export const defaultBoardColumns = (): ReadonlyArray<BoardColumnDef> =>
+  BOARD_COLUMNS.map((id) => ({ id, name: BOARD_COLUMN_LABELS[id], countsAs: id }));
+
+/** A column's action: its own, else its stage's. */
+export const columnActionOf = (def: Pick<BoardColumnDef, "action" | "countsAs">): BoardColumnAction =>
+  def.action ?? BOARD_STAGE_ACTIONS[def.countsAs];
+
+/**
+ * The column a card sits in: its `columnId` while that column counts as the card's stage, else
+ * the stage's first column. Undefined only when no column counts as the stage (never, for
+ * columns `boardColumnsInvalid` accepts).
+ */
+export const resolveCardColumn = (
+  columns: ReadonlyArray<BoardColumnDef>,
+  stage: BoardColumn,
+  columnId: string | null | undefined,
+): BoardColumnDef | undefined =>
+  (columnId === null || columnId === undefined ? undefined : columns.find((c) => c.id === columnId && c.countsAs === stage)) ??
+  columns.find((c) => c.countsAs === stage);
+
+/**
+ * Why `columns` cannot be a board's columns, or null when they can: ids unique and well formed,
+ * names 1..`BOARD_COLUMN_NAME_MAX`, at least one column per stage, stages in board order
+ * (`countsAs` never goes back), a column with a built-in id counts as that column, actions in a
+ * stage that runs them, prompts up to `PRESET_MAX_CHARS`, WIP in 1..`BOARD_COLUMN_WIP_MAX`, next
+ * steps naming columns of the board, WIP only on the first Started column.
+ */
+export const boardColumnsInvalid = (columns: ReadonlyArray<BoardColumnDef>): string | null => {
+  if (columns.length === 0 || columns.length > BOARD_COLUMNS_MAX) return "count";
+  const ids = new Set<string>();
+  let lastStage = 0;
+  for (const c of columns) {
+    if (!BOARD_COLUMN_ID_PATTERN.test(c.id)) return "id";
+    if (ids.has(c.id)) return "duplicate-id";
+    ids.add(c.id);
+    const name = c.name.trim();
+    if (name === "" || Array.from(name).length > BOARD_COLUMN_NAME_MAX) return "name";
+    const stage = BOARD_COLUMNS.indexOf(c.countsAs);
+    if (stage < lastStage) return "order";
+    lastStage = stage;
+    if ((BOARD_COLUMNS as ReadonlyArray<string>).includes(c.id) && c.id !== c.countsAs) return "builtin-id";
+    if (c.action !== undefined && !BOARD_COLUMN_ACTION_STAGES[c.action].includes(c.countsAs)) return "action";
+    if (c.wip !== undefined && (!Number.isInteger(c.wip) || c.wip < 1 || c.wip > BOARD_COLUMN_WIP_MAX)) return "wip";
+    // Only the first Started column's limit is enforced (the dispatcher's pulls): none elsewhere.
+    if (c.wip !== undefined && columns.find((x) => x.countsAs === "in_progress") !== c) return "wip";
+    if (c.prompt !== undefined && Array.from(c.prompt).length > PRESET_MAX_CHARS) return "prompt";
+    if (c.agent !== undefined && (c.agent.model.trim() === "" || c.agent.model.length > 200)) return "agent";
+  }
+  for (const stage of BOARD_COLUMNS) if (!columns.some((c) => c.countsAs === stage)) return "missing-stage";
+  for (const c of columns) {
+    if (c.onApproved !== undefined && !ids.has(c.onApproved)) return "next-step";
+    if (c.onChangesRequested !== undefined && !ids.has(c.onChangesRequested)) return "next-step";
+  }
+  return null;
+};
 
 /** `SetProjectKey`: the key is no valid project key, or another project holds it. */
 export class ProjectKeyRefused extends Schema.TaggedError<ProjectKeyRefused>()("ProjectKeyRefused", {
@@ -2040,6 +2232,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "goal-owner-only",
     /** `BoardMetrics`: a `since` that is no date. */
     "since",
+    /** P7b `SetBoardColumns`: the columns fail `boardColumnsInvalid`; `MoveCard`: an unknown `columnId`. */
+    "board-columns",
   ]),
 }) {}
 
@@ -2597,6 +2791,11 @@ export const BoardRpcs = RpcGroup.make(
       toColumn: BoardColumn,
       toIndex: NonNegativeInt,
       confirmInterrupt: Schema.optionalKey(Schema.Boolean),
+      /**
+       * P7b: the board column to land in; it must count as `toColumn` (else `CardInvalid("board-columns")`).
+       * Absent: the stage's first column.
+       */
+      columnId: Schema.optionalKey(Schema.String),
     },
     success: MoveResult,
     error: Schema.Union([CardNotFound, CardBusy, CardInvalid, WorktreeError, DbError]),
@@ -2778,7 +2977,28 @@ export const BoardRpcs = RpcGroup.make(
     payload: { cardId: Schema.String },
     error: Schema.Union([CardNotFound, CardBusy, DbError]),
   }),
-  Rpc.make("GetBoardSettings", { payload: {}, success: BoardSettings, error: DbError }),
+  /** With `projectId` (P7a): that board's effective values, and which fields it overrides. */
+  Rpc.make("GetBoardSettings", {
+    payload: { projectId: Schema.optionalKey(Schema.String) },
+    success: BoardSettings,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /** P7b: the board's columns (the fixed ones when none are stored). */
+  Rpc.make("GetBoardColumns", {
+    payload: { projectId: Schema.String },
+    success: BoardColumns,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * P7b (the owner's only): replaces the board's columns; `boardColumnsInvalid` columns fail
+   * `CardInvalid("board-columns")` and write nothing. An empty list goes back to the fixed columns.
+   * Cards in a removed column move to their stage's first column; no card changes stage.
+   */
+  Rpc.make("SetBoardColumns", {
+    payload: { projectId: Schema.String, columns: Schema.Array(BoardColumnDef) },
+    success: BoardColumns,
+    error: Schema.Union([NotFound, CardInvalid, DbError]),
+  }),
   /** C1 dispatcher: the project's "Auto-pull from Todo" switch (default off). */
   Rpc.make("GetBoardAutoPull", {
     payload: { projectId: Schema.String },
@@ -2899,9 +3119,16 @@ export const BoardRpcs = RpcGroup.make(
       updateFromMain: Schema.optionalKey(Schema.Boolean),
       autoRounds: Schema.optionalKey(Schema.Int),
       watchdog: Schema.optionalKey(WatchdogLimits),
+      /**
+       * P7a: write the `BOARD_PROJECT_SETTING_FIELDS` given as this board's overrides (the others,
+       * `maxRunning` and `maxTestRuns`, stay machine-wide and are written globally).
+       */
+      projectId: Schema.optionalKey(Schema.String),
+      /** P7a, with `projectId`: drop these overrides first (the board follows the global values again). */
+      reset: Schema.optionalKey(Schema.Array(BoardProjectSettingField)),
     },
     success: BoardSettings,
-    error: Schema.Union([CardInvalid, DbError]),
+    error: Schema.Union([CardInvalid, NotFound, DbError]),
   }),
   /** A project's test settings (E2E command, App start command, App URL) and the global timeout. */
   Rpc.make("GetTestSettings", {

@@ -586,6 +586,7 @@ export const boardServiceLayer = (
         testsPassed: card.column === "done" || card.column === "merge" ? (testsPassed.get(card.id) ?? null) : null,
         ...(card.kind === null ? {} : { kind: card.kind }),
         ...(card.parentId === null ? {} : { parentId: card.parentId }),
+        ...(card.columnDefId === undefined || card.columnDefId === null ? {} : { columnId: card.columnDefId }),
         ...(card.kind === "follow-up" ? { findingCount: card.followUpKeys.length } : {}),
         ...((card.column === "done" || card.column === "merge") && card.sandboxSkipCount > 0
           ? { sandboxSkipped: card.sandboxSkipCount }
@@ -632,7 +633,7 @@ export const boardServiceLayer = (
       plans: ReadonlyMap<string, GoalPlanSummary> = new Map(),
     ): ReadonlyArray<BoardCard> => {
       if (!cards.some((c) => c.kind === "goal")) return cards;
-      const maxRounds = engine.agentSettings().autoRounds;
+      const maxRounds = engine.agentSettings(cards[0]?.projectId).autoRounds;
       const shown = cards.map((c) => {
         if (c.kind !== "goal") return c;
         // A board card shows an archived card's `cancelled` attention as its badge.
@@ -750,7 +751,7 @@ export const boardServiceLayer = (
           git: git?.git ?? null,
           mergePaused,
           mergeAuto,
-          autoRounds: engine.agentSettings().autoRounds,
+          autoRounds: engine.agentSettings(projectId).autoRounds,
           ...(flakyTests > 0 ? { flakyTests } : {}),
           cards: withGoals(cards.map((c) =>
             toBoardCard(
