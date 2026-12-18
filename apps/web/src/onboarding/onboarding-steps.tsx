@@ -6,14 +6,12 @@ import {
   type OnboardingWorkspaceChoice,
   type SignInOptions,
 } from "@aftermath/contracts";
-import { type ComponentProps, type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { AgentLogo, AgentLogoMark } from "@/components/agent-logo";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { ListItem } from "@/components/ui/list-item";
-import { SectionGroup } from "@/components/ui/section";
-import { StatusBadge } from "@/components/ui/status";
 import { refreshAccounts, useAccounts } from "@/data/accounts";
 import { call } from "@/data/connection";
 import { openAccountTerminal } from "@/dock/panel-openers";
@@ -23,6 +21,7 @@ import { useSignIn } from "@/settings/sign-in-section";
 import { planName } from "@/usage/plan-left";
 import { type AgentState, agentState, type OrgMatch, pickedWorkspace, workEmailDomain } from "./onboarding-model";
 import { pauseOnboarding } from "./onboarding-store";
+import { Chip, Group, GROUP_ROW } from "./onboarding-ui";
 import { SignInScreens } from "./sign-in-screens";
 
 /*
@@ -32,75 +31,60 @@ import { SignInScreens } from "./sign-in-screens";
  * is only its name and whether it is logged in.
  */
 
+/**
+ * Each step's label (the list), title, and words under it. `lead`: the design shows the words; the
+ * other steps keep them for screen readers only (UI v3: no explanatory subtitles).
+ */
 export const STEP_COPY = {
-  welcome: { label: "Welcome", title: "Welcome to Aftermath", description: "A few steps to get you going. Each one can be skipped, and Settings has all of them later." },
+  welcome: { label: "Welcome", title: "Welcome to Aftermath", description: "A few short steps. Each one can be skipped", lead: true },
   workspace: {
     label: "Workspace",
     title: "How will you use Aftermath?",
-    description: "With your team in an organization, or on your own. You can belong to several and switch from the sidebar.",
+    description: "With your team in an organization, or on your own. You can belong to several and switch from the rail.",
+    lead: false,
   },
-  agents: {
-    label: "Agents",
-    title: "Your agents",
-    description: "Found on this Mac. Each agent signs in with its own account. Aftermath starts them, it never reads your keys.",
-  },
+  agents: { label: "Agents", title: "Your agents", description: "Each agent signs in with its own account", lead: true },
   machines: {
     label: "Machines",
     title: "Where agents run",
-    description: "This Mac, your other Macs signed in to the same account, and Aftermath Cloud when they are asleep or busy. Aftermath picks automatically.",
+    description: "This Mac, your other Macs signed in to the same account, and Aftermath Cloud when they are asleep or busy.",
+    lead: false,
   },
-  project: {
-    label: "Projects",
-    title: "Add your projects",
-    description: "Git repositories found on this Mac. Repositories with an organization's board join it, the rest get a local board.",
-  },
+  project: { label: "Projects", title: "Add your projects", description: "Git repositories found on this Mac", lead: true },
   "sign-in": {
     label: "Sign in",
     title: "Sign in",
     description: "Optional. With an Aftermath account your iPhone signs in as you and finds this Mac. Everything else works without one.",
+    lead: false,
   },
-  prefs: { label: "Preferences", title: "Make it yours", description: "A few choices that change how Aftermath behaves. All of them live in Settings." },
+  prefs: { label: "Preferences", title: "Make it yours", description: "Each of these is also in Settings.", lead: false },
   phone: {
     label: "Phone",
     title: "Your phone",
-    description: "Follow chats, answer approvals and watch the board from your iPhone. Sign in with the same account and this Mac shows up.",
+    description: "Follow chats, answer approvals and watch the board from your iPhone.",
+    lead: false,
   },
 } as const;
 
 /** What the welcome step lists: the steps to come. */
 const WELCOME_ROWS: ReadonlyArray<{ readonly icon: IconName; readonly title: string; readonly meta: string; readonly signIn?: true }> = [
-  { icon: "account", title: "Sign in", meta: "Optional: your Aftermath account, for your team and your phone.", signIn: true },
-  { icon: "accounts", title: "Pick a workspace", meta: "Your organization, or just you." },
-  { icon: "agent", title: "Check your agents", meta: "Claude Code and the other agents on this Mac." },
-  { icon: "computer", title: "Pick your machines", meta: "This Mac, your other Macs and Aftermath Cloud." },
-  { icon: "folderAdd", title: "Add your projects", meta: "Git repositories found on this Mac." },
-  { icon: "settings", title: "Make it yours", meta: "Theme, approvals, notifications and computer use." },
-  { icon: "phone", title: "Connect your phone", meta: "The iPhone app, signed in or paired with a QR code." },
+  { icon: "account", title: "Sign in", meta: "Optional, for your team and your phone", signIn: true },
+  { icon: "organization", title: "Pick a workspace", meta: "Your organization, or just you" },
+  { icon: "agent", title: "Check your agents", meta: "Claude Code and the other agents on this Mac" },
+  { icon: "computer", title: "Pick your machines", meta: "This Mac, your other Macs and Aftermath Cloud" },
+  { icon: "folder", title: "Add your projects", meta: "Git repositories found on this Mac" },
+  { icon: "theme", title: "Make it yours", meta: "Theme, approvals and notifications" },
+  { icon: "phone", title: "Connect your phone", meta: "The iPhone app" },
 ];
-
-/** A step's rows: one grouped surface, as Settings shows rows. */
-function Rows({ children, ...props }: { readonly children: ReactNode } & ComponentProps<"div">) {
-  return <SectionGroup {...props}>{children}</SectionGroup>;
-}
-
-/** A round icon tile at the head of a row. */
-function RowIcon({ name }: { readonly name: IconName }) {
-  return (
-    <span aria-hidden="true" className="flex size-8 items-center justify-center rounded-full bg-surface-2 text-text-muted">
-      <Icon name={name} size="md" />
-    </span>
-  );
-}
 
 export function WelcomeStep({ accountSignIn }: { readonly accountSignIn: boolean }) {
   return (
-    <div data-testid="onboarding-step-welcome" className="flex flex-col gap-6">
-      {/* UI 9: the header's welcome illustration greets; the rows say what comes next. */}
-      <Rows>
+    <div data-testid="onboarding-step-welcome" className="flex flex-col gap-5">
+      <Group>
         {WELCOME_ROWS.filter((row) => accountSignIn || row.signIn !== true).map((row) => (
-          <ListItem key={row.title} className="rounded-none px-4 py-3" icon={<RowIcon name={row.icon} />} title={row.title} meta={row.meta} />
+          <ListItem key={row.title} className={GROUP_ROW} icon={<Icon name={row.icon} size="md" />} title={row.title} meta={row.meta} />
         ))}
-      </Rows>
+      </Group>
     </div>
   );
 }
@@ -113,20 +97,20 @@ const COPY_NOT_SIGNED_IN_ORG = "Sign in with your work email to find your team's
 const COPY_JUST_ME = "Just me";
 const COPY_JUST_ME_META = "Boards stay on this Mac until you share one";
 const COPY_CREATE_ORG = "Create an organization";
-const COPY_CREATE_ORG_META = "For a team that is not on Aftermath yet";
+const COPY_CREATE_ORG_META = "For a team not on Aftermath yet";
 
-/** A 40 px rounded tile at the head of a workspace choice, an agent or a machine row (UI v2 onboarding). */
-export function Tile({ children }: { readonly children: ReactNode }) {
+/** A 34 px rounded tile at the head of a workspace choice (`.s3-opt`'s tile). */
+function Tile({ children }: { readonly children: ReactNode }) {
   return (
-    <span aria-hidden="true" className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-text">
+    <span aria-hidden="true" className="flex size-8.5 shrink-0 items-center justify-center rounded-lg bg-s3-fill text-text">
       {children}
     </span>
   );
 }
 
 /**
- * One workspace choice, a card of its own: the whole card is the radio, with its tile, its words
- * and a radio mark at the end (the picked one ringed in the tint).
+ * One workspace choice, a card of its own (`.s3-opt`): the whole card is the radio, with its tile,
+ * its words and a radio mark at the end; the picked one is ringed in the text colour.
  */
 function ChoiceCard({
   choice,
@@ -154,26 +138,23 @@ function ChoiceCard({
       data-picked={picked ? "true" : "false"}
       onClick={() => onPick(choice)}
       className={cn(
-        "flex w-full items-center gap-3.5 rounded-card px-4 py-3.5 text-left outline-none ring-1 focus-visible:ring-3 focus-visible:ring-ring/50",
-        picked ? "bg-selection ring-tint" : "bg-surface ring-border hover:bg-surface-2",
+        "flex w-full items-center gap-3 rounded-card bg-surface px-3.5 py-3 text-left outline-none ring-inset focus-visible:ring-3 focus-visible:ring-ring/50",
+        picked ? "ring-2 ring-text" : "ring-1 ring-sidebar-line hover:bg-surface-2",
       )}
     >
       {tile}
-      <span className="flex min-w-0 flex-1 flex-col gap-1">
-        <span data-slot="choice-title" className="flex items-center gap-2 text-ui-base font-medium text-text">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span data-slot="choice-title" className="flex items-center gap-1.5 text-ui-md font-semibold text-text">
           {title}
           {badge === undefined ? null : (
-            <StatusBadge data-testid="onboarding-workspace-suggested" tone="info">
+            <span data-testid="onboarding-workspace-suggested" className="flex h-4 items-center rounded bg-s3-fill-2 px-1.25 text-ui-xs font-semibold text-text-muted">
               {badge}
-            </StatusBadge>
+            </span>
           )}
         </span>
         <span className="truncate text-ui-sm text-text-muted">{meta}</span>
       </span>
-      <span
-        aria-hidden="true"
-        className={cn("size-4 shrink-0 rounded-full", picked ? "border-4 border-tint" : "border border-text-muted")}
-      />
+      <span aria-hidden="true" className={cn("size-4 shrink-0 rounded-full", picked ? "border-5 border-text" : "border border-text-muted")} />
     </button>
   );
 }
@@ -198,13 +179,13 @@ export function WorkspaceStep({
   const picked = pickedWorkspace(prefs.workspace, match);
   const note = match !== null ? null : domain !== null ? COPY_NO_ORG(domain) : state.signedIn ? null : COPY_NOT_SIGNED_IN_ORG;
   return (
-    <div data-testid="onboarding-step-workspace" className="flex flex-col gap-6">
-      <div role="radiogroup" aria-label={STEP_COPY.workspace.title} className="flex flex-col gap-3">
+    <div data-testid="onboarding-step-workspace" className="flex flex-col gap-4">
+      <div role="radiogroup" aria-label={STEP_COPY.workspace.title} className="flex flex-col gap-2">
         {match === null ? null : (
           <ChoiceCard
             choice="join"
             picked={picked === "join"}
-            tile={<Avatar name={match.name} seed={match.domain} size="lg" className="rounded-lg" />}
+            tile={<Avatar name={match.name} seed={match.domain} size="md" className="size-8.5 rounded-lg" />}
             title={COPY_JOIN(match.name)}
             badge={COPY_SUGGESTED}
             meta={COPY_JOIN_META(match.domain)}
@@ -216,7 +197,7 @@ export function WorkspaceStep({
           picked={picked === "personal"}
           tile={
             <Tile>
-              <Icon name="account" size="lg" />
+              <Icon name="account" size="md" />
             </Tile>
           }
           title={COPY_JUST_ME}
@@ -228,7 +209,7 @@ export function WorkspaceStep({
           picked={picked === "create"}
           tile={
             <Tile>
-              <Icon name="organization" size="lg" />
+              <Icon name="organization" size="md" />
             </Tile>
           }
           title={COPY_CREATE_ORG}
@@ -280,7 +261,7 @@ const COPY_LOG_IN = "Sign in";
 const COPY_INSTALL = "Install";
 const COPY_CHECK_AGAIN = "Check again";
 const COPY_DEFAULT_FOR_NEW = "Default for new chats";
-const COPY_DEFAULT_FOR_NEW_META = "Change it any time in the composer";
+const COPY_DEFAULT_FOR_NEW_HINT = "Change it any time in the composer";
 
 /** The composer's default agent and model (`GetNewChatOptions`), as "Claude · Opus 5.5"; `null` until known. */
 function useDefaultModel(): string | null {
@@ -374,17 +355,17 @@ export function AgentsStep() {
   const action = (id: DetectableAgent, state: AgentState): ReactNode => {
     if (state === "ready")
       return (
-        <span data-testid="onboarding-agents-status" data-ready="true" className="flex items-center gap-1 text-ui-sm text-status-success">
-          <Icon name="check" size="sm" />
+        <Chip data-testid="onboarding-agents-status" data-ready="true" icon={<Icon name="check" size="auto" className="size-3" />}>
           {COPY_READY}
-        </span>
+        </Chip>
       );
     if (state === "needs-login" && (id === "claude" || id === "codex"))
       return (
         <Button
           data-testid="onboarding-agent-login"
           variant="outline"
-          size="sm"
+          size="compact"
+          className="px-2.5 font-semibold"
           title={COPY_ADD_AGENT_HINT}
           disabled={adder.busy || codexAdder.busy}
           onClick={() => signIn(id)}
@@ -394,7 +375,7 @@ export function AgentsStep() {
       );
     if (state === "missing" || state === "absent")
       return (
-        <Button data-testid="onboarding-agent-install" asChild variant="outline" size="sm">
+        <Button data-testid="onboarding-agent-install" asChild variant="outline" size="compact" className="px-2.5 font-semibold">
           <a href={INSTALL_URL[id]} target="_blank" rel="noreferrer">
             {COPY_INSTALL}
           </a>
@@ -403,8 +384,8 @@ export function AgentsStep() {
     return null;
   };
   return (
-    <div data-testid="onboarding-step-agents" className="flex flex-col gap-6">
-      <Rows>
+    <div data-testid="onboarding-step-agents" className="flex flex-col gap-5">
+      <Group>
         {DETECTABLE_AGENTS.map((id) => {
           const state = stateOf(id);
           const path = detected.agents?.find((a) => a.id === id)?.path ?? null;
@@ -415,8 +396,8 @@ export function AgentsStep() {
               data-testid="onboarding-agent"
               data-agent={id}
               data-state={state}
-              className="min-h-16 gap-3.5 rounded-none px-4 py-2"
-              icon={<AgentLogo agent={id} />}
+              className={GROUP_ROW}
+              icon={<AgentLogo agent={id} className="size-5 rounded-none bg-transparent" />}
               title={AGENT_LABEL[id]}
               meta={<span title={path ?? undefined}>{meta(id, state)}</span>}
               trailing={
@@ -432,24 +413,23 @@ export function AgentsStep() {
             />
           );
         })}
-      </Rows>
-      <div className="flex items-center gap-4">
-        <span className="flex min-w-0 flex-1 flex-col gap-1">
-          <span className="text-ui-base text-text">{COPY_DEFAULT_FOR_NEW}</span>
-          <span className="text-ui-sm text-text-muted">{COPY_DEFAULT_FOR_NEW_META}</span>
-        </span>
-        <span data-testid="onboarding-default-model" className="flex h-8 items-center gap-2 rounded-md px-2.5 text-ui-base text-text ring-1 ring-border">
-          <AgentLogoMark agent="claude" size="sm" />
-          {defaultModel ?? AGENT_LABEL.claude}
-        </span>
-      </div>
+      </Group>
+      <Group>
+        <div className="flex min-h-11 items-center gap-3 px-3.5 py-1.5" title={COPY_DEFAULT_FOR_NEW_HINT}>
+          <span className="min-w-0 flex-1 text-ui-base text-text">{COPY_DEFAULT_FOR_NEW}</span>
+          <Chip data-testid="onboarding-default-model" className="h-7 gap-1.5 rounded-md px-2.5 text-ui-sm text-text">
+            <AgentLogoMark agent="claude" size="sm" />
+            {defaultModel ?? AGENT_LABEL.claude}
+          </Chip>
+        </div>
+      </Group>
       <div className="flex items-center justify-end gap-2">
         {(adder.error ?? codexAdder.error) === null ? null : (
           <span data-testid="onboarding-agent-error" className="mr-auto text-ui-sm text-status-danger">
             {adder.error ?? codexAdder.error}
           </span>
         )}
-        <Button data-testid="onboarding-agent-refresh" variant="ghost" size="sm" onClick={recheck}>
+        <Button data-testid="onboarding-agent-refresh" variant="quiet" size="compact" onClick={recheck}>
           <Icon name="refresh" size="sm" />
           {COPY_CHECK_AGAIN}
         </Button>
