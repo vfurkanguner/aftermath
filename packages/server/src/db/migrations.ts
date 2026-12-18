@@ -1420,6 +1420,18 @@ const cardColumnDefMigration = Effect.gen(function* () {
 });
 
 /**
+ * 0086 chat details (UI v3 P8d): `threads.archived_at`, when the owner archived the chat (NULL:
+ * not archived; an archived chat reads as hidden), and `threads.pinned_files`, the chat's pinned
+ * file paths as a JSON array (NULL: none). Idempotent.
+ */
+const chatDetailsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('threads')`;
+  if (!columns.some((c) => c.name === "archived_at")) yield* sql`ALTER TABLE threads ADD COLUMN archived_at TEXT`;
+  if (!columns.some((c) => c.name === "pinned_files")) yield* sql`ALTER TABLE threads ADD COLUMN pinned_files TEXT`;
+});
+
+/**
  * 0055 goal cards (owner decision 2026-12-11): `cards.kind` may be `goal`, and `cards.parent_id`
  * points a child card at its goal (NULL: no goal). Exactly two levels, checked by the server
  * (`kanban/goals.ts`). No foreign key (a column with one cannot be dropped again): a deleted goal
@@ -1542,4 +1554,5 @@ export const migrations = {
   "0083_background_jobs": backgroundJobsMigration,
   "0084_card_needs_decision": cardNeedsDecisionMigration,
   "0085_card_column_def": cardColumnDefMigration,
+  "0086_chat_details": chatDetailsMigration,
 };

@@ -54,3 +54,41 @@ export const copySessionTranscript = async (
     return false;
   }
 };
+
+/** The CLI cuts a project folder name longer than this (and adds a hash we do not compute). */
+const CLI_PROJECT_NAME_MAX = 200;
+/** The CLI's project folder name for a path: every non-alphanumeric is `-` (`sandbox/policy.ts`). */
+const folderOf = (cwd: string): string => cwd.replace(/[^a-zA-Z0-9]/g, "-");
+
+/**
+ * UI v3 P8d (a chat moved to another project): copies the session's transcript (and its subagent
+ * folder) from the CLI's folder for `fromCwd` to the one for `toCwd`, in the same config dir, so
+ * the next turn, which runs in `toCwd`, resumes it. The old copy stays. `false` when there was
+ * nothing to copy, a folder name is past the CLI's cut (its hashed name is not reproduced here),
+ * or a copy failed: the next turn's resume then misses and starts fresh with a notice.
+ */
+export const copySessionToCwd = async (
+  configDir: string | null,
+  sessionId: string,
+  fromCwd: string,
+  toCwd: string,
+): Promise<boolean> => {
+  if (!SAFE_SESSION_ID.test(sessionId)) return false;
+  const fromFolder = folderOf(fromCwd);
+  const toFolder = folderOf(toCwd);
+  if (fromFolder.length > CLI_PROJECT_NAME_MAX || toFolder.length > CLI_PROJECT_NAME_MAX) return false;
+  const projects = join(configDir ?? DEFAULT_CONFIG_DIR(), PROJECTS_DIR);
+  if (fromFolder === toFolder) return true;
+  try {
+    const transcript = join(projects, fromFolder, transcriptFileName(sessionId));
+    if (!(await exists(transcript))) return false;
+    const target = join(projects, toFolder);
+    await mkdir(target, { recursive: true });
+    await cp(transcript, join(target, transcriptFileName(sessionId)), { force: true });
+    const subagents = join(projects, fromFolder, sessionId);
+    if (await exists(subagents)) await cp(subagents, join(target, sessionId), { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
+};

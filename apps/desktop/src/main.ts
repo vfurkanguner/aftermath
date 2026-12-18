@@ -15,6 +15,7 @@ import { LOCAL_NETWORK_SETTINGS_URL, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX
 import { resolveAuthUrl } from "./auth-url.js";
 import { initKeychain, launchSecrets, writeAccountToken, writeMcpSecrets } from "./keychain.js";
 import { installDictationIpc } from "./dictation.js";
+import { installSpeechOutIpc } from "./speech-out.js";
 import { installPowerEvents } from "./power-events.js";
 import { installBrowserIpc } from "./browser/install.js";
 import type { BrowserPanes } from "./browser/panes.js";
@@ -220,6 +221,7 @@ const installWindow = (opened: BrowserWindow): void => {
   installLocalNetworkSettingsIpc(opened);
   installMailAppIpc(opened);
   installDictationIpc(opened);
+  installSpeechOutIpc(opened);
   browserPanes = installBrowserIpc(opened);
   installChromeImportIpc(opened, profile.dataDir);
   opened.on("closed", () => {

@@ -284,6 +284,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // A grantee reaches the thread; the handler then refuses a non-owner (`OwnerOnlySetting`).
   SetThreadPinned: project("thread"),
   SetThreadAccount: project("thread"),
+  // UI v3 P8d: the handlers refuse a non-owner (`OwnerOnlySetting`), as pins do.
+  SetThreadArchived: project("thread"),
+  MoveThreadToProject: project("thread"),
+  SetThreadPinnedFiles: project("thread"),
   DeleteThread: project("thread"),
   SetPermissionMode: project("thread"),
   SetThreadSandbox: project("thread"),
