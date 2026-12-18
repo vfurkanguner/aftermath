@@ -78,6 +78,7 @@ import { lastTurnOf } from "../db/events.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
 import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs, RUN_JOB_GUIDANCE } from "./board-jobs.js";
+import { makeCreatorNotices } from "./creator-notice.js";
 import { suiteSandboxFor } from "../kanban/test-run.js";
 import { suggestionToStore } from "./suggestions.js";
 import * as Cards from "../db/cards.js";
@@ -705,6 +706,13 @@ export interface ChatServiceShape {
   /** AFT-571: stops every board job of the thread, silently (its card is done). */
   readonly stopThreadJobs: (threadId: string) => Effect.Effect<void>;
   /**
+   * Internal (AFT-602): a one-line notice about a card (it needs the owner, is held, merged, or its
+   * goal is done) for the chat that created it: posted in that chat, and its agent woken as a
+   * finished `board_run_job` wakes it (a short turn when the chat is idle and not a card's own,
+   * else a note on its next turn). Nothing when the card has no creating chat (left).
+   */
+  readonly creatorNotice: (cardId: string, text: string) => Effect.Effect<void>;
+  /**
    * Internal (MCP servers, Settings per project): the project's enabled Aftermath-managed servers
    * an owner chat's turn gets (`TurnContext.projectMcpServers`, asked on each attempt), and where
    * the CLI's status of its servers goes (Settings shows it). Set once by the server; none before.
@@ -978,6 +986,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         appends.push(RUN_JOB_GUIDANCE);
         const cutNote = yield* jobs.turnNote(turn.threadId);
         if (cutNote !== null) appends.push(cutNote);
+        // AFT-602: card notices that came while this chat was busy, told once.
+        const cardNotes = creatorNotices.takeNote(turn.threadId);
+        if (cardNotes !== null) appends.push(cardNotes);
         for (const provider of turnPromptProviders) {
           const got = yield* Effect.suspend(() => provider(turn)).pipe(
             Effect.catchCause(() => log(`turn ${turn.turnId} turn prompt provider failed`).pipe(Effect.as({} as TurnPromptOptions))),
@@ -2117,6 +2128,26 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         yield* sendMessage(threadId, `${JOB_REPORT_PREFIX}\n\n${text}`, [], "owner");
         yield* log(`thread ${threadId} job report turn started`);
       }).pipe(Effect.catchCause(() => log(`thread ${threadId} job report turn not started`)));
+    // AFT-602: a card's notice for the chat that created it.
+    const creatorNotices = makeCreatorNotices({
+      creatorOf: (cardId) =>
+        Effect.gen(function* () {
+          const card = yield* Cards.get(cardId).pipe(withDb);
+          const threadId = Option.isSome(card) ? card.value.createdByThreadId : null;
+          if (threadId === null) return null;
+          return Option.isSome(yield* Threads.get(threadId).pipe(withDb)) ? threadId : null;
+        }),
+      post: (threadId, line) =>
+        Effect.gen(function* () {
+          const last = yield* lastTurnOf(threadId).pipe(withDb);
+          yield* hub.append(threadId, last?.turnId ?? randomUUID(), { type: "notice", text: line });
+        }),
+      idle: (threadId) => !turns.has(threadId) && !held.has(threadId) && !moveHeld.has(threadId) && hub.status(threadId) === "idle",
+      isCardThread: (threadId) => Threads.isCardThread(threadId).pipe(withDb),
+      wake: (threadId, message) => sendMessage(threadId, message, [], "owner"),
+      log,
+    });
+    const creatorNotice = creatorNotices.notice;
     const stopSubagent = background.stopSubagent;
 
     /** Ends a hold (a delete or an account move): work the agent started meanwhile may run now. */
@@ -2678,6 +2709,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       boardJobs,
       stopBackgroundJob: (threadId, jobId) => boardJobs.stop(threadId, jobId),
       stopThreadJobs: (threadId) => boardJobs.stopThread(threadId).pipe(Effect.asVoid),
+      creatorNotice,
       setJobCutNotice: (notice) => {
         jobCutNotice = notice;
       },
