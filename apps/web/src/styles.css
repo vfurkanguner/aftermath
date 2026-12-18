@@ -1497,8 +1497,8 @@
 
 /* Docs (UI v2): a page's title, larger than the UI type scale. */
 .docs-page-title {
-  font-size: 30px;
-  line-height: 36px;
+  font-size: 28px;
+  line-height: 34px;
   letter-spacing: -0.02em;
 }
 /* Usage v2: the screen title and the spend figure (sizes above the UI scale). Scheduled v2 shares the title. */
