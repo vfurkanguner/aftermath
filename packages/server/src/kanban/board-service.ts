@@ -226,9 +226,10 @@ export interface BoardServiceShape {
     readonly createdBy?: { readonly runId: string | null; readonly threadId: string; readonly agent: AgentId };
     /**
      * Scheduled tasks: a card a scheduled run makes (an owner create: Backlog or To do). `label`
-     * is what the board says made it (`scheduled task “Daily report”`); `runId` the run's.
+     * is what the board says made it (`scheduled task “Daily report”`); `runId` the run's (null:
+     * no run made it, P7f's `automation “Name”`).
      */
-    readonly createdByTask?: { readonly label: string; readonly runId: string } | undefined;
+    readonly createdByTask?: { readonly label: string; readonly runId: string | null } | undefined;
     readonly title: string;
     readonly description?: string;
     readonly agent?: AgentId;

@@ -132,6 +132,10 @@ import { mediaGrantsLayer } from "./media/grants.js";
 import { notifyHandlersLayer } from "./notify/handlers.js";
 import { BoardNoticeTracker } from "./notify/board-notices.js";
 import { BOARD_NOTICES_THROTTLE_MS, watchBoardNotices } from "./notify/board-notices-watch.js";
+import { BOARD_RULES_THROTTLE_MS, BOARD_RULES_TICK_MS, watchBoardRules } from "./kanban/rules-watch.js";
+import { readAllBoardRules } from "./kanban/rules.js";
+import { endedRunsSince } from "./db/card-runs.js";
+import * as CardActivity from "./db/card-activity.js";
 import { Notifier, type NotifyInput, notifierLayer } from "./notify/notifier.js";
 import { makeReportNotices, REPORT_COALESCE_MS } from "./notify/report-notices.js";
 import { makeReport } from "./db/board-reports.js";
@@ -1516,6 +1520,54 @@ export const startServer = (
           notify: notifier.boardNotice,
           tracker: new BoardNoticeTracker(transientMergeWait),
           throttleMs: BOARD_NOTICES_THROTTLE_MS,
+          log: (line) => Effect.sync(() => console.error(`[server] ${line}`)),
+        }).pipe(Scope.provide(scope), Effect.forkIn(scope));
+      }
+      // P7f: the boards' automation rules, on the same board signals (background: its first pass
+      // reads every board with rules, silently).
+      {
+        const boardService = Context.get(kanban, BoardService);
+        const notifier = Context.get(notify, Notifier);
+        yield* watchBoardRules({
+          signals: Effect.map(board.subscribe, Stream.fromSubscription),
+          all: ALL_PROJECTS,
+          mainRed: Effect.map(board.mainRedOpened, Stream.fromSubscription),
+          rules: readAllBoardRules.pipe(Effect.provideContext(db)),
+          columns: (projectId) => board.boardColumns(projectId).columns,
+          snapshot: boardService.noticeSnapshot,
+          projectName: (projectId) =>
+            Projects.get(projectId).pipe(
+              Effect.provideContext(db),
+              Effect.map((p) => Option.getOrUndefined(p)?.name),
+              Effect.orElseSucceed(() => undefined),
+            ),
+          endedRuns: (projectId, since, limit) => endedRunsSince(projectId, since, limit).pipe(Effect.provideContext(db)),
+          act: {
+            move: (cardId, stage, columnId) =>
+              board.move({ cardId, toColumn: stage, toIndex: Number.MAX_SAFE_INTEGER, confirmInterrupt: false, columnId }),
+            setLabel: (cardId, label, by) => boardService.setFields({ cardId, type: label, by }),
+            runColumnAction: (cardId) => board.resume(cardId, "local"),
+            notify: (to, text, projectId) =>
+              to === "me"
+                ? notifier.boardReport(text)
+                : phoneReport === null
+                  ? Effect.void
+                  : phoneReport({ ...text, projectIds: [projectId] }),
+            addCard: (p) =>
+              boardService
+                .create({
+                  projectId: p.projectId,
+                  column: p.column,
+                  title: p.title,
+                  ...(p.description === undefined ? {} : { description: p.description }),
+                  ...(p.label === undefined ? {} : { cardType: p.label }),
+                  createdByTask: { label: p.madeBy, runId: null },
+                })
+                .pipe(Effect.map((card) => card.id)),
+            activity: (cardId, line) => CardActivity.add(cardId, line).pipe(Effect.provideContext(db)),
+          },
+          throttleMs: BOARD_RULES_THROTTLE_MS,
+          tickMs: BOARD_RULES_TICK_MS,
           log: (line) => Effect.sync(() => console.error(`[server] ${line}`)),
         }).pipe(Scope.provide(scope), Effect.forkIn(scope));
       }

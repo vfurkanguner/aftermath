@@ -13,6 +13,7 @@ import { ProjectGitStatus } from "./dock.js";
 import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
 import { Actor } from "./events.js";
 import { AttachmentRef, AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "./media.js";
+import { isTimeZone, minIntervalMinutes, parseCron } from "./schedule.js";
 
 /*
  * The kanban board (phase 6): cards, their runs and their worktrees. Browser-safe: Schema and
@@ -1984,6 +1985,209 @@ export const boardColumnsInvalid = (columns: ReadonlyArray<BoardColumnDef>): str
   return null;
 };
 
+/*
+ * P7f automation rules. A board's rules read "When <trigger> [if <conditions>] then <actions>",
+ * each with an on/off switch, stored as JSON under `board.rules.<projectId>` (none stored: no
+ * rules). The server evaluates them on the board's own changes (`kanban/rules.ts`): a rule's
+ * action never re-triggers the same rule for the same card within one chain of events, and a
+ * chain stops after `BOARD_RULE_CHAIN_DEPTH_MAX` steps.
+ *
+ * "Label" is the card's type (Bug, Feature, Chore): the board has no free-form labels. Column ids
+ * are the board's columns (`BoardColumnDef.id`). Some kinds the rule builder shows have no server
+ * path yet: `boardRulesInvalid` refuses them with `BOARD_RULE_UNSUPPORTED`'s reason.
+ */
+export const BOARD_RULES_KEY_PREFIX = "board.rules";
+export const BOARD_RULES_MAX = 50;
+export const BOARD_RULE_NAME_MAX = 80;
+export const BOARD_RULE_CONDITIONS_MAX = 5;
+export const BOARD_RULE_ACTIONS_MAX = 5;
+/** A rule id: letters, digits, `_` and `-`, up to 64 characters (the UI mints a UUID). */
+export const BOARD_RULE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+/** "Card needs you for …": 1 minute to 7 days. */
+export const BOARD_RULE_NEEDS_YOU_MINUTES_MAX = 7 * 24 * 60;
+/** "On a schedule": runs at least this many minutes apart (`minIntervalMinutes`). */
+export const BOARD_RULE_SCHEDULE_MIN_MINUTES = 15;
+/** Steps one chain of rule actions may take (an action's own change is the next step). */
+export const BOARD_RULE_CHAIN_DEPTH_MAX = 3;
+
+/** A test run's result as a trigger: `pass`, `fail`, or (absent) either. */
+export const BOARD_RULE_TEST_RESULTS = ["pass", "fail"] as const;
+export const BOARD_RULE_REVIEW_VERDICTS = ["approve", "changes"] as const;
+
+export const BoardRuleTrigger = Schema.Union([
+  /** A card lands in the column (a new card counts as entering its first column). */
+  Schema.Struct({ kind: Schema.Literal("enters-column"), columnId: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("leaves-column"), columnId: Schema.String }),
+  /** A card's agent run (first, continue, resume, reply, fix) completed. */
+  Schema.Struct({ kind: Schema.Literal("agent-finished") }),
+  /** A review run ended with this verdict ("review asks for changes": `changes`). */
+  Schema.Struct({ kind: Schema.Literal("review-result"), verdict: Schema.Literals(BOARD_RULE_REVIEW_VERDICTS) }),
+  /** A card's test run passed or failed (absent `result`: either). */
+  Schema.Struct({ kind: Schema.Literal("tests"), result: Schema.optionalKey(Schema.Literals(BOARD_RULE_TEST_RESULTS)) }),
+  /** The merge queue merged the card. */
+  Schema.Struct({ kind: Schema.Literal("merged") }),
+  /** The card has needed the owner (`needsYouOf`) for `minutes` without a break. */
+  Schema.Struct({ kind: Schema.Literal("needs-you"), minutes: Schema.Int }),
+  /** The card's type was set to `label`. */
+  Schema.Struct({ kind: Schema.Literal("label-added"), label: CardType }),
+  /** A 5-field cron in an IANA time zone (`parseCron`); conditions pick the cards it acts on. */
+  Schema.Struct({ kind: Schema.Literal("schedule"), cron: Schema.String, timeZone: Schema.String }),
+  /** The nightly on main went red and opened its "main is red" card (the card is that one). */
+  Schema.Struct({ kind: Schema.Literal("main-red") }),
+]);
+export type BoardRuleTrigger = typeof BoardRuleTrigger.Type;
+export type BoardRuleTriggerKind = BoardRuleTrigger["kind"];
+
+export const BoardRuleCondition = Schema.Union([
+  /** The card's type is `label`. */
+  Schema.Struct({ kind: Schema.Literal("label"), label: CardType }),
+  Schema.Struct({ kind: Schema.Literal("priority"), priority: CardPriority }),
+  /** The card's effective risk level (`CardRisk.level`). */
+  Schema.Struct({ kind: Schema.Literal("risk"), level: RiskLevel }),
+  /** The card sits in the column. */
+  Schema.Struct({ kind: Schema.Literal("column"), columnId: Schema.String }),
+  /** Refused (`BOARD_RULE_UNSUPPORTED`): the board keeps no diff size per card. */
+  Schema.Struct({ kind: Schema.Literal("lines-changed"), over: Schema.Int }),
+]);
+export type BoardRuleCondition = typeof BoardRuleCondition.Type;
+
+export const BoardRuleAction = Schema.Union([
+  /** The owner's move into the column (a run column starts its run behind the undo window). */
+  Schema.Struct({ kind: Schema.Literal("move"), columnId: Schema.String }),
+  /** Sets the card's type. */
+  Schema.Struct({ kind: Schema.Literal("add-label"), label: CardType }),
+  /** `me`: a notification on this Mac; `phone`: the owner's iPhones. `person`: refused. */
+  Schema.Struct({
+    kind: Schema.Literal("notify"),
+    to: Schema.Literals(["me", "phone", "person"]),
+    accountId: Schema.optionalKey(Schema.String),
+  }),
+  /** Refused (`BOARD_RULE_UNSUPPORTED`). */
+  Schema.Struct({ kind: Schema.Literal("ask-owner"), question: Schema.optionalKey(Schema.String) }),
+  /** Runs the card's column action again (the owner's Resume / Retry review / Run tests again). */
+  Schema.Struct({ kind: Schema.Literal("run-column-action") }),
+  /** A new card in Backlog or To do. */
+  Schema.Struct({
+    kind: Schema.Literal("add-card"),
+    column: Schema.Literals(["backlog", "todo"]),
+    title: Schema.String,
+    description: Schema.optionalKey(Schema.String),
+    label: Schema.optionalKey(CardType),
+  }),
+  /** Refused (`BOARD_RULE_UNSUPPORTED`). */
+  Schema.Struct({ kind: Schema.Literal("update-from-main") }),
+]);
+export type BoardRuleAction = typeof BoardRuleAction.Type;
+
+export const BoardRule = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  enabled: Schema.Boolean,
+  trigger: BoardRuleTrigger,
+  conditions: Schema.optionalKey(Schema.Array(BoardRuleCondition)),
+  actions: Schema.Array(BoardRuleAction),
+});
+export type BoardRule = typeof BoardRule.Type;
+
+/** `GetBoardRules` / `SetBoardRules`. */
+export const BoardRules = Schema.Struct({
+  projectId: Schema.String,
+  rules: Schema.Array(BoardRule),
+});
+export type BoardRules = typeof BoardRules.Type;
+
+/** The kinds the rule builder shows that the server cannot run yet, and why. */
+export const BOARD_RULE_UNSUPPORTED = {
+  "lines-changed": "The board does not keep a card's diff size, so “lines changed” cannot be checked yet.",
+  "notify-person": "Notifications go to this Mac and the owner's phones only; notifying another person is not available yet.",
+  "ask-owner": "The board asks the owner only from a card's live run; a rule cannot ask yet.",
+  "update-from-main": "A card's branch takes main only as its next run starts; turn on “Update from main when a card starts” instead.",
+} as const;
+export type BoardRuleUnsupported = keyof typeof BOARD_RULE_UNSUPPORTED;
+
+/** `SetBoardRules`: rule `index` (or the list, -1) cannot be saved: `reason` (a code) and `message`. */
+export class BoardRuleInvalid extends Schema.TaggedError<BoardRuleInvalid>()("BoardRuleInvalid", {
+  index: Schema.Int,
+  reason: Schema.String,
+  message: Schema.String,
+}) {}
+
+/** The actions that act on the card the rule fired for (a `schedule` rule's need conditions). */
+export const BOARD_RULE_CARD_ACTIONS: ReadonlySet<BoardRuleAction["kind"]> = new Set(["move", "add-label", "run-column-action", "ask-owner", "update-from-main"]);
+
+/**
+ * Why `rules` cannot be the board's rules (with `columns` its columns), or null when they can: at
+ * most `BOARD_RULES_MAX`, ids well formed and unique, names 1..`BOARD_RULE_NAME_MAX`, 1..5
+ * actions and up to 5 conditions, column ids of the board, needs-you minutes in range, a schedule
+ * that parses, in a real time zone, at least `BOARD_RULE_SCHEDULE_MIN_MINUTES` apart, and acting
+ * on cards only through conditions; card titles in range; no `BOARD_RULE_UNSUPPORTED` kind.
+ */
+export const boardRulesInvalid = (
+  rules: ReadonlyArray<BoardRule>,
+  columns: ReadonlyArray<Pick<BoardColumnDef, "id">>,
+): { readonly index: number; readonly reason: string; readonly message: string } | null => {
+  if (rules.length > BOARD_RULES_MAX) return { index: -1, reason: "count", message: `A board has at most ${BOARD_RULES_MAX} rules.` };
+  const columnIds = new Set(columns.map((c) => c.id));
+  const ids = new Set<string>();
+  const fail = (index: number, reason: string, message: string) => ({ index, reason, message });
+  const unsupported = (index: number, reason: BoardRuleUnsupported) => fail(index, reason, BOARD_RULE_UNSUPPORTED[reason]);
+  for (const [index, rule] of rules.entries()) {
+    if (!BOARD_RULE_ID_PATTERN.test(rule.id)) return fail(index, "id", "The rule's id is not valid.");
+    if (ids.has(rule.id)) return fail(index, "duplicate-id", "Two rules have the same id.");
+    ids.add(rule.id);
+    const name = rule.name.trim();
+    if (name === "" || Array.from(name).length > BOARD_RULE_NAME_MAX) {
+      return fail(index, "name", `A rule needs a name of 1 to ${BOARD_RULE_NAME_MAX} characters.`);
+    }
+    const conditions = rule.conditions ?? [];
+    if (rule.actions.length === 0 || rule.actions.length > BOARD_RULE_ACTIONS_MAX) {
+      return fail(index, "actions", `A rule needs 1 to ${BOARD_RULE_ACTIONS_MAX} actions.`);
+    }
+    if (conditions.length > BOARD_RULE_CONDITIONS_MAX) {
+      return fail(index, "conditions", `A rule has at most ${BOARD_RULE_CONDITIONS_MAX} conditions.`);
+    }
+    const t = rule.trigger;
+    if ((t.kind === "enters-column" || t.kind === "leaves-column") && !columnIds.has(t.columnId)) {
+      return fail(index, "column", "The rule names a column this board does not have.");
+    }
+    if (t.kind === "needs-you" && (!Number.isInteger(t.minutes) || t.minutes < 1 || t.minutes > BOARD_RULE_NEEDS_YOU_MINUTES_MAX)) {
+      return fail(index, "duration", "“Needs you for” must be between 1 minute and 7 days.");
+    }
+    if (t.kind === "schedule") {
+      const parsed = parseCron(t.cron);
+      if (!parsed.ok) return fail(index, "schedule", `The schedule does not parse: ${parsed.error}`);
+      if (!isTimeZone(t.timeZone)) return fail(index, "time-zone", "The schedule's time zone is not known.");
+      const gap = minIntervalMinutes(parsed.spec, t.timeZone, Date.now());
+      if (gap !== null && gap < BOARD_RULE_SCHEDULE_MIN_MINUTES) {
+        return fail(index, "schedule-often", `A rule's schedule runs at most every ${BOARD_RULE_SCHEDULE_MIN_MINUTES} minutes.`);
+      }
+      if (conditions.length === 0 && rule.actions.some((a) => BOARD_RULE_CARD_ACTIONS.has(a.kind))) {
+        return fail(index, "schedule-cards", "A scheduled rule that changes cards needs a condition to pick them.");
+      }
+    }
+    for (const c of conditions) {
+      if (c.kind === "lines-changed") return unsupported(index, "lines-changed");
+      if (c.kind === "column" && !columnIds.has(c.columnId)) {
+        return fail(index, "column", "The rule names a column this board does not have.");
+      }
+    }
+    for (const a of rule.actions) {
+      if (a.kind === "move" && !columnIds.has(a.columnId)) return fail(index, "column", "The rule names a column this board does not have.");
+      if (a.kind === "notify" && a.to === "person") return unsupported(index, "notify-person");
+      if (a.kind === "ask-owner") return unsupported(index, "ask-owner");
+      if (a.kind === "update-from-main") return unsupported(index, "update-from-main");
+      if (a.kind === "add-card") {
+        const title = a.title.trim();
+        if (title === "" || Array.from(title).length > CARD_TITLE_MAX) return fail(index, "card-title", "A new card needs a title.");
+        if (a.description !== undefined && new TextEncoder().encode(a.description).length > CARD_DESCRIPTION_MAX_BYTES) {
+          return fail(index, "card-description", "The new card's description is too long.");
+        }
+      }
+    }
+  }
+  return null;
+};
+
 /** `SetProjectKey`: the key is no valid project key, or another project holds it. */
 export class ProjectKeyRefused extends Schema.TaggedError<ProjectKeyRefused>()("ProjectKeyRefused", {
   reason: Schema.Literals(["invalid", "taken"]),
@@ -2998,6 +3202,21 @@ export const BoardRpcs = RpcGroup.make(
     payload: { projectId: Schema.String, columns: Schema.Array(BoardColumnDef) },
     success: BoardColumns,
     error: Schema.Union([NotFound, CardInvalid, DbError]),
+  }),
+  /** P7f: the board's automation rules (none stored: an empty list). */
+  Rpc.make("GetBoardRules", {
+    payload: { projectId: Schema.String },
+    success: BoardRules,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * P7f (the owner's only): replaces the board's rules; rules `boardRulesInvalid` refuses fail
+   * `BoardRuleInvalid` (which rule, why) and write nothing. An empty list deletes them.
+   */
+  Rpc.make("SetBoardRules", {
+    payload: { projectId: Schema.String, rules: Schema.Array(BoardRule) },
+    success: BoardRules,
+    error: Schema.Union([NotFound, BoardRuleInvalid, DbError]),
   }),
   /** C1 dispatcher: the project's "Auto-pull from Todo" switch (default off). */
   Rpc.make("GetBoardAutoPull", {

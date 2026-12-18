@@ -404,6 +404,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // P7b: anyone on the board sees its columns; what runs in them is the owner's.
   GetBoardColumns: project("project"),
   SetBoardColumns: OWNER_REMOTE,
+  // P7f: anyone on the board sees its rules; what they do (moves, runs, notifications) is the owner's.
+  GetBoardRules: project("project"),
+  SetBoardRules: OWNER_REMOTE,
   // C1 dispatcher: anyone on the board sees the switch; turning it on starts runs by itself: the owner's.
   GetBoardAutoPull: project("project"),
   SetBoardAutoPull: OWNER_REMOTE,
