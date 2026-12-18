@@ -151,7 +151,18 @@ describe("AFT-595: images and run artifacts never raise the level", () => {
     expect(pathRisk([], path, 10).level).toBe("light");
   });
 
-  it.each(["src/reports/billing.ts", "apps/web/src/billing/plan.tsx", "src/auth/session.ts"])("%s is source: still strict", (path) => {
+  it.each([
+    "src/reports/billing.ts",
+    "apps/web/src/billing/plan.tsx",
+    "src/auth/session.ts",
+    // Review of AFT-595: an artifact folder's name alone never makes code an artifact.
+    "src/auth/screenshots/capture.ts",
+    "packages/server/src/auth/screenshots/capture.ts",
+    "apps/web/src/billing/artifacts/invoice.ts",
+    "src/security/test-results/parse.ts",
+    "src/payments/.aftermath/hook.mjs",
+    "e2e/artifacts/auth/setup.swift",
+  ])("%s is source: still strict", (path) => {
     expect(isArtifactPath(path)).toBe(false);
     expect(pathRisk([], path, 10).level).toBe("strict");
   });

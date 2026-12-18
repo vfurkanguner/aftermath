@@ -207,9 +207,10 @@ const SENSITIVE_SEGMENT =
 /**
  * AFT-595: images and run artifacts are not source. A screenshot named `billing-….png` or a report
  * under `e2e/artifacts/` made a card strict through the sensitive floor; such a path never raises
- * the level (built-in: light). Images, videos and traces by extension anywhere; anything under an
- * artifact folder (`artifacts`, `screenshots`, `test-results`, `playwright-report`, …); and report
- * output (HTML, JSON, XML, logs, archives) under a `report`/`reports` folder (code there stays source).
+ * the level (built-in: light). Images, videos and traces by extension anywhere; and run output
+ * (HTML, JSON, XML, text, logs, archives) under an artifact folder (`artifacts`, `screenshots`,
+ * `test-results`, `playwright-report`, `reports`, …). A folder's name alone never makes a file an
+ * artifact: code there (`src/auth/screenshots/capture.ts`) is source and keeps the floor.
  */
 const ARTIFACT_FILE = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|svg|tiff?|heic|mp4|webm|mov|trace|har)$/i;
 const ARTIFACT_DIRS = new Set([
@@ -224,16 +225,16 @@ const ARTIFACT_DIRS = new Set([
   "e2e-report",
   "e2e-reports",
   ".aftermath",
+  "report",
+  "reports",
 ]);
-const REPORT_DIRS = new Set(["report", "reports"]);
-const REPORT_FILE = /\.(?:html?|json|xml|log|txt|zip)$/i;
+/** Run output a test or report writes: never code (review of AFT-595: the folder rule matched source too). */
+const RUN_OUTPUT_FILE = /\.(?:html?|json|xml|log|txt|zip|gz|csv)$/i;
 export const isArtifactPath = (path: string): boolean => {
   const parts = path.split("/");
   const name = parts.at(-1) ?? "";
-  const dirs = parts.slice(0, -1).map((d) => d.toLowerCase());
   if (ARTIFACT_FILE.test(name)) return true;
-  if (dirs.some((d) => ARTIFACT_DIRS.has(d))) return true;
-  return REPORT_FILE.test(name) && dirs.some((d) => REPORT_DIRS.has(d));
+  return RUN_OUTPUT_FILE.test(name) && parts.slice(0, -1).some((d) => ARTIFACT_DIRS.has(d.toLowerCase()));
 };
 
 /** Why `path` is strict whatever the policy says, or null. */
