@@ -630,7 +630,8 @@ test("pipeline-review-already-on-main", async () => {
   const d = await pipelineDetail(e, c.id);
   expect(d.card.badge).toBeNull();
   expect(d.review?.threadId ?? null).toBeNull();
-  expect(d.activity.map((a) => a.text)).toContain("Already on main: closed as merged, no merge made");
+  // The Merge column's line (AFT-605), naming main's commit that holds the work (AFT-581).
+  expect(d.activity.map((a) => a.text).some((t) => /^Already on main in [0-9a-f]{9}: closed as merged, no merge made$/.test(t))).toBe(true);
   expect(d.activity.map((a) => a.text).some((t) => t.includes("review-error") || t.includes(REVIEW_NO_VERDICT_COPY))).toBe(false);
   evidence("pipeline-review-already-on-main", { cardId: c.id, column: "done", badge: null, runs: await runsOf(e, c.id) });
 });
