@@ -2631,6 +2631,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "diff-gates",
     /** C0 §4: a move into Done refused: the card's uncommitted work could not be committed. */
     "uncommitted",
+    /** AFT-604: a move into Review refused: the card's worktree has uncommitted changes. */
+    "uncommitted-review",
     /** A move of an archived card (Backlog, `cancelled`) out of Backlog: Restore it first. */
     "archived",
     /** Goals: a goal's own move or run (its column is derived from its children); archive/restore only. */
