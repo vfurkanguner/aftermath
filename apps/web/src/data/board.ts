@@ -13,6 +13,7 @@ import {
   type ProjectProfile,
   type BoardPresets,
   type BoardSettings,
+  type BoardProjectSettingField,
   type WatchdogLimits,
   type MoveResult,
   type RiskLevel,
@@ -1451,13 +1452,22 @@ export const getBoardSettings = async (): Promise<BoardSettings | null> => {
 };
 
 /** `SetBoardSettings` for the pipeline: "Run the pipeline automatically" and "Automatic rounds". */
-export const setPipelineSettings = async (patch: {
-  readonly autoPipeline?: boolean;
-  readonly updateFromMain?: boolean;
-  readonly autoRounds?: number;
-  readonly watchdog?: WatchdogLimits;
-}): Promise<{ readonly ok: true; readonly settings: BoardSettings } | { readonly ok: false; readonly error: string }> => {
-  const r = await call((c) => c.SetBoardSettings(patch));
+export const setPipelineSettings = async (
+  patch: {
+    readonly autoPipeline?: boolean;
+    readonly updateFromMain?: boolean;
+    readonly autoRounds?: number;
+    readonly watchdog?: WatchdogLimits;
+    /** P7a: with `projectId`, drop these board overrides first (the board follows the global values). */
+    readonly reset?: ReadonlyArray<BoardProjectSettingField>;
+  },
+  /** P7a: the board whose overrides these are; absent: the global values. */
+  projectId?: string,
+): Promise<{ readonly ok: true; readonly settings: BoardSettings } | { readonly ok: false; readonly error: string }> => {
+  const { reset, ...rest } = patch;
+  const r = await call((c) =>
+    c.SetBoardSettings(projectId === undefined ? rest : { ...rest, projectId, ...(reset === undefined ? {} : { reset: [...reset] }) }),
+  );
   return r.ok ? { ok: true, settings: r.value } : { ok: false, error: actionErrorCopy(r.error) };
 };
 

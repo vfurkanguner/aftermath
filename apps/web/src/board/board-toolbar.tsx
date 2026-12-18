@@ -18,7 +18,7 @@ import {
   changeMaxRunning,
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
-} from "./board-settings";
+} from "./settings/sheet";
 import { clearBoardDialogRequest, useBoardDialogRequest } from "./board-dialog-request";
 import { BoardMembers, BoardPresence, useBoardSharing } from "./board-presence";
 import { BoardSources } from "./board-sources";
@@ -442,6 +442,18 @@ export function BoardToolbar({
           </Tooltip>
           <AutoPullToggle projectId={projectId} meta={meta} />
           <MergeQueueChip projectId={projectId} />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            data-testid="board-settings-open"
+            aria-label="Board settings"
+            title="Board settings"
+            onClick={() => openDialog("settings")}
+            className="size-7"
+          >
+            <Icon name="settings" aria-hidden="true" />
+          </Button>
           <BoardMenu projectId={projectId} maxRunning={meta.maxRunning} onOpenDialog={openDialog} />
         </ToolbarGroup>
       </Toolbar>
