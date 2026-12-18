@@ -1,6 +1,6 @@
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
-import { accountLabel, actorLine, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
+import { accountLabel, actorLine, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { PartView, TurnState, TurnView } from "@/data/thread-view";
 import { memo, type ReactNode, useEffect, useMemo, useState } from "react";
 import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
@@ -482,7 +482,12 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   }, [running, turn.turnId]);
   // Derived, never stored: the composer compacted the tags to the attachments' order on send.
   const tags = useMemo(() => sentTags(turn.userAttachments), [turn.userAttachments]);
-  const userSegments = useMemo(() => splitTags(turn.userText, tags), [turn.userText, tags]);
+  // AFT-587: a message that is a command shows it as a chip, its arguments after it.
+  const userCommand = useMemo(() => parseCommand(turn.userText), [turn.userText]);
+  const userSegments = useMemo(
+    () => splitTags(userCommand === null ? turn.userText : turn.userText.trim().slice(userCommand.name.length + 1).trimStart(), tags),
+    [turn.userText, tags, userCommand],
+  );
   return (
     <div className="flex flex-col gap-4" data-turn-state={turn.state}>
       <div className="group/user flex flex-col items-end gap-1">
@@ -506,6 +511,14 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
           ) : null}
           {turn.userText === "" ? null : (
             <span data-testid="message-user-text" className="whitespace-pre-wrap break-words">
+              {userCommand === null ? null : (
+                <span
+                  data-testid="message-command"
+                  className="mr-1 inline-flex items-center rounded-md bg-surface-2 px-1.5 py-px font-mono text-[12px] text-text"
+                >
+                  /{userCommand.name}
+                </span>
+              )}
               {userSegments.map((s, i) => (s.tag ? <AttachmentTag key={i} tag={s.text} /> : s.text))}
             </span>
           )}

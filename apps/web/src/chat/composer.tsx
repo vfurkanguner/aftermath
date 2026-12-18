@@ -1,6 +1,8 @@
 import { suggestionKey } from "./suggestion";
 import "./composer.css";
-import { accountLabel, type Account, type AgentInfo, type Note, type PermissionMode, type QueuedMessage } from "@aftermath/contracts";
+import { accountLabel, commandQuery, completeCommand, filterCommands, type Account, type AgentInfo, type ComposerCommand, type Note, type PermissionMode, type QueuedMessage } from "@aftermath/contracts";
+import { CommandMenu, commandOptionId } from "./command-menu";
+import { useComposerCommands } from "@/data/composer-commands";
 import {
   useEffect,
   useId,
@@ -819,6 +821,52 @@ export function Composer({
     return true;
   };
   /**
+   * AFT-587: the "/" menu, open while the message is a "/" and a command name being typed (no
+   * space yet). Its active row and an Escape belong to the text they were set on.
+   */
+  const commandMenuId = useId();
+  const commandQ = target.kind === "thread" ? commandQuery(text) : null;
+  const [commandPick, setCommandPick] = useState<{ text: string; active: number; dismissed: boolean } | null>(null);
+  const commandCatalog = useComposerCommands(target.kind === "thread" ? target.threadId : null, commandQ !== null);
+  const commandMatches = commandQ === null ? [] : filterCommands(commandCatalog, commandQ);
+  const pick = commandPick !== null && commandPick.text === text ? commandPick : { text, active: 0, dismissed: false };
+  const commandOpen = commandMatches.length > 0 && !pick.dismissed && mention === null;
+  const activeCommand = commandOpen ? pick.active % commandMatches.length : 0;
+  /** Tab, Enter or a click: the command and a space, the caret after it for its arguments. */
+  const chooseCommand = (c: ComposerCommand): void => {
+    const next = completeCommand(c);
+    setWalk(null);
+    setText(next);
+    pendingCaret.current = next.length;
+  };
+  const onCommandKey = (e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    if (!commandOpen || e.nativeEvent.isComposing || e.keyCode === IME_KEY_CODE) return false;
+    if (e.key === "Enter" && e.shiftKey) return false;
+    const n = commandMatches.length;
+    switch (e.key) {
+      case "ArrowDown":
+        setCommandPick({ text, active: (activeCommand + 1) % n, dismissed: false });
+        break;
+      case "ArrowUp":
+        setCommandPick({ text, active: (activeCommand - 1 + n) % n, dismissed: false });
+        break;
+      case "Enter":
+      case "Tab": {
+        const c = commandMatches[activeCommand];
+        if (c !== undefined) chooseCommand(c);
+        break;
+      }
+      case "Escape":
+        setCommandPick({ text, active: activeCommand, dismissed: true });
+        break;
+      default:
+        return false;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    return true;
+  };
+  /**
    * ↑/↓ through the prompts sent before (`prompt-history`): a walk sets the unsent text aside and
    * ↓ past the newest prompt brings it back. Typing ends the walk; the edited text is then the
    * draft a new walk sets aside.
@@ -1198,6 +1246,15 @@ export function Composer({
       >
         <ChatDropOverlay zone={dropZone} onFiles={addFiles} disabled={starting} />
         <DictationStrip panelId={panelId} />
+        {commandOpen ? (
+          <CommandMenu
+            id={commandMenuId}
+            items={commandMatches}
+            active={activeCommand}
+            onHover={(i) => setCommandPick({ text, active: i, dismissed: false })}
+            onChoose={chooseCommand}
+          />
+        ) : null}
         {mentionOpen ? (
           <MentionMenu
             id={mentionMenuId}
@@ -1243,9 +1300,15 @@ export function Composer({
               // `role="combobox"`/`aria-expanded`: a textarea may carry no other role (ARIA in HTML;
               // axe's aria-allowed-role, which the phase-10 audit holds at zero findings), and
               // `aria-expanded` is not a textbox attribute. These three are.
-              aria-autocomplete={mentionOpen ? "list" : undefined}
-              aria-controls={mentionOpen ? mentionMenuId : undefined}
-              aria-activedescendant={mentionOpen ? mentionOptionId(mentionMenuId, activeMention) : undefined}
+              aria-autocomplete={mentionOpen || commandOpen ? "list" : undefined}
+              aria-controls={mentionOpen ? mentionMenuId : commandOpen ? commandMenuId : undefined}
+              aria-activedescendant={
+                mentionOpen
+                  ? mentionOptionId(mentionMenuId, activeMention)
+                  : commandOpen
+                    ? commandOptionId(commandMenuId, activeCommand)
+                    : undefined
+              }
               onChange={(e) => {
                 const input = e.currentTarget;
                 trackMention(input.value, input.selectionStart, input.value.length === text.length + 1);
@@ -1282,7 +1345,7 @@ export function Composer({
                     return;
                   }
                 }
-                if (!onMentionKey(e)) onHistoryKey(e);
+                if (!onMentionKey(e) && !onCommandKey(e)) onHistoryKey(e);
               }}
             />
             {ghost !== null ? (
