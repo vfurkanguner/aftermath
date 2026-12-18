@@ -1,0 +1,191 @@
+import { SCM_PR_POLL_MS, type ScmIssueFilter, type ScmIssueList, type ScmIssueListItem, type ScmIssueListState } from "@aftermath/contracts";
+import { useCallback, useEffect, useState } from "react";
+import { Avatar } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Icon } from "@/components/ui/icon";
+import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
+import { Spinner } from "@/components/ui/spinner";
+import { call } from "@/data/connection";
+import { useNow } from "@/lib/use-now";
+import { agoShort, unavailableLines } from "@/shell/pull-requests-view";
+import { GitBar, GitCell, GitLabel, GitWho } from "./git-ui";
+import { labelsOf, newIssueUrl } from "./git-view";
+import { errorText } from "./scm-view";
+
+/*
+ * UI v3 Git page, Issues (VSlackGitIssues): the repository's issues through `gh` (`ScmIssueList`),
+ * everyone's, or the ones assigned to or opened by the owner; Open or Closed; a Label filter over
+ * what is listed. A row opens the issue on GitHub; New issue opens GitHub's form. Read again every
+ * minute while shown.
+ */
+
+type Scope = "everyone" | ScmIssueFilter;
+const SCOPES: ReadonlyArray<{ readonly value: Scope; readonly label: string }> = [
+  { value: "everyone", label: "Everyone" },
+  { value: "assigned", label: "Assigned to me" },
+  { value: "created", label: "Created by me" },
+];
+const STATES: ReadonlyArray<{ readonly value: ScmIssueListState; readonly label: string }> = [
+  { value: "open", label: "Open" },
+  { value: "closed", label: "Closed" },
+];
+
+export function GitIssues({ projectId, visible, onOpenCount }: { readonly projectId: string; readonly visible: boolean; readonly onOpenCount: (n: number) => void }) {
+  const [state, setState] = useState<ScmIssueListState>("open");
+  const [scope, setScope] = useState<Scope>("everyone");
+  const [labels, setLabels] = useState<ReadonlyArray<string>>([]);
+  const key = `${projectId}:${state}:${scope}`;
+  const [byKey, setByKey] = useState<Partial<Record<string, { readonly list: ScmIssueList | null; readonly error: string | null }>>>({});
+  const now = useNow();
+
+  const load = useCallback(async () => {
+    const r = await call((c) => c.ScmIssueList({ state, projectId, ...(scope === "everyone" ? {} : { filter: scope }) }));
+    setByKey((prev) => ({ ...prev, [key]: r.ok ? { list: r.value, error: null } : { list: prev[key]?.list ?? null, error: errorText(r.error) } }));
+  }, [key, state, projectId, scope]);
+  useEffect(() => {
+    if (!visible) return;
+    void load();
+    const id = setInterval(() => void load(), SCM_PR_POLL_MS);
+    return () => clearInterval(id);
+  }, [load, visible]);
+
+  const got = byKey[key];
+  const list = got?.list ?? null;
+  useEffect(() => {
+    if (state === "open" && scope === "everyone" && list !== null) onOpenCount(list.items.length);
+  }, [state, scope, list, onOpenCount]);
+  const all = list?.items ?? [];
+  const items = labels.length === 0 ? all : all.filter((i) => i.labels.some((l) => labels.includes(l)));
+  const known = labelsOf(all);
+  const hints = unavailableLines(list?.unavailable ?? [], 1);
+  const newUrl = newIssueUrl(all[0]?.url);
+
+  return (
+    <div data-testid="git-issues" data-state={state} data-scope={scope} className="flex min-h-0 flex-1 flex-col overflow-auto">
+      <GitBar>
+        <SegmentedControl size="sm" aria-label="Whose issues" value={scope} onValueChange={(v) => setScope(v as Scope)}>
+          {SCOPES.map((s) => (
+            <SegmentedControlItem key={s.value} value={s.value} data-testid={`git-issues-scope-${s.value}`}>
+              {s.label}
+            </SegmentedControlItem>
+          ))}
+        </SegmentedControl>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" variant="chip" size="compact" data-testid="git-issues-label" disabled={known.length === 0 && labels.length === 0}>
+              {labels.length === 0 ? "Label" : labels.length === 1 ? labels[0] : `${labels.length} labels`}
+              <Icon name="chevronDown" size="sm" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="min-w-44">
+            {known.map((l) => (
+              <DropdownMenuCheckboxItem
+                key={l}
+                checked={labels.includes(l)}
+                onSelect={(e) => e.preventDefault()}
+                onCheckedChange={() => setLabels((cur) => (cur.includes(l) ? cur.filter((x) => x !== l) : [...cur, l]))}
+              >
+                {l}
+              </DropdownMenuCheckboxItem>
+            ))}
+            {labels.length > 0 ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => setLabels([])}>Clear labels</DropdownMenuItem>
+              </>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <span className="flex-1" />
+        <SegmentedControl size="sm" aria-label="Issue state" value={state} onValueChange={(v) => setState(v as ScmIssueListState)}>
+          {STATES.map((s) => (
+            <SegmentedControlItem key={s.value} value={s.value} data-testid={`git-issues-${s.value}`}>
+              {s.value === "open" && state === "open" && list !== null ? `${s.label} · ${all.length}` : s.label}
+            </SegmentedControlItem>
+          ))}
+        </SegmentedControl>
+        {newUrl === null ? null : (
+          <Button asChild variant="outline" size="compact">
+            <a data-testid="git-issues-new" href={newUrl} target="_blank" rel="noreferrer">
+              <Icon name="add" size="sm" />
+              New issue
+            </a>
+          </Button>
+        )}
+      </GitBar>
+
+      {got?.error != null ? (
+        <p role="alert" className="px-5 py-2 text-ui-sm text-status-danger">
+          Could not read the issues: {got.error}
+        </p>
+      ) : null}
+
+      {got === undefined ? (
+        <div className="flex justify-center py-12">
+          <Spinner />
+        </div>
+      ) : items.length > 0 ? (
+        <ul data-testid="git-issues-list" className="flex flex-col border-t border-sidebar-line">
+          {items.map((i) => (
+            <li key={`${i.projectId}:${i.number}`}>
+              <IssueRow issue={i} now={now} />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <EmptyState
+          data-testid="git-issues-empty"
+          icon="todo"
+          title={labels.length > 0 ? "No issue has those labels" : state === "open" ? "No open issues" : "No closed issues"}
+          description={hints.length > 0 ? hints[0] : "Issues opened on GitHub show here."}
+        />
+      )}
+    </div>
+  );
+}
+
+function IssueRow({ issue, now }: { readonly issue: ScmIssueListItem; readonly now: number }) {
+  const ago = agoShort(issue.createdAt === "" ? issue.updatedAt : issue.createdAt, now);
+  const open = issue.issueState === "OPEN";
+  return (
+    <a
+      data-testid="git-issue-row"
+      data-number={issue.number}
+      href={issue.url}
+      target="_blank"
+      rel="noreferrer"
+      className="flex min-h-15 items-center gap-3 border-b border-sidebar-line px-5 py-2.5 outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+    >
+      <Icon name={open ? "todo" : "done"} className="text-s3-muted" label={open ? "Open" : "Closed"} />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.75">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="truncate text-ui-base font-medium text-text">{issue.title}</span>
+          {issue.labels.slice(0, 3).map((l) => (
+            <GitLabel key={l}>{l}</GitLabel>
+          ))}
+        </span>
+        <span className="flex min-w-0 items-center gap-1.25 overflow-hidden text-ui-sm whitespace-nowrap text-s3-muted">
+          <span className="font-mono">#{issue.number}</span>
+          <span aria-hidden="true">·</span>
+          <GitWho name={issue.author} />
+          <span>{ago === "" ? "opened" : `opened ${ago}`}</span>
+        </span>
+      </span>
+      <GitCell className="w-16 justify-end">
+        {issue.assignees.slice(0, 3).map((a) => (
+          <Avatar key={a} name={a} size="sm" label={`Assigned to ${a}`} />
+        ))}
+      </GitCell>
+      <Icon name="external" size="sm" className="text-s3-muted" />
+    </a>
+  );
+}

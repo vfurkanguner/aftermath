@@ -20,7 +20,7 @@ export function FileIcon({ path, size = "md", className }: { readonly path: stri
   return <Icon name={name} size={size} data-file-icon={name} className={cn(hue === undefined ? "text-text-muted" : HUE_TEXT[hue], className)} />;
 }
 
-/** The change as one letter on its hue's tint, read out as its word ("Added"). */
+/** The change as its mark (UI v3: an icon, not a letter) on its hue's tint, read out as its word ("Added"). */
 export function ChangeBadge({ change, className, ...props }: Omit<React.ComponentProps<"span">, "children"> & { readonly change: FileChange }) {
   const look = CHANGE_LOOK[change];
   return (
@@ -29,10 +29,10 @@ export function ChangeBadge({ change, className, ...props }: Omit<React.Componen
       data-change={change}
       aria-label={look.label}
       title={look.label}
-      className={cn("h-5 w-5 px-0 font-mono text-ui-xs", className)}
+      className={cn("h-5 w-5 px-0", className)}
       {...props}
     >
-      {look.letter}
+      <Icon name={look.icon} size="sm" weight={look.icon === "dot" ? "fill" : "regular"} className={look.icon === "dot" ? "size-2" : undefined} />
     </Badge>
   );
 }

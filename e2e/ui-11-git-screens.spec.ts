@@ -124,18 +124,18 @@ test("ui11-source-control-rows-badges-folders-every-theme", async () => {
   const row = (group: string, path: string) => panel.locator(`[data-testid="scm-row"][data-group="${group}"][data-path="${path}"]`);
   await expect(row("untracked", "docs/guide.md")).toBeVisible({ timeout: UI_MS });
 
-  // Each change: its letter on its hue.
-  const expectBadge = async (group: string, path: string, change: string, letter: string, hue: string) => {
+  // Each change: its mark on its hue (UI v3: an icon, not a letter).
+  const expectBadge = async (group: string, path: string, change: string, icon: string, hue: string) => {
     const badge = row(group, path).getByTestId("scm-row-status");
-    await expect(badge).toHaveText(letter);
+    await expect(badge.locator('[data-slot="icon"]')).toHaveAttribute("data-icon", icon);
     await expect(badge).toHaveAttribute("data-change", change);
     await expect(badge).toHaveAttribute("data-hue", hue);
   };
-  await expectBadge("staged", "src/added.ts", "added", "A", "green");
-  await expectBadge("staged", "src/renamed.ts", "renamed", "R", "blue");
-  await expectBadge("changes", "src/app.ts", "modified", "M", "amber");
-  await expectBadge("changes", "README.md", "deleted", "D", "red");
-  await expectBadge("untracked", "docs/guide.md", "untracked", "U", "teal");
+  await expectBadge("staged", "src/added.ts", "added", "add", "green");
+  await expectBadge("staged", "src/renamed.ts", "renamed", "arrowRight", "blue");
+  await expectBadge("changes", "src/app.ts", "modified", "dot", "amber");
+  await expectBadge("changes", "README.md", "deleted", "minus", "red");
+  await expectBadge("untracked", "docs/guide.md", "untracked", "fileAdd", "teal");
 
   // Each group: its kind's tinted icon, staged and unstaged in different hues.
   await expect(panel.locator('[data-testid="scm-group-staged"] [data-slot="section-header"] [data-slot="tinted-icon"]')).toHaveAttribute("data-hue", "green");

@@ -3,13 +3,13 @@ import type { IDockviewPanelHeaderProps } from "dockview-react";
 import { useProject } from "@/data/store";
 import { DockTab } from "@/dock/dock-tab";
 
-const TITLE_PREFIX = "Source Control";
+const TITLE_PREFIX = "Git";
 
-/** The Source Control panel's dock tab: `Source Control · <project>`. */
+/** The Git page's dock tab (UI v3): `Git · <project>`. */
 export function ScmTab({ api, params }: IDockviewPanelHeaderProps<DockPanelParams>) {
   const p = decodeDockPanelParams(params);
   const projectId = p?.kind === "scm" ? p.projectId : "";
   const project = useProject(projectId);
   const title = project === undefined ? TITLE_PREFIX : `${TITLE_PREFIX} · ${project.name}`;
-  return <DockTab api={api} title={title} icon="sourceControl" attrs={{ "data-kind": "scm", "data-project-id": projectId || undefined }} />;
+  return <DockTab api={api} title={title} icon="branch" attrs={{ "data-kind": "scm", "data-project-id": projectId || undefined }} />;
 }

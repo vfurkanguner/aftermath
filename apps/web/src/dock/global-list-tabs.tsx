@@ -31,5 +31,5 @@ export function PluginsTab({ api }: IDockviewPanelHeaderProps<DockPanelParams>) 
 
 const PULL_REQUESTS_ATTRS = { "data-kind": "prs" } as const;
 export function PullRequestsTab({ api }: IDockviewPanelHeaderProps<DockPanelParams>) {
-  return <DockTab api={api} title="Pull requests" attrs={PULL_REQUESTS_ATTRS} icon="pullRequest" showIcon />;
+  return <DockTab api={api} title="Git" attrs={PULL_REQUESTS_ATTRS} icon="branch" showIcon />;
 }

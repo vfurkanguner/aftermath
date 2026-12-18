@@ -102,7 +102,7 @@ const tabName = (p: DockPanelParams | null): string => {
     case "board":
       return "Board";
     case "scm":
-      return "Source Control";
+      return "Git";
     case "usage":
       return "Usage";
     case "scheduled":
@@ -112,7 +112,7 @@ const tabName = (p: DockPanelParams | null): string => {
     case "docs":
       return "Docs";
     case "prs":
-      return "Pull requests";
+      return "Git";
     case "skills":
       return "Skills";
     case "plugins":

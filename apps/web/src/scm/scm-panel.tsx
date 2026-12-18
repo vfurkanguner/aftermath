@@ -3,19 +3,23 @@ import type { IDockviewPanelProps } from "dockview-react";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { openScm } from "@/dock/dock-store";
+import type { GitTab } from "./git-page";
 
 /*
- * Git panel §8: the Source Control dock panel (`scm:<projectId>`). Like the board, this file is the
- * only one the dock imports: the panel body (and the diff renderer it pulls in) is a separate chunk
- * loaded on first open, so the chat-only first paint does not grow.
+ * Git panel §8, UI v3: the project's Git page as a dock panel (`scm:<projectId>`, the Source
+ * Control panel's id, kept so saved layouts still open it). Like the board, this file is the only
+ * one the dock imports: the page (and the diff renderer it pulls in) is a separate chunk loaded on
+ * first open, so the chat-only first paint does not grow. The sidebar footer's Git panel (`prs`)
+ * shows the same page through `GitPageShell`.
  */
 
-type BodyModule = typeof import("./scm-panel-body");
+type PageModule = typeof import("./git-page");
 
-let loaded: BodyModule | null = null;
-let loading: Promise<BodyModule> | null = null;
-const loadBody = (): Promise<BodyModule> => {
-  loading ??= import("./scm-panel-body").then(
+let loaded: PageModule | null = null;
+let loading: Promise<PageModule> | null = null;
+const loadPage = (): Promise<PageModule> => {
+  loading ??= import("./git-page").then(
     (m) => (loaded = m),
     (error: unknown) => {
       loading = null;
@@ -25,7 +29,7 @@ const loadBody = (): Promise<BodyModule> => {
   return loading;
 };
 
-function useBody(): { Body: BodyModule["ScmPanelBody"] | null; failed: boolean; retry: () => void } {
+function usePage(): { Page: PageModule["GitPage"] | null; failed: boolean; retry: () => void } {
   const [mod, setMod] = useState(loaded);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -33,7 +37,7 @@ function useBody(): { Body: BodyModule["ScmPanelBody"] | null; failed: boolean; 
     if (mod !== null) return;
     let alive = true;
     setFailed(false);
-    loadBody().then(
+    loadPage().then(
       (m) => {
         if (alive) setMod(m);
       },
@@ -45,12 +49,24 @@ function useBody(): { Body: BodyModule["ScmPanelBody"] | null; failed: boolean; 
       alive = false;
     };
   }, [mod, attempt]);
-  return { Body: mod?.ScmPanelBody ?? null, failed, retry: () => setAttempt((n) => n + 1) };
+  return { Page: mod?.GitPage ?? null, failed, retry: () => setAttempt((n) => n + 1) };
 }
 
-function ScmPanelShell({ projectId, visible }: { projectId: string; visible: boolean }) {
-  const { Body, failed, retry } = useBody();
-  if (Body !== null) return <Body projectId={projectId} visible={visible} />;
+/** One project's Git page, loaded on first use. */
+export function GitPageShell({
+  projectId,
+  visible,
+  initialTab,
+  onPickProject,
+}: {
+  readonly projectId: string;
+  readonly visible: boolean;
+  readonly initialTab?: GitTab;
+  readonly onPickProject: (projectId: string) => void;
+}) {
+  const { Page, failed, retry } = usePage();
+  if (Page !== null)
+    return <Page key={projectId} projectId={projectId} visible={visible} onPickProject={onPickProject} {...(initialTab === undefined ? {} : { initialTab })} />;
   return (
     <div data-testid="scm-panel" data-project-id={projectId} data-state="loading" className="flex h-full min-h-0 flex-col bg-bg">
       {failed ? (
@@ -58,7 +74,7 @@ function ScmPanelShell({ projectId, visible }: { projectId: string; visible: boo
           role="alert"
           className="h-full"
           icon="warning"
-          title="Could not load Source Control"
+          title="Could not load Git"
           action={
             <Button type="button" size="sm" variant="secondary" onClick={retry}>
               Retry
@@ -70,15 +86,21 @@ function ScmPanelShell({ projectId, visible }: { projectId: string; visible: boo
   );
 }
 
-/** The `scm` dock panel of one project. */
+/** A dock panel's visibility, followed. */
+export const usePanelVisible = (api: IDockviewPanelProps["api"]): boolean => {
+  const [visible, setVisible] = useState(api.isVisible);
+  useEffect(() => {
+    setVisible(api.isVisible);
+    const sub = api.onDidVisibilityChange((e) => setVisible(e.isVisible));
+    return () => sub.dispose();
+  }, [api]);
+  return visible;
+};
+
+/** The `scm` dock panel of one project: its Git page; another repository opens its own panel. */
 export function ScmPanel(props: IDockviewPanelProps<DockPanelParams>) {
   const params = useMemo(() => decodeDockPanelParams(props.params), [props.params]);
-  const [visible, setVisible] = useState(props.api.isVisible);
-  useEffect(() => {
-    setVisible(props.api.isVisible);
-    const sub = props.api.onDidVisibilityChange((e) => setVisible(e.isVisible));
-    return () => sub.dispose();
-  }, [props.api]);
+  const visible = usePanelVisible(props.api);
   if (params?.kind !== "scm") return null;
-  return <ScmPanelShell key={params.projectId} projectId={params.projectId} visible={visible} />;
+  return <GitPageShell projectId={params.projectId} visible={visible} onPickProject={openScm} />;
 }
