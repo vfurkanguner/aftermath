@@ -185,27 +185,56 @@ export const subjectWords = (text: string): ReadonlySet<string> =>
   );
 
 /**
- * AFT-606: the open card a harness card would duplicate: one titled exactly `title`, else one
- * whose title holds every word of `subject` (at least two: BRO-23 duplicated the owner's own
- * BRO-22). Open: not Done, not archived, not a goal. Undefined when there is none.
+ * AFT-606: the open card a harness card would duplicate (BRO-23 duplicated the owner's own
+ * BRO-22), never `reporterId` (the card that failed or reported):
+ * - `exact`: an open card titled exactly `title` (the harness card itself, or one the owner
+ *   titled so): it gets the evidence in its description, as before.
+ * - `similar`: else a card waiting in Backlog or To do that never ran (no chat), not archived, not
+ *   a goal, whose title holds every word of `subject` (at least two). Its brief is the owner's:
+ *   the harness never edits it, it only adds the evidence to its activity (`openHarnessCard`). A
+ *   card being worked on is never matched: its brief is what an agent works from.
+ * Undefined when there is none.
  */
 export const sameSubjectCard = <
-  C extends { readonly title: string; readonly column: string; readonly attention: string | null; readonly kind?: string | null },
+  C extends {
+    readonly id: string;
+    readonly title: string;
+    readonly column: string;
+    readonly attention: string | null;
+    readonly kind?: string | null;
+    readonly threadId?: string | null;
+  },
 >(
   cards: ReadonlyArray<C>,
   title: string,
   subject: string,
-): C | undefined => {
-  const open = cards.filter((c) => c.column !== "done" && !(c.column === "backlog" && c.attention === "cancelled") && c.kind !== "goal");
+  reporterId: string,
+): { readonly card: C; readonly match: "exact" | "similar" } | undefined => {
+  const open = cards.filter(
+    (c) => c.id !== reporterId && c.column !== "done" && !(c.column === "backlog" && c.attention === "cancelled") && c.kind !== "goal",
+  );
   const exact = open.find((c) => c.title === title);
-  if (exact !== undefined) return exact;
+  if (exact !== undefined) return { card: exact, match: "exact" };
   const words = subjectWords(subject);
   if (words.size < 2) return undefined;
-  return open.find((c) => {
+  const similar = open.find((c) => {
+    if ((c.column !== "backlog" && c.column !== "todo") || (c.threadId ?? null) !== null) return false;
     const own = subjectWords(c.title);
     return [...words].every((w) => own.has(w));
   });
+  return similar === undefined ? undefined : { card: similar, match: "similar" };
 };
+
+/**
+ * The marker line a `similar` card gets once (its activity), naming the harness subject it tracks:
+ * when it reaches Done, reports from older builds count as fixed (`builtBeforeLastFix`).
+ */
+export const tracksHarnessLine = (title: string): string => `Tracks the harness's “${title}” (its evidence is added here)`;
+
+/** The evidence a `similar` card gets as one activity line, once per reporting card (its id leads). */
+export const harnessEvidencePrefix = (cardId: string): string => `Harness evidence (${cardId}): `;
+export const harnessEvidenceLine = (cardId: string, evidence: string): string =>
+  `${harnessEvidencePrefix(cardId)}${evidence.replace(/\s+/g, " ").trim()}`;
 
 /** The stuck card's message: the raw reason, and what happens next. */
 export const harnessErrorCopy = (p: {
@@ -219,7 +248,7 @@ export const harnessErrorCopy = (p: {
 }): string => {
   const head = `${p.where}: ${HARNESS_REASON_COPY[p.reason]} (not the card's code; no automatic round spent). ${p.detail}`;
   if (p.stoppedFor !== null) {
-    return `${head} Stopped after ${HARNESS_REPEAT_LIMIT} identical failures: see the Todo card “${p.stoppedFor}”.`;
+    return `${head} Stopped after ${HARNESS_REPEAT_LIMIT} identical failures: see the card “${p.stoppedFor}”.`;
   }
   return p.retried ? `${head} It is tried once more.` : `${head} Nothing retries it by itself: retry once the harness is fixed.`;
 };
