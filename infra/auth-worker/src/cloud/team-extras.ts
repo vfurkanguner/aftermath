@@ -225,7 +225,14 @@ export const useLinkRoute = async (ctx: Ctx): Promise<Response | null> => {
     });
   }
   if (current !== null) return json(409, { error: "already_member" });
-  const members = (await db.prepare("SELECT COUNT(*) AS n FROM team_members WHERE team_id = ?").bind(row.team_id).first<{ n: number }>())?.n ?? 0;
+  // The same cap as invites: members plus pending invites.
+  const members =
+    (
+      await db
+        .prepare("SELECT (SELECT COUNT(*) FROM team_members WHERE team_id = ?) + (SELECT COUNT(*) FROM team_invites WHERE team_id = ? AND status = 'pending') AS n")
+        .bind(row.team_id, row.team_id)
+        .first<{ n: number }>()
+    )?.n ?? 0;
   if (members >= MEMBERS_PER_TEAM) return json(409, { error: "too_many_members" });
   await db.batch([
     db

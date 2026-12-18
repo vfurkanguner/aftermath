@@ -1484,7 +1484,7 @@ export const skillUsesMigration = Effect.gen(function* () {
   yield* sql`CREATE INDEX IF NOT EXISTS skill_uses_at ON skill_uses (at_ms, skill)`;
   yield* sql.unsafe(`CREATE TRIGGER IF NOT EXISTS messages_skill_use_ai AFTER INSERT ON messages
     WHEN NEW.type = 'tool-call' AND json_valid(NEW.body) AND json_extract(NEW.body, '$.name') = 'Skill'
-      AND typeof(${SKILL_USE_NAME("NEW.body")}) = 'text'
+      AND typeof(${SKILL_USE_NAME("NEW.body")}) = 'text' AND julianday(NEW.at) IS NOT NULL
     BEGIN
       INSERT INTO skill_uses (skill, at_ms) VALUES (substr(${SKILL_USE_NAME("NEW.body")}, 1, 200), ${SKILL_USE_AT_MS("NEW.at")});
     END`);
@@ -1492,7 +1492,7 @@ export const skillUsesMigration = Effect.gen(function* () {
     yield* sql.unsafe(`INSERT INTO skill_uses (skill, at_ms)
       SELECT substr(${SKILL_USE_NAME("body")}, 1, 200), ${SKILL_USE_AT_MS("at")} FROM messages
       WHERE type = 'tool-call' AND json_valid(body) AND json_extract(body, '$.name') = 'Skill'
-        AND typeof(${SKILL_USE_NAME("body")}) = 'text'`);
+        AND typeof(${SKILL_USE_NAME("body")}) = 'text' AND julianday(at) IS NOT NULL`);
   }
 });
 

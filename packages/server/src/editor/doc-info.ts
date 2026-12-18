@@ -31,7 +31,8 @@ export const parseLastCommit = (out: string): { readonly name: string; readonly 
 export const editedBy = (root: string, rel: string, abs: string, git: boolean): Effect.Effect<DocInfo["editedBy"]> =>
   Effect.gen(function* () {
     if (!git) return null;
-    const env = gitBaseEnv();
+    // A file name is a literal path, never a glob or a `:(magic)` pathspec.
+    const env = { ...gitBaseEnv(), GIT_LITERAL_PATHSPECS: "1" };
     const status = yield* runRemoteGit(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", rel], env, local).pipe(
       Effect.catch(() => Effect.succeed("")),
     );

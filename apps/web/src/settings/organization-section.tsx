@@ -206,7 +206,8 @@ function TeamView({
   // The cloud organization's logo is the workspace tile's too (rail, workspace menu).
   const localId = local?.id;
   useEffect(() => {
-    if (localId !== undefined && team.logo !== undefined) setOrganizationLogo(localId, team.logo);
+    // A logo removed in the cloud (by any manager) leaves the tile too.
+    if (localId !== undefined) setOrganizationLogo(localId, team.logo ?? null);
   }, [localId, team.logo]);
   const setLogo = (logo: string | null) => {
     setLogoBusy(true);
