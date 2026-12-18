@@ -1188,8 +1188,24 @@ export const commitBeforeReviewCopy = (paths: ReadonlyArray<string>): string => 
   const named = paths.slice(0, COMMIT_BEFORE_REVIEW_NAMED).join(", ");
   const more = paths.length > COMMIT_BEFORE_REVIEW_NAMED ? ` and ${paths.length - COMMIT_BEFORE_REVIEW_NAMED} more` : "";
   const files = paths.length === 1 ? "1 file" : `${paths.length} files`;
-  return `Commit your work before Review: the card's worktree has uncommitted changes (${files}: ${named}${more}). Commit them, then move the card again. Nothing was changed.`;
+  return `${COMMIT_BEFORE_REVIEW_PREFIX} the card's worktree has uncommitted changes (${files}: ${named}${more}). Commit them, then move the card again. Nothing was changed.`;
 };
+
+/** The start every `commitBeforeReviewCopy` text shares. */
+const COMMIT_BEFORE_REVIEW_PREFIX = "Commit your work before Review:";
+
+/**
+ * AFT-604: the Resume of a card kept from Review for uncommitted work (its `failed` attention's
+ * message is `commitBeforeReviewCopy`): the agent is told to commit. Null for any other message.
+ */
+export const uncommittedResumeReport = (lastError: string | null): ReviewReport | null =>
+  lastError !== null && lastError.startsWith(COMMIT_BEFORE_REVIEW_PREFIX)
+    ? {
+        verdict: "changes",
+        summary: `${lastError.replace(/ Nothing was changed\.$/, "")} Review reads the card's commits: check those changes belong to the card, commit them on the card's branch (or remove what does not belong), then end your turn.`,
+        findings: [],
+      }
+    : null;
 
 /**
  * AFT-604: what a move into Review needs, from the worktree's uncommitted paths
