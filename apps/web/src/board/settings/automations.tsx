@@ -16,6 +16,7 @@ import {
 } from "@aftermath/contracts";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Combobox } from "@/components/ui/combobox";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
@@ -47,7 +48,7 @@ import {
   UNSUPPORTED_KIND_COPY,
   VERDICT_COPY,
 } from "./automations-view";
-import { CheckSwitch, HINT, MONO_FIELD, NATIVE_SELECT, Row, useDirty } from "./rows";
+import { CheckSwitch, HINT, MONO_FIELD, Row, useDirty } from "./rows";
 
 /*
  * Automations (UI v3 BoardSettingsSheetSlack, P7f): the board's rules as "When … then …" rows,
@@ -257,7 +258,7 @@ function RuleList({
 
 const newRuleId = (): string => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `rule-${Date.now().toString(36)}`);
 
-/** A native select over `options`; a stored value the builder does not offer stays shown, disabled. */
+/** A combobox over `options` (searchable past six); a stored value the builder does not offer stays shown, disabled. */
 function Choice<T extends string>({
   testId,
   label,
@@ -273,18 +274,19 @@ function Choice<T extends string>({
 }) {
   const offered = options.some((o) => o.value === value);
   return (
-    <select data-testid={testId} aria-label={label} className={NATIVE_SELECT} value={value} onChange={(e) => onChange(e.target.value as T)}>
-      {offered ? null : (
-        <option value={value} disabled>
-          {UNSUPPORTED_KIND_COPY[value] ?? value}
-        </option>
-      )}
-      {options.map((o) => (
-        <option key={o.value} value={o.value}>
-          {o.label}
-        </option>
-      ))}
-    </select>
+    <Combobox
+      data-testid={testId}
+      aria-label={label}
+      size="sm"
+      className="w-full max-w-60"
+      searchable={options.length > 6}
+      value={value}
+      options={[
+        ...(offered ? [] : [{ value, label: UNSUPPORTED_KIND_COPY[value] ?? value, disabled: true }]),
+        ...options.map((o) => ({ value: o.value, label: o.label, testId: `${testId}-option` })),
+      ]}
+      onValueChange={(v) => onChange(v as T)}
+    />
   );
 }
 
