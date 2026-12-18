@@ -5,7 +5,11 @@ import { useSyncExternalStore } from "react";
  * package manager, scripts, checks; `DetectBoardSetup` / `ApplyBoardSetup`). Opened from the
  * sidebar's board picker and from an empty board; mounted once by `BoardSheets`.
  */
-export type BoardSheet = { readonly kind: "new" } | { readonly kind: "setup"; readonly projectId: string } | null;
+export type BoardSheet =
+  | { readonly kind: "new" }
+  /** `template`: the workflow New board picked (a `BOARD_TEMPLATES` id); absent: the board's own. */
+  | { readonly kind: "setup"; readonly projectId: string; readonly template?: string }
+  | null;
 
 let current: BoardSheet = null;
 const listeners = new Set<() => void>();
@@ -15,7 +19,8 @@ const set = (next: BoardSheet): void => {
 };
 
 export const openNewBoardSheet = (): void => set({ kind: "new" });
-export const openBoardSetupSheet = (projectId: string): void => set({ kind: "setup", projectId });
+export const openBoardSetupSheet = (projectId: string, template?: string): void =>
+  set(template === undefined ? { kind: "setup", projectId } : { kind: "setup", projectId, template });
 export const closeBoardSheet = (): void => set(null);
 
 export const useBoardSheet = (): BoardSheet =>
