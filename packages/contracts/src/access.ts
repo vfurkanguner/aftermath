@@ -425,6 +425,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // UI v3 board setup: the merge checks and what runs in a worktree are the owner's.
   DetectBoardSetup: OWNER_REMOTE,
   ApplyBoardSetup: OWNER_REMOTE,
+  // Board setup by an agent: it runs a turn in the project and proposes what the board runs.
+  StartBoardSetupAgent: OWNER_REMOTE,
+  GetBoardSetupAgent: OWNER_REMOTE,
+  CancelBoardSetupAgent: OWNER_REMOTE,
   // UI v3 P8a: archiving, the icon, duplicating and the dry run (it runs the setup) are the owner's.
   SetBoardArchived: OWNER_REMOTE,
   SetBoardIcon: OWNER_REMOTE,
