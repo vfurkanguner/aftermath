@@ -401,7 +401,7 @@ function ThreadRow({
           else stop();
         }}
         className={cn(
-          "h-9 w-full rounded-md border bg-surface px-3 text-ui-base text-text outline-none focus:border-ring",
+          "h-10 w-full rounded-md border bg-surface px-3 text-ui-base text-text outline-none focus:border-ring",
           invalid ? "border-danger" : "border-border",
         )}
       />
@@ -453,8 +453,8 @@ function ThreadRow({
       }
       onDoubleClick={() => setEditing(true)}
       className={cn(
-        // UI v3 (SidebarSlack.dc.html): one roomy 36 px line, the glyph, the title, the time.
-        "flex h-9 w-full items-center gap-2.5 truncate rounded-md px-3 text-left text-ui-base text-text hover:bg-s3-fill",
+        // UI v3 (SidebarSlack.dc.html), roomier (2026-12-19): one 40 px line, the glyph, the title, the time.
+        "flex h-10 w-full items-center gap-2.5 truncate rounded-md px-3 text-left text-ui-base text-text hover:bg-s3-fill",
         ROW_FOCUS,
         active ? "bg-s3-fill-2 hover:bg-s3-fill-2" : open && "bg-s3-fill",
         menuOpen && !active && "bg-s3-fill",
@@ -666,7 +666,7 @@ function ChildRow({
           openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
         }
         className={cn(
-          "flex h-7.5 w-full items-center gap-2 rounded-md pl-2 text-left text-ui-base text-text-muted hover:bg-s3-fill hover:text-text",
+          "flex h-8 w-full items-center gap-2 rounded-md pl-2 text-left text-ui-base text-text-muted hover:bg-s3-fill hover:text-text",
           ROW_FOCUS,
           // The status word holds the menu's place at rest; the menu takes it on hover.
           deletable && state.text === "" ? "pr-8" : "pr-2",
@@ -1029,9 +1029,9 @@ function ThreadListScroller({ children, testId = "sidebar-list" }: { children: R
   );
 }
 
-/** A list row under the tabs (UI v3): 36 px, 12 px sides, the 18 px icon slot, 10 px gaps. */
+/** A list row under the tabs (UI v3, roomier 2026-12-19): 40 px, 12 px sides, the 18 px icon slot, 10 px gaps. */
 const LIST_ROW = cn(
-  "flex h-9 w-full min-w-0 items-center gap-2.5 rounded-md px-3 text-left text-ui-base text-text hover:bg-s3-fill",
+  "flex h-10 w-full min-w-0 items-center gap-2.5 rounded-md px-3 text-left text-ui-base text-text hover:bg-s3-fill",
   ROW_FOCUS,
 );
 
@@ -1075,9 +1075,9 @@ function ProjectBranch({ projectId }: { projectId: string }) {
 }
 
 /**
- * One project under Projects (UI v3, SidebarSlack.dc.html): a 36 px row, the folder, the name,
+ * One project under Projects (UI v3, SidebarSlack.dc.html): a 40 px row, the folder, the name,
  * then its branch; open, the project's git line (its Source Control entry). A busy project shows
- * its running state on the row. Open, its chats follow as 32 px rows under the name. Right-click
+ * its running state on the row. Open, its chats follow as 36 px rows under the name. Right-click
  * (or Shift+F10) opens the project's menu: Board, New chat, Source Control.
  */
 function ProjectAccordion({
@@ -1116,7 +1116,7 @@ function ProjectAccordion({
         <div
           data-testid="sidebar-project-header"
           data-project-id={projectId}
-          className="flex h-9 min-w-0 items-center gap-1 rounded-md pr-2 hover:bg-s3-fill"
+          className="flex h-10 min-w-0 items-center gap-1 rounded-md pr-2 hover:bg-s3-fill"
         >
           <button
             type="button"
@@ -1156,7 +1156,7 @@ function ProjectAccordion({
               title={thread.title}
               onClick={(e) => openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)}
               className={cn(
-                "flex h-8 w-full min-w-0 items-center gap-2 rounded-md pr-3 pl-10 text-left text-ui-base text-text hover:bg-s3-fill",
+                "flex h-9 w-full min-w-0 items-center gap-2 rounded-md pr-3 pl-10 text-left text-ui-base text-text hover:bg-s3-fill",
                 activeThreadId === thread.id && "bg-s3-fill-2 hover:bg-s3-fill-2",
                 ROW_FOCUS,
               )}

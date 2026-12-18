@@ -24,6 +24,7 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
+import { openBoardSettings } from "./helpers/board-settings";
 import { card, cardDetail, rpcCard, rpcMove } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { openSettings, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
@@ -197,9 +198,8 @@ test("board-agents-dialog-sets-card-agent-and-reviewer", async () => {
   await setWindowSize(e, WINDOW_WIDE);
   const dialog = e.page.getByTestId("board-agent-settings");
   const open = async () => {
-    // UI 7: the board's settings are in the toolbar's `…` menu.
-    await e.page.getByTestId("board-menu").click();
-    await e.page.getByTestId("board-agent-settings-open").click();
+    // Board settings › Advanced › Agents (the board's `…` menu is gone, 2026-12-19).
+    await openBoardSettings(e.page, "advanced");
     await expect(dialog).toBeVisible({ timeout: UI_MS });
   };
   const defaultAgent = dialog.getByTestId("agent-settings-default-agent");

@@ -1,4 +1,4 @@
-import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
+import { type DockPanelParams, decodeDockPanelParams, isBoardIcon } from "@aftermath/contracts";
 import type { IDockviewPanelHeaderProps } from "dockview-react";
 import { useCardAwaitsApproval, useCardRunsLive, useProject } from "@/data/store";
 import { StatusGlyph } from "@/components/run-lamp";
@@ -9,10 +9,11 @@ const APPROVAL_HINT = "A card is waiting for your approval";
 const liveHint = (n: number): string => `${n} ${n === 1 ? "card is" : "cards are"} running now`;
 
 /**
- * A board's dock tab (UI v2, DockTabs.dc.html): the kanban icon, "Board", and a muted mono count:
+ * A board's dock tab (UI v2, DockTabs.dc.html): the board's icon (its P8a icon, else the kanban
+ * icon) and its project's name ("Board" until the workspace knows it), and a muted mono count:
  * the project's cards whose agent is working right now (a card chat running or waiting for
  * approval), read from the workspace stream so it stays live while the board is hidden. Nothing
- * at zero; on the shown tab, a small neutral pill. The project's name stays in the tooltip. A needs-you glyph while any card waits for
+ * at zero; on the shown tab, a small neutral pill. A needs-you glyph while any card waits for
  * approval.
  */
 export function BoardTab({ api, params }: IDockviewPanelHeaderProps<DockPanelParams>) {
@@ -21,14 +22,15 @@ export function BoardTab({ api, params }: IDockviewPanelHeaderProps<DockPanelPar
   const project = useProject(projectId);
   const needsApproval = useCardAwaitsApproval(projectId);
   const live = useCardRunsLive(projectId);
+  const label = project?.name ?? LABEL;
   const title = project === undefined ? LABEL : `${LABEL} · ${project.name}`;
 
   return (
     <DockTab
       api={api}
-      icon="board"
+      icon={isBoardIcon(project?.icon) ? project.icon : "board"}
       showIcon
-      label={LABEL}
+      label={label}
       title={title}
       attrs={{ "data-kind": "board", "data-project-id": projectId || undefined }}
       leading={

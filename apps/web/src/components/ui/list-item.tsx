@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 
 /**
  * One row of a list: a leading icon (at least 20 px; an avatar may be larger), a title, a line of meta under it, trailing content (a badge,
- * a time, an action). 8 px between parts, 8×12 px inset. `asChild` renders it as the given
+ * a time, an action). 12 px between parts, 12 px inset (roomier, 2026-12-19). `asChild` renders it as the given
  * element (a button, a link), so a whole row can be one target; `selected` marks the current row.
  */
 function ListItem({
@@ -55,7 +55,7 @@ function ListItem({
       data-slot="list-item"
       data-selected={selected ? true : undefined}
       className={cn(
-        "flex w-full items-center gap-2 rounded-md px-3 py-2 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-selected:bg-selected-row [button&]:enabled:hover:bg-surface-2 [a&]:hover:bg-surface-2",
+        "flex w-full items-center gap-3 rounded-md px-3 py-3 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-selected:bg-selected-row [button&]:enabled:hover:bg-surface-2 [a&]:hover:bg-surface-2",
         className,
       )}
       {...props}

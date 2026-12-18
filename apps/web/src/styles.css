@@ -7,13 +7,56 @@
 @custom-variant dark (&:where(:root:not([data-scheme="light"]), :root:not([data-scheme="light"]) *));
 @source "../node_modules/streamdown/dist/*.js";
 
+/*
+ * The bundled faces (UI v3; public/fonts/README.md has versions and sources). Served from the
+ * app's own origin, so the CSP stays `font-src 'self'`. Inter is variable: weight 100–900 and
+ * optical size 14–32 (the browser picks the size with `font-optical-sizing: auto`).
+ */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/inter/InterVariable.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Inter";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/inter/InterVariable-Italic.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono/JetBrainsMono-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono/JetBrainsMono-Medium.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono/JetBrainsMono-Bold.woff2") format("woff2");
+}
+
 /* Aftermath tokens (spec 7.8). The default set is Graphite (dark); light themes follow below. */
 :root {
   /*
-   * The panel's type (UI v3: the system UI font). settings/fonts.ts sets it on `html` from the
-   * owner's choice at start; this is the value before that, and the same stack as its "System".
+   * The interface type (UI v3: Inter, bundled above). settings/fonts.ts sets it on `html` from the
+   * owner's choice at start; this is the value before that, and the same stack as its default.
    */
-  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --font-ui: "Inter", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  /* Code, commands, branches, SHAs, versions and keycaps (UI v3: JetBrains Mono, bundled above). */
+  --font-code: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --sidebar-width: 260px;
   /* The sidebar's Board card (and its Boards menu): the panel less its 12 px sides. */
   --board-card-width: calc(var(--sidebar-width) - 1rem);
@@ -152,8 +195,8 @@
   --shell-sidebar-shadow: 0 0 0 1px var(--shell-card-ring), 0 18px 48px rgb(0 0 0 / 0.3);
   --shell-content-shadow: 0 0 0 1px var(--shell-card-ring), 0 18px 48px rgb(0 0 0 / 0.35);
   --status-bar-height: 32px;
-  /* The status bar keeps Inter (UI v3 brief), the system UI font where Inter is not installed. */
-  --status-font: Inter, "Inter Variable", var(--font-ui);
+  /* The status bar keeps Inter (UI v3 brief, bundled) whatever the interface font is. */
+  --status-font: Inter, var(--font-ui);
   /*
    * The top bar (UI v3): 32 px on the chrome; the macOS traffic lights at its left, the first dot
    * `--traffic-lights-left` from the window's left edge and centred in the bar (the desktop places
@@ -673,9 +716,9 @@
   --shadow-primary-lit: var(--primary-lit-shadow);
   /* The rail's workspace picker tile (UI v3 RailSlack): a faint inner hairline; the current one has the bar. */
   --shadow-workspace-tile: inset 0 0 0 1px var(--workspace-tile-inner);
-  --font-mono: var(--font-code, Menlo, monospace);
+  --font-mono: var(--font-code, "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace);
   --font-status: var(--status-font);
-  --font-sans: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+  --font-sans: var(--font-ui, "Inter", -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   /* A 32 px row icon tile's corners (9 px: UI v2 Scheduled's task-kind tile). */
@@ -826,7 +869,10 @@
     background: var(--bg);
     color: var(--text);
     /* settings/fonts.ts sets `--font-ui` (and `--font-code`) from the owner's choice. */
-    font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif);
+    font-family: var(--font-ui, "Inter", -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+    /* UI v3 (slack.css): Inter's default features, no stylistic sets; optical size follows the size. */
+    font-feature-settings: normal;
+    font-optical-sizing: auto;
     -webkit-font-smoothing: antialiased;
     overflow: hidden;
   }
@@ -1426,14 +1472,15 @@
 
 /*
  * Grouped rows (`SectionGroup`, UI v3 `.s3-group` / `.s3-grow`): the hairline between two rows
- * starts at the rows' 14 px inset, as in a macOS grouped list. Drawn as a 1 px image along the
+ * starts at the rows' 16 px inset, as in a macOS grouped list. Drawn as a 1 px image along the
  * row's top so a row's own hover fill (a background colour) keeps it. In the components layer,
  * so a row's own background utility still wins over it.
  */
 @layer components {
-  [data-slot="section-group"] > * + * {
+  [data-slot="section-group"] > * + *,
+  [data-slot="more-body"] > * + * {
     background-image: linear-gradient(var(--sidebar-line), var(--sidebar-line));
-    background-size: calc(100% - var(--space-3) - var(--space-0_5)) 1px;
+    background-size: calc(100% - var(--space-4)) 1px;
     background-position: right top;
     background-repeat: no-repeat;
   }

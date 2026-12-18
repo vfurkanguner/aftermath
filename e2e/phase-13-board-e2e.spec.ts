@@ -6,6 +6,7 @@
 // runs the app on a fresh scratch home and data dir with the scripted agent (no live Claude), the
 // window hidden. Evidence holds column ids, labels, widths, counts and run kinds/states only.
 import { expect, test } from "@playwright/test";
+import { closeBoardSettings, openBoardSettings } from "./helpers/board-settings";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { announcements, cardDetail, card, cardsIn, column, diag, dragCard, handleOf, readyBoard, recordAnnouncements, rpcCard, rpcMove, setResumeAfterRestart, startToast } from "./helpers/board";
@@ -92,8 +93,8 @@ test("board-six-columns", async () => {
   // The header: quiet mono meta, a text button, a stepper without an outline (unslop item 5).
   const running = e.page.getByTestId("board-running");
   await expect(running).toHaveText(RUNNING_META);
-  // UI 7: Orphaned worktrees and the max stepper are in the toolbar's `…` menu; read them open.
-  await e.page.getByTestId("board-menu").click();
+  // The max stepper is in Board settings › General (the board's `…` menu is gone, 2026-12-19).
+  await openBoardSettings(e.page, "general");
   await expect(e.page.getByTestId("board-settings")).toBeVisible({ timeout: UI_MS });
   const header = await e.page.evaluate(() => {
     const style = (id: string) => {
@@ -102,14 +103,13 @@ test("board-six-columns", async () => {
       const s = getComputedStyle(el);
       return { font: s.fontFamily, border: s.borderTopWidth, borderStyle: s.borderTopStyle, background: s.backgroundColor };
     };
-    return { running: style("board-running"), orphans: style("board-orphans-open"), settings: style("board-settings"), mode: style("card-mode-chip") };
+    return { running: style("board-running"), settings: style("board-settings"), mode: style("card-mode-chip") };
   });
   expect(header.running?.font ?? "", "the running meta is mono").toMatch(/mono|Menlo|SF Mono|monospace/i);
-  expect(header.orphans?.borderStyle === "none" || header.orphans?.border === "0px", "Orphaned worktrees is a text button").toBe(true);
   expect(header.settings?.borderStyle === "none" || header.settings?.border === "0px", "the max stepper has no outline").toBe(true);
   expect(header.mode?.font ?? "", "the mode tag is mono").toMatch(/mono|Menlo|SF Mono|monospace/i);
   expect(header.mode?.borderStyle === "none" || header.mode?.border === "0px", "the mode tag is not boxed").toBe(true);
-  await e.page.keyboard.press("Escape");
+  await closeBoardSettings(e.page);
   await expect(e.page.getByTestId("board-settings")).toHaveCount(0);
   await expect(card(e.page, "ask card").getByTestId("card-mode-chip")).toHaveText("ask");
 
