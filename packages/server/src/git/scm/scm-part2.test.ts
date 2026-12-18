@@ -386,6 +386,7 @@ test("UI v2 Pull requests: gh pr list per project, a hint when gh cannot answer"
     updatedAt: "2026-12-13T10:00:00Z",
     createdAt: "2026-12-12T10:00:00Z",
     statusCheckRollup: [{ status: "COMPLETED", conclusion: "FAILURE" }],
+    author: { login: "ana" },
   };
   fakeGh(`echo "$@" >> ${seen}; echo '${JSON.stringify([pr])}'`);
   const listed = await run(Pr.prList(repo, { id: "p1", name: "aftermath" }, "open", new Set(["aftermath/lane-drag"])));
@@ -410,10 +411,14 @@ test("UI v2 Pull requests: gh pr list per project, a hint when gh cannot answer"
         updatedAt: pr.updatedAt,
         createdAt: pr.createdAt,
         byAgent: true,
+        author: "ana",
       },
     ],
   });
   expect(readFileSync(seen, "utf8")).toContain("pr list --author @me --state open --limit 50 --json");
+  // UI v3: everyone's pull requests leave the author out.
+  await run(Pr.prList(repo, { id: "p1", name: "aftermath" }, "merged", new Set(), "anyone"));
+  expect(readFileSync(seen, "utf8")).toContain("pr list --state merged --limit 50 --json");
 
   // `--state closed` answers merged PRs too: the Closed tab keeps only the closed ones.
   fakeGh(`echo '${JSON.stringify([{ ...pr, number: 8, state: "MERGED" }, { ...pr, number: 9, state: "CLOSED" }])}'`);

@@ -338,9 +338,12 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
         ScmPrStatus: ({ projectId }) =>
           repoFor(projectId, { kind: "project" }).pipe(Effect.flatMap((r) => Pr.prStatus(r.repo)), dbBoundary("ScmPrStatus")),
 
-        ScmPrList: ({ state }) =>
+        // UI v3: one project's when `projectId` is given; everyone's with `author: "anyone"`.
+        ScmPrList: ({ state, projectId, author }) =>
           Effect.gen(function* () {
-            const projects = yield* Projects.list().pipe(withSql);
+            const all = yield* Projects.list().pipe(withSql);
+            const projects = projectId === undefined ? all : all.filter((p) => p.id === projectId);
+            if (projectId !== undefined && projects.length === 0) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
             const results = yield* Effect.forEach(
               projects,
               (project) =>
@@ -350,7 +353,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
                   if (Option.isNone(r) || r.value.kind !== "ok") return null;
                   const worktrees = yield* Worktrees.listByProject(project.id).pipe(withSql);
                   const branches = new Set(worktrees.map((w) => w.branch));
-                  const listed = yield* Pr.prList(r.value.repo, project, state, branches);
+                  const listed = yield* Pr.prList(r.value.repo, project, state, branches, author);
                   return { project, listed };
                 }),
               { concurrency: 4 },
@@ -363,7 +366,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
           }).pipe(dbBoundary("ScmPrList")),
 
         // UI v3 Issues: as `ScmPrList`, everyone's issues; one project's when `projectId` is given.
-        ScmIssueList: ({ state, projectId }) =>
+        ScmIssueList: ({ state, projectId, filter }) =>
           Effect.gen(function* () {
             const all = yield* Projects.list().pipe(withSql);
             const projects = projectId === undefined ? all : all.filter((p) => p.id === projectId);
@@ -375,7 +378,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
                   const r = yield* resolve(project.id, { kind: "project" }).pipe(Effect.option);
                   // A project that is not a git checkout has no issues to list.
                   if (Option.isNone(r) || r.value.kind !== "ok") return null;
-                  return { project, listed: yield* Pr.issueList(r.value.repo, project, state) };
+                  return { project, listed: yield* Pr.issueList(r.value.repo, project, state, filter) };
                 }),
               { concurrency: 4 },
             );
