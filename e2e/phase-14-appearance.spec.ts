@@ -513,8 +513,9 @@ test("composer-spacing-ui-v2", async () => {
     const s = getComputedStyle(el);
     return [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft].join(" ");
   };
-  expect(await input.evaluate(pads)).toBe("12px 44px 4px 16px");
-  expect(await input.evaluate((el) => getComputedStyle(el).minHeight)).toBe("56px");
+  // UI v3 (ComposerSlack): 14 14 8 (44 beside the hide button), three lines (84 px) tall.
+  expect(await input.evaluate(pads)).toBe("14px 44px 8px 14px");
+  expect(await input.evaluate((el) => getComputedStyle(el).minHeight)).toBe("84px");
   const footer = composer.locator('[data-slot="input-group-addon"][data-align="block-end"]').first();
   await expect(footer).toBeVisible();
   expect(await footer.evaluate(pads)).toBe("4px 8px 8px 8px");

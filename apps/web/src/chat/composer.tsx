@@ -44,6 +44,7 @@ import {
   setDraftProject,
   setDraftWorktree,
 } from "@/dock/dock-store";
+import { initialsOf } from "@/components/agent-mark";
 import { AgentModelPill, CHIP_CLASS, CHIP_QUIET_CLASS, ProjectChip } from "./composer-controls";
 import { MachinePicker } from "./machine-picker";
 import { openSettingsTab } from "@/settings/settings-store";
@@ -202,17 +203,22 @@ function AccountPicker({
         ) : (
           <span
             aria-hidden="true"
-            className="flex size-4.5 shrink-0 items-center justify-center rounded-full bg-s3-fill-2 text-ui-xs leading-none font-semibold text-text uppercase"
-          >
-            {label.slice(0, 1)}
-          </span>
+            data-testid="account-avatar"
+            data-initials={initialsOf(label)}
+            data-letter={label.slice(0, 1)}
+            // Drawn from an attribute, so the trigger's text stays the account's name alone.
+            className="flex size-4.5 shrink-0 items-center justify-center rounded-full bg-s3-fill-2 text-ui-xs leading-none font-semibold text-text uppercase before:content-[attr(data-letter)]"
+          />
         )}
         {/* Moved here from the chat header's account chip (UI v2): its init reported another login. */}
         {current?.credentialWarning === true ? (
           <span data-testid="account-chip-warning" role="img" aria-label={CREDENTIAL_WARNING} className="size-1.5 shrink-0 rounded-full bg-warn" />
         ) : null}
         {/* The name is the control's text (and its tooltip); only the avatar is drawn. */}
-        <SelectValue className="sr-only">{label}</SelectValue>
+        {/* Wrapped: the trigger's own `*:data-[slot=select-value]` rules would undo `sr-only` on the value itself. */}
+        <span className="sr-only">
+          <SelectValue>{label}</SelectValue>
+        </span>
       </SelectTrigger>
       <SelectContent>
         <SelectGroup>
@@ -1369,7 +1375,8 @@ export function Composer({
             >
               <Icon name="mention" size="sm" />
             </Button>
-            <div data-testid="composer-controls" className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+            {/* At least 160 px: narrower, the row breaks and the controls take a line of their own. */}
+            <div data-testid="composer-controls" className="flex min-w-40 flex-1 flex-wrap items-center gap-1">
               {target.kind === "draft" ? (
                 <AccountPicker
                   accounts={accounts}
