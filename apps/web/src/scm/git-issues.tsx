@@ -18,6 +18,8 @@ import { call } from "@/data/connection";
 import { openCardTarget } from "@/spotlight/openers";
 import { useNow } from "@/lib/use-now";
 import { agoShort, unavailableLines } from "@/shell/pull-requests-view";
+import { GitHubItems } from "./git-github-items";
+import { GitRowMenu } from "./git-row-menu";
 import { GitBar, GitCell, GitLabel, GitWho } from "./git-ui";
 import { labelsOf, newIssueUrl } from "./git-view";
 import { errorText } from "./scm-view";
@@ -25,8 +27,9 @@ import { errorText } from "./scm-view";
 /*
  * UI v3 Git page, Issues (VSlackGitIssues): the repository's issues through `gh` (`ScmIssueList`),
  * everyone's, or the ones assigned to or opened by the owner; Open or Closed; a Label filter over
- * what is listed. A row opens the issue on GitHub; New issue opens GitHub's form. Read again every
- * minute while shown.
+ * what is listed. A row opens the issue on GitHub (its "…" also copies the link); Make a card puts
+ * it on the board, then "On the board" opens its card. New issue opens GitHub's form. Read again
+ * every minute while shown.
  */
 
 type Scope = "everyone" | ScmIssueFilter;
@@ -58,6 +61,21 @@ export function GitIssues({ projectId, visible, onOpenCount }: { readonly projec
     const id = setInterval(() => void load(), SCM_PR_POLL_MS);
     return () => clearInterval(id);
   }, [load, visible]);
+
+  // "Assigned to me · 1": the owner's open issues, read once when the tab is first shown.
+  const assignedKey = `${projectId}:open:assigned`;
+  const haveAssigned = byKey[assignedKey] !== undefined;
+  useEffect(() => {
+    if (!visible || haveAssigned || key === assignedKey) return;
+    let alive = true;
+    void call((c) => c.ScmIssueList({ state: "open", projectId, filter: "assigned" })).then((r) => {
+      if (alive && r.ok) setByKey((prev) => (prev[assignedKey] === undefined ? { ...prev, [assignedKey]: { list: r.value, error: null } } : prev));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [visible, haveAssigned, key, assignedKey, projectId]);
+  const assigned = byKey[assignedKey]?.list?.items.length ?? 0;
 
   const got = byKey[key];
   const list = got?.list ?? null;
@@ -96,7 +114,7 @@ export function GitIssues({ projectId, visible, onOpenCount }: { readonly projec
         <SegmentedControl size="sm" aria-label="Whose issues" value={scope} onValueChange={(v) => setScope(v as Scope)}>
           {SCOPES.map((s) => (
             <SegmentedControlItem key={s.value} value={s.value} data-testid={`git-issues-scope-${s.value}`} className="flex-none">
-              {s.label}
+              {s.value === "assigned" && assigned > 0 ? `${s.label} · ${assigned}` : s.label}
             </SegmentedControlItem>
           ))}
         </SegmentedControl>
@@ -196,19 +214,20 @@ function IssueRow({
   const ago = agoShort(issue.createdAt === "" ? issue.updatedAt : issue.createdAt, now);
   const open = issue.issueState === "OPEN";
   const cardId = issue.cardId;
+  const assignee = issue.assignees[0];
   return (
     <div
       data-testid="git-issue-row"
       data-number={issue.number}
       data-on-board={cardId === undefined ? undefined : true}
-      className="flex min-h-15 items-center gap-3 border-b border-sidebar-line px-5 py-2.5 hover:bg-s3-fill"
+      className="flex min-h-14 items-center gap-3 border-b border-sidebar-line px-5 py-2 hover:bg-s3-fill"
     >
       <a
         data-testid="git-issue-link"
         href={issue.url}
         target="_blank"
         rel="noreferrer"
-        className="flex min-w-0 flex-1 items-center gap-3 rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+        className="flex min-w-0 flex-1 items-center gap-3 self-stretch rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
       >
         <Icon name={open ? "todo" : "done"} className="text-s3-muted" label={open ? "Open" : "Closed"} />
         <span className="flex min-w-0 flex-1 flex-col gap-0.75">
@@ -225,40 +244,44 @@ function IssueRow({
             <span>{ago === "" ? "opened" : `opened ${ago}`}</span>
           </span>
         </span>
-        <Icon name="external" size="sm" className="text-s3-muted" />
       </a>
-      <GitCell className="w-16 justify-end">
-        {issue.assignees.slice(0, 3).map((a) => (
-          <Avatar key={a} name={a} size="sm" label={`Assigned to ${a}`} />
-        ))}
+      {/* Who works on it: the agent's mark once it is a card, else its first assignee. */}
+      <GitCell data-testid="git-issue-who" className="w-7.5">
+        {cardId !== undefined ? (
+          <Icon name="claude" size="sm" label="On the board" className="text-brand-claude" />
+        ) : assignee !== undefined ? (
+          <Avatar name={assignee} size="xs" label={`Assigned to ${assignee}`} />
+        ) : null}
       </GitCell>
-      <GitCell className="w-12 justify-end tabular-nums" data-testid="git-issue-comments">
+      <GitCell className="w-10 tabular-nums" data-testid="git-issue-comments">
         {issue.comments === undefined || issue.comments === 0 ? null : (
-          <span className="flex items-center gap-1" aria-label={`${issue.comments} ${issue.comments === 1 ? "comment" : "comments"}`}>
-            <Icon name="chat" size="sm" />
+          <span className="flex items-center gap-1.25" aria-label={`${issue.comments} ${issue.comments === 1 ? "comment" : "comments"}`}>
+            <Icon name="chatCircle" size="sm" />
             {issue.comments}
           </span>
         )}
       </GitCell>
-      <GitCell className="w-30 justify-end">
+      <GitCell className="w-24 justify-center">
         {cardId !== undefined ? (
-          <Button
+          <button
             type="button"
-            size="compact"
-            variant="quiet"
             data-testid="git-issue-on-board"
             onClick={() => openCardTarget(cardId, issue.projectId)}
+            className="inline-flex h-5 w-24 items-center justify-center gap-1 rounded-md bg-s3-fill px-1.75 text-ui-xs font-medium whitespace-nowrap text-s3-muted outline-none hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             <Icon name="board" size="sm" />
             On the board
-          </Button>
+          </button>
         ) : open ? (
-          <Button type="button" size="compact" variant="outline" data-testid="git-issue-add" aria-label="Add to board" disabled={busy} onClick={onAdd}>
-            {adding ? <Spinner className="size-icon-sm" /> : <Icon name="add" size="sm" />}
+          <Button type="button" size="compact" variant="outline" data-testid="git-issue-add" aria-label="Add to board" disabled={busy} onClick={onAdd} className="w-24 px-0">
+            {adding ? <Spinner className="size-icon-sm" /> : <Icon name="board" size="sm" className="text-s3-muted" />}
             Make a card
           </Button>
         ) : null}
       </GitCell>
+      <GitRowMenu label={`More for #${issue.number}`} data-testid="git-issue-menu">
+        <GitHubItems url={issue.url} />
+      </GitRowMenu>
     </div>
   );
 }

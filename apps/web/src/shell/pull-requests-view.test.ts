@@ -56,6 +56,9 @@ describe("Pull requests rows", () => {
   it("says the review", () => {
     expect(reviewLine(pr())).toEqual({ text: "Needs your review", loud: true });
     expect(reviewLine(pr({ reviewDecision: "" })).text).toBe("Needs your review");
+    // Git page: asked of others only, it does not ask the owner; asked of the owner, it does.
+    expect(reviewLine(pr({ reviewRequested: false }))).toEqual({ text: "Review requested", loud: false });
+    expect(reviewLine(pr({ reviewRequested: true }))).toEqual({ text: "Needs your review", loud: true });
     expect(reviewLine(pr({ isDraft: true })).text).toBe("Draft");
     expect(reviewLine(pr({ reviewDecision: "APPROVED" })).text).toBe("Approved");
     expect(reviewLine(pr({ reviewDecision: "CHANGES_REQUESTED" })).text).toBe("Changes requested");

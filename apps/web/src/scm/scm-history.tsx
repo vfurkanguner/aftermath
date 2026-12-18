@@ -1,40 +1,45 @@
-import { type ScmCommitDetail, type ScmLogRow, type ScmTarget } from "@aftermath/contracts";
+import { type ScmBranch, type ScmCommitDetail, type ScmLogRow, type ScmTarget } from "@aftermath/contracts";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Avatar } from "@/components/ui/avatar";
-import { Icon } from "@/components/ui/icon";
 import { ConfirmDialog } from "@/board/confirm-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/ui/empty-state";
-import { type Hue, HUES } from "@/components/ui/hue";
+import { Icon } from "@/components/ui/icon";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { call } from "@/data/connection";
 import { useNow } from "@/lib/use-now";
 import { type DiffStyle, FileDiffBody } from "@/review/file-diff";
-import { ChangeBadge } from "./git-file";
+import { ChangeLetter } from "./git-file";
 import { changeOfDiffStatus } from "./git-status";
-import { GitSearch } from "./git-ui";
+import { GitLabel, GitSearch, GitWho } from "./git-ui";
 import { matchesCommit } from "./git-view";
 import { agoText, errorText } from "./scm-view";
-import { HISTORY_ROW_H, LANE_W, LogPager, nodeX, refChips, segmentPaths } from "./scm-part2-view";
+import { HISTORY_ROW_H, LogPager, shownRefChips, splitMessage } from "./scm-part2-view";
 
 /*
- * Git panel part 2 §S7: the history with its graph. Pages of 100 commits (lanes laid out on the
- * server), one SVG per row in a virtual list; the next page loads as the list nears its end.
- * UI 11: lanes in the palette's hues, the author as the shared `Avatar`, chips tinted by kind of
- * ref. UI v3 (VSlackGitHistory, GitHub Desktop's layout): the list on the left, 48 px rows with
- * the subject over the author and time; the open commit on the right, its message, then its files
- * beside the chosen file's diff. The newest commit opens by itself. A filter narrows the loaded
- * commits by subject, author or sha (the graph hides while it does: its lanes need every row).
+ * Git panel part 2 §S7, UI v3 (VSlackGitHistory, GitHub Desktop's layout): the list on the left,
+ * 48 px rows with the subject over the author and time, the row's branches and tags as quiet mono
+ * labels and an arrow on commits not pushed yet; the open commit on the right, its message and
+ * who made it (co-authors from the trailers), then its files beside the chosen file's diff. The
+ * newest commit opens by itself. A filter narrows the loaded commits by subject, author or sha;
+ * the branch chip beside it reads one branch's history from the server. Pages of 100 commits, a
+ * virtual list; the next page loads as the list nears its end. The server still lays out the
+ * graph's lanes (`data-lane`); the design draws none.
  */
 
 const PAGE = 100;
-/** UI 11: a lane's colour is a hue of the UI 8 palette, in order (blue, teal, green, …), so it holds in every theme. */
-const color = (i: number) => `var(--hue-${HUES[i % HUES.length]}-fg)`;
-/** A ref chip's hue: the checked-out branch green, other branches violet, remote ones blue, tags amber. */
-const refHue = (c: { readonly head: boolean; readonly tag: boolean; readonly remote: boolean }): Hue =>
-  c.head ? "green" : c.tag ? "amber" : c.remote ? "blue" : "violet";
+/** The branch chip's "every branch" (no branch name has a `*`). */
+const ALL = "*";
+/** An agent's commit shows the agent's mark, not an initial (VSlackGitHistory). */
+const byAgent = (author: string) => /^claude( code)?$/i.test(author.trim());
 
 export function ScmHistory({
   projectId,
@@ -54,10 +59,14 @@ export function ScmHistory({
   const [reverting, setReverting] = useState<{ readonly sha: string; readonly subject: string } | null>(null);
   const [revertBusy, setRevertBusy] = useState(false);
   const [rows, setRows] = useState<ReadonlyArray<ScmLogRow>>([]);
+  const [remotes, setRemotes] = useState<ReadonlyArray<string> | undefined>(undefined);
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<ScmCommitDetail | null>(null);
   const [filter, setFilter] = useState("");
+  /** The branch chip: one branch's history, or null for every branch. */
+  const [branch, setBranch] = useState<string | null>(null);
+  const [branches, setBranches] = useState<ReadonlyArray<ScmBranch>>([]);
   const [file, setFile] = useState<string | null>(null);
   const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
   const scroller = useRef<HTMLDivElement>(null);
@@ -65,15 +74,17 @@ export function ScmHistory({
   const picked = useRef(false);
   /** The newest read asked for: an older answer (the newest commit's, after a click) is dropped. */
   const asked = useRef(0);
+  const project = target.kind === "project";
   // What the next request asks for; the pager drops answers to requests made before a reset.
-  const source = useRef({ projectId, target });
-  source.current = { projectId, target };
+  const source = useRef({ projectId, target, branch });
+  source.current = { projectId, target, branch };
   const [pager] = useState(
     () =>
       new LogPager<ScmLogRow>(
         async (skip) => {
-          const { projectId: p, target: t } = source.current;
-          const r = await call((c) => c.ScmLog({ projectId: p, target: t, skip, limit: PAGE }));
+          const { projectId: p, target: t, branch: b } = source.current;
+          const r = await call((c) => c.ScmLog({ projectId: p, target: t, skip, limit: PAGE, ...(b === null ? {} : { ref: b }) }));
+          if (r.ok && r.value.remotes !== undefined) setRemotes(r.value.remotes);
           return r.ok ? { ok: true, commits: r.value.commits, hasMore: r.value.hasMore } : { ok: false, error: errorText(r.error) };
         },
         (u) => {
@@ -96,10 +107,25 @@ export function ScmHistory({
     picked.current = false;
     asked.current += 1;
     void pager.reset();
-  }, [pager, projectId, target, nonce]);
+  }, [pager, projectId, target, nonce, branch]);
+
+  // The branch chip's list: the project's local branches (a card worktree has its own branch only).
+  useEffect(() => setBranch(null), [projectId, target]);
+  useEffect(() => {
+    if (!project) {
+      setBranches([]);
+      return;
+    }
+    let alive = true;
+    void call((c) => c.ScmBranches({ projectId })).then((r) => {
+      if (alive && r.ok) setBranches(r.value);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [projectId, project, nonce]);
 
   const shown = useMemo(() => (filter.trim() === "" ? rows : rows.filter((r) => matchesCommit(r, filter))), [rows, filter]);
-  const graph = filter.trim() === "";
 
   const virtualizer = useVirtualizer({
     count: shown.length,
@@ -132,18 +158,49 @@ export function ScmHistory({
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [newest, nothingOpen]);
 
-  const width = Math.max(1, ...rows.map((r) => r.width)) * LANE_W;
   // Ticks, so "2 min ago" stays true while the list sits idle.
   const now = useNow();
   const openFile = open?.files.find((f) => f.path === file) ?? open?.files[0] ?? null;
-  const [subject, ...body] = (open?.message ?? "").split("\n");
+  const message = splitMessage(open?.message ?? "");
   const additions = open?.files.reduce((n, f) => n + (f.additions ?? 0), 0) ?? 0;
   const deletions = open?.files.reduce((n, f) => n + (f.deletions ?? 0), 0) ?? 0;
 
   return (
     <div data-testid="scm-history" className="flex min-h-0 flex-1 gap-3 px-4 pt-3.5 pb-4">
       <div className="flex min-h-0 w-82.5 shrink-0 flex-col gap-1.5">
-        <GitSearch data-testid="scm-history-filter" value={filter} onChange={setFilter} placeholder="Filter commits" />
+        <div className="flex shrink-0 gap-1.5">
+          <GitSearch data-testid="scm-history-filter" value={filter} onChange={setFilter} placeholder="Filter commits" className="flex-1" />
+          {project ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="scm-history-branch"
+                  data-branch={branch ?? undefined}
+                  aria-label={branch === null ? "Every branch's commits" : `${branch}'s commits`}
+                  className="inline-flex h-8 max-w-36 shrink-0 items-center gap-1.5 rounded-lg bg-s3-fill px-2.5 text-ui-sm text-text outline-none hover:bg-s3-fill-2 focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  <Icon name="branch" size="sm" className="text-s3-muted" />
+                  <span className="min-w-0 truncate">{branch ?? "All"}</span>
+                  <Icon name="chevronDown" size="sm" className="text-s3-muted" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="max-h-80 min-w-52 overflow-auto">
+                <DropdownMenuRadioGroup value={branch ?? ALL} onValueChange={(v) => setBranch(v === ALL ? null : v)}>
+                  <DropdownMenuRadioItem value={ALL} data-testid="scm-history-branch-item" data-value="">
+                    All branches
+                  </DropdownMenuRadioItem>
+                  {branches.length > 0 ? <DropdownMenuSeparator /> : null}
+                  {branches.map((b) => (
+                    <DropdownMenuRadioItem key={b.name} value={b.name} data-testid="scm-history-branch-item" data-value={b.name}>
+                      <span className="min-w-0 truncate font-mono text-ui-sm">{b.name}</span>
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
+        </div>
         {error !== null ? (
           <p role="alert" className="px-2 py-2 text-ui-sm text-status-danger">
             {error}
@@ -157,6 +214,7 @@ export function ScmHistory({
             {items.map((v) => {
               const row = shown[v.index];
               if (row === undefined) return null;
+              const chips = shownRefChips(row.refs, remotes);
               return (
                 <button
                   key={row.sha}
@@ -164,36 +222,35 @@ export function ScmHistory({
                   data-testid="scm-log-row"
                   data-sha={row.sha}
                   data-lane={row.lane}
+                  data-unpushed={row.unpushed === true || undefined}
                   aria-current={open?.sha === row.sha || undefined}
                   onClick={() => void show(row.sha, true)}
                   className="absolute left-0 flex w-full items-center gap-2.5 rounded-lg px-2 text-left outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50 aria-[current=true]:bg-s3-fill-2"
                   style={{ top: v.start, height: HISTORY_ROW_H }}
                 >
-                  {graph ? (
-                    <svg width={width} height={HISTORY_ROW_H} className="shrink-0" aria-hidden>
-                      {segmentPaths(row.top, row.bottom, HISTORY_ROW_H).map((p, i) => (
-                        <path key={i} d={p.d} style={{ stroke: color(p.color) }} strokeWidth={1.5} fill="none" />
-                      ))}
-                      <circle cx={nodeX(row.lane)} cy={HISTORY_ROW_H / 2} r={row.parents.length > 1 ? 3 : 3.5} style={{ fill: color(row.color) }} stroke="var(--bg)" strokeWidth={1} />
-                    </svg>
-                  ) : null}
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="truncate text-ui-base text-text">{row.subject}</span>
                     <span className="flex min-w-0 items-center gap-1.25 text-ui-sm text-s3-muted">
-                      <Avatar name={row.author} size="xs" title={row.author} />
-                      <span className="truncate">{row.author}</span>
+                      <GitWho name={row.author} agent={byAgent(row.author)} />
                       <time dateTime={new Date(row.at).toISOString()} title={new Date(row.at).toLocaleString()} className="shrink-0 tabular-nums">
                         · {agoText(row.at, now)}
                       </time>
                     </span>
                   </span>
-                  {refChips(row.refs)
-                    .slice(0, 2)
-                    .map((c) => (
-                      <Badge key={c.name} data-testid="scm-log-ref" data-head={c.head || undefined} hue={refHue(c)} className="h-5 max-w-28 font-mono text-ui-xs">
-                        <span className="truncate">{c.name}</span>
-                      </Badge>
-                    ))}
+                  {chips.slice(0, 1).map((c) => (
+                    <GitLabel
+                      key={c.name}
+                      data-testid="scm-log-ref"
+                      data-head={c.head || undefined}
+                      data-tag={c.tag || undefined}
+                      data-remote={c.remote || undefined}
+                      title={chips.map((x) => x.name).join(", ")}
+                      className="max-w-28 font-mono"
+                    >
+                      <span className="truncate">{c.name}</span>
+                    </GitLabel>
+                  ))}
+                  {row.unpushed === true ? <Icon name="arrowUp" size="sm" label="Not pushed yet" data-testid="scm-log-unpushed" className="shrink-0 text-s3-muted" /> : null}
                 </button>
               );
             })}
@@ -202,9 +259,9 @@ export function ScmHistory({
       </div>
       {open !== null ? (
         <div data-testid="scm-commit-detail" data-sha={open.sha} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
-          <div className="flex shrink-0 flex-col gap-1.5 rounded-xl bg-surface px-4 py-3.5 shadow-hairline">
-            <span className="flex items-start gap-2">
-              <span className="min-w-0 flex-1 text-ui-lg font-bold text-text">{subject}</span>
+          <div className="flex shrink-0 flex-col gap-1.5 rounded-card bg-surface px-4 py-3.5 shadow-hairline">
+            <span className="flex items-center gap-2">
+              <span className="min-w-0 flex-1 text-ui-lg font-bold text-text">{message.subject}</span>
               {onRevert === undefined ? null : (
                 <Button
                   type="button"
@@ -216,29 +273,31 @@ export function ScmHistory({
                     revertDisabled ??
                     (open.parents.length > 1 ? "A merge commit can't be reverted here" : open.parents.length === 0 ? "The first commit can't be reverted" : "Undo this commit's changes in a new commit")
                   }
-                  onClick={() => setReverting({ sha: open.sha, subject: subject ?? "" })}
+                  onClick={() => setReverting({ sha: open.sha, subject: message.subject })}
                 >
                   <Icon name="undo" size="sm" />
                   Revert
                 </Button>
               )}
             </span>
-            {body.join("\n").trim() === "" ? null : (
-              <pre className="max-h-32 overflow-auto font-sans text-ui-sm break-words whitespace-pre-wrap text-s3-muted">{body.join("\n").trim()}</pre>
-            )}
-            <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-sm text-s3-muted">
-              <Avatar name={open.author} size="xs" />
-              <span>{open.author}</span>
+            {message.body === "" ? null : <p className="max-h-32 overflow-auto text-ui-sm break-words whitespace-pre-wrap text-s3-muted">{message.body}</p>}
+            <span data-testid="scm-commit-meta" className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-sm text-s3-muted">
+              <GitWho name={open.author} agent={byAgent(open.author)} />
+              {message.coAuthors.map((name) => (
+                <span key={name} className="flex min-w-0 items-center gap-1.5">
+                  <span>and</span>
+                  <GitWho name={name} agent={byAgent(name)} />
+                </span>
+              ))}
               <span aria-hidden="true">·</span>
-              <span className="font-mono" title={open.sha}>
+              <span className="font-mono" title={`${open.sha} · ${new Date(open.at).toLocaleString()}`}>
                 {open.sha.slice(0, 7)}
               </span>
-              <span aria-hidden="true">·</span>
-              <time dateTime={new Date(open.at).toISOString()}>{new Date(open.at).toLocaleString()}</time>
               <span aria-hidden="true">·</span>
               <span>
                 {open.files.length} {open.files.length === 1 ? "file" : "files"}
               </span>
+              <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
                 +{additions} −{deletions}
               </span>
@@ -256,14 +315,14 @@ export function ScmHistory({
                     className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-ui-sm text-text outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50 aria-[current=true]:bg-s3-fill-2"
                   >
                     <span className="min-w-0 flex-1 truncate">{f.path.split("/").at(-1)}</span>
-                    <ChangeBadge change={changeOfDiffStatus(f.status)} />
+                    <ChangeLetter change={changeOfDiffStatus(f.status)} />
                   </button>
                 </li>
               ))}
               {open.truncated ? <li className="px-2 py-2 text-ui-sm text-status-warning">More files changed than can be listed.</li> : null}
             </ul>
             {openFile !== null ? (
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-card bg-surface shadow-hairline">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-surface shadow-hairline">
                 <div className="flex h-10 shrink-0 items-center gap-2.5 border-b border-sidebar-line pr-2.5 pl-3.5">
                   <span className="min-w-0 flex-1 truncate font-mono text-ui-sm text-text" title={openFile.path}>
                     {openFile.path}

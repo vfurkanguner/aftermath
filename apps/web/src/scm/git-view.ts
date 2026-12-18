@@ -11,6 +11,16 @@ export const commitLabel = (staged: number, branch: string | null): string => {
   return branch === null ? what : `${what} to ${branch}`;
 };
 
+/** UI v3 commit box: the message as its summary line and its description (the blank line between dropped). */
+export const messageParts = (message: string): { readonly summary: string; readonly body: string } => {
+  const at = message.indexOf("\n");
+  if (at < 0) return { summary: message, body: "" };
+  return { summary: message.slice(0, at), body: message.slice(at + 1).replace(/^\n/, "") };
+};
+
+/** The summary and description back as one message (the description after a blank line). */
+export const joinMessage = (summary: string, body: string): string => (body === "" ? summary : `${summary}\n\n${body}`);
+
 /** Whether a commit matches the history filter (subject, author or the sha's start). */
 export const matchesCommit = (row: Pick<ScmLogRow, "subject" | "author" | "sha">, q: string): boolean => {
   const t = q.trim().toLowerCase();
@@ -34,9 +44,12 @@ export const newIssueUrl = (issueUrl: string | undefined): string | null => {
 export const labelsOf = (items: ReadonlyArray<Pick<ScmIssueListItem, "labels">>): string[] =>
   [...new Set(items.flatMap((i) => i.labels))].sort((a, b) => a.localeCompare(b));
 
-/** A worktree's path as the list shows it: under the main checkout, relative to it. */
+/** A path with the owner's home folder as `~` (`/Users/ana/x` → `~/x`). */
+export const homePath = (path: string): string => path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
+
+/** A worktree's path as the list shows it: under the main checkout, relative to it; else from `~`. */
 export const worktreeLabel = (path: string, main: string | null): string =>
-  main !== null && path !== main && path.startsWith(`${main}/`) ? path.slice(main.length + 1) : path;
+  main !== null && path !== main && path.startsWith(`${main}/`) ? path.slice(main.length + 1) : homePath(path);
 
 /** The footer Git's project: the stored pick while it still exists, else the first. */
 export const gitProjectOf = (projectIds: ReadonlyArray<string>, picked: string | null): string | null =>
@@ -57,6 +70,30 @@ export const diskSize = (bytes: number): string => {
 /** P8b: "3↑ 2↓" for an ahead/behind pair; null when there is none. */
 export const aheadBehindText = (ahead: number | null, behind: number | null): string | null =>
   ahead === null || behind === null ? null : `${ahead}↑ ${behind}↓`;
+
+/**
+ * P8b Branches: the one ahead/behind a row shows: against its upstream when it has one, else
+ * against the base branch; null when there is neither.
+ */
+export const branchTrack = (
+  b: Pick<ScmBranchDetail, "ahead" | "behind" | "aheadBase" | "behindBase" | "upstream">,
+): { readonly text: string; readonly against: "upstream" | "base" } | null => {
+  const up = b.upstream === null ? null : aheadBehindText(b.ahead, b.behind);
+  if (up !== null) return { text: up, against: "upstream" };
+  const base = aheadBehindText(b.aheadBase, b.behindBase);
+  return base === null ? null : { text: base, against: "base" };
+};
+
+/** Whether a branch is the base one (`main` against `origin/main` or `main`). */
+export const isBaseBranch = (b: Pick<ScmBranchDetail, "name" | "remote">, base: string | null): boolean =>
+  base !== null && (b.name === base || (!b.remote && base.slice(base.indexOf("/") + 1) === b.name));
+
+/** P8b Branches order: the base first, then the current one, then the newest (pure). */
+export const branchOrder = <B extends Pick<ScmBranchDetail, "name" | "remote" | "current" | "committedAt">>(list: ReadonlyArray<B>, base: string | null): B[] =>
+  [...list].sort(
+    (a, b) =>
+      Number(isBaseBranch(b, base)) - Number(isBaseBranch(a, base)) || Number(b.current) - Number(a.current) || b.committedAt - a.committedAt,
+  );
 
 /** The PR linked to a branch, by its head name (a remote branch by its name on the remote). */
 export type BranchPr = { readonly number: number; readonly url: string; readonly state: "open" | "merged" | "closed" };

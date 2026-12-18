@@ -325,7 +325,7 @@ test("UI v2 Pull requests: every git project's pull requests, newest first; a ca
         { number: 2, title: "Card", headRefName: "aftermath/t", updatedAt: "2026-12-13T00:00:00Z", state: "OPEN" },
       ];
       const bin = join(f.dir, "gh");
-      writeFileSync(bin, `#!/bin/sh\necho "$@" > ${join(f.dir, "gh-args")}\necho '${JSON.stringify(prs)}'\n`, { mode: 0o755 });
+      writeFileSync(bin, `#!/bin/sh\necho "$@" >> ${join(f.dir, "gh-args")}\necho '${JSON.stringify(prs)}'\n`, { mode: 0o755 });
       process.env.AFTERMATH_TEST_GH_BIN = bin;
       const result = yield* h.ScmPrList({ state: "open" });
       expect(readFileSync(join(f.dir, "gh-args"), "utf8")).toContain("pr list --author @me --state open");

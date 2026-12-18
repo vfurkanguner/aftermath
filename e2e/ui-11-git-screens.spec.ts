@@ -15,7 +15,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { git } from "./helpers/board";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { openScmFromSidebar } from "./helpers/scm";
@@ -56,46 +56,6 @@ function makeRepo(): string {
   return repo;
 }
 
-const contrast = (a: readonly number[], b: readonly number[]): number => {
-  const lum = (c: readonly number[]) => {
-    const [r, g, b2] = c.map((v) => {
-      const s = v / 255;
-      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b2!;
-  };
-  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
-  return (hi! + 0.05) / (lo! + 0.05);
-};
-
-/** Waits out the theme's colour transitions, then reads every badge's text and fill as RGB. */
-async function badgeColours(page: Page, scope: string): Promise<ReadonlyArray<{ id: string; fg: number[]; bg: number[] }>> {
-  await page.evaluate(async (sel) => {
-    for (const el of document.querySelectorAll(`${sel} [data-slot]`)) void getComputedStyle(el).color;
-    await Promise.all(
-      document
-        .getAnimations()
-        .filter((a) => Number.isFinite(Number(a.effect?.getComputedTiming().endTime ?? 0)))
-        .map((a) => a.finished.catch(() => undefined)),
-    );
-  }, scope);
-  return page.evaluate((sel) => {
-    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
-    ctx.canvas.width = 1;
-    ctx.canvas.height = 1;
-    const rgb = (color: string): number[] => {
-      ctx.clearRect(0, 0, 1, 1);
-      ctx.fillStyle = color;
-      ctx.fillRect(0, 0, 1, 1);
-      return [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)];
-    };
-    return [...document.querySelectorAll<HTMLElement>(`${sel} [data-slot="badge"][data-hue]`)].map((el) => {
-      const cs = getComputedStyle(el);
-      return { id: `${el.dataset.change ?? el.dataset.testid ?? "badge"}:${el.dataset.hue}`, fg: rgb(cs.color), bg: rgb(cs.backgroundColor) };
-    });
-  }, scope);
-}
-
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
   const last = tr.apps.at(-1);
@@ -121,70 +81,55 @@ test("ui11-source-control-rows-badges-folders-every-theme", async () => {
   writeFileSync(join(e.repo, "docs/notes.json"), "{}\n");
 
   const panel = await openScmFromSidebar(page, e.projectId, UI_MS);
-  const row = (group: string, path: string) => panel.locator(`[data-testid="scm-row"][data-group="${group}"][data-path="${path}"]`);
+  const row = (group: string, path: string) => panel.locator(`[data-testid="scm-row"][data-group~="${group}"][data-path="${path}"]`);
   await expect(row("untracked", "docs/guide.md")).toBeVisible({ timeout: UI_MS });
 
-  // Each change: its mark on its hue (UI v3: an icon, not a letter).
-  const expectBadge = async (group: string, path: string, change: string, icon: string, hue: string) => {
-    const badge = row(group, path).getByTestId("scm-row-status");
-    await expect(badge.locator('[data-slot="icon"]')).toHaveAttribute("data-icon", icon);
-    await expect(badge).toHaveAttribute("data-change", change);
-    await expect(badge).toHaveAttribute("data-hue", hue);
+  // UI v3 (GitSlack.dc.html): one flat list; each file its box (ticked: staged), its path with the
+  // folder dimmed, and its change as a muted letter.
+  const expectRow = async (group: string, path: string, change: string, letter: string, staged: string) => {
+    const status = row(group, path).getByTestId("scm-row-status");
+    await expect(status).toHaveAttribute("data-change", change);
+    await expect(status.locator('[aria-hidden="true"]')).toHaveText(letter);
+    await expect(row(group, path)).toHaveAttribute("data-staged", staged);
+    await expect(row(group, path).getByTestId("scm-row-stage")).toHaveAttribute("aria-checked", staged === "all" ? "true" : "false");
   };
-  await expectBadge("staged", "src/added.ts", "added", "add", "green");
-  await expectBadge("staged", "src/renamed.ts", "renamed", "arrowRight", "blue");
-  await expectBadge("changes", "src/app.ts", "modified", "dot", "amber");
-  await expectBadge("changes", "README.md", "deleted", "minus", "red");
-  await expectBadge("untracked", "docs/guide.md", "untracked", "fileAdd", "teal");
+  await expectRow("staged", "src/added.ts", "added", "A", "all");
+  await expectRow("staged", "src/renamed.ts", "renamed", "R", "all");
+  await expectRow("changes", "src/app.ts", "modified", "M", "none");
+  await expectRow("changes", "README.md", "deleted", "D", "none");
+  await expectRow("untracked", "docs/guide.md", "untracked", "A", "none");
+  await expect(panel.getByTestId("scm-row")).toHaveCount(6);
+  // The head line: some files picked (a dash), how many.
+  await expect(panel.getByTestId("scm-stage-all")).toHaveAttribute("aria-checked", "mixed");
+  await expect(panel.getByTestId("scm-picked")).toHaveText("2 selected");
+  // The folder before the name, dimmed.
+  await expect(row("untracked", "docs/guide.md").getByTestId("scm-row-open")).toHaveText("docs/guide.md");
 
-  // Each group: its kind's tinted icon, staged and unstaged in different hues.
-  await expect(panel.locator('[data-testid="scm-group-staged"] [data-slot="section-header"] [data-slot="tinted-icon"]')).toHaveAttribute("data-hue", "green");
-  await expect(panel.locator('[data-testid="scm-group-changes"] [data-slot="section-header"] [data-slot="tinted-icon"]')).toHaveAttribute("data-hue", "amber");
-  await expect(panel.locator('[data-testid="scm-group-untracked"] [data-slot="section-header"] [data-slot="tinted-icon"]')).toHaveAttribute("data-hue", "teal");
-
-  // Folders: a header with the count; root files have none.
-  const untrackedDir = panel.locator('[data-testid="scm-group-untracked"] [data-testid="git-dir"][data-dir="docs"]');
-  await expect(untrackedDir.getByTestId("git-dir-count")).toHaveText("2");
-  await expect(panel.locator('[data-testid="scm-group-staged"] [data-testid="git-dir"][data-dir="src"] [data-testid="git-dir-count"]')).toHaveText("2");
-  await expect(panel.locator('[data-testid="scm-group-changes"] [data-testid="git-dir"]')).toHaveCount(1);
-
-  // File types: a code file's icon is not a data file's.
-  await expect(row("changes", "src/app.ts").locator("[data-file-icon]")).toHaveAttribute("data-file-icon", "fileCode");
-  await expect(row("untracked", "docs/notes.json").locator("[data-file-icon]")).toHaveAttribute("data-file-icon", "fileData");
-
-  // Branch and ahead: tinted.
-  await expect(panel.getByTestId("scm-ahead")).toHaveAttribute("data-hue", "blue");
+  // Pull and Push carry plain counts.
   await expect(panel.getByTestId("scm-ahead")).toHaveText("1");
+  // Every tab names itself with an icon.
+  for (const t of ["changes", "history", "branches", "worktrees", "pr", "issues"]) await expect(panel.getByTestId(`scm-tab-${t}`).locator("[data-tab-icon]")).toHaveCount(1);
 
-  // The selected file's diff header: its icon, its side and its change.
-  await row("changes", "src/app.ts").locator("button").first().click();
+  // The selected file's diff header: its path; its side for screen readers.
+  await row("changes", "src/app.ts").getByTestId("scm-row-open").click();
   const diff = panel.getByTestId("scm-diff");
   await expect(diff).toHaveAttribute("data-path", "src/app.ts", { timeout: UI_MS });
-  await expect(diff.locator('[data-slot="badge"][data-change="modified"]')).toBeVisible();
   await expect(diff.getByTestId("scm-diff-side")).toHaveText("Working tree");
   await expect(diff.getByTestId("scm-hunk").first()).toBeVisible({ timeout: UI_MS });
 
-  // Every theme: each badge's letter readable on its tint; an audit screenshot.
-  const scope = `[data-testid="scm-panel"][data-project-id="${e.projectId}"]`;
+  // Every theme: an audit screenshot.
   for (const theme of DS_THEMES) {
     await applyTheme(page, theme);
-    const badges = await badgeColours(page, scope);
-    expect(badges.length, theme.id).toBeGreaterThanOrEqual(6);
-    for (const b of badges) expect(contrast(b.fg, b.bg), `${theme.id} ${b.id}`).toBeGreaterThanOrEqual(4.5);
     await screenshot(page, "ui11-source-control-rows-badges-folders-every-theme", `changes-${theme.id}`);
   }
 
-  // History: lanes in palette hues, the checked-out branch's chip green.
+  // History (UI v3): no lane; the checked-out branch's chip first and marked.
   await panel.getByTestId("scm-tab-history").click();
   const log = panel.getByTestId("scm-log-row");
   await expect(log.first()).toContainText("readme", { timeout: UI_MS });
-  await expect(log.first().locator('[data-testid="scm-log-ref"][data-head="true"]')).toHaveAttribute("data-hue", "green");
-  const laneFill = await log.first().locator("circle").evaluate((c) => (c as SVGCircleElement).style.fill);
-  expect(laneFill).toMatch(/^var\(--hue-[a-z]+-fg\)$/);
+  await expect(log.first().locator('[data-testid="scm-log-ref"]').first()).toHaveAttribute("data-head", "true");
   for (const theme of DS_THEMES) {
     await applyTheme(page, theme);
-    const badges = await badgeColours(page, scope);
-    for (const b of badges) expect(contrast(b.fg, b.bg), `${theme.id} history ${b.id}`).toBeGreaterThanOrEqual(4.5);
     await screenshot(page, "ui11-source-control-rows-badges-folders-every-theme", `history-${theme.id}`);
   }
 

@@ -113,6 +113,10 @@ export const ScmBranchDetail = Schema.Struct({
   committedAt: Schema.Number,
   /** A card's branch (`aftermath/…`): checked out by its card's worktree, never here. */
   card: Schema.Boolean,
+  /** A local branch checked out in a worktree: that worktree's path (absent: checked out nowhere). */
+  worktreePath: Schema.optionalKey(Schema.String),
+  /** With `worktreePath`: the worktree is the repository's main checkout. */
+  mainCheckout: Schema.optionalKey(Schema.Boolean),
 });
 export type ScmBranchDetail = typeof ScmBranchDetail.Type;
 /** Ahead/behind against the base is counted for at most this many branches (newest first). */
@@ -272,6 +276,15 @@ export const ScmPrListItem = Schema.Struct({
   byAgent: Schema.Boolean,
   /** UI v3: the author's login ("" when gh gives none; absent from a server that does not read it). */
   author: Schema.optionalKey(Schema.String),
+  /** Git page: how many comments it has (absent from a server or gh that does not say). */
+  comments: Schema.optionalKey(NonNegativeInt),
+  /** Git page: who reviewed it or was asked to, logins (a team by its name); absent when unknown. */
+  reviewers: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * Git page: a review of it is asked of the owner ("Needs your review"); false when it is asked of
+   * others only; absent when gh could not say (an open pull request then reads as asking the owner).
+   */
+  reviewRequested: Schema.optionalKey(Schema.Boolean),
 });
 export type ScmPrListItem = typeof ScmPrListItem.Type;
 
@@ -337,6 +350,8 @@ export const ScmWorktree = Schema.Struct({
   prunable: Schema.Boolean,
   /** Uncommitted changes (tracked or untracked); only when asked for (`dirty: true`), and absent when unreadable. */
   dirty: Schema.optionalKey(Schema.Boolean),
+  /** With `dirty`: how many files have uncommitted changes. */
+  changed: Schema.optionalKey(NonNegativeInt),
   /** Aftermath's worktree of a card or a worktree chat (null: not one of Aftermath's). */
   origin: Schema.NullOr(Schema.Literals(WORKTREE_ORIGINS)),
   cardId: Schema.NullOr(Schema.String),
@@ -386,6 +401,8 @@ export const ScmLogRow = Schema.Struct({
   top: Schema.Array(ScmLaneSegment),
   bottom: Schema.Array(ScmLaneSegment),
   width: NonNegativeInt,
+  /** UI v3 History: a commit of HEAD that no remote-tracking branch holds yet (absent: pushed, or no remote). */
+  unpushed: Schema.optionalKey(Schema.Boolean),
 });
 export type ScmLogRow = typeof ScmLogRow.Type;
 
@@ -547,8 +564,10 @@ export const ScmRpcs = RpcGroup.make(
   }),
   /** S7: a page of history (topo order) with its graph lanes. */
   Rpc.make("ScmLog", {
-    payload: { ...Base, skip: NonNegativeInt, limit: NonNegativeInt },
-    success: Schema.Struct({ commits: Schema.Array(ScmLogRow), hasMore: Schema.Boolean }),
+    /** `ref`: one branch's commits (UI v3 History's branch filter); absent: every branch. */
+    payload: { ...Base, skip: NonNegativeInt, limit: NonNegativeInt, ref: Schema.optionalKey(Schema.String) },
+    /** `remotes`: the repository's remote names, so a ref chip can tell `origin/x` from a local `team/x`. */
+    success: Schema.Struct({ commits: Schema.Array(ScmLogRow), hasMore: Schema.Boolean, remotes: Schema.optionalKey(Schema.Array(Schema.String)) }),
     error: Errors,
   }),
   Rpc.make("ScmCommitDetail", { payload: { ...Base, sha: Schema.String }, success: ScmCommitDetail, error: Errors }),

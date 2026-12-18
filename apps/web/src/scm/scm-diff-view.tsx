@@ -55,8 +55,9 @@ export function ScmDiffView({
       {selectable ? (
         // UI 11: the lines bar and each hunk on even 28 px rows, 12 px from the edges, actions at the end.
         <div className="flex flex-col gap-1 border-b border-sidebar-line px-3 py-2">
+          {/* Shown once lines are picked (drag across the diff); the hunks' own actions are below. */}
+          {pickedCount > 0 && picked !== null ? (
           <div data-testid="scm-lines-bar" className="flex h-7 items-center gap-1 text-ui-sm text-text-muted">
-            {pickedCount > 0 && picked !== null ? (
               <>
                 <span data-testid="scm-lines-count" className="mr-auto">
                   {linesLabel(picked)} selected
@@ -82,13 +83,8 @@ export function ScmDiffView({
                   Clear
                 </Button>
               </>
-            ) : (
-              <span className="flex items-center gap-1.5">
-                <Icon name="tip" size="sm" />
-                Drag across lines in the diff to pick them.
-              </span>
-            )}
           </div>
+          ) : null}
           {parsed.hunks.map((h, i) => (
             <div key={`${h.oldStart}:${h.newStart}`} data-testid="scm-hunk" data-index={i} className="flex h-7 items-center gap-2 text-ui-sm">
               <span

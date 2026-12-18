@@ -47,6 +47,7 @@ import { CellTowerIcon } from "@phosphor-icons/react/CellTower";
 import { ChartBarIcon } from "@phosphor-icons/react/ChartBar";
 import { ChatCenteredTextIcon } from "@phosphor-icons/react/ChatCenteredText";
 import { ChatIcon } from "@phosphor-icons/react/Chat";
+import { ChatCircleIcon } from "@phosphor-icons/react/ChatCircle";
 import { CheckIcon } from "@phosphor-icons/react/Check";
 import { CheckCircleIcon } from "@phosphor-icons/react/CheckCircle";
 import { CircleIcon } from "@phosphor-icons/react/Circle";
@@ -107,6 +108,7 @@ import { ImageIcon } from "@phosphor-icons/react/Image";
 import { ImageSquareIcon } from "@phosphor-icons/react/ImageSquare";
 import { InfoIcon } from "@phosphor-icons/react/Info";
 import { KanbanIcon } from "@phosphor-icons/react/Kanban";
+import { TreeStructureIcon } from "@phosphor-icons/react/TreeStructure";
 import { EnvelopeSimpleIcon } from "@phosphor-icons/react/EnvelopeSimple";
 import { KeyIcon } from "@phosphor-icons/react/Key";
 import { KeyboardIcon } from "@phosphor-icons/react/Keyboard";
@@ -191,6 +193,10 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   card: CardsIcon,
   terminal: TerminalWindowIcon,
   chat: ChatIcon,
+  // A comment count (UI v3 Git page: `ph-chat-circle`).
+  chatCircle: ChatCircleIcon,
+  worktrees: TreeStructureIcon,
+  issue: CircleDashedIcon,
   settings: GearIcon,
   usage: ChartBarIcon,
   scheduled: CalendarDotsIcon,

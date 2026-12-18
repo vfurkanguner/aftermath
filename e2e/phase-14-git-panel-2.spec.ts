@@ -67,7 +67,7 @@ async function openPanel(page: Page, projectId: string) {
 }
 
 const row = (page: Page, group: string, path: string) =>
-  page.locator(`[data-testid="scm-row"][data-group="${group}"][data-path="${path}"]`);
+  page.locator(`[data-testid="scm-row"][data-group~="${group}"][data-path="${path}"]`);
 const idle = (page: Page) => expect(page.getByTestId("scm-panel")).not.toHaveAttribute("data-busy", /.+/, { timeout: UI_MS });
 
 test("git-panel-2-hunk-stage-and-draft", async () => {
@@ -79,7 +79,7 @@ test("git-panel-2-hunk-stage-and-draft", async () => {
   writeFileSync(join(e.repo, "src/app.ts"), `${edited.join("\n")}\n`);
   const page = e.page;
   await openPanel(page, e.projectId);
-  await row(page, "changes", "src/app.ts").locator("button").first().click();
+  await row(page, "changes", "src/app.ts").getByTestId("scm-row-open").click();
   await expect(page.getByTestId("scm-hunk")).toHaveCount(2, { timeout: UI_MS });
 
   // Stage only the first hunk.
@@ -94,7 +94,9 @@ test("git-panel-2-hunk-stage-and-draft", async () => {
   // ✨ fills the box from the staged diff; nothing is committed.
   await expect(page.getByTestId("scm-message")).toHaveValue("");
   await page.getByTestId("scm-draft").click();
-  await expect(page.getByTestId("scm-message")).toHaveValue(/^Update src\/app\.ts\n\nDrafted by the scripted agent \(haiku\)\.$/, { timeout: UI_MS });
+  // UI v3: the summary line and the description under it.
+  await expect(page.getByTestId("scm-message")).toHaveValue("Update src/app.ts", { timeout: UI_MS });
+  await expect(page.getByTestId("scm-message-body")).toHaveValue("Drafted by the scripted agent (haiku).");
   expect(git(e.repo, "rev-parse", "HEAD")).toBe(head);
   await page.getByTestId("scm-commit").click();
   await expect(page.getByTestId("scm-notice")).toContainText("Committed", { timeout: UI_MS });
@@ -154,7 +156,7 @@ test("git-panel-2-conflict-take-theirs", async () => {
   const page = e.page;
   await openPanel(page, e.projectId);
   await expect(page.getByTestId("scm-conflict-banner")).toContainText("Merge branch 'theirs'", { timeout: UI_MS });
-  await row(page, "conflicts", "src/app.ts").locator("button").first().click();
+  await row(page, "conflicts", "src/app.ts").getByTestId("scm-row-open").click();
   const editor = page.getByTestId("scm-conflict-editor");
   await expect(editor).toBeVisible({ timeout: UI_MS });
   await expect(editor.getByTestId("scm-conflict-region")).toHaveCount(1);
@@ -195,7 +197,7 @@ test("git-panel-2-conflict-undo-reopens-the-conflict", async () => {
   const e = await setupP13(tr, ENV, conflictedMergeRepo);
   const page = e.page;
   await openPanel(page, e.projectId);
-  await row(page, "conflicts", "src/app.ts").locator("button").first().click();
+  await row(page, "conflicts", "src/app.ts").getByTestId("scm-row-open").click();
   const editor = page.getByTestId("scm-conflict-editor");
   await expect(editor).toBeVisible({ timeout: UI_MS });
   await editor.getByTestId("scm-conflict-theirs").click();
@@ -234,7 +236,7 @@ test("git-panel-2-rebase-conflict-names-its-sides", async () => {
   });
   const page = e.page;
   await openPanel(page, e.projectId);
-  await row(page, "conflicts", "src/app.ts").locator("button").first().click();
+  await row(page, "conflicts", "src/app.ts").getByTestId("scm-row-open").click();
   const editor = page.getByTestId("scm-conflict-editor");
   await expect(editor).toBeVisible({ timeout: UI_MS });
   await expect(editor.getByTestId("scm-conflict-ours")).toHaveText("Keep upstream");
@@ -375,20 +377,10 @@ esac
   // in every theme.
   await expectCssInEveryTheme(page, [[rows.first().getByTestId("pull-requests-checks").locator(".."), "width", "170px"]]);
   await expect(rows.nth(1).getByTestId("pull-requests-review")).toHaveText("Needs your review");
-  await expect(rows.nth(1)).toHaveAttribute("href", "https://github.com/o/r/pull/1");
-  await expect(screen.getByTestId("pull-requests-summary")).toContainText("1 needs your review");
+  await expect(rows.nth(1).getByTestId("pull-requests-link")).toHaveAttribute("href", "https://github.com/o/r/pull/1");
+  await expect(screen.getByTestId("pull-requests-summary")).toContainText("1 waits for your review");
   await expect(screen.getByTestId("pull-requests-summary")).toContainText("1 has failing checks");
   await expect(screen.getByTestId("pull-requests-open")).toHaveText("Open · 2");
-
-  // Design sync 2026-12-14: Refresh reads the list again and says when it last did.
-  const refresh = screen.getByTestId("pull-requests-refresh");
-  await expect(refresh).toHaveAttribute("aria-label", "Refresh, updated just now");
-  const reads = () => readFileSync(seen, "utf8").split("\n").filter((l) => l.includes("--state open")).length;
-  const before = reads();
-  await refresh.click();
-  await expect.poll(reads, { timeout: UI_MS }).toBeGreaterThan(before);
-  await expect(refresh).not.toHaveAttribute("data-refreshing", "true", { timeout: UI_MS });
-  await expect(rows).toHaveCount(2);
 
   // Filter: Approved keeps #2 and counts one filter; a filter nothing passes says so and clears.
   const filter = screen.getByTestId("pull-requests-filter");
@@ -410,17 +402,15 @@ esac
   await expect(rows).toHaveCount(2);
   await expect(screen.getByTestId("pull-requests-filter-count")).toHaveCount(0);
 
-  // Sort: Newest is by when it was opened (#1 is newer, though #2 was updated last); Oldest reverses it.
-  const sort = screen.getByTestId("pull-requests-sort");
-  await expect(sort).toContainText("Recently updated");
-  await sort.click();
+  // Sort (in the Filter menu, GitSlack.dc.html has no Sort button): Newest is by when it was opened
+  // (#1 is newer, though #2 was updated last); Oldest reverses it.
+  await expect(filter).toHaveAttribute("data-sort", "updated");
+  await filter.click();
   await page.locator('[data-testid="pull-requests-sort-item"][data-value="newest"]').click();
-  await expect(sort).toContainText("Newest");
+  await expect(filter).toHaveAttribute("data-sort", "newest");
   await expect(rows.first()).toHaveAttribute("data-number", "1");
-  await sort.click();
   await page.locator('[data-testid="pull-requests-sort-item"][data-value="oldest"]').click();
   await expect(rows.first()).toHaveAttribute("data-number", "2");
-  await filter.click();
   // Opened by: You (neither branch is a card's) keeps both.
   await page.locator('[data-testid="pull-requests-filter-opener"][data-value="you"]').click();
   await page.keyboard.press("Escape");
@@ -432,9 +422,8 @@ esac
   expect(await storedView()).toEqual({ [e.projectId]: { sort: "oldest", filter: { review: [], checks: [], opener: "you" } } });
   await expect(page.getByTestId("git-repo")).toBeVisible();
   // Put it back to the default: nothing stays stored.
-  await sort.click();
-  await page.locator('[data-testid="pull-requests-sort-item"][data-value="updated"]').click();
   await filter.click();
+  await page.locator('[data-testid="pull-requests-sort-item"][data-value="updated"]').click();
   await page.locator('[data-testid="pull-requests-filter-opener"][data-value="anyone"]').click();
   await page.keyboard.press("Escape");
   await expect(page.evaluate(() => window.localStorage.getItem("aftermath.pullRequests.view"))).resolves.toBe("{}");

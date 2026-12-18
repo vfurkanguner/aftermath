@@ -69,7 +69,7 @@ async function openPanel(page: Page, projectId: string) {
 }
 
 const row = (page: Page, group: string, path: string) =>
-  page.locator(`[data-testid="scm-row"][data-group="${group}"][data-path="${path}"]`);
+  page.locator(`[data-testid="scm-row"][data-group~="${group}"][data-path="${path}"]`);
 
 /** Waits for the panel to finish its write. */
 const idle = (page: Page) => expect(page.getByTestId("scm-panel")).not.toHaveAttribute("data-busy", /.+/, { timeout: UI_MS });
@@ -87,7 +87,7 @@ test("git-panel-stage-commit-undo", async () => {
   await expect(page.getByTestId("scm-header")).toHaveText("main → origin/main");
 
   // The selected file's diff (worktree side).
-  await row(page, "changes", "src/app.ts").locator("button").first().click();
+  await row(page, "changes", "src/app.ts").getByTestId("scm-row-open").click();
   await expect(page.getByTestId("scm-diff")).toHaveAttribute("data-path", "src/app.ts", { timeout: UI_MS });
 
   // Commit is disabled until something is staged.
@@ -126,7 +126,8 @@ test("git-panel-discard-and-undo", async () => {
   await openPanel(page, e.projectId);
   await expect(row(page, "untracked", "scratch.txt")).toBeVisible({ timeout: UI_MS });
 
-  await page.getByTestId("scm-group-changes").getByTestId("scm-group-discard").click();
+  // Discard every change from the list's "…" (the untracked file is a change too, so only app.ts here).
+  await row(page, "changes", "src/app.ts").getByTestId("scm-row-discard").click();
   await expect(page.getByTestId("scm-discard-confirm")).toBeVisible();
   await page.getByTestId("scm-discard-confirm").getByRole("button", { name: "Discard" }).click();
   await idle(page);
@@ -165,7 +166,8 @@ test("git-panel-branch-publish-push", async () => {
 
   writeFileSync(join(e.repo, "feature.txt"), "f\n");
   await expect(row(page, "untracked", "feature.txt")).toBeVisible({ timeout: UI_MS });
-  await page.getByTestId("scm-group-untracked").getByTestId("scm-group-stage").click();
+  // The list's head box stages every file.
+  await page.getByTestId("scm-stage-all").click();
   await expect(row(page, "staged", "feature.txt")).toBeVisible({ timeout: UI_MS });
   await page.getByTestId("scm-message").fill("Add feature");
   await page.getByTestId("scm-message").press("Meta+Enter");

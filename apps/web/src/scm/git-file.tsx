@@ -72,3 +72,22 @@ export function DirHeader({ dir, count, className }: { readonly dir: string; rea
     </li>
   );
 }
+
+/** A file's change as one muted letter in a small pill (M, A, D, R…), its word for screen readers (GitSlack.dc.html). */
+export function ChangeLetter({ change, className, ...props }: Omit<React.ComponentProps<"span">, "children"> & { readonly change: FileChange }) {
+  const look = CHANGE_LOOK[change];
+  // The design draws a new untracked file as "A": it is added once its box is ticked.
+  const letter = change === "untracked" ? "A" : look.letter;
+  return (
+    <span
+      data-testid="scm-change-letter"
+      data-change={change}
+      title={look.label}
+      className={cn("inline-flex size-4.5 shrink-0 items-center justify-center rounded-sm bg-s3-fill font-mono text-ui-xs text-s3-muted", className)}
+      {...props}
+    >
+      <span aria-hidden="true">{letter}</span>
+      <span className="sr-only">{look.label}</span>
+    </span>
+  );
+}

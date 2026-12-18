@@ -8,16 +8,20 @@ import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmente
 import { call } from "@/data/connection";
 import { useNow } from "@/lib/use-now";
 import { GitBar, GitCell, GitLabel, GitList, GitNote, GitRow, GitRowText, GitSearch } from "./git-ui";
-import { aheadBehindText, type BranchPr, prHeadOf, prsByBranch } from "./git-view";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { copyText, GitRowMenu } from "./git-row-menu";
+import { aheadBehindText, type BranchPr, branchOrder, branchTrack, homePath, prHeadOf, prsByBranch } from "./git-view";
 import { agoText, errorText } from "./scm-view";
 
 /*
  * UI v3 Git page, Branches (VSlackGitBranches): the checkout's local or remote branches
  * (`ScmBranchDetails`), the current one first and labelled; each with its tip commit (subject,
  * author, when), ahead/behind against its upstream and against the base branch, and its pull
- * request (from `ScmPrList`, open then merged). Checkout on the other local branches; Pull or Push
- * on the current one when it is behind or ahead. A filter and New branch (created and checked out,
- * as the header's branch menu does).
+ * request (from `ScmPrList`, open then merged). The base branch first, then the current one. One
+ * ahead/behind column (against the upstream, else the base). Pull (behind) or Push / Publish on the
+ * current branch, Checkout on the others (off, with why, for a branch checked out in another
+ * worktree or a card's), and a "…" menu. A filter and New branch (created and checked out, as the
+ * header's branch menu does).
  */
 
 type Side = "local" | "remote";
@@ -31,6 +35,7 @@ export function GitBranches({
   onSwitch,
   onPull,
   onPush,
+  onCounts,
 }: {
   readonly projectId: string;
   /** The local branches (`ScmBranches`), for New branch's "made" check. */
@@ -42,6 +47,8 @@ export function GitBranches({
   readonly onSwitch: (branch: string, create: boolean) => void;
   readonly onPull: () => void;
   readonly onPush: () => void;
+  /** The local and remote counts once read (the page's tab count is the local one). */
+  readonly onCounts?: (counts: { readonly local: number; readonly remote: number }) => void;
 }) {
   const [filter, setFilter] = useState("");
   const [side, setSide] = useState<Side>("local");
@@ -81,10 +88,13 @@ export function GitBranches({
   const all = details?.branches ?? [];
   const local = all.filter((b) => !b.remote);
   const remote = all.filter((b) => b.remote);
+  useEffect(() => {
+    if (details !== null) onCounts?.({ local: local.length, remote: remote.length });
+  }, [details, local.length, remote.length, onCounts]);
   const q = filter.trim().toLowerCase();
   const shown = (side === "local" ? local : remote)
-    .filter((b) => q === "" || b.name.toLowerCase().includes(q) || b.subject.toLowerCase().includes(q))
-    .sort((a, b) => Number(b.current) - Number(a.current) || b.committedAt - a.committedAt);
+    .filter((b) => q === "" || b.name.toLowerCase().includes(q) || b.subject.toLowerCase().includes(q));
+  const ordered = branchOrder(shown, details?.base ?? null);
   const trimmed = name.trim();
   const create = () => {
     if (busy || trimmed === "") return;
@@ -134,7 +144,7 @@ export function GitBranches({
             </Button>
           </>
         ) : (
-          <Button type="button" size="compact" variant="outline" data-testid="git-branch-add" disabled={busy} onClick={() => setCreating(true)}>
+          <Button type="button" size="compact" variant="outline" data-testid="git-branch-add" disabled={busy} onClick={() => setCreating(true)} className="h-7 px-3 font-semibold">
             <Icon name="add" size="sm" />
             New branch
           </Button>
@@ -151,7 +161,7 @@ export function GitBranches({
         <GitNote>{q !== "" ? "No branch matches the filter." : side === "remote" ? "No remote branches. Fetch to read them." : "No branches yet."}</GitNote>
       ) : (
         <GitList className="min-h-0 overflow-auto">
-          {shown.map((b) => (
+          {ordered.map((b) => (
             <BranchRow
               key={b.name}
               branch={b}
@@ -191,18 +201,30 @@ function BranchRow({
   readonly onPull: () => void;
   readonly onPush: () => void;
 }) {
-  const upstream = aheadBehindText(b.ahead, b.behind);
-  const vsBase = aheadBehindText(b.aheadBase, b.behindBase);
+  const track = branchTrack(b);
   const baseName = base?.replace(/^[^/]+\//, "") ?? null;
+  const vsBase = aheadBehindText(b.aheadBase, b.behindBase);
+  const elsewhere = !b.current && b.worktreePath !== undefined;
+  const publish = !b.remote && b.upstream === null;
+  const pull = b.current && (b.behind ?? 0) > 0;
+  const canPush = b.current && (publish || b.upstreamGone || (b.ahead ?? 0) > 0);
+  // Why Checkout cannot run here (git keeps a branch in one worktree; a card's branch is its card's).
+  const noCheckout = elsewhere ? `Checked out in ${b.mainCheckout === true ? "the main checkout" : homePath(b.worktreePath ?? "")}` : b.card ? "Card branches belong to their cards" : null;
   return (
-    <GitRow data-testid="git-branch-row" data-branch={b.name} data-current={b.current || undefined} data-remote={b.remote || undefined}>
+    <GitRow
+      data-testid="git-branch-row"
+      data-branch={b.name}
+      data-current={b.current || undefined}
+      data-remote={b.remote || undefined}
+      className="min-h-14"
+    >
       <Icon name="branch" className="text-s3-muted" />
       <GitRowText
         title={
           <>
             <span className="truncate font-mono text-ui-base font-medium">{b.name}</span>
-            {b.current ? <GitLabel className="text-text">Current</GitLabel> : null}
-            {!b.remote && b.upstream === null ? <GitLabel>Not published</GitLabel> : null}
+            {b.current ? <GitLabel className="text-text">Current</GitLabel> : b.mainCheckout === true ? <GitLabel className="text-text">Main checkout</GitLabel> : elsewhere ? <GitLabel>Worktree</GitLabel> : null}
+            {publish ? <GitLabel>Not published</GitLabel> : null}
             {b.upstreamGone ? <GitLabel className="text-status-warning">Upstream gone</GitLabel> : null}
           </>
         }
@@ -214,42 +236,103 @@ function BranchRow({
           </>
         }
       />
-      <GitCell className="w-20 justify-end font-mono tabular-nums" data-testid="git-branch-upstream" title={b.upstream === null ? undefined : `Against ${b.upstream}`}>
-        {upstream ?? ""}
-      </GitCell>
       <GitCell
-        className="w-28 justify-end font-mono tabular-nums"
-        data-testid="git-branch-base"
-        title={base === null || vsBase === null ? undefined : `Against ${base}`}
+        className="w-17.5 font-mono tabular-nums"
+        data-testid="git-branch-track"
+        data-against={track?.against}
+        aria-hidden="true"
+        title={track === null ? undefined : track.against === "upstream" ? `Against ${b.upstream ?? "its upstream"}` : `Against ${base ?? "the base"}`}
       >
-        {vsBase === null || baseName === null ? "" : `${vsBase} ${baseName}`}
+        {track?.text ?? ""}
       </GitCell>
-      <GitCell className="w-18 justify-end" data-testid="git-branch-pr">
+      {/* Both counts for screen readers (the column above shows one). */}
+      <span className="sr-only" data-testid="git-branch-upstream">
+        {b.upstream === null ? "" : (aheadBehindText(b.ahead, b.behind) ?? "")}
+      </span>
+      <span className="sr-only" data-testid="git-branch-base">
+        {baseName === null || vsBase === null ? "" : `${vsBase} ${baseName}`}
+      </span>
+      <GitCell className="w-20" data-testid="git-branch-pr">
         {pr === undefined ? null : pr === null ? (
           <span>No PR</span>
         ) : (
-          <a href={pr.url} target="_blank" rel="noreferrer" className="font-mono text-text hover:underline" data-state={pr.state}>
-            {pr.state === "merged" ? "Merged" : `#${pr.number}`}
+          <a
+            href={pr.url}
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center gap-1.25 hover:text-text hover:underline"
+            data-state={pr.state}
+          >
+            <Icon name={pr.state === "merged" ? "merge" : "pullRequest"} size="sm" />
+            <span className={pr.state === "merged" ? undefined : "font-mono"}>{pr.state === "merged" ? "Merged" : `#${pr.number}`}</span>
           </a>
         )}
       </GitCell>
-      <GitCell className="w-24 justify-end">
-        {b.remote || b.card ? null : b.current ? (
-          (b.behind ?? 0) > 0 ? (
-            <Button type="button" size="compact" variant="outline" data-testid="git-branch-pull" disabled={busy} onClick={onPull}>
+      <span className="flex w-21 shrink-0 justify-end">
+        {b.remote ? null : b.current ? (
+          pull ? (
+            <Button type="button" size="compact" variant="outline" data-testid="git-branch-pull" disabled={busy} onClick={onPull} className="h-7 px-3 font-semibold">
               Pull
             </Button>
-          ) : (b.ahead ?? 0) > 0 ? (
-            <Button type="button" size="compact" variant="outline" data-testid="git-branch-push" disabled={busy} onClick={onPush}>
-              Push
+          ) : (
+            <Button
+              type="button"
+              size="compact"
+              variant="outline"
+              data-testid="git-branch-push"
+              disabled={busy || !canPush}
+              title={canPush ? undefined : "Nothing to push"}
+              onClick={onPush}
+              className="h-7 px-3 font-semibold"
+            >
+              {publish ? "Publish" : "Push"}
             </Button>
-          ) : null
+          )
         ) : (
-          <Button type="button" size="compact" variant="outline" data-testid="git-branch-checkout" disabled={busy} onClick={() => onSwitch(b.name, false)}>
+          <Button
+            type="button"
+            size="compact"
+            variant="outline"
+            data-testid="git-branch-checkout"
+            disabled={busy || noCheckout !== null}
+            title={noCheckout ?? undefined}
+            onClick={() => onSwitch(b.name, false)}
+            className="h-7 px-3 font-semibold"
+          >
             Checkout
           </Button>
         )}
-      </GitCell>
+      </span>
+      <GitRowMenu label={`More for ${b.name}`} data-testid="git-branch-more">
+        {!b.remote && !b.current ? (
+          <DropdownMenuItem disabled={busy || noCheckout !== null} onSelect={() => onSwitch(b.name, false)}>
+            <Icon name="branch" size="sm" />
+            Checkout
+          </DropdownMenuItem>
+        ) : null}
+        {b.current ? (
+          <>
+            <DropdownMenuItem disabled={busy || b.upstream === null} onSelect={onPull}>
+              <Icon name="pull" size="sm" />
+              Pull
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={busy || !canPush} onSelect={onPush}>
+              <Icon name={publish ? "publish" : "push"} size="sm" />
+              {publish ? "Publish" : "Push"}
+            </DropdownMenuItem>
+          </>
+        ) : null}
+        {pr === undefined || pr === null ? null : (
+          <DropdownMenuItem onSelect={() => window.open(pr.url, "_blank", "noreferrer")}>
+            <Icon name="external" size="sm" />
+            Open pull request
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem onSelect={() => copyText(b.name)}>
+          <Icon name="copy" size="sm" />
+          Copy branch name
+        </DropdownMenuItem>
+      </GitRowMenu>
     </GitRow>
   );
 }

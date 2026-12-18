@@ -59,27 +59,28 @@ test("git-developer-dir-stage-and-unstage-one-hunk", async () => {
   const panel = await openScmFromSidebar(page, e.projectId, UI_MS);
 
   // The modified file, its working-tree diff with two hunks.
-  const changed = panel.locator('[data-testid="scm-row"][data-group="changes"][data-path="f.txt"]');
+  const changed = panel.locator('[data-testid="scm-row"][data-group~="changes"][data-path="f.txt"]');
   await expect(changed).toBeVisible({ timeout: UI_MS });
-  // The row's own button (its hover actions come after it).
-  await changed.locator("button").first().click();
+  // The row's path (its box stages it).
+  await changed.getByTestId("scm-row-open").click();
   const diff = panel.locator('[data-testid="scm-diff"][data-path="f.txt"]');
   await expect(diff).toBeVisible({ timeout: UI_MS });
   await expect(diff.getByTestId("scm-hunk")).toHaveCount(2, { timeout: UI_MS });
   await expect(diff.getByTestId("scm-hunk-stage")).toHaveCount(2);
   await screenshot(page, "git-developer-dir-stage-and-unstage-one-hunk", "two-hunks");
 
-  // Stage the first hunk only: the file is both staged and changed.
+  // Stage the first hunk only: the file is both staged and changed (one row, its box a dash).
   await diff.locator('[data-testid="scm-hunk"][data-index="0"]').getByTestId("scm-hunk-stage").click();
-  const staged = panel.locator('[data-testid="scm-row"][data-group="staged"][data-path="f.txt"]');
+  const staged = panel.locator('[data-testid="scm-row"][data-group~="staged"][data-path="f.txt"]');
   await expect(staged).toBeVisible({ timeout: UI_MS });
   await expect(changed).toBeVisible({ timeout: UI_MS });
+  await expect(changed).toHaveAttribute("data-staged", "some");
   const index = text(BASE.map((l, i) => (i === 1 ? "line 2 (first change)" : l)));
   await expect.poll(() => git(e.repo, "show", ":f.txt") + "\n", { timeout: UI_MS }).toBe(index);
   expect(readFileSync(join(e.repo, "f.txt"), "utf8")).toBe(text(EDITED));
 
   // From the staged side, unstage that hunk: nothing staged, the worktree untouched.
-  await staged.locator("button").first().click();
+  await panel.getByTestId("scm-diff-sides").getByRole("radio", { name: "Staged", exact: true }).click();
   await expect(diff.getByTestId("scm-hunk")).toHaveCount(1, { timeout: UI_MS });
   await diff.getByTestId("scm-hunk-unstage").click();
   await expect(staged).toHaveCount(0, { timeout: UI_MS });

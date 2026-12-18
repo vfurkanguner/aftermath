@@ -526,13 +526,15 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             dbBoundary("ScmPrCreate"),
           ),
 
-        ScmLog: ({ projectId, target, skip, limit }) =>
+        ScmLog: ({ projectId, target, skip, limit, ref }) =>
           Effect.gen(function* () {
             const r = yield* repoFor(projectId, target);
             const page = Math.min(Math.max(limit, 1), SCM_LOG_PAGE_MAX);
             const want = Math.min(skip + page + 1, SCM_LOG_MAX);
             if (skip >= SCM_LOG_MAX) return { commits: [], hasMore: false };
-            const entries = yield* Scm.logEntries(r.repo, want);
+            const entries = yield* Scm.logEntries(r.repo, want, ref);
+            const remotes = yield* Scm.remoteNames(r.repo);
+            const unpushed = yield* Scm.unpushedShas(r.repo, SCM_LOG_MAX);
             // Lanes from the first commit, so this page joins the ones above it.
             const lanes = layoutLanes(entries);
             const commits = entries.slice(skip, skip + page).map((e, i) => {
@@ -544,9 +546,10 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
                 top: row?.top ?? [],
                 bottom: row?.bottom ?? [],
                 width: row?.width ?? 1,
+                ...(unpushed.has(e.sha) ? { unpushed: true } : {}),
               };
             });
-            return { commits, hasMore: entries.length > skip + page };
+            return { commits, hasMore: entries.length > skip + page, remotes };
           }).pipe(dbBoundary("ScmLog")),
 
         ScmCommitDetail: ({ projectId, target, sha }) =>

@@ -337,7 +337,7 @@ test("git-sync-source-control-fetch-now-undo-and-stale-base", async () => {
   await panel.getByTestId("scm-fetch").click();
   await expect(note).toHaveText("2 behind — local changes", { timeout: SYNC_MS });
   await expect(header).toHaveText("main → origin/main ↓2", { timeout: SYNC_MS });
-  await expect(panel.locator('[data-testid="scm-row"][data-group="changes"][data-path="src/app.ts"]')).toBeVisible({ timeout: SYNC_MS });
+  await expect(panel.locator('[data-testid="scm-row"][data-group~="changes"][data-path="src/app.ts"]')).toBeVisible({ timeout: SYNC_MS });
   await showProjectInSidebar(page, e.projectId);
   await expect(projectGitLine(page, e.projectId)).toHaveAttribute("data-dirty", "true", { timeout: SYNC_MS });
   expect(git(e.repo, "rev-parse", "HEAD")).toBe(before);

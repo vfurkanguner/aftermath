@@ -176,6 +176,26 @@ test("S7: log pages in topo order with lanes; commit detail diffs against the fi
   expect(root.parents).toEqual([]);
   expect(root.files.map((f) => [f.path, f.status])).toEqual([["a.txt", "added"]]);
   expect(await refusal(Scm.commitDetail(repo, "not a sha"))).toContain("Not a commit");
+
+  // UI v3 History's branch chip: one branch's commits; an unknown name or an option is refused.
+  expect((await run(Scm.logEntries(repo, 50, "side"))).map((e) => e.subject)).toEqual(["side work", "init"]);
+  expect(await refusal(Scm.logEntries(repo, 50, "nope"))).toContain("no branch nope");
+  expect(await refusal(Scm.logEntries(repo, 50, "--all"))).toContain("Not a branch");
+  // The merge, the side work and the main work are on no remote-tracking branch yet.
+  expect((await run(Scm.unpushedShas(repo, 50))).size).toBe(3);
+});
+
+test("UI v3 History: commits no remote-tracking branch holds read as not pushed", async () => {
+  const { path, repo } = project();
+  writeFileSync(join(path, "n.txt"), "new\n");
+  git(path, "add", "n.txt");
+  git(path, "commit", "-q", "-m", "local only");
+  const head = git(path, "rev-parse", "HEAD").trim();
+  expect([...(await run(Scm.unpushedShas(repo, 50)))]).toEqual([head]);
+  expect(await run(Scm.remoteNames(repo))).toEqual(["origin"]);
+  // No remote at all: nothing could be pushed anywhere, so no arrow.
+  git(path, "remote", "remove", "origin");
+  expect((await run(Scm.unpushedShas(repo, 50))).size).toBe(0);
 });
 
 const conflicted = () => {
@@ -412,10 +432,17 @@ test("UI v2 Pull requests: gh pr list per project, a hint when gh cannot answer"
         createdAt: pr.createdAt,
         byAgent: true,
         author: "ana",
+        // The stand-in answers the `review-requested:@me` search with it too: asked of the owner.
+        reviewRequested: true,
       },
     ],
   });
   expect(readFileSync(seen, "utf8")).toContain("pr list --author @me --state open --limit 50 --json");
+  expect(readFileSync(seen, "utf8")).toContain("pr list --search review-requested:@me --state open");
+  // Asked of others only: "Review requested", not "Needs your review".
+  fakeGh(`echo "$@" >> ${seen}; case "$*" in *review-requested*) echo '[]' ;; *) echo '${JSON.stringify([pr])}' ;; esac`);
+  const others = await run(Pr.prList(repo, { id: "p1", name: "aftermath" }, "open", new Set(), "anyone"));
+  expect("items" in others ? others.items.map((i) => i.reviewRequested) : others).toEqual([false]);
   // UI v3: everyone's pull requests leave the author out.
   await run(Pr.prList(repo, { id: "p1", name: "aftermath" }, "merged", new Set(), "anyone"));
   expect(readFileSync(seen, "utf8")).toContain("pr list --state merged --limit 50 --json");
@@ -444,6 +471,15 @@ test("gh pr list: the checks rollup and the agent's branches", () => {
   const [one] = parsePrList('[{"number":2,"headRefName":"me/x","additions":-1,"createdAt":"2026-12-01T00:00:00Z"}]', { id: "p", name: "n" }, new Set(["other"]));
   expect(one).toMatchObject({ number: 2, head: "me/x", byAgent: false, additions: 0, checks: "none", isDraft: false, createdAt: "2026-12-01T00:00:00Z" });
   expect(parsePrList("{}", { id: "p", name: "n" }, new Set())).toEqual([]);
+  // Git page: the comment count (gh's list, or the jq's number) and the reviewers, reviewed first, once each.
+  const [two] = parsePrList(
+    '[{"number":3,"comments":2,"latestReviews":[{"author":{"login":"ana"}}],"reviewRequests":[{"login":"bo"},{"login":"ana"},{"name":"core"}]}]',
+    { id: "p", name: "n" },
+    new Set(),
+  );
+  expect(two).toMatchObject({ comments: 2, reviewers: ["ana", "bo", "core"] });
+  expect(one).not.toHaveProperty("comments");
+  expect(one).not.toHaveProperty("reviewers");
 });
 
 test("gh output parsers", () => {

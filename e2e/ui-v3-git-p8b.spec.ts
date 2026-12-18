@@ -137,6 +137,11 @@ esac
   await expect(feat.getByTestId("git-branch-upstream")).toHaveText("1↑ 0↓");
   await expect(feat.getByTestId("git-branch-base")).toHaveText("2↑ 0↓ main");
   await expect(feat.getByTestId("git-branch-pr")).toHaveText("#412", { timeout: UI_MS });
+  // One column shows: against the upstream when there is one.
+  await expect(feat.getByTestId("git-branch-track")).toHaveText("1↑ 0↓");
+  await expect(feat.getByTestId("git-branch-track")).toHaveAttribute("data-against", "upstream");
+  // The base branch is listed first (here also the current one).
+  await expect(branches.getByTestId("git-branch-row").first()).toHaveAttribute("data-branch", "main");
   const main = branches.locator('[data-testid="git-branch-row"][data-branch="main"]');
   await expect(main).toHaveAttribute("data-current", "true");
   await expect(main.getByTestId("git-branch-upstream")).toHaveText("1↑ 0↓");
@@ -147,6 +152,7 @@ esac
   const remoteFeat = branches.locator('[data-testid="git-branch-row"][data-branch="origin/feat"]');
   await expect(remoteFeat).toHaveAttribute("data-remote", "true");
   await expect(remoteFeat.getByTestId("git-branch-base")).toHaveText("1↑ 0↓ main");
+  await expect(remoteFeat.getByTestId("git-branch-track")).toHaveAttribute("data-against", "base");
   await expect(remoteFeat.getByTestId("git-branch-pr")).toHaveText("#412");
   await expect(branches.locator('[data-testid="git-branch-row"][data-branch="origin/HEAD"]')).toHaveCount(0);
   await screenshot(page, "ui-v3-git-p8b", "branches");

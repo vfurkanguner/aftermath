@@ -17,6 +17,8 @@ import {
   prStateText,
   prStateTone,
   refChips,
+  shownRefChips,
+  splitMessage,
   resolveSegments,
   segmentPaths,
 } from "./scm-part2-view";
@@ -204,5 +206,30 @@ describe("graph rows", () => {
       { name: "origin/main", head: false, tag: false, remote: true },
       { name: "v1", head: false, tag: true, remote: false },
     ]);
+  });
+  it("tells a local branch with a slash from a remote one by the repository's remotes", () => {
+    expect(refChips("team/x, origin/team/x", ["origin"]).map((c) => [c.name, c.remote])).toEqual([
+      ["team/x", false],
+      ["origin/team/x", true],
+    ]);
+  });
+});
+
+describe("shownRefChips", () => {
+  it("drops a remote ref when its local branch is on the row, keeps a lone one, puts HEAD first", () => {
+    expect(shownRefChips("origin/main, HEAD -> main, tag: v1", ["origin"]).map((c) => c.name)).toEqual(["main", "v1"]);
+    expect(shownRefChips("origin/feat", ["origin"]).map((c) => c.name)).toEqual(["origin/feat"]);
+    expect(shownRefChips("team/x, origin/team/x", ["origin"]).map((c) => c.name)).toEqual(["team/x"]);
+  });
+});
+
+describe("splitMessage", () => {
+  it("keeps the subject, drops Co-authored-by trailers from the body and names the co-authors", () => {
+    expect(splitMessage("Lane drags\n\nPass keepFilter.\n\nCo-authored-by: Furkan <f@x>\nco-authored-by: Furkan <f@x>")).toEqual({
+      subject: "Lane drags",
+      body: "Pass keepFilter.",
+      coAuthors: ["Furkan"],
+    });
+    expect(splitMessage("one line")).toEqual({ subject: "one line", body: "", coAuthors: [] });
   });
 });

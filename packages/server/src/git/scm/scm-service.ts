@@ -854,15 +854,28 @@ export type LogEntry = {
   readonly subject: string;
 };
 
-/** The first `count` commits in topo order (every branch and remote on the project checkout). */
-export const logEntries = (repo: ScmRepo, count: number): Effect.Effect<LogEntry[], ScmRefused> =>
+/** A branch name the History filter may name (`main`, `origin/main`); never an option or a range. */
+const LOG_REF = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/+-]{1,255}$/;
+
+/**
+ * The first `count` commits in topo order (every branch and remote on the project checkout), or
+ * those of one branch (`ref`: a local branch, else a remote one; an unknown name is refused).
+ */
+export const logEntries = (repo: ScmRepo, count: number, ref?: string): Effect.Effect<LogEntry[], ScmRefused> =>
   Effect.gen(function* () {
     const head = yield* readValue(repo, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
     if (head === "") return [];
-    const refs = repo.isProject ? ["--exclude=aftermath/*", "--branches", "--exclude=*/aftermath/*", "--remotes"] : [];
+    let tips = ["HEAD", ...(repo.isProject ? ["--exclude=aftermath/*", "--branches", "--exclude=*/aftermath/*", "--remotes"] : [])];
+    if (ref !== undefined) {
+      if (!LOG_REF.test(ref)) return yield* Effect.fail(refused("not-allowed", "Not a branch"));
+      const local = yield* readValue(repo, ["rev-parse", "--verify", "-q", `refs/heads/${ref}^{commit}`]);
+      const full = local !== "" ? `refs/heads/${ref}` : (yield* readValue(repo, ["rev-parse", "--verify", "-q", `refs/remotes/${ref}^{commit}`])) !== "" ? `refs/remotes/${ref}` : null;
+      if (full === null) return yield* Effect.fail(refused("changed", `There is no branch ${ref} here`));
+      tips = [full];
+    }
     const out = yield* read(
       repo,
-      ["log", "--topo-order", "-z", `--max-count=${count}`, `--format=%H${FIELD}%P${FIELD}%an${FIELD}%at${FIELD}%D${FIELD}%s`, "HEAD", ...refs, "--"],
+      ["log", "--topo-order", "-z", `--max-count=${count}`, `--format=%H${FIELD}%P${FIELD}%an${FIELD}%at${FIELD}%D${FIELD}%s`, ...tips, "--"],
       { maxBuffer: STATUS_MAX_BUFFER },
     ).pipe(Effect.mapError(toRefused(repo, "git log failed")));
     return out
@@ -872,6 +885,24 @@ export const logEntries = (repo: ScmRepo, count: number): Effect.Effect<LogEntry
         const [sha = "", parents = "", author = "", at = "0", refsText = "", subject = ""] = r.replace(/^\n/, "").split(FIELD);
         return { sha, parents: parents === "" ? [] : parents.split(" "), author, at: Number(at) * 1000, refs: refsText, subject };
       });
+  });
+
+/** The repository's remote names (`origin`), so a ref like `origin/main` reads as a remote one. */
+export const remoteNames = (repo: ScmRepo): Effect.Effect<string[], ScmRefused> =>
+  readValue(repo, ["remote"]).pipe(Effect.map((s) => s.split("\n").map((l) => l.trim()).filter((l) => l !== "")));
+
+/**
+ * History's "not pushed" arrow: commits of HEAD that no remote-tracking branch holds (at most
+ * `max`). None when the repository has no remotes (nothing could be pushed anywhere to compare).
+ */
+export const unpushedShas = (repo: ScmRepo, max: number): Effect.Effect<ReadonlySet<string>, ScmRefused> =>
+  Effect.gen(function* () {
+    const remotes = yield* remoteNames(repo);
+    if (remotes.length === 0) return new Set<string>();
+    const head = yield* readValue(repo, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+    if (head === "") return new Set<string>();
+    const out = yield* readValue(repo, ["rev-list", `--max-count=${max}`, "HEAD", "--not", "--remotes"]);
+    return new Set(out.split("\n").filter((l) => l !== ""));
   });
 
 /** S7: a commit's message, parents and files against its first parent (the empty tree for a root). */

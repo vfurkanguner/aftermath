@@ -339,7 +339,11 @@ export const segmentPaths = (
 export const nodeX = x;
 
 /** `%D` → chips: "HEAD -> main, origin/main, tag: v1" → ["main", "origin/main", "v1"] with HEAD marked. */
-export const refChips = (refs: string): ReadonlyArray<{ readonly name: string; readonly head: boolean; readonly tag: boolean; readonly remote: boolean }> =>
+export const refChips = (
+  refs: string,
+  /** The repository's remotes: `origin/x` is remote, a local `team/x` is not. Absent: any `a/b` reads as remote. */
+  remotes?: ReadonlyArray<string>,
+): ReadonlyArray<{ readonly name: string; readonly head: boolean; readonly tag: boolean; readonly remote: boolean }> =>
   refs
     .split(",")
     .map((r) => r.trim())
@@ -347,5 +351,36 @@ export const refChips = (refs: string): ReadonlyArray<{ readonly name: string; r
     .map((r) => {
       const head = r.startsWith("HEAD -> ");
       const name = head ? r.slice("HEAD -> ".length) : r.startsWith("tag: ") ? r.slice(5) : r;
-      return { name, head, tag: r.startsWith("tag: "), remote: !head && name.includes("/") && !r.startsWith("tag: ") };
+      const tag = r.startsWith("tag: ");
+      const slash = name.indexOf("/");
+      const remote =
+        !head && !tag && slash > 0 && (remotes === undefined ? true : remotes.includes(name.slice(0, slash)));
+      return { name, head, tag, remote };
     });
+
+/**
+ * UI v3 History: the chips a row shows (VSlackGitHistory): local branches and tags, the checked-out
+ * branch first; remote-tracking refs only when no local branch of that name is on the row.
+ */
+export const shownRefChips = (refs: string, remotes?: ReadonlyArray<string>) => {
+  const chips = refChips(refs, remotes);
+  const local = new Set(chips.filter((c) => !c.remote).map((c) => c.name));
+  return chips
+    .filter((c) => !c.remote || !local.has(c.name.slice(c.name.indexOf("/") + 1)))
+    .toSorted((a, b) => Number(b.head) - Number(a.head));
+};
+
+const COAUTHOR = /^co-authored-by:\s*(.+?)\s*(<[^>]*>)?\s*$/i;
+
+/** UI v3 History: a commit message's subject, its body without `Co-authored-by` trailers, and the co-authors' names (pure). */
+export const splitMessage = (message: string): { readonly subject: string; readonly body: string; readonly coAuthors: ReadonlyArray<string> } => {
+  const [subject = "", ...rest] = message.split("\n");
+  const coAuthors: string[] = [];
+  const kept = rest.filter((l) => {
+    const m = COAUTHOR.exec(l.trim());
+    if (m === null) return true;
+    if (m[1] !== undefined && !coAuthors.includes(m[1])) coAuthors.push(m[1]);
+    return false;
+  });
+  return { subject, body: kept.join("\n").trim(), coAuthors };
+};
