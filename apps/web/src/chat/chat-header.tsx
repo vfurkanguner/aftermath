@@ -234,6 +234,7 @@ export const ChatHeader = memo(function ChatHeader({
   projectName,
   review,
   usage,
+  details = null,
 }: {
   projectId: string;
   threadId: string | null;
@@ -244,6 +245,8 @@ export const ChatHeader = memo(function ChatHeader({
   review: ReviewToggle | null;
   /** The thread's usage totals; absent on a draft or a thread without usage. */
   usage: UsageTotals | undefined;
+  /** UI v3 P8d: the details panel's state and toggle; absent on a draft. */
+  details?: ReviewToggle | null;
 }) {
   // The thread's status is the refresh key: the branch re-reads when each turn ends.
   const meta = useThreadMeta(threadId);
@@ -352,6 +355,23 @@ export const ChatHeader = memo(function ChatHeader({
       ) : null}
       {/* Thread move: its progress (the composer's machine picker starts it). */}
       {meta !== undefined && meta.parentThreadId === null ? <MoveStatus thread={meta} /> : null}
+      {/* UI v3 (ChatSlack): the info button last, opening the chat's details. */}
+      {details !== null && threadId !== null ? (
+        <button
+          type="button"
+          data-testid="chat-details-toggle"
+          aria-label="Chat details"
+          aria-pressed={details.open}
+          title="Chat details"
+          onClick={details.onToggle}
+          className={cn(
+            "flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-s3-fill hover:text-text",
+            details.open && "bg-s3-fill-2 text-text",
+          )}
+        >
+          <Icon name="info" size="sm" aria-hidden="true" />
+        </button>
+      ) : null}
     </header>
   );
 });

@@ -16,8 +16,11 @@ import {
   CHECKS_PENDING_EXIT,
   checksFrom,
   ISSUE_LIST_FIELDS,
+  ISSUE_LIST_JQ,
+  ISSUE_VIEW_FIELDS,
   isNoPr,
   parseIssueList,
+  parseIssueView,
   parsePrList,
   parsePrView,
   PR_CHECK_FIELDS,
@@ -143,11 +146,21 @@ export const issueList = (
 ): Effect.Effect<{ readonly items: readonly ScmIssueListItem[] } | { readonly hint: string }> =>
   Effect.gen(function* () {
     const whose = filter === "assigned" ? ["--assignee", "@me"] : filter === "created" ? ["--author", "@me"] : [];
-    const r = yield* runGh(repo.dir, ["issue", "list", ...whose, "--state", state, "--limit", String(SCM_ISSUE_LIST_LIMIT), "--json", ISSUE_LIST_FIELDS]);
+    const r = yield* runGh(repo.dir, ["issue", "list", ...whose, "--state", state, "--limit", String(SCM_ISSUE_LIST_LIMIT), "--json", ISSUE_LIST_FIELDS, "--jq", ISSUE_LIST_JQ]);
     if (!r.ok) return { hint: unavailable(r).hint };
     return yield* Effect.try({ try: () => ({ items: parseIssueList(r.stdout, project) }), catch: () => null }).pipe(
       Effect.catch(() => Effect.succeed({ hint: "gh answered something unreadable" })),
     );
+  });
+
+/** P8b "Add to board": one issue of the project's repository (`gh issue view`), for its card. */
+export const issueView = (repo: ScmRepo, number: number) =>
+  Effect.gen(function* () {
+    const r = yield* runGh(repo.dir, ["issue", "view", String(number), "--json", ISSUE_VIEW_FIELDS]);
+    if (!r.ok) return yield* Effect.fail(refused("gh", unavailable(r).hint));
+    const issue = yield* Effect.try({ try: () => parseIssueView(r.stdout), catch: () => null }).pipe(Effect.catch(() => Effect.succeed(null)));
+    if (issue === null) return yield* Effect.fail(refused("gh", "gh answered something unreadable"));
+    return issue;
   });
 
 const readable = (branch: string) => {

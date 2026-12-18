@@ -27,9 +27,10 @@ export type DictationPhase = "idle" | "starting" | "listening" | "downloading" |
 
 /**
  * `dictate`: the text goes into the composer. `command`: the utterance is a voice command
- * (`command-runner.ts`), from its own key; plain dictation never runs a command.
+ * (`command-runner.ts`), from its own key; plain dictation never runs a command. `voice`: one
+ * utterance of voice mode (`voice-mode.ts`), which sends it once the speaker falls silent.
  */
-export type DictationPurpose = "dictate" | "command";
+export type DictationPurpose = "dictate" | "command" | "voice";
 
 export interface DictationView {
   readonly phase: DictationPhase;
@@ -71,6 +72,11 @@ const IDLE: DictationView = {
 };
 /** A dictation left running this long stops by itself (a forgotten toggle must not listen all day). */
 const MAX_DICTATION_MS = 5 * 60_000;
+/**
+ * Voice mode: the silence after speech that ends an utterance (shorter than dictation's auto-send:
+ * nothing is shown to read first, the reply is the feedback).
+ */
+export const VOICE_SILENCE_MS = 1_500;
 /** A command is a few words: listening for one stops after this. */
 const MAX_COMMAND_MS = 15_000;
 /** The recogniser's cap on contextual strings (the desktop's too). */
@@ -176,6 +182,18 @@ export const setDictationSink = (fn: (panelId: string, text: string, submit: boo
 /** Puts dictated `text` into the composer of `panelId` (a command that was none falls back here). */
 export const insertDictated = (panelId: string, text: string): void => sink?.(panelId, text, false);
 
+/** Sends `text` from the composer of `panelId` as Enter does (voice mode's utterance). */
+export const sendDictated = (panelId: string, text: string): void => sink?.(panelId, text, true);
+
+/**
+ * Where a voice-mode utterance goes once it ends (`voice-mode.ts` registers itself): its text, ""
+ * when nothing was heard, with the recogniser's error if it had one.
+ */
+let voiceHandler: ((text: string, error: string | null) => void) | null = null;
+export const setVoiceHandler = (fn: (text: string, error: string | null) => void): void => {
+  voiceHandler = fn;
+};
+
 /** Where a command utterance goes (`command-runner.ts` registers itself, so no import cycle). */
 let commandHandler: ((utterance: string, panelId: string | null) => void) | null = null;
 export const setCommandHandler = (fn: (utterance: string, panelId: string | null) => void): void => {
@@ -228,6 +246,11 @@ const stopClocks = (s: Session): void => {
  * composer holds, as Enter would).
  */
 const deliver = (s: Session, text: string): void => {
+  if (s.purpose === "voice") {
+    const clean = text.trim() !== "" ? text.trim() : s.shown;
+    voiceHandler?.(clean, s.error);
+    return;
+  }
   if (s.purpose === "command") {
     const clean = text.trim();
     if (clean !== "") commandHandler?.(clean, s.panelId);
@@ -259,7 +282,7 @@ const onText = (s: Session, settled: string, volatile: string): void => {
 /** Every `TICK_MS` while listening: the silence's countdown, and the send when it runs out. */
 const onTick = (s: Session): void => {
   if (session !== s || view.phase === "finishing") return;
-  const delay = autoSendDelay(getDictationPrefs().autoSendMs, s.purpose, view.mode);
+  const delay = s.purpose === "voice" ? VOICE_SILENCE_MS : autoSendDelay(getDictationPrefs().autoSendMs, s.purpose, view.mode);
   const status = endpointStatus(s.endpointer, Date.now(), delay);
   if (status.kind === "due") {
     s.send = "auto";
@@ -336,8 +359,9 @@ export const startDictation = async (
   const readiness = await api.prepare().catch(() => ({ ok: false as const, reason: "helper-failed" as const }));
   if (session !== s || s.cancelled) return;
   if (!readiness.ok) {
-    end(s);
+    // The error first: whoever hears the end (voice mode) finds it in the view.
     showError(panelId, messageFor(readiness.reason), purpose);
+    end(s);
     return;
   }
   // Let go before anything was ready (a quick tap of a held key during the first prompt): nothing to do.
@@ -362,9 +386,9 @@ export const startDictation = async (
     s.recorder = readiness.fakeMicrophone === true ? startFakeRecorder(onChunk, onLevel) : await startRecorder(onChunk, onLevel);
   } catch (error) {
     api.cancel(s.id);
-    end(s);
     const kind = error instanceof MicrophoneError ? error.kind : "failed";
     showError(panelId, DICTATION_MESSAGES[kind === "denied" ? "mic-denied" : kind === "missing" ? "mic-missing" : "mic-failed"], purpose);
+    end(s);
     return;
   }
   if (session !== s || s.cancelled) {
@@ -379,7 +403,7 @@ export const startDictation = async (
     return;
   }
   s.limit = setTimeout(() => stopDictation(), purpose === "command" ? MAX_COMMAND_MS : MAX_DICTATION_MS);
-  if (purpose === "dictate") s.tick = setInterval(() => onTick(s), TICK_MS);
+  if (purpose === "dictate" || purpose === "voice") s.tick = setInterval(() => onTick(s), TICK_MS);
   if (view.phase === "starting") set({ phase: "listening" });
   if (s.stopWanted) stopDictation();
 };
@@ -463,7 +487,8 @@ export const toggleDictation = (panelId: string): void => {
 /** The window lost focus: a key's release would never arrive, so a live dictation stops now. */
 export const stopOnBlur = (): void => {
   const s = session;
-  if (s === null) return;
+  // Voice mode ends itself on blur (`voice-mode.ts`): nothing it heard is sent.
+  if (s === null || s.purpose === "voice") return;
   // Not while the microphone opens: the system's microphone prompt takes the focus then.
   if (s.recorder !== null) {
     stopDictation();
