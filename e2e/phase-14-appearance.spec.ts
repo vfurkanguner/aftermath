@@ -168,12 +168,14 @@ test("appearance-themes", async () => {
 });
 
 /*
- * Settings → Appearance → Font / Code font: every offered face is installed (it draws text at a
- * different width from the system font, so the stack does not just fall back), a choice applies
- * at once to the body and to `font-mono`, and it holds across a relaunch.
+ * Settings → Appearance → Font / Code font: the defaults are the bundled Inter and JetBrains Mono
+ * (UI v3), every offered face is installed (it draws text at a different width from the system
+ * font, so the stack does not just fall back), a choice applies at once to the body and to
+ * `font-mono`, and it holds across a relaunch.
  */
-const UI_FONT_IDS = ["system", "rounded", "avenir", "helvetica", "serif"] as const;
-const CODE_FONT_IDS = ["menlo", "monaco", "andale", "courier"] as const;
+const UI_FONT_IDS = ["inter", "system", "rounded", "avenir", "helvetica", "serif"] as const;
+const CODE_FONT_IDS = ["jetbrains", "menlo", "monaco", "andale", "courier"] as const;
+const SYSTEM_STACK = `-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif`;
 const SAMPLE = "Aftermath renders this sample line 0123456789";
 /** A matcher for a stack's leading family, as `getComputedStyle` prints it. */
 const firstFamily = (stack: string): RegExp =>
@@ -191,9 +193,11 @@ test("appearance-fonts", async () => {
   /** The width the sample takes in `family` (a CSS font-family list), measured on a canvas. */
   const widthIn = (family: string) =>
     page.evaluate(
-      ([f, s]) => {
+      async ([f, s]) => {
         const ctx = document.createElement("canvas").getContext("2d")!;
         ctx.font = `20px ${f}`;
+        // A canvas draws a bundled face only once it is loaded.
+        await document.fonts.load(ctx.font, s);
         return ctx.measureText(s).width;
       },
       [family, SAMPLE] as const,
@@ -202,7 +206,9 @@ test("appearance-fonts", async () => {
   await openSettings(page, "appearance");
   const section = page.getByTestId("settings-appearance");
   await expect(section).toBeVisible({ timeout: UI_MS });
-  expect(await page.evaluate(() => document.documentElement.dataset.fontUi)).toBe("system");
+  expect(await page.evaluate(() => document.documentElement.dataset.fontUi)).toBe("inter");
+  expect(await page.evaluate(() => document.documentElement.dataset.fontCode)).toBe("jetbrains");
+  expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/^Inter,/);
   // UI v2 audit detail pass (SettingsModal.dc.html): the font selects are 30 high, padded 10, 12 px.
   await expectCssInEveryTheme(
     page,
@@ -215,8 +221,11 @@ test("appearance-fonts", async () => {
       ] as const;
     }),
   );
-  const systemWidth = await widthIn(await rootVar("--font-ui"));
-  const widths: Record<string, number> = { system: systemWidth };
+  const systemWidth = await widthIn(SYSTEM_STACK);
+  const interWidth = await widthIn(await rootVar("--font-ui"));
+  // The bundled Inter loads: it does not draw like the system font it would fall back to.
+  expect(interWidth, "inter falls back to the system font").not.toBeCloseTo(systemWidth, 1);
+  const widths: Record<string, number> = { inter: interWidth };
 
   for (const id of UI_FONT_IDS.slice(1)) {
     await section.getByTestId("font-ui").click();
@@ -226,22 +235,26 @@ test("appearance-fonts", async () => {
     // The body leads with the chosen face (the browser normalises the rest of the list).
     expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(firstFamily(stack));
     widths[id] = await widthIn(stack);
-    // Installed: it draws neither like the system font nor like the rest of its own stack (the
-    // faces it would fall back to), so the label names the face actually used.
-    expect(widths[id], `${id} falls back to the system font`).not.toBeCloseTo(systemWidth, 1);
-    const fallback = stack.split(",").slice(1).join(",");
-    expect(widths[id], `${id} falls back to ${fallback}`).not.toBeCloseTo(await widthIn(fallback), 1);
+    expect(widths[id], `${id} draws like Inter`).not.toBeCloseTo(interWidth, 1);
+    if (id !== "system") {
+      // Installed: it draws neither like the system font nor like the rest of its own stack (the
+      // faces it would fall back to), so the label names the face actually used.
+      expect(widths[id], `${id} falls back to the system font`).not.toBeCloseTo(systemWidth, 1);
+      const fallback = stack.split(",").slice(1).join(",");
+      expect(widths[id], `${id} falls back to ${fallback}`).not.toBeCloseTo(await widthIn(fallback), 1);
+    }
     await screenshot(page, t, `ui-${id}`);
   }
 
   /** A digest of the sample drawn in `family`: equal digests mean the same face was used. */
   const pixelsIn = (family: string) =>
     page.evaluate(
-      ([f, s]) => {
+      async ([f, s]) => {
         const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
         ctx.canvas.width = 900;
         ctx.canvas.height = 40;
         ctx.font = `24px ${f}`;
+        await document.fonts.load(ctx.font, s);
         ctx.fillText(s, 4, 30);
         const data = ctx.getImageData(0, 0, 900, 40).data;
         let hash = 0;
@@ -252,7 +265,9 @@ test("appearance-fonts", async () => {
     );
   const monoWidth = await widthIn(await rootVar("--font-code"));
   const monoPixels = await pixelsIn(await rootVar("--font-code"));
-  const codeWidths: Record<string, number> = { menlo: monoWidth };
+  const codeWidths: Record<string, number> = { jetbrains: monoWidth };
+  // The bundled JetBrains Mono loads: it does not draw like Menlo, the mono it would fall back to.
+  expect(monoPixels, "jetbrains draws exactly like Menlo").not.toBe(await pixelsIn("Menlo, monospace"));
   for (const id of CODE_FONT_IDS.slice(1)) {
     await section.getByTestId("font-code").click();
     await page.getByTestId(`font-code-${id}`).click();
@@ -269,7 +284,7 @@ test("appearance-fonts", async () => {
     });
     expect(mono).toMatch(firstFamily(stack));
     // Monospaced faces share an advance width: compare the drawn pixels instead.
-    expect(await pixelsIn(stack), `${id} draws exactly like Menlo`).not.toBe(monoPixels);
+    expect(await pixelsIn(stack), `${id} draws exactly like JetBrains Mono`).not.toBe(monoPixels);
     codeWidths[id] = await widthIn(stack);
   }
 
