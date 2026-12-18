@@ -1,5 +1,6 @@
-import { realpath } from "node:fs/promises";
-import type { ScmWorktree } from "@aftermath/contracts";
+import { realpath, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { SCM_WORKTREE_IDLE_DAYS, type ScmWorktree } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import type { WorktreeRow } from "../../db/worktrees.js";
 import { parseWorktreeList, type RawWorktree } from "../worktree.js";
@@ -68,8 +69,65 @@ const dirtyAt = (projectId: string, path: string) =>
     Effect.option,
   );
 
+const DAY_MS = 24 * 60 * 60_000;
+
+/**
+ * P8b "Prune idle": whether `w` is one it removes (pure). Not the main checkout, not locked or
+ * missing, no card or chat of Aftermath's, known clean, and last used `SCM_WORKTREE_IDLE_DAYS` ago.
+ */
+export const isIdleWorktree = (
+  w: Pick<ScmWorktree, "isMain" | "locked" | "prunable" | "origin" | "cardId" | "threadId" | "dirty" | "lastUsedAt">,
+  now: number,
+): boolean =>
+  !w.isMain &&
+  !w.locked &&
+  !w.prunable &&
+  w.origin === null &&
+  w.cardId === null &&
+  w.threadId === null &&
+  w.dirty === false &&
+  w.lastUsedAt !== undefined &&
+  now - w.lastUsedAt >= SCM_WORKTREE_IDLE_DAYS * DAY_MS;
+
+/** Why "Prune idle" keeps `w` (pure), or null when it is idle. */
+export const keptReason = (
+  w: Pick<ScmWorktree, "isMain" | "locked" | "prunable" | "origin" | "cardId" | "threadId" | "dirty" | "lastUsedAt">,
+  now: number,
+): string | null => {
+  if (w.isMain) return "the main checkout";
+  if (w.locked) return "locked";
+  if (w.prunable) return "its folder is missing";
+  if (w.origin !== null || w.cardId !== null || w.threadId !== null) return "belongs to a card or chat";
+  if (w.dirty !== false) return "has uncommitted changes";
+  if (!isIdleWorktree(w, now)) return "used recently";
+  return null;
+};
+
+const mtimeOf = (path: string) =>
+  stat(path).then(
+    (s) => s.mtimeMs,
+    () => 0,
+  );
+
+/** When the worktree at `path` was last used: its HEAD commit, its index or HEAD file, the newest; none when unreadable. */
+const lastUsedAt = (projectId: string, path: string) =>
+  Effect.gen(function* () {
+    const repo = { projectId, dir: path, isProject: false };
+    const committed = yield* scmRead(repo, ["log", "-1", "--format=%ct", "HEAD", "--"]).pipe(
+      Effect.map((s) => Number(s.trim()) * 1000 || 0),
+      Effect.catch(() => Effect.succeed(0)),
+    );
+    const gitDir = yield* scmRead(repo, ["rev-parse", "--absolute-git-dir"]).pipe(
+      Effect.map((s) => s.trim()),
+      Effect.catch(() => Effect.succeed("")),
+    );
+    const touched = gitDir === "" ? 0 : Math.max(yield* Effect.promise(() => mtimeOf(join(gitDir, "index"))), yield* Effect.promise(() => mtimeOf(join(gitDir, "HEAD"))));
+    const at = Math.max(committed, touched);
+    return at > 0 ? Option.some(at) : Option.none<number>();
+  });
+
 /** `ScmWorktreeList` for the repository at `repo` (the project checkout) and the project's rows. */
-export const worktreeList = (repo: ScmRepo, rows: ReadonlyArray<WorktreeRow>, opts: { readonly dirty: boolean }) =>
+export const worktreeList = (repo: ScmRepo, rows: ReadonlyArray<WorktreeRow>, opts: { readonly dirty: boolean; readonly now?: number }) =>
   Effect.gen(function* () {
     const out = yield* scmRead(repo, ["worktree", "list", "--porcelain", "-z"], { maxBuffer: LIST_MAX_BUFFER }).pipe(
       Effect.mapError(scmToRefused(repo, "git could not list the worktrees")),
@@ -84,7 +142,14 @@ export const worktreeList = (repo: ScmRepo, rows: ReadonlyArray<WorktreeRow>, op
       (w) =>
         w.prunable || listed.find((l) => l.path === w.path)?.bare === true
           ? Effect.succeed(w)
-          : Effect.map(dirtyAt(repo.projectId, w.path), (d) => (Option.isSome(d) ? { ...w, dirty: d.value } : w)),
+          : Effect.gen(function* () {
+              const d = yield* dirtyAt(repo.projectId, w.path);
+              const withDirty: ScmWorktree = Option.isSome(d) ? { ...w, dirty: d.value } : w;
+              if (w.isMain) return withDirty;
+              const used = yield* lastUsedAt(repo.projectId, w.path);
+              const withUsed: ScmWorktree = Option.isSome(used) ? { ...withDirty, lastUsedAt: used.value } : withDirty;
+              return { ...withUsed, idle: isIdleWorktree(withUsed, opts.now ?? Date.now()) };
+            }),
       { concurrency: DIRTY_CONCURRENCY },
     );
   });

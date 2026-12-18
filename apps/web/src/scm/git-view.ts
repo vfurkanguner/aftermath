@@ -1,4 +1,4 @@
-import type { ScmIssueListItem, ScmLogRow, ScmPrListItem } from "@aftermath/contracts";
+import { SCM_WORKTREE_IDLE_DAYS, type ScmBranchDetail, type ScmIssueListItem, type ScmLogRow, type ScmPrListItem, type ScmWorktree } from "@aftermath/contracts";
 import { reviewLine } from "@/shell/pull-requests-view";
 
 /*
@@ -41,3 +41,43 @@ export const worktreeLabel = (path: string, main: string | null): string =>
 /** The footer Git's project: the stored pick while it still exists, else the first. */
 export const gitProjectOf = (projectIds: ReadonlyArray<string>, picked: string | null): string | null =>
   picked !== null && projectIds.includes(picked) ? picked : (projectIds[0] ?? null);
+
+/** P8b: a size on disk, "640 MB", "2.1 GB" (1024-based, as Finder's "on disk" is not: close enough for a glance). */
+export const diskSize = (bytes: number): string => {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let n = bytes;
+  let u = 0;
+  while (n >= 1024 && u < units.length - 1) {
+    n /= 1024;
+    u += 1;
+  }
+  return u === 0 ? `${n} B` : `${n >= 10 || u <= 2 ? Math.round(n) : n.toFixed(1)} ${units[u]}`;
+};
+
+/** P8b: "3↑ 2↓" for an ahead/behind pair; null when there is none. */
+export const aheadBehindText = (ahead: number | null, behind: number | null): string | null =>
+  ahead === null || behind === null ? null : `${ahead}↑ ${behind}↓`;
+
+/** The PR linked to a branch, by its head name (a remote branch by its name on the remote). */
+export type BranchPr = { readonly number: number; readonly url: string; readonly state: "open" | "merged" | "closed" };
+
+/** P8b: each branch name's PR from the open and merged lists, an open one first (pure). */
+export const prsByBranch = (open: ReadonlyArray<ScmPrListItem>, merged: ReadonlyArray<ScmPrListItem>): Map<string, BranchPr> => {
+  const out = new Map<string, BranchPr>();
+  for (const p of merged) if (!out.has(p.head)) out.set(p.head, { number: p.number, url: p.url, state: "merged" });
+  for (const p of open) out.set(p.head, { number: p.number, url: p.url, state: "open" });
+  return out;
+};
+
+/** The head name a branch's PR is listed under: a remote branch without its remote. */
+export const prHeadOf = (b: Pick<ScmBranchDetail, "name" | "remote">): string => (b.remote ? b.name.slice(b.name.indexOf("/") + 1) : b.name);
+
+/** P8b: whole days since `at` (floored), for "Idle 2 days". */
+export const idleDays = (at: number, now: number): number => Math.max(0, Math.floor((now - at) / 86_400_000));
+
+/** P8b "Prune idle": the worktrees it would remove (as the server flagged them). */
+export const idleWorktrees = (list: ReadonlyArray<ScmWorktree>): ScmWorktree[] => list.filter((w) => w.idle === true);
+
+/** "Prune 2 idle worktrees?" body: what goes and what stays. */
+export const pruneConfirmText = (paths: ReadonlyArray<string>): string =>
+  `${paths.length === 1 ? "This worktree is" : `These ${paths.length} worktrees are`} clean, belong to no card or chat, and have not been used for ${SCM_WORKTREE_IDLE_DAYS} days. Their folders are deleted; their branches and commits stay.`;

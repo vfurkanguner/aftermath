@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hunkSelection, parsePatch, type ScmTarget } from "@aftermath/contracts";
+import { type BoardCard, hunkSelection, parsePatch, type ScmTarget } from "@aftermath/contracts";
 import { Effect, Exit } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect } from "vite-plus/test";
@@ -10,6 +10,8 @@ import * as Cards from "../db/cards.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import * as Worktrees from "../db/worktrees.js";
+import { clearWorktreeSizes } from "../git/scm/scm-p8b.js";
+import { setWorktreesHome } from "../git/worktree-location.js";
 import type { LiveRun } from "../kanban/engine.js";
 import { gitTest as test } from "../test-support/git-test.js";
 import { buildScmHandlers, cleanDraft, type ScmEngine, type ScmOptions } from "./scm.js";
@@ -413,5 +415,241 @@ test("UI v3 Worktrees: every git worktree, linked to its card; dirty only when a
         [f.worktree, true],
       ]);
     }),
+  );
+});
+
+// ---------------------------------------------------------------------------------------------
+// UI v3 P8b: branch details, worktree sizes, Prune idle, New worktree, Add to board, Revert.
+// ---------------------------------------------------------------------------------------------
+
+const refusal = (exit: Exit.Exit<unknown, unknown>): { reason?: string; message?: string } =>
+  Exit.isFailure(exit) ? ((exit.cause.reasons[0] as { error?: { reason?: string; message?: string } } | undefined)?.error ?? {}) : {};
+
+test("P8b branches: local and remote, ahead/behind against the upstream and the base, card branches marked", async () => {
+  await run("review", (f, h) =>
+    Effect.gen(function* () {
+      git(f.repo, "switch", "-q", "-c", "feat");
+      writeFileSync(join(f.repo, "f.txt"), "f\n");
+      git(f.repo, "add", ".");
+      git(f.repo, "commit", "-q", "-m", "feat one");
+      writeFileSync(join(f.repo, "f.txt"), "g\n");
+      git(f.repo, "commit", "-q", "-am", "feat two");
+      git(f.repo, "branch", "-q", "-u", "main");
+      git(f.repo, "switch", "-q", "main");
+      const d = yield* h.ScmBranchDetails({ projectId: f.projectId });
+      expect(d.base).toBe("main");
+      expect(d.truncated).toBe(false);
+      const feat = d.branches.find((b) => b.name === "feat");
+      expect(feat).toMatchObject({ remote: false, current: false, upstream: "main", ahead: 2, behind: 0, aheadBase: 2, behindBase: 0, subject: "feat two", author: "t", card: false });
+      expect(d.branches.find((b) => b.name === "main")).toMatchObject({ current: true, aheadBase: null, behindBase: null, upstream: null, ahead: null });
+      expect(d.branches.find((b) => b.name === "aftermath/t")).toMatchObject({ card: true, aheadBase: 0, behindBase: 0 });
+    }),
+  );
+});
+
+test("P8b revert: a commit reverted on the branch and undone; a dirty tree, a merge and a conflict change nothing", async () => {
+  await run("review", (f, h, e) =>
+    Effect.gen(function* () {
+      writeFileSync(join(f.repo, "b.txt"), "b\n");
+      git(f.repo, "add", "b.txt");
+      git(f.repo, "commit", "-q", "-m", "add b");
+      const added = out(f.repo, "rev-parse", "HEAD");
+      writeFileSync(join(f.repo, "a.txt"), "dirty\n");
+      const dirty = yield* Effect.exit(h.ScmRevert({ projectId: f.projectId, target: PROJECT, sha: added }));
+      expect(refusal(dirty).reason).toBe("changed");
+      git(f.repo, "checkout", "-q", "--", "a.txt");
+      expect(refusal(yield* Effect.exit(h.ScmRevert({ projectId: f.projectId, target: PROJECT, sha: "abc" }))).reason).toBe("not-allowed");
+      const { sha } = yield* h.ScmRevert({ projectId: f.projectId, target: PROJECT, sha: added });
+      expect(out(f.repo, "rev-parse", "HEAD")).toBe(sha);
+      expect(out(f.repo, "log", "-1", "--format=%s")).toBe('Revert "add b"');
+      expect(existsSync(join(f.repo, "b.txt"))).toBe(false);
+      expect(e.calls).toContain(`refresh:${f.projectId}`);
+      const [top] = yield* h.ScmUndoList({ projectId: f.projectId, target: PROJECT });
+      expect(top?.label).toBe("Revert “add b” on main");
+      yield* h.ScmUndo({ projectId: f.projectId, target: PROJECT, id: top?.id ?? 0 });
+      expect(out(f.repo, "rev-parse", "HEAD")).toBe(added);
+
+      // A conflict: the later change to a.txt clashes; the revert is aborted, nothing moves.
+      writeFileSync(join(f.repo, "a.txt"), "two\n");
+      git(f.repo, "commit", "-q", "-am", "two");
+      const two = out(f.repo, "rev-parse", "HEAD");
+      writeFileSync(join(f.repo, "a.txt"), "three\n");
+      git(f.repo, "commit", "-q", "-am", "three");
+      const head = out(f.repo, "rev-parse", "HEAD");
+      const clash = yield* Effect.exit(h.ScmRevert({ projectId: f.projectId, target: PROJECT, sha: two }));
+      expect(refusal(clash).message).toBe("The revert conflicts with later changes; nothing was changed");
+      expect(out(f.repo, "rev-parse", "HEAD")).toBe(head);
+      expect(out(f.repo, "status", "--porcelain", "-uno")).toBe("");
+
+      // A merge commit is refused.
+      git(f.repo, "switch", "-q", "-c", "side", added);
+      writeFileSync(join(f.repo, "s.txt"), "s\n");
+      git(f.repo, "add", "s.txt");
+      git(f.repo, "commit", "-q", "-m", "side");
+      git(f.repo, "switch", "-q", "main");
+      git(f.repo, "merge", "-q", "--no-ff", "-m", "merge side", "side");
+      const merge = out(f.repo, "rev-parse", "HEAD");
+      expect(refusal(yield* Effect.exit(h.ScmRevert({ projectId: f.projectId, target: PROJECT, sha: merge }))).reason).toBe("not-allowed");
+    }),
+  );
+});
+
+test("P8b revert in a card worktree is refused while its card runs", async () => {
+  await run("review", (f, h, e) =>
+    Effect.gen(function* () {
+      e.live.add("card-1");
+      const sha = out(f.worktree, "rev-parse", "HEAD");
+      const exit = yield* Effect.exit(h.ScmRevert({ projectId: f.projectId, target: CARD, sha }));
+      expect(refusal(exit).reason).toBe("agent-running");
+    }),
+  );
+});
+
+test("P8b worktrees: idle ones flagged; Prune idle removes only those, keeps the rest with why; sizes cached", async () => {
+  await run("review", (f, h) =>
+    Effect.gen(function* () {
+      const old = new Date("2020-01-01T00:00:00Z");
+      const oldEnv = { ...process.env, GIT_COMMITTER_DATE: old.toISOString(), GIT_AUTHOR_DATE: old.toISOString() };
+      const ageWorktree = (path: string) => {
+        const gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], { cwd: path }).toString().trim();
+        for (const name of ["index", "HEAD"]) utimesSync(join(gitDir, name), old, old);
+      };
+      const makeOld = (name: string) => {
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-m", name, `HEAD^{tree}`], { cwd: f.repo, env: oldEnv });
+        const sha = execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", "-m", name, "HEAD^{tree}"], { cwd: f.repo, env: oldEnv })
+          .toString()
+          .trim();
+        git(f.repo, "branch", name, sha);
+        const path = join(f.dir, name);
+        git(f.repo, "worktree", "add", "-q", path, name);
+        ageWorktree(path);
+        return path;
+      };
+      const idle = makeOld("idle");
+      const messy = makeOld("messy");
+      writeFileSync(join(messy, "wip.txt"), "w\n");
+      ageWorktree(messy);
+      const fresh = join(f.dir, "fresh");
+      git(f.repo, "worktree", "add", "-q", "--detach", fresh);
+
+      const list = yield* h.ScmWorktreeList({ projectId: f.projectId, dirty: true });
+      const by = new Map(list.map((w) => [w.path, w]));
+      expect(by.get(idle)?.idle).toBe(true);
+      expect(by.get(messy)?.idle).toBe(false);
+      expect(by.get(fresh)?.idle).toBe(false);
+      expect(by.get(f.worktree)?.idle).toBe(false);
+      expect(by.get(f.repo)?.idle).toBeUndefined();
+      expect((by.get(idle)?.lastUsedAt ?? 0) < Date.now() - 30 * 86_400_000).toBe(true);
+
+      clearWorktreeSizes();
+      const sizes = yield* h.ScmWorktreeSizes({ projectId: f.projectId });
+      expect(sizes.find((s) => s.path === f.repo)?.bytes).toBeGreaterThan(0);
+      writeFileSync(join(idle, "big.bin"), Buffer.alloc(512 * 1024));
+      const cached = yield* h.ScmWorktreeSizes({ projectId: f.projectId });
+      expect(cached.find((s) => s.path === idle)?.bytes).toBe(sizes.find((s) => s.path === idle)?.bytes);
+      const fresher = yield* h.ScmWorktreeSizes({ projectId: f.projectId, refresh: true });
+      expect(fresher.find((s) => s.path === idle)?.bytes ?? 0).toBeGreaterThan(sizes.find((s) => s.path === idle)?.bytes ?? 0);
+      rmSync(join(idle, "big.bin"));
+      ageWorktree(idle);
+
+      const pruned = yield* h.ScmWorktreePrune({ projectId: f.projectId, paths: [idle, messy, fresh, f.worktree, f.repo, "/elsewhere"] });
+      expect(pruned.removed).toEqual([idle]);
+      expect(Object.fromEntries(pruned.kept.map((k) => [k.path, k.reason]))).toEqual({
+        [messy]: "has uncommitted changes",
+        [fresh]: "used recently",
+        [f.worktree]: "belongs to a card or chat",
+        [f.repo]: "the main checkout",
+        "/elsewhere": "not a worktree of this repository",
+      });
+      expect(existsSync(idle)).toBe(false);
+      expect(existsSync(join(messy, "wip.txt"))).toBe(true);
+      // The branch stays: only the worktree goes.
+      expect(out(f.repo, "branch", "--list", "idle")).toContain("idle");
+    }),
+  );
+});
+
+test("P8b New worktree: an owner branch in the worktrees folder; never a card's, a missing or a checked-out one", async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "scm-wt-home-")));
+  dirs.push(home);
+  setWorktreesHome(home);
+  try {
+    await run("review", (f, h) =>
+      Effect.gen(function* () {
+        git(f.repo, "branch", "feature/x");
+        const { path } = yield* h.ScmWorktreeAdd({ projectId: f.projectId, branch: "feature/x" });
+        expect(path.startsWith(home)).toBe(true);
+        expect(path.endsWith("branch-feature-x")).toBe(true);
+        expect(out(path, "branch", "--show-current")).toBe("feature/x");
+        const again = yield* Effect.exit(h.ScmWorktreeAdd({ projectId: f.projectId, branch: "feature/x" }));
+        expect(refusal(again).message).toBe("feature/x is already checked out in a worktree");
+        expect(refusal(yield* Effect.exit(h.ScmWorktreeAdd({ projectId: f.projectId, branch: "aftermath/t" }))).message).toBe("Card branches belong to their cards");
+        expect(refusal(yield* Effect.exit(h.ScmWorktreeAdd({ projectId: f.projectId, branch: "nope" }))).message).toBe("There is no local branch nope");
+        expect(refusal(yield* Effect.exit(h.ScmWorktreeAdd({ projectId: f.projectId, branch: "-x" }))).reason).toBe("not-allowed");
+        const list = yield* h.ScmWorktreeList({ projectId: f.projectId });
+        expect(list.find((w) => w.path === path)).toMatchObject({ branch: "feature/x", origin: null, cardId: null });
+      }),
+    );
+  } finally {
+    setWorktreesHome(null);
+  }
+});
+
+test("P8b Add to board: a Backlog card from the issue, once; the issue list says it is on the board", async () => {
+  const made: Array<{ title: string; description: string | undefined; link: string | undefined; column: string }> = [];
+  let sql: SqlClient.SqlClient | null = null;
+  const board: ScmOptions["board"] = {
+    create: ((p: { projectId: string; column: string; title: string; description?: string; link?: string }) =>
+      Effect.gen(function* () {
+        made.push({ title: p.title, description: p.description, link: p.link, column: p.column });
+        const row = yield* Cards.insert({
+          id: `issue-card-${made.length}`,
+          projectId: p.projectId,
+          column: "backlog",
+          rank: "b0",
+          title: p.title,
+          description: p.description ?? "",
+          agent: "claude",
+          model: "m",
+          permissionMode: "auto",
+          accountId: "claude-default",
+          ...(p.link === undefined ? {} : { link: p.link }),
+        }).pipe(Effect.provideService(SqlClient.SqlClient, sql as SqlClient.SqlClient));
+        return { id: row.id } as BoardCard;
+      })) as unknown as NonNullable<ScmOptions["board"]>["create"],
+  };
+  await run(
+    "review",
+    (f, h) =>
+      Effect.gen(function* () {
+        sql = yield* SqlClient.SqlClient;
+        const url = "https://github.com/o/r/issues/12";
+        const bin = join(f.dir, "gh");
+        writeFileSync(
+          bin,
+          `#!/bin/sh\ncase "$*" in\n*"issue view 12"*) echo '{"number":12,"url":"${url}","title":"Lanes jump","body":"Drop near the edge","state":"OPEN"}' ;;\n*"issue list"*) echo '[{"number":12,"url":"${url}","title":"Lanes jump","state":"OPEN","comments":3},{"number":13,"url":"https://github.com/o/r/issues/13","title":"Other","state":"OPEN"}]' ;;\n*) exit 1 ;;\nesac\n`,
+          { mode: 0o755 },
+        );
+        process.env.AFTERMATH_TEST_GH_BIN = bin;
+        const before = yield* h.ScmIssueList({ state: "open", projectId: f.projectId });
+        expect(before.items.map((i) => [i.number, i.comments, i.cardId])).toEqual([
+          [12, 3, undefined],
+          [13, undefined, undefined],
+        ]);
+        const first = yield* h.ScmIssueAddToBoard({ projectId: f.projectId, number: 12 });
+        expect(first.created).toBe(true);
+        expect(made).toEqual([{ title: "Lanes jump", description: `Drop near the edge\n\nFrom GitHub issue #12: ${url}`, link: url, column: "backlog" }]);
+        const again = yield* h.ScmIssueAddToBoard({ projectId: f.projectId, number: 12 });
+        expect(again).toEqual({ cardId: first.cardId, created: false });
+        expect(made).toHaveLength(1);
+        const after = yield* h.ScmIssueList({ state: "open", projectId: f.projectId });
+        expect(after.items.map((i) => [i.number, i.cardId])).toEqual([
+          [12, first.cardId],
+          [13, undefined],
+        ]);
+        const broken = yield* Effect.exit(h.ScmIssueAddToBoard({ projectId: f.projectId, number: 99 }));
+        expect(refusal(broken).reason).toBe("gh");
+      }),
+    { board },
   );
 });

@@ -317,6 +317,8 @@ export const insert = (c: {
   readonly cardType?: CardType | null;
   /** Ticket import: the tracker, key and link of an imported ticket. */
   readonly ticket?: { readonly source: TrackerSource; readonly key: string; readonly url: string | null };
+  /** UI v3 P8b "Add to board": the GitHub issue the card was made from (its link only; no ticket). */
+  readonly link?: string;
   /** Cloud 4b: the paired account that made it over a remote link (absent: this Mac's own window). */
   readonly createdByAccount?: { readonly accountId: string; readonly name: string };
 }) =>
@@ -339,7 +341,7 @@ export const insert = (c: {
         ${by?.runId ?? null}, ${by?.threadId ?? null}, ${by?.agent ?? null}, ${task?.label ?? null}, ${task?.runId ?? null},
         ${c.kind ?? null}, ${c.followUpKeys === undefined || c.followUpKeys.length === 0 ? null : JSON.stringify(c.followUpKeys)},
         ${c.parentId ?? null}, ${c.priority ?? (c.kind === "follow-up" || c.kind === "follow-up-batch" ? "low" : "medium")}, ${c.cardType ?? null},
-        ${c.ticket?.source ?? null}, ${c.ticket?.key ?? null}, ${c.ticket?.url ?? null},
+        ${c.ticket?.source ?? null}, ${c.ticket?.key ?? null}, ${c.ticket?.url ?? c.link ?? null},
         ${account?.accountId ?? null}, ${account?.name ?? null}, ${now}, ${now})`;
     }));
     return yield* Effect.fromOption(yield* byId(c.id));
@@ -949,4 +951,17 @@ export const imageCounts = (projectId: string) =>
       FROM card_attachments ca JOIN cards c ON c.id = ca.card_id
       WHERE c.project_id = ${projectId} GROUP BY ca.card_id`;
     return new Map(rows.map((r) => [r.cardId, Number(r.n)] as const));
+  }).pipe(Effect.orDie);
+
+/**
+ * UI v3 P8b "On the board": the project's cards made from these links (`source_url`), link →
+ * card id (the newest when several). Archived cards count; a deleted card's row is gone.
+ */
+export const byLinks = (projectId: string, urls: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    if (urls.length === 0) return new Map<string, string>();
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly id: string; readonly url: string }>`SELECT id, source_url AS url FROM cards
+      WHERE project_id = ${projectId} AND source_url IN ${sql.in([...urls])} ORDER BY created_at`;
+    return new Map(rows.map((r) => [r.url, r.id]));
   }).pipe(Effect.orDie);
