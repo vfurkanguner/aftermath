@@ -245,24 +245,28 @@ export function DockArea() {
   }, []);
 
   return (
-    <div data-testid="dock" className="min-h-0 flex-1">
-      <DockviewReact
-        theme={DOCK_THEME}
-        disableFloatingGroups
-        keyboardNavigation={false}
-        noPanelsOverlay="watermark"
-        closeEmptyGroups
-        defaultRenderer="onlyWhenVisible"
-        components={COMPONENTS}
-        tabComponents={TAB_COMPONENTS}
-        defaultTabComponent={ChatTab}
-        watermarkComponent={EmptyThread}
-        leftHeaderActionsComponent={GroupNewChat}
-        rightHeaderActionsComponent={GroupActions}
-        onReady={onReady}
-      />
+    <>
+      {/* The content panel (dock.css `.dock-panel`): the strip and the groups on one surface. */}
+      <div data-testid="dock" className="dock-panel min-h-0 flex-1">
+        <DockviewReact
+          theme={DOCK_THEME}
+          disableFloatingGroups
+          keyboardNavigation={false}
+          noPanelsOverlay="watermark"
+          closeEmptyGroups
+          defaultRenderer="onlyWhenVisible"
+          components={COMPONENTS}
+          tabComponents={TAB_COMPONENTS}
+          defaultTabComponent={ChatTab}
+          watermarkComponent={EmptyThread}
+          leftHeaderActionsComponent={GroupNewChat}
+          rightHeaderActionsComponent={GroupActions}
+          onReady={onReady}
+        />
+      </div>
+      {/* Outside the panel's stacking context: the voice toasts float over the whole window. */}
       <VoiceCommandBar />
       <RenameTabDialogHost />
-    </div>
+    </>
   );
 }

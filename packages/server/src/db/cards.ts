@@ -104,6 +104,11 @@ export const CardRow = Schema.Struct({
   /** Goals (0055): a child card's goal (null: no goal). Two levels only (`kanban/goals.ts`). */
   parentId: Schema.NullOr(Schema.String),
   /**
+   * P7b (0085): the board column the card sits in within its stage (`resolveCardColumn`); null or
+   * absent: the stage's first column. Cleared whenever the card changes stage (`move`).
+   */
+  columnDefId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /**
    * Risk policy (0062): the level the policy gave the card's change at its last review's start
    * (JSON `ChangeRisk`, `kanban/risk-policy.ts`; null: never read), and the owner's raise.
    */
@@ -167,7 +172,7 @@ const COLUMNS = `id, project_id AS projectId,
   CASE WHEN sandbox_skips IS NOT NULL AND json_valid(sandbox_skips)
     THEN COALESCE(json_extract(sandbox_skips, '$.count'), 0) ELSE 0 END AS sandboxSkipCount,
   kind, COALESCE(follow_up_keys, '[]') AS followUpKeys, follow_up_of AS followUpOf,
-  parent_id AS parentId, risk, risk_raised AS riskRaised,
+  parent_id AS parentId, column_def_id AS columnDefId, risk, risk_raised AS riskRaised,
   COALESCE(priority, CASE WHEN kind IN ('follow-up', 'follow-up-batch') THEN 'low' ELSE 'medium' END) AS priority,
   card_type AS cardType, bug_proof AS bugProof,
   source, source_key AS sourceKey, source_url AS sourceUrl,
@@ -312,6 +317,8 @@ export const insert = (c: {
   readonly cardType?: CardType | null;
   /** Ticket import: the tracker, key and link of an imported ticket. */
   readonly ticket?: { readonly source: TrackerSource; readonly key: string; readonly url: string | null };
+  /** UI v3 P8b "Add to board": the GitHub issue the card was made from (its link only; no ticket). */
+  readonly link?: string;
   /** Cloud 4b: the paired account that made it over a remote link (absent: this Mac's own window). */
   readonly createdByAccount?: { readonly accountId: string; readonly name: string };
 }) =>
@@ -334,7 +341,7 @@ export const insert = (c: {
         ${by?.runId ?? null}, ${by?.threadId ?? null}, ${by?.agent ?? null}, ${task?.label ?? null}, ${task?.runId ?? null},
         ${c.kind ?? null}, ${c.followUpKeys === undefined || c.followUpKeys.length === 0 ? null : JSON.stringify(c.followUpKeys)},
         ${c.parentId ?? null}, ${c.priority ?? (c.kind === "follow-up" || c.kind === "follow-up-batch" ? "low" : "medium")}, ${c.cardType ?? null},
-        ${c.ticket?.source ?? null}, ${c.ticket?.key ?? null}, ${c.ticket?.url ?? null},
+        ${c.ticket?.source ?? null}, ${c.ticket?.key ?? null}, ${c.ticket?.url ?? c.link ?? null},
         ${account?.accountId ?? null}, ${account?.name ?? null}, ${now}, ${now})`;
     }));
     return yield* Effect.fromOption(yield* byId(c.id));
@@ -499,9 +506,14 @@ export const move = (id: string, column: BoardColumn, rank: string) =>
         merge_queued_by = CASE WHEN (column_id IN ('merge','done')) <> (${column} IN ('merge','done')) THEN NULL ELSE merge_queued_by END,
         harness_reason = CASE WHEN column_id <> ${column} THEN NULL ELSE harness_reason END,
         harness_count = CASE WHEN column_id <> ${column} THEN 0 ELSE harness_count END,
+        column_def_id = CASE WHEN column_id <> ${column} THEN NULL ELSE column_def_id END,
         column_id = ${column}, rank = ${rank}, updated_at = ${now}
       WHERE id = ${id}`,
   ).pipe(typedUnique);
+
+/** P7b: the board column the card sits in within its stage (null: the stage's first). */
+export const setColumnDef = (id: string, columnDefId: string | null) =>
+  write((sql) => sql`UPDATE cards SET column_def_id = ${columnDefId} WHERE id = ${id}`);
 
 /** The merge states that are in the queue (`queueOrder`); `enqueueMerge` leaves these alone. */
 export const MERGE_QUEUE_STATES: ReadonlyArray<(typeof MERGE_STATES)[number]> = ["queued", "merging", "waiting"];
@@ -939,4 +951,17 @@ export const imageCounts = (projectId: string) =>
       FROM card_attachments ca JOIN cards c ON c.id = ca.card_id
       WHERE c.project_id = ${projectId} GROUP BY ca.card_id`;
     return new Map(rows.map((r) => [r.cardId, Number(r.n)] as const));
+  }).pipe(Effect.orDie);
+
+/**
+ * UI v3 P8b "On the board": the project's cards made from these links (`source_url`), link →
+ * card id (the newest when several). Archived cards count; a deleted card's row is gone.
+ */
+export const byLinks = (projectId: string, urls: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    if (urls.length === 0) return new Map<string, string>();
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly id: string; readonly url: string }>`SELECT id, source_url AS url FROM cards
+      WHERE project_id = ${projectId} AND source_url IN ${sql.in([...urls])} ORDER BY created_at`;
+    return new Map(rows.map((r) => [r.url, r.id]));
   }).pipe(Effect.orDie);

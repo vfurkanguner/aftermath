@@ -1,6 +1,8 @@
 import { lstat, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  CARD_DESCRIPTION_MAX_BYTES,
+  CARD_TITLE_MAX,
   NotFound,
   SCM_DRAFT_DIFF_MAX,
   SCM_LOG_MAX,
@@ -26,8 +28,11 @@ import { projectGitDir, workdirGitCheck } from "../git/project-git-dir.js";
 import { layoutLanes } from "../git/scm/graph-lanes.js";
 import * as Pr from "../git/scm/pr.js";
 import * as Scm from "../git/scm/scm-service.js";
+import * as P8b from "../git/scm/scm-p8b.js";
+import { worktreeList } from "../git/scm/worktree-list.js";
 import { NO_MOVE_LOG, type RefMoveLog } from "../git/sync.js";
-import { projectReadContext } from "../git/worktree.js";
+import { addBranchWorktree, projectReadContext } from "../git/worktree.js";
+import { BoardService, type BoardServiceShape } from "../kanban/board-service.js";
 import { callerOf, KanbanEngine, type KanbanEngineShape } from "../kanban/engine.js";
 import { currentActor, currentRemote } from "../remote/caller.js";
 import { dbBoundary } from "./chat.js";
@@ -80,7 +85,10 @@ export type ScmEngine = Pick<
 /** Part 2 §S6: a one-shot draft (system, prompt) → text; fails with the owner's reason. */
 export type ScmDrafter = (system: string, prompt: string) => Effect.Effect<string, string>;
 
-export type ScmOptions = { readonly testAllowFileProtocol?: boolean; readonly drafter?: ScmDrafter };
+/** P8b "Add to board": what the panel needs of the board (a card made from an issue). */
+export type ScmBoard = Pick<BoardServiceShape, "create">;
+
+export type ScmOptions = { readonly testAllowFileProtocol?: boolean; readonly drafter?: ScmDrafter; readonly board?: ScmBoard };
 
 /** The fast, cheap model the ✨ draft asks (an alias the CLI resolves). */
 export const DRAFT_MODEL = "haiku";
@@ -134,9 +142,23 @@ export const makeScmHandlers = (opts: ScmOptions = {}) =>
       const sql = yield* SqlClient.SqlClient;
       const engine = yield* KanbanEngine;
       const drafter = opts.drafter ?? (yield* registryDrafter);
-      return buildScmHandlers(sql, engine, { ...opts, drafter });
+      const board = opts.board ?? (yield* BoardService);
+      return buildScmHandlers(sql, engine, { ...opts, drafter, board });
     }),
   );
+
+/** P8b "Add to board": the card's title and prompt from a GitHub issue (capped to the card's limits). */
+export const issueCard = (issue: { readonly number: number; readonly url: string; readonly title: string; readonly body: string }) => {
+  const title = issue.title.trim() === "" ? `Issue #${issue.number}` : issue.title.trim();
+  const head = `From GitHub issue #${issue.number}: ${issue.url}`;
+  const room = CARD_DESCRIPTION_MAX_BYTES - Buffer.byteLength(head, "utf8") - 8;
+  let body = issue.body.trim();
+  while (Buffer.byteLength(body, "utf8") > room) body = body.slice(0, Math.floor(body.length * 0.9));
+  return {
+    title: title.length > CARD_TITLE_MAX ? `${title.slice(0, CARD_TITLE_MAX - 1)}…` : title,
+    description: body === "" ? head : `${body}\n\n${head}`,
+  };
+};
 
 /** A model's reply as a commit message: fences and quotes stripped, trimmed, capped. */
 export const cleanDraft = (text: string): string => {
@@ -337,9 +359,12 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
         ScmPrStatus: ({ projectId }) =>
           repoFor(projectId, { kind: "project" }).pipe(Effect.flatMap((r) => Pr.prStatus(r.repo)), dbBoundary("ScmPrStatus")),
 
-        ScmPrList: ({ state }) =>
+        // UI v3: one project's when `projectId` is given; everyone's with `author: "anyone"`.
+        ScmPrList: ({ state, projectId, author }) =>
           Effect.gen(function* () {
-            const projects = yield* Projects.list().pipe(withSql);
+            const all = yield* Projects.list().pipe(withSql);
+            const projects = projectId === undefined ? all : all.filter((p) => p.id === projectId);
+            if (projectId !== undefined && projects.length === 0) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
             const results = yield* Effect.forEach(
               projects,
               (project) =>
@@ -349,7 +374,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
                   if (Option.isNone(r) || r.value.kind !== "ok") return null;
                   const worktrees = yield* Worktrees.listByProject(project.id).pipe(withSql);
                   const branches = new Set(worktrees.map((w) => w.branch));
-                  const listed = yield* Pr.prList(r.value.repo, project, state, branches);
+                  const listed = yield* Pr.prList(r.value.repo, project, state, branches, author);
                   return { project, listed };
                 }),
               { concurrency: 4 },
@@ -360,6 +385,136 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             );
             return { items: [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), unavailable };
           }).pipe(dbBoundary("ScmPrList")),
+
+        // UI v3 Issues: as `ScmPrList`, everyone's issues; one project's when `projectId` is given.
+        ScmIssueList: ({ state, projectId, filter }) =>
+          Effect.gen(function* () {
+            const all = yield* Projects.list().pipe(withSql);
+            const projects = projectId === undefined ? all : all.filter((p) => p.id === projectId);
+            if (projectId !== undefined && projects.length === 0) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
+            const results = yield* Effect.forEach(
+              projects,
+              (project) =>
+                Effect.gen(function* () {
+                  const r = yield* resolve(project.id, { kind: "project" }).pipe(Effect.option);
+                  // A project that is not a git checkout has no issues to list.
+                  if (Option.isNone(r) || r.value.kind !== "ok") return null;
+                  const listed = yield* Pr.issueList(r.value.repo, project, state, filter);
+                  if (!("items" in listed)) return { project, listed };
+                  // P8b "On the board": the cards made from these issues.
+                  const cards = yield* Cards.byLinks(project.id, listed.items.map((i) => i.url).filter((u) => u !== "")).pipe(withSql);
+                  const items = listed.items.map((i) => {
+                    const cardId = cards.get(i.url);
+                    return cardId === undefined ? i : { ...i, cardId };
+                  });
+                  return { project, listed: { items } };
+                }),
+              { concurrency: 4 },
+            );
+            const items = results.flatMap((x) => (x !== null && "items" in x.listed ? x.listed.items : []));
+            const unavailable = results.flatMap((x) =>
+              x !== null && "hint" in x.listed ? [{ projectId: x.project.id, projectName: x.project.name, hint: x.listed.hint }] : [],
+            );
+            return { items: [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), unavailable };
+          }).pipe(dbBoundary("ScmIssueList")),
+
+        // UI v3 Worktrees: the project repository's git worktrees, linked to their cards and chats.
+        ScmWorktreeList: ({ projectId, dirty }) =>
+          Effect.gen(function* () {
+            const r = yield* repoFor(projectId, { kind: "project" });
+            const rows = yield* Worktrees.listNotRemoved(projectId).pipe(withSql);
+            return yield* worktreeList(r.repo, rows, { dirty: dirty === true });
+          }).pipe(dbBoundary("ScmWorktreeList")),
+
+        // P8b Branches: local and remote, with ahead/behind and the tip commit.
+        ScmBranchDetails: ({ projectId }) =>
+          repoFor(projectId, { kind: "project" }).pipe(Effect.flatMap((r) => P8b.branchDetails(r.repo)), dbBoundary("ScmBranchDetails")),
+
+        // P8b Worktrees: disk sizes, lazily (the page asks once the list is shown) and cached.
+        ScmWorktreeSizes: ({ projectId, refresh }) =>
+          Effect.gen(function* () {
+            const r = yield* repoFor(projectId, { kind: "project" });
+            const rows = yield* Worktrees.listNotRemoved(projectId).pipe(withSql);
+            const listed = yield* worktreeList(r.repo, rows, { dirty: false });
+            return yield* P8b.worktreeSizes(listed, { refresh: refresh === true });
+          }).pipe(dbBoundary("ScmWorktreeSizes")),
+
+        // P8b "Prune idle": only worktrees still idle under the lock; git refuses any with changes.
+        ScmWorktreePrune: ({ projectId, paths }) =>
+          Effect.gen(function* () {
+            const r = yield* repoFor(projectId, { kind: "project" });
+            return yield* engine.withGit(
+              projectId,
+              Effect.gen(function* () {
+                const rows = yield* Worktrees.listNotRemoved(projectId).pipe(withSql);
+                const now = Date.now();
+                const listed = yield* worktreeList(r.repo, rows, { dirty: true, now });
+                return yield* P8b.pruneWorktrees(r.repo, listed, paths, now);
+              }),
+            );
+          }).pipe(Effect.tap(() => engine.refreshGit(projectId).pipe(Effect.ignore)), dbBoundary("ScmWorktreePrune")),
+
+        // P8b "New worktree": the owner's branch checked out in the app's worktrees folder.
+        ScmWorktreeAdd: ({ projectId, branch }) =>
+          Effect.gen(function* () {
+            const r = yield* repoFor(projectId, { kind: "project" });
+            if (branch.startsWith("aftermath/")) {
+              return yield* Effect.fail(new ScmRefused({ reason: "not-allowed", message: "Card branches belong to their cards" }));
+            }
+            return yield* engine.withGit(
+              projectId,
+              addBranchWorktree(r.root, branch).pipe(
+                Effect.mapError(
+                  (e) =>
+                    new ScmRefused({
+                      reason: "not-allowed",
+                      message:
+                        e.reason === "branch-checked-out"
+                          ? `${branch} is already checked out in a worktree`
+                          : e.reason === "branch-missing"
+                            ? `There is no local branch ${branch}`
+                            : e.reason === "unsafe-input"
+                              ? "That is not a branch a worktree can be made from"
+                              : e.reason === "unsupported"
+                                ? "This repository's files can't be checked out safely here; make the worktree in a terminal"
+                                : "git could not make the worktree",
+                    }),
+                ),
+              ),
+            );
+          }).pipe(dbBoundary("ScmWorktreeAdd")),
+
+        // P8b "Add to board": a Backlog card from the issue, or the one already made from it.
+        ScmIssueAddToBoard: ({ projectId, number }) =>
+          Effect.gen(function* () {
+            const board = opts.board;
+            if (board === undefined) return yield* Effect.fail(new ScmRefused({ reason: "not-allowed", message: "The board is not available" }));
+            const r = yield* repoFor(projectId, { kind: "project" });
+            const issue = yield* Pr.issueView(r.repo, number);
+            const made = (yield* Cards.byLinks(projectId, [issue.url]).pipe(withSql)).get(issue.url);
+            if (made !== undefined) return { cardId: made, created: false };
+            const card = yield* board
+              .create({ projectId, column: "backlog", ...issueCard(issue), link: issue.url })
+              .pipe(Effect.mapError((e) => new ScmRefused({ reason: "not-allowed", message: `The card could not be made (${e._tag})` })));
+            return { cardId: card.id, created: true };
+          }).pipe(dbBoundary("ScmIssueAddToBoard")),
+
+        // P8b History: a commit reverted on the target's branch, undoable as a commit.
+        ScmRevert: ({ projectId, target, sha }) =>
+          writableFor(projectId, target).pipe(
+            Effect.flatMap((r) =>
+              locked(
+                r,
+                Effect.gen(function* () {
+                  const status = yield* Scm.readStatus(r.repo);
+                  const { rec, label } = yield* P8b.revertCommit(r.repo, sha, status.entries);
+                  yield* undoLog(projectId, target).add("commit", label, JSON.stringify(rec));
+                  return { sha: rec.sha };
+                }),
+              ).pipe(Effect.tap(() => after(r, true))),
+            ),
+            dbBoundary("ScmRevert"),
+          ),
 
         ScmPrDraft: ({ projectId }) =>
           repoFor(projectId, { kind: "project" }).pipe(Effect.flatMap((r) => Pr.prDraft(r.repo)), dbBoundary("ScmPrDraft")),

@@ -53,9 +53,8 @@ test("home-v2-composer-and-pick-up", async () => {
   await expect(home.getByTestId("empty-thread-action")).toHaveCount(0);
   await expect(home.getByTestId("home-recent")).toHaveCount(0);
   await expect(home.getByTestId("composer-send")).toBeDisabled();
-  // The design's copy: title, its line, the composer's placeholder.
+  // The design's copy (UI v3 HomeSlack: no subtitle): the title, the composer's placeholder.
   await expect(home.getByRole("heading", { name: "What should we build?" })).toBeVisible();
-  await expect(home.getByText("Start a chat and tell an agent what to work on.")).toBeVisible();
   await expect(home.getByTestId("composer-input")).toHaveAttribute("placeholder", "Message Claude");
   // The unified composer, as in a chat: the project it starts in, the agent and model, the mode.
   const controls = home.getByTestId("composer-controls");
@@ -63,11 +62,12 @@ test("home-v2-composer-and-pick-up", async () => {
   await expect(controls.getByTestId("agent-picker")).toBeVisible();
   await expect(controls.getByTestId("composer-worktree-toggle")).toHaveAttribute("aria-pressed", "false");
   await expect(controls.getByTestId("permission-toggle")).toBeVisible();
-  // Pinned near the top, not centred: the tile sits within the top third of Home.
+  // UI v3 (HomeSlack) centres the column: the mark sits in the top half of Home.
   const homeBox = (await home.boundingBox())!;
   const tileBox = (await home.getByTestId("empty-thread-illustration").boundingBox())!;
-  expect(tileBox.width).toBe(84);
-  expect(tileBox.y - homeBox.y).toBeLessThan(homeBox.height / 3);
+  // UI v3 (HomeSlack): the Aftermath mark alone, 52 wide, no tile.
+  expect(tileBox.width).toBe(52);
+  expect(tileBox.y - homeBox.y).toBeLessThan(homeBox.height / 2);
   await screenshot(page, "home-v2-composer-and-pick-up", "empty");
 
   // Enter in Home's composer starts a chat in the project with those words.
@@ -110,7 +110,6 @@ test("new-chat-draft-is-home-v2", async () => {
   await expect(draft.getByTestId("empty-thread-illustration").locator("svg")).toBeVisible();
   await expect(draft.getByTestId("home-glow")).toBeAttached();
   await expect(draft.getByRole("heading", { name: "What should we build?" })).toBeVisible();
-  await expect(draft.getByText("Start a chat and tell an agent what to work on.")).toBeVisible();
   await expect(draft.getByText(/What should we build in/)).toHaveCount(0);
   // One composer, inside the screen, its project chip preset to this panel's project.
   await expect(draftPanel.getByTestId("composer")).toHaveCount(1);

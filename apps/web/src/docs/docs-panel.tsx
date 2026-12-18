@@ -1,4 +1,4 @@
-import type { EditorFile } from "@aftermath/contracts";
+import { BOARD_COLUMN_LABELS, type BoardColumn, type DocInfo, type EditorFile } from "@aftermath/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -9,10 +9,12 @@ import { call } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { RichMarkdown } from "@/markdown/rich-markdown";
-import { type DocNode, buildDocTree, readMinutes, searchPages, splitTitle, titleFromName, trailTo } from "./docs-tree";
+import { longAgo } from "@/shell/sidebar-details";
+import { openCardTarget } from "@/spotlight/openers";
+import { type DocNode, buildDocTree, docMetaParts, readMinutes, searchPages, splitTitle, titleFromName, trailTo } from "./docs-tree";
 
 /*
- * Docs (UI v2, spec Goal 7, card 5): every project's Markdown
+ * Docs (UI v3 `DocsSlack`, spec Goal 7, card 5): every project's Markdown
  * pages in one dock panel. The left column lists each project's pages (its README and `docs/`,
  * docs-tree.ts) with a search over them; the right column shows the chosen page, rendered, with
  * a breadcrumb, its read time and Edit. Pages are files in the project's checkout, read and
@@ -107,6 +109,8 @@ export function DocsPanel() {
   const [editing, setEditing] = useState<{ readonly text: string; readonly error: string | null; readonly saving: boolean } | null>(null);
   /** The page just made with +: it opens to edit once read. */
   const editOnRead = useRef<string | null>(null);
+  /** P8c: the chosen page's last editor and linked cards; null until read (or when the read failed). */
+  const [info, setInfo] = useState<DocInfo | null>(null);
 
   const loadProject = useCallback(async (id: string, name: string): Promise<ReadonlyArray<DocNode> | null> => {
     const r = await call((c) => c.EditorListFiles({ projectId: id, target: PROJECT_TARGET }));
@@ -153,10 +157,22 @@ export function DocsPanel() {
     editOnRead.current = null;
   }, []);
 
+  /** Bumped per info read, as `readSeq`. */
+  const infoSeq = useRef(0);
+  const readInfo = useCallback(async (s: Selected) => {
+    const seq = ++infoSeq.current;
+    setInfo(null);
+    const r = await call((c) => c.EditorDocInfo({ projectId: s.projectId, target: PROJECT_TARGET, path: s.path }));
+    if (seq === infoSeq.current && r.ok) setInfo(r.value);
+  }, []);
+
   useEffect(() => {
     setEditing(null);
-    if (selected !== null) void readPage(selected);
-  }, [selected, readPage]);
+    if (selected !== null) {
+      void readPage(selected);
+      void readInfo(selected);
+    }
+  }, [selected, readPage, readInfo]);
 
   const select = (projectId: string, path: string): void => {
     if (selected?.projectId === projectId && selected.path === path) return;
@@ -200,6 +216,7 @@ export function DocsPanel() {
     }
     setPage({ state: "ready", content: text, etag: r.value.etag });
     setEditing(null);
+    void readInfo(selected);
   };
 
   const toggle = (key: string): void =>
@@ -218,16 +235,16 @@ export function DocsPanel() {
 
   return (
     <div data-testid="docs-panel" className="flex h-full min-h-0 bg-bg">
-      <nav aria-label="Pages" className="flex w-62 shrink-0 flex-col gap-px overflow-y-auto border-r border-sidebar-line px-2.5 py-4">
-        <label className="mb-3 flex h-7.5 items-center gap-1.5 rounded-md bg-sidebar-hover px-2 text-ui-sm text-text-muted">
-          <Icon name="search" size="sm" aria-hidden="true" />
+      <nav aria-label="Pages" className="flex w-60 shrink-0 flex-col gap-px overflow-y-auto border-r border-sidebar-line bg-s3-side px-2 py-3">
+        <label className="mb-2 flex h-8 shrink-0 items-center gap-2 rounded-lg border border-sidebar-line bg-surface px-2.5 text-ui-sm text-s3-muted focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
+          <Icon name="search" size="auto" aria-hidden="true" className="size-3" />
           <span className="sr-only">{COPY.search}</span>
           <input
             data-testid="docs-search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={COPY.search}
-            className="min-w-0 flex-1 border-0 bg-transparent text-text outline-none placeholder:text-text-muted"
+            className="min-w-0 flex-1 border-0 bg-transparent text-text outline-none placeholder:text-s3-muted"
           />
         </label>
         {projects.map((p, i) => {
@@ -236,20 +253,17 @@ export function DocsPanel() {
           if (results !== null && results.length === 0) return null;
           return (
             <div key={p.id} data-testid="docs-project" data-project-id={p.id} className="flex flex-col gap-px">
-              <div className={cn("flex h-7 items-center gap-2 px-2 text-ui-sm font-medium text-text", i > 0 && "mt-3")}>
-                <span aria-hidden="true" className="flex size-4.5 shrink-0 items-center justify-center rounded-sm bg-surface-2 text-ui-xs font-semibold uppercase text-text-muted">
-                  {p.name.charAt(0)}
-                </span>
+              <div className={cn("flex h-7 items-center gap-2 pr-1 pl-2 text-ui-base font-medium text-s3-muted", i > 0 && "mt-2")}>
                 <span className="min-w-0 flex-1 truncate">{p.name}</span>
                 <Button
                   data-testid="docs-new-page"
-                  variant="ghost"
+                  variant="quiet"
                   size="icon-xs"
                   aria-label={`${COPY.newPage} in ${p.name}`}
-                  className="text-text-muted"
+                  className="size-5.5"
                   onClick={() => void newPage(p)}
                 >
-                  <Icon name="add" size="sm" />
+                  <Icon name="add" size="auto" className="size-3" />
                 </Button>
               </div>
               {d === undefined || d.tree === null ? (
@@ -290,12 +304,12 @@ export function DocsPanel() {
             )}
           </div>
         ) : (
-          <div data-testid="docs-page" data-path={selected.path} className="mx-auto flex max-w-180 flex-col gap-4.5 px-10 pt-8 pb-16">
-            <div className="flex items-center gap-1.5 text-ui-sm text-text-muted">
+          <div data-testid="docs-page" data-path={selected.path} className="mx-auto flex max-w-180 flex-col gap-4 px-7 pt-5.5 pb-16">
+            <div className="flex items-center gap-1.5 text-ui-sm text-s3-muted">
               <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5">
                 {[selectedProject?.name ?? "", ...trail].map((t, i, all) => (
                   <span key={`${i}-${t}`} className="flex min-w-0 items-center gap-1.5">
-                    {i > 0 ? <Icon name="chevronRight" size="sm" aria-hidden="true" className="shrink-0" /> : null}
+                    {i > 0 ? <Icon name="chevronRight" size="auto" aria-hidden="true" className="size-3 shrink-0" /> : null}
                     <span className={cn("truncate", i === all.length - 1 && "text-text")}>{t}</span>
                   </span>
                 ))}
@@ -304,25 +318,34 @@ export function DocsPanel() {
                 <Button
                   data-testid="docs-edit"
                   variant="outline"
-                  size="compact"
+                  size="row"
+                  className="px-3 font-semibold has-[>svg]:px-3"
                   disabled={page.state !== "ready"}
                   onClick={() => page.state === "ready" && setEditing({ text: page.content, error: null, saving: false })}
                 >
-                  <Icon name="edit" size="sm" />
+                  <Icon name="edit" size="auto" className="size-3" />
                   {COPY.edit}
                 </Button>
               ) : (
                 <div className="flex items-center gap-2">
-                  <Button data-testid="docs-cancel" variant="ghost" size="sm" disabled={editing.saving} onClick={() => setEditing(null)}>
+                  <Button data-testid="docs-cancel" variant="outline" size="row" className="px-3 font-semibold" disabled={editing.saving} onClick={() => setEditing(null)}>
                     {COPY.cancel}
                   </Button>
-                  <Button data-testid="docs-save" variant="primary" size="sm" disabled={editing.saving} onClick={() => void save()}>
+                  <Button data-testid="docs-save" variant="primary" size="row" className="px-3 font-semibold" disabled={editing.saving} onClick={() => void save()}>
                     {COPY.save}
                   </Button>
                 </div>
               )}
             </div>
-            <PageBody page={page} path={selected.path} fallbackTitle={fallbackTitle} editing={editing} onEdit={(text) => editing !== null && setEditing({ ...editing, text })} />
+            <PageBody
+              page={page}
+              path={selected.path}
+              fallbackTitle={fallbackTitle}
+              info={info}
+              onOpenCard={(cardId) => openCardTarget(cardId, selected.projectId)}
+              editing={editing}
+              onEdit={(text) => editing !== null && setEditing({ ...editing, text })}
+            />
           </div>
         )}
       </article>
@@ -334,12 +357,16 @@ function PageBody({
   page,
   path,
   fallbackTitle,
+  info,
+  onOpenCard,
   editing,
   onEdit,
 }: {
   readonly page: Page;
   readonly path: string;
   readonly fallbackTitle: string;
+  readonly info: DocInfo | null;
+  readonly onOpenCard: (cardId: string) => void;
   readonly editing: { readonly text: string; readonly error: string | null } | null;
   readonly onEdit: (text: string) => void;
 }) {
@@ -373,17 +400,47 @@ function PageBody({
   const { title, body } = splitTitle(page.content, fallbackTitle);
   return (
     <>
-      <h1 data-testid="docs-title" className="docs-page-title mt-2 font-semibold text-text">
+      <h1 data-testid="docs-title" className="docs-page-title mt-1 font-bold text-text">
         {title}
       </h1>
-      <div className="flex items-center gap-2 text-ui-sm text-text-muted">
+      <div className="flex items-center gap-1.5 text-ui-sm text-s3-muted">
         <span className="truncate font-mono">{path}</span>
         <span aria-hidden="true">·</span>
         <span className="shrink-0">{readMinutes(body)} min read</span>
+        {info === null
+          ? null
+          : docMetaParts(info, (iso) => longAgo(iso, Date.now())).map((part) => (
+              <span key={part} data-testid="docs-meta" className="contents">
+                <span aria-hidden="true">·</span>
+                <span className="shrink-0">{part}</span>
+              </span>
+            ))}
       </div>
       <div data-testid="docs-body" className="text-ui-reading">
         <RichMarkdown text={body} scopeId={`doc-${path}`} streaming={false} variant="card" />
       </div>
+      {info === null || info.linkedCards.length === 0 ? null : (
+        <section data-testid="docs-linked-cards" aria-label="Linked cards" className="flex flex-col gap-2 pt-2">
+          <h3 className="text-ui-base font-bold text-text">Linked cards</h3>
+          <div className="flex flex-col overflow-hidden rounded-panel bg-surface ring-1 ring-sidebar-line ring-inset">
+            {info.linkedCards.map((card) => (
+              <button
+                key={card.cardId}
+                type="button"
+                data-testid="docs-linked-card"
+                data-card-id={card.cardId}
+                onClick={() => onOpenCard(card.cardId)}
+                className="flex h-10 items-center gap-2.5 border-b border-sidebar-line px-3.5 text-left text-ui-base text-text outline-none last:border-b-0 hover:bg-s3-fill focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <Icon name="board" size="sm" aria-hidden="true" className="shrink-0 text-s3-muted" />
+                <span className="shrink-0 font-mono text-ui-sm text-s3-muted">{card.key}</span>
+                <span className="min-w-0 flex-1 truncate">{card.title}</span>
+                <span className="shrink-0 text-ui-sm text-s3-muted">{BOARD_COLUMN_LABELS[card.column as BoardColumn] ?? card.column}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
     </>
   );
 }
@@ -421,10 +478,10 @@ function PageRow({
         data-path={node.path ?? undefined}
         data-selected={isSelected ? "true" : undefined}
         className={cn(
-          "group flex h-7 shrink-0 items-center gap-1.5 rounded-sm pr-2 text-ui-base",
-          isSelected ? "bg-selected-row text-text" : "text-text-muted hover:bg-sidebar-hover hover:text-text",
+          "group flex h-7.5 shrink-0 items-center gap-1.5 rounded-md pr-2 text-ui-base text-text",
+          isSelected ? "bg-s3-fill-2" : "hover:bg-s3-fill",
         )}
-        style={{ paddingLeft: 8 + depth * 16 }}
+        style={{ paddingLeft: 8 + depth * 14 }}
       >
         {hasChildren ? (
           <button
@@ -432,9 +489,9 @@ function PageRow({
             aria-label={expanded ? `Collapse ${node.title}` : `Expand ${node.title}`}
             aria-expanded={expanded}
             onClick={() => onToggle(node.key)}
-            className="flex size-3 shrink-0 items-center justify-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="flex size-3 shrink-0 items-center justify-center rounded-sm text-s3-muted outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
-            <Icon name={expanded ? "chevronDown" : "chevronRight"} size="sm" className="size-3" aria-hidden="true" />
+            <Icon name={expanded ? "chevronDown" : "chevronRight"} size="auto" className="size-3" aria-hidden="true" />
           </button>
         ) : (
           <span aria-hidden="true" className="w-3 shrink-0" />
@@ -445,7 +502,7 @@ function PageRow({
           onClick={onClick}
           className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
-          <Icon name={node.path === null ? "folder" : "fileText"} size="sm" aria-hidden="true" className="shrink-0" />
+          <Icon name={node.path === null ? "folder" : "fileText"} size="sm" aria-hidden="true" className="shrink-0 text-s3-muted" />
           <span className="truncate">{node.title}</span>
         </button>
       </div>

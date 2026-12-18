@@ -13,6 +13,7 @@ import { ProjectGitStatus } from "./dock.js";
 import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
 import { Actor } from "./events.js";
 import { AttachmentRef, AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "./media.js";
+import { isTimeZone, minIntervalMinutes, parseCron } from "./schedule.js";
 
 /*
  * The kanban board (phase 6): cards, their runs and their worktrees. Browser-safe: Schema and
@@ -969,7 +970,16 @@ export const REVIEW_AGENT_MODES = ["same", "other"] as const;
 export const ReviewAgentMode = Schema.Literals(REVIEW_AGENT_MODES);
 export type ReviewAgentMode = typeof ReviewAgentMode.Type;
 export const REVIEW_AGENT_DEFAULT: ReviewAgentMode = "same";
-export const BoardAgentSettings = Schema.Struct({ defaultAgent: AgentId, reviewAgent: ReviewAgentMode });
+export const BoardAgentSettings = Schema.Struct({
+  defaultAgent: AgentId,
+  reviewAgent: ReviewAgentMode,
+  /**
+   * UI v3 P8a: the account the board's new cards run on (`board.defaultAccount.<id>`) when the
+   * card names none and the account is of the card's agent's kind; null or absent: the settings'
+   * default account of that kind. A removed account is ignored (the settings' default again).
+   */
+  defaultAccountId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
 export type BoardAgentSettings = typeof BoardAgentSettings.Type;
 export const DEFAULT_AGENT_COPY = "Agent for new cards";
 export const REVIEW_AGENT_COPY = "Review with";
@@ -1335,6 +1345,8 @@ export const BoardCard = Schema.Struct({
   /** Card keys (2026-12-15): the card's human key, "AFT-12" (`cardKeyOf`). Absent only from an older server. */
   key: Schema.optionalKey(Schema.String),
   column: BoardColumn,
+  /** P7b: the board column the card sits in (`resolveCardColumn`); absent: its stage's first column. */
+  columnId: Schema.optionalKey(Schema.String),
   /** `cards.kind` (2026-12-08); absent for an ordinary card. */
   kind: Schema.optionalKey(CardKindSchema),
   /** Goals (2026-12-11): a child card's goal. Absent: the card belongs to no goal. */
@@ -1789,8 +1801,408 @@ export const BoardSettings = Schema.Struct({
   autoRounds: Schema.Int,
   /** C1 §4: the watchdog's limits (minutes). */
   watchdog: WatchdogLimits,
+  /** P7a: the board (project) these values are for; absent: the global values. */
+  projectId: Schema.optionalKey(Schema.String),
+  /** P7a: with `projectId`, the fields the board overrides (the others are the global values). */
+  overridden: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type BoardSettings = typeof BoardSettings.Type;
+
+/**
+ * P7a per-board settings: the `BoardSettings` fields a board (project) may override. Each is
+ * stored as `<global key>.<projectId>` (`boardProjectSettingKey`) and falls back to the global key.
+ * `maxRunning` and `maxTestRuns` stay machine-wide: they are slot pools every project shares.
+ */
+export const BOARD_PROJECT_SETTING_FIELDS = [
+  "agentsManageCards",
+  "agentRunDepth",
+  "autoPipeline",
+  "updateFromMain",
+  "autoRounds",
+  "watchdog",
+] as const;
+export type BoardProjectSettingField = (typeof BOARD_PROJECT_SETTING_FIELDS)[number];
+export const BoardProjectSettingField = Schema.Literals(BOARD_PROJECT_SETTING_FIELDS);
+/** The global key each per-board field falls back to. */
+export const BOARD_PROJECT_SETTING_GLOBAL_KEYS: Readonly<Record<BoardProjectSettingField, string>> = {
+  agentsManageCards: BOARD_AGENTS_MANAGE_CARDS_KEY,
+  agentRunDepth: BOARD_AGENT_RUN_DEPTH_KEY,
+  autoPipeline: BOARD_AUTO_PIPELINE_KEY,
+  updateFromMain: BOARD_UPDATE_FROM_MAIN_KEY,
+  autoRounds: BOARD_AUTO_ROUNDS_KEY,
+  watchdog: BOARD_WATCHDOG_KEY,
+};
+export const boardProjectSettingKey = (field: BoardProjectSettingField, projectId: string): string =>
+  `${BOARD_PROJECT_SETTING_GLOBAL_KEYS[field]}.${projectId}`;
+
+/*
+ * P7b custom columns. A board's columns are `BoardColumnDef`s; each counts as one built-in
+ * `BoardColumn` (`countsAs`), which stays the stage the engine, the pipeline and the merge queue
+ * see. A card's `columnId` picks the column within its stage; a card with none (or one that no
+ * longer counts as its stage) sits in the stage's first column. Stored as JSON under
+ * `board.columns.<projectId>`; none stored: `defaultBoardColumns()`, the fixed columns.
+ */
+export const BOARD_COLUMNS_KEY_PREFIX = "board.columns";
+export const BOARD_COLUMNS_MAX = 20;
+export const BOARD_COLUMN_NAME_MAX = 40;
+export const BOARD_COLUMN_WIP_MAX = 50;
+/** A column id: lowercase letters, digits, `_` and `-`, up to 40 characters. */
+export const BOARD_COLUMN_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
+/**
+ * What a column does when a card arrives. `build` (In progress), `review` (Review), `tests`
+ * (Test) and `merge` (Merge) are what the stage already runs. `research`, `plan`, `triage`,
+ * `docs` and `release` run as the card's agent turn in a Started column, `security` as a review
+ * turn in a Review column, each with the column prompt and a short built-in instruction.
+ * `ask` (a person approves) and `none` start nothing: cards wait for a person to move them. In
+ * Review both hold the card (no review run starts); in To do `ask` also keeps the dispatcher from
+ * pulling its cards (`none` there is the plain To do the dispatcher pulls from).
+ */
+export const BOARD_COLUMN_ACTIONS = [
+  "none",
+  "triage",
+  "research",
+  "plan",
+  "build",
+  "review",
+  "security",
+  "tests",
+  "docs",
+  "ask",
+  "merge",
+  "release",
+] as const;
+export const BoardColumnAction = Schema.Literals(BOARD_COLUMN_ACTIONS);
+export type BoardColumnAction = typeof BoardColumnAction.Type;
+
+/** The stages each action may sit in (see `BOARD_COLUMN_ACTIONS`). */
+export const BOARD_COLUMN_ACTION_STAGES: Readonly<Record<BoardColumnAction, ReadonlyArray<BoardColumn>>> = {
+  none: ["backlog", "todo", "review", "done"],
+  ask: ["backlog", "todo", "review", "done"],
+  triage: ["in_progress"],
+  research: ["in_progress"],
+  plan: ["in_progress"],
+  build: ["in_progress"],
+  docs: ["in_progress"],
+  release: ["in_progress"],
+  review: ["review"],
+  security: ["review"],
+  tests: ["test"],
+  merge: ["merge"],
+};
+
+/** The action a stage's own column has (the fixed columns'). */
+export const BOARD_STAGE_ACTIONS: Readonly<Record<BoardColumn, BoardColumnAction>> = {
+  backlog: "none",
+  todo: "none",
+  in_progress: "build",
+  review: "review",
+  test: "tests",
+  merge: "merge",
+  done: "none",
+};
+
+export const BOARD_COLUMN_EFFORTS = ["low", "medium", "high", "max"] as const;
+/** The agent a column's turns run with. `effort` is stored for the UI; agents take no effort today. */
+export const BoardColumnAgent = Schema.Struct({
+  provider: AgentId,
+  model: Schema.String,
+  effort: Schema.optionalKey(Schema.Literals(BOARD_COLUMN_EFFORTS)),
+});
+export type BoardColumnAgent = typeof BoardColumnAgent.Type;
+
+export const BoardColumnDef = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  countsAs: BoardColumn,
+  /** Max cards here (WIP), on the first Started column only: the dispatcher pulls no To do card into it while full. */
+  wip: Schema.optionalKey(Schema.Int),
+  /** Absent: the stage's own action (`BOARD_STAGE_ACTIONS`). */
+  action: Schema.optionalKey(BoardColumnAction),
+  agent: Schema.optionalKey(BoardColumnAgent),
+  /** Appended after the board's instructions (the presets) on every turn started here. */
+  prompt: Schema.optionalKey(Schema.String),
+  /**
+   * The column an approved card lands in, when that column counts as the stage the engine moves it
+   * to. P8a: a later column of the same stage (Code review → Security review) is a step within the
+   * stage: the card moves there and that column's review runs before the card leaves the stage.
+   */
+  onApproved: Schema.optionalKey(Schema.String),
+  /**
+   * The column a card sent back lands in, when that column counts as the stage the engine moves it
+   * to. P8a: another column of the same stage is a step within it (spending a round, as a fix does).
+   */
+  onChangesRequested: Schema.optionalKey(Schema.String),
+});
+export type BoardColumnDef = typeof BoardColumnDef.Type;
+
+/** `GetBoardColumns` / `SetBoardColumns`: `custom` false means the fixed columns (none stored). */
+export const BoardColumns = Schema.Struct({
+  projectId: Schema.String,
+  columns: Schema.Array(BoardColumnDef),
+  custom: Schema.Boolean,
+});
+export type BoardColumns = typeof BoardColumns.Type;
+
+/** The fixed columns as `BoardColumnDef`s: each built-in column, counting as itself. */
+export const defaultBoardColumns = (): ReadonlyArray<BoardColumnDef> =>
+  BOARD_COLUMNS.map((id) => ({ id, name: BOARD_COLUMN_LABELS[id], countsAs: id }));
+
+/** A column's action: its own, else its stage's. */
+export const columnActionOf = (def: Pick<BoardColumnDef, "action" | "countsAs">): BoardColumnAction =>
+  def.action ?? BOARD_STAGE_ACTIONS[def.countsAs];
+
+/**
+ * The column a card sits in: its `columnId` while that column counts as the card's stage, else
+ * the stage's first column. Undefined only when no column counts as the stage (never, for
+ * columns `boardColumnsInvalid` accepts).
+ */
+export const resolveCardColumn = (
+  columns: ReadonlyArray<BoardColumnDef>,
+  stage: BoardColumn,
+  columnId: string | null | undefined,
+): BoardColumnDef | undefined =>
+  (columnId === null || columnId === undefined ? undefined : columns.find((c) => c.id === columnId && c.countsAs === stage)) ??
+  columns.find((c) => c.countsAs === stage);
+
+/**
+ * Why `columns` cannot be a board's columns, or null when they can: ids unique and well formed,
+ * names 1..`BOARD_COLUMN_NAME_MAX`, at least one column per stage, stages in board order
+ * (`countsAs` never goes back), a column with a built-in id counts as that column, actions in a
+ * stage that runs them, prompts up to `PRESET_MAX_CHARS`, WIP in 1..`BOARD_COLUMN_WIP_MAX`, next
+ * steps naming columns of the board, WIP only on the first Started column.
+ */
+export const boardColumnsInvalid = (columns: ReadonlyArray<BoardColumnDef>): string | null => {
+  if (columns.length === 0 || columns.length > BOARD_COLUMNS_MAX) return "count";
+  const ids = new Set<string>();
+  let lastStage = 0;
+  for (const c of columns) {
+    if (!BOARD_COLUMN_ID_PATTERN.test(c.id)) return "id";
+    if (ids.has(c.id)) return "duplicate-id";
+    ids.add(c.id);
+    const name = c.name.trim();
+    if (name === "" || Array.from(name).length > BOARD_COLUMN_NAME_MAX) return "name";
+    const stage = BOARD_COLUMNS.indexOf(c.countsAs);
+    if (stage < lastStage) return "order";
+    lastStage = stage;
+    if ((BOARD_COLUMNS as ReadonlyArray<string>).includes(c.id) && c.id !== c.countsAs) return "builtin-id";
+    if (c.action !== undefined && !BOARD_COLUMN_ACTION_STAGES[c.action].includes(c.countsAs)) return "action";
+    if (c.wip !== undefined && (!Number.isInteger(c.wip) || c.wip < 1 || c.wip > BOARD_COLUMN_WIP_MAX)) return "wip";
+    // Only the first Started column's limit is enforced (the dispatcher's pulls): none elsewhere.
+    if (c.wip !== undefined && columns.find((x) => x.countsAs === "in_progress") !== c) return "wip";
+    if (c.prompt !== undefined && Array.from(c.prompt).length > PRESET_MAX_CHARS) return "prompt";
+    if (c.agent !== undefined && (c.agent.model.trim() === "" || c.agent.model.length > 200)) return "agent";
+  }
+  for (const stage of BOARD_COLUMNS) if (!columns.some((c) => c.countsAs === stage)) return "missing-stage";
+  for (const c of columns) {
+    if (c.onApproved !== undefined && !ids.has(c.onApproved)) return "next-step";
+    if (c.onChangesRequested !== undefined && !ids.has(c.onChangesRequested)) return "next-step";
+  }
+  return null;
+};
+
+/*
+ * P7f automation rules. A board's rules read "When <trigger> [if <conditions>] then <actions>",
+ * each with an on/off switch, stored as JSON under `board.rules.<projectId>` (none stored: no
+ * rules). The server evaluates them on the board's own changes (`kanban/rules.ts`): a rule's
+ * action never re-triggers the same rule for the same card within one chain of events, and a
+ * chain stops after `BOARD_RULE_CHAIN_DEPTH_MAX` steps.
+ *
+ * "Label" is the card's type (Bug, Feature, Chore): the board has no free-form labels. Column ids
+ * are the board's columns (`BoardColumnDef.id`). Some kinds the rule builder shows have no server
+ * path yet: `boardRulesInvalid` refuses them with `BOARD_RULE_UNSUPPORTED`'s reason.
+ */
+export const BOARD_RULES_KEY_PREFIX = "board.rules";
+export const BOARD_RULES_MAX = 50;
+export const BOARD_RULE_NAME_MAX = 80;
+export const BOARD_RULE_CONDITIONS_MAX = 5;
+export const BOARD_RULE_ACTIONS_MAX = 5;
+/** A rule id: letters, digits, `_` and `-`, up to 64 characters (the UI mints a UUID). */
+export const BOARD_RULE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+/** "Card needs you for …": 1 minute to 7 days. */
+export const BOARD_RULE_NEEDS_YOU_MINUTES_MAX = 7 * 24 * 60;
+/** "On a schedule": runs at least this many minutes apart (`minIntervalMinutes`). */
+export const BOARD_RULE_SCHEDULE_MIN_MINUTES = 15;
+/** Steps one chain of rule actions may take (an action's own change is the next step). */
+export const BOARD_RULE_CHAIN_DEPTH_MAX = 3;
+
+/** A test run's result as a trigger: `pass`, `fail`, or (absent) either. */
+export const BOARD_RULE_TEST_RESULTS = ["pass", "fail"] as const;
+export const BOARD_RULE_REVIEW_VERDICTS = ["approve", "changes"] as const;
+
+export const BoardRuleTrigger = Schema.Union([
+  /** A card lands in the column (a new card counts as entering its first column). */
+  Schema.Struct({ kind: Schema.Literal("enters-column"), columnId: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("leaves-column"), columnId: Schema.String }),
+  /** A card's agent run (first, continue, resume, reply, fix) completed. */
+  Schema.Struct({ kind: Schema.Literal("agent-finished") }),
+  /** A review run ended with this verdict ("review asks for changes": `changes`). */
+  Schema.Struct({ kind: Schema.Literal("review-result"), verdict: Schema.Literals(BOARD_RULE_REVIEW_VERDICTS) }),
+  /** A card's test run passed or failed (absent `result`: either). */
+  Schema.Struct({ kind: Schema.Literal("tests"), result: Schema.optionalKey(Schema.Literals(BOARD_RULE_TEST_RESULTS)) }),
+  /** The merge queue merged the card. */
+  Schema.Struct({ kind: Schema.Literal("merged") }),
+  /** The card has needed the owner (`needsYouOf`) for `minutes` without a break. */
+  Schema.Struct({ kind: Schema.Literal("needs-you"), minutes: Schema.Int }),
+  /** The card's type was set to `label`. */
+  Schema.Struct({ kind: Schema.Literal("label-added"), label: CardType }),
+  /** A 5-field cron in an IANA time zone (`parseCron`); conditions pick the cards it acts on. */
+  Schema.Struct({ kind: Schema.Literal("schedule"), cron: Schema.String, timeZone: Schema.String }),
+  /** The nightly on main went red and opened its "main is red" card (the card is that one). */
+  Schema.Struct({ kind: Schema.Literal("main-red") }),
+]);
+export type BoardRuleTrigger = typeof BoardRuleTrigger.Type;
+export type BoardRuleTriggerKind = BoardRuleTrigger["kind"];
+
+export const BoardRuleCondition = Schema.Union([
+  /** The card's type is `label`. */
+  Schema.Struct({ kind: Schema.Literal("label"), label: CardType }),
+  Schema.Struct({ kind: Schema.Literal("priority"), priority: CardPriority }),
+  /** The card's effective risk level (`CardRisk.level`). */
+  Schema.Struct({ kind: Schema.Literal("risk"), level: RiskLevel }),
+  /** The card sits in the column. */
+  Schema.Struct({ kind: Schema.Literal("column"), columnId: Schema.String }),
+  /** Refused (`BOARD_RULE_UNSUPPORTED`): the board keeps no diff size per card. */
+  Schema.Struct({ kind: Schema.Literal("lines-changed"), over: Schema.Int }),
+]);
+export type BoardRuleCondition = typeof BoardRuleCondition.Type;
+
+export const BoardRuleAction = Schema.Union([
+  /** The owner's move into the column (a run column starts its run behind the undo window). */
+  Schema.Struct({ kind: Schema.Literal("move"), columnId: Schema.String }),
+  /** Sets the card's type. */
+  Schema.Struct({ kind: Schema.Literal("add-label"), label: CardType }),
+  /** `me`: a notification on this Mac; `phone`: the owner's iPhones. `person`: refused. */
+  Schema.Struct({
+    kind: Schema.Literal("notify"),
+    to: Schema.Literals(["me", "phone", "person"]),
+    accountId: Schema.optionalKey(Schema.String),
+  }),
+  /** Refused (`BOARD_RULE_UNSUPPORTED`). */
+  Schema.Struct({ kind: Schema.Literal("ask-owner"), question: Schema.optionalKey(Schema.String) }),
+  /** Runs the card's column action again (the owner's Resume / Retry review / Run tests again). */
+  Schema.Struct({ kind: Schema.Literal("run-column-action") }),
+  /** A new card in Backlog or To do. */
+  Schema.Struct({
+    kind: Schema.Literal("add-card"),
+    column: Schema.Literals(["backlog", "todo"]),
+    title: Schema.String,
+    description: Schema.optionalKey(Schema.String),
+    label: Schema.optionalKey(CardType),
+  }),
+  /** Refused (`BOARD_RULE_UNSUPPORTED`). */
+  Schema.Struct({ kind: Schema.Literal("update-from-main") }),
+]);
+export type BoardRuleAction = typeof BoardRuleAction.Type;
+
+export const BoardRule = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  enabled: Schema.Boolean,
+  trigger: BoardRuleTrigger,
+  conditions: Schema.optionalKey(Schema.Array(BoardRuleCondition)),
+  actions: Schema.Array(BoardRuleAction),
+});
+export type BoardRule = typeof BoardRule.Type;
+
+/** `GetBoardRules` / `SetBoardRules`. */
+export const BoardRules = Schema.Struct({
+  projectId: Schema.String,
+  rules: Schema.Array(BoardRule),
+});
+export type BoardRules = typeof BoardRules.Type;
+
+/** The kinds the rule builder shows that the server cannot run yet, and why. */
+export const BOARD_RULE_UNSUPPORTED = {
+  "lines-changed": "The board does not keep a card's diff size, so “lines changed” cannot be checked yet.",
+  "notify-person": "Notifications go to this Mac and the owner's phones only; notifying another person is not available yet.",
+  "ask-owner": "The board asks the owner only from a card's live run; a rule cannot ask yet.",
+  "update-from-main": "A card's branch takes main only as its next run starts; turn on “Update from main when a card starts” instead.",
+} as const;
+export type BoardRuleUnsupported = keyof typeof BOARD_RULE_UNSUPPORTED;
+
+/** `SetBoardRules`: rule `index` (or the list, -1) cannot be saved: `reason` (a code) and `message`. */
+export class BoardRuleInvalid extends Schema.TaggedError<BoardRuleInvalid>()("BoardRuleInvalid", {
+  index: Schema.Int,
+  reason: Schema.String,
+  message: Schema.String,
+}) {}
+
+/** The actions that act on the card the rule fired for (a `schedule` rule's need conditions). */
+export const BOARD_RULE_CARD_ACTIONS: ReadonlySet<BoardRuleAction["kind"]> = new Set(["move", "add-label", "run-column-action", "ask-owner", "update-from-main"]);
+
+/**
+ * Why `rules` cannot be the board's rules (with `columns` its columns), or null when they can: at
+ * most `BOARD_RULES_MAX`, ids well formed and unique, names 1..`BOARD_RULE_NAME_MAX`, 1..5
+ * actions and up to 5 conditions, column ids of the board, needs-you minutes in range, a schedule
+ * that parses, in a real time zone, at least `BOARD_RULE_SCHEDULE_MIN_MINUTES` apart, and acting
+ * on cards only through conditions; card titles in range; no `BOARD_RULE_UNSUPPORTED` kind.
+ */
+export const boardRulesInvalid = (
+  rules: ReadonlyArray<BoardRule>,
+  columns: ReadonlyArray<Pick<BoardColumnDef, "id">>,
+): { readonly index: number; readonly reason: string; readonly message: string } | null => {
+  if (rules.length > BOARD_RULES_MAX) return { index: -1, reason: "count", message: `A board has at most ${BOARD_RULES_MAX} rules.` };
+  const columnIds = new Set(columns.map((c) => c.id));
+  const ids = new Set<string>();
+  const fail = (index: number, reason: string, message: string) => ({ index, reason, message });
+  const unsupported = (index: number, reason: BoardRuleUnsupported) => fail(index, reason, BOARD_RULE_UNSUPPORTED[reason]);
+  for (const [index, rule] of rules.entries()) {
+    if (!BOARD_RULE_ID_PATTERN.test(rule.id)) return fail(index, "id", "The rule's id is not valid.");
+    if (ids.has(rule.id)) return fail(index, "duplicate-id", "Two rules have the same id.");
+    ids.add(rule.id);
+    const name = rule.name.trim();
+    if (name === "" || Array.from(name).length > BOARD_RULE_NAME_MAX) {
+      return fail(index, "name", `A rule needs a name of 1 to ${BOARD_RULE_NAME_MAX} characters.`);
+    }
+    const conditions = rule.conditions ?? [];
+    if (rule.actions.length === 0 || rule.actions.length > BOARD_RULE_ACTIONS_MAX) {
+      return fail(index, "actions", `A rule needs 1 to ${BOARD_RULE_ACTIONS_MAX} actions.`);
+    }
+    if (conditions.length > BOARD_RULE_CONDITIONS_MAX) {
+      return fail(index, "conditions", `A rule has at most ${BOARD_RULE_CONDITIONS_MAX} conditions.`);
+    }
+    const t = rule.trigger;
+    if ((t.kind === "enters-column" || t.kind === "leaves-column") && !columnIds.has(t.columnId)) {
+      return fail(index, "column", "The rule names a column this board does not have.");
+    }
+    if (t.kind === "needs-you" && (!Number.isInteger(t.minutes) || t.minutes < 1 || t.minutes > BOARD_RULE_NEEDS_YOU_MINUTES_MAX)) {
+      return fail(index, "duration", "“Needs you for” must be between 1 minute and 7 days.");
+    }
+    if (t.kind === "schedule") {
+      const parsed = parseCron(t.cron);
+      if (!parsed.ok) return fail(index, "schedule", `The schedule does not parse: ${parsed.error}`);
+      if (!isTimeZone(t.timeZone)) return fail(index, "time-zone", "The schedule's time zone is not known.");
+      const gap = minIntervalMinutes(parsed.spec, t.timeZone, Date.now());
+      if (gap !== null && gap < BOARD_RULE_SCHEDULE_MIN_MINUTES) {
+        return fail(index, "schedule-often", `A rule's schedule runs at most every ${BOARD_RULE_SCHEDULE_MIN_MINUTES} minutes.`);
+      }
+      if (conditions.length === 0 && rule.actions.some((a) => BOARD_RULE_CARD_ACTIONS.has(a.kind))) {
+        return fail(index, "schedule-cards", "A scheduled rule that changes cards needs a condition to pick them.");
+      }
+    }
+    for (const c of conditions) {
+      if (c.kind === "lines-changed") return unsupported(index, "lines-changed");
+      if (c.kind === "column" && !columnIds.has(c.columnId)) {
+        return fail(index, "column", "The rule names a column this board does not have.");
+      }
+    }
+    for (const a of rule.actions) {
+      if (a.kind === "move" && !columnIds.has(a.columnId)) return fail(index, "column", "The rule names a column this board does not have.");
+      if (a.kind === "notify" && a.to === "person") return unsupported(index, "notify-person");
+      if (a.kind === "ask-owner") return unsupported(index, "ask-owner");
+      if (a.kind === "update-from-main") return unsupported(index, "update-from-main");
+      if (a.kind === "add-card") {
+        const title = a.title.trim();
+        if (title === "" || Array.from(title).length > CARD_TITLE_MAX) return fail(index, "card-title", "A new card needs a title.");
+        if (a.description !== undefined && new TextEncoder().encode(a.description).length > CARD_DESCRIPTION_MAX_BYTES) {
+          return fail(index, "card-description", "The new card's description is too long.");
+        }
+      }
+    }
+  }
+  return null;
+};
 
 /** `SetProjectKey`: the key is no valid project key, or another project holds it. */
 export class ProjectKeyRefused extends Schema.TaggedError<ProjectKeyRefused>()("ProjectKeyRefused", {
@@ -1849,6 +2261,19 @@ export const ProjectProfile = Schema.Struct({
 export type ProjectProfile = typeof ProjectProfile.Type;
 
 /**
+ * AFT-576: the package manager and version the board runs for a project's installs, from its root
+ * package.json (`packageManager`, else `devEngines.packageManager`), and how: `corepack`, `path`
+ * (no corepack, the PATH's is that version) or `unavailable` (installs fail, named).
+ */
+export const PinnedPackageManager = Schema.Struct({
+  name: Schema.String,
+  version: Schema.String,
+  source: Schema.Literals(["packageManager", "devEngines"]),
+  runner: Schema.Literals(["corepack", "path", "unavailable"]),
+});
+export type PinnedPackageManager = typeof PinnedPackageManager.Type;
+
+/**
  * C3 `GetMergeSettings` / `SetMergeSettings`: the project's merge queue settings. `checks` is what
  * runs (the default when none is stored); `defaultChecks` is the default, for "Reset to default"
  * (AFT-562: derived from `profile`). `profile` is the one in use (the owner's edit, else the
@@ -1870,18 +2295,180 @@ export const MergeSettings = Schema.Struct({
    * `path` (no corepack, the PATH's is that version) or `unavailable` (installs fail, named). Null:
    * no pin (the profile's manager from PATH). Absent from an older server.
    */
-  pinnedPackageManager: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Struct({
-        name: Schema.String,
-        version: Schema.String,
-        source: Schema.Literals(["packageManager", "devEngines"]),
-        runner: Schema.Literals(["corepack", "path", "unavailable"]),
-      }),
-    ),
-  ),
+  pinnedPackageManager: Schema.optionalKey(Schema.NullOr(PinnedPackageManager)),
 });
 export type MergeSettings = typeof MergeSettings.Type;
+
+/** UI v3 board setup: one merge check as the setup screen lists it, a human label and its command. */
+export const BoardSetupCheck = Schema.Struct({ label: Schema.String, command: Schema.String });
+export type BoardSetupCheck = typeof BoardSetupCheck.Type;
+
+/** UI v3 board setup: one workspace package, its folder (relative to the root) and its name (null: none). */
+export const BoardSetupPackage = Schema.Struct({ name: Schema.NullOr(Schema.String), path: Schema.String });
+export type BoardSetupPackage = typeof BoardSetupPackage.Type;
+
+/** What a board setup scan found that the owner may want to fix before the board runs. */
+export const BOARD_SETUP_WARNINGS = [
+  "project-missing",
+  "no-package-json",
+  "no-lockfile",
+  "pin-unavailable",
+  "no-default-checks",
+  "no-e2e",
+  "no-ci",
+] as const;
+export const BoardSetupWarning = Schema.Struct({ code: Schema.Literals(BOARD_SETUP_WARNINGS), message: Schema.String });
+export type BoardSetupWarning = typeof BoardSetupWarning.Type;
+
+/**
+ * UI v3 `DetectBoardSetup`: what a new board would run, detected from the project's checkout (the
+ * same detection the Merge and Test settings show: `ProjectProfile`, the e2e config and scripts,
+ * the suggested worktree setup, the pinned package manager), with what is stored now beside it.
+ * `scannedAt` (ISO) is when the checkout was read; a scan is kept until `rescan`.
+ */
+export const BoardSetup = Schema.Struct({
+  projectId: Schema.String,
+  packageManager: Schema.Struct({
+    name: Schema.Literals(PROJECT_PACKAGE_MANAGERS),
+    /** The lockfile that named it (null: none, npm by default). */
+    lockfile: Schema.NullOr(Schema.String),
+    /** The root package.json's pin and how the board runs it (null: no pin). */
+    pinned: Schema.NullOr(PinnedPackageManager),
+    /** The pin runs through corepack. */
+    corepack: Schema.Boolean,
+  }),
+  workspaces: Schema.Struct({
+    enabled: Schema.Boolean,
+    packages: Schema.Array(BoardSetupPackage),
+    taskRunner: Schema.Literals(PROJECT_TASK_RUNNERS),
+  }),
+  /** The profile scripts (typecheck, test, lint, build, e2e*) of the root and of the workspace packages. */
+  scripts: Schema.Array(Schema.String),
+  workspaceScripts: Schema.Array(Schema.String),
+  /** The detected profile is overridden by the owner's edit (Merge settings). */
+  profileEdited: Schema.Boolean,
+  e2e: Schema.Struct({
+    /** The e2e config file at the project root, or null. */
+    configFile: Schema.NullOr(Schema.String),
+    /** The command a suite runs while no E2E command is stored (the project's `e2e run`). */
+    defaultCommand: Schema.String,
+    /** The command to offer: the config's default, else the root's first e2e script; null: none found. */
+    suggestedCommand: Schema.NullOr(Schema.String),
+    /** The stored E2E command ("" none). */
+    command: Schema.String,
+    scripts: Schema.Array(E2eScript),
+  }),
+  worktreeSetup: Schema.Struct({
+    /** The setup the project's files suggest ("" none). */
+    suggested: Schema.String,
+    /** The stored setup ("" none). */
+    current: Schema.String,
+  }),
+  mergeChecks: Schema.Struct({
+    /** The project's default checks (from its profile), labelled. */
+    defaults: Schema.Array(BoardSetupCheck),
+    /** The checks that run now, labelled. */
+    current: Schema.Array(BoardSetupCheck),
+    autoMerge: Schema.Boolean,
+  }),
+  scannedAt: Schema.String,
+  warnings: Schema.Array(BoardSetupWarning),
+});
+export type BoardSetup = typeof BoardSetup.Type;
+
+/*
+ * UI v3 P8a: the board features the sheets left out. A board is its project: archiving, the icon
+ * and duplicating act on the project row; the board's default account is a board setting.
+ */
+
+/** `board.defaultAccount.<projectId>`: the account id new cards of the board run on (see `BoardAgentSettings`). */
+export const BOARD_DEFAULT_ACCOUNT_KEY_PREFIX = "board.defaultAccount";
+
+/** The icons a board may show (semantic icon names; the web maps them to Phosphor glyphs). */
+export const BOARD_ICONS = [
+  "board",
+  "code",
+  "bug",
+  "feature",
+  "web",
+  "phone",
+  "server",
+  "cloud",
+  "docs",
+  "test",
+  "tool",
+  "plan",
+  "goal",
+  "skills",
+  "plugins",
+  "organization",
+  "computer",
+  "ai",
+] as const;
+export const BoardIcon = Schema.Literals(BOARD_ICONS);
+export type BoardIcon = typeof BoardIcon.Type;
+export const isBoardIcon = (raw: string | null | undefined): raw is BoardIcon =>
+  raw !== null && raw !== undefined && (BOARD_ICONS as ReadonlyArray<string>).includes(raw);
+
+/**
+ * `DuplicateBoard` refused: `not-git` (the folder is no git checkout), `taken` (a board already
+ * runs that checkout: one board per checkout, so one merge queue and one worktree folder each).
+ */
+export class BoardDuplicateRefused extends Schema.TaggedError<BoardDuplicateRefused>()("BoardDuplicateRefused", {
+  reason: Schema.Literals(["not-git", "taken"]),
+}) {}
+
+/**
+ * The settings `DuplicateBoard` copies: every board setting kept per project (`<prefix>.<id>`). Not
+ * copied: sharing (`board.shared`, `board.shareOptions`), the merge queue's pause and what the board
+ * remembers of its own runs (`board.keptLocal`, `board.e2eScriptAsked`).
+ */
+export const BOARD_DUPLICATE_KEY_PREFIXES: ReadonlyArray<string> = [
+  "board.appStartCommand",
+  "board.appUrl",
+  "board.autoPull",
+  "board.columns",
+  "board.defaultAgent",
+  "board.reviewAgent",
+  "board.defaultAccount",
+  "board.e2eCommand",
+  "board.e2eFolder",
+  "board.flakyRepeat",
+  "board.mainBatchHours",
+  "board.quarantineReleaseAfter",
+  "board.requireE2e",
+  "board.suiteUnsandboxed",
+  "board.worktreeSetup",
+  "board.rules",
+  "merge.auto",
+  "merge.checks",
+  "project.profile",
+  "goals.autoApprove",
+  "agentEnvAllow",
+];
+
+/** `DryRunBoardSetup`'s steps, in order: the temp worktree, its dependencies, the setup, each check. */
+export const DRY_RUN_STEP_KINDS = ["worktree", "modules", "setup", "check", "cleanup"] as const;
+export const DRY_RUN_STEP_STATES = ["running", "passed", "failed", "skipped"] as const;
+export const DryRunStep = Schema.Struct({
+  /** The step's place in the run (0-based); a later event for the same index replaces the earlier. */
+  index: NonNegativeInt,
+  kind: Schema.Literals(DRY_RUN_STEP_KINDS),
+  label: Schema.String,
+  state: Schema.Literals(DRY_RUN_STEP_STATES),
+  /** A failure's output tail, or why the step was skipped. */
+  detail: Schema.optionalKey(Schema.String),
+  durationMs: Schema.optionalKey(NonNegativeInt),
+});
+export type DryRunStep = typeof DryRunStep.Type;
+/** A `DryRunBoardSetup` event: a step's progress, then one `done` (`ok`: no step failed). */
+export const DryRunEvent = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("step"), step: DryRunStep }),
+  Schema.Struct({ kind: Schema.Literal("done"), ok: Schema.Boolean }),
+]);
+export type DryRunEvent = typeof DryRunEvent.Type;
+/** `DryRunBoardSetup` while another dry run of the board is going. */
+export class DryRunBusy extends Schema.TaggedError<DryRunBusy>()("DryRunBusy", { projectId: Schema.String }) {}
 
 export class CardBusy extends Schema.TaggedError<CardBusy>()("CardBusy", {
   /** `moving`: the card's chat is moving to (or arriving from) another machine (thread move). */
@@ -1959,6 +2546,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "goal-owner-only",
     /** `BoardMetrics`: a `since` that is no date. */
     "since",
+    /** P7b `SetBoardColumns`: the columns fail `boardColumnsInvalid`; `MoveCard`: an unknown `columnId`. */
+    "board-columns",
   ]),
 }) {}
 
@@ -2516,6 +3105,11 @@ export const BoardRpcs = RpcGroup.make(
       toColumn: BoardColumn,
       toIndex: NonNegativeInt,
       confirmInterrupt: Schema.optionalKey(Schema.Boolean),
+      /**
+       * P7b: the board column to land in; it must count as `toColumn` (else `CardInvalid("board-columns")`).
+       * Absent: the stage's first column.
+       */
+      columnId: Schema.optionalKey(Schema.String),
     },
     success: MoveResult,
     error: Schema.Union([CardNotFound, CardBusy, CardInvalid, WorktreeError, DbError]),
@@ -2697,7 +3291,43 @@ export const BoardRpcs = RpcGroup.make(
     payload: { cardId: Schema.String },
     error: Schema.Union([CardNotFound, CardBusy, DbError]),
   }),
-  Rpc.make("GetBoardSettings", { payload: {}, success: BoardSettings, error: DbError }),
+  /** With `projectId` (P7a): that board's effective values, and which fields it overrides. */
+  Rpc.make("GetBoardSettings", {
+    payload: { projectId: Schema.optionalKey(Schema.String) },
+    success: BoardSettings,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /** P7b: the board's columns (the fixed ones when none are stored). */
+  Rpc.make("GetBoardColumns", {
+    payload: { projectId: Schema.String },
+    success: BoardColumns,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * P7b (the owner's only): replaces the board's columns; `boardColumnsInvalid` columns fail
+   * `CardInvalid("board-columns")` and write nothing. An empty list goes back to the fixed columns.
+   * Cards in a removed column move to their stage's first column; no card changes stage.
+   */
+  Rpc.make("SetBoardColumns", {
+    payload: { projectId: Schema.String, columns: Schema.Array(BoardColumnDef) },
+    success: BoardColumns,
+    error: Schema.Union([NotFound, CardInvalid, DbError]),
+  }),
+  /** P7f: the board's automation rules (none stored: an empty list). */
+  Rpc.make("GetBoardRules", {
+    payload: { projectId: Schema.String },
+    success: BoardRules,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * P7f (the owner's only): replaces the board's rules; rules `boardRulesInvalid` refuses fail
+   * `BoardRuleInvalid` (which rule, why) and write nothing. An empty list deletes them.
+   */
+  Rpc.make("SetBoardRules", {
+    payload: { projectId: Schema.String, rules: Schema.Array(BoardRule) },
+    success: BoardRules,
+    error: Schema.Union([NotFound, BoardRuleInvalid, DbError]),
+  }),
   /** C1 dispatcher: the project's "Auto-pull from Todo" switch (default off). */
   Rpc.make("GetBoardAutoPull", {
     payload: { projectId: Schema.String },
@@ -2775,6 +3405,76 @@ export const BoardRpcs = RpcGroup.make(
     error: Schema.Union([NotFound, CardInvalid, DbError]),
   }),
   /**
+   * UI v3 (owner only): what a new board would run, detected from the project's checkout. The
+   * scan is kept per project until `rescan` (the stored settings beside it are read every time).
+   */
+  /**
+   * UI v3 P8a (owner only): archives or restores the board. An archived board keeps its cards,
+   * chats and settings, leaves the board lists, and the dispatcher pulls none of its cards.
+   */
+  Rpc.make("SetBoardArchived", {
+    payload: { projectId: Schema.String, archived: Schema.Boolean },
+    success: Project,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /** UI v3 P8a (owner only): the board's icon; null goes back to the Aftermath mark. */
+  Rpc.make("SetBoardIcon", {
+    payload: { projectId: Schema.String, icon: Schema.NullOr(BoardIcon) },
+    success: Project,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * UI v3 P8a (owner only): a new board for the checkout at `path` (absolute) with this board's
+   * settings (`BOARD_DUPLICATE_KEY_PREFIXES`: overrides, columns, rules, checks...), its icon and
+   * a card key derived from this one's. No cards, no sharing. One board per checkout: a folder a
+   * board already runs fails `BoardDuplicateRefused("taken")`.
+   */
+  Rpc.make("DuplicateBoard", {
+    payload: { projectId: Schema.String, path: Schema.String, name: Schema.optionalKey(Schema.String) },
+    success: Project,
+    error: Schema.Union([NotFound, BoardDuplicateRefused, DbError]),
+  }),
+  /**
+   * UI v3 P8a (owner only): tries the board's setup without a card: a temp worktree from the
+   * checkout's HEAD, its dependencies mirrored as a card worktree's, the worktree setup, then each
+   * merge check, streamed step by step, then `done`. The worktree is removed at the end (or when
+   * the stream is interrupted). One at a time per board (`DryRunBusy`). Bad edits fail
+   * `CardInvalid("merge-checks" | "test-settings")` as `ApplyBoardSetup` would.
+   */
+  Rpc.make("DryRunBoardSetup", {
+    payload: {
+      projectId: Schema.String,
+      /** The setup screen's unsaved edits, tried instead of the stored values (nothing is written). */
+      worktreeSetup: Schema.optionalKey(Schema.String),
+      mergeChecks: Schema.optionalKey(Schema.Array(Schema.String)),
+    },
+    success: DryRunEvent,
+    error: Schema.Union([NotFound, DryRunBusy, CardInvalid, DbError]),
+    stream: true,
+  }),
+  Rpc.make("DetectBoardSetup", {
+    payload: { projectId: Schema.String, rescan: Schema.optionalKey(Schema.Boolean) },
+    success: BoardSetup,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * UI v3 (owner only): writes the setup screen's choices in one go, into the settings the Merge
+   * and Test settings edit (`merge.checks`, `merge.auto`, the E2E command, the worktree setup).
+   * Every field is checked before any is written: a bad one fails `CardInvalid("merge-checks")` or
+   * `CardInvalid("test-settings")` and writes nothing.
+   */
+  Rpc.make("ApplyBoardSetup", {
+    payload: {
+      projectId: Schema.String,
+      mergeChecks: Schema.optionalKey(Schema.Array(Schema.String)),
+      autoMerge: Schema.optionalKey(Schema.Boolean),
+      e2eCommand: Schema.optionalKey(Schema.String),
+      worktreeSetup: Schema.optionalKey(Schema.String),
+    },
+    success: BoardSetup,
+    error: Schema.Union([NotFound, CardInvalid, DbError]),
+  }),
+  /**
    * Writes the given fields. Out of `MAX_RUNNING_MIN..MAX_RUNNING_MAX` fails
    * `CardInvalid("max-running")`; `agentRunDepth` out of `AGENT_RUN_DEPTH_MIN..AGENT_RUN_DEPTH_MAX`
    * fails `CardInvalid("agent-run-depth")`; `autoRounds` out of `AUTO_ROUNDS_MIN..AUTO_ROUNDS_MAX`
@@ -2792,9 +3492,16 @@ export const BoardRpcs = RpcGroup.make(
       updateFromMain: Schema.optionalKey(Schema.Boolean),
       autoRounds: Schema.optionalKey(Schema.Int),
       watchdog: Schema.optionalKey(WatchdogLimits),
+      /**
+       * P7a: write the `BOARD_PROJECT_SETTING_FIELDS` given as this board's overrides (the others,
+       * `maxRunning` and `maxTestRuns`, stay machine-wide and are written globally).
+       */
+      projectId: Schema.optionalKey(Schema.String),
+      /** P7a, with `projectId`: drop these overrides first (the board follows the global values again). */
+      reset: Schema.optionalKey(Schema.Array(BoardProjectSettingField)),
     },
     success: BoardSettings,
-    error: Schema.Union([CardInvalid, DbError]),
+    error: Schema.Union([CardInvalid, NotFound, DbError]),
   }),
   /** A project's test settings (E2E command, App start command, App URL) and the global timeout. */
   Rpc.make("GetTestSettings", {
@@ -2909,6 +3616,8 @@ export const BoardRpcs = RpcGroup.make(
       projectId: Schema.String,
       defaultAgent: Schema.optionalKey(AgentId),
       reviewAgent: Schema.optionalKey(ReviewAgentMode),
+      /** UI v3 P8a: the board's default account (null: none). An unknown or removed one fails `NotFound("account")`. */
+      defaultAccountId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     },
     success: BoardAgentSettings,
     error: Schema.Union([NotFound, DbError]),

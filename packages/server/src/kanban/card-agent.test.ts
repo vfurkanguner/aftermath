@@ -157,9 +157,9 @@ describe("board agents: the project's card agent and its reviewer", () => {
   test("the setting round-trips and a new card takes the default agent and its account", async () => {
     await withBoard((board, projectId) =>
       Effect.gen(function* () {
-        expect(yield* board.boardAgents(projectId)).toEqual({ defaultAgent: "claude", reviewAgent: "same" });
+        expect(yield* board.boardAgents(projectId)).toEqual({ defaultAgent: "claude", reviewAgent: "same", defaultAccountId: null });
         const set = yield* board.setBoardAgents({ projectId, defaultAgent: "codex", reviewAgent: "other" });
-        expect(set).toEqual({ defaultAgent: "codex", reviewAgent: "other" });
+        expect(set).toEqual({ defaultAgent: "codex", reviewAgent: "other", defaultAccountId: null });
         const card = yield* board.create({ projectId, title: "t", column: "backlog" });
         expect([card.agent, card.accountId]).toEqual(["codex", "codex-default"]);
         // A creator that names an agent still gets it.

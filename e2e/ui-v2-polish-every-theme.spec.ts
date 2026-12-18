@@ -1,7 +1,8 @@
 // UI v2 polish works in every theme (Goal 1),
 // on the real built app in a diagnostics run (the gallery, `apps/web/src/design/gallery.tsx`).
-//  - ui-v2-polish-smoke: in one theme (graphite, the default) on the real app, one launch: the lit
-//    primary button is white, its words read (4.5:1); the selected row draws the gradient and its
+//  - ui-v2-polish-smoke: in one theme (graphite, the default) on the real app, one launch: the
+//    primary button is a flat fill of the text colour (UI v3: off-white, no gradient), its words
+//    read (4.5:1); the selected row draws the gradient and its
 //    hairline; the content surface (the window frame's content card, dock.css) has its top light; running wears the signal (the
 //    theme's tint toward its text), as the design draws them. Then every custom
 //    property the app's compiled stylesheets read with no fallback resolves on the root (the
@@ -86,6 +87,7 @@ const polish = (page: Page) =>
       })(),
       running: rgb(getComputedStyle(running).color),
       signal: token("color-mix(in srgb, var(--tint) 64%, var(--text))"),
+      text: token("--text"),
       info: token("--status-info-fg"),
     };
   });
@@ -105,8 +107,8 @@ test("ui-v2-polish-smoke", async ({ shared }) => {
   // The default theme, as launched (a dark scheme): the other nine are the vitest component test's.
   const theme = { id: "graphite" };
   const p = await polish(page);
-  expect(p.litBg, `${theme.id}: the lit primary is white`).toEqual([255, 255, 255]);
-  expect(p.litFill, `${theme.id}: the lit primary is lit from the top`).toContain("linear-gradient");
+  expect(p.litBg, `${theme.id}: the primary is the text colour (off-white)`).toEqual(p.text);
+  expect(p.litFill, `${theme.id}: the primary is flat`).toBe("none");
   expect(contrast(p.litFg, p.litBg), `${theme.id}: the primary's words read`).toBeGreaterThanOrEqual(4.5);
   expect(p.selectedRow, `${theme.id}: the selected row draws the gradient`).toContain("linear-gradient");
   expect(p.mainLight, `${theme.id}: the content surface has its top light`).toContain("linear-gradient");
@@ -154,7 +156,7 @@ test("ui-v2-polish-smoke", async ({ shared }) => {
     // The polish's own tokens are set.
     const set = await page.evaluate(() => {
       const root = getComputedStyle(document.documentElement);
-      return ["--danger", "--selected-row", "--content-top-light", "--primary-lit-fill", "--primary-lit", "--primary-lit-foreground", "--status-running-fg"].filter(
+      return ["--danger", "--selected-row", "--content-top-light", "--primary-lit", "--primary-lit-foreground", "--status-running-fg"].filter(
         (name) => root.getPropertyValue(name).trim() === "",
       );
     });

@@ -43,7 +43,7 @@ const COPY = {
   rounds: "Automatic rounds",
   roundsHint: (max: number) => `The agent fixes findings and asks for review again, up to ${max} round${max === 1 ? "" : "s"}`,
   /** The switch is "Run the pipeline automatically": the row says it reaches every project. */
-  roundsScope: "Turns the automatic pipeline (reviews, tests, fixes) on or off for every project, not only this card.",
+  roundsScope: "Turns the automatic pipeline (reviews, tests, fixes) on or off for this board, not only this card.",
   roundsFailed: "Couldn't change automatic rounds.",
   round: (n: number, max: number) => `Round ${n} of ${max}`,
   reviewedBy: (who: string) => `reviewed by ${who}`,
@@ -73,19 +73,19 @@ export const SEVERITY_VIEW: Readonly<Record<ReviewSeverity, { readonly label: st
   nit: { label: "Nit", tone: "neutral" },
 };
 
-/** A status tone's quiet fill and its text, for the severity chip and the verdict's tile. */
-const TONE_FILL: Readonly<Record<StatusTone, string>> = {
-  danger: "bg-status-danger-bg text-status-danger",
-  warning: "bg-status-warning-bg text-status-warning",
-  info: "bg-status-info-bg text-status-info",
-  neutral: "bg-status-neutral-bg text-status-neutral",
-  success: "bg-status-success-bg text-status-success",
-  running: "bg-status-running-bg text-status-running",
-  waiting: "bg-status-waiting-bg text-status-waiting",
+/** The verdict icon's colour by tone (UI v3: only a pass or a failure is coloured). */
+const TONE_TEXT: Readonly<Record<StatusTone, string>> = {
+  danger: "text-status-danger",
+  warning: "text-text",
+  info: "text-text",
+  neutral: "text-text-muted",
+  success: "text-status-success",
+  running: "text-text",
+  waiting: "text-text-muted",
 };
 
 /** One list box: rows on the surface, a hairline between them. */
-const LIST = "flex flex-col divide-y divide-border overflow-hidden rounded-card border border-border bg-surface";
+const LIST = "flex flex-col divide-y divide-sidebar-line overflow-hidden rounded-card bg-surface shadow-hairline";
 const ROW = "flex min-w-0 gap-2.5 px-3.5 py-3";
 
 const location = (finding: ReviewFinding): string | null =>
@@ -105,8 +105,8 @@ function SeverityChip({ severity, quiet = false }: { severity: ReviewSeverity; q
     <span
       data-testid="drawer-review-severity"
       className={cn(
-        "inline-flex h-5 shrink-0 items-center rounded-md px-1.75 text-ui-xs font-semibold",
-        TONE_FILL[quiet ? "neutral" : view.tone],
+        "inline-flex h-5 shrink-0 items-center rounded-md bg-s3-fill px-1.75 text-ui-xs font-medium",
+        quiet ? "text-text-muted" : "text-text",
       )}
     >
       {view.label}
@@ -212,16 +212,16 @@ function PreviousCheck({ row }: { row: PreviousRow }) {
 }
 
 /**
- * "Automatic rounds" (UI v2): the pipeline's switch, "Run the pipeline automatically" (one setting
- * across every project), read when the tab mounts; off while it is being read or saved.
+ * "Automatic rounds" (UI v2): the pipeline's switch, "Run the pipeline automatically" (the board's own setting),
+ * read when the tab mounts; off while it is being read or saved.
  */
-function AutoRoundsRow({ max }: { max: number }) {
+function AutoRoundsRow({ max, projectId }: { max: number; projectId: string }) {
   const [on, setOn] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    void getBoardSettings().then((s) => {
+    void getBoardSettings(projectId).then((s) => {
       if (live && s !== null) setOn(s.autoPipeline);
     });
     return () => {
@@ -232,7 +232,7 @@ function AutoRoundsRow({ max }: { max: number }) {
     setBusy(true);
     setError(null);
     setOn(next);
-    void setPipelineSettings({ autoPipeline: next }).then((r) => {
+    void setPipelineSettings({ autoPipeline: next }, projectId).then((r) => {
       setBusy(false);
       if (r.ok) setOn(r.settings.autoPipeline);
       else {
@@ -242,7 +242,7 @@ function AutoRoundsRow({ max }: { max: number }) {
     });
   };
   return (
-    <div data-testid="drawer-review-auto" className="flex items-center gap-4">
+    <div data-testid="drawer-review-auto" className="flex items-center gap-4 rounded-card bg-surface px-3.5 py-3 shadow-hairline">
       <div className="flex min-w-0 flex-1 flex-col gap-0.75">
         <span id="drawer-review-auto-label" className="text-ui-base text-text">
           {COPY.rounds}
@@ -304,13 +304,13 @@ export function CardReview({
   ].filter((s): s is string => s !== null);
   return (
     <section data-testid="drawer-review" data-verdict={report?.verdict ?? shown} aria-label="Review" className="flex flex-col gap-6">
-      <div data-testid="drawer-review-verdict" className="flex flex-col gap-3 rounded-card border border-border bg-surface px-4 py-3.5">
+      <div data-testid="drawer-review-verdict" className="flex flex-col gap-3 rounded-card bg-surface px-3.5 py-3 shadow-hairline">
         <div className="flex items-center gap-3">
-          <span className={cn("inline-flex size-9 shrink-0 items-center justify-center rounded-lg", TONE_FILL[view.tone])} aria-hidden="true">
-            <Icon name={view.icon} size="md" weight="fill" />
+          <span className={cn("inline-flex size-6 shrink-0 items-center justify-center", TONE_TEXT[view.tone])} aria-hidden="true">
+            <Icon name={view.icon} size="md" />
           </span>
           <div className="flex min-w-0 flex-1 flex-col gap-0.75">
-            <span data-testid="drawer-review-result" className="text-ui-md font-semibold text-text">
+            <span data-testid="drawer-review-result" className="text-ui-base font-semibold text-text">
               {view.label}
             </span>
             {round !== null || rest.length > 0 ? (
@@ -392,7 +392,7 @@ export function CardReview({
         </DrawerSection>
       ) : null}
 
-      {rounds !== null ? <AutoRoundsRow max={rounds.max} /> : null}
+      {rounds !== null ? <AutoRoundsRow max={rounds.max} projectId={projectId} /> : null}
     </section>
   );
 }

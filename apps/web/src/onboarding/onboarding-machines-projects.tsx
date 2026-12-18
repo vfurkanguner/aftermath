@@ -6,7 +6,6 @@ import { Icon, type IconName } from "@/components/ui/icon";
 import { BrandLogo } from "@/components/brand-logo";
 import { Input } from "@/components/ui/input";
 import { ListItem } from "@/components/ui/list-item";
-import { SectionGroup } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
 import { call, onConnected } from "@/data/connection";
 import { addProject, useSidebarError, useWorkspace } from "@/data/store";
@@ -16,7 +15,7 @@ import { RowNote } from "@/settings/row-note";
 import { useSignIn } from "@/settings/sign-in-section";
 import { boardWorkspaceOf, currentWorkspaceOf, useWorkspaceState, workspaceLetter } from "@/shell/workspace-store";
 import { machineGroups, nearFolders, type OrgBoard, otherMachineMeta, projectRows } from "./onboarding-model";
-import { Tile } from "./onboarding-steps";
+import { Chip, Group, GROUP_ROW, ReadyChip, RingArt } from "./onboarding-ui";
 
 /*
  * Onboarding's machines and projects steps (UI v2, V2OnbMachines and V2OnbProjects). Machines:
@@ -27,33 +26,26 @@ import { Tile } from "./onboarding-steps";
  * the sidebar's Add project; nothing here is required.
  */
 
-const ROW = "min-h-16 rounded-none px-4 py-2 gap-3.5";
-
-/** A machine's 40 px tile (as the agents' rows). */
-function MachineTile({ name }: { readonly name: IconName }) {
-  return (
-    <Tile>
-      <Icon name={name} size="lg" />
-    </Tile>
-  );
+/** A machine's icon at the head of its row (muted, as the design's group rows). */
+function MachineIcon({ name }: { readonly name: IconName }) {
+  return <Icon name={name} size="md" className="text-text-muted" />;
 }
 
 // ---------------------------------------------------------------- machines
 
 const COPY_THIS_MAC = "This Mac";
-const COPY_READY = "Ready";
-const COPY_READY_META = (name: string) => `${name} · ready`;
+const COPY_READY_META = (name: string) => name;
 const COPY_OTHERS = "Your other Macs";
 const COPY_OTHERS_NONE = "Sign in with the same account on another Mac and it shows up here";
 const COPY_OTHERS_LOADING = "Looking for your other Macs…";
 const COPY_SIGNED_IN_AS = (email: string) => `Signed in as ${email}`;
 const COPY_CLOUD = "Aftermath Cloud";
-const COPY_CLOUD_META = "Wakes when your Macs are asleep or busy";
-const COPY_CLOUD_META_ORG = (org: string) => `${org}'s cloud · wakes when your Macs are asleep or busy`;
+const COPY_CLOUD_META = "When your Macs are asleep or busy";
+const COPY_CLOUD_META_ORG = (org: string) => `${org}'s cloud · when your Macs are asleep or busy`;
 const COPY_CLOUD_TURN_ON = "Turns on a cloud machine for when your Macs are asleep or busy";
 const COPY_MANAGE = "Manage it in Settings › Machines";
 const COPY_LIMIT = "Monthly cloud limit";
-const COPY_LIMIT_META = "New turns wait when it is reached. Change it in Settings › Machines";
+const COPY_LIMIT_META = "New turns wait when it is reached";
 const COPY_CLOUD_LIMIT_FIRST = "Set one before the cloud machine turns on: new turns wait when it is reached";
 const COPY_CLOUD_TURN_ON_BUTTON = "Turn on";
 const COPY_CANCEL = "Cancel";
@@ -65,7 +57,7 @@ const connectFailure = (error: unknown): string => {
 };
 
 /** Every machine, as Settings → Machines watches them (null until the first answer). */
-function useMachines(): readonly Machine[] | null {
+export function useMachines(): readonly Machine[] | null {
   const [machines, setMachines] = useState<readonly Machine[] | null>(null);
   useEffect(() => onConnected((client) => Stream.runForEach(client.WatchMachines({}), (list) => Effect.sync(() => setMachines(list))).pipe(Effect.ignore)), []);
   return machines;
@@ -148,26 +140,22 @@ export function MachinesStep() {
             : COPY_CLOUD_META_ORG(org);
 
   return (
-    <div data-testid="onboarding-step-machines" className="flex flex-col gap-6">
-      <SectionGroup>
+    <div data-testid="onboarding-step-machines" className="flex flex-col gap-5">
+      <RingArt icon="computer" className="self-center" />
+      <Group>
         <ListItem
           data-testid="onboarding-machine-this-mac"
-          className={ROW}
-          icon={<MachineTile name="computer" />}
+          className={GROUP_ROW}
+          icon={<MachineIcon name="computer" />}
           title={COPY_THIS_MAC}
           meta={COPY_READY_META(thisMac?.name ?? COPY_THIS_MAC)}
-          trailing={
-            <span className="flex items-center gap-1.5 text-ui-sm text-status-success">
-              <Icon name="check" size="sm" />
-              {COPY_READY}
-            </span>
-          }
+          trailing={<ReadyChip />}
         />
         {others.length === 0 ? (
           <ListItem
             data-testid="onboarding-machines-none"
-            className={ROW}
-            icon={<MachineTile name="monitor" />}
+            className={GROUP_ROW}
+            icon={<MachineIcon name="monitor" />}
             title={COPY_OTHERS}
             meta={machines === null ? COPY_OTHERS_LOADING : COPY_OTHERS_NONE}
           />
@@ -178,8 +166,8 @@ export function MachinesStep() {
               data-testid="onboarding-machine-row"
               data-kind={m.kind}
               data-connected={m.connected ? "true" : "false"}
-              className={ROW}
-              icon={<MachineTile name="monitor" />}
+              className={GROUP_ROW}
+              icon={<MachineIcon name="monitor" />}
               title={m.name}
               meta={otherMachineMeta(m, who(m), subtitleRest(m))}
               trailing={
@@ -199,8 +187,8 @@ export function MachinesStep() {
         <ListItem
           data-testid="onboarding-cloud"
           data-available={usage === null ? "false" : "true"}
-          className={ROW}
-          icon={<MachineTile name="cloud" />}
+          className={GROUP_ROW}
+          icon={<MachineIcon name="cloud" />}
           title={COPY_CLOUD}
           meta={<span data-testid={usage === null ? "onboarding-cloud-unavailable" : undefined}>{cloudMeta}</span>}
           trailing={
@@ -215,9 +203,9 @@ export function MachinesStep() {
             />
           }
         />
-      </SectionGroup>
+      </Group>
       {confirming && host === null && usage != null ? (
-        <div data-testid="onboarding-cloud-confirm" className="flex flex-col gap-3 rounded-xl border border-border bg-surface px-4 py-3.5">
+        <Group data-testid="onboarding-cloud-confirm" className="gap-3 divide-y-0 px-3.5 py-3">
           <span className="text-ui-sm text-text-muted">{MACHINES_COPY.cloudCreate.help}</span>
           <label className="flex items-center gap-4">
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -228,26 +216,27 @@ export function MachinesStep() {
               data-testid="onboarding-cloud-limit-input"
               inputMode="decimal"
               placeholder="$50"
-              className="w-28 font-mono"
+              className="w-28 rounded-lg font-mono"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
             />
           </label>
           <div className="flex justify-end gap-2">
-            <Button data-testid="onboarding-cloud-cancel" variant="ghost" size="sm" disabled={busy !== null} onClick={() => setConfirming(false)}>
+            <Button data-testid="onboarding-cloud-cancel" variant="quiet" size="compact" disabled={busy !== null} onClick={() => setConfirming(false)}>
               {COPY_CANCEL}
             </Button>
             <Button
               data-testid="onboarding-cloud-turn-on"
-              variant="default"
-              size="sm"
+              variant="primary"
+              size="compact"
+              className="font-semibold"
               disabled={busy !== null || typeof parsedLimit !== "number" || parsedLimit <= 0}
               onClick={() => (typeof parsedLimit === "number" ? void createCloud(parsedLimit) : undefined)}
             >
               {busy === "cloud" ? MACHINES_COPY.cloudCreate.creating : COPY_CLOUD_TURN_ON_BUTTON}
             </Button>
           </div>
-        </div>
+        </Group>
       ) : null}
       {error === null ? null : (
         <RowNote data-testid="onboarding-machines-error" tone="danger">
@@ -255,15 +244,15 @@ export function MachinesStep() {
         </RowNote>
       )}
       {usage == null ? null : (
-        <div data-testid="onboarding-cloud-limit" className="flex items-center gap-4 rounded-xl border border-border bg-surface px-4 py-3.5">
+        <Group data-testid="onboarding-cloud-limit" className="flex-row items-center gap-3 px-3.5 py-2.5">
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="text-ui-base text-text">{COPY_LIMIT}</span>
             <span className="text-ui-sm text-text-muted">{org === null ? COPY_LIMIT_META : COPY_LIMIT_META_ORG(org)}</span>
           </span>
-          <span data-testid="onboarding-cloud-limit-value" className="flex h-8 items-center rounded-md bg-bg px-2.5 font-mono text-ui-base text-text ring-1 ring-border">
+          <span data-testid="onboarding-cloud-limit-value" className="flex h-7 items-center rounded-md bg-s3-fill px-2 font-mono text-ui-sm text-text">
             {limit === undefined ? MACHINES_COPY.usage.noLimit : `$${limit.limitUsd}`}
           </span>
-        </div>
+        </Group>
       )}
     </div>
   );
@@ -344,33 +333,25 @@ function useSetupScript(projects: ReadonlyArray<{ readonly id: string; readonly 
   return found;
 }
 
-/** A checkbox square in the accent fill when checked (design: 18 px, small corners). */
+/** A 16 px checkbox square: filled in the text colour when checked, a ring when not. */
 function CheckMark({ checked }: { readonly checked: boolean }) {
   return (
     <span
       aria-hidden="true"
-      className={cn(
-        "flex size-4.5 shrink-0 items-center justify-center rounded-sm",
-        checked ? "bg-tint-fill text-tint-foreground" : "ring-2 ring-text-muted ring-inset",
-      )}
+      className={cn("flex size-4 shrink-0 items-center justify-center rounded", checked ? "bg-text text-bg" : "ring-1 ring-text-muted ring-inset")}
     >
       {checked ? <Icon name="check" size="auto" className="size-3" /> : null}
     </span>
   );
 }
 
-/** An organization's board: its letter tile and words, in the accent (design: "Joins Acme board"). */
+/** An organization's board, as a chip: its letter, then the words ("A · Joins Acme board"). */
 function BoardBadge({ org, children }: { readonly org: string; readonly children: ReactNode }) {
   return (
-    <span data-testid="onboarding-repo-board" className="flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-tint/14 px-2 text-ui-xs font-medium text-tint">
-      <span
-        aria-hidden="true"
-        className="flex size-4 items-center justify-center rounded-full bg-linear-to-b from-workspace-tile-from to-workspace-tile-to text-ui-xs font-semibold text-workspace-tile-fg"
-      >
-        {workspaceLetter({ id: org, name: org, organization: true }, null)}
-      </span>
+    <Chip data-testid="onboarding-repo-board" className="text-text">
+      <span aria-hidden="true">{`${workspaceLetter({ id: org, name: org, organization: true }, null)} ·`}</span>
       {children}
-    </span>
+    </Chip>
   );
 }
 
@@ -401,7 +382,7 @@ function CloneForm({ onDone }: { readonly onDone: () => void }) {
           data-testid="onboarding-clone-input"
           aria-label={COPY_CLONE}
           autoFocus
-          className="max-w-90"
+          className="max-w-90 rounded-lg"
           placeholder={COPY_CLONE_PLACEHOLDER}
           value={repo}
           onChange={(e) => {
@@ -412,7 +393,7 @@ function CloneForm({ onDone }: { readonly onDone: () => void }) {
             if (e.key === "Enter" && repo.trim() !== "" && !busy) clone();
           }}
         />
-        <Button data-testid="onboarding-clone-submit" variant="secondary" size="sm" disabled={busy || repo.trim() === ""} onClick={clone}>
+        <Button data-testid="onboarding-clone-submit" variant="primary" size="sm" className="font-semibold" disabled={busy || repo.trim() === ""} onClick={clone}>
           {busy ? COPY_CLONING : COPY_CLONE_GO}
         </Button>
       </div>
@@ -475,11 +456,11 @@ export function ProjectStep({ beforeContinue }: { readonly beforeContinue: RefOb
   const shownError = error ?? sidebarError;
 
   return (
-    <div data-testid="onboarding-step-project" className="flex flex-col gap-6">
+    <div data-testid="onboarding-step-project" className="flex flex-col gap-4">
       {rows.length === 0 ? (
         <RowNote data-testid={found === null ? "onboarding-project-searching" : "onboarding-project-none"}>{found === null ? COPY_SEARCHING : COPY_NO_PROJECT}</RowNote>
       ) : (
-        <SectionGroup>
+        <Group>
           {rows.map((row) => {
             const checked = row.added || picked.has(row.path);
             const org = row.added ? orgOf(row.path) : row.board;
@@ -490,13 +471,13 @@ export function ProjectStep({ beforeContinue }: { readonly beforeContinue: RefOb
                 data-testid={row.added ? "onboarding-project-row" : "onboarding-repo-row"}
                 data-path={row.path}
                 data-remote={row.remote ?? undefined}
-                className="min-h-15 gap-3.5 rounded-none px-4 py-2"
+                className={GROUP_ROW}
                 icon={<CheckMark checked={checked} />}
                 title={row.name}
                 meta={<span className="font-mono text-ui-xs">{row.path}</span>}
                 trailing={
                   <>
-                    {org === null ? <span>{COPY_LOCAL_BOARD}</span> : row.cards === null ? null : <span>{COPY_CARDS(row.cards)}</span>}
+                    {org === null ? <Chip>{COPY_LOCAL_BOARD}</Chip> : row.cards === null ? null : <span>{COPY_CARDS(row.cards)}</span>}
                     {org === null ? null : <BoardBadge org={org}>{row.added ? COPY_ON_BOARD(org) : COPY_JOINS(org)}</BoardBadge>}
                   </>
                 }
@@ -507,15 +488,15 @@ export function ProjectStep({ beforeContinue }: { readonly beforeContinue: RefOb
             );
           })}
           {found === null ? <RowNote data-testid="onboarding-project-searching">{COPY_SEARCHING}</RowNote> : null}
-        </SectionGroup>
+        </Group>
       )}
       <div className="flex flex-col gap-3">
         <div className="flex items-center gap-2">
-          <Button data-testid="onboarding-project-add" variant="outline" size="sm" disabled={busy} onClick={choose}>
-            <Icon name="folderAdd" size="sm" />
+          <Button data-testid="onboarding-project-add" variant="outline" size="compact" className="font-semibold" disabled={busy} onClick={choose}>
+            <Icon name="folder" size="sm" />
             {COPY_CHOOSE_FOLDER}
           </Button>
-          <Button data-testid="onboarding-project-clone" variant="ghost" size="sm" className="text-text-muted" aria-expanded={cloning} onClick={() => setCloning((c) => !c)}>
+          <Button data-testid="onboarding-project-clone" variant="outline" size="compact" className="font-semibold" aria-expanded={cloning} onClick={() => setCloning((c) => !c)}>
             <BrandLogo id="github" size="sm" />
             {COPY_CLONE}
           </Button>

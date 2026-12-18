@@ -24,7 +24,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { call } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
-import { PERSONAL_WORKSPACE, selectWorkspace, useWorkspaceState } from "@/shell/workspace-store";
+import { moveOrganizationToCloud } from "@/org/create-org";
+import { OrgLogoPicker } from "@/org/org-logo-picker";
+import { PERSONAL_WORKSPACE, selectWorkspace, setOrganizationLogo, useWorkspaceState, type Workspace } from "@/shell/workspace-store";
+import { InviteLinkRow, JoinWithLink } from "./org-invite-link";
 import { RowNote } from "./row-note";
 import {
   canManageMembers,
@@ -96,13 +99,73 @@ export function OrganizationSection({ policy }: { readonly policy: TeamPolicyVie
       {team === undefined ? (
         view.invites.length === 0 ? (
           <Section title="Organization">
-            <RowNote data-testid="org-none">You are not in an organization yet. Create one from the workspace menu, or accept an invitation sent to your email.</RowNote>
+            <RowNote data-testid="org-none">You are not in an organization yet. Create one from the workspace menu, accept an invitation sent to your email, or join with a link.</RowNote>
           </Section>
         ) : null
       ) : (
         <TeamView key={team.teamId} team={team} teams={view.teams} myEmail={view.email} onPick={setPicked} onChanged={load} policy={policy?.teamId === team.teamId ? policy : undefined} />
       )}
+      <LocalOnlyOrganizations
+        teams={view.teams}
+        onMoved={(teamId) => {
+          setPicked(teamId);
+          load();
+        }}
+      />
+      <JoinWithLink
+        onJoined={(teamId) => {
+          setPicked(teamId);
+          load();
+        }}
+      />
     </div>
+  );
+}
+
+/**
+ * UI v3 (P8e): organizations made on this Mac before they lived in the cloud (no cloud organization
+ * has their id or name). "Move to the cloud" makes the cloud organization under the same name and
+ * logo, as this account, and the workspace (its boards too) takes its id: invites and the invite
+ * link then reach it. Nothing changes here when the cloud says no.
+ */
+function LocalOnlyOrganizations({ teams, onMoved }: { readonly teams: readonly Team[]; readonly onMoved: (teamId: string) => void }) {
+  const workspaces = useWorkspaceState();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<{ readonly id: string; readonly message: string } | null>(null);
+  // A cloud organization's id (`t-…`) is never offered, even when its membership is gone or not loaded.
+  const local = workspaces.organizations.filter((o) => !o.id.startsWith("t-") && !teams.some((t) => t.teamId === o.id || t.name === o.name));
+  if (local.length === 0) return null;
+  const move = (org: Workspace) => {
+    setBusy(org.id);
+    setError(null);
+    void moveOrganizationToCloud(org).then((r) => {
+      setBusy(null);
+      if (r.ok) onMoved(r.teamId);
+      else setError({ id: org.id, message: r.message });
+    });
+  };
+  return (
+    <Section data-testid="org-local-only" title="On this Mac only" description="Made here before organizations lived in the cloud. Move one to the cloud to invite people to it">
+      {local.map((org) => (
+        <div key={org.id} data-testid="org-local" data-workspace-id={org.id}>
+          <SettingRow
+            label={org.name}
+            hint="Only this Mac knows it"
+            aside={
+              <Button type="button" size="sm" variant="secondary" data-testid="org-move-to-cloud" disabled={busy !== null} onClick={() => move(org)}>
+                <Icon name="cloud" size="sm" />
+                {busy === org.id ? "Moving…" : "Move to the cloud"}
+              </Button>
+            }
+          />
+          {error?.id === org.id ? (
+            <RowNote data-testid="org-move-error" tone="danger">
+              {error.message}
+            </RowNote>
+          ) : null}
+        </div>
+      ))}
+    </Section>
   );
 }
 
@@ -193,6 +256,24 @@ function TeamView({
   const local = workspaces.organizations.find((o) => o.id === team.teamId) ?? workspaces.organizations.find((o) => o.name === team.name);
   const shared = local === undefined ? [] : projects.filter((p) => workspaces.boards[p.project.id] === local.id);
   const pending = team.invites.filter((i) => i.status === "pending");
+  const [logoBusy, setLogoBusy] = useState(false);
+  const [logoError, setLogoError] = useState<string | null>(null);
+  // The cloud organization's logo is the workspace tile's too (rail, workspace menu).
+  const localId = local?.id;
+  useEffect(() => {
+    // A logo removed in the cloud (by any manager) leaves the tile too.
+    if (localId !== undefined) setOrganizationLogo(localId, team.logo ?? null);
+  }, [localId, team.logo]);
+  const setLogo = (logo: string | null) => {
+    setLogoBusy(true);
+    setLogoError(null);
+    void call((c) => c.SetTeamLogo({ teamId: team.teamId, logo })).then((r) => {
+      setLogoBusy(false);
+      if (!r.ok) return setLogoError(errorOf(r.error));
+      if (localId !== undefined) setOrganizationLogo(localId, r.value.logo);
+      onChanged();
+    });
+  };
   const act = (run: Promise<{ readonly ok: boolean; readonly error?: unknown }>) => {
     setError(null);
     setNotice(null);
@@ -205,8 +286,12 @@ function TeamView({
   return (
     <>
       <div data-testid="org-header" data-team={team.teamId} className="flex items-center gap-3.5">
-        <span className="inline-flex size-12 shrink-0 items-center justify-center rounded-lg bg-tint-fill text-ui-title font-semibold text-tint-foreground">
-          {team.name.slice(0, 1).toUpperCase()}
+        <span
+          data-testid="org-tile"
+          data-logo={team.logo === undefined ? undefined : "true"}
+          className="inline-flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-tint-fill text-ui-title font-semibold text-tint-foreground"
+        >
+          {team.logo === undefined ? team.name.slice(0, 1).toUpperCase() : <img src={team.logo} alt="" draggable={false} className="size-full object-cover" />}
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span data-testid="org-name" className="truncate text-ui-lg font-semibold text-text">
@@ -216,6 +301,7 @@ function TeamView({
             {teamLine(team)}
           </span>
         </span>
+        {manage ? <OrgLogoPicker testId="org-logo" logo={team.logo} busy={logoBusy} error={logoError} onPicked={setLogo} /> : null}
         {teams.length > 1 ? (
           <Select value={team.teamId} onValueChange={onPick}>
             <SelectTrigger data-testid="org-pick" aria-label="Organization" size="sm" className="w-44 shrink-0">
@@ -262,6 +348,7 @@ function TeamView({
         {pending.map((i) => (
           <InvitedRow key={i.inviteId} team={team} invite={i} manage={manage} act={act} confirm={setConfirming} />
         ))}
+        {manage ? <InviteLinkRow teamId={team.teamId} link={team.inviteLink} onChanged={onChanged} /> : null}
         {notice === null ? null : <RowNote data-testid="org-notice">{notice}</RowNote>}
         {error === null ? null : (
           <RowNote data-testid="org-error" tone="danger">

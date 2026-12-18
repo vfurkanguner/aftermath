@@ -125,6 +125,8 @@ import { LockIcon } from "@phosphor-icons/react/Lock";
 import { LockOpenIcon } from "@phosphor-icons/react/LockOpen";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/MagnifyingGlass";
 import { MicrophoneIcon } from "@phosphor-icons/react/Microphone";
+import { MicrophoneSlashIcon } from "@phosphor-icons/react/MicrophoneSlash";
+import { WaveformIcon } from "@phosphor-icons/react/Waveform";
 import { MinusIcon } from "@phosphor-icons/react/Minus";
 import { MinusCircleIcon } from "@phosphor-icons/react/MinusCircle";
 import { MonitorIcon } from "@phosphor-icons/react/Monitor";
@@ -242,6 +244,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   rename: PencilSimpleLineIcon,
   delete: TrashIcon,
   copy: CopyIcon,
+  link: LinkIcon,
   duplicate: StackIcon,
   search: MagnifyingGlassIcon,
   send: PaperPlaneTiltIcon,
@@ -266,6 +269,8 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   attach: PaperclipIcon,
   addImage: ImageSquareIcon,
   mic: MicrophoneIcon,
+  micOff: MicrophoneSlashIcon,
+  waveform: WaveformIcon,
   pin: PushPinIcon,
   unpin: PushPinSlashIcon,
   clear: EraserIcon,

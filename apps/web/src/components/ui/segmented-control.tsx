@@ -4,7 +4,8 @@ import { cn } from "@/lib/utils";
 import { enterRovingGroup } from "./roving-entry";
 
 /*
- * Two looks of one control: a row of options on a sunken track, the chosen one raised.
+ * Two looks of one control: a row of options on a sunken track, the chosen one a flat wash
+ * (UI v3: `--segment-current`, the current fill over the track; no lift).
  *
  * SegmentedControl: pick one value (a view mode, a filter). A radio group: the arrows move and
  * choose, Tab leaves the group. Tabs: switch between panels of content (`TabsContent`); the arrows
@@ -13,7 +14,7 @@ import { enterRovingGroup } from "./roving-entry";
 
 const TRACK = "inline-flex h-8 w-fit items-center gap-0.5 rounded-lg bg-surface-2 p-0.5";
 const SEGMENT =
-  "inline-flex h-7 min-w-12 flex-1 items-center justify-center gap-1.5 rounded-md px-3 text-ui-base font-medium whitespace-nowrap text-text-muted outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-control data-[state=active]:text-text data-[state=active]:shadow-control data-[state=checked]:bg-control data-[state=checked]:text-text data-[state=checked]:shadow-control [&_svg]:pointer-events-none [&_svg]:size-icon-sm [&_svg]:shrink-0";
+  "inline-flex h-7 min-w-12 flex-1 items-center justify-center gap-1.5 rounded-md px-3 text-ui-base font-medium whitespace-nowrap text-text-muted outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-segment-current data-[state=active]:text-text data-[state=checked]:bg-segment-current data-[state=checked]:text-text [&_svg]:pointer-events-none [&_svg]:size-icon-sm [&_svg]:shrink-0";
 
 /* UI v2 `.seg.sm` (a page's filter row: Usage, Pull requests, Scheduled): a 28 px track, 24 px segments, 12 px words. */
 const TRACK_SM = "h-7";
@@ -125,9 +126,9 @@ function Tabs({ className, ...props }: React.ComponentProps<typeof TabsPrimitive
  * The tabs' second look (UI v2, a drawer's sections): labels on a hairline, the chosen one
  * underlined in the text colour. Give the list and its triggers the same `variant`.
  */
-const LINE_TRACK = "flex h-9 w-full items-stretch gap-5 border-b border-border";
+const LINE_TRACK = "flex h-9 w-full items-stretch gap-5 border-b border-sidebar-line";
 const LINE_TAB =
-  "-mb-px inline-flex items-center gap-1.5 border-b-2 border-transparent text-ui-base whitespace-nowrap text-text-muted outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:border-text data-[state=active]:text-text [&_svg]:pointer-events-none [&_svg]:size-icon-sm [&_svg]:shrink-0";
+  "-mb-px inline-flex items-center gap-1.5 border-b-2 border-transparent text-ui-base font-medium whitespace-nowrap text-text-muted outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:border-text data-[state=active]:text-text [&_svg]:pointer-events-none [&_svg]:size-icon-sm [&_svg]:shrink-0";
 
 type TabsVariant = "segmented" | "underline";
 

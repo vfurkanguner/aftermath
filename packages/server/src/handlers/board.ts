@@ -1,7 +1,9 @@
 import {
   type Actor,
   actorActivityLine,
+  BoardDuplicateRefused,
   BoardRpcs,
+  DryRunBusy,
   type CardCommentAuthor,
   CardInvalid,
   CardNotFound,
@@ -27,7 +29,15 @@ import { cleanProfile } from "../kanban/project-profile.js";
 import { projectProfileState } from "../kanban/project-profile-store.js";
 import { cleanMergeChecks, parseMergeAuto, parseMergeChecks, parseMergePaused } from "../kanban/merge-queue.js";
 import { saveMergeSettings } from "../kanban/merge-settings.js";
-import { Effect, Option } from "effect";
+import { readBoardRules, writeBoardRules } from "../kanban/rules.js";
+import { applyBoardSetupInvalid, detectBoardSetup, makeBoardSetupScans } from "../kanban/board-setup.js";
+import { Effect, Option, Stream } from "effect";
+import { basename, isAbsolute } from "node:path";
+import { gitRoot } from "../chat/git.js";
+import { createWorktree, removeWorktree, repoFacts } from "../git/worktree.js";
+import { dryRunBoardSetup } from "../kanban/board-dry-run.js";
+import { duplicateBoard } from "../kanban/board-duplicate.js";
+import { readTestSettings } from "../kanban/e2e-config.js";
 import { SqlClient } from "effect/sql";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import * as CardActivity from "../db/card-activity.js";
@@ -75,6 +85,13 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       // Remote final wave M1: the run records who started it (its asks are that person's to answer).
       accountId: actor?.accountId,
     }));
+    /** `BoardSettings`: the global values, or (P7a) a board's, with the fields it overrides. */
+    const boardSettingsOf = (projectId: string | undefined) => ({
+      maxRunning: engine.maxRunning(),
+      maxTestRuns: engine.maxTestRuns(),
+      ...engine.agentSettings(projectId),
+      ...(projectId === undefined ? {} : { projectId, overridden: [...engine.projectOverridden(projectId)] }),
+    });
     const requireProject = (projectId: string) =>
       Projects.get(projectId).pipe(
         Effect.provideContext(db),
@@ -98,6 +115,12 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           pinnedPackageManager: profile.pinned,
         };
       }).pipe(Effect.provideContext(db));
+    /** UI v3 P8a: the boards with a dry run going (one at a time per board). */
+    const dryRuns = new Set<string>();
+    /** UI v3 board setup: each project's last scan of its checkout, until a rescan. */
+    const setupScans = makeBoardSetupScans();
+    const boardSetupOf = (projectId: string, rescan: boolean) =>
+      requireProject(projectId).pipe(Effect.andThen(detectBoardSetup(setupScans, projectId, rescan).pipe(Effect.provideContext(db))));
     /** A project's presets as stored, with the shipped defaults. */
     const presetsOf = (projectId: string) =>
       requireProject(projectId).pipe(
@@ -163,13 +186,21 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           ),
           dbBoundary("UpdateCard"),
         ),
-      MoveCard: ({ cardId, toColumn, toIndex, confirmInterrupt }) =>
+      MoveCard: ({ cardId, toColumn, toIndex, confirmInterrupt, columnId }) =>
         currentActor
           .pipe(
             Effect.flatMap((actor) =>
               // Task 5b fix round 3: whether the mover is the owner (the run it starts inherits it).
               Effect.flatMap(currentRemote, (caller) =>
-                engine.move({ cardId, toColumn, toIndex, confirmInterrupt: confirmInterrupt === true, actor, actorIsOwner: caller?.isOwner === true }),
+                engine.move({
+                  cardId,
+                  toColumn,
+                  toIndex,
+                  confirmInterrupt: confirmInterrupt === true,
+                  actor,
+                  actorIsOwner: caller?.isOwner === true,
+                  ...(columnId === undefined ? {} : { columnId }),
+                }),
               ),
             ),
           )
@@ -332,7 +363,30 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           ),
           dbBoundary("RemoveOrphanWorktree"),
         ),
-      GetBoardSettings: () => Effect.sync(() => ({ maxRunning: engine.maxRunning(), maxTestRuns: engine.maxTestRuns(), ...engine.agentSettings() })),
+      GetBoardSettings: ({ projectId }) =>
+        (projectId === undefined ? Effect.void : requireProject(projectId)).pipe(
+          Effect.andThen(Effect.sync(() => boardSettingsOf(projectId))),
+          dbBoundary("GetBoardSettings"),
+        ),
+      GetBoardColumns: ({ projectId }) =>
+        requireProject(projectId).pipe(Effect.andThen(Effect.sync(() => engine.boardColumns(projectId))), dbBoundary("GetBoardColumns")),
+      SetBoardColumns: ({ projectId, columns }) =>
+        requireProject(projectId).pipe(Effect.andThen(engine.setBoardColumns(projectId, columns)), dbBoundary("SetBoardColumns")),
+      GetBoardRules: ({ projectId }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(readBoardRules(projectId).pipe(Effect.provideContext(db))),
+          Effect.map((rules) => ({ projectId, rules })),
+          dbBoundary("GetBoardRules"),
+        ),
+      // P7f: checked against the board's columns as the engine reads them; one bad rule writes nothing.
+      SetBoardRules: ({ projectId, rules }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(writeBoardRules(projectId, rules, engine.boardColumns(projectId).columns).pipe(Effect.provideContext(db))),
+          // The rules' watch takes the board's first (silent) look before the reply, not at its next
+          // change: a card moved right after the save fires the rule.
+          Effect.tap((saved) => engine.rulesSaved(projectId, saved.rules)),
+          dbBoundary("SetBoardRules"),
+        ),
       GetBoardAutoPull: ({ projectId }) =>
         requireProject(projectId).pipe(
           Effect.andThen(engine.autoPullOf(projectId)),
@@ -421,14 +475,119 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           if (!saved) return yield* Effect.fail(new CardInvalid({ reason: "merge-checks" }));
           return yield* mergeSettingsOf(projectId);
         }).pipe(dbBoundary("SetMergeSettings")),
-      SetBoardSettings: ({ maxRunning, maxTestRuns, agentsManageCards, agentRunDepth, autoPipeline, updateFromMain, autoRounds, watchdog }) =>
+      // UI v3 P8a (owner only by access class): archive, icon, duplicate and the setup's dry run.
+      SetBoardArchived: ({ projectId, archived }) =>
+        Effect.gen(function* () {
+          yield* requireProject(projectId);
+          yield* Projects.setArchived(projectId, archived).pipe(Effect.provideContext(db));
+          yield* engine.changed(projectId);
+          if (Option.isSome(chat)) yield* chat.value.workspaceChanged;
+          // Restored: its Todo cards may be pulled again.
+          if (!archived) yield* engine.requestDispatch();
+          return yield* Effect.fromOption(yield* Projects.get(projectId).pipe(Effect.provideContext(db))).pipe(Effect.orDie);
+        }).pipe(dbBoundary("SetBoardArchived")),
+      SetBoardIcon: ({ projectId, icon }) =>
+        Effect.gen(function* () {
+          yield* requireProject(projectId);
+          yield* Projects.setIcon(projectId, icon).pipe(Effect.provideContext(db));
+          if (Option.isSome(chat)) yield* chat.value.workspaceChanged;
+          return yield* Effect.fromOption(yield* Projects.get(projectId).pipe(Effect.provideContext(db))).pipe(Effect.orDie);
+        }).pipe(dbBoundary("SetBoardIcon")),
+      DuplicateBoard: ({ projectId, path, name }) =>
+        Effect.gen(function* () {
+          const source = Option.getOrNull(yield* Projects.get(projectId).pipe(Effect.provideContext(db)));
+          if (source === null) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
+          if (!isAbsolute(path)) return yield* Effect.fail(new BoardDuplicateRefused({ reason: "not-git" }));
+          const real = yield* gitRoot(path).pipe(Effect.mapError(() => new BoardDuplicateRefused({ reason: "not-git" })));
+          const copy = yield* duplicateBoard(source, { path: real, name: name?.trim() || basename(real) }).pipe(Effect.provideContext(db));
+          if (copy === null) return yield* Effect.fail(new BoardDuplicateRefused({ reason: "taken" }));
+          yield* engine.reloadBoardSettings(copy.id);
+          if (Option.isSome(chat)) yield* chat.value.workspaceChanged;
+          return copy;
+        }).pipe(dbBoundary("DuplicateBoard")),
+      DryRunBoardSetup: ({ projectId, worktreeSetup, mergeChecks }) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const project = Option.getOrNull(yield* Projects.get(projectId).pipe(Effect.provideContext(db)));
+            if (project === null) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
+            // The screen's unsaved edits, checked as `ApplyBoardSetup` checks them (nothing written).
+            const invalid = applyBoardSetupInvalid({ mergeChecks, worktreeSetup });
+            if (invalid !== null) return yield* Effect.fail(new CardInvalid({ reason: invalid }));
+            // One at a time per board: checked and taken with nothing in between, released by the
+            // stream's end however it ends (the reads below are inside it).
+            if (dryRuns.has(projectId)) return yield* Effect.fail(new DryRunBusy({ projectId }));
+            dryRuns.add(projectId);
+            const root = project.path;
+            return Stream.unwrap(
+              Effect.gen(function* () {
+                const tests = yield* readTestSettings(projectId).pipe(Effect.provideContext(db));
+                const merge = yield* mergeSettingsOf(projectId);
+                const checks = mergeChecks === undefined ? null : cleanMergeChecks(mergeChecks);
+                return dryRunBoardSetup({
+                  projectId,
+                  root,
+                  worktreeSetup: worktreeSetup ?? tests.worktreeSetup,
+                  checks: checks ?? merge.checks,
+                  profile: merge.profile,
+                  sandbox: (cwd) => (Option.isSome(chat) ? chat.value.harnessSandbox(projectId, cwd) : Effect.succeed(null)),
+                  head: repoFacts(root).pipe(Effect.map((f) => f.headSha)),
+                  addWorktree: (slug, sha) => createWorktree(root, slug, sha),
+                  removeWorktree: (wt, branch) => removeWorktree(root, wt, branch, { force: true, deleteBranch: true }).pipe(Effect.asVoid),
+                  log: (line) => Effect.logInfo(line),
+                });
+              }),
+            ).pipe(Stream.ensuring(Effect.sync(() => dryRuns.delete(projectId))));
+          }),
+        ).pipe(dbBoundaryStream("DryRunBoardSetup")),
+      // UI v3 (owner only by access class): the board setup screen.
+      DetectBoardSetup: ({ projectId, rescan }) => boardSetupOf(projectId, rescan === true).pipe(dbBoundary("DetectBoardSetup")),
+      ApplyBoardSetup: ({ projectId, mergeChecks, autoMerge, e2eCommand, worktreeSetup }) =>
+        Effect.gen(function* () {
+          yield* requireProject(projectId);
+          // Every field checked before any is written: a bad one writes nothing.
+          const invalid = applyBoardSetupInvalid({ mergeChecks, e2eCommand, worktreeSetup });
+          if (invalid !== null) return yield* Effect.fail(new CardInvalid({ reason: invalid }));
+          // The test settings first: they check the stored app fields too, and may refuse.
+          if (e2eCommand !== undefined || worktreeSetup !== undefined) {
+            yield* board.setTestSettings({
+              projectId,
+              ...(e2eCommand === undefined ? {} : { e2eCommand }),
+              ...(worktreeSetup === undefined ? {} : { worktreeSetup }),
+            });
+          }
+          if (mergeChecks !== undefined || autoMerge !== undefined) {
+            const saved = yield* saveMergeSettings(engine.mergeHooks, { projectId, auto: autoMerge, checks: mergeChecks }).pipe(
+              Effect.provideContext(db),
+            );
+            if (!saved) return yield* Effect.fail(new CardInvalid({ reason: "merge-checks" }));
+          }
+          return yield* boardSetupOf(projectId, false);
+        }).pipe(dbBoundary("ApplyBoardSetup")),
+      SetBoardSettings: ({ maxRunning, maxTestRuns, agentsManageCards, agentRunDepth, autoPipeline, updateFromMain, autoRounds, watchdog, projectId, reset }) =>
         Effect.gen(function* () {
           // Every field is checked before any is written: one bad field writes nothing.
           const invalid = boardSettingsInvalid({ maxRunning, maxTestRuns, agentRunDepth, autoRounds });
           if (invalid !== null) return yield* Effect.fail(new CardInvalid({ reason: invalid }));
           if (watchdogInvalid(watchdog)) return yield* Effect.fail(new CardInvalid({ reason: "watchdog" }));
+          if (projectId !== undefined) yield* requireProject(projectId);
           if (maxRunning !== undefined) yield* engine.setMaxRunning(maxRunning);
           if (maxTestRuns !== undefined) yield* engine.setMaxTestRuns(maxTestRuns);
+          if (projectId !== undefined) {
+            // P7a: the board's own values; the slot pools above stay machine-wide.
+            yield* engine.setProjectBoardSettings(
+              projectId,
+              {
+                ...(agentsManageCards === undefined ? {} : { agentsManageCards }),
+                ...(agentRunDepth === undefined ? {} : { agentRunDepth }),
+                ...(autoPipeline === undefined ? {} : { autoPipeline }),
+                ...(updateFromMain === undefined ? {} : { updateFromMain }),
+                ...(autoRounds === undefined ? {} : { autoRounds }),
+                ...(watchdog === undefined ? {} : { watchdog }),
+              },
+              reset ?? [],
+            );
+            return boardSettingsOf(projectId);
+          }
           yield* engine.setAgentSettings({
             ...(agentsManageCards === undefined ? {} : { agentsManageCards }),
             ...(agentRunDepth === undefined ? {} : { agentRunDepth }),
@@ -439,7 +598,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
             ...(autoRounds === undefined ? {} : { autoRounds }),
             ...(watchdog === undefined ? {} : { watchdog }),
           });
-          return { maxRunning: engine.maxRunning(), maxTestRuns: engine.maxTestRuns(), ...engine.agentSettings() };
+          return boardSettingsOf(undefined);
         }).pipe(dbBoundary("SetBoardSettings")),
       GetTestSettings: ({ projectId }) => board.testSettings(projectId).pipe(dbBoundary("GetTestSettings")),
       // Task 5b fix round 5 (owner ruling): what a suite runs (`e2eCommand`, `appStartCommand`) and

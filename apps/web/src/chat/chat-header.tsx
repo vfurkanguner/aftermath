@@ -1,8 +1,10 @@
-import type { PermissionMode, ProjectHead, UsageTotals } from "@aftermath/contracts";
+import type { AgentId, PermissionMode, ProjectHead, UsageTotals } from "@aftermath/contracts";
+import { AgentMark } from "@/components/agent-mark";
+import { modelLabelOf } from "./composer-controls";
 import { type ComponentProps, memo, useEffect, useState } from "react";
 import { useDiffSummary } from "@/data/diff";
 import { useProjectHead } from "@/data/project-head";
-import { useThreadMeta } from "@/data/store";
+import { useAgents, useThreadMeta } from "@/data/store";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { prefetchReviewPane } from "@/review/load";
@@ -14,6 +16,7 @@ import { formatCost, formatCostExact, formatTokens, formatTokensExact } from "@/
 export const MODE_LABEL: Record<PermissionMode, string> = { auto: "Auto", ask: "Ask", plan: "Plan" };
 
 const FOLDER_MISSING = "Folder missing";
+const CHANGES_LABEL = "Changes";
 const DRAFT_TITLE = "New chat";
 /** A header badge (UI v2): one shape for every kind, sentence case, the theme's smallest size. */
 const BADGE = "shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-ui-xs text-text-muted";
@@ -35,6 +38,7 @@ export function DiffCounts({
   approximate = false,
   muted = false,
   quiet = false,
+  testId,
 }: {
   additions: number;
   deletions: number;
@@ -42,9 +46,10 @@ export function DiffCounts({
   muted?: boolean;
   /** UI v2's header stat: "+N" in the text colour, "−N" muted, no green or red. */
   quiet?: boolean;
+  testId?: string;
 }) {
   return (
-    <span className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
+    <span data-testid={testId} className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
       {approximate ? <span title="Some line counts are unknown">~</span> : null}
       <span className={muted ? undefined : quiet ? "text-text" : "text-ok"}>{`+${additions}`}</span>{" "}
       <span className={muted ? undefined : quiet ? "text-text-muted" : "text-danger-text"}>{`\u2212${deletions}`}</span>
@@ -93,13 +98,17 @@ const DiffStat = memo(function DiffStat({
       title={stale ? "Out of date: the last refresh failed" : `${totals.files} changed files`}
       onClick={review.onToggle}
       onPointerEnter={() => prefetchReviewPane(true)}
+      // UI v3 (ChatSlack `.s3-chip`): "Changes +88 −6" on a soft fill; pressed while the review is open.
       className={cn(
-        "inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded-md px-1.5 py-0.5 text-ui-xs transition-opacity hover:bg-sidebar-hover",
-        review.open && "bg-sidebar-hover",
+        "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-s3-fill px-2.5 text-ui-sm text-text transition-opacity hover:bg-s3-fill-2",
+        review.open && "bg-s3-fill-2",
         stale ? "opacity-50" : refreshing && "opacity-70",
       )}
     >
+      <Icon name="diff" size="sm" className="text-text-muted" aria-hidden="true" />
+      <span className="@max-md/panel:hidden">{CHANGES_LABEL}</span>
       <DiffCounts
+        testId="chat-diff-counts"
         additions={totals.additions}
         deletions={totals.deletions}
         approximate={totals.approximate}
@@ -125,9 +134,30 @@ const ThreadUsage = memo(function ThreadUsage({ usage }: { usage: UsageTotals })
       data-testid="chat-usage"
       title={exact}
       aria-label={exact}
-      className="shrink-0 font-mono text-ui-xs tabular-nums @max-[420px]/panel:hidden"
+      className="shrink-0 font-mono text-ui-xs text-text-muted tabular-nums @max-[420px]/panel:hidden"
     >
       {`${formatTokens(tokens)} tokens · ${formatCost(usage.costUsd, partial)}`}
+    </span>
+  );
+});
+
+/**
+ * The chat's agent and model (UI v3, ChatSlack header): an outlined chip, the agent's mark, its
+ * name and the model muted. It reads only; the composer's pill holds the same facts.
+ */
+const AgentChip = memo(function AgentChip({ agent, model }: { agent: AgentId; model: string }) {
+  const info = useAgents().find((a) => a.id === agent);
+  const name = info?.label ?? agent;
+  const modelLabel = modelLabelOf(info, model);
+  return (
+    <span
+      data-testid="chat-header-agent"
+      title={`${name} · ${modelLabel}`}
+      className="inline-flex h-7 min-w-0 shrink items-center gap-1.5 rounded-md px-2.5 text-ui-sm text-text shadow-hairline @max-md/panel:hidden"
+    >
+      <AgentMark kind={agent} className="size-4 [&_svg]:size-3" />
+      <span className="shrink-0">{name}</span>
+      <span className="min-w-0 truncate text-text-muted">{`· ${modelLabel}`}</span>
     </span>
   );
 });
@@ -187,15 +217,14 @@ function BranchControl({
 }
 
 /**
- * The chat's header (UI v2, Chat.dc.html <header>): the thread's title as the heading, the branch
- * control, the diff stat, then the usage at the end; 48 px with the sidebar-line hairline below.
+ * The chat's header (UI v3, ChatSlack.dc.html `.s3-head`): the thread's title with the chat's
+ * options on its caret, the agent chip (agent and model, read only), the branch control, then at
+ * the end the usage line and the Changes chip (the diff stat, which toggles the review); 48 px
+ * with the sidebar-line hairline below.
  *
- * What the design does not draw in the header, and where it went (UI v2 card c90b89fd):
- * - the agent's logo and model, and the account: the composer already shows and switches both
- *   (agent, model and account pickers), so the header no longer repeats them;
- * - the worktree menu: the branch control opens it (a chat's own worktree);
- * - kept, because nothing else says them: the scheduled / from-terminal badges, "Folder missing",
- *   the dirty-base note, the unsandboxed chip, the thread move menu and the "⋯" chat menu.
+ * Kept from UI v2, because nothing else says them: the scheduled / from-terminal badges, "Folder
+ * missing", the dirty-base note, the unsandboxed chip and the thread move status. The worktree
+ * menu opens from the branch control (a chat's own worktree).
  * Memoised: its props are the thread's and project's stable records.
  */
 export const ChatHeader = memo(function ChatHeader({
@@ -205,6 +234,7 @@ export const ChatHeader = memo(function ChatHeader({
   projectName,
   review,
   usage,
+  details = null,
 }: {
   projectId: string;
   threadId: string | null;
@@ -215,6 +245,8 @@ export const ChatHeader = memo(function ChatHeader({
   review: ReviewToggle | null;
   /** The thread's usage totals; absent on a draft or a thread without usage. */
   usage: UsageTotals | undefined;
+  /** UI v3 P8d: the details panel's state and toggle; absent on a draft. */
+  details?: ReviewToggle | null;
 }) {
   // The thread's status is the refresh key: the branch re-reads when each turn ends.
   const meta = useThreadMeta(threadId);
@@ -237,16 +269,21 @@ export const ChatHeader = memo(function ChatHeader({
     <header
       data-testid="chat-header"
       data-project-name={projectName}
-      className="flex h-12 shrink-0 items-center gap-3 overflow-hidden border-b border-sidebar-line pr-4 pl-5 whitespace-nowrap text-ui-sm text-text-muted"
+      className="flex h-12 shrink-0 items-center gap-2.5 overflow-hidden border-b border-sidebar-line pr-3.5 pl-5 whitespace-nowrap text-ui-sm text-text-muted"
     >
       {meta?.card?.key !== undefined ? (
         <span data-testid="chat-card-key" className="shrink-0 font-mono text-ui-xs text-text-muted">
           {meta.card.key}
         </span>
       ) : null}
-      <h2 data-testid="chat-title" title={title} className="m-0 min-w-0 truncate text-ui-md font-semibold text-text">
-        {title}
-      </h2>
+      {/* UI v3 (ChatSlack `.s3-title`): the title, 16 px bold, with the chat's options on its caret. */}
+      <span className="-mr-1 flex min-w-0 items-center gap-0.5">
+        <h2 data-testid="chat-title" title={title} className="m-0 min-w-0 truncate text-ui-dialog font-bold text-text">
+          {title}
+        </h2>
+        {threadId !== null ? <SandboxControl threadId={threadId} /> : null}
+      </span>
+      {meta !== undefined ? <AgentChip agent={meta.agent} model={meta.model} /> : null}
       <span data-testid="chat-project" className="sr-only">
         {projectName}
       </span>
@@ -295,9 +332,6 @@ export const ChatHeader = memo(function ChatHeader({
           onChanged={() => setWorktreeRev((n) => n + 1)}
         />
       ) : null}
-      {threadId !== null && review !== null ? (
-        <DiffStat threadId={threadId} projectId={projectId} review={review} worktree={isWorktree} />
-      ) : null}
       {head?.state === "missing" ? (
         <span data-testid="chat-folder-missing" className="shrink-0 text-danger">
           {FOLDER_MISSING}
@@ -316,9 +350,28 @@ export const ChatHeader = memo(function ChatHeader({
       {/* The permission mode lives in the composer only (audit 2026-11-30, item 7). */}
       <span aria-hidden className="ml-auto" />
       {showUsage ? <ThreadUsage usage={usage} /> : null}
+      {threadId !== null && review !== null ? (
+        <DiffStat threadId={threadId} projectId={projectId} review={review} worktree={isWorktree} />
+      ) : null}
       {/* Thread move: its progress (the composer's machine picker starts it). */}
       {meta !== undefined && meta.parentThreadId === null ? <MoveStatus thread={meta} /> : null}
-      {threadId !== null ? <SandboxControl threadId={threadId} /> : null}
+      {/* UI v3 (ChatSlack): the info button last, opening the chat's details. */}
+      {details !== null && threadId !== null ? (
+        <button
+          type="button"
+          data-testid="chat-details-toggle"
+          aria-label="Chat details"
+          aria-pressed={details.open}
+          title="Chat details"
+          onClick={details.onToggle}
+          className={cn(
+            "flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-s3-fill hover:text-text",
+            details.open && "bg-s3-fill-2 text-text",
+          )}
+        >
+          <Icon name="info" size="sm" aria-hidden="true" />
+        </button>
+      ) : null}
     </header>
   );
 });

@@ -1,7 +1,7 @@
 import { type CardActivity, type CardRunKind, type CardRunState, type CardRunSummary, CARD_RUNS_SHOWN, durationText } from "@aftermath/contracts";
 import { useMemo, useState } from "react";
 import { Icon, type IconName } from "@/components/ui/icon";
-import { StatusBadge, type StatusTone } from "@/components/ui/status";
+import { type StatusTone } from "@/components/ui/status";
 import { HUE_TEXT } from "@/components/ui/hue";
 import { STEP_TONE_HUE, STEP_TONE_LABEL, StepDot, type StepTone } from "@/components/ui/step-mark";
 import { useNow } from "@/lib/use-now";
@@ -141,7 +141,7 @@ function ActivityBurst({ item, now, last }: { readonly item: Extract<TimelineIte
           aria-expanded={open}
           aria-label={open ? COPY.hideBurst(label) : COPY.showBurst(label)}
           onClick={() => setOpen((o) => !o)}
-          className="group/burst -mx-1 -my-0.5 flex min-h-6 w-fit items-center gap-1.5 rounded-sm px-1 text-left text-ui-base text-text outline-none hover:bg-surface-2 focus-visible:ring-1 focus-visible:ring-ring"
+          className="group/burst -mx-1 -my-0.5 flex min-h-6 w-fit items-center gap-1.5 rounded-sm px-1 text-left text-ui-base text-text outline-none hover:bg-s3-fill focus-visible:ring-1 focus-visible:ring-ring"
         >
           <span>{label}</span>
           <Icon
@@ -204,7 +204,7 @@ export function ProgressSection({ progress }: ProgressSectionProps) {
     <DrawerSection title={PROGRESS_TITLE} data-testid="drawer-progress">
       <p
         data-testid="drawer-progress-text"
-        className="rounded-card border border-border bg-surface px-4 py-3.5 text-ui-base leading-relaxed break-words whitespace-pre-wrap text-text-muted"
+        className="rounded-card bg-surface shadow-hairline px-4 py-3.5 text-ui-base leading-relaxed break-words whitespace-pre-wrap text-text-muted"
       >
         {progress}
       </p>
@@ -248,6 +248,18 @@ export const runDuration = (run: Pick<CardRunSummary, "state" | "startedAt" | "e
   return Number.isFinite(ms) ? durationText(ms) : "";
 };
 
+/** A run's bar above its name (UI v3 Runs): done runs in the text colour, a failure in red. */
+const RUN_BAR: Readonly<Record<CardRunState, string>> = {
+  pending: "bg-s3-fill-2",
+  queued: "bg-s3-fill-2",
+  running: "bg-text-muted",
+  completed: "bg-text",
+  failed: "bg-status-danger",
+  interrupted: "bg-s3-fill-2",
+  stopped: "bg-s3-fill-2",
+  cancelled: "bg-s3-fill-2",
+};
+
 export interface RunsSectionProps {
   readonly runs: readonly CardRunSummary[];
 }
@@ -266,7 +278,7 @@ export function RunsSection({ runs }: RunsSectionProps) {
   const shown = runs.slice(0, CARD_RUNS_SHOWN).reverse();
   return (
     <DrawerSection title="Runs" data-testid="drawer-runs">
-      <ol className="flex flex-col divide-y divide-border overflow-hidden rounded-card border border-border bg-surface">
+      <ol className="flex flex-wrap gap-x-2 gap-y-4">
         {shown.map((run) => {
           const kind = RUN_KIND[run.kind] ?? { label: run.kind, icon: "runs", color: "text-text-muted" };
           const tone = RUN_STATE_TONE[run.state] ?? null;
@@ -278,17 +290,24 @@ export function RunsSection({ runs }: RunsSectionProps) {
               data-testid="drawer-run"
               data-kind={run.kind}
               data-state={run.state}
-              className="flex min-h-9 items-center gap-2.5 px-3.5 py-1.5 text-ui-base text-text"
+              className="flex min-w-0 flex-1 basis-26 flex-col gap-1 text-ui-base text-text"
             >
-              <Icon
-                name={kind.icon}
-                size="sm"
-                aria-hidden="true"
-                className={cn("shrink-0", run.state === "failed" ? "text-status-danger" : kind.color)}
-              />
-              <span className="min-w-0 flex-1 truncate">{kind.label}</span>
-              {tone !== null ? <StatusBadge tone={tone}>{RUN_STATE_LABEL[run.state] ?? run.state}</StatusBadge> : null}
-              <span data-testid="drawer-run-meta" className="shrink-0 font-mono text-ui-sm text-text-muted tabular-nums">
+              <span aria-hidden="true" className={cn("h-0.5 rounded-full", RUN_BAR[run.state])} />
+              <span className="mt-1.5 flex min-w-0 items-center gap-1.5">
+                <Icon
+                  name={kind.icon}
+                  size="sm"
+                  aria-hidden="true"
+                  className={cn("shrink-0", run.state === "failed" ? "text-status-danger" : "text-text-muted")}
+                />
+                <span className="min-w-0 truncate">{kind.label}</span>
+              </span>
+              {tone !== null ? (
+                <span data-tone={tone} className={cn("text-ui-sm", tone === "danger" ? "text-status-danger" : "text-text-muted")}>
+                  {RUN_STATE_LABEL[run.state] ?? run.state}
+                </span>
+              ) : null}
+              <span data-testid="drawer-run-meta" className="font-mono text-ui-sm text-text-muted tabular-nums">
                 {duration !== "" ? <span data-testid="drawer-run-duration">{`${duration} · `}</span> : null}
                 <time dateTime={at} title={fullTime(at)}>
                   {relativeTime(at, now)}

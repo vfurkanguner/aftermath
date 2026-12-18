@@ -50,7 +50,7 @@ function CardUndo({ cardId, runId, remainingMs }: { cardId: string; runId: strin
         setBusy(true);
         void undoRun(cardId, runId).finally(() => setBusy(false));
       }}
-      className="h-6 rounded-md border border-border px-2 text-ui-xs font-medium text-text underline underline-offset-2 outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+      className="h-6 rounded-md px-2 text-ui-xs font-medium text-text underline underline-offset-2 shadow-outline outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
     >
       Undo
       <span aria-hidden="true">{` (${left})`}</span>
@@ -77,7 +77,7 @@ export function CardFace({ card, hideGoal = false }: { card: BoardCardData; hide
   const maxRounds = useBoardAutoRounds(card.projectId);
   return (
     <>
-      <div data-testid="card-title" className="board-card-title text-ui-md text-text">
+      <div data-testid="card-title" className="board-card-title text-ui-md font-medium text-text">
         {card.title}
       </div>
       <CardChips card={card} hideGoal={hideGoal} />
@@ -134,9 +134,10 @@ function observeNear(el: Element, onChange: (near: boolean) => void): () => void
   };
 }
 
+/** UI v3 (`.s3-card`): the surface with a quiet hairline that firms up under the pointer. */
 export const CARD_CLASS =
-  "board-card group/card relative rounded-card border border-border bg-surface text-left select-none hover:border-text-muted/40";
-export const HANDLE_CLASS = "block cursor-grab rounded-card p-3.5 outline-none";
+  "board-card group/card relative rounded-card border border-sidebar-line bg-surface text-left select-none hover:border-text/16";
+export const HANDLE_CLASS = "block cursor-grab rounded-card p-3 outline-none";
 
 /**
  * One card. Its props are ids only: it reads its card and its index through per-key selectors,
@@ -265,7 +266,7 @@ export const BoardCard = memo(function BoardCard({
       leavable ||
       (card.merge !== null && canRevert(card.merge)) ||
       (card.undoRunId !== null && card.undoRemainingMs !== null && card.undoRemainingMs > 0) ? (
-        <div data-testid="card-actions" className="flex flex-wrap gap-2 px-3.5 pb-3.5">
+        <div data-testid="card-actions" className="flex flex-wrap gap-2 px-3 pb-3">
           {resumable(card.column, card.badge) ? <CardResume cardId={id} test={card.column === "test"} /> : null}
           {readyWhileAutoPullOff(card.column, card.todoWaiting) ? <CardStartReady cardId={id} /> : null}
           {mergeable ? <CardMergeButton cardId={id} /> : null}

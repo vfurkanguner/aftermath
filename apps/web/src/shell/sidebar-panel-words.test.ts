@@ -2,8 +2,11 @@ import type { Thread } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
 import {
   allProjectsText,
+  boardCountsFromThreads,
   boardCountsText,
+  boardSummaryText,
   boardMenuRows,
+  splitArchivedBoards,
   chatActivity,
   fiveHourText,
   headerGitText,
@@ -17,6 +20,7 @@ import {
   recentChats,
   recentOrder,
   runningChats,
+  reviewsWaiting,
   runningSubline,
   scheduledRecentItem,
   selectedBoardId,
@@ -257,4 +261,38 @@ test("boardCountsText reads cards, in progress and need you, leaving out the zer
   expect(boardCountsText({ cards: 9, inProgress: 1, needsYou: 0 })).toBe("9 cards · 1 in progress");
   expect(boardCountsText({ cards: 1, inProgress: 0, needsYou: 1 })).toBe("1 card · 1 needs you");
   expect(boardCountsText({ cards: 0, inProgress: 0, needsYou: 0 })).toBe("No cards");
+});
+
+test("boardSummaryText: open always, running and need you only when some", () => {
+  expect(boardSummaryText({ open: 12, running: 3, needsYou: 2 })).toBe("12 open · 3 running · 2 need you");
+  expect(boardSummaryText({ open: 7, running: 1, needsYou: 0 })).toBe("7 open · 1 running");
+  expect(boardSummaryText({ open: 0, running: 0, needsYou: 0 })).toBe("0 open");
+});
+
+test("boardCountsFromThreads counts each open card once, In progress, and the chats waiting", () => {
+  const threads = [
+    thread({ id: "a", card: card("c1", "in_progress") }),
+    thread({ id: "b", card: card("c1", "in_progress"), status: "awaiting-approval" }),
+    thread({ id: "c", card: card("c2", "done") }),
+    thread({ id: "d", card: card("c3", "todo") }),
+    thread({ id: "e", status: "awaiting-approval", hidden: true }),
+  ];
+  expect(boardCountsFromThreads(threads)).toEqual({ open: 2, running: 1, needsYou: 1 });
+});
+
+test("reviewsWaiting counts the cards in Review across projects, once each", () => {
+  expect(
+    reviewsWaiting([
+      { threads: [thread({ id: "a", card: card("c1", "review") }), thread({ id: "b", card: card("c1", "review") })] },
+      { threads: [thread({ id: "c", card: card("c2", "review") }), thread({ id: "d", card: card("c3", "merge") })] },
+    ]),
+  ).toBe(2);
+  expect(reviewsWaiting([])).toBe(0);
+});
+
+test("P8a: archived boards leave the board list for the Archived section, order kept", () => {
+  const b = (id: string, archivedAt?: string) => ({ project: archivedAt === undefined ? { id } : { id, archivedAt } });
+  const { active, archived } = splitArchivedBoards([b("a"), b("x", "2026-12-18T00:00:00Z"), b("p"), b("y", "2026-12-17T00:00:00Z")]);
+  expect(active.map((e) => e.project.id)).toEqual(["a", "p"]);
+  expect(archived.map((e) => e.project.id)).toEqual(["x", "y"]);
 });

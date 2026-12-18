@@ -2338,11 +2338,19 @@ test("usage-per-account", async () => {
     return { tz: zone, endDay: new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(Date.now()) };
   });
   type Totals = { turns: number; inputTokens: number; outputTokens: number; costUsd: number | null };
-  type Summary = { tiles: { today: Totals }; byAccount: { accountId: string; totals: Totals }[]; rateLimits: { accountId: string; window: string; usedPct: number | null }[] };
+  type Summary = {
+    tiles: { today: Totals };
+    byAccount: { accountId: string; totals: Totals; models?: { agent: string; model: string; totals: Totals }[] }[];
+    rateLimits: { accountId: string; window: string; usedPct: number | null }[];
+  };
   const all = await rpcValue<Summary>(page, "GetUsageSummary", { timeZone: tz, endDay, range: "today" });
   const byId = Object.fromEntries(all.byAccount.map((r) => [r.accountId, r.totals]));
   expect(byId[a.id]).toMatchObject({ turns: 1, inputTokens: 3300, outputTokens: 400, costUsd: 0.0125 });
   expect(byId[b.id]).toMatchObject({ turns: 1, inputTokens: 7500, outputTokens: 900, costUsd: 0.0375 });
+  // P8c: account × model, each account lists only the models its own turns used.
+  const modelsOf = (id: string) => all.byAccount.find((r) => r.accountId === id)?.models?.map((m) => `${m.agent}:${m.model}`);
+  expect(modelsOf(a.id)).toEqual(["claude:claude-sonnet-4-6"]);
+  expect(modelsOf(b.id)).toEqual(["claude:claude-opus-4-7"]);
   const onlyB = await rpcValue<Summary>(page, "GetUsageSummary", { timeZone: tz, endDay, range: "today", accountId: b.id });
   expect(onlyB.tiles.today).toMatchObject({ turns: 1, inputTokens: 7500, outputTokens: 900 });
   const limits = Object.fromEntries(all.rateLimits.filter((r) => r.window === "five_hour").map((r) => [r.accountId, r.usedPct]));
@@ -2353,6 +2361,11 @@ test("usage-per-account", async () => {
   const breakdown = page.getByTestId("usage-by-account");
   await expect(breakdown).toContainText("A");
   await expect(breakdown).toContainText("B");
+  // P8c: an account's row names its own models, not every model its provider's turns used.
+  await expect(breakdown.locator(`[data-account-id="${a.id}"]`)).toContainText(/sonnet/i);
+  await expect(breakdown.locator(`[data-account-id="${a.id}"]`)).not.toContainText(/opus/i);
+  await expect(breakdown.locator(`[data-account-id="${b.id}"]`)).toContainText(/opus/i);
+  await expect(breakdown.locator(`[data-account-id="${b.id}"]`)).not.toContainText(/sonnet/i);
   // A plan limits card per account, the share USED (Usage v2).
   await expect(page.getByTestId(`rate-limits-account-${b.id}`)).toContainText("87% used");
   await expect(page.getByTestId(`rate-limits-account-${a.id}`)).toContainText("21% used");

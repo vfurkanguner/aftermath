@@ -5,9 +5,10 @@ import { Card } from "@/components/ui/card";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { ListItem } from "@/components/ui/list-item";
+import { cn } from "@/lib/utils";
 
 /*
- * UI 2: the branch picker's list, opened from the toolbar's branch button: a new branch's name
+ * UI 2: the branch picker's list, opened from the toolbar's branch button (UI v3: the Git page header's branch chip): a new branch's name
  * (Enter or Create), then the local branches, the current one checked. UI 11: branches in violet
  * (the toolbar's and the history's branch colour), the current one's check in green.
  */
@@ -15,7 +16,9 @@ export function ScmBranchMenu({
   branches,
   busy,
   onSwitch,
+  className,
 }: {
+  readonly className?: string;
   readonly branches: ReadonlyArray<ScmBranch>;
   readonly busy: boolean;
   readonly onSwitch: (branch: string, create: boolean) => void;
@@ -23,7 +26,7 @@ export function ScmBranchMenu({
   const [name, setName] = useState("");
   const trimmed = name.trim();
   return (
-    <Card data-testid="scm-branch-menu" className="mx-3 flex max-h-72 flex-col overflow-hidden">
+    <Card data-testid="scm-branch-menu" className={cn("flex max-h-72 flex-col overflow-hidden", className)}>
       <div className="flex items-center gap-2 border-b border-border p-2">
         <Input
           data-testid="scm-branch-new"

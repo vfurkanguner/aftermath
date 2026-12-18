@@ -245,7 +245,8 @@ function listRows(list: Locator): Promise<ListRow[]> {
   return list.evaluate((root) =>
     [...root.children].slice(1).map((row) => {
       const spans = [...row.querySelectorAll("span")];
-      const labelSpan = spans[0]!;
+      // UI v3: a row may lead with its provider's logo; the label is the `data-label` span.
+      const labelSpan = row.querySelector("[data-label]") ?? spans[0]!;
       const sub = labelSpan.querySelector("span");
       return {
         label: labelSpan.childNodes[0]?.textContent ?? "",
@@ -587,8 +588,9 @@ test("panel-totals-match-seed", async () => {
   ]);
   const byModel30 = await listRows(page.getByTestId("usage-by-model"));
   expect(byModel30).toEqual([
-    { label: "Claude · claude-sonnet-4-6", sub: null, tokens: "8.7k", cost: "≥ $2.10" },
-    { label: "Claude · claude-opus-4-7", sub: null, tokens: "3.6k", cost: "$1.75" },
+    // UI v3: the provider is the row's logo; the label is the model's own.
+    { label: "claude-sonnet-4-6", sub: null, tokens: "8.7k", cost: "≥ $2.10" },
+    { label: "claude-opus-4-7", sub: null, tokens: "3.6k", cost: "$1.75" },
   ]);
   const threads30 = await listRows(page.getByTestId("usage-threads"));
   expect(threads30).toEqual([

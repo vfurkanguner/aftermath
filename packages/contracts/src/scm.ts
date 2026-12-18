@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
-import { NonNegativeInt } from "./domain.js";
+import { NonNegativeInt, WORKTREE_ORIGINS } from "./domain.js";
 import { DbError, NotFound } from "./errors.js";
 import { DiffFile } from "./review.js";
 
@@ -90,6 +90,42 @@ export const ScmBranch = Schema.Struct({
   committedAt: Schema.Number,
 });
 export type ScmBranch = typeof ScmBranch.Type;
+
+/**
+ * UI v3 Branches (P8b): one local or remote branch with where it stands. `ahead`/`behind`: against
+ * its upstream (null: none, or the upstream is gone); `aheadBase`/`behindBase`: against the
+ * repository's base branch (`ScmBranchDetails.base`; null for the base itself or when there is none).
+ */
+export const ScmBranchDetail = Schema.Struct({
+  /** Short name: `main`, `origin/main`. */
+  name: Schema.String,
+  remote: Schema.Boolean,
+  current: Schema.Boolean,
+  upstream: Schema.NullOr(Schema.String),
+  upstreamGone: Schema.Boolean,
+  ahead: Schema.NullOr(NonNegativeInt),
+  behind: Schema.NullOr(NonNegativeInt),
+  aheadBase: Schema.NullOr(NonNegativeInt),
+  behindBase: Schema.NullOr(NonNegativeInt),
+  /** The tip commit's author name, subject and time (epoch ms). */
+  author: Schema.String,
+  subject: Schema.String,
+  committedAt: Schema.Number,
+  /** A card's branch (`aftermath/…`): checked out by its card's worktree, never here. */
+  card: Schema.Boolean,
+});
+export type ScmBranchDetail = typeof ScmBranchDetail.Type;
+/** Ahead/behind against the base is counted for at most this many branches (newest first). */
+export const SCM_BRANCH_DETAIL_MAX = 200;
+
+export const ScmBranchDetails = Schema.Struct({
+  /** The ref the `*Base` counts compare to (`origin/main`, `main`); null when the repository has none. */
+  base: Schema.NullOr(Schema.String),
+  branches: Schema.Array(ScmBranchDetail),
+  /** More branches than `SCM_BRANCH_DETAIL_MAX`: the oldest are left out. */
+  truncated: Schema.Boolean,
+});
+export type ScmBranchDetails = typeof ScmBranchDetails.Type;
 
 /** A card with a live worktree: a target the panel offers. */
 export const ScmCardTarget = Schema.Struct({
@@ -198,6 +234,12 @@ export type ScmPr = typeof ScmPr.Type;
 /** UI v2 Pull requests: which of the owner's pull requests the screen lists. */
 export const ScmPrListState = Schema.Literals(["open", "merged", "closed"]);
 export type ScmPrListState = typeof ScmPrListState.Type;
+/** UI v3 Git page: whose pull requests (`me`, the default: the owner's; `anyone`: everyone's). */
+export const ScmPrAuthor = Schema.Literals(["me", "anyone"]);
+export type ScmPrAuthor = typeof ScmPrAuthor.Type;
+/** UI v3 Git page: whose issues (absent: everyone's; `assigned`: assigned to the owner; `created`: opened by the owner). */
+export const ScmIssueFilter = Schema.Literals(["assigned", "created"]);
+export type ScmIssueFilter = typeof ScmIssueFilter.Type;
 /** At most this many pull requests per project and state. */
 export const SCM_PR_LIST_LIMIT = 50;
 
@@ -228,6 +270,8 @@ export const ScmPrListItem = Schema.Struct({
   createdAt: Schema.optionalKey(Schema.String),
   /** Its head branch is one of the project's card branches: an agent opened it. */
   byAgent: Schema.Boolean,
+  /** UI v3: the author's login ("" when gh gives none; absent from a server that does not read it). */
+  author: Schema.optionalKey(Schema.String),
 });
 export type ScmPrListItem = typeof ScmPrListItem.Type;
 
@@ -237,6 +281,94 @@ export const ScmPrList = Schema.Struct({
   unavailable: Schema.Array(Schema.Struct({ projectId: Schema.String, projectName: Schema.String, hint: Schema.String })),
 });
 export type ScmPrList = typeof ScmPrList.Type;
+
+/** UI v3 Issues: which of a repository's issues the screen lists. */
+export const ScmIssueListState = Schema.Literals(["open", "closed"]);
+export type ScmIssueListState = typeof ScmIssueListState.Type;
+/** At most this many issues per project and state. */
+export const SCM_ISSUE_LIST_LIMIT = 50;
+
+/** One issue of a project's repository (everyone's, not only the owner's), from `gh issue list`. */
+export const ScmIssueListItem = Schema.Struct({
+  projectId: Schema.String,
+  projectName: Schema.String,
+  number: NonNegativeInt,
+  url: Schema.String,
+  title: Schema.String,
+  /** OPEN, CLOSED. */
+  issueState: Schema.String,
+  /** The author's login ("" when gh gives none). */
+  author: Schema.String,
+  assignees: Schema.Array(Schema.String),
+  labels: Schema.Array(Schema.String),
+  /** ISO time of the last update. */
+  updatedAt: Schema.String,
+  /** ISO time it was opened. */
+  createdAt: Schema.String,
+  /** P8b: how many comments it has (absent from a server or gh that does not say). */
+  comments: Schema.optionalKey(NonNegativeInt),
+  /** P8b: the board card made from it ("On the board"); absent when none. */
+  cardId: Schema.optionalKey(Schema.String),
+});
+export type ScmIssueListItem = typeof ScmIssueListItem.Type;
+
+export const ScmIssueList = Schema.Struct({
+  items: Schema.Array(ScmIssueListItem),
+  /** Projects whose issues could not be read (no `gh`, signed out, not on GitHub), with why. */
+  unavailable: Schema.Array(Schema.Struct({ projectId: Schema.String, projectName: Schema.String, hint: Schema.String })),
+});
+export type ScmIssueList = typeof ScmIssueList.Type;
+
+/**
+ * UI v3 Worktrees: one git worktree of a project's repository (`git worktree list`), and the
+ * card or chat it belongs to when Aftermath made it.
+ */
+export const ScmWorktree = Schema.Struct({
+  path: Schema.String,
+  /** The checked-out branch (null: detached, or a bare repository). */
+  branch: Schema.NullOr(Schema.String),
+  /** Its HEAD commit ("" for none). */
+  head: Schema.String,
+  detached: Schema.Boolean,
+  /** The repository's main worktree (the first git lists). */
+  isMain: Schema.Boolean,
+  locked: Schema.Boolean,
+  /** git would prune it: its folder is gone. */
+  prunable: Schema.Boolean,
+  /** Uncommitted changes (tracked or untracked); only when asked for (`dirty: true`), and absent when unreadable. */
+  dirty: Schema.optionalKey(Schema.Boolean),
+  /** Aftermath's worktree of a card or a worktree chat (null: not one of Aftermath's). */
+  origin: Schema.NullOr(Schema.Literals(WORKTREE_ORIGINS)),
+  cardId: Schema.NullOr(Schema.String),
+  threadId: Schema.NullOr(Schema.String),
+  /** P8b, with `dirty: true`: when it was last used (epoch ms; its HEAD commit, index or HEAD file, the newest). */
+  lastUsedAt: Schema.optionalKey(Schema.Number),
+  /**
+   * P8b, with `dirty: true`: "Prune idle" would remove it: not the main checkout, not locked, no card
+   * or chat of Aftermath's, clean, and unused for `SCM_WORKTREE_IDLE_DAYS`.
+   */
+  idle: Schema.optionalKey(Schema.Boolean),
+});
+export type ScmWorktree = typeof ScmWorktree.Type;
+
+/** P8b: a worktree unused this long (and otherwise idle) is one "Prune idle" removes. */
+export const SCM_WORKTREE_IDLE_DAYS = 7;
+/** P8b: a worktree's disk size is read again after this long (ms). */
+export const SCM_WORKTREE_SIZE_TTL_MS = 10 * 60_000;
+
+export const ScmWorktreeSize = Schema.Struct({
+  path: Schema.String,
+  /** Bytes on disk; null when it could not be read (gone, too slow). */
+  bytes: Schema.NullOr(Schema.Number),
+});
+export type ScmWorktreeSize = typeof ScmWorktreeSize.Type;
+
+export const ScmWorktreePruneResult = Schema.Struct({
+  removed: Schema.Array(Schema.String),
+  /** Asked for but kept, with why ("has uncommitted changes", "no longer idle"…). */
+  kept: Schema.Array(Schema.Struct({ path: Schema.String, reason: Schema.String })),
+});
+export type ScmWorktreePruneResult = typeof ScmWorktreePruneResult.Type;
 
 export const ScmLaneSegment = Schema.Struct({ from: NonNegativeInt, to: NonNegativeInt, color: NonNegativeInt });
 export type ScmLaneSegment = typeof ScmLaneSegment.Type;
@@ -351,8 +483,58 @@ export const ScmRpcs = RpcGroup.make(
   Rpc.make("ScmDraftMessage", { payload: Base, success: Schema.Struct({ message: Schema.String }), error: Errors }),
   /** S5: the current branch's pull request through `gh` (project checkout only). */
   Rpc.make("ScmPrStatus", { payload: { projectId: Schema.String }, success: ScmPr, error: Errors }),
-  /** UI v2 Pull requests: the owner's pull requests in every project, newest first. */
-  Rpc.make("ScmPrList", { payload: { state: ScmPrListState }, success: ScmPrList, error: Errors }),
+  /**
+   * UI v2 Pull requests: the owner's pull requests in every project, newest first. UI v3: one
+   * project's (`projectId`), and everyone's (`author: "anyone"`).
+   */
+  Rpc.make("ScmPrList", {
+    payload: { state: ScmPrListState, projectId: Schema.optionalKey(Schema.String), author: Schema.optionalKey(ScmPrAuthor) },
+    success: ScmPrList,
+    error: Errors,
+  }),
+  /** UI v3 Issues: every project's (or `projectId`'s) issues in `state`, everyone's (or the owner's: `filter`), newest first. */
+  Rpc.make("ScmIssueList", {
+    payload: { state: ScmIssueListState, projectId: Schema.optionalKey(Schema.String), filter: Schema.optionalKey(ScmIssueFilter) },
+    success: ScmIssueList,
+    error: Errors,
+  }),
+  /** UI v3 Worktrees: every git worktree of the project's repository; `dirty` also reads each one's status. */
+  Rpc.make("ScmWorktreeList", {
+    payload: { projectId: Schema.String, dirty: Schema.optionalKey(Schema.Boolean) },
+    success: Schema.Array(ScmWorktree),
+    error: Errors,
+  }),
+  /** P8b Branches: local and remote branches with ahead/behind (upstream and base) and their tip commit. */
+  Rpc.make("ScmBranchDetails", { payload: { projectId: Schema.String }, success: ScmBranchDetails, error: Errors }),
+  /** P8b Worktrees: each worktree's disk size, read lazily and cached (`refresh` reads again). */
+  Rpc.make("ScmWorktreeSizes", {
+    payload: { projectId: Schema.String, refresh: Schema.optionalKey(Schema.Boolean) },
+    success: Schema.Array(ScmWorktreeSize),
+    error: Errors,
+  }),
+  /**
+   * P8b "Prune idle": removes the given worktrees, each only if it is still idle (re-checked under
+   * the git lock: listed in this repository, clean, no card or chat, unused for the idle days). Never forced.
+   */
+  Rpc.make("ScmWorktreePrune", {
+    payload: { projectId: Schema.String, paths: Schema.Array(Schema.String).check(Schema.isMaxLength(500)) },
+    success: ScmWorktreePruneResult,
+    error: Errors,
+  }),
+  /** P8b "New worktree": a worktree of an existing local branch, in the app's worktrees folder. */
+  Rpc.make("ScmWorktreeAdd", {
+    payload: { projectId: Schema.String, branch: Schema.String },
+    success: Schema.Struct({ path: Schema.String }),
+    error: Errors,
+  }),
+  /** P8b "Add to board": a Backlog card from the issue (or the one already made from it). */
+  Rpc.make("ScmIssueAddToBoard", {
+    payload: { projectId: Schema.String, number: NonNegativeInt },
+    success: Schema.Struct({ cardId: Schema.String, created: Schema.Boolean }),
+    error: Errors,
+  }),
+  /** P8b History: `git revert` of one commit on the target's branch (clean tree, not a merge). Undoable. */
+  Rpc.make("ScmRevert", { payload: { ...Base, sha: Schema.String }, success: Schema.Struct({ sha: Schema.String }), error: Errors }),
   Rpc.make("ScmPrDraft", {
     payload: { projectId: Schema.String },
     success: Schema.Struct({ title: Schema.String, body: Schema.String, base: Schema.String }),

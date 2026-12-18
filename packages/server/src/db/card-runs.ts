@@ -719,3 +719,28 @@ export const latestReview = (cardId: string) =>
     ),
     Effect.orDie,
   );
+
+/**
+ * P7f: the project's runs that ended at or after `since` (ISO), oldest first, at most `limit`, with
+ * a review's verdict (`review_report`'s) and a test run's failed count (`test_report`'s), null for
+ * every other run: what the board's rules read.
+ */
+export const endedRunsSince = (projectId: string, since: string, limit: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql<{
+      readonly id: string;
+      readonly cardId: string;
+      readonly kind: string;
+      readonly state: string;
+      readonly endedAt: string;
+      readonly verdict: string | null;
+      readonly testsFailed: number | null;
+    }>`
+      SELECT r.id AS id, r.card_id AS cardId, r.kind AS kind, r.state AS state, r.ended_at AS endedAt,
+        CASE WHEN r.kind = 'review' AND json_valid(r.review_report) THEN json_extract(r.review_report, '$.verdict') END AS verdict,
+        CASE WHEN r.kind = 'test' AND json_valid(r.test_report) THEN json_extract(r.test_report, '$.failed') END AS testsFailed
+      FROM card_runs r JOIN cards c ON c.id = r.card_id
+      WHERE c.project_id = ${projectId} AND r.ended_at IS NOT NULL AND r.ended_at >= ${since}
+      ORDER BY r.ended_at, r.id LIMIT ${limit}`;
+  }).pipe(Effect.orDie);

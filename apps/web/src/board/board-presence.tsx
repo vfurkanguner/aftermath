@@ -60,58 +60,35 @@ export const presenceOf = (sharing: CloudBoardSharing | undefined): BoardSharing
 /** The board's sharing as the header shows it: local (null) until it is shared or joined. */
 export const useBoardSharing = (projectId: string): BoardSharing | null => presenceOf(useCloudBoardSharing(projectId));
 
-const badgeClass =
-  "inline-flex h-5.5 shrink-0 items-center gap-1.5 rounded-md bg-sidebar-hover px-2 text-ui-xs text-text-muted";
+/* UI v3 (BoardCardsSlack): quiet words after the project in the title row, no badge. */
+const metaClass = "inline-flex min-w-0 shrink-0 items-center gap-1.5 text-ui-base text-s3-muted";
 
+/** Where the board lives, in the title row: "Local board · only you", or "Shared board". */
 export function BoardPresence({ sharing }: { sharing: BoardSharing | null }) {
-  if (sharing === null) {
-    return (
-      <span
-        data-testid="board-presence"
-        data-scope="local"
-        title={PRESENCE_COPY.localHint}
-        className={badgeClass}
-      >
-        <Icon name="computer" size="sm" aria-hidden="true" />
-        {/* A row under 80rem keeps the icon; the words go to assistive tech (UI audit: overflow-clipped). */}
-        <span className="@max-7xl:sr-only">{PRESENCE_COPY.local}</span>
-      </span>
-    );
-  }
-  const shown = sharing.people.slice(0, AVATARS_MAX);
+  const local = sharing === null;
   return (
     <span
       data-testid="board-presence"
-      data-scope="shared"
-      className="flex min-w-0 shrink-0 items-center gap-3 @max-3xl:gap-2"
+      data-scope={local ? "local" : "shared"}
+      title={local ? PRESENCE_COPY.localHint : PRESENCE_COPY.sharedHint}
+      className={metaClass}
     >
-      <span title={PRESENCE_COPY.sharedHint} className={badgeClass}>
-        <Icon name="cloud" size="sm" aria-hidden="true" />
-        <span className="@max-7xl:sr-only">{PRESENCE_COPY.shared}</span>
-      </span>
-      <span
-        data-testid="board-members"
-        role="img"
-        aria-label={presenceLabel(sharing)}
-        className="flex items-center"
-      >
-        {shown.map((p, i) => (
-          <Avatar
-            key={p.id}
-            name={p.name}
-            seed={p.id}
-            src={p.avatarUrl}
-            size="sm"
-            className={i === 0 ? "ring-2 ring-bg" : "-ml-1.75 ring-2 ring-bg"}
-          />
-        ))}
-        <span
-          aria-hidden="true"
-          className="ml-2 text-ui-sm whitespace-nowrap text-text-muted @max-7xl:hidden"
-        >
-          {presenceText(sharing)}
-        </span>
-      </span>
+      <Icon name={local ? "computer" : "cloud"} size="sm" aria-hidden="true" />
+      {/* A row under 80rem keeps the icon; the words go to assistive tech (UI audit: overflow-clipped). */}
+      <span className="@max-7xl:sr-only">{local ? PRESENCE_COPY.local : PRESENCE_COPY.shared}</span>
+    </span>
+  );
+}
+
+/** A shared board's people: their stacked avatars (design: right of the title row, before the view). */
+export function BoardMembers({ sharing }: { sharing: BoardSharing | null }) {
+  if (sharing === null) return null;
+  const shown = sharing.people.slice(0, AVATARS_MAX);
+  return (
+    <span data-testid="board-members" role="img" aria-label={presenceLabel(sharing)} title={presenceText(sharing)} className="flex shrink-0 items-center">
+      {shown.map((p, i) => (
+        <Avatar key={p.id} name={p.name} seed={p.id} src={p.avatarUrl} size="sm" className={i === 0 ? "ring-2 ring-bg" : "-ml-1.5 ring-2 ring-bg"} />
+      ))}
     </span>
   );
 }

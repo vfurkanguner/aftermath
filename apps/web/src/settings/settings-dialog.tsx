@@ -69,8 +69,8 @@ const tabDomId = (tab: SettingsTabId): string => `settings-tab-${tab}`;
 const PANEL_DOM_ID = "settings-tabpanel";
 
 /**
- * The Settings modal (⌘, and the sidebar's gear): a tab list on the left, the chosen tab's sections
- * on the right. Mounted once by the app; open while `settings-store` holds a tab. It holds the shared
+ * The Settings modal (⌘, and the sidebar's gear; UI v3 `SettingsSheetSlack`): a 900 × 640 sheet,
+ * a tab list on the left, the chosen tab's sections on the right. Mounted once by the app; open while `settings-store` holds a tab. It holds the shared
  * settings and accounts watches only while open. Never shows credential contents: an account is a
  * name, a status and link states.
  */
@@ -162,6 +162,9 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
   };
 
   const { label: title } = TAB_META[tab];
+  // UI v3 (`SettingsSheetSlack`): one header across the sheet (the tab's name, Close), the tab list
+  // on the side tone below it, the tab's sections beside it. The header comes after the list in
+  // the DOM, so Tab walks list → Close → page; the grid draws it on top.
   return (
     <DialogContent
       data-testid="settings-panel"
@@ -169,10 +172,9 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
       data-tab={tab}
       aria-describedby={undefined}
       showCloseButton={false}
-      className="flex h-190 max-h-[90dvh] w-260 max-w-[94vw] gap-0 overflow-hidden rounded-2xl border-sidebar-line bg-bg p-0 sm:max-w-[94vw]"
+      className="grid h-160 max-h-[90dvh] w-225 max-w-[94vw] grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden rounded-dialog border-sidebar-line bg-bg p-0 sm:max-w-[94vw]"
     >
-      <nav aria-label="Settings sections" className="flex w-56 shrink-0 flex-col gap-2 border-r border-sidebar-line bg-sidebar px-2.5 py-4">
-        <span className="flex h-7 items-center px-2 text-ui-base font-semibold text-text">Settings</span>
+      <nav aria-label="Settings sections" className="col-start-1 row-start-2 flex min-h-0 w-55 flex-col overflow-y-auto border-r border-sidebar-line bg-s3-side px-2.5 py-3">
         <div
           ref={listRef}
           role="tablist"
@@ -197,37 +199,37 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
                 data-tab={t}
                 onClick={() => selectSettingsTab(t)}
                 className={cn(
-                  "flex h-8 items-center gap-2 rounded-md px-2 text-left text-ui-base text-text outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) focus-visible:ring-3 focus-visible:ring-ring/50",
-                  selected ? "bg-sidebar-hover shadow-hairline" : "hover:bg-sidebar-hover",
+                  "flex h-7.5 shrink-0 items-center gap-2.5 rounded-md px-2.5 text-left text-ui-base text-text outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) focus-visible:ring-3 focus-visible:ring-ring/50",
+                  selected ? "bg-s3-fill-2" : "hover:bg-s3-fill",
                 )}
               >
-                <Icon name={icon} size="md" className="text-text-muted" />
+                <Icon name={icon} size="sm" className="text-s3-muted" />
                 <span className="truncate">{label}</span>
               </button>
             );
           })}
         </div>
       </nav>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 shrink-0 items-center justify-between gap-2.5 border-b border-sidebar-line pr-3 pl-8">
-          <DialogTitle className="min-w-0 truncate text-ui-lg font-semibold text-text">{title}</DialogTitle>
-          <DialogClose
-            data-testid="settings-close"
-            aria-label="Close settings"
-            className="inline-flex size-8 items-center justify-center rounded-md text-text-muted outline-none hover:bg-control-hover hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
-          >
-            <Icon name="close" size="md" />
-          </DialogClose>
-        </header>
-        {/* `key`: a tab switch starts scrolled to the top. */}
-        <div
-          key={tab}
-          id={PANEL_DOM_ID}
-          role="tabpanel"
-          aria-labelledby={tabDomId(tab)}
-          className="min-h-0 flex-1 overflow-y-auto"
+      <header className="col-span-2 col-start-1 row-start-1 flex h-14 items-center justify-between gap-2.5 border-b border-sidebar-line pr-3.5 pl-6">
+        <DialogTitle className="min-w-0 truncate text-ui-headline font-bold text-text">{title}</DialogTitle>
+        <DialogClose
+          data-testid="settings-close"
+          aria-label="Close settings"
+          className="inline-flex size-7.5 items-center justify-center rounded-md text-s3-muted outline-none hover:bg-s3-fill hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
         >
-          <div className="flex max-w-170 flex-col gap-7 px-8 pt-6 pb-10"><TeamPolicyProvider policy={settings?.policy}>{content[tab]()}</TeamPolicyProvider></div>
+          <Icon name="close" size="md" />
+        </DialogClose>
+      </header>
+      {/* `key`: a tab switch starts scrolled to the top. */}
+      <div
+        key={tab}
+        id={PANEL_DOM_ID}
+        role="tabpanel"
+        aria-labelledby={tabDomId(tab)}
+        className="col-start-2 row-start-2 min-h-0 overflow-y-auto"
+      >
+        <div className="flex flex-col gap-7 px-7.5 pt-6 pb-10">
+          <TeamPolicyProvider policy={settings?.policy}>{content[tab]()}</TeamPolicyProvider>
         </div>
       </div>
     </DialogContent>

@@ -284,6 +284,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // A grantee reaches the thread; the handler then refuses a non-owner (`OwnerOnlySetting`).
   SetThreadPinned: project("thread"),
   SetThreadAccount: project("thread"),
+  // UI v3 P8d: the handlers refuse a non-owner (`OwnerOnlySetting`), as pins do.
+  SetThreadArchived: project("thread"),
+  MoveThreadToProject: project("thread"),
+  SetThreadPinnedFiles: project("thread"),
   DeleteThread: project("thread"),
   SetPermissionMode: project("thread"),
   SetThreadSandbox: project("thread"),
@@ -332,6 +336,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   CreateSkill: HOST_ONLY,
   ListPlugins: HOST_ONLY,
   SetPluginEnabled: HOST_ONLY,
+  AddPluginRepo: HOST_ONLY,
   // dock: layouts live on the client
   GetLayout: HOST_ONLY,
   SaveLayout: HOST_ONLY,
@@ -401,6 +406,12 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   DeleteCard: project("card"),
   GetBoardSettings: OWNER_REMOTE,
   SetBoardSettings: OWNER_REMOTE,
+  // P7b: anyone on the board sees its columns; what runs in them is the owner's.
+  GetBoardColumns: project("project"),
+  SetBoardColumns: OWNER_REMOTE,
+  // P7f: anyone on the board sees its rules; what they do (moves, runs, notifications) is the owner's.
+  GetBoardRules: project("project"),
+  SetBoardRules: OWNER_REMOTE,
   // C1 dispatcher: anyone on the board sees the switch; turning it on starts runs by itself: the owner's.
   GetBoardAutoPull: project("project"),
   SetBoardAutoPull: OWNER_REMOTE,
@@ -411,6 +422,14 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetMergeQueuePaused: OWNER_REMOTE,
   GetMergeSettings: OWNER_REMOTE,
   SetMergeSettings: OWNER_REMOTE,
+  // UI v3 board setup: the merge checks and what runs in a worktree are the owner's.
+  DetectBoardSetup: OWNER_REMOTE,
+  ApplyBoardSetup: OWNER_REMOTE,
+  // UI v3 P8a: archiving, the icon, duplicating and the dry run (it runs the setup) are the owner's.
+  SetBoardArchived: OWNER_REMOTE,
+  SetBoardIcon: OWNER_REMOTE,
+  DuplicateBoard: OWNER_REMOTE,
+  DryRunBoardSetup: OWNER_REMOTE,
   GetTestSettings: project("project"),
   SetUpE2e: project("card"),
   OpenTestReport: project("card"),
@@ -543,6 +562,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ConnectSshHost: HOST_ONLY,
   // Settings › Organization: this Mac's account at the Worker (its teams, invites, members).
   GetTeams: HOST_ONLY,
+  CreateTeam: HOST_ONLY,
   ListTeamProjects: HOST_ONLY,
   InviteToTeam: HOST_ONLY,
   ResendTeamInvite: HOST_ONLY,
@@ -550,6 +570,11 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   AnswerTeamInvite: HOST_ONLY,
   SetTeamMemberRole: HOST_ONLY,
   RemoveTeamMember: HOST_ONLY,
+  SetTeamLogo: HOST_ONLY,
+  CreateTeamInviteLink: HOST_ONLY,
+  RevokeTeamInviteLink: HOST_ONLY,
+  PreviewTeamInviteLink: HOST_ONLY,
+  JoinTeamByLink: HOST_ONLY,
   // the caller's own account, the host directory picker
   WatchRemoteSelf: OPEN,
   ListHostDirectory: OWNER_REMOTE,
@@ -590,6 +615,14 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ScmDraftMessage: OWNER_REMOTE,
   ScmPrStatus: OWNER_REMOTE,
   ScmPrList: OWNER_REMOTE,
+  ScmIssueList: OWNER_REMOTE,
+  ScmWorktreeList: OWNER_REMOTE,
+  ScmBranchDetails: OWNER_REMOTE,
+  ScmWorktreeSizes: OWNER_REMOTE,
+  ScmWorktreePrune: OWNER_REMOTE,
+  ScmWorktreeAdd: OWNER_REMOTE,
+  ScmIssueAddToBoard: OWNER_REMOTE,
+  ScmRevert: OWNER_REMOTE,
   ScmPrDraft: OWNER_REMOTE,
   ScmPrCreate: OWNER_REMOTE,
   ScmLog: OWNER_REMOTE,
@@ -608,6 +641,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   EditorGitStatus: OWNER_REMOTE,
   EditorListFiles: OWNER_REMOTE,
   EditorReadFile: OWNER_REMOTE,
+  EditorDocInfo: OWNER_REMOTE,
   EditorWriteFile: OWNER_REMOTE,
   EditorCreate: OWNER_REMOTE,
   EditorRename: OWNER_REMOTE,

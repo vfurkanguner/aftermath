@@ -55,6 +55,14 @@ export const boardMenuRows = (
   selectedId: string | null,
 ): BoardMenuRow[] => projects.map(({ id, name }) => ({ projectId: id, name, checked: id === selectedId }));
 
+/** UI v3 P8a: the boards the lists show, and the archived ones (the boards menu's "Archived"), in order. */
+export const splitArchivedBoards = <B extends { readonly project: { readonly archivedAt?: string | undefined } }>(
+  boards: ReadonlyArray<B>,
+): { readonly active: ReadonlyArray<B>; readonly archived: ReadonlyArray<B> } => ({
+  active: boards.filter((b) => b.project.archivedAt === undefined),
+  archived: boards.filter((b) => b.project.archivedAt !== undefined),
+});
+
 /**
  * A Boards menu row's counts: "15 cards · 3 in progress · 2 need you"; the in-progress and
  * needs-you parts only when non-zero. "No cards" on an empty board.
@@ -68,6 +76,38 @@ export const boardCountsText = (counts: { readonly cards: number; readonly inPro
   ]
     .filter((s) => s !== "")
     .join(" · ");
+};
+
+/**
+ * The Board card's summary line (UI v3, SidebarSlack.dc.html): "12 open · 3 running · 2 need you".
+ * Open is every card not in Done; running and need you show only when some do.
+ */
+export const boardSummaryText = (counts: { readonly open: number; readonly running: number; readonly needsYou: number }): string =>
+  [`${counts.open} open`, counts.running > 0 ? `${counts.running} running` : "", counts.needsYou > 0 ? `${counts.needsYou} need you` : ""]
+    .filter((s) => s !== "")
+    .join(" · ");
+
+/**
+ * The Board card's counts before the board's first snapshot, from the project's chats: each card
+ * chat carries its card's column (a card with several chats counts once).
+ */
+export const boardCountsFromThreads = (
+  threads: ReadonlyArray<Thread>,
+): { readonly open: number; readonly running: number; readonly needsYou: number } => {
+  const open = new Set<string>();
+  for (const t of threads) if (t.card !== undefined && t.card.column !== "done") open.add(t.card.id);
+  return {
+    open: open.size,
+    running: inProgressCount(threads),
+    needsYou: threads.filter((t) => !t.hidden && t.status === "awaiting-approval").length,
+  };
+};
+
+/** The cards waiting in Review across the workspace (the footer's Git dot), counted once each. */
+export const reviewsWaiting = (projects: ReadonlyArray<{ readonly threads: ReadonlyArray<Thread> }>): number => {
+  const ids = new Set<string>();
+  for (const { threads } of projects) for (const t of threads) if (t.card?.column === "review") ids.add(t.card.id);
+  return ids.size;
 };
 
 /**

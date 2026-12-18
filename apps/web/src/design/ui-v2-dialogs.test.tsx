@@ -62,8 +62,8 @@ describe("tokens", () => {
     return Number(/^(\d+)px$/.exec(value!)?.[1]);
   };
 
-  test("a dialog sheet is 18 px (--radius-dialog), not --radius-xl's 14", () => {
-    expect(px("--radius-dialog")).toBe(18);
+  test("a dialog sheet is 16 px (--radius-dialog, UI v3), not --radius-xl's 14", () => {
+    expect(px("--radius-dialog")).toBe(16);
     const rule = /\[data-slot="dialog-content"\]:not\(\.border-0\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
     expect(rule).toContain("border-radius: var(--radius-dialog)");
     expect(rule).not.toContain("--radius-xl");
@@ -125,7 +125,7 @@ describe("Share", () => {
 });
 
 describe("Create org", () => {
-  const html = renderToStaticMarkup(<CreateOrgDialog open onOpenChange={() => {}} boards={[]} onCreate={() => {}} />);
+  const html = renderToStaticMarkup(<CreateOrgDialog open onOpenChange={() => {}} boards={[]} />);
 
   test("560 px wide, 16 px step title", () => {
     expect(classOf(html, 'data-testid="create-org-dialog"')).toContain("sm:max-w-140");
@@ -147,15 +147,16 @@ describe("Create org", () => {
   });
 
   const rows: [string, string, string][] = [
-    ["done title 18 px", '<DialogTitle className="text-ui-headline font-semibold">', '<DialogTitle className="text-ui-lg font-semibold">'],
-    ["done logo letter 26 px", '<OrgTile name={name} className="size-16 text-ui-display" />', '<OrgTile name={name} className="size-16 text-ui-title" />'],
+    ["done title 18 px", '<DialogTitle className="text-ui-headline font-bold">', '<DialogTitle className="text-ui-lg font-semibold">'],
+    ["done logo letter 26 px", '<OrgTile name={name} logo={logo} className="size-16 text-ui-display" />', '<OrgTile name={name} logo={logo} className="size-16 text-ui-title" />'],
     ["Add button 34 px, 12 px, r 8", 'data-testid="create-org-invite-add" disabled={draft.trim() === ""} onClick={add} className="h-8.5 rounded-md px-3.5 text-ui-sm"', 'className="h-8 px-3.5 text-ui-sm"'],
-    ["invite input 34 px", 'className="h-8.5 min-w-0 flex-1 px-2.5 text-ui-base"', 'className="min-w-0 flex-1"'],
+    ["invite input 34 px", 'className="h-8.5 min-w-0 flex-1 rounded-lg px-2.5 text-ui-base"', 'className="min-w-0 flex-1"'],
     ["people avatars 28 px", '<Avatar name={i.email} size="row" />', '<Avatar name={i.email} size="md" />'],
-    ["roles box r 10", "flex flex-col gap-1.5 rounded-lg border border-border bg-bg px-3.5 py-3", "flex flex-col gap-1.5 rounded-xl border"],
-    ["Connect tool rows r 12", "flex min-h-15 items-center gap-3 rounded-card border", "flex min-h-15 items-center gap-3 rounded-xl border"],
-    ["Connect is the 30 px line button", 'size="compact" disabled data-testid={`create-org-connect-${tool}`} className="px-3"', 'className="h-7.5 text-ui-sm"'],
-    ["board rows r 10", "flex min-h-13 w-full items-center gap-3 rounded-lg border", "flex min-h-13 w-full items-center gap-3 rounded-xl border"],
+    // UI v3: the roles box is gone (no explanatory copy); tools and boards are rows of one group.
+    ["no roles box", "<Group>", "flex flex-col gap-1.5 rounded-lg border border-border bg-bg px-3.5 py-3"],
+    ["Connect tool rows in a group", "flex min-h-15 items-center gap-3 px-3.5 py-2", "flex min-h-15 items-center gap-3 rounded-xl border"],
+    ["Connect is the 30 px line button", 'size="compact" disabled data-testid={`create-org-connect-${tool}`} className="px-3 font-semibold"', 'className="h-7.5 text-ui-sm"'],
+    ["board rows in a group", "flex min-h-14 w-full items-center gap-3 px-3.5 py-1.5", "flex min-h-13 w-full items-center gap-3 rounded-xl border"],
   ];
   test.each(rows)("%s", (_what, carries, dropped) => {
     const file = source("org/create-org-dialog.tsx");

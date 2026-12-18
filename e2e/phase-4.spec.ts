@@ -348,16 +348,12 @@ test("dock-empty-shell", async () => {
   await expect(page.getByTestId("empty-thread")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await expect(page.getByTestId("empty-thread").getByTestId("composer")).toBeVisible();
   expect(await groupCount(page)).toBe(0);
-  // The watermark fills the empty dock's content card (the window frame): under the tab strip's
-  // height, 8 px in from the dock's sides and foot, with no letterboxing inside the card.
+  // The watermark fills the empty dock's content panel (UI v3, dock.css `.dock-panel`): the whole
+  // panel, with no tab strip over the home screen and no letterboxing inside it.
   const dockBox = (await page.getByTestId("dock").boundingBox())!;
   const emptyBox = (await page.getByTestId("empty-thread").boundingBox())!;
-  const frame = await page.evaluate(() => {
-    const css = getComputedStyle(document.documentElement);
-    return { gap: parseFloat(css.getPropertyValue("--shell-card-gap")) || 8, strip: parseFloat(css.getPropertyValue("--tabs-strip-height")) };
-  });
-  expect(Math.abs(emptyBox.width - (dockBox.width - 2 * frame.gap))).toBeLessThanOrEqual(SAME_LINE_PX);
-  expect(Math.abs(emptyBox.height - (dockBox.height - frame.strip - frame.gap))).toBeLessThanOrEqual(SAME_LINE_PX);
+  expect(Math.abs(emptyBox.width - dockBox.width)).toBeLessThanOrEqual(SAME_LINE_PX);
+  expect(Math.abs(emptyBox.height - dockBox.height)).toBeLessThanOrEqual(SAME_LINE_PX);
   await screenshot(page, "dock-empty-shell", "watermark");
 
   await page.waitForTimeout(EMPTY_SAVE_WAIT_MS);
@@ -387,19 +383,28 @@ test("dock-empty-shell", async () => {
       const el = document.querySelector(sel);
       return el === null ? null : getComputedStyle(el).backgroundColor;
     };
-    // UI v2 (DockTabs.dc.html): the strip sits on the shell chrome, as the browser computes the token.
-    const probe = document.createElement("span");
-    probe.style.backgroundColor = "var(--shell-chrome)";
-    document.body.append(probe);
-    const chrome = getComputedStyle(probe).backgroundColor;
-    probe.remove();
-    return { groupView: bg(".dv-groupview"), tabStrip: bg(".dv-tabs-and-actions-container"), chrome };
+    // Each token as the browser computes it.
+    const token = (name: string) => {
+      const probe = document.createElement("span");
+      probe.style.backgroundColor = `var(${name})`;
+      document.body.append(probe);
+      const value = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return value;
+    };
+    return {
+      groupView: bg(".dv-groupview"),
+      tabStrip: bg(".dv-tabs-and-actions-container"),
+      panel: token("--bg"),
+      chrome: token("--shell-chrome"),
+    };
   });
-  // The window frame: a group lies on the chrome; its panels sit in the content card below the strip.
-  expect(colours.groupView).toBe(colours.chrome);
-  expect(colours.tabStrip).toBe(colours.chrome);
-  // Darker than the page on the default (dark) theme.
-  expect(colours.tabStrip).not.toBe(PALETTE.bg);
+  // UI v3 (dock.css `.dock-panel`): the whole dock is one content panel on the chrome; a group and
+  // its strip lie flat in the panel's own fill, not on the chrome around it.
+  expect(colours.groupView).toBe(colours.panel);
+  expect(colours.tabStrip).toBe(colours.panel);
+  expect(colours.tabStrip).toBe(PALETTE.bg);
+  expect(colours.tabStrip).not.toBe(colours.chrome);
   await screenshot(page, "dock-empty-shell", "draft-open");
   evidence("dock-empty-shell", {
     groupsWhenEmpty: 0,
@@ -620,13 +625,13 @@ test("four-chats-narrow", async () => {
         // No mode badge in the header: the mode lives in the composer (unslop item 7).
         modeBadges: header.querySelectorAll('[data-testid="chat-mode-badge"]').length,
         heading,
-        // The controls row under the box (UI v2): inside the composer, wrapping rather than overflowing.
+        // The controls row (UI v3, ComposerSlack): inside the message box, wrapping rather than overflowing.
         row: (() => {
           const row = panel.querySelector('[data-testid="composer-controls"]');
           if (row === null) return null;
           return {
             inComposer: inside(rect(row), rect(composer)),
-            belowBox: rect(row).top >= rect(panel.querySelector(".am-composer-frame")!).bottom - 1,
+            inBox: inside(rect(row), rect(panel.querySelector(".am-composer-frame")!)),
             overflows: row.scrollWidth > row.clientWidth + 1,
           };
         })(),
@@ -650,7 +655,7 @@ test("four-chats-narrow", async () => {
     expect(m.clipped, `clipped controls in a ${m.width}px panel`).toEqual([]);
     expect(m.contentCut, `cut-off labels in a ${m.width}px panel`).toEqual([]);
     expect(m.modeBadges).toBe(0);
-    expect(m.row, `the controls row in a ${m.width}px panel`).toEqual({ inComposer: true, belowBox: true, overflows: false });
+    expect(m.row, `the controls row in a ${m.width}px panel`).toEqual({ inComposer: true, inBox: true, overflows: false });
     if (m.kind === "draft") {
       expect(m.heading).not.toBeNull();
       expect(m.heading!.text).toBe("What should we build?");

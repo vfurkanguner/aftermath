@@ -36,10 +36,10 @@ const isPinned = (api: DockviewPanelApi): boolean =>
 /**
  * The one dock tab shell every panel kind uses: the active flag, the title, a close mark, a middle
  * click that closes, and (UI 6) the tab menu: a right click, Shift+F10 or the Menu key on the
- * focused tab. UI v2 (`.dtab`): no per-tab "…"; the close mark shows
- * only on the active or hovered tab, which then narrows its right inset from 10 to 4 px (the
- * strip's look, dock.css). The shown tab (`data-shown`) is the surface rising into the strip: its
- * text at 500 and its icon in the text colour. A pinned tab shows its icon only. The phase-4 helpers find tabs by
+ * focused tab. UI v3 (ChatSlack.dc.html): no per-tab "…"; the close mark shows
+ * only on the shown or hovered tab, which then narrows its right inset from 12 to 4 px (the
+ * strip's look, dock.css). The shown tab (`data-shown`) is the `--s3-fill-2` pill: its text at
+ * 500 and its icon in the text colour. A pinned tab shows its icon only. The phase-4 helpers find tabs by
  * `dock-tab` and `dock-tab-close`.
  */
 export function DockTab({ api, title, label, attrs, leading, trailing, icon, showIcon = false }: DockTabProps) {
@@ -135,10 +135,10 @@ export function DockTab({ api, title, label, attrs, leading, trailing, icon, sho
             pinned
               ? "group/tab flex h-full items-center gap-1 px-2.5"
               : cn(
-                  "group/tab flex h-full max-w-50 items-center gap-2 text-ui-base",
-                  // The shown tab (the surface rising into the strip): 12 px left, 6 px right,
-                  // 1 px down. An inactive one: 10 px left, 10 px right (4 px around a close mark).
-                  shown ? "pt-px pr-1.5 pl-3" : "pr-2.5 pl-2.5 hover:pr-1 data-[state=open]:pr-1",
+                  "group/tab flex h-full max-w-55 items-center gap-2 text-ui-base",
+                  // UI v3: 10 px left on every tab; 12 px right on an inactive one, 4 px around the
+                  // close mark on the shown, hovered or menu-open tab.
+                  shown ? "pr-1 pl-2.5" : "pr-3 pl-2.5 hover:pr-1 data-[state=open]:pr-1",
                 ),
             shown ? "font-medium" : "font-normal",
           )}
@@ -176,7 +176,7 @@ export function DockTab({ api, title, label, attrs, leading, trailing, icon, sho
                 data-testid="dock-tab-close"
                 aria-hidden="true"
                 className={cn(
-                  "size-6 shrink-0 cursor-default items-center justify-center rounded-md text-text-muted hover:bg-sidebar-hover hover:text-text",
+                  "size-6 shrink-0 cursor-default items-center justify-center rounded-md text-text-muted hover:bg-s3-fill hover:text-text",
                   shown ? "flex" : "hidden group-hover/tab:flex group-data-[state=open]/tab:flex",
                 )}
                 {...stopPress}

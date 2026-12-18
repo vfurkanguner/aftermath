@@ -2,19 +2,19 @@
 // current-V2HomeWorkspaces, current-V2HomeBell). On the real built app with the demo workspace
 // (scripted agent), one chat waiting for approval.
 //  - rail-v2-layout: top to bottom the logo, a picker tile per workspace (Personal only here) and
-//    the "+" that creates an organization; at the bottom Machines, Search, Skills, Plugins,
-//    Scheduled, the bell, Settings and the update tile (inactive without an update: no dot, dimmed,
-//    "Up to date", and a click does nothing). No project tiles, All, Add project or From terminal
+//    the "+" that creates an organization; at the bottom Machines, Search, Skills, Plugins, the
+//    bell and Settings (UI v3 RailSlack: Scheduled moved to the sidebar, the update to the status
+//    bar, which shows no update pill without a newer release). No project tiles, All, Add project or From terminal
 //    (owner 2026-12-15): projects are the panel's Projects accordions (each opens and closes; the
 //    "+" on Projects adds one), and From terminal opens from ⌘K. There is no workspace menu: the
 //    "+" opens "Create an organization".
 //  - rail-v2-bell: the bell counts the waiting chat; its popover opens upward; its row opens the chat,
 //    whose row shows in the panel (which always lists the whole workspace).
-//  - rail-v2-themes: the rail in every theme (and the card's top row: the traffic lights and the
-//    sidebar toggle inside it).
-//  - rail-v2-traffic-lights: the macOS traffic lights inside the sidebar card's top-left corner and
-//    the sidebar toggle at its top-right (owner 2026-12-15); hidden, the toggle just right of the
-//    lights above the dock's tabs; the same at a small and a large window size.
+//  - rail-v2-themes: the rail in every theme, on the chrome beside the one rounded panel (UI v3),
+//    and the top bar (the traffic lights and the sidebar toggle).
+//  - rail-v2-traffic-lights: the macOS traffic lights in the window's 32 px top bar, 16 px from
+//    its left edge, the sidebar toggle 14 px right of them, open or hidden (UI v3); the same at a
+//    small and a large window size.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent; the waiting turn is
 // interrupted before the app closes.
@@ -23,7 +23,7 @@ import { type ElectronApplication, expect, type Locator, type Page, test } from 
 import { seedDemoWorkspace, type DemoSeed } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { rawRpc } from "./helpers/observe";
-import { clearLightsOverlay, expectTopRow, FRAME_GAP, FRAME_RADIUS, measureTopRow, measureWindowFrame, showLightsOverlay } from "./helpers/window-frame";
+import { clearLightsOverlay, expectTopRow, expectWindowFrame, measureTopRow, measureWindowFrame, showLightsOverlay } from "./helpers/window-frame";
 import { closeApp, createThread, disposeTracker, homeOf, launchTracked, newTracker, UI_MS, type P10Env } from "./helpers/phase10";
 import { createReporter } from "./helpers/report";
 import { openFromTerminal } from "./helpers/spotlight";
@@ -78,10 +78,8 @@ test("rail-v2-layout", async () => {
     rail.getByTestId("open-spotlight"),
     rail.getByTestId("rail-skills"),
     rail.getByTestId("rail-plugins"),
-    rail.getByTestId("open-scheduled"),
     rail.getByTestId("rail-needs-you"),
     rail.getByTestId("open-settings"),
-    rail.getByTestId("rail-update"),
   ];
   const ys: number[] = [];
   for (const l of order) {
@@ -90,7 +88,7 @@ test("rail-v2-layout", async () => {
   }
   expect([...ys].sort((a, b) => a - b)).toEqual(ys);
   // No project tiles, All, Add project or From terminal in the rail: Personal's picker tile is current.
-  for (const gone of ["rail-project", "rail-all", "rail-add-project", "open-from-terminal", "from-terminal-count", "sidebar-project"]) {
+  for (const gone of ["rail-project", "rail-all", "rail-add-project", "open-from-terminal", "from-terminal-count", "sidebar-project", "open-scheduled", "rail-update"]) {
     await expect(rail.getByTestId(gone)).toHaveCount(0);
   }
   await expect(rail.getByTestId("rail-workspace")).toHaveAttribute("data-workspace-id", "personal");
@@ -100,24 +98,16 @@ test("rail-v2-layout", async () => {
   await expect(page.getByTestId("sidebar-project")).toHaveCount(projects.length);
   await showSidebarTab(page, "projects");
   await expect(page.getByTestId("sidebar-projects").getByTestId("add-project")).toBeVisible();
-  // Scheduled is a rail entry only; From terminal is nowhere in the sidebar (⌘K and Home open it).
+  // Scheduled is a sidebar row (UI v3, moved from the rail); From terminal is nowhere in the
+  // sidebar (⌘K and Home open it).
   const sidebar = page.getByTestId("sidebar");
-  await expect(sidebar.getByTestId("open-scheduled")).toHaveCount(0);
+  await expect(sidebar.getByTestId("open-scheduled")).toHaveCount(1);
   await expect(sidebar.getByTestId("open-from-terminal")).toHaveCount(0);
   await expect(sidebar.getByText("From terminal", { exact: true })).toHaveCount(0);
-  await expect(sidebar.getByText("Scheduled", { exact: true })).toHaveCount(0);
   await screenshot(page, "rail-v2-layout", "rail");
 
-  // The update tile: a dev build checks no release, so no update: inactive, no dot, "Up to date",
-  // and a click opens nothing.
-  const update = rail.getByTestId("rail-update");
-  await expect(update).toHaveAttribute("data-update", "false");
-  await expect(update).toHaveAttribute("aria-disabled", "true");
-  await expect(update).toHaveAttribute("aria-label", "Up to date");
-  await expect(update.getByTestId("rail-update-dot")).toHaveCount(0);
-  // Playwright refuses an aria-disabled target; a forced click is the owner's click anyway.
-  await update.click({ force: true });
-  await expect(page.getByTestId("settings-panel")).toHaveCount(0);
+  // The update is the status bar's: a dev build checks no release, so there is no update pill.
+  await expect(page.getByTestId("status-bar").getByTestId("status-update")).toHaveCount(0);
 
   // No workspace menu: hovering or clicking the tile opens nothing; the "+" opens Create an organization.
   await rail.getByTestId("rail-workspace").hover();
@@ -169,21 +159,20 @@ test("rail-v2-bell", async () => {
     await bell.click();
     const pop = page.getByTestId("rail-needs-you-popover");
     await expect(pop).toBeVisible({ timeout: UI_MS });
-    // Beside the rail, bottom-aligned with the bell, so it grows upward from it.
+    // Right of the bell (10 px, RailSlack), bottom-aligned with it, so it grows upward from it.
     const popBox = (await pop.boundingBox())!;
     const bellBox = (await bell.boundingBox())!;
-    const railBox = (await page.getByTestId("rail").boundingBox())!;
-    expect(popBox.x).toBeGreaterThanOrEqual(railBox.x + railBox.width - 1);
+    expect(popBox.x).toBeGreaterThanOrEqual(bellBox.x + bellBox.width);
     expect(Math.abs(popBox.y + popBox.height - (bellBox.y + bellBox.height))).toBeLessThanOrEqual(8);
     expect(popBox.y).toBeLessThan(bellBox.y);
-    // The rail now sits inside the sidebar card (overflow hidden, 22 px corners): the popover is
-    // not clipped by it. What is drawn at the popover's centre and near its right edge is the popover.
+    // The popover lies over the rounded panel (overflow hidden, 14 px corners) and is not clipped
+    // by it. What is drawn at the popover's centre and near its right edge is the popover.
     const unclipped = await pop.evaluate((el) => {
       const b = el.getBoundingClientRect();
       const at = (x: number, y: number) => el.contains(document.elementFromPoint(x, y));
       return at(b.left + b.width / 2, b.top + b.height / 2) && at(b.right - 4, b.top + b.height / 2);
     });
-    expect(unclipped, "the needs-you popover shows whole, over the sidebar card").toBe(true);
+    expect(unclipped, "the needs-you popover shows whole, over the panel").toBe(true);
     await screenshot(page, "rail-v2-bell", "popover");
     const waitingRow = pop.locator(`[data-testid="rail-needs-you-row"][data-thread-id="${waitingId}"]`);
     await expect(waitingRow).toContainText("Rail waiting chat");
@@ -198,12 +187,15 @@ test("rail-v2-bell", async () => {
   }
 });
 
-/** Waits until the sidebar's width transition (and the toggle's) has finished. */
+/**
+ * Waits until the sidebar's width transition (and the toggle's) has finished. Endless ambient
+ * animations (UI v3 Home's drifting beams, `home-beam-drift`) never finish and are left out.
+ */
 const settledSidebar = async (page: Page, open: boolean): Promise<void> => {
   const sidebar = page.getByTestId("sidebar");
   await expect(sidebar).toHaveAttribute("data-open", open ? "true" : "false");
   await expect
-    .poll(() => page.evaluate(() => document.getAnimations().length), { timeout: UI_MS })
+    .poll(() => page.evaluate(() => document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).length), { timeout: UI_MS })
     .toBe(0);
 };
 
@@ -239,7 +231,9 @@ test("rail-v2-traffic-lights", async () => {
     await clearLightsOverlay(page);
     await toggle.click();
     await settledSidebar(page, true);
-    facts[size.name] = { lights: open.lightsPosition, toggleOpen: open.toggle, toggleHidden: hidden.toggle, card: open.card };
+    // The toggle stays put whether the sidebar is open or hidden.
+    expect(hidden.toggle, `${size.name}: the toggle does not move`).toEqual(open.toggle);
+    facts[size.name] = { lights: open.lightsPosition, toggleOpen: open.toggle, toggleHidden: hidden.toggle, panel: open.panel };
   }
   evidence("rail-v2-traffic-lights", facts);
 });
@@ -251,21 +245,25 @@ test("rail-v2-themes", async () => {
   for (const theme of DS_THEMES) {
     await applyTheme(page, theme);
     await expect(rail.getByTestId("rail-workspace")).toBeVisible();
-    // The window frame: the rail lies inside the sidebar card (one card with the panel), paints
-    // no fill of its own, and the card wears the theme's --sidebar, 8 px in from the window.
+    // The window frame: the rail on the chrome (no fill), then the one rounded panel with the
+    // sidebar (the theme's --sidebar) and the content; the status bar under the panel.
     await expect
       .poll(async () => {
-        const f = await measureWindowFrame(page);
-        return { railBg: f.sidebar.railBg, cardBg: f.sidebar.bg === f.sidebar.sidebarToken, radius: f.sidebar.radius, left: f.sidebar.left, top: f.sidebar.top };
-      }, { message: `${theme.id}: the rail in the sidebar card`, timeout: UI_MS })
-      .toEqual({ railBg: "rgba(0, 0, 0, 0)", cardBg: true, radius: FRAME_RADIUS, left: FRAME_GAP, top: FRAME_GAP });
-    const inCard = await page.evaluate(() => {
-      const card = document.querySelector('[data-testid="sidebar-card"]')!;
+        try {
+          expectWindowFrame(await measureWindowFrame(page), theme.id);
+          return true;
+        } catch (e) {
+          return String(e);
+        }
+      }, { message: `${theme.id}: the window frame`, timeout: UI_MS })
+      .toBe(true);
+    const beside = await page.evaluate(() => {
+      const panel = document.querySelector('[data-testid="shell-panel"]')!;
       const r = document.querySelector('[data-testid="rail"]')!;
-      return r.parentElement === card;
+      return r.nextElementSibling === panel && !panel.contains(r);
     });
-    expect(inCard, `${theme.id}: the rail is the sidebar card's first column`).toBe(true);
-    expectTopRow(await measureTopRow(app, page), true, `${theme.id}: the card's top row`);
+    expect(beside, `${theme.id}: the rail stands beside the panel, outside it`).toBe(true);
+    expectTopRow(await measureTopRow(app, page), true, `${theme.id}: the top bar`);
     await rail.screenshot({ path: test.info().outputPath(`rail-${theme.id}.png`) });
   }
   evidence("rail-v2-themes", { themes: DS_THEMES.length });

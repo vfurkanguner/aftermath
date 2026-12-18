@@ -5,7 +5,7 @@
 
 /** A thread with fewer turns shows no rail. */
 export const TURN_RAIL_MIN_TURNS = 2;
-/** A panel narrower than this shows no rail: the 768 px column plus two 40 px gutters. */
+/** A panel narrower than this shows no rail: the 760 px column plus two 44 px gutters. */
 export const TURN_RAIL_MIN_PANEL_PX = 848;
 /** Distance between two ticks' centres. */
 export const TURN_RAIL_PITCH_PX = 10;
@@ -16,9 +16,9 @@ export const TURN_RAIL_DASH_CENTER_PX = 5;
 /** Ticks mounted beyond each edge of the rail's scroll box (P10-R23: only those near view are in the DOM). */
 export const TURN_RAIL_OVERSCAN = 8;
 /** A tick's length. */
-export const TURN_RAIL_TICK_PX = 12;
+export const TURN_RAIL_TICK_PX = 14;
 /** The active tick's length. */
-export const TURN_RAIL_TICK_ACTIVE_PX = 24;
+export const TURN_RAIL_TICK_ACTIVE_PX = 32;
 /** Hover (or focus) this long on a tick before its preview opens. */
 export const TURN_RAIL_HOVER_OPEN_MS = 150;
 /** The preview closes this long after the pointer leaves the tick and the preview. */

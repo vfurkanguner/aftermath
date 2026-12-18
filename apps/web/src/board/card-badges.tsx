@@ -40,7 +40,6 @@ import {
 import { passedMeta } from "./card-tests";
 import { MERGE_LAMP, mergeBadgeText, mergeTone } from "./merge-view";
 import { Icon } from "@/components/ui/icon";
-import { HUE_TEXT, HUE_TINT } from "@/components/ui/hue";
 import { goalHue } from "./goal-view";
 import { riskChipText } from "./card-drawer/risk-view";
 import { FIELDS_COPY, typeTitle } from "./card-drawer/fields-view";
@@ -65,7 +64,7 @@ export function CardStartReady({ cardId }: { cardId: string }) {
         data-testid="card-start-ready"
         disabled={busy}
         onClick={onClick}
-        className="h-6 min-w-6 rounded-md border border-border px-2 text-ui-xs text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+        className="h-6 min-w-6 rounded-md px-2 text-ui-xs text-text shadow-outline outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
       >
         {START_READY}
       </button>
@@ -90,7 +89,7 @@ export function CardResume({ cardId, test = false }: { cardId: string; test?: bo
       data-testid={test ? "card-run-tests" : "card-resume"}
       disabled={busy}
       onClick={onClick}
-      className="h-6 min-w-6 rounded-md border border-border px-2 text-ui-xs text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+      className="h-6 min-w-6 rounded-md px-2 text-ui-xs text-text shadow-outline outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
     >
       {test ? RUN_TESTS_AGAIN : RESUME}
     </button>
@@ -322,7 +321,7 @@ export const CardStatusRow = memo(function CardStatusRow({ card, maxRounds }: { 
   const meta = hasMeta(card, maxRounds, lockShown) || viewers.length > 0;
   if (segments.length === 0 && !meta) return null;
   return (
-    <div data-testid="card-status-row" className="mt-2.5 flex h-5 min-w-0 items-center gap-1.5 text-ui-sm text-text-muted">
+    <div data-testid="card-status-row" className="mt-2 flex h-5 min-w-0 items-center gap-1.5 text-ui-sm text-s3-muted">
       {segments.length > 0 ? (
         <div data-testid="card-status" title={segments.map((s) => s.text).join(" · ")} className="min-w-0 flex-1 truncate">
           {segments.map((s, n) => (
@@ -357,17 +356,17 @@ export function CardGoalChip({ projectId, goalId }: { projectId: string; goalId:
       data-goal-id={goalId}
       data-hue={hue}
       title={`Goal: ${goal.title}`}
-      className={cn(CHIP_CLASS, "max-w-full min-w-0 cursor-pointer gap-1.5 hover:underline", HUE_TINT[hue], HUE_TEXT[hue])}
+      className={cn(CHIP_CLASS, "max-w-full min-w-0 cursor-pointer gap-1 hover:bg-s3-fill-2 hover:text-text")}
     >
-      <Icon name="goal" size="auto" className="size-3 shrink-0" aria-hidden="true" />
+      <Icon name="goal" size="auto" className="size-3 shrink-0 text-s3-muted" aria-hidden="true" />
       <span className="sr-only">Goal: </span>
       <span className="min-w-0 truncate">{goal.title}</span>
     </span>
   );
 }
 
-/** A chip on the card's chip row (22 px, `BoardCard.dc.html`). */
-const CHIP_CLASS = "inline-flex h-5.5 items-center rounded-sm px-2 text-ui-sm whitespace-nowrap";
+/** A chip on the card's chip row (22 px, `BoardCard.dc.html`); UI v3 (`.s3-lbl`): a soft neutral wash. */
+const CHIP_CLASS = "inline-flex h-5.5 items-center rounded-sm bg-s3-fill px-2 text-ui-sm font-medium whitespace-nowrap text-s3-muted";
 
 /**
  * UI v2: the row under the title: the card's goal (tinted in its hue) and its type ("feature",
@@ -377,14 +376,14 @@ export function CardChips({ card, hideGoal = false }: { card: BoardCard; hideGoa
   const goal = card.parentId !== undefined && !hideGoal;
   if (!goal && card.type === undefined) return null;
   return (
-    <div data-testid="card-chips" className="mt-2.5 flex min-w-0 flex-wrap gap-1.5">
+    <div data-testid="card-chips" className="mt-2 flex min-w-0 flex-wrap gap-1">
       {goal ? <CardGoalChip projectId={card.projectId} goalId={card.parentId!} /> : null}
       {card.type !== undefined ? (
         <span
           data-testid="card-type"
           data-type={card.type}
           title={typeTitle(card.type)}
-          className={cn(CHIP_CLASS, "border border-border", card.type === "bug" ? "text-status-danger" : "text-text-muted")}
+          className={CHIP_CLASS}
         >
           <span className="sr-only">{`${FIELDS_COPY.type}: `}</span>
           {card.type}

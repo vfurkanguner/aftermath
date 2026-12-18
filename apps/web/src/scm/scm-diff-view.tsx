@@ -2,7 +2,7 @@ import { type DiffFile, hunkSelection, type LineSelection, parsePatch, selection
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
-import { FileDiffBody, rendersDiff } from "@/review/file-diff";
+import { type DiffStyle, FileDiffBody, rendersDiff } from "@/review/file-diff";
 import { linesLabel, linesOfRange, type RenderedRange } from "./scm-part2-view";
 
 /*
@@ -20,7 +20,10 @@ export function ScmDiffView({
   untracked,
   readOnly,
   onAction,
+  diffStyle = "unified",
 }: {
+  /** UI v3: the Git page's Unified / Split switch. */
+  diffStyle?: DiffStyle;
   file: DiffFile;
   side: "staged" | "unstaged";
   untracked: boolean;
@@ -44,10 +47,14 @@ export function ScmDiffView({
   );
 
   return (
-    <div data-testid="scm-diff-view">
+    // The diff's scroller takes keyboard focus: a ring on it, as in the Changes tab and the review pane.
+    <div
+      data-testid="scm-diff-view"
+      className="[&_diffs-container:focus-within]:outline-2 [&_diffs-container:focus-within]:-outline-offset-2 [&_diffs-container:focus-within]:outline-text"
+    >
       {selectable ? (
         // UI 11: the lines bar and each hunk on even 28 px rows, 12 px from the edges, actions at the end.
-        <div className="flex flex-col gap-1 border-b border-border px-3 py-2">
+        <div className="flex flex-col gap-1 border-b border-sidebar-line px-3 py-2">
           <div data-testid="scm-lines-bar" className="flex h-7 items-center gap-1 text-ui-sm text-text-muted">
             {pickedCount > 0 && picked !== null ? (
               <>
@@ -113,7 +120,7 @@ export function ScmDiffView({
           ))}
         </div>
       ) : null}
-      <FileDiffBody file={file} diffStyle="unified" {...(selection === undefined ? {} : { selection })} />
+      <FileDiffBody file={file} diffStyle={diffStyle} {...(selection === undefined ? {} : { selection })} />
     </div>
   );
 }

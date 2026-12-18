@@ -4,9 +4,9 @@ import { AccountAvatar, AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/ui/empty-state";
-import { HUE_SOLID, HUE_TEXT } from "@/components/ui/hue";
+import { HUE_TEXT } from "@/components/ui/hue";
 import { Icon } from "@/components/ui/icon";
-import { StatusBadge, type StatusTone } from "@/components/ui/status";
+import { StatusDot, type StatusTone } from "@/components/ui/status";
 import { useAccounts } from "@/data/accounts";
 import { archiveGoal, useBoardAutoRounds, useBoardCard, useGoalChildIds } from "@/data/board";
 import { useProject } from "@/data/store";
@@ -15,7 +15,7 @@ import { useBoardActions } from "./board-context";
 import { requestNewCard, unfilterFor } from "./board-ui-store";
 import { DescriptionSection } from "./card-drawer/description-section";
 import { COLUMN_ICON, DrawerHeader } from "./card-drawer/drawer-header";
-import { DrawerSection } from "./card-drawer/drawer-section";
+import { DRAWER_FRAME, DrawerSection } from "./card-drawer/drawer-section";
 import { DRAWER_COPY, type useCardDrawer } from "./card-drawer/use-card-drawer";
 import { ConfirmDialog } from "./confirm-dialog";
 import { GoalAutoApproveRow, GoalPlanSection } from "./goal-plan-section";
@@ -64,9 +64,9 @@ const COPY = {
 const STATE_TEXT: Readonly<Record<StatusTone, string>> = {
   warning: "text-status-warning",
   danger: "text-status-danger",
-  running: "text-status-running",
-  success: "text-status-success",
-  info: "text-status-info",
+  running: "text-text",
+  success: "text-text-muted",
+  info: "text-text",
   waiting: "text-text-muted",
   neutral: "text-text-muted",
 };
@@ -93,7 +93,7 @@ const ChildRow = memo(function ChildRow({
   const agentName = card.agent === "claude" ? "Claude" : card.agent;
   const ownerText = COPY.owner(agentName, owner);
   return (
-    <li className="border-t border-border first:border-t-0">
+    <li className="border-t border-sidebar-line first:border-t-0">
       <button
         type="button"
         data-testid="goal-child"
@@ -101,7 +101,7 @@ const ChildRow = memo(function ChildRow({
         data-column={card.column}
         data-needs-you={needs !== null ? "true" : undefined}
         onClick={() => onOpen(cardId)}
-        className="flex min-h-12 w-full min-w-0 items-center gap-2.5 px-3.5 py-1.5 text-left outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
+        className="flex min-h-11 w-full min-w-0 items-center gap-2.5 px-3 py-1.5 text-left outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
       >
         {needs !== null ? (
           <Icon name="warning" size="sm" weight="fill" data-testid="goal-child-icon" className="shrink-0 text-status-warning" aria-hidden="true" />
@@ -111,7 +111,7 @@ const ChildRow = memo(function ChildRow({
             size="sm"
             data-testid="goal-child-icon"
             data-hue={COLUMN_HUE[card.column]}
-            className={cn("shrink-0", archived ? "text-text-muted" : HUE_TEXT[COLUMN_HUE[card.column]])}
+            className="shrink-0 text-text-muted"
             aria-hidden="true"
           />
         )}
@@ -210,16 +210,17 @@ export function GoalDrawer({
       aria-modal="false"
       aria-label={COPY.label}
       onKeyDown={d.onKeyDown}
-      className="goal-drawer absolute inset-y-0 right-0 z-20 flex w-155 max-w-full flex-col border-l border-border bg-surface shadow-lg"
+      className={cn("goal-drawer", DRAWER_FRAME)}
     >
       <DrawerHeader
-        className="goal-drawer-head gap-3.5 pb-5"
+        className="border-b border-sidebar-line pb-4"
         goal={
-          <span data-testid="goal-drawer-kind" className="flex shrink-0 items-center gap-2">
-            <span className={cn("inline-flex size-8 items-center justify-center rounded-lg text-surface", HUE_SOLID[hue])}>
-              <Icon name="goal" weight="fill" aria-hidden="true" />
-            </span>
-            <span className={cn("text-ui-sm font-medium", HUE_TEXT[hue])}>{COPY.goal}</span>
+          <span
+            data-testid="goal-drawer-kind"
+            className="inline-flex h-5 shrink-0 items-center gap-1 rounded-md bg-s3-fill px-1.75 text-ui-xs font-medium text-text"
+          >
+            <Icon name="goal" size="sm" className={HUE_TEXT[hue]} aria-hidden="true" />
+            {COPY.goal}
           </span>
         }
         place={project !== undefined ? `${project.name} · ${COPY.board}` : null}
@@ -263,10 +264,14 @@ export function GoalDrawer({
         primary={null}
       >
         <div data-testid="goal-status" data-tone={badge.tone} className="flex min-h-6 items-center gap-3">
-          <StatusBadge tone={badge.tone} data-testid="goal-status-badge" className="h-6 shrink-0 rounded-md px-2 text-ui-sm">
-            {badge.tone === "warning" ? <Icon name="warning" size="auto" weight="fill" className="size-3" aria-hidden="true" /> : null}
+          <span
+            data-testid="goal-status-badge"
+            data-tone={badge.tone}
+            className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-md bg-s3-fill px-2 text-ui-xs font-medium whitespace-nowrap text-text"
+          >
+            <StatusDot tone={badge.tone} className="size-1.5" />
             {badge.label}
-          </StatusBadge>
+          </span>
           <GoalProgressBar title={goal.title} done={progress.done} total={progress.total} segmentClassName="h-1.25" />
           <span className="shrink-0 font-mono text-ui-sm text-text-muted tabular-nums">
             <span data-testid="goal-progress">{goalProgressText(progress)}</span>
@@ -295,7 +300,7 @@ export function GoalDrawer({
 
         <DrawerSection title={COPY.cards} hint={children.length > 0 ? `${children.length}` : undefined} data-testid="goal-children">
           {children.length > 0 ? (
-            <ul data-testid="goal-children-list" className="overflow-hidden rounded-card border border-border bg-surface">
+            <ul data-testid="goal-children-list" className="overflow-hidden rounded-card bg-surface shadow-hairline">
               {children.map((id) => (
                 <ChildRow key={id} projectId={projectId} cardId={id} onOpen={onOpenCard} />
               ))}

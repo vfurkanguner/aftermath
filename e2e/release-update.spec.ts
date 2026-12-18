@@ -1,14 +1,14 @@
 // Release updates (card 2026-12-15, "Release updates from GitHub Releases replace self-update").
-// The app's one update path is the public GitHub Releases; the rail's update tile is active only
-// while a newer release is available. A dev build (the one these tests launch) checks no release,
-// so here it is always "no update": the tile must be inactive and the install RPC a no-op. The
-// active path (a newer release, verify, swap, relaunch) is covered by the server's unit tests
-// (packages/server/src/release-update) and the tile's states by apps/web/src/shell/rail-bottom.test.tsx.
-//  - release-update-tile-inactive: the tile is dimmed, has no dot, is aria-disabled and labelled
-//    "Up to date"; its tooltip says "Up to date"; a click opens nothing; the status bar shows no
-//    update chip.
+// The app's one update path is the public GitHub Releases; the update is the status bar's pill
+// (UI v3: it left the rail), shown only while a newer release is available. A dev build (the one
+// these tests launch) checks no release, so here it is always "no update": no pill, and the
+// install RPC a no-op. The active path (a newer release, verify, swap, relaunch) is covered by the
+// server's unit tests (packages/server/src/release-update) and the states by
+// apps/web/src/shell/rail-bottom.test.tsx (`updateTile`).
+//  - release-update-tile-inactive: no update pill in the status bar, and no update tile in the
+//    rail.
 //  - release-update-install-noop: the owner's InstallReleaseUpdate without an update answers and
-//    changes nothing: the app keeps running and the tile stays inactive.
+//    changes nothing: the app keeps running and there is still no pill.
 //  - release-update-no-old-section: Settings › General has no section of the removed rebuild-from-main
 //    mechanism (no source repo field).
 //
@@ -43,42 +43,20 @@ async function setup(): Promise<Page> {
   return page;
 }
 
-/** The tile as it is without an update. */
+/** No update: the status bar shows no update pill, and the rail has no update tile. */
 async function expectInactive(page: Page): Promise<void> {
-  const tile = page.getByTestId("rail").getByTestId("rail-update");
-  await expect(tile).toBeVisible({ timeout: UI_MS });
-  await expect(tile).toHaveAttribute("data-update", "false");
-  await expect(tile).toHaveAttribute("aria-disabled", "true");
-  await expect(tile).toHaveAttribute("aria-label", "Up to date");
-  await expect(tile.getByTestId("rail-update-dot")).toHaveCount(0);
+  await expect(page.getByTestId("status-bar")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("status-bar").getByTestId("status-refresh")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("status-bar").getByTestId("status-update")).toHaveCount(0);
+  await expect(page.getByTestId("rail").getByTestId("rail-update")).toHaveCount(0);
 }
 
 test("release-update-tile-inactive", async () => {
   test.setTimeout(120_000);
   const page = await setup();
   await expectInactive(page);
-  const tile = page.getByTestId("rail").getByTestId("rail-update");
-  // Dimmed: drawn at half opacity, unlike the lit tile.
-  const opacity = await tile.evaluate((el) => Number(getComputedStyle(el).opacity));
-  expect(opacity).toBeLessThan(1);
-
-  // The tooltip still shows on hover (aria-disabled, not disabled) and says it is up to date.
-  await tile.hover();
-  const tip = page.getByRole("tooltip").first();
-  await expect(tip).toBeVisible({ timeout: UI_MS });
-  await expect(tip).toContainText("Up to date");
-  await screenshot(page, "release-update-tile-inactive", "tooltip");
-  await page.mouse.move(600, 400);
-
-  // A click does nothing: no Settings, the tile unchanged.
-  // Playwright refuses an aria-disabled target; a forced click is the owner's click anyway.
-  await tile.click({ force: true });
-  await expect(page.getByTestId("settings-panel")).toHaveCount(0);
-  await expectInactive(page);
-
-  // The status bar's update chip shows only with an update.
-  await expect(page.getByTestId("status-bar")).toBeVisible({ timeout: UI_MS });
-  await expect(page.getByTestId("status-bar").getByTestId("status-update")).toHaveCount(0);
+  await page.getByTestId("status-bar").screenshot({ path: test.info().outputPath("status-bar.png") });
+  await screenshot(page, "release-update-tile-inactive", "status-bar");
 });
 
 test("release-update-install-noop", async () => {
@@ -88,7 +66,7 @@ test("release-update-install-noop", async () => {
   // The owner's "Restart to update" with no update: answered, nothing downloads or restarts.
   const exit = await rawRpc(page, "InstallReleaseUpdate", {});
   expect(exit.ok).toBe(true);
-  // Still the same running app: the rail and the tile, as they were.
+  // Still the same running app: the rail and the status bar, as they were.
   await expect(page.getByTestId("rail")).toBeVisible({ timeout: UI_MS });
   await expectInactive(page);
   await screenshot(page, "release-update-install-noop", "after");

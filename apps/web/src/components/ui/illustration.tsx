@@ -19,6 +19,9 @@ const ink = (hue: Hue): Ink => ({ fg: `var(--hue-${hue}-fg)`, bg: `var(--hue-${h
 /** Shared stroke for outlines: one weight across the set. */
 const STROKE = { strokeWidth: 2.5, strokeLinecap: "round", strokeLinejoin: "round" } as const;
 
+/** The theme's text at `pct` % over nothing: UI v3's neutral washes and hairlines. */
+const tone = (pct: number) => `color-mix(in srgb, var(--text) ${pct}%, transparent)`;
+
 const Backdrop = ({ i }: { readonly i: Ink }) => <circle cx="80" cy="62" r="50" fill={i.bg} />;
 
 /** A four-point sparkle centred on (x, y). */
@@ -30,7 +33,8 @@ const Sparkle = ({ x, y, r = 5, fill }: { readonly x: number; readonly y: number
 const cloudPath = (x: number, y: number) =>
   `M${x + 10} ${y} a12 12 0 0 1 -1 -24 a17 17 0 0 1 31 -9 a20 20 0 0 1 35 11 a11 11 0 0 1 1 22 Z`;
 
-type Drawing = { readonly hue: Hue; readonly title: string; readonly draw: (i: Ink) => React.ReactNode };
+/** `neutral`: UI v3's flat drawings, in the theme's text and surfaces only (no hue). */
+type Drawing = { readonly hue: Hue; readonly title: string; readonly neutral?: boolean; readonly draw: (i: Ink) => React.ReactNode };
 
 const DRAWINGS = {
   /** First run: a sun rising over the horizon, its reflection below (the Aftermath mark's idea). */
@@ -123,20 +127,26 @@ const DRAWINGS = {
   emptyBoard: {
     hue: "orange",
     title: "Empty board",
-    draw: (i) => (
+    neutral: true,
+    // UI v3 (BoardSlack.dc.html): neutral, not in its hue. A soft ring, two faint cards turned
+    // apart, a raised tile with the board's duotone kanban glyph, and three specks.
+    draw: () => (
       <>
-        <Backdrop i={i} />
-        {[30, 66, 102].map((x) => (
-          <rect key={x} x={x} y="24" width="30" height="76" rx="6" fill={PAPER} stroke={LINE} {...STROKE} />
-        ))}
-        <line x1="36" y1="34" x2="50" y2="34" stroke={LINE} {...STROKE} />
-        <line x1="72" y1="34" x2="86" y2="34" stroke={i.fg} {...STROKE} />
-        <line x1="108" y1="34" x2="122" y2="34" stroke={LINE} {...STROKE} />
-        <rect x="70" y="44" width="22" height="18" rx="3" fill={i.bg} stroke={i.fg} strokeDasharray="4 3" {...STROKE} />
-        <line x1="81" y1="49" x2="81" y2="57" stroke={i.fg} {...STROKE} />
-        <line x1="77" y1="53" x2="85" y2="53" stroke={i.fg} {...STROKE} />
-        <rect x="34" y="44" width="22" height="12" rx="3" fill={SHADE} />
-        <rect x="106" y="44" width="22" height="12" rx="3" fill={SHADE} />
+        <circle cx="80" cy="60" r="51" fill={tone(3)} />
+        <circle cx="80" cy="60" r="37" fill={tone(4)} />
+        <rect x="49.6" y="36" width="48" height="48" rx="12.8" transform="rotate(-10 73.6 60)" fill="var(--surface)" stroke={tone(10)} />
+        <rect x="62.4" y="36" width="48" height="48" rx="12.8" transform="rotate(8 86.4 60)" fill="var(--surface)" stroke={tone(10)} />
+        <rect x="54.4" y="32.8" width="51.2" height="51.2" rx="14.4" fill="var(--surface-2)" stroke={tone(16)} />
+        <svg x="65.6" y="44" width="28.8" height="28.8" viewBox="0 0 256 256">
+          <path d="M216,56v64H160V56ZM40,208a8,8,0,0,0,8,8H88a8,8,0,0,0,8-8V120H40Z" fill="var(--text)" opacity=".18" />
+          <path
+            d="M216,48H40a8,8,0,0,0-8,8V208a16,16,0,0,0,16,16H88a16,16,0,0,0,16-16V160h48v16a16,16,0,0,0,16,16h40a16,16,0,0,0,16-16V56A8,8,0,0,0,216,48Zm-8,64H168V64h40ZM88,64v48H48V64Zm0,144H48V128H88Zm16-64V64h48v80Zm64,32V128h40v48Z"
+            fill="var(--text)"
+          />
+        </svg>
+        <circle cx="120" cy="27.2" r="2" fill={tone(25)} />
+        <circle cx="36.8" cy="76.8" r="1.6" fill={tone(20)} />
+        <circle cx="128" cy="83.2" r="1.2" fill={tone(20)} />
       </>
     ),
   },
@@ -233,6 +243,8 @@ export type IllustrationName = keyof typeof DRAWINGS;
 export const ILLUSTRATION_NAMES = Object.keys(DRAWINGS) as IllustrationName[];
 /** What each drawing shows, in words (the gallery's captions; a `label` when it carries meaning). */
 export const illustrationTitle = (name: IllustrationName): string => DRAWINGS[name].title;
+/** Whether a drawing is UI v3's neutral kind (the theme's text and surfaces, no hue). */
+export const illustrationNeutral = (name: IllustrationName): boolean => (DRAWINGS[name] as Drawing).neutral === true;
 /** The hue each drawing is drawn in by default. */
 export const illustrationHue = (name: IllustrationName): Hue => DRAWINGS[name].hue;
 

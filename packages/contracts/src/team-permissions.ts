@@ -107,6 +107,8 @@ export const PROJECT_READ_TAGS: ReadonlySet<string> = new Set([
   "GetTestSettings",
   "OpenTestReport",
   "GetBoardPresets",
+  "GetBoardColumns",
+  "GetBoardRules",
   "GetGoalSettings",
   "GrantMedia",
   "PreviewAttachment",

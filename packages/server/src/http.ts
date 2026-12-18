@@ -100,6 +100,7 @@ import { htmlRendersLayer } from "./frames/html-renders.js";
 import { mcpAppHandlersLayer } from "./handlers/mcp-apps.js";
 import { mcpServerHandlersLayer } from "./handlers/mcp-servers.js";
 import { makeSkillsHandlers } from "./handlers/skills.js";
+import { claudeCliFile } from "./accounts/account-cli.js";
 import { mcpAppsLayer } from "./mcp-apps/service.js";
 import { makeMcpSecretStore } from "./mcp-servers/secrets.js";
 import { mcpServersLayer, McpServersService } from "./mcp-servers/service.js";
@@ -132,6 +133,10 @@ import { mediaGrantsLayer } from "./media/grants.js";
 import { notifyHandlersLayer } from "./notify/handlers.js";
 import { BoardNoticeTracker } from "./notify/board-notices.js";
 import { BOARD_NOTICES_THROTTLE_MS, watchBoardNotices } from "./notify/board-notices-watch.js";
+import { BOARD_RULES_THROTTLE_MS, BOARD_RULES_TICK_MS, watchBoardRules } from "./kanban/rules-watch.js";
+import { readAllBoardRules } from "./kanban/rules.js";
+import { endedRunsSince } from "./db/card-runs.js";
+import * as CardActivity from "./db/card-activity.js";
 import { Notifier, type NotifyInput, notifierLayer } from "./notify/notifier.js";
 import { makeReportNotices, REPORT_COALESCE_MS } from "./notify/report-notices.js";
 import { makeReport } from "./db/board-reports.js";
@@ -1283,7 +1288,16 @@ export const startServer = (
       mcpAppHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpApps))),
       mcpServerHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpServers))),
       // Skills and Plugins (UI v2): what the CLI loads from ~/.claude and the projects' .claude/skills.
-      makeSkillsHandlers().pipe(Layer.provide(Layer.succeedContext(db))),
+      makeSkillsHandlers({
+        claudeCli: () =>
+          claudeCliFile({
+            profile: opts.profile,
+            scriptedAgentDir: opts.scriptedAgentDir,
+            diagnostics: opts.diagnostics,
+            testClaudeApi: opts.testClaudeApi,
+            testAccountCli: opts.testAccountCli,
+          }),
+      }).pipe(Layer.provide(Layer.succeedContext(db))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
       // The status bar's Resources: process sampling and attribution (2026-12-15).
@@ -1320,7 +1334,9 @@ export const startServer = (
       // Agent import: the SDK's session readers, one worker per call (spec 2026-12-06-agent-import).
       outsideSessionsHandlersLayer.pipe(Layer.provide(Layer.succeedContext(outsideSessions))),
       sessionSearchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(sessionSearch))),
-      boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban))),
+      // The chat service too (P8a): a board's archive, icon or key change re-sends the workspace,
+      // and the dry run's checks take the harness sandbox from it.
+      boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban)), Layer.provide(Layer.succeedContext(engine))),
       scheduledHandlersLayer.pipe(Layer.provide(Layer.succeed(Scheduler, scheduler))),
       threadMoveHandlersLayer.pipe(Layer.provide(Layer.succeedContext(threadMove))),
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
@@ -1518,6 +1534,59 @@ export const startServer = (
           throttleMs: BOARD_NOTICES_THROTTLE_MS,
           log: (line) => Effect.sync(() => console.error(`[server] ${line}`)),
         }).pipe(Scope.provide(scope), Effect.forkIn(scope));
+      }
+      // P7f: the boards' automation rules, on the same board signals (background: its first pass
+      // reads every board with rules, silently).
+      {
+        const boardService = Context.get(kanban, BoardService);
+        const notifier = Context.get(notify, Notifier);
+        yield* watchBoardRules({
+          signals: Effect.map(board.subscribe, Stream.fromSubscription),
+          all: ALL_PROJECTS,
+          mainRed: Effect.map(board.mainRedOpened, Stream.fromSubscription),
+          rules: readAllBoardRules.pipe(Effect.provideContext(db)),
+          columns: (projectId) => board.boardColumns(projectId).columns,
+          snapshot: boardService.noticeSnapshot,
+          projectName: (projectId) =>
+            Projects.get(projectId).pipe(
+              Effect.provideContext(db),
+              Effect.map((p) => Option.getOrUndefined(p)?.name),
+              Effect.orElseSucceed(() => undefined),
+            ),
+          endedRuns: (projectId, since, limit) => endedRunsSince(projectId, since, limit).pipe(Effect.provideContext(db)),
+          act: {
+            move: (cardId, stage, columnId) =>
+              board.move({ cardId, toColumn: stage, toIndex: Number.MAX_SAFE_INTEGER, confirmInterrupt: false, columnId }),
+            setLabel: (cardId, label, by) => boardService.setFields({ cardId, type: label, by }),
+            runColumnAction: (cardId) => board.resume(cardId, "local"),
+            notify: (to, text, projectId) =>
+              to === "me"
+                ? notifier.boardReport(text)
+                : phoneReport === null
+                  ? Effect.void
+                  : phoneReport({ ...text, projectIds: [projectId] }),
+            addCard: (p) =>
+              boardService
+                .create({
+                  projectId: p.projectId,
+                  column: p.column,
+                  title: p.title,
+                  ...(p.description === undefined ? {} : { description: p.description }),
+                  ...(p.label === undefined ? {} : { cardType: p.label }),
+                  createdByTask: { label: p.madeBy, runId: null },
+                })
+                .pipe(Effect.map((card) => card.id)),
+            activity: (cardId, line) => CardActivity.add(cardId, line).pipe(Effect.provideContext(db)),
+          },
+          throttleMs: BOARD_RULES_THROTTLE_MS,
+          tickMs: BOARD_RULES_TICK_MS,
+          log: (line) => Effect.sync(() => console.error(`[server] ${line}`)),
+        }).pipe(
+          // A save's baseline (`SetBoardRules`) once the watch is up; its first pass looks at every board.
+          Effect.tap((watch) => Effect.sync(() => board.setRulesBaseline(watch.baseline))),
+          Scope.provide(scope),
+          Effect.forkIn(scope),
+        );
       }
       // Scheduled tasks: recovery, then the tick loop (its first tick claims what came due while off).
       yield* scheduler.start.pipe(Scope.provide(scope));

@@ -92,7 +92,7 @@ function SettingRow({
 }) {
   const ids = useIds(children, hint, undefined);
   return (
-    <div data-slot="setting-row" className={cn("flex min-h-13 items-center justify-between gap-4 px-4 py-2.5", className)} {...props}>
+    <div data-slot="setting-row" className={cn("flex min-h-12 items-center justify-between gap-3 px-3.5 py-2.5", className)} {...props}>
       <div className="flex min-w-0 flex-col gap-0.5">
         {children === undefined ? (
           <span className="text-ui-base text-text">{label}</span>

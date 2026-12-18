@@ -1,9 +1,12 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, expect } from "@playwright/test";
 import type { Launched } from "./helpers/launch";
 import { expectCssInEveryTheme } from "./helpers/design-system";
+import { rpcCard } from "./helpers/board";
 import { addProject, launchChat, makeGitRepo } from "./helpers/project";
+import { addProjectRpc } from "./helpers/phase9";
 import { createReporter } from "./helpers/report";
 
 /*
@@ -76,12 +79,11 @@ test("docs-panel-read-search-edit-new", async () => {
   await expect(panel.getByTestId("docs-title")).toHaveText("Board server");
   await expect(doc.getByRole("navigation", { name: "Breadcrumb" })).toContainText("Architecture");
   await expect(doc.getByRole("heading", { name: "How a card moves" })).toBeVisible();
-  // UI v2 audit detail pass (Docs.dc.html): search 8 px corners, tree rows and the project tile 6,
-  // the page body 14/23, in every theme.
+  // UI v3 (DocsSlack): search 10 px corners, tree rows 8 (no project tile), the page body
+  // 14/23, in every theme.
   await expectCssInEveryTheme(page, [
-    [panel.getByTestId("docs-search").locator(".."), "border-top-left-radius", "8px"],
-    [rows.first(), "border-top-left-radius", "6px"],
-    [panel.getByTestId("docs-project").first().locator('span[aria-hidden="true"]').first(), "border-top-left-radius", "6px"],
+    [panel.getByTestId("docs-search").locator(".."), "border-top-left-radius", "10px"],
+    [rows.first(), "border-top-left-radius", "8px"],
     [doc.getByTestId("docs-body"), "font-size", "14px"],
     [doc.getByTestId("docs-body"), "line-height", "23px"],
   ]);
@@ -141,4 +143,55 @@ test("docs-panel-new-page-skips-an-unlisted-name", async () => {
   expect(readFileSync(join(repo, "docs", "untitled.md"), "utf8")).toBe("# Hidden\n");
   // The project's list is complete here: no truncation note.
   await expect(panel.getByTestId("docs-truncated")).toHaveCount(0);
+});
+
+/*
+ * P8c (DocsSlack): "Edited by … · 2 h ago · Linked to N cards" under the title, from git (the
+ * page's last commit, or "Edited here" while it has changes not committed) and the project's cards
+ * that name the page's path, listed under "Linked cards"; a linked card opens its drawer.
+ */
+test("docs-panel-edited-by-linked-cards", async () => {
+  test.setTimeout(90_000);
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  mkdirSync(join(repo, "docs"), { recursive: true });
+  writeFileSync(join(repo, "README.md"), "# My project\n");
+  writeFileSync(join(repo, "docs", "board-server.md"), "# Board server\n\nRuns the kanban.\n");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Claude", "-c", "user.email=claude@aftermath.invalid", ...args], { cwd: repo });
+  git("add", ".");
+  git("commit", "-q", "-m", "docs");
+
+  const launched = await launchChat();
+  apps.push(launched);
+  const { page } = launched;
+  const projectId = await addProjectRpc(page, repo);
+  await rpcCard(page, projectId, "Goals 1-4 e2e specs", { description: "Keep docs/board-server.md in step." });
+  await rpcCard(page, projectId, "Update docs/board-server.md");
+  await rpcCard(page, projectId, "Unrelated card");
+
+  await page.getByTestId("sidebar-docs").click();
+  const panel = page.getByTestId("docs-panel");
+  await expect(panel).toBeVisible({ timeout: UI_MS });
+  await panel.locator('[data-testid="docs-page-row"][data-path="docs/board-server.md"]').getByRole("button").click();
+  const doc = panel.getByTestId("docs-page");
+  await expect(doc).toHaveAttribute("data-path", "docs/board-server.md", { timeout: UI_MS });
+  const meta = doc.getByTestId("docs-meta");
+  await expect(meta).toHaveText(["·Edited by Claude · just now", "·Linked to 2 cards"], { timeout: UI_MS });
+  const linked = doc.getByTestId("docs-linked-card");
+  await expect(linked).toHaveCount(2);
+  await expect(doc.getByTestId("docs-linked-cards")).toContainText("Update docs/board-server.md");
+  await expect(doc.getByTestId("docs-linked-cards")).not.toContainText("Unrelated card");
+  await expect(linked.first()).toContainText("To do");
+  await screenshot(page, "docs-panel-edited-by-linked-cards", "meta");
+
+  // An edit from Docs is not committed: the page reads as edited here.
+  await panel.getByTestId("docs-edit").click();
+  await panel.getByTestId("docs-editor").fill("# Board server\n\nEdited from Docs.\n");
+  await panel.getByTestId("docs-save").click();
+  await expect(panel.getByTestId("docs-editor")).toHaveCount(0, { timeout: UI_MS });
+  await expect(meta.first()).toHaveText("·Edited here · just now", { timeout: UI_MS });
+
+  // A linked card opens its drawer on the board.
+  await linked.first().click();
+  await expect(page.getByTestId("card-drawer")).toBeVisible({ timeout: UI_MS });
 });

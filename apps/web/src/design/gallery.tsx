@@ -132,6 +132,29 @@ export function DesignGallery({ onClose }: { readonly onClose: () => void }) {
           </span>
         </div>
 
+        <div data-testid="ds-buttons" className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="primary">
+            Primary
+          </Button>
+          <Button size="sm" variant="outline">
+            Outline
+          </Button>
+          <Button size="sm" variant="quiet">
+            Quiet
+          </Button>
+          <Button size="row" variant="chip">
+            <Icon name="branch" />
+            main
+          </Button>
+          <Button size="icon-compact" variant="quiet" aria-label="Add">
+            <Icon name="add" />
+          </Button>
+          <Button size="sm" variant="danger">
+            Remove
+          </Button>
+          <Badge variant="secondary">Label</Badge>
+        </div>
+
         <Tabs data-testid="ds-tabs" defaultValue="files">
           <TabsList aria-label="Review">
             <TabsTrigger value="files">Files</TabsTrigger>

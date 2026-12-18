@@ -1,4 +1,14 @@
-import { TEAM_ERROR_WORDS, TeamRequestFailed, TeamRpcs, TeamsView } from "@aftermath/contracts";
+import {
+  CreatedTeam,
+  inviteLinkToken,
+  parseOrgLogoDataUrl,
+  TEAM_ERROR_WORDS,
+  TeamInviteLink,
+  TeamInviteLinkPreview,
+  TeamRequestFailed,
+  TeamRpcs,
+  TeamsView,
+} from "@aftermath/contracts";
 import { Effect, Schema, Stream } from "effect";
 import { AuthService } from "../auth/auth-service.js";
 import { readHostProjects } from "../remote/host-projects.js";
@@ -32,6 +42,16 @@ const ok = (answer: Answer, signedIn: boolean): Effect.Effect<{ readonly status:
   answer === undefined ? Effect.fail(signedIn ? unavailable : notSignedIn) : answer.status >= 200 && answer.status < 300 ? Effect.succeed(answer) : Effect.fail(refusalOf(answer));
 
 const decodeTeams = Schema.decodeUnknownOption(Schema.Struct({ teams: TeamsView.fields.teams, invites: TeamsView.fields.invites }));
+const decodeLink = Schema.decodeUnknownOption(Schema.Struct({ inviteLink: TeamInviteLink }));
+const decodePreview = Schema.decodeUnknownOption(TeamInviteLinkPreview);
+const decodeCreated = Schema.decodeUnknownOption(Schema.Struct({ team: CreatedTeam }));
+/** The Worker's own limit on a name (`validName`). */
+const TEAM_NAME_MAX = 100;
+const decodeJoined = Schema.decodeUnknownOption(Schema.Struct({ member: Schema.Struct({ teamId: Schema.String }) }));
+
+/** A refusal made here, before the Worker is asked. */
+const refusedHere = (message: string) => new TeamRequestFailed({ reason: "refused", status: 400, message });
+const BAD_LINK = "That isn't an Aftermath invite link.";
 
 export const teamHandlersLayer = TeamRpcs.toLayer(
   Effect.gen(function* () {
@@ -54,6 +74,17 @@ export const teamHandlersLayer = TeamRpcs.toLayer(
           if (decoded._tag === "None") return yield* Effect.fail(unavailable);
           return { email: state.email, ...decoded.value };
         }).pipe(dbBoundary("GetTeams")),
+      // P8e: Create an organization (and Settings' "Move to the cloud") make it in the cloud first.
+      CreateTeam: ({ name }) =>
+        Effect.gen(function* () {
+          const trimmed = name.trim();
+          if (trimmed === "") return yield* Effect.fail(refusedHere("Name the organization."));
+          if (trimmed.length > TEAM_NAME_MAX) return yield* Effect.fail(refusedHere(`Up to ${TEAM_NAME_MAX} characters.`));
+          const answer = yield* request("POST", "/cloud/teams", { name: trimmed });
+          const decoded = decodeCreated(answer.body);
+          if (decoded._tag === "None") return yield* Effect.fail(unavailable);
+          return { teamId: decoded.value.team.teamId, name: decoded.value.team.name };
+        }).pipe(dbBoundary("CreateTeam")),
       ListTeamProjects: ({ teamId }) =>
         Effect.gen(function* () {
           const state = yield* signedIn;
@@ -91,6 +122,45 @@ export const teamHandlersLayer = TeamRpcs.toLayer(
         request("PUT", `/cloud/teams/${seg(teamId)}/members/${seg(accountId)}`, { role }).pipe(Effect.asVoid, dbBoundary("SetTeamMemberRole")),
       RemoveTeamMember: ({ teamId, accountId }) =>
         request("DELETE", `/cloud/teams/${seg(teamId)}/members/${seg(accountId)}`).pipe(Effect.asVoid, dbBoundary("RemoveTeamMember")),
+      // P8c: the logo is checked here too (type, bytes, size) before it leaves this Mac.
+      SetTeamLogo: ({ teamId, logo }) =>
+        Effect.gen(function* () {
+          if (logo === null) {
+            yield* request("DELETE", `/cloud/teams/${seg(teamId)}/logo`);
+            return { logo: null };
+          }
+          const parts = parseOrgLogoDataUrl(logo);
+          if (parts === null) return yield* Effect.fail(refusedHere(TEAM_ERROR_WORDS.logo_invalid!));
+          yield* request("PUT", `/cloud/teams/${seg(teamId)}/logo`, parts);
+          return { logo };
+        }).pipe(dbBoundary("SetTeamLogo")),
+      CreateTeamInviteLink: ({ teamId, role, days }) =>
+        Effect.gen(function* () {
+          const answer = yield* request("POST", `/cloud/teams/${seg(teamId)}/invite-link`, { role, days });
+          const decoded = decodeLink(answer.body);
+          if (decoded._tag === "None") return yield* Effect.fail(unavailable);
+          return decoded.value.inviteLink;
+        }).pipe(dbBoundary("CreateTeamInviteLink")),
+      RevokeTeamInviteLink: ({ teamId }) =>
+        request("DELETE", `/cloud/teams/${seg(teamId)}/invite-link`).pipe(Effect.asVoid, dbBoundary("RevokeTeamInviteLink")),
+      PreviewTeamInviteLink: ({ link }) =>
+        Effect.gen(function* () {
+          const token = inviteLinkToken(link);
+          if (token === null) return yield* Effect.fail(refusedHere(BAD_LINK));
+          const answer = yield* request("GET", `/cloud/invites/link/${token}`);
+          const decoded = decodePreview(answer.body);
+          if (decoded._tag === "None") return yield* Effect.fail(unavailable);
+          return decoded.value;
+        }).pipe(dbBoundary("PreviewTeamInviteLink")),
+      JoinTeamByLink: ({ link }) =>
+        Effect.gen(function* () {
+          const token = inviteLinkToken(link);
+          if (token === null) return yield* Effect.fail(refusedHere(BAD_LINK));
+          const answer = yield* request("POST", `/cloud/invites/link/${token}/accept`);
+          const decoded = decodeJoined(answer.body);
+          if (decoded._tag === "None") return yield* Effect.fail(unavailable);
+          return { teamId: decoded.value.member.teamId };
+        }).pipe(dbBoundary("JoinTeamByLink")),
     };
   }),
 );

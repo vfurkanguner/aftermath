@@ -82,6 +82,13 @@ export const Project = Schema.Struct({
    * (shown in the board's settings). Absent only from an older server.
    */
   worktreesDir: Schema.optionalKey(Schema.String),
+  /**
+   * UI v3 P8a: when the board was archived (ISO). An archived board keeps its cards, chats and
+   * settings but leaves the board lists; absent: not archived (or an older server).
+   */
+  archivedAt: Schema.optionalKey(Schema.String),
+  /** UI v3 P8a: the board's icon, one of `BOARD_ICONS` (board.ts); absent: the Aftermath mark. */
+  icon: Schema.optionalKey(Schema.String),
 });
 export type Project = typeof Project.Type;
 
@@ -299,8 +306,39 @@ export const Thread = Schema.Struct({
    * continues on `peer`), `arriving` (imported here, waiting for the source's commit). Absent: normal.
    */
   move: Schema.optionalKey(ThreadMoveInfo),
+  /**
+   * UI v3 P8d (chat details): when the owner archived the chat. An archived chat is also `hidden`
+   * (out of the sidebar); its details panel unarchives it. Absent: not archived.
+   */
+  archivedAt: Schema.optionalKey(Schema.String),
+  /**
+   * UI v3 P8d (chat details): files the owner pinned to the chat, as paths relative to its
+   * checkout (`validPinnedFile`), in pin order. Absent when none are pinned.
+   */
+  pinnedFiles: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type Thread = typeof Thread.Type;
+
+/** At most this many files are pinned to a chat. */
+export const PINNED_FILES_MAX = 20;
+const PINNED_FILE_MAX_LENGTH = 512;
+
+/**
+ * A pinned file's path as stored: relative to the chat's checkout, `/`-separated, no `..` or `.`
+ * segment, no empty segment, no control character, at most 512 characters. Leading `./` and a
+ * trailing `/` are dropped. `null` when the path is not one.
+ */
+export const validPinnedFile = (raw: string): string | null => {
+  let path = raw.trim().replace(/\\/g, "/");
+  while (path.startsWith("./")) path = path.slice(2);
+  path = path.replace(/\/+$/, "");
+  if (path === "" || path.length > PINNED_FILE_MAX_LENGTH || path.startsWith("/") || path.startsWith("~")) return null;
+  // oxlint-disable-next-line no-control-regex -- control characters are what it refuses.
+  if (/[\u0000-\u001f\u007f]/.test(path)) return null;
+  const segments = path.split("/");
+  if (segments.some((s) => s === "" || s === "." || s === "..")) return null;
+  return path;
+};
 
 /**
  * Projects ordered by `createdAt` ascending; threads pinned ones first, each part by `updatedAt`

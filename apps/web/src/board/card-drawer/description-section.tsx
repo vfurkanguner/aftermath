@@ -37,7 +37,7 @@ const COPY = {
 
 /** A ghost toggle (UI v2: the heading's quiet "Edit"); the pressed one reads in the body's colour. */
 const SEGMENT =
-  "inline-flex h-6 items-center gap-1 rounded-md px-2 text-ui-sm text-text-muted hover:bg-surface-2 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none aria-pressed:bg-surface-2 aria-pressed:text-text";
+  "inline-flex h-6 items-center gap-1 rounded-md px-2 text-ui-sm text-text-muted hover:bg-s3-fill hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none aria-pressed:bg-surface-2 aria-pressed:text-text";
 
 /**
  * The card's description: rendered Markdown by default, the editor one click away (Preview | Edit).
@@ -125,7 +125,7 @@ export function DescriptionSection({
             </button>
           </div>
         ) : (
-          <div className="flex flex-col gap-1 rounded-card border border-border bg-surface px-4 py-3.5">
+          <div className="flex flex-col gap-1 rounded-card bg-surface shadow-hairline px-4 py-3.5">
             <div
               ref={renderedRef}
               data-testid="drawer-description-rendered"

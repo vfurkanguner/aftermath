@@ -7,7 +7,9 @@ import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
 import { useAccounts } from "@/data/accounts";
-import { send, useThreadMeta } from "@/data/store";
+import { send, useAgents, useThreadMeta } from "@/data/store";
+import { AgentMark } from "@/components/agent-mark";
+import { modelLabelOf } from "./composer-controls";
 import { openAccountTerminal } from "@/dock/panel-openers";
 import { ApprovalCard } from "./approval-card";
 import { sentTags, splitTags } from "./attachment-tags";
@@ -368,15 +370,53 @@ const activityLabel = (last: PartView | undefined): string => {
   return "Thinking…";
 };
 
+/** The small line above a message (UI v3 `.cm-label`): muted 12 px, medium. */
+const LABEL_CLASS = "inline-flex min-w-0 items-center gap-1.5 text-ui-sm font-medium text-text-muted";
+
+/** "Claude · Opus 5.5" with the agent's mark, above a reply whose agent or model changed. */
+function AgentLine({ agent, model }: { agent: NonNullable<TurnView["agent"]>; model: string | null }) {
+  const info = useAgents().find((a) => a.id === agent);
+  const name = info?.label ?? agent;
+  const text = model === null ? name : `${name} · ${modelLabelOf(info, model)}`;
+  return (
+    <span data-testid="turn-agent-label" className={LABEL_CLASS}>
+      <AgentMark kind={agent} className="size-4 [&_svg]:size-3" />
+      <span className="truncate">{text}</span>
+    </span>
+  );
+}
+
+/** "W · Work account", above a message sent with another account than the one before. */
+function AccountLine({ accountId }: { accountId: string }) {
+  const found = useAccounts()?.find((a) => a.id === accountId);
+  if (found === undefined) return null;
+  const name = accountLabel(found);
+  return (
+    <span data-testid="turn-account-label" className={LABEL_CLASS}>
+      <span
+        aria-hidden="true"
+        className="flex size-4 shrink-0 items-center justify-center rounded-sm bg-s3-fill-2 text-ui-xs leading-none font-bold text-text uppercase"
+      >
+        {name.slice(0, 1)}
+      </span>
+      <span className="truncate">{name}</span>
+    </span>
+  );
+}
+
 interface TurnProps {
   threadId: string;
   turn: TurnView;
   agentLabel: string;
   /** The turn's failure offers a Retry (see `isRetryable` in turn-list.tsx). */
   retryable: boolean;
+  /** The agent or model changed since the turn before: the reply names them (`turnLabels`). */
+  showAgent?: boolean;
+  /** The account changed since the turn before: the message names it. */
+  showAccount?: boolean;
 }
 
-function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
+function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, showAccount = false }: TurnProps) {
   if (DIAGNOSTICS_ENABLED) turnRenders.set(turn.turnId, (turnRenders.get(turn.turnId) ?? 0) + 1);
   const running = turn.state === "running";
   const lastIndex = turn.parts.length - 1;
@@ -444,10 +484,12 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
   const tags = useMemo(() => sentTags(turn.userAttachments), [turn.userAttachments]);
   const userSegments = useMemo(() => splitTags(turn.userText, tags), [turn.userText, tags]);
   return (
-    <div className="flex flex-col gap-6" data-turn-state={turn.state}>
+    <div className="flex flex-col gap-4" data-turn-state={turn.state}>
       <div className="group/user flex flex-col items-end gap-1">
-      <Message from="user" data-testid="message-user">
-        <MessageContent className="group-[.is-user]:bg-surface-2">
+      {showAccount && turn.accountId !== null ? <AccountLine accountId={turn.accountId} /> : null}
+      {/* UI v3 (ChatSlack `.cm-bubble`): a soft fill, 18 px round, at most 72 % of the column. */}
+      <Message from="user" data-testid="message-user" className="max-w-[72%]">
+        <MessageContent className="group-[.is-user]:rounded-bubble group-[.is-user]:bg-s3-fill-2 group-[.is-user]:px-3.5 group-[.is-user]:py-2.25 group-[.is-user]:leading-5.5">
           {turn.userAttachments.length > 0 ? (
             <div className="mb-2 grid grid-cols-2 gap-2">
               {turn.userAttachments.map((a, i) =>
@@ -486,6 +528,11 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
       )}
       </div>
       <ReaderJumpContext.Provider value={announceReaderJump}>
+        {showAgent && turn.agent !== null ? (
+          <div className="-mb-2.5 flex">
+            <AgentLine agent={turn.agent} model={turn.model} />
+          </div>
+        ) : null}
         <Message from="assistant" data-testid="message-assistant" className="max-w-full">
           <MessageContent className="w-full overflow-visible">
             {renderSegments(segments)}
@@ -500,9 +547,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
           </MessageContent>
         </Message>
       </ReaderJumpContext.Provider>
-      {/* Pulled up from the gap-6 stack so it reads as part of the message (gap-2 = 8px). */}
+      {/* Pulled up from the gap-4 stack so it reads as part of the message (gap-2 = 8px). */}
       {running || (copyText === "" && turn.usage === null) ? null : (
-        <div data-testid="message-actions" className="-mt-4 flex items-start gap-1.5">
+        <div data-testid="message-actions" className="-mt-2 flex items-start gap-1.5">
           {copyText === "" ? null : <CopyAction text={copyText} label="Copy response" className="-my-1 -ml-1" />}
           {turn.usage === null ? null : <TurnUsage usage={turn.usage} />}
         </div>
@@ -514,5 +561,11 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
 /** A turn re-renders only when its own view, thread or agent label changed: a delta in the last turn leaves every earlier one alone. */
 export const Turn = memo(
   TurnImpl,
-  (a, b) => a.turn === b.turn && a.threadId === b.threadId && a.agentLabel === b.agentLabel && a.retryable === b.retryable,
+  (a, b) =>
+    a.turn === b.turn &&
+    a.threadId === b.threadId &&
+    a.agentLabel === b.agentLabel &&
+    a.retryable === b.retryable &&
+    a.showAgent === b.showAgent &&
+    a.showAccount === b.showAccount,
 );

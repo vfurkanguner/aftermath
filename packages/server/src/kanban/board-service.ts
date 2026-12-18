@@ -79,7 +79,7 @@ import {
 import * as CardActivity from "../db/card-activity.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import * as Settings from "../db/settings.js";
-import { readBoardAgents, writeBoardAgents } from "./board-agents.js";
+import { boardDefaultAccountFor, readBoardAgents, writeBoardAgents } from "./board-agents.js";
 import {
   defaultSuiteCommand,
   detectConfig,
@@ -226,9 +226,10 @@ export interface BoardServiceShape {
     readonly createdBy?: { readonly runId: string | null; readonly threadId: string; readonly agent: AgentId };
     /**
      * Scheduled tasks: a card a scheduled run makes (an owner create: Backlog or To do). `label`
-     * is what the board says made it (`scheduled task “Daily report”`); `runId` the run's.
+     * is what the board says made it (`scheduled task “Daily report”`); `runId` the run's (null:
+     * no run made it, P7f's `automation “Name”`).
      */
-    readonly createdByTask?: { readonly label: string; readonly runId: string } | undefined;
+    readonly createdByTask?: { readonly label: string; readonly runId: string | null } | undefined;
     readonly title: string;
     readonly description?: string;
     readonly agent?: AgentId;
@@ -272,6 +273,11 @@ export interface BoardServiceShape {
     readonly cardType?: CardType | undefined;
     /** Ticket import (`ticket-import.ts`): the imported ticket's tracker, key and link. */
     readonly ticket?: { readonly source: TrackerSource; readonly key: string; readonly url: string | null } | undefined;
+    /**
+     * UI v3 P8b "Add to board": the GitHub issue's link. Under the lock, a card of the project
+     * already made from it is returned instead of a new one.
+     */
+    readonly link?: string | undefined;
   }) => Effect.Effect<BoardCard, NotFound | CardInvalid | AccountNotFound | AccountInvalid | DependencyInvalid>;
   /**
    * Card fields: sets the card's priority and/or type (absent: unchanged; a null type clears it),
@@ -408,6 +414,7 @@ export interface BoardServiceShape {
     readonly projectId: string;
     readonly defaultAgent?: AgentId;
     readonly reviewAgent?: ReviewAgentMode;
+    readonly defaultAccountId?: string | null;
   }) => Effect.Effect<BoardAgentSettings, NotFound>;
   /** Diagnostics: open `watch` streams and the snapshot build-and-encode time. */
   readonly stats: () => { readonly watchers: number; readonly snapshot: Timing };
@@ -586,6 +593,7 @@ export const boardServiceLayer = (
         testsPassed: card.column === "done" || card.column === "merge" ? (testsPassed.get(card.id) ?? null) : null,
         ...(card.kind === null ? {} : { kind: card.kind }),
         ...(card.parentId === null ? {} : { parentId: card.parentId }),
+        ...(card.columnDefId === undefined || card.columnDefId === null ? {} : { columnId: card.columnDefId }),
         ...(card.kind === "follow-up" ? { findingCount: card.followUpKeys.length } : {}),
         ...((card.column === "done" || card.column === "merge") && card.sandboxSkipCount > 0
           ? { sandboxSkipped: card.sandboxSkipCount }
@@ -632,7 +640,7 @@ export const boardServiceLayer = (
       plans: ReadonlyMap<string, GoalPlanSummary> = new Map(),
     ): ReadonlyArray<BoardCard> => {
       if (!cards.some((c) => c.kind === "goal")) return cards;
-      const maxRounds = engine.agentSettings().autoRounds;
+      const maxRounds = engine.agentSettings(cards[0]?.projectId).autoRounds;
       const shown = cards.map((c) => {
         if (c.kind !== "goal") return c;
         // A board card shows an archived card's `cancelled` attention as its badge.
@@ -750,7 +758,7 @@ export const boardServiceLayer = (
           git: git?.git ?? null,
           mergePaused,
           mergeAuto,
-          autoRounds: engine.agentSettings().autoRounds,
+          autoRounds: engine.agentSettings(projectId).autoRounds,
           ...(flakyTests > 0 ? { flakyTests } : {}),
           cards: withGoals(cards.map((c) =>
             toBoardCard(
@@ -1055,18 +1063,26 @@ export const boardServiceLayer = (
         p.projectId,
         Effect.gen(function* () {
           yield* requireProject(p.projectId);
+          if (p.link !== undefined) {
+            const made = (yield* Cards.byLinks(p.projectId, [p.link]).pipe(withDb)).get(p.link);
+            if (made !== undefined) return made;
+          }
           const title = yield* validTitle(p.title);
           const description = yield* validDescription(p.description ?? "");
           if ((yield* Cards.countByProject(p.projectId).pipe(withDb)) >= BOARD_CARDS_MAX) {
             return yield* Effect.fail(new CardInvalid({ reason: "too-many-cards" }));
           }
           // The project's default card agent (`board.defaultAgent`), else the first registered.
-          const agent = p.agent ?? (yield* readBoardAgents(p.projectId, registeredAgents()).pipe(withDb)).defaultAgent;
+          const boardAgents = yield* readBoardAgents(p.projectId, registeredAgents()).pipe(withDb);
+          const agent = p.agent ?? boardAgents.defaultAgent;
           const model = p.model ?? DEFAULT_MODEL_ID;
           if (!registry.get(agent).info.models.some((m) => m.id === model)) {
             return yield* Effect.fail(new NotFound({ what: "model", id: model }));
           }
-          const accountId = yield* cardAccount(agent, p.accountId);
+          // UI v3 P8a: no account named, the board's default account when it is of the agent's kind.
+          const live = p.accountId === undefined && boardAgents.defaultAccountId != null ? yield* accounts.list() : [];
+          const boardAccount = boardDefaultAccountFor(boardAgents.defaultAccountId, agent, (id) => live.find((a) => a.id === id)?.kind);
+          const accountId = yield* cardAccount(agent, p.accountId ?? boardAccount);
           const kind = p.kind ?? null;
           // Goals: a goal holds no code, so it is kept in Backlog (no run column ever sees it).
           const column: BoardColumn = kind === "goal" ? "backlog" : p.column;
@@ -1121,6 +1137,7 @@ export const boardServiceLayer = (
                   priority: defaultPriority({ asked: p.priority, kind, parentPriority }),
                   ...(p.cardType === undefined ? {} : { cardType: p.cardType }),
                   ...(p.ticket === undefined ? {} : { ticket: p.ticket }),
+                  ...(p.link === undefined ? {} : { link: p.link }),
                   // Cloud 4b: a paired account's card records who made it ("by {name}").
                   ...(p.actor === undefined ? {} : { createdByAccount: { accountId: p.actor.accountId, name: p.actor.name } }),
                 });
@@ -1777,6 +1794,10 @@ export const boardServiceLayer = (
         yield* requireProject(p.projectId);
         if (p.defaultAgent !== undefined && !registeredAgents().includes(p.defaultAgent)) {
           return yield* Effect.fail(new NotFound({ what: "agent", id: p.defaultAgent }));
+        }
+        // UI v3 P8a: only a live account may be the board's default.
+        if (p.defaultAccountId !== undefined && p.defaultAccountId !== null && !(yield* accounts.list()).some((a) => a.id === p.defaultAccountId)) {
+          return yield* Effect.fail(new NotFound({ what: "account", id: p.defaultAccountId }));
         }
         yield* writeBoardAgents(p.projectId, p).pipe(withDb);
         return yield* boardAgents(p.projectId);

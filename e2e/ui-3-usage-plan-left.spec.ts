@@ -105,10 +105,10 @@ test("plan-left-every-theme", async () => {
   const t = "plan-left-every-theme";
   const { page } = await launchTracked(tr, homeOf(tr));
   const card = await openUsageAndCheck(page);
-  // UI v2 audit detail pass (Usage.dc.html): the cards have 16 px corners, in every theme.
+  // UI v3 (UsageSlack): the cards have 14 px corners, in every theme.
   await expectCssInEveryTheme(page, [
-    [card, "border-top-left-radius", "16px"],
-    [page.getByTestId("usage-chart"), "border-top-left-radius", "16px"],
+    [card, "border-top-left-radius", "14px"],
+    [page.getByTestId("usage-chart"), "border-top-left-radius", "14px"],
   ]);
   const minContrast: Record<string, number> = {};
   for (const theme of DS_THEMES) {

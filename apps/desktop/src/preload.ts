@@ -1,5 +1,8 @@
 import { contextBridge, ipcRenderer } from "electron";
 import {
+  APP_LINK_READY_CHANNEL,
+  APP_LINK_TAKE_CHANNEL,
+  type AppLinkEvent,
   BROWSER_ACTION_CHANNEL,
   BROWSER_CLOSE_CHANNEL,
   BROWSER_EVENT_CHANNEL,
@@ -39,12 +42,23 @@ import {
   OPEN_MAIL_APP_CHANNEL,
   OPEN_REMOTE_WINDOW_CHANNEL,
   PICK_FOLDER_CHANNEL,
+  SPEECH_OUT_SPEAK_CHANNEL,
+  SPEECH_OUT_STOP_CHANNEL,
+  type SpeechOutResult,
   OPEN_PRIVACY_PANE_CHANNEL,
   WINDOW_BACKGROUND_CHANNEL,
   type RendererConfig,
   WINDOW_SHOWN_CHANNEL,
   WINDOW_SHOWN_QUERY_CHANNEL,
 } from "./ipc.js";
+
+/** A link event as the main sends it, re-checked (only the three kinds; a join's token a short plain string). */
+const checkedAppLink = (event: unknown): AppLinkEvent | null => {
+  if (typeof event !== "object" || event === null) return null;
+  const { kind, token } = event as { kind?: unknown; token?: unknown };
+  if (kind === "join") return typeof token === "string" && /^[A-Za-z0-9_.-]{1,160}$/.test(token) ? { kind, token } : null;
+  return kind === "invalid-join" || kind === "unsupported" ? { kind } : null;
+};
 
 // Asked over IPC, not argv: a renderer's argv is visible to every local account via `ps`.
 const raw: unknown = ipcRenderer.sendSync(CONFIG_CHANNEL);
@@ -116,6 +130,36 @@ contextBridge.exposeInMainWorld("aftermathShell", {
     };
   },
   /**
+   * `aftermath://` links (UI v3 P8e): calls `listener` with each link the main hands this window
+   * (an invite link's token, or that an unsupported link came), the one waiting now included;
+   * returns its remover. This Mac's own window only.
+   */
+  ...(remote === undefined
+    ? {
+        onAppLink: (listener: (event: AppLinkEvent) => void): (() => void) => {
+          let live = true;
+          const take = (): void => {
+            // Before the main installs its handler (a window still opening) this fails; the main
+            // says "ready" once it has, and the link is taken then.
+            ipcRenderer.invoke(APP_LINK_TAKE_CHANNEL).then(
+              (event: unknown) => {
+                const checked = checkedAppLink(event);
+                if (live && checked !== null) listener(checked);
+              },
+              () => undefined,
+            );
+          };
+          const handler = (): void => take();
+          ipcRenderer.on(APP_LINK_READY_CHANNEL, handler);
+          take();
+          return () => {
+            live = false;
+            ipcRenderer.removeListener(APP_LINK_READY_CHANNEL, handler);
+          };
+        },
+      }
+    : {}),
+  /**
    * The browser pane (spec 2026-12-07): the chat's browser view, drawn by the main over the Browser
    * tab's placeholder at `rect` (window CSS px). This Mac's own window only: a host's window has none.
    */
@@ -182,5 +226,13 @@ contextBridge.exposeInMainWorld("aftermathShell", {
         ipcRenderer.removeListener(DICTATION_EVENT_CHANNEL, handler);
       };
     },
+  },
+  /**
+   * Voice mode (UI v3 P8d): a reply read aloud by macOS's own speech. `speak` resolves when the
+   * speech ends (`completed`), is stopped, or cannot run; a new one stops the last.
+   */
+  speechOut: {
+    speak: (id: string, text: string): Promise<SpeechOutResult> => ipcRenderer.invoke(SPEECH_OUT_SPEAK_CHANNEL, { id, text }),
+    stop: (): void => ipcRenderer.send(SPEECH_OUT_STOP_CHANNEL),
   },
 });

@@ -151,27 +151,27 @@ export function NeedsYouStrip({ projectId, cardIds }: { projectId: string; cardI
       data-count={cardIds.length}
       data-open={open ? "true" : "false"}
       aria-label={needsYouHeading(cardIds.length)}
-      className="px-4 pb-2"
+      className="min-w-0"
     >
       <Popover open={open} onOpenChange={setOpen}>
+        {/* UI v3 (BoardCardsSlack): one quiet line at the end of the filter row: a dot, the count,
+            "Review" and a caret; its list opens over the board. */}
         <PopoverTrigger
           data-testid="needs-you-toggle"
-          className="flex h-8 w-full items-center gap-2 rounded-md border border-status-warning-border bg-status-warning-bg px-3 text-left text-ui-sm text-text outline-none hover:bg-status-warning-wash focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="flex h-7 max-w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-ui-sm text-text outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:bg-s3-fill"
         >
-          <Icon name="error" size="sm" className="shrink-0 text-status-warning" aria-hidden="true" />
-          <span data-testid="needs-you-title" className="font-medium">
+          <RunLamp state="needs-you" aria-hidden="true" />
+          <span data-testid="needs-you-title" className="truncate">
             {needsYouBannerText(cardIds.length)}
           </span>
-          <span aria-hidden="true" className="text-text-muted">
-            ·
-          </span>
-          <span className="text-status-warning">{REVIEW}</span>
-          <Icon name="chevronDown" size="sm" className="ml-auto shrink-0 text-text-muted" aria-hidden="true" />
+          <span className="text-s3-muted">{REVIEW}</span>
+          <Icon name="chevronRight" size="sm" className="shrink-0 text-s3-muted" aria-hidden="true" />
         </PopoverTrigger>
         <PopoverContent
           data-testid="needs-you-list"
           aria-label={needsYouHeading(cardIds.length)}
-          className="w-(--radix-popover-trigger-width) max-w-xl min-w-80 p-1"
+          align="end"
+          className="w-96 p-1"
         >
           <ul className="flex max-h-80 flex-col overflow-y-auto">
             {cardIds.map((id) => (

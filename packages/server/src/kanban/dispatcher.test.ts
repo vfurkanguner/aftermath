@@ -488,3 +488,35 @@ describe("pickNext: card fields (priority, then rank; aging)", () => {
     expect(out.waiting.get("urgentLimited")).toEqual({ kind: "login" });
   });
 });
+
+describe("P7b WIP limits (the first Started column's `capacity`)", () => {
+  test("a project takes at most its capacity this pass; the others still get the free slots", () => {
+    const out = pickNext(
+      input({
+        freeSlots: 4,
+        projects: [project("p", [card("a"), card("b"), card("c")], { capacity: 1 }), project("q", [card("x"), card("y")])],
+      }),
+    );
+    expect(out.start.filter((id) => ["a", "b", "c"].includes(id))).toEqual(["a"]);
+    expect(out.start).toEqual(expect.arrayContaining(["x", "y"]));
+  });
+  test("a full column (capacity 0) starts nothing; no capacity is no limit", () => {
+    expect(pickNext(input({ projects: [project("p", [card("a")], { capacity: 0 })] })).start).toEqual([]);
+    expect(pickNext(input({ projects: [project("p", [card("a"), card("b")])] })).start).toEqual(["a", "b"]);
+  });
+  test("the re-check refuses a pick once the column is full", () => {
+    const base: StartCheck = {
+      card: { id: "b", projectId: "p", column: "todo", attention: null, dependsOn: [] },
+      projectId: "p",
+      pickedDependsOn: [],
+      held: false,
+      hasLiveRun: false,
+      slotFree: true,
+      autoPull: true,
+      satisfied: () => true,
+    };
+    expect(startStillAllowed({ ...base, wipFree: false })).toBe(false);
+    expect(startStillAllowed({ ...base, wipFree: true })).toBe(true);
+    expect(startStillAllowed(base)).toBe(true);
+  });
+});

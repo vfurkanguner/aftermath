@@ -105,7 +105,6 @@ describe("HomeScreen", () => {
     expect(html).toContain("1 agent at work");
     expect(html).toContain("2 need you");
     expect(html).toContain("What should we build?");
-    expect(html).toContain("Start a chat and tell an agent what to work on.");
     expect(html).toContain('data-testid="composer-stub"');
     expect(html).toContain("Pick up where you left off");
     expect(html).toContain('data-testid="home-see-all"');

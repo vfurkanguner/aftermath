@@ -230,7 +230,7 @@ function PlanSteps({ projectId, plan }: { projectId: string; plan: GoalPlan }) {
   const flags = useBoardSelect(projectId, (_shown, card) => planStepsDone(plan, card).map((x) => (x ? "1" : "0")).join(""));
   const done = plan.cards.map((_, i) => flags[i] === "1");
   return (
-    <div className="rounded-card border border-border bg-surface px-4 py-3.5">
+    <div className="rounded-card bg-surface shadow-hairline px-4 py-3.5">
       <ol data-testid="goal-plan-steps" aria-label={PLAN_COPY.steps} className="flex flex-col gap-2">
         {plan.cards.map((step, i) => (
           <li key={step.key} data-testid="goal-plan-step" data-done={done[i] ? "true" : undefined} className="flex gap-2.5 text-ui-base text-text">
@@ -290,7 +290,7 @@ export function GoalAutoApproveRow({ projectId }: { projectId: string }) {
 function Reasons({ plan }: { plan: GoalPlan }) {
   if (plan.reasons.trim() === "" && !plan.single) return null;
   return (
-    <div className="flex flex-col gap-1 rounded-md bg-surface-2 px-3 py-2" data-testid="goal-plan-reasons">
+    <div className="flex flex-col gap-1 rounded-md bg-s3-fill px-3 py-2" data-testid="goal-plan-reasons">
       {plan.single ? <p className="text-ui-sm text-text">{PLAN_COPY.single}</p> : null}
       {plan.reasons.trim() !== "" ? (
         <>
@@ -455,7 +455,7 @@ function DraftRow({
                 onClick={() => onChange(toggleDep(cards, card.key, o.key))}
                 className={cn(
                   "max-w-40 truncate rounded-full border px-2 py-0.5 outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-                  on ? "border-tint-fill bg-tint-fill/15 text-text" : "border-border hover:bg-surface-2",
+                  on ? "border-tint-fill bg-tint-fill/15 text-text" : "border-border hover:bg-s3-fill",
                 )}
               >
                 {depLabel(o.key, cards, () => undefined)}

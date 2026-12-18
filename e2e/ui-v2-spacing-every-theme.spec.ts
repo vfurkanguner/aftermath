@@ -2,10 +2,10 @@
 // spacing tokens, measured with computed styles on the real app, in every theme of DS_THEMES.
 //  - ui-v2-spacing-usage-every-theme: Usage's range control is the design's `.seg.sm` (a 28 px
 //    track, 24 px segments, 12 px words); the chosen segment stands apart from the track (its fill
-//    or its raised shadow differs) and its words read at 4.5:1; the page title is 20 px.
+//    differs: UI v3's flat wash, or a shadow) and its words read at 4.5:1; the page title is 20 px.
 //  - ui-v2-spacing-settings-every-theme: Settings' grouped rows are a card face (12 px corners), the
 //    close button is 32 px, and the section text reads at 4.5:1 on the group.
-//  - ui-v2-dialogs-create-org-every-theme: Create org is an 18 px sheet (--radius-dialog), 560 px
+//  - ui-v2-dialogs-create-org-every-theme: Create org is a 16 px sheet (--radius-dialog, UI v3), 560 px
 //    wide, 16 px title, 12 px labels, 34 px inputs (the Share dialog is measured in
 //    share-board-dialog.spec.ts, which has a board to share).
 //
@@ -110,8 +110,9 @@ test("ui-v2-spacing-usage-every-theme", async ({ shared }) => {
     });
     const { track, chosen, other } = m;
     expect(track && chosen && other, `${theme.id}: the range control is drawn`).toBeTruthy();
-    expect(track!.height, `${theme.id}: the track is 28 px`).toBe(28);
-    expect(chosen!.height, `${theme.id}: a segment is 24 px`).toBe(24);
+    // UI v3 (P5, the Usage page): a 30 px track of 26 px segments.
+    expect(track!.height, `${theme.id}: the track is 30 px`).toBe(30);
+    expect(chosen!.height, `${theme.id}: a segment is 26 px`).toBe(26);
     expect(chosen!.font, `${theme.id}: 12 px words`).toBe("12px");
     // Apart from the track by its fill, or by its raised control shadow (graphite's fill is the track's).
     const apart = chosen!.bg.join() !== other!.bg.join() || (chosen!.shadow !== "none" && chosen!.shadow !== other!.shadow);
@@ -136,7 +137,8 @@ test("ui-v2-spacing-settings-every-theme", async ({ shared }) => {
       title: '[data-testid="settings-panel"] [data-slot="section-group"] *',
     });
     expect(group!.radius, `${theme.id}: grouped rows are a card face`).toBe("12px");
-    expect([close!.width, close!.height], `${theme.id}: the close button is 32 px`).toEqual([32, 32]);
+    // UI v3 (P5, the Settings sheet): a 30 px close button.
+    expect([close!.width, close!.height], `${theme.id}: the close button is 30 px`).toEqual([30, 30]);
     expect(contrast(title!.color, title!.bg), `${theme.id}: the group's text reads`).toBeGreaterThanOrEqual(4.5);
     seen[theme.id] = { radius: group!.radius, words: Math.round(contrast(title!.color, title!.bg) * 10) / 10 };
   }
@@ -176,7 +178,7 @@ test("ui-v2-dialogs-create-org-every-theme", async ({ shared }) => {
     });
     const { sheet, title, label, input, tile, next } = m;
     expect(sheet && title && label && input && tile && next, `${theme.id}: the dialog is drawn`).toBeTruthy();
-    expect(sheet!.radius, `${theme.id}: an 18 px sheet`).toBe("18px");
+    expect(sheet!.radius, `${theme.id}: a 16 px sheet`).toBe("16px");
     expect(sheet!.width, `${theme.id}: 560 px wide (window ${viewport})`).toBe(width);
     expect(title!.font, `${theme.id}: a 16 px title`).toBe("16px");
     expect(label!.font, `${theme.id}: 12 px labels`).toBe("12px");

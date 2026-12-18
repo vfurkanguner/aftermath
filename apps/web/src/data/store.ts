@@ -511,6 +511,51 @@ export const setThreadAccount = async (threadId: string, accountId: string): Pro
   return false;
 };
 
+/** UI v3 P8d: why archive or move-to-project was refused, in words. */
+export const THREAD_ACTION_REFUSED: Readonly<Record<string, string>> = {
+  ThreadBusy: "Stop the running turn first.",
+  card: "A card's chat stays with its card.",
+  "sub-chat": "A sub-chat stays with the chat it belongs to.",
+  worktree: "This chat works in its project's worktree, so it stays in that project.",
+  "has-sub-chats": "Chats hang under this one; they would stay behind.",
+  "same-project": "The chat is already in that project.",
+  scheduled: "A scheduled task's chat stays in the task's project.",
+  InvalidPinnedFiles: "That isn't a file path in this chat's folder.",
+};
+
+const refusalText = (error: unknown): string | undefined => {
+  const tag = tagOf(error);
+  if (tag === "ThreadActionRefused") {
+    const reason = (error as { readonly reason?: unknown }).reason;
+    return typeof reason === "string" ? THREAD_ACTION_REFUSED[reason] : undefined;
+  }
+  return THREAD_ACTION_REFUSED[tag];
+};
+
+/** The outcome of a chat-details action: done, or why not in words. */
+export type ThreadActionResult = { readonly ok: true; readonly thread: Thread } | { readonly ok: false; readonly message: string };
+
+const threadAction = async (
+  run: Parameters<typeof call<Thread, unknown>>[0],
+  fallback: string,
+): Promise<ThreadActionResult> => {
+  const r = await call(run);
+  if (r.ok) return { ok: true, thread: r.value };
+  return { ok: false, message: refusalText(r.error) ?? fallback };
+};
+
+/** UI v3 P8d: archives the chat (it leaves the sidebar) or brings it back. */
+export const setThreadArchived = (threadId: string, archived: boolean): Promise<ThreadActionResult> =>
+  threadAction((c) => c.SetThreadArchived({ threadId, archived }), archived ? "Could not archive the chat." : "Could not unarchive the chat.");
+
+/** UI v3 P8d: moves the chat to another project. */
+export const moveThreadToProject = (threadId: string, projectId: string): Promise<ThreadActionResult> =>
+  threadAction((c) => c.MoveThreadToProject({ threadId, projectId }), "Could not move the chat.");
+
+/** UI v3 P8d: the chat's pinned files, the whole list. */
+export const setThreadPinnedFiles = (threadId: string, paths: ReadonlyArray<string>): Promise<ThreadActionResult> =>
+  threadAction((c) => c.SetThreadPinnedFiles({ threadId, paths: [...paths] }), "Could not change the pinned files.");
+
 /** Pins the thread to the top of its project in the sidebar, or unpins it. */
 export const setPinned = async (threadId: string, pinned: boolean): Promise<void> => {
   set({ error: null });

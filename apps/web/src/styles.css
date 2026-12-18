@@ -9,13 +9,18 @@
 
 /* Aftermath tokens (spec 7.8). The default set is Graphite (dark); light themes follow below. */
 :root {
+  /*
+   * The panel's type (UI v3: the system UI font). settings/fonts.ts sets it on `html` from the
+   * owner's choice at start; this is the value before that, and the same stack as its "System".
+   */
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   --sidebar-width: 260px;
   /* The sidebar's Board card (and its Boards menu): the panel less its 12 px sides. */
-  --board-card-width: calc(var(--sidebar-width) - 1.5rem);
-  /* The rail left of the sidebar (Sidebar rail v2): logo, workspace, projects, global entries. */
-  --rail-width: 56px;
+  --board-card-width: calc(var(--sidebar-width) - 1rem);
+  /* The rail on the window's chrome, left of the panel (UI v3 RailSlack): 72 px, its 56 px column centred. */
+  --rail-width: 72px;
   /* The height of the dock's tab strip and of the side panel's header (one value, two surfaces). */
-  --tabs-strip-height: 36px;
+  --tabs-strip-height: 44px;
   --side-overlay-shadow: -8px 0 24px -8px rgb(0 0 0 / 0.5);
   --toast-reserve: 15rem;
   /* A code block's header row (markdown.css): 8 px above and below the 24 px copy action. */
@@ -57,15 +62,19 @@
   --tint-fill: #0071e3;
   /* Danger behind white text (a highlighted destructive menu item): above 4.5:1 with it. */
   --danger-fill: #c62828;
-  /* macOS controls: a push button's face and hairline, and a switch's off track. */
+  /*
+   * Controls (UI v3, flat): a push button's face, its hairline (no lift), and a switch's off track.
+   * `--control-ring` outlines a quiet control (the design's `.s3-btn`: the text at 16 %).
+   */
   --control: var(--surface-2);
   --control-hover: var(--border);
-  --control-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.06), 0 1px 1px rgb(0 0 0 / 0.3);
+  --control-ring: color-mix(in srgb, var(--text) 16%, transparent);
+  --control-shadow: inset 0 0 0 1px var(--sidebar-line);
   --switch-off: color-mix(in srgb, var(--text) 18%, var(--surface));
-  /* macOS menus and popovers: a translucent, blurred material with a hairline and a soft lift. */
-  --menu-bg: color-mix(in srgb, var(--surface-2) 84%, transparent);
-  --menu-border: rgb(255 255 255 / 0.1);
-  --menu-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.6), 0 12px 32px rgb(0 0 0 / 0.45);
+  /* Menus and popovers (UI v3): an opaque surface with a hairline; no blur, no drop shadow. */
+  --menu-bg: var(--surface-2);
+  --menu-border: var(--sidebar-line);
+  --menu-shadow: none;
   /* A selected sidebar row: the accent, quietly. */
   --selection: color-mix(in srgb, var(--tint) 18%, transparent);
   /* Composer focus frame: border measured 3.7-4.0:1 on --bg across themes; do not mix below 55%. */
@@ -101,6 +110,21 @@
   /* The canvas's `--sb-current`: the picked row's wash in a sidebar menu (the Boards menu's tick row). */
   --sidebar-current: color-mix(in srgb, var(--text) 9%, transparent);
   /*
+   * UI v3 (the Slack-style redesign, design `slack.css`): its soft fills, built from each theme's
+   * own text and sidebar, so every theme recolours them. `--s3-fill` is a hover wash or a chip's
+   * face, `--s3-fill-2` a pressed or current one, `--s3-muted` the quiet text, `--s3-side` the
+   * panel's darker left column. `--segment-current` is the chosen segment: the current wash laid
+   * over the segmented track, opaque so its words are measured on it.
+   */
+  --s3-fill: color-mix(in srgb, var(--text) 6%, transparent);
+  --s3-fill-2: color-mix(in srgb, var(--text) 10%, transparent);
+  --s3-muted: var(--text-muted);
+  --s3-side: color-mix(in srgb, var(--text) 3%, var(--sidebar));
+  --segment-current: color-mix(in srgb, var(--text) 9%, var(--surface-2));
+  /* UI v3 radii: a text field (12) and the one rounded panel the sidebar and content share (14). */
+  --field-radius: 12px;
+  --panel-radius: 14px;
+  /*
    * The sidebar's Board card (Sidebar.dc.html, design sync 2026-12-14): raised off the panel, a soft
    * fill of the text over the sidebar colour, a 1 px top light, a hairline and a drop shadow.
    */
@@ -116,35 +140,41 @@
   --board-menu-shadow: 0 18px 44px rgb(0 0 0 / 0.45);
   --shell-chrome: color-mix(in srgb, var(--bg) 30%, #000);
   /*
-   * The window frame (README "The window layout", HomeV2/Board.dc.html with `merged`): on the
-   * chrome, the sidebar (rail and panel in one) and the content surface are two cards, 22 px
-   * corners, 8 px from the window's edges and from each other, each with a faint ring and a soft
-   * shadow. The status bar's row runs under both (`--status-bar-height`).
+   * The window frame (UI v3, ChatSlack/HomeSlack.dc.html): on the chrome, a 32 px top bar (the
+   * traffic lights, the sidebar toggle, the side-panel toggle and help), then the rail on the
+   * chrome and ONE rounded panel (the sidebar and the content, a hairline between) 8 px from the
+   * window's right edge and from the status bar's row. The status bar sits on the chrome under the
+   * panel, aligned to its edges.
    */
   --shell-card-radius: 22px;
   --shell-card-gap: var(--space-2);
   --shell-card-ring: color-mix(in srgb, var(--text) 7%, transparent);
   --shell-sidebar-shadow: 0 0 0 1px var(--shell-card-ring), 0 18px 48px rgb(0 0 0 / 0.3);
   --shell-content-shadow: 0 0 0 1px var(--shell-card-ring), 0 18px 48px rgb(0 0 0 / 0.35);
-  --status-bar-height: 30px;
+  --status-bar-height: 32px;
+  /* The status bar keeps Inter (UI v3 brief), the system UI font where Inter is not installed. */
+  --status-font: Inter, "Inter Variable", var(--font-ui);
   /*
-   * The sidebar card's top row (owner 2026-12-15): the macOS traffic lights sit inside the card,
-   * their dots `--traffic-lights-inset` from its top and left edges (the desktop places them:
-   * apps/desktop/src/traffic-lights.ts), centred in a row that inset, a 12 px dot and the inset
-   * tall. The sidebar toggle sits at the row's right end; the rail's logo and the panel start below.
+   * The top bar (UI v3): 32 px on the chrome; the macOS traffic lights at its left, the first dot
+   * `--traffic-lights-left` from the window's left edge and centred in the bar (the desktop places
+   * them: apps/desktop/src/traffic-lights.ts); the sidebar toggle 14 px right of the lights.
    */
-  --traffic-lights-inset: 18px;
-  --sidebar-top-row: 48px;
+  --top-bar-height: 32px;
+  --traffic-lights-left: 16px;
+  /* The sidebar's own top row: none since UI v3 (the lights stand in the window's top bar). */
+  --sidebar-top-row: 0px;
   /* The three dots and their two gaps, as drawn. */
   --traffic-lights-width: 52px;
   /* The content surface's top light: a touch of the text at its top, gone by 320 px (the content card, dock.css). */
   --content-top-light: linear-gradient(180deg, color-mix(in srgb, var(--text) 3%, var(--bg)) 0%, var(--bg) 320px);
-  /* The lit primary button: a lit surface, not a flat fill (`variant="primary"`). */
-  --primary-lit: #ffffff;
-  --primary-lit-end: #d9dce4;
-  --primary-lit-fill: linear-gradient(180deg, var(--primary-lit), var(--primary-lit-end));
-  --primary-lit-foreground: #0b0c0f;
-  --primary-lit-shadow: 0 0 0 1px rgb(255 255 255 / 0.2), 0 1px 2px rgb(0 0 0 / 0.4);
+  /*
+   * The primary button (UI v3, design `.s3-btn-primary`): a flat inverse fill, the theme's text
+   * behind its background colour (off-white on dark themes, near-black on light ones). No gradient,
+   * no lift.
+   */
+  --primary-lit: var(--text);
+  --primary-lit-foreground: var(--bg);
+  --primary-lit-shadow: none;
 
   /*
    * Design system (UI 0). Every value a screen
@@ -287,9 +317,9 @@
   --code-active-line: color-mix(in srgb, var(--surface-2) 55%, transparent);
   --code-match: var(--status-warning-bg);
 
-  /* Shadows the primitives share: a lifted sheet's top edge, a switch's knob. */
-  --sheet-shadow: 0 -8px 24px -12px rgb(0 0 0 / 0.35);
-  --knob-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 0 0 0.5px rgb(0 0 0 / 0.06);
+  /* Shadows the primitives share (UI v3, flat): a sheet's top edge and a switch's knob draw none. */
+  --sheet-shadow: none;
+  --knob-shadow: none;
   --knob: #ffffff;
 
   /* The Claude mark (agent and provider chips): its brand orange, deeper on light themes. */
@@ -507,12 +537,10 @@
   --hue-violet-fg: #6d3fd1;
   --control: #ffffff;
   --control-hover: color-mix(in srgb, var(--text) 5%, #ffffff);
-  --control-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.14), 0 0.5px 1.5px rgb(0 0 0 / 0.1);
   --side-overlay-shadow: -8px 0 24px -8px rgb(0 0 0 / 0.16);
   --board-drag-shadow: rgb(0 0 0 / 0.16);
-  --menu-bg: color-mix(in srgb, var(--bg) 86%, transparent);
-  --menu-border: rgb(0 0 0 / 0.1);
-  --menu-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.06), 0 12px 32px rgb(0 0 0 / 0.14);
+  /* A light theme's menu is its page colour (white), the hairline and flat look as on dark ones. */
+  --menu-bg: var(--bg);
   --selection: color-mix(in srgb, var(--tint) 10%, transparent);
   --composer-focus-glow: color-mix(in srgb, var(--tint) 14%, transparent);
   /* Light backgrounds need more of the muted text to keep the focus border above 3:1. */
@@ -520,11 +548,6 @@
   /* A tint reads stronger on white; the accent darkens toward the text to stay above 4.5:1. */
   --status-mix: 10%;
   --brand-claude: #b5532f;
-  /* UI v2's lit primary on light themes: near-black, lit from the top. */
-  --primary-lit: #2c2d31;
-  --primary-lit-end: #0b0c0f;
-  --primary-lit-foreground: #ffffff;
-  --primary-lit-shadow: 0 0 0 1px rgb(0 0 0 / 0.2), 0 1px 2px rgb(0 0 0 / 0.25);
 }
 :root[data-theme="daylight"] {
   --bg: #ffffff;
@@ -636,11 +659,22 @@
   --shadow-control: var(--control-shadow);
   /* A quiet control's outline: the 1 px sidebar-line hairline, inset (UI v2 `.btn-line`). */
   --shadow-hairline: inset 0 0 0 1px var(--sidebar-line);
+  /* UI v3's outline button (`.s3-btn`): a firmer inset ring, the text at 16 %. */
+  --shadow-outline: inset 0 0 0 1px var(--control-ring);
+  --color-control-ring: var(--control-ring);
+  /* UI v3 fills (`bg-s3-fill`, `bg-s3-fill-2`, `text-s3-muted`, `bg-s3-side`), the chosen segment. */
+  --color-s3-fill: var(--s3-fill);
+  --color-s3-fill-2: var(--s3-fill-2);
+  --color-s3-muted: var(--s3-muted);
+  --color-s3-side: var(--s3-side);
+  --color-segment-current: var(--segment-current);
+  --color-menu-bg: var(--menu-bg);
+  --color-menu-border: var(--menu-border);
   --shadow-primary-lit: var(--primary-lit-shadow);
-  /* The rail's workspace picker tile: current (a sidebar gap, then a muted ring) or not (a hairline). */
-  --shadow-workspace-on: inset 0 0 0 1px var(--workspace-tile-inner), 0 0 0 2px var(--sidebar), 0 0 0 4px var(--text-muted);
-  --shadow-workspace-off: inset 0 0 0 1px var(--workspace-tile-inner), 0 0 0 1px var(--sidebar-line);
+  /* The rail's workspace picker tile (UI v3 RailSlack): a faint inner hairline; the current one has the bar. */
+  --shadow-workspace-tile: inset 0 0 0 1px var(--workspace-tile-inner);
   --font-mono: var(--font-code, Menlo, monospace);
+  --font-status: var(--status-font);
   --font-sans: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -650,8 +684,14 @@
   --radius-xl: calc(var(--radius) + 4px);
   /* UI v2: a card's face (board card, goal card, plugin tile, the sidebar's Board button): 12 px. */
   --radius-card: calc(var(--radius) + 2px);
-  /* UI v2: a dialog's sheet (Settings, Share, Create org, Scheduled): 18 px. */
-  --radius-dialog: calc(var(--radius) + 8px);
+  /* UI v3: a text field (`.s3-field`): 12 px. */
+  --radius-field: var(--field-radius);
+  /* UI v3: the rounded panel the sidebar and the content share (the shell's one surface): 14 px. */
+  --radius-panel: var(--panel-radius);
+  /* UI v3: a dialog's sheet (Settings, Share, Create org, Scheduled; design `*SheetSlack`): 16 px. */
+  --radius-dialog: calc(var(--radius) + 6px);
+  /* UI v3: the owner's chat bubble (ChatSlack `.cm-bubble`): 18 px. */
+  --radius-bubble: calc(var(--radius) + 8px);
   /* UI v2: a full frame (the onboarding dialog, 20 px). */
   --radius-frame: calc(var(--radius) + 10px);
 
@@ -766,9 +806,6 @@
   box-shadow:
     var(--tw-inset-shadow), var(--tw-inset-ring-shadow, 0 0 #0000), var(--tw-ring-offset-shadow, 0 0 #0000),
     var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow, 0 0 #0000);
-}
-@utility primary-lit-fill {
-  background-image: var(--primary-lit-fill);
 }
 /* The sidebar's Board card: its raised fill and its light, hairline and shadow in one. */
 @utility board-card-raised {
@@ -1289,9 +1326,10 @@
 }
 
 /*
- * The macOS layer: menus, selects, hover cards, dialogs and tooltips keep their shadcn markup and
- * take macOS proportions here (unlayered, so it wins over the utilities). Keyed on `data-slot`
- * only; triggers are left to each surface.
+ * The overlay layer: menus, selects, hover cards, dialogs and tooltips keep their shadcn markup and
+ * take their proportions here (unlayered, so it wins over the utilities). Keyed on `data-slot`
+ * only; triggers are left to each surface. UI v3 draws them flat: an opaque surface, a hairline,
+ * 14 px corners around 8 px rows on a 6 px inset; no blur and no drop shadow.
  */
 :is(
     [data-slot="dropdown-menu-content"],
@@ -1301,18 +1339,16 @@
     [data-slot="select-content"],
     [data-slot="hover-card-content"]
   ) {
-  border-radius: var(--radius-lg);
-  border: 0.5px solid var(--menu-border);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--menu-border);
   background-color: var(--menu-bg);
-  -webkit-backdrop-filter: blur(28px) saturate(1.8);
-  backdrop-filter: blur(28px) saturate(1.8);
   box-shadow: var(--menu-shadow);
 }
 :is([data-slot="dropdown-menu-content"], [data-slot="context-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="context-menu-sub-content"]) {
-  padding: 5px;
+  padding: 6px;
 }
 [data-slot="select-content"] [data-radix-select-viewport] {
-  padding: 5px;
+  padding: 6px;
 }
 :is(
     [data-slot="dropdown-menu-item"],
@@ -1325,10 +1361,10 @@
     [data-slot="context-menu-sub-trigger"],
     [data-slot="select-item"]
   ) {
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   font-size: var(--font-size-ui-base);
 }
-/* The highlighted item fills with the accent, as a macOS menu does (no inset focus ring). */
+/* The highlighted item takes a soft wash of the text (UI v3 `.s3-row:hover`; no inset focus ring). */
 :is(
     [data-slot="dropdown-menu-item"],
     [data-slot="context-menu-item"],
@@ -1340,8 +1376,8 @@
     [data-slot="context-menu-sub-trigger"],
     [data-slot="select-item"]
   )[data-highlighted] {
-  background-color: var(--tint-fill);
-  color: var(--tint-foreground);
+  background-color: var(--s3-fill-2);
+  color: var(--text);
   box-shadow: none;
 }
 :is(
@@ -1359,8 +1395,8 @@
   color: inherit;
 }
 :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"])[data-variant="destructive"][data-highlighted] {
-  background-color: var(--danger-fill);
-  color: #ffffff;
+  background-color: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger-text);
 }
 :is([data-slot="dropdown-menu-separator"], [data-slot="context-menu-separator"], [data-slot="select-separator"]) {
   margin: 4px 6px;
@@ -1372,15 +1408,15 @@
 }
 
 /*
- * Dialogs: a sheet with a large radius, a hairline and a deep, soft shadow over a lighter scrim.
+ * Dialogs (UI v3 sheets): 16 px corners and a hairline over the scrim, flat (no shadow).
  * A frameless dialog (`border-0`: the media lightbox) stays frameless.
  */
 [data-slot="dialog-content"]:not(.border-0) {
   border-radius: var(--radius-dialog);
-  border: 0.5px solid var(--menu-border);
-  box-shadow: var(--menu-shadow);
+  border: 1px solid var(--sidebar-line);
+  box-shadow: none;
 }
-/* A full frame (onboarding, UI v2: 20 px) keeps its own corners over the dialogs' 18 (--radius-dialog). */
+/* A full frame (onboarding, UI v2: 20 px) keeps its own corners over the dialogs' 16 (--radius-dialog). */
 [data-slot="dialog-content"].rounded-frame {
   border-radius: var(--radius-frame);
 }
@@ -1388,68 +1424,164 @@
   background-color: rgb(0 0 0 / 0.38);
 }
 
-/* Tooltips: small and quiet. */
+/*
+ * Grouped rows (`SectionGroup`, UI v3 `.s3-group` / `.s3-grow`): the hairline between two rows
+ * starts at the rows' 14 px inset, as in a macOS grouped list. Drawn as a 1 px image along the
+ * row's top so a row's own hover fill (a background colour) keeps it. In the components layer,
+ * so a row's own background utility still wins over it.
+ */
+@layer components {
+  [data-slot="section-group"] > * + * {
+    background-image: linear-gradient(var(--sidebar-line), var(--sidebar-line));
+    background-size: calc(100% - var(--space-3) - var(--space-0_5)) 1px;
+    background-position: right top;
+    background-repeat: no-repeat;
+  }
+}
+
+/* Tooltips: small and quiet, 8 px corners like the controls they label. */
 [data-slot="tooltip-content"] {
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   padding: 4px 8px;
   font-size: var(--font-size-ui-sm);
 }
 
 /*
- * Home v2 (UI v2): the empty dock. Every colour is a mix of
- * the theme's own tokens (the design's --signal and --afterglow are the app's --signal), so all
- * eleven themes, light ones included, draw it in their own palette.
- *  - the dot field: an 18 px grid of the text colour at 22 %, fading out toward the edges;
- *  - the glow: the theme's signal, soft, above the tile;
- *  - the tile: the surfaces with a hairline, a light along its top edge and the signal's glow;
- *  - the pill: the signal's dot in a soft halo; the title: the text colour fading toward the bg;
- *  - the rule: a hairline that lights up in the signal at its middle;
- *  - the cards: the surface with a hairline; "Open" in the signal's text shade.
+ * Home (UI v3, HomeSlack.dc.html): soft beams of the text colour falling from the top right over
+ * a faint wash, a bloom in the corner and a light along the right edge. Every colour is the theme's
+ * own text mixed into transparency, so all eleven themes, light ones included, draw it in their
+ * palette. The beams drift slowly; reduced motion keeps them still.
  */
-.home-dots {
-  background-image: radial-gradient(color-mix(in srgb, var(--text) 22%, transparent) 1px, transparent 1.2px);
-  background-size: 18px 18px;
-  -webkit-mask-image: radial-gradient(ellipse 60% 70% at 50% 40%, #000 0%, transparent 75%);
-  mask-image: radial-gradient(ellipse 60% 70% at 50% 40%, #000 0%, transparent 75%);
+.home-beams-tone {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--text) 1.8%, var(--bg)) 0%, var(--bg) 70%);
 }
-.home-glow {
-  background: radial-gradient(ellipse at center, color-mix(in srgb, var(--signal) 20%, transparent), transparent 68%);
+.home-beams-bloom {
+  position: absolute;
+  right: -300px;
+  top: -260px;
+  width: 820px;
+  height: 820px;
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--text) 10.2%, transparent),
+    color-mix(in srgb, var(--text) 3.6%, transparent) 45%,
+    transparent
+  );
+  filter: blur(12px);
 }
-.home-tile {
-  background: linear-gradient(180deg, var(--surface-2), var(--surface));
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--text) 10%, transparent),
-    0 0 0 1px color-mix(in srgb, var(--text) 8%, transparent),
-    0 18px 40px color-mix(in srgb, var(--bg) 55%, transparent),
-    0 0 64px color-mix(in srgb, var(--signal) 22%, transparent);
+.home-beam {
+  position: absolute;
+  right: -8%;
+  width: 175%;
+  transform-origin: 100% 50%;
+  -webkit-mask-image: linear-gradient(180deg, transparent, #000 30%, #000 70%, transparent);
+  mask-image: linear-gradient(180deg, transparent, #000 30%, #000 70%, transparent);
 }
-.home-pill {
-  background: color-mix(in srgb, var(--surface) 80%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 9%, transparent);
+.home-beam-1 {
+  top: -60px;
+  height: 520px;
+  transform: rotate(-17deg);
+  filter: blur(22px);
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--text) 9%, transparent) 0%,
+    color-mix(in srgb, var(--text) 4.2%, transparent) 28%,
+    color-mix(in srgb, var(--text) 1.5%, transparent) 60%,
+    transparent 88%
+  );
 }
-.home-pill:enabled:hover {
-  background: var(--surface);
+.home-beam-2 {
+  top: 250px;
+  height: 240px;
+  transform: rotate(-23deg);
+  filter: blur(16px);
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--text) 6.6%, transparent) 0%,
+    color-mix(in srgb, var(--text) 2.4%, transparent) 35%,
+    transparent 80%
+  );
 }
-.home-pill-dot {
-  background: var(--signal);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent);
+.home-beam-3 {
+  top: 110px;
+  height: 70px;
+  transform: rotate(-13deg);
+  filter: blur(5px);
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--text) 7.8%, transparent) 0%,
+    color-mix(in srgb, var(--text) 2.4%, transparent) 40%,
+    transparent 75%
+  );
 }
-/* 48 px wherever the 720 px column fits; smaller in a narrow split panel (cqi: the Home screen's width). */
-.home-title {
-  font-size: clamp(28px, 9cqi, 48px);
-  line-height: 1.125;
-  letter-spacing: -0.035em;
-  background-image: linear-gradient(180deg, var(--text) 20%, color-mix(in srgb, var(--text) 58%, var(--bg)));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  padding-bottom: 2px;
+.home-beam-4 {
+  top: 470px;
+  height: 420px;
+  transform: rotate(-27deg);
+  filter: blur(30px);
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--text) 3.6%, transparent) 0%,
+    color-mix(in srgb, var(--text) 1.2%, transparent) 45%,
+    transparent 85%
+  );
+}
+.home-beams-pool {
+  position: absolute;
+  left: -10%;
+  bottom: -180px;
+  width: 80%;
+  height: 360px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--text) 3%, transparent), transparent);
+  filter: blur(20px);
+}
+.home-beams-edge {
+  position: absolute;
+  right: 0;
+  top: 0;
+  height: 560px;
+  width: 1px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--text) 15.6%, transparent),
+    color-mix(in srgb, var(--text) 6%, transparent) 50%,
+    transparent
+  );
+}
+@media (prefers-reduced-motion: no-preference) {
+  .home-beam {
+    animation: home-beam-drift 26s ease-in-out infinite alternate;
+  }
+  .home-beam-2 {
+    animation-duration: 32s;
+    animation-direction: alternate-reverse;
+  }
+  .home-beam-3 {
+    animation-duration: 38s;
+  }
+  .home-beam-4 {
+    animation-duration: 44s;
+  }
+}
+@keyframes home-beam-drift {
+  from {
+    translate: 0 -14px;
+    opacity: 0.88;
+  }
+  to {
+    translate: 0 14px;
+    opacity: 1;
+  }
 }
 
 /* Docs (UI v2): a page's title, larger than the UI type scale. */
 .docs-page-title {
-  font-size: 30px;
-  line-height: 36px;
+  font-size: 28px;
+  line-height: 34px;
   letter-spacing: -0.02em;
 }
 /* Usage v2: the screen title and the spend figure (sizes above the UI scale). Scheduled v2 shares the title. */
@@ -1460,27 +1592,7 @@
   letter-spacing: -0.01em;
 }
 .usage-figure {
-  font-size: 32px;
-  line-height: 38px;
+  font-size: 28px;
+  line-height: 34px;
   letter-spacing: -0.02em;
-}
-.home-rule {
-  background: linear-gradient(
-    90deg,
-    transparent,
-    color-mix(in srgb, var(--text) 18%, transparent) 25%,
-    color-mix(in srgb, var(--signal) 60%, transparent) 50%,
-    color-mix(in srgb, var(--text) 18%, transparent) 75%,
-    transparent
-  );
-}
-.home-card {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 9%, transparent);
-}
-.home-card:hover {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 18%, transparent);
-}
-/* The signal as text: --status-running-fg is it mixed toward the text so small type reads (AA) in every theme. */
-.home-open {
-  color: var(--status-running-fg);
 }

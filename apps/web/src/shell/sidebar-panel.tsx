@@ -1,5 +1,5 @@
-import { type Account, BOARD_COLUMNS, type Project, type Thread, accountLabel } from "@aftermath/contracts";
-import type { ReactNode } from "react";
+import { type Account, BOARD_COLUMNS, type Project, type Thread, accountLabel, isBoardIcon } from "@aftermath/contracts";
+import { type ReactNode, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,10 +12,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SourceFan } from "@/components/source-logos";
-import { openTicketImport } from "@/board/board-ui-store";
 import { selectAccount, useAccounts } from "@/data/accounts";
 import { useBoard, useBoardSelect } from "@/data/board";
 import { useProjectGit } from "@/data/project-git";
@@ -24,14 +23,33 @@ import { cn } from "@/lib/utils";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSettingsTab } from "@/settings/settings-store";
 import { useSignIn } from "@/settings/sign-in-section";
+import { CreateOrgDialog } from "@/org/create-org-dialog";
+import type { OrgBoard } from "@/org/create-org-plan";
 import { planName } from "@/usage/plan-left";
 import { useFiveHourWindow } from "@/usage/five-hour";
 import { selectedClaudeAccount } from "@/usage/selected-account";
 import { sidebarGitView } from "./project-git-words";
+import { openNewBoardSheet } from "@/board/board-sheets";
+import { BoardMark } from "@/board/board-mark";
+import { setBoardArchived } from "@/data/board-admin";
+import {
+  PERSONAL_WORKSPACE,
+  type Workspace,
+  boardCounts,
+  boardWorkspaceOf,
+  currentWorkspaceOf,
+  selectWorkspace,
+  useWorkspaceState,
+  workspaceDetail,
+  workspaceLetter,
+  workspacesOf,
+} from "./workspace-store";
 import {
   allProjectsText,
+  boardCountsFromThreads,
   boardCountsText,
   boardMenuRows,
+  boardSummaryText,
   fiveHourText,
   headerGitText,
   inProgressCount,
@@ -39,9 +57,9 @@ import {
 } from "./sidebar-panel-words";
 
 /*
- * UI v2 sidebar panel (the panel beside the rail; Goal 1
- * card 3): the project header (or All projects'), the Board card and its Boards menu, the blue New chat, the 5-hour bar and the account row with Pull requests and Docs. Theme tokens only, so all
- * 11 themes carry it.
+ * The sidebar panel's parts (UI v3, SidebarSlack.dc.html): the workspace header and its menu, the
+ * Board card and its Boards menu, the top rows (New chat), the 5-hour bar and the footer's account
+ * picker with Git and Docs. Theme tokens only, so all 11 themes carry it.
  */
 
 const FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
@@ -171,64 +189,207 @@ export function ProjectHeader({
   return <>{wrap === undefined || project === undefined ? row : wrap(row)}</>;
 }
 
-/**
- * The panel's header (Sidebar.dc.html): the current workspace's name, then how many projects it
- * holds and how many of their chats run. The panel always shows the whole workspace (owner
- * 2026-12-15: the rail picks no project).
- */
-export function AllProjectsHeader({
-  name,
-  projects,
-  running,
-}: {
-  /** The current workspace's name (Sidebar.dc.html `ws.name`): "Personal", or the organization's. */
-  readonly name: string;
-  readonly projects: number;
-  readonly running: number;
-}) {
+/** A workspace's letter tile in the workspace menu: an organization's dark tile, Personal's surface. */
+function WorkspaceTile({ workspace, personalName }: { readonly workspace: Workspace; readonly personalName: string | null }) {
   return (
-    <div data-testid="sidebar-all-header" className="flex flex-col gap-1.5 pt-0.5 pr-0.5 pl-1">
-      <h2 data-testid="sidebar-all-name" className="m-0 min-w-0 truncate text-ui-lg font-semibold tracking-tight text-text">
-        {name}
-      </h2>
-      <span data-testid="sidebar-all-count" className="truncate font-mono text-ui-xs text-text-muted">
-        {allProjectsText(projects, running)}
-      </span>
-    </div>
+    <span
+      aria-hidden="true"
+      className={cn(
+        "flex size-7 shrink-0 items-center justify-center rounded-md text-ui-base font-semibold",
+        workspace.organization ? "bg-workspace-tile-to text-workspace-tile-fg" : "bg-surface-2 text-text",
+      )}
+    >
+      {workspace.logo === undefined ? (
+        workspaceLetter(workspace, personalName)
+      ) : (
+        <img data-testid="workspace-logo" src={workspace.logo} alt="" draggable={false} className="size-full rounded-md object-cover" />
+      )}
+    </span>
   );
 }
 
 /**
- * New chat, full width in Vercel blue (`--new-chat`, the same in every theme), white text, its label
- * centred on the whole button. Its options (a chat in a worktree) open from the small caret laid
- * over its right end, so the caret never pushes the label off-centre.
+ * The panel's header (UI v3, SidebarSlack.dc.html): the current workspace's name with a caret, a
+ * 52 px bar over a hairline. It opens the workspace menu: every workspace (Personal and the
+ * organizations, the current one ticked; a pick switches, as the rail's tiles do), then Invite
+ * people and Organization settings in an organization, and Create an organization. How many
+ * projects the workspace holds and how many of their chats run is the button's spoken name.
  */
-export function NewChatButton({ onClick, menu }: { readonly onClick: () => void; readonly menu: ReactNode }) {
+function WorkspaceHeaderView({
+  projects,
+  running,
+  boards,
+  personalName,
+  email,
+}: {
+  readonly projects: number;
+  readonly running: number;
+  /** The workspace's boards, for the new organization's dialog (the local ones can move into it). */
+  readonly boards: ReadonlyArray<OrgBoard>;
+  readonly personalName: string | null;
+  readonly email: string | null;
+}) {
+  const state = useWorkspaceState();
+  const current = currentWorkspaceOf(state);
+  const workspaces = workspacesOf(state);
+  const counts = boardCounts(
+    state,
+    boards.map((b) => b.id),
+  );
+  const [creating, setCreating] = useState(false);
+  const localBoards = boards.filter((b) => boardWorkspaceOf(state, b.id).id === PERSONAL_WORKSPACE.id);
   return (
-    <div className="relative flex h-8 w-full items-stretch overflow-hidden rounded-md bg-new-chat text-new-chat-fg">
-      <button
-        type="button"
-        data-testid="new-chat"
-        onClick={onClick}
-        className={cn(
-          "flex min-w-0 flex-1 items-center justify-center gap-2 px-8 text-ui-base font-medium transition-colors hover:bg-new-chat-hover",
-          FOCUS,
-          "focus-visible:ring-inset",
-        )}
-      >
-        <Icon name="compose" />
-        New chat
+    <div data-testid="sidebar-all-header" className="flex h-13 shrink-0 items-center gap-1 border-b border-sidebar-line pr-2.5 pl-3.5">
+      {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            data-testid="sidebar-workspace-menu"
+            className={cn(
+              "flex h-8 min-w-0 items-center gap-1 rounded-md px-1.5 text-text hover:bg-s3-fill data-[state=open]:bg-s3-fill-2",
+              FOCUS,
+            )}
+          >
+            <span data-testid="sidebar-all-name" className="truncate text-base font-bold">
+              {current.name}
+            </span>
+            <span className="sr-only">, </span>
+            <span data-testid="sidebar-all-count" className="sr-only">
+              {allProjectsText(projects, running)}
+            </span>
+            <Icon name="chevronDown" size="auto" className="size-3 shrink-0 text-s3-muted" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          data-testid="sidebar-workspaces-menu"
+          aria-label="Workspaces"
+          align="start"
+          sideOffset={6}
+          className="flex w-65 flex-col gap-0.5 rounded-xl p-1.5"
+        >
+          {workspaces.map((w) => {
+            const checked = w.id === current.id;
+            return (
+              <DropdownMenuItem
+                key={w.id}
+                role="menuitemradio"
+                aria-checked={checked}
+                data-testid="sidebar-workspace-option"
+                data-workspace-id={w.id}
+                onSelect={() => selectWorkspace(w.id)}
+                className="h-11 gap-2.5 rounded-lg px-2 py-0 text-text"
+              >
+                <WorkspaceTile workspace={w} personalName={personalName} />
+                <span className="flex min-w-0 flex-1 flex-col gap-px">
+                  <span className="truncate font-semibold">{w.name}</span>
+                  <span className="truncate text-ui-xs text-text-muted">{workspaceDetail(w, counts.get(w.id) ?? 0)}</span>
+                </span>
+                <Icon name="check" size="sm" className={cn("shrink-0 text-text", !checked && "opacity-0")} />
+              </DropdownMenuItem>
+            );
+          })}
+          <DropdownMenuSeparator className="mx-1.5 my-1 bg-sidebar-line" />
+          {current.organization ? (
+            <>
+              <DropdownMenuItem data-testid="sidebar-workspace-invite" onSelect={() => openSettingsTab("org")} className="h-8 gap-2 rounded-lg px-2 py-0">
+                <Icon name="accounts" size="sm" className="text-text-muted" />
+                Invite people
+              </DropdownMenuItem>
+              <DropdownMenuItem data-testid="sidebar-workspace-settings" onSelect={() => openSettingsTab("org")} className="h-8 gap-2 rounded-lg px-2 py-0">
+                <Icon name="settings" size="sm" className="text-text-muted" />
+                Organization settings
+              </DropdownMenuItem>
+            </>
+          ) : null}
+          <DropdownMenuItem data-testid="sidebar-create-organization" onSelect={() => setCreating(true)} className="h-8 gap-2 rounded-lg px-2 py-0">
+            <Icon name="organization" size="sm" className="text-text-muted" />
+            Create an organization
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <span className="flex-1" />
+      <CreateOrgDialog
+        open={creating}
+        onOpenChange={setCreating}
+        me={personalName === null ? undefined : { name: personalName, ...(email === null ? {} : { email }) }}
+        boards={localBoards}
+      />
+    </div>
+  );
+}
+
+/** The owner's header: Personal's letter and a new organization's "me" are the signed-in person's. */
+function SignedInWorkspaceHeader(props: Omit<Parameters<typeof WorkspaceHeaderView>[0], "personalName" | "email">) {
+  const { state } = useSignIn();
+  return <WorkspaceHeaderView {...props} personalName={state.signedIn ? state.name : null} email={state.signedIn ? state.email : null} />;
+}
+
+export function WorkspaceHeader({
+  owner,
+  ...props
+}: Omit<Parameters<typeof WorkspaceHeaderView>[0], "personalName" | "email"> & { readonly owner: boolean }) {
+  return owner ? <SignedInWorkspaceHeader {...props} /> : <WorkspaceHeaderView {...props} personalName={null} email={null} />;
+}
+
+/**
+ * A row of the panel's top list (UI v3 `.s3-row`): 32 px, 8 px corners, a muted 18 px icon slot,
+ * the label, then its meta on the right; a soft wash on hover, a firmer one while current.
+ */
+export const TOP_ROW = cn(
+  "flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-ui-base text-text hover:bg-s3-fill aria-[current=page]:bg-s3-fill-2",
+  FOCUS,
+  "focus-visible:ring-inset",
+);
+
+/** A top row's leading icon, muted, in a fixed 18 px slot. */
+export function RowIcon({ name }: { readonly name: IconName }) {
+  return (
+    <span aria-hidden="true" className="flex size-4.5 shrink-0 items-center justify-center text-s3-muted">
+      <Icon name={name} size="sm" />
+    </span>
+  );
+}
+
+/** A row's count (UI v3 `.s3-count`): a small pill in the text colour. */
+export function RowCount({ count, testId, label }: { readonly count: number; readonly testId?: string; readonly label?: string }) {
+  return (
+    <span
+      data-testid={testId}
+      aria-label={label}
+      className="ml-auto inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-text px-1.25 text-ui-xs font-bold text-bg tabular-nums"
+    >
+      {count}
+    </span>
+  );
+}
+
+/**
+ * New chat (UI v3): the first row, its key on the right. Its options (a chat in a worktree) open
+ * from a small caret that takes the key's place on hover.
+ */
+export function NewChatButton({ onClick, menu, shortcut }: { readonly onClick: () => void; readonly menu: ReactNode; readonly shortcut: string }) {
+  return (
+    <div className="group/new relative rounded-md">
+      <button type="button" data-testid="new-chat" title={`New chat ${shortcut}`} onClick={onClick} className={cn(TOP_ROW, "pr-9")}>
+        <RowIcon name="compose" />
+        <span className="min-w-0 flex-1 truncate font-semibold">New chat</span>
+        <span
+          aria-hidden="true"
+          className="shrink-0 text-ui-xs text-s3-muted group-hover/new:opacity-0 group-has-[[data-state=open]]/new:opacity-0"
+        >
+          {shortcut}
+        </span>
       </button>
       {menu}
     </div>
   );
 }
 
-/** The class the New chat menu's trigger takes, so it reads as the button's own right end. */
+/** The class the New chat menu's trigger takes: over the key, shown on the row's hover. */
 export const NEW_CHAT_MENU_TRIGGER = cn(
-  "absolute inset-y-0 right-0 flex w-8 items-center justify-center text-new-chat-fg/80 transition-colors hover:bg-new-chat-hover hover:text-new-chat-fg",
+  "absolute top-1 right-1 flex size-6 items-center justify-center rounded-md text-s3-muted opacity-0 hover:bg-s3-fill hover:text-text group-hover/new:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100",
   FOCUS,
-  "focus-visible:ring-inset",
 );
 
 /** A project's board, as the Board card and its menu see it. */
@@ -252,7 +413,28 @@ function BoardRowCounts({ projectId, threads }: { readonly projectId: string; re
       : inProgressText(inProgressCount(threads));
   return (
     // The whole line on hover: a narrow sidebar cuts "· 6 need you" short.
-    <span data-testid="sidebar-board-option-meta" title={text === "" ? undefined : text} className="truncate text-ui-sm text-text-muted tabular-nums">
+    <span data-testid="sidebar-board-option-meta" title={text === "" ? undefined : text} className="truncate text-ui-xs text-text-muted tabular-nums">
+      {text}
+    </span>
+  );
+}
+
+/**
+ * The Board card's summary line, "12 open · 3 running · 2 need you", live from the selected board.
+ * Until its first snapshot it reads the counts the project's chats carry.
+ */
+function BoardSummary({ projectId, threads }: { readonly projectId: string; readonly threads: ReadonlyArray<Thread> }) {
+  const meta = useBoard(projectId, true);
+  const open = useBoardSelect(projectId, (lists) =>
+    BOARD_COLUMNS.reduce((n, column) => (column === "done" ? n : n + lists[column].length), 0),
+  );
+  const running = useBoardSelect(projectId, (lists) => lists.in_progress.length);
+  // Follow-ups count as open cards, as the Boards menu counts them as cards.
+  const text = boardSummaryText(
+    meta.state === "ready" ? { open: open + meta.followUps.length, running, needsYou: meta.needsYou.length } : boardCountsFromThreads(threads),
+  );
+  return (
+    <span data-testid="sidebar-board-summary" title={text} className="truncate pl-0.5 text-ui-xs text-text-muted tabular-nums">
       {text}
     </span>
   );
@@ -268,29 +450,37 @@ export const boardCardNames = (boardName: string) =>
   ({ open: `Open ${boardName} board`, openTip: "Open board", switch: "Switch board" }) as const;
 
 /**
- * Each half of the Board card: its own hover fill and focus ring, inside the card's corners.
+ * Each half of the Board card: its own hover wash and focus ring, inside the card's corners.
  * `outline-solid` matters: `outline-none` sets Tailwind v4's outline style to none, and a bare
  * `outline-2` only sets the width, so without it the keyboard ring never draws.
  */
 const BOARD_CARD_PART =
-  "flex h-full items-center text-text outline-none transition-colors hover:bg-sidebar-hover focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring";
+  "flex text-text outline-none transition-colors hover:bg-s3-fill focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring";
 
 /**
- * The Board card (Sidebar.dc.html, design sync 2026-12-14; split 2026-12-15, owner-refs
- * 2026-12-15-board-card-split.png), between the header and New chat: 56 px, raised (a soft fill, a
- * top light and a shadow). Two buttons share it. The main part (the three card sources fanned,
- * "Board" and the selected board's name) opens that board in the dock. The caret part opens the
- * Boards menu: one row per project board with its card counts, the selected one ticked, then
- * "Connect a tracker" (the Import dialog). Each part lights on its own on hover; a thin line
- * between them shows only then.
+ * The Board card (UI v3, SidebarSlack.dc.html), under the workspace header: a split control on a
+ * soft fill with a hairline ring and 10 px corners. The main part (the three card sources fanned,
+ * the selected board's name, and its summary "12 open · 3 running · 2 need you") opens that board
+ * in the dock. The caret part, past a hairline, opens the Boards menu: one row per project board
+ * with its card counts, the selected one ticked, then New board. Each part lights on its own.
  */
-export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArray<BoardChoice>; readonly selectedId: string }) {
+export function BoardCard({
+  boards,
+  selectedId,
+  archived = [],
+}: {
+  readonly boards: ReadonlyArray<BoardChoice>;
+  readonly selectedId: string;
+  /** UI v3 P8a: the archived boards, listed under "Archived" with Restore. */
+  readonly archived?: ReadonlyArray<BoardChoice>;
+}) {
   const selected = boards.find(({ project }) => project.id === selectedId) ?? boards[0];
   const rows = boardMenuRows(
     boards.map(({ project }) => ({ id: project.id, name: project.name })),
     selected?.project.id ?? null,
   );
   const threadsOf = new Map(boards.map(({ project, threads }) => [project.id, threads]));
+  const iconOf = new Map(boards.map(({ project }) => [project.id, project.icon]));
   if (selected === undefined) return null;
   const name = selected.project.name;
   const names = boardCardNames(name);
@@ -298,7 +488,7 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
     <div
       data-testid="sidebar-board"
       data-project-id={selected.project.id}
-      className="group/board board-card-raised relative flex h-14 w-full items-stretch rounded-card"
+      className="relative my-1 flex w-full items-stretch overflow-hidden rounded-lg bg-s3-fill ring-1 ring-sidebar-line ring-inset"
     >
       {/*
         The two parts touch: with no hoverable content, leaving one part closes its tooltip at once
@@ -311,25 +501,20 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
             data-testid="sidebar-board-open"
             aria-label={names.open}
             onClick={() => openCardBoard(selected.project.id)}
-            className={cn(BOARD_CARD_PART, "min-w-0 flex-1 cursor-pointer gap-2.5 rounded-l-card pr-2 pl-2.5 text-left")}
+            className={cn(BOARD_CARD_PART, "min-w-0 flex-1 cursor-pointer flex-col gap-1 py-2.5 pr-2.5 pl-3 text-left")}
           >
-            <SourceFan />
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="text-ui-md font-semibold">Board</span>
-              <span data-testid="sidebar-board-name" title={name} className="truncate text-ui-sm text-text-muted">
+            <span className="flex w-full min-w-0 items-center gap-2">
+              {isBoardIcon(selected.project.icon) ? <BoardMark icon={selected.project.icon} testId="sidebar-board-mark" /> : <SourceFan />}
+              <span data-testid="sidebar-board-name" title={name} className="min-w-0 flex-1 truncate text-ui-base font-medium">
                 {name}
               </span>
             </span>
+            <BoardSummary projectId={selected.project.id} threads={selected.threads} />
           </button>
         </TooltipTrigger>
         <TooltipContent side="bottom">{names.openTip}</TooltipContent>
       </Tooltip>
-      {/* The line between the two parts: on hover only. */}
-      <span
-        aria-hidden
-        data-testid="sidebar-board-divider"
-        className="my-3 w-px shrink-0 bg-sidebar-line opacity-0 transition-opacity group-hover/board:opacity-100"
-      />
+      <span aria-hidden data-testid="sidebar-board-divider" className="my-2.5 w-px shrink-0 bg-sidebar-line" />
       {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
       <DropdownMenu modal={false}>
         <Tooltip disableHoverableContent>
@@ -339,9 +524,9 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
                 type="button"
                 data-testid="sidebar-board-switch"
                 aria-label={names.switch}
-                className={cn(BOARD_CARD_PART, "w-9 shrink-0 cursor-pointer justify-center rounded-r-card")}
+                className={cn(BOARD_CARD_PART, "w-9 shrink-0 cursor-pointer items-center justify-center text-text-muted hover:text-text data-[state=open]:bg-s3-fill-2")}
               >
-                <Icon name="chevronUpDown" size="sm" className="shrink-0 text-text-muted" />
+                <Icon name="chevronUpDown" size="sm" className="shrink-0" />
               </button>
             </DropdownMenuTrigger>
           </TooltipTrigger>
@@ -352,10 +537,9 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
           data-testid="sidebar-boards-menu"
           aria-label="Boards"
           align="end"
-          sideOffset={6}
-          className="flex w-(--board-card-width) flex-col gap-0.5 rounded-xl border-border bg-surface p-1.5 shadow-board-menu"
+          sideOffset={4}
+          className="flex w-(--board-card-width) flex-col gap-px rounded-xl border-sidebar-line bg-surface p-1 shadow-board-menu"
         >
-          <DropdownMenuLabel className="flex h-6.5 items-center px-2 py-0 text-ui-sm font-normal text-text-muted">Boards</DropdownMenuLabel>
           {rows.map((row) => (
             <DropdownMenuItem
               key={row.projectId}
@@ -365,26 +549,45 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
               data-project-id={row.projectId}
               data-checked={row.checked ? "true" : "false"}
               onSelect={() => openBoard(row.projectId)}
-              className={cn("h-11 gap-2.5 rounded-lg px-2 py-0 text-text", row.checked && "bg-sidebar-current")}
+              className="items-start gap-2.5 rounded-lg px-2 py-1.5 text-text"
             >
+              <BoardMark icon={iconOf.get(row.projectId)} testId="sidebar-board-option-mark" />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span title={row.name} className="truncate text-ui-base">{row.name}</span>
+                <span title={row.name} className="truncate text-ui-base">
+                  {row.name}
+                </span>
                 <BoardRowCounts projectId={row.projectId} threads={threadsOf.get(row.projectId) ?? []} />
               </span>
-              <Icon name="check" size="sm" className={cn("shrink-0 text-text", !row.checked && "opacity-0")} />
+              <Icon name="check" size="auto" className={cn("mt-1 size-3 shrink-0 text-text", !row.checked && "opacity-0")} />
             </DropdownMenuItem>
           ))}
+          {archived.length === 0 ? null : (
+            <>
+              <DropdownMenuSeparator className="mx-1.5 my-1 bg-sidebar-line" />
+              <DropdownMenuLabel data-testid="sidebar-boards-archived" className="px-2 py-1 text-ui-sm font-normal text-text-muted">
+                Archived
+              </DropdownMenuLabel>
+              {archived.map(({ project }) => (
+                <DropdownMenuItem
+                  key={project.id}
+                  data-testid="sidebar-board-archived"
+                  data-project-id={project.id}
+                  onSelect={() => void setBoardArchived(project.id, false)}
+                  className="h-8 gap-2.5 rounded-lg px-2 py-0 text-text-muted"
+                >
+                  <BoardMark icon={project.icon} />
+                  <span title={project.name} className="min-w-0 flex-1 truncate text-ui-base">
+                    {project.name}
+                  </span>
+                  <span className="text-ui-sm">Restore</span>
+                </DropdownMenuItem>
+              ))}
+            </>
+          )}
           <DropdownMenuSeparator className="mx-1.5 my-1 bg-sidebar-line" />
-          <DropdownMenuItem
-            data-testid="sidebar-board-connect"
-            onSelect={() => {
-              openBoard(selected.project.id);
-              openTicketImport(selected.project.id);
-            }}
-            className="h-8 gap-2 rounded-lg px-2 py-0 text-text-muted"
-          >
-            <Icon name="add" size="sm" className="text-text-muted" />
-            Connect a tracker
+          <DropdownMenuItem data-testid="sidebar-board-new" onSelect={openNewBoardSheet} className="h-8 gap-2 rounded-lg px-2 py-0 text-text">
+            <RowIcon name="add" />
+            New board
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -437,7 +640,7 @@ export function UsageBar() {
             }
           }}
           aria-label={`Usage: 5-hour limit ${text}`}
-          className={cn("-mx-1 flex cursor-default flex-col gap-2 rounded-md px-1.5 py-1 hover:bg-surface", FOCUS)}
+          className={cn("flex cursor-default flex-col gap-2 rounded-md px-2 py-1 hover:bg-s3-fill", FOCUS)}
         >
           <div className="flex items-center gap-2 text-ui-sm">
             <span className="flex-1 text-text-muted">5-hour limit</span>
@@ -504,7 +707,7 @@ function AccountButtonView({ app, signedInName }: { readonly app: AppInfoState; 
           type="button"
           data-testid="sidebar-account"
           aria-label={`Switch account, ${name}`}
-          className={cn("flex h-9 min-w-0 items-center gap-2 rounded-tile pr-2 pl-1 text-left hover:bg-surface", FOCUS)}
+          className={cn("flex h-10 min-w-0 flex-1 items-center gap-2 rounded-tile pr-2 pl-1 text-left hover:bg-s3-fill data-[state=open]:bg-s3-fill-2", FOCUS)}
         >
           <span className="relative shrink-0">
             <Avatar name={name} seed={account?.id ?? name} size="sm" className="size-6.5" />
@@ -520,7 +723,7 @@ function AccountButtonView({ app, signedInName }: { readonly app: AppInfoState; 
               <span className="sr-only">{statusText(app)}</span>
             </span>
           </span>
-          <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span data-testid="sidebar-account-name" className="truncate text-ui-base font-medium text-text">
               {name}
             </span>
@@ -574,19 +777,24 @@ export function AccountButton({ app, owner }: { readonly app: AppInfoState; read
   return owner ? <SignedInAccountButton app={app} /> : <AccountButtonView app={app} signedInName={null} />;
 }
 
-/** A 32 px ghost icon button with its tooltip above (the account row's Pull requests and Docs). */
+/** A 32 px quiet icon button with its tooltip above (the footer's Git and Docs). */
 function FooterIcon({
   testId,
   label,
+  hint,
   icon,
   onClick,
   disabled,
+  dot = false,
 }: {
   readonly testId: string;
   readonly label: string;
-  readonly icon: "pullRequest" | "docs";
+  readonly hint: string;
+  readonly icon: "branch" | "docs";
   readonly onClick?: () => void;
   readonly disabled?: boolean;
+  /** A small dot on the icon's corner: something waits there. */
+  readonly dot?: boolean;
 }) {
   return (
     <Tooltip>
@@ -598,34 +806,46 @@ function FooterIcon({
           aria-label={label}
           aria-disabled={disabled === true ? "true" : undefined}
           onClick={disabled === true ? undefined : onClick}
-          className={cn("size-8 shrink-0 rounded-tile text-text-muted", disabled === true && "opacity-50")}
+          className={cn("relative size-8 shrink-0 rounded-tile text-text-muted hover:bg-s3-fill hover:text-text", disabled === true && "opacity-50")}
         >
           <Icon name={icon} />
+          {dot ? (
+            <span
+              aria-hidden="true"
+              data-testid={`${testId}-dot`}
+              className="absolute top-1 right-1 size-1.75 rounded-full bg-text ring-2 ring-sidebar"
+            />
+          ) : null}
         </Button>
       </TooltipTrigger>
-      <TooltipContent side="top">{label}</TooltipContent>
+      <TooltipContent side="top">{hint}</TooltipContent>
     </Tooltip>
   );
 }
 
 /**
- * Pull requests (UI v2: every project's, in their own panel) and Docs, at the account row's right
- * end. Pull requests is the host owner's (its RPC is owner-only, like Scheduled). Docs opens the
- * Docs panel: every project's pages (docs/docs-panel.tsx); its Editor* RPCs are owner-only too.
+ * Git and Docs, at the account row's right end (UI v3). Git opens the pull requests panel (every
+ * project's, the host owner's: its RPC is owner-only, like Scheduled), with a dot while cards wait
+ * in Review. Docs opens the Docs panel: every project's pages (docs/docs-panel.tsx); its Editor*
+ * RPCs are owner-only too.
  */
-export function FooterIcons({ owner }: { readonly owner: boolean }) {
+export function FooterIcons({ owner, reviews }: { readonly owner: boolean; readonly reviews: number }) {
+  const waiting = reviews > 0 ? `, ${reviews} ${reviews === 1 ? "review" : "reviews"} waiting` : "";
   return (
     <>
       <FooterIcon
         testId="sidebar-pull-requests"
-        label={owner ? "Pull requests" : "Pull requests (the host's owner only)"}
-        icon="pullRequest"
+        label={owner ? `Git${waiting}` : "Git (the host's owner only)"}
+        hint={owner ? "Git" : "Git (the host's owner only)"}
+        icon="branch"
         disabled={!owner}
+        dot={owner && reviews > 0}
         onClick={openPullRequests}
       />
       <FooterIcon
         testId="sidebar-docs"
         label={owner ? "Docs" : "Docs (the host's owner only)"}
+        hint={owner ? "Docs" : "Docs (the host's owner only)"}
         icon="docs"
         disabled={!owner}
         onClick={openDocs}

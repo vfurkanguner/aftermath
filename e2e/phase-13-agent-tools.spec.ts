@@ -935,7 +935,8 @@ test("agent-tools-off", async () => {
   await expect(toggle).not.toBeChecked();
   await screenshot(e.page, "agent-tools-off", "setting-off");
   await e.page.keyboard.press("Escape");
-  const read = await rawRpc(e.page, "GetBoardSettings", {});
+  // P7a: the setting is this board's own.
+  const read = await rawRpc(e.page, "GetBoardSettings", { projectId: e.projectId });
   expect(read.ok && (read.value as { agentsManageCards: boolean }).agentsManageCards).toBe(false);
   await waitTurnEnd(e.dataDir, lateChat.id, lateTurn);
   const late = boardCalls(e, lateChat.id);

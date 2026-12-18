@@ -130,6 +130,22 @@ export const listByProject = (projectId: string) =>
     Effect.orDie,
   );
 
+const notRemovedRows = SqlSchema.findAll({
+  Request: Schema.String,
+  Result: StoredRow,
+  execute: (projectId) =>
+    Effect.flatMap(SqlClient.SqlClient, (sql) =>
+      sql.unsafe(`SELECT ${COLUMNS} FROM worktrees WHERE project_id = ? AND state <> 'removed' ORDER BY created_at`, [projectId]),
+    ),
+});
+
+/** UI v3 Worktrees: every worktree of a project not yet removed, a card's or a chat's, oldest first. */
+export const listNotRemoved = (projectId: string) =>
+  notRemovedRows(projectId).pipe(
+    Effect.map((rows) => rows.map(toRow)),
+    Effect.orDie,
+  );
+
 const orphanRows = SqlSchema.findAll({
   Request: Schema.String,
   Result: StoredRow,

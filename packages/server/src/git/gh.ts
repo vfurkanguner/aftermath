@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { access, constants } from "node:fs/promises";
 import { join } from "node:path";
-import type { ScmPr, ScmPrCheck, ScmPrListItem } from "@aftermath/contracts";
+import type { ScmIssueListItem, ScmPr, ScmPrCheck, ScmPrListItem } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { childPathDirs } from "../login-path.js";
 import { killGroup } from "./remote.js";
@@ -164,7 +164,7 @@ export const parseChecks = (text: string): ScmPrCheck[] => {
 };
 
 export const PR_LIST_FIELDS =
-  "number,url,title,state,isDraft,reviewDecision,mergeable,headRefName,baseRefName,additions,deletions,updatedAt,createdAt,statusCheckRollup";
+  "number,url,title,state,isDraft,reviewDecision,mergeable,headRefName,baseRefName,additions,deletions,updatedAt,createdAt,statusCheckRollup,author";
 
 const count = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0);
 
@@ -216,8 +216,56 @@ export const parsePrList = (
       updatedAt: str(p.updatedAt),
       createdAt: str(p.createdAt),
       byAgent: agentBranches.has(head),
+      author: str((p.author as Record<string, unknown> | null | undefined)?.login),
     };
   });
+};
+
+export const ISSUE_LIST_FIELDS = "number,url,title,state,author,assignees,labels,updatedAt,createdAt,comments";
+/** P8b: gh's `comments` is every comment in full; only their count is kept (and read). */
+export const ISSUE_LIST_JQ = "map(.comments |= (if type == \"array\" then length else . end))";
+
+/** A comment count: a number, or a list of comments (pure); absent when gh gives neither. */
+const commentCount = (v: unknown): number | undefined =>
+  Array.isArray(v) ? v.length : typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : undefined;
+
+const logins = (v: unknown): string[] =>
+  Array.isArray(v) ? v.map((x) => str((x as Record<string, unknown> | null)?.login)).filter((l) => l !== "") : [];
+
+/** `gh issue list --json ISSUE_LIST_FIELDS` (pure). */
+export const parseIssueList = (text: string, project: { readonly id: string; readonly name: string }): ScmIssueListItem[] => {
+  const j = JSON.parse(text) as unknown;
+  if (!Array.isArray(j)) return [];
+  return (j as Array<Record<string, unknown>>).map((i) => {
+    const comments = commentCount(i.comments);
+    return {
+      projectId: project.id,
+      projectName: project.name,
+      number: count(i.number),
+      url: str(i.url),
+      title: str(i.title),
+      issueState: str(i.state),
+      author: str((i.author as Record<string, unknown> | null | undefined)?.login),
+      assignees: logins(i.assignees),
+      labels: Array.isArray(i.labels) ? i.labels.map((l) => str((l as Record<string, unknown> | null)?.name)).filter((n) => n !== "") : [],
+      updatedAt: str(i.updatedAt),
+      createdAt: str(i.createdAt),
+      ...(comments === undefined ? {} : { comments }),
+    };
+  });
+};
+
+export const ISSUE_VIEW_FIELDS = "number,url,title,body,state";
+
+/** `gh issue view --json ISSUE_VIEW_FIELDS` (pure); null when it is not an issue. */
+export const parseIssueView = (text: string): { number: number; url: string; title: string; body: string } | null => {
+  const j = JSON.parse(text) as unknown;
+  if (j === null || typeof j !== "object" || Array.isArray(j)) return null;
+  const i = j as Record<string, unknown>;
+  const number = count(i.number);
+  const url = str(i.url);
+  if (number === 0 || !/^https?:\/\//.test(url)) return null;
+  return { number, url, title: str(i.title), body: str(i.body) };
 };
 
 export const PR_VIEW_FIELDS ="number,url,state,title,isDraft,reviewDecision,mergeable,mergeStateStatus,headRefOid,baseRefName";

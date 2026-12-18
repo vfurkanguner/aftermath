@@ -67,6 +67,8 @@ export const ICON_NAMES = [
   "rename",
   "delete",
   "copy",
+  // An invite link (UI v3 org: Copy link, `ph-link`).
+  "link",
   "duplicate",
   "search",
   "send",
@@ -91,6 +93,9 @@ export const ICON_NAMES = [
   "attach",
   "addImage",
   "mic",
+  // UI v3 P8d voice mode: the closed microphone (Mute) and the voice-mode button.
+  "micOff",
+  "waveform",
   "pin",
   "unpin",
   "clear",

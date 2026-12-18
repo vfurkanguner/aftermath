@@ -18,6 +18,7 @@ import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import { createEntry, deleteEntry, filterListed, listDir, readEditorFile, refused, renameEntry, walkFiles, writeEditorFile } from "../editor/files.js";
 import { type Checkout, resolveIn } from "../editor/paths.js";
+import { editedBy, linkedCards } from "../editor/doc-info.js";
 import { infoOf, inspectChatPath, knownCommands, openArgsFor, type PathScopeDirs, unchangedSince } from "../editor/chat-paths.js";
 import { findRipgrep, searchByScan, searchWithRipgrep, checkQuery } from "../editor/search.js";
 import { watchFiles } from "../editor/watch.js";
@@ -286,6 +287,16 @@ export const buildEditorHandlers = (sql: SqlClient.SqlClient, engine: EditorEngi
         Effect.flatMap((p) => attempt("Opening the file", () => readEditorFile(p.checkout, path))),
         dbBoundary("EditorReadFile"),
       ),
+
+    EditorDocInfo: ({ projectId, target, path }) =>
+      Effect.gen(function* () {
+        const p = yield* place(projectId, target);
+        const r = resolveIn(p.checkout, path);
+        if (!r.ok) return yield* Effect.fail(refused("bad-path", r.why));
+        const by = yield* editedBy(p.checkout.root, r.rel, r.abs, p.git);
+        const cards = yield* linkedCards(projectId, r.rel).pipe(withSql);
+        return { editedBy: by, linkedCards: cards };
+      }).pipe(dbBoundary("EditorDocInfo")),
 
     EditorWriteFile: ({ projectId, target, path, content, ifMatch }) =>
       write(projectId, target, "Saving", (co) => writeEditorFile(co, path, content, ifMatch)).pipe(

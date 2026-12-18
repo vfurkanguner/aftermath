@@ -151,13 +151,13 @@ function ShareBoardLoading({ close }: { readonly close: () => void }) {
   return (
     <div data-step="loading" className="flex min-h-0 flex-1 flex-col">
       <header className="flex shrink-0 flex-col gap-1 pt-5 pr-4 pb-4 pl-6">
-        <DialogTitle className="text-ui-dialog font-semibold">{SHARE_COPY.whereTitle}</DialogTitle>
-        <DialogDescription className="text-ui-sm text-text-muted">{SHARE_COPY.whereIntro}</DialogDescription>
+        <DialogTitle className="text-ui-dialog font-bold">{SHARE_COPY.whereTitle}</DialogTitle>
+        <DialogDescription className="sr-only">{SHARE_COPY.whereIntro}</DialogDescription>
       </header>
       <p data-testid="share-loading" role="status" className="px-6 pb-6 text-ui-sm text-text-muted">
         {SHARE_COPY.loading}
       </p>
-      <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-border py-3.5 pr-4 pl-6">
+      <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-sidebar-line py-3.5 pr-4 pl-6">
         <Button type="button" variant="secondary" size="sm" data-testid="share-cancel" onClick={close} className={dialogFooterButton.secondary}>
           {SHARE_COPY.cancel}
         </Button>
@@ -173,7 +173,7 @@ function WorkspaceTile({ name, org }: { readonly name: string; readonly org: boo
       aria-hidden="true"
       className={cn(
         "flex size-9 shrink-0 items-center justify-center rounded-lg text-ui-md font-semibold",
-        org ? "bg-tint-fill text-tint-foreground" : "bg-surface-2 text-text",
+        org ? "bg-tint-fill text-tint-foreground" : "bg-s3-fill text-text",
       )}
     >
       {initialsOf(name).slice(0, 1)}
@@ -206,7 +206,7 @@ function WhereOption({
       onClick={onSelect}
       className={cn(
         "flex w-full items-center gap-3 rounded-card border px-3.5 py-3 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-        checked ? "border-tint-fill bg-selection" : "border-border bg-bg hover:bg-surface-2",
+        checked ? "border-text bg-surface" : "border-sidebar-line bg-surface hover:bg-s3-fill",
       )}
     >
       {tile}
@@ -216,7 +216,7 @@ function WhereOption({
       </span>
       <span
         aria-hidden="true"
-        className={cn("size-4 shrink-0 rounded-full border", checked ? "border-4 border-tint-fill" : "border-2 border-text-muted")}
+        className={cn("size-4 shrink-0 rounded-full border", checked ? "border-4 border-text" : "border-2 border-text-muted")}
       />
     </button>
   );
@@ -265,7 +265,7 @@ export function RoleSelect({ value, onChange, label, testId, bare = false }: { r
 /** A label and hint on the left, its control on the right (the design's setting rows). */
 function OptionRow({ label, hint, children }: { readonly label: string; readonly hint: string; readonly children: ReactNode }) {
   return (
-    <div className="flex items-center gap-4">
+    <div className="flex min-h-11 items-center gap-4 px-3.5 py-2.5">
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="text-ui-base text-text">{label}</span>
         <span className="text-ui-sm text-text-muted">{hint}</span>
@@ -383,8 +383,8 @@ function ShareBoardSteps({
   const header = (title: string, intro: string) => (
     <header className="flex shrink-0 items-start gap-3 pt-5 pr-4 pb-4 pl-6">
       <div className="flex flex-1 flex-col gap-1">
-        <DialogTitle className="text-ui-dialog font-semibold">{title}</DialogTitle>
-        <DialogDescription className="text-ui-sm text-text-muted">{intro}</DialogDescription>
+        <DialogTitle className="text-ui-dialog font-bold">{title}</DialogTitle>
+        <DialogDescription className="sr-only">{intro}</DialogDescription>
       </div>
       <Button type="button" variant="ghost" size="icon-sm" aria-label={SHARE_COPY.close} data-testid="share-close" disabled={busy} onClick={close} className="size-7 text-text-muted">
         <Icon name="close" aria-hidden="true" />
@@ -460,7 +460,7 @@ function ShareBoardSteps({
                 />
               </Field>
             ) : null}
-            <div className="h-px shrink-0 bg-border" />
+            <div className="h-px shrink-0 bg-sidebar-line" />
             <div className="grid grid-cols-2 gap-4">
               <ItemList title={SHARE_COPY.movesTo(name)} icon="cloud" items={MOVES} testId="share-moves" />
               <ItemList title={SHARE_COPY.stays} icon="computer" items={STAYS} testId="share-stays" />
@@ -479,11 +479,11 @@ function ShareBoardSteps({
               <div className="flex gap-2">
                 <label
                   htmlFor={`${ids}-invite`}
-                  className="flex min-h-8.5 min-w-0 flex-1 cursor-text flex-wrap items-center gap-1.5 rounded-md border border-border bg-bg px-2 py-1 focus-within:ring-3 focus-within:ring-ring/50"
+                  className="flex min-h-8.5 min-w-0 flex-1 cursor-text flex-wrap items-center gap-1.5 rounded-field border border-sidebar-line bg-surface px-2 py-1 focus-within:ring-3 focus-within:ring-ring/50"
                 >
                   <span className="sr-only">{SHARE_COPY.inviteLabel}</span>
                   {chips.map((c) => (
-                    <span key={c} data-testid="share-invite-chip" className="inline-flex h-6 items-center gap-1.5 rounded-md bg-surface-2 pr-1 pl-2 text-ui-sm text-text">
+                    <span key={c} data-testid="share-invite-chip" className="inline-flex h-6 items-center gap-1.5 rounded-md bg-s3-fill pr-1 pl-2 text-ui-sm text-text">
                       {c}
                       <button type="button" aria-label={SHARE_COPY.removeChip(c)} onClick={() => setChips((l) => l.filter((x) => x !== c))} className="inline-flex size-4 items-center justify-center rounded-sm text-text-muted hover:text-text">
                         <Icon name="close" size="sm" aria-hidden="true" />
@@ -534,7 +534,7 @@ function ShareBoardSteps({
               ))}
             </ul>
 
-            <div className="h-px shrink-0 bg-border" />
+            <div className="flex flex-col divide-y divide-sidebar-line rounded-card bg-surface shadow-hairline">
             <OptionRow label={SHARE_COPY.openToOrg(name)} hint={SHARE_COPY.openToOrgHint(name)}>
               <Switch data-testid="share-open-to-org" aria-label={SHARE_COPY.openToOrg(name)} checked={openToOrg} onCheckedChange={setOpenToOrg} />
             </OptionRow>
@@ -544,6 +544,7 @@ function ShareBoardSteps({
             <OptionRow label={SHARE_COPY.merges} hint={SHARE_COPY.mergesHint}>
               <Choice value={mergeApprovers} options={MERGE_APPROVERS} labels={MERGE_APPROVERS_LABEL} onChange={setMergeApprovers} label={SHARE_COPY.merges} testId="share-merge-approvers" />
             </OptionRow>
+            </div>
           </>
         )}
 
@@ -573,9 +574,20 @@ function ShareBoardSteps({
         )}
       </div>
 
-      <footer className="flex shrink-0 items-center gap-2 border-t border-border py-3.5 pr-4 pl-6">
-        <span data-testid="share-step" className="flex-1 text-ui-sm text-text-muted">
-          {steps > 1 ? SHARE_COPY.step(step === "where" ? 1 : 2, steps) : null}
+      <footer className="flex shrink-0 items-center gap-2 border-t border-sidebar-line py-3.5 pr-4 pl-6">
+        <span data-testid="share-step" className="flex flex-1 items-center gap-1.5">
+          {steps > 1 ? (
+            <>
+              {Array.from({ length: steps }, (_, i) => (
+                <span
+                  key={i}
+                  aria-hidden="true"
+                  className={cn("h-0.75 w-4.5 rounded-full", i < (step === "where" ? 1 : 2) ? "bg-text" : "bg-s3-fill-2")}
+                />
+              ))}
+              <span className="sr-only">{SHARE_COPY.step(step === "where" ? 1 : 2, steps)}</span>
+            </>
+          ) : null}
         </span>
         {step === "where" ? (
           <Button type="button" variant="secondary" size="sm" data-testid="share-cancel" disabled={busy} onClick={close} className={dialogFooterButton.secondary}>

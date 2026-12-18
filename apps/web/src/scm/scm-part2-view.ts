@@ -316,20 +316,23 @@ export class LogPager<R extends { readonly sha: string }> {
 export const LANE_W = 12;
 /** UI 2: one history row, on the 4 px grid with room for the author's avatar. */
 export const ROW_H = 32;
+/** UI v3: the Git page's history row (subject over author and time, GitHub Desktop style). */
+export const HISTORY_ROW_H = 48;
 
 const x = (lane: number) => lane * LANE_W + LANE_W / 2;
 
-/** SVG path data per segment (`top`: top edge → middle; `bottom`: middle → bottom edge). */
+/** SVG path data per segment (`top`: top edge → middle; `bottom`: middle → bottom edge) of a row `h` tall. */
 export const segmentPaths = (
   top: ReadonlyArray<ScmLaneSegment>,
   bottom: ReadonlyArray<ScmLaneSegment>,
+  h: number = ROW_H,
 ): ReadonlyArray<{ readonly d: string; readonly color: number }> => {
-  const mid = ROW_H / 2;
+  const mid = h / 2;
   const line = (x1: number, y1: number, x2: number, y2: number) =>
     x1 === x2 ? `M${x1} ${y1}V${y2}` : `M${x1} ${y1}C${x1} ${(y1 + y2) / 2} ${x2} ${(y1 + y2) / 2} ${x2} ${y2}`;
   return [
     ...top.map((s) => ({ d: line(x(s.from), 0, x(s.to), mid), color: s.color })),
-    ...bottom.map((s) => ({ d: line(x(s.from), mid, x(s.to), ROW_H), color: s.color })),
+    ...bottom.map((s) => ({ d: line(x(s.from), mid, x(s.to), h), color: s.color })),
   ];
 };
 

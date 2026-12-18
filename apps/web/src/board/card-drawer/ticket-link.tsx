@@ -30,7 +30,7 @@ export function TicketLink({ card }: { card: BoardCard }) {
       rel="noreferrer noopener"
       aria-label={`Open ${ticketLinkLabel(card)}`}
       title={card.sourceUrl}
-      className={`${cls} outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50`}
+      className={`${cls} outline-none hover:bg-s3-fill hover:text-text focus-visible:ring-2 focus-visible:ring-ring/50`}
     >
       {body}
     </a>

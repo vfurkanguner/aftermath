@@ -2,14 +2,14 @@
 // (the chat header, the dock tabs and their `.dtab` style), in every theme, on the real built app.
 //  - chat-header-dock-tabs-v2: in every theme the app ships (DS_THEMES: the design's eleven less
 //    dusk, which the app has not added yet) the chat header is 48 px with the
-//    sidebar-line hairline and the thread title as a 14/600 heading; the tab strip sits on the shell
-//    chrome with no border; an inactive tab is 28 px with the 8 px radius, 5 px above the strip's
-//    foot, at 400; the shown tab (design sync 2026-12-14) is the content surface rising into the
-//    strip: 4 px short of the strip and down to its foot, the panel's own fill (--bg) with no
-//    outline, 10 px top corners and a 10 px flare each side, its text at 500 and its close mark; an
-//    inactive tab has no close mark until hovered; no tab has a "…"; a chat waiting for approval
-//    shows the 12 px needs-you glyph; "+" reads "New tab". One screenshot of the window per theme.
-//    Then the Board tab shown, in every theme: its icon in the text colour, on the same surface.
+//    sidebar-line hairline and the thread title as a 14/600 heading; the tab strip (UI v3,
+//    ChatSlack.dc.html) is 44 px on the panel's own fill (--bg) with the sidebar-line hairline
+//    under it; every tab is a 30 px pill with the 8 px radius on the strip's centre line; an
+//    inactive tab is clear, at 400; the shown tab is the --s3-fill-2 wash with no outline, its text
+//    at 500 and its close mark; an inactive tab has no close mark until hovered; no tab has a "…";
+//    a chat waiting for approval shows the 12 px needs-you glyph; "+" reads "New tab" and the strip
+//    ends in "…" (Tab actions), both 26 px. One screenshot of the window per theme.
+//    Then the Board tab shown, in every theme: its icon in the text colour, on the same wash.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the fake agent only.
 import { expect, type Locator, type Page, test } from "@playwright/test";
@@ -82,12 +82,9 @@ const measure = (page: Page, shownId: string, waitingId: string) =>
       const stripBox = stripEl.getBoundingClientRect();
       const shownBox = host(shownId).getBoundingClientRect();
       const idleBox = host(waitingId).getBoundingClientRect();
-      const flare = (side: "::before" | "::after") => {
-        const f = getComputedStyle(host(shownId), side);
-        return { width: f.width, height: f.height, left: f.left, right: f.right, bottom: f.bottom, image: f.backgroundImage.includes("radial-gradient") };
-      };
       const glyph = tab(waitingId).querySelector<HTMLElement>('[data-testid="dock-tab-status"]');
       const plus = document.querySelector<HTMLElement>('[data-testid="dock-new-chat"]')!;
+      const more = document.querySelector<HTMLElement>('[data-testid="dock-tab-actions"]')!;
       return {
         headerHeight: Math.round(header.getBoundingClientRect().height),
         headerLine: h.borderBottomWidth,
@@ -96,26 +93,28 @@ const measure = (page: Page, shownId: string, waitingId: string) =>
         headerPad: [h.paddingLeft, h.paddingRight, h.columnGap],
         titleFont: [title.fontSize, title.fontWeight],
         stripBg: rgba(strip.backgroundColor),
-        chrome: token("--shell-chrome"),
-        stripBorder: strip.borderBottomWidth,
-        tabHeight: Math.round(idleBox.height),
-        tabRadius: getComputedStyle(host(waitingId)).borderTopLeftRadius,
-        idleFoot: Math.round(stripBox.bottom - idleBox.bottom),
-        shownHeight: Math.round(shownBox.height),
-        stripHeight: Math.round(stripBox.height),
-        shownFoot: Math.round(stripBox.bottom - shownBox.bottom),
-        shownRadius: [shownHost.borderTopLeftRadius, shownHost.borderTopRightRadius, shownHost.borderBottomLeftRadius, shownHost.borderBottomRightRadius],
-        shownMargin: [shownHost.marginLeft, shownHost.marginRight],
-        flares: [flare("::before"), flare("::after")],
-        shownBg: rgba(shownHost.backgroundColor),
         pageBg: token("--bg"),
         panelBg: rgba(getComputedStyle(panel).backgroundColor),
+        stripBorder: strip.borderBottomWidth,
+        stripBorderColor: rgba(strip.borderBottomColor),
+        stripHeight: Math.round(stripBox.height),
+        stripPad: [strip.paddingLeft, strip.paddingRight],
+        tabHeight: Math.round(idleBox.height),
+        tabRadius: getComputedStyle(host(waitingId)).borderTopLeftRadius,
+        // Centred on the strip less its hairline: as far from the strip's top as from the hairline.
+        idleCentred: Math.abs(idleBox.top - stripBox.top - (stripBox.bottom - 1 - idleBox.bottom)) <= 1,
+        shownHeight: Math.round(shownBox.height),
+        shownRadius: [shownHost.borderTopLeftRadius, shownHost.borderTopRightRadius, shownHost.borderBottomLeftRadius, shownHost.borderBottomRightRadius],
+        shownBg: rgba(shownHost.backgroundColor),
+        fill2: token("--s3-fill-2"),
+        idleBg: rgba(getComputedStyle(host(waitingId)).backgroundColor),
+        clear: rgba("transparent"),
         shownEdge: shownHost.boxShadow,
         weights: [getComputedStyle(tab(shownId)).fontWeight, getComputedStyle(tab(waitingId)).fontWeight],
-        shownTop: getComputedStyle(tab(shownId)).paddingTop,
         glyph: glyph === null ? null : { status: glyph.dataset.statusGlyph, size: Math.round(glyph.getBoundingClientRect().width) },
         plus: { label: plus.getAttribute("aria-label"), size: Math.round(plus.getBoundingClientRect().width) },
-        // The tab's own content carries the insets: 12 left and 6 right on the shown tab; 10 and 10 on an idle inactive one.
+        more: { label: more.getAttribute("aria-label"), size: Math.round(more.getBoundingClientRect().width), right: Math.round(stripBox.right - more.getBoundingClientRect().right) },
+        // The tab's own content carries the insets: 10 left and 4 right (around the close mark) on the shown tab; 10 and 12 on an idle inactive one.
         shownInsets: [getComputedStyle(tab(shownId)).paddingLeft, getComputedStyle(tab(shownId)).paddingRight],
         idleInsets: [getComputedStyle(tab(waitingId)).paddingLeft, getComputedStyle(tab(waitingId)).paddingRight],
         tabMaxWidth: getComputedStyle(tab(shownId)).maxWidth,
@@ -167,36 +166,30 @@ test("chat-header-dock-tabs-v2", async () => {
       expect(m.headerHeight, `${theme.id}: header height`).toBe(48);
       expect(m.headerLine, `${theme.id}: header hairline`).toBe("1px");
       expect(m.headerLineColor, `${theme.id}: the hairline is the sidebar line`).toBe(m.sidebarLine);
-      expect(m.headerPad, `${theme.id}: header insets and gap`).toEqual(["20px", "16px", "12px"]);
-      expect(m.titleFont, `${theme.id}: the title is 14/600`).toEqual(["14px", "600"]);
-      expect(m.stripBg, `${theme.id}: the strip is on the shell chrome`).toBe(m.chrome);
-      expect(m.stripBorder, `${theme.id}: no strip border`).toBe("0px");
-      expect(m.tabHeight, `${theme.id}: inactive tab height`).toBe(28);
+      // UI v3 (P2, ChatSlack): 20/14 insets, a 10 px gap, the title 16 px bold.
+      expect(m.headerPad, `${theme.id}: header insets and gap`).toEqual(["20px", "14px", "10px"]);
+      expect(m.titleFont, `${theme.id}: the title is 16/700`).toEqual(["16px", "700"]);
+      expect(m.stripBg, `${theme.id}: the strip is on the page`).toBe(m.pageBg);
+      expect(m.stripBg, `${theme.id}: the strip is the panel's own fill`).toBe(m.panelBg);
+      expect(m.stripBorder, `${theme.id}: a hairline under the strip`).toBe("1px");
+      expect(m.stripBorderColor, `${theme.id}: the strip's hairline is the sidebar line`).toBe(m.sidebarLine);
+      expect(m.stripHeight, `${theme.id}: strip height`).toBe(44);
+      expect(m.stripPad, `${theme.id}: strip insets`).toEqual(["10px", "10px"]);
+      expect(m.tabHeight, `${theme.id}: inactive tab height`).toBe(30);
       expect(m.tabRadius, `${theme.id}: inactive tab radius`).toBe("8px");
-      expect(m.idleFoot, `${theme.id}: inactive tab 5 px above the strip's foot`).toBe(5);
-      expect(m.stripHeight, `${theme.id}: strip height`).toBe(36);
-      expect(m.shownHeight, `${theme.id}: the shown tab rises 4 px short of the strip`).toBe(32);
-      expect(m.shownFoot, `${theme.id}: the shown tab meets the content`).toBe(0);
-      expect(m.shownRadius, `${theme.id}: 10 px top corners, square foot`).toEqual(["10px", "10px", "0px", "0px"]);
-      expect(m.shownMargin, `${theme.id}: room for the flares`).toEqual(["10px", "10px"]);
-      for (const [i, f] of m.flares.entries()) {
-        expect(f.width, `${theme.id}: flare ${i} width`).toBe("10px");
-        expect(f.height, `${theme.id}: flare ${i} height`).toBe("10px");
-        expect(f.bottom, `${theme.id}: flare ${i} at the foot`).toBe("0px");
-        expect(f.image, `${theme.id}: flare ${i} is an inverse curve`).toBe(true);
-      }
-      expect(m.flares[0]!.left, `${theme.id}: left flare outside the tab`).toBe("-10px");
-      expect(m.flares[1]!.right, `${theme.id}: right flare outside the tab`).toBe("-10px");
-      expect(m.shownBg, `${theme.id}: the shown tab takes the page`).toBe(m.pageBg);
-      expect(m.shownBg, `${theme.id}: the shown tab is the panel's own fill`).toBe(m.panelBg);
+      expect(m.idleCentred, `${theme.id}: inactive tab on the strip's centre line`).toBe(true);
+      expect(m.idleBg, `${theme.id}: an inactive tab is clear`).toBe(m.clear);
+      expect(m.shownHeight, `${theme.id}: the shown tab is a pill as tall as the others`).toBe(30);
+      expect(m.shownRadius, `${theme.id}: the shown pill's 8 px corners`).toEqual(["8px", "8px", "8px", "8px"]);
+      expect(m.shownBg, `${theme.id}: the shown tab is the --s3-fill-2 wash`).toBe(m.fill2);
       expect(m.shownEdge, `${theme.id}: no outline on the shown tab`).toBe("none");
       expect(m.weights, `${theme.id}: shown 500, inactive 400`).toEqual(["500", "400"]);
-      expect(m.shownTop, `${theme.id}: shown tab 1 px down`).toBe("1px");
       expect(m.glyph, `${theme.id}: needs-you glyph`).toEqual({ status: "needs-you", size: 12 });
-      expect(m.plus, `${theme.id}: the "+"`).toEqual({ label: "New tab", size: 28 });
-      expect(m.shownInsets, `${theme.id}: shown tab insets`).toEqual(["12px", "6px"]);
-      expect(m.idleInsets, `${theme.id}: inactive tab insets`).toEqual(["10px", "10px"]);
-      expect(m.tabMaxWidth, `${theme.id}: tab max width`).toBe("200px");
+      expect(m.plus, `${theme.id}: the "+"`).toEqual({ label: "New tab", size: 26 });
+      expect(m.more, `${theme.id}: the "…" ends the strip`).toEqual({ label: "Tab actions", size: 26, right: 10 });
+      expect(m.shownInsets, `${theme.id}: shown tab insets`).toEqual(["10px", "4px"]);
+      expect(m.idleInsets, `${theme.id}: inactive tab insets`).toEqual(["10px", "12px"]);
+      expect(m.tabMaxWidth, `${theme.id}: tab max width`).toBe("220px");
       await hostOf(page, waiting.id).hover();
       await expect(tabOf(page, waiting.id).getByTestId("dock-tab-close"), theme.id).toBeVisible();
       // Hovered, the inactive tab narrows its right inset to the shown tab's 4 px around the close mark.
@@ -207,7 +200,23 @@ test("chat-header-dock-tabs-v2", async () => {
     }
     evidence("chat-header-dock-tabs-v2", { themes: DS_THEMES.length, perTheme });
 
-    // The Board tab shown: its icon in the text colour, on the same surface; the chat tab goes quiet.
+    // The "…" opens the group's menu: a click opens it, a second click closes it; from the keyboard
+    // it starts on the first item and Escape gives focus back to the "…".
+    const more = page.getByTestId("dock-tab-actions").first();
+    const groupMenu = page.getByTestId("group-menu");
+    await more.click();
+    await expect(groupMenu).toBeVisible();
+    await expect(more).toHaveAttribute("aria-expanded", "true");
+    await more.click();
+    await expect(groupMenu).toHaveCount(0);
+    await more.focus();
+    await page.keyboard.press("Enter");
+    await expect(groupMenu.getByTestId("group-menu-new-chat")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(groupMenu).toHaveCount(0);
+    await expect(more).toBeFocused();
+
+    // The Board tab shown: its icon in the text colour, on the same wash; the chat tab goes quiet.
     await openBoardIn(page, seed.projectIds.comet!);
     const boardTab = page.locator(`[data-testid="dock-tab"][data-kind="board"][data-project-id="${seed.projectIds.comet!}"]`);
     await expect(boardTab).toHaveAttribute("data-shown", "true", { timeout: UI_MS });
@@ -233,13 +242,13 @@ test("chat-header-dock-tabs-v2", async () => {
           text: resolve("--text"),
           weight: getComputedStyle(el).fontWeight,
           bg: getComputedStyle(host).backgroundColor,
-          page: resolve("--bg"),
+          fill: resolve("--s3-fill-2"),
           shadow: getComputedStyle(host).boxShadow,
         };
       });
       expect(b.icon, `${theme.id}: the shown tab's icon is in the text colour`).toBe(b.text);
       expect(b.weight, `${theme.id}: board tab at 500`).toBe("500");
-      expect(b.bg, `${theme.id}: board tab on the page`).toBe(b.page);
+      expect(b.bg, `${theme.id}: board tab on the --s3-fill-2 wash`).toBe(b.fill);
       expect(b.shadow, `${theme.id}: board tab with no outline`).toBe("none");
       await expect(tabOf(page, shown.id), theme.id).toHaveAttribute("data-shown", "false");
       boardPerTheme[theme.id] = b;

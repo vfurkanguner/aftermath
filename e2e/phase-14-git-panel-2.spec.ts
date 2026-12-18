@@ -339,8 +339,9 @@ esac
   await expect(row(page, "untracked", "x.txt")).toBeVisible({ timeout: UI_MS });
 });
 
-// UI v2 Pull requests: the sidebar's Pull requests opens every project's PRs (from `gh pr list`),
-// what they ask of the owner above the list; Merged reads the merged ones.
+// UI v2 Pull requests, UI v3 Git page: the sidebar footer's Git opens the Git page on its Pull
+// requests tab, the repository's PRs (from `gh pr list`), what they ask of the owner above the
+// list; Merged reads the merged ones.
 test("pull-requests-screen", async () => {
   test.setTimeout(120_000);
   const dir = mkdtempSync(join(tmpdir(), "aftermath-gh-"));
@@ -370,12 +371,9 @@ esac
   await expect(rows.first()).toHaveAttribute("data-number", "2");
   await expect(rows.first().getByTestId("pull-requests-review")).toHaveText("Approved");
   await expect(rows.nth(1).getByTestId("pull-requests-checks")).toHaveText("1 check failing");
-  // UI v2 audit detail pass (PullRequests.dc.html): the page is at most 880 wide, a row's status
-  // column 150, in every theme.
-  await expectCssInEveryTheme(page, [
-    [screen.locator(":scope > div").first(), "max-width", "880px"],
-    [rows.first().getByTestId("pull-requests-checks").locator(".."), "width", "150px"],
-  ]);
+  // UI v3 Git page (GitSlack.dc.html): the list runs the page's width, a row's status column 170,
+  // in every theme.
+  await expectCssInEveryTheme(page, [[rows.first().getByTestId("pull-requests-checks").locator(".."), "width", "170px"]]);
   await expect(rows.nth(1).getByTestId("pull-requests-review")).toHaveText("Needs your review");
   await expect(rows.nth(1)).toHaveAttribute("href", "https://github.com/o/r/pull/1");
   await expect(screen.getByTestId("pull-requests-summary")).toContainText("1 needs your review");
@@ -429,43 +427,11 @@ esac
   await expect(rows).toHaveCount(2);
   await expect(screen.getByTestId("pull-requests-filter-count")).toHaveText("1");
   await screenshot(page, "pull-requests-screen", "filter-sort");
-  // Kept per project: stored under "All projects"; the default is not stored.
+  // Kept per project (UI v3: the page is one repository's, picked in its header).
   const storedView = () => page.evaluate(() => JSON.parse(window.localStorage.getItem("aftermath.pullRequests.view") ?? "{}") as Record<string, unknown>);
-  expect(await storedView()).toEqual({ all: { sort: "oldest", filter: { review: [], checks: [], opener: "you" } } });
-  // The project's own scope starts from the default and keeps its own choice.
-  const projectPicker = screen.getByTestId("pull-requests-project");
-  await projectPicker.click();
-  const projectItem = page.getByTestId("pull-requests-project-item").first();
-  const projectId = await projectItem.getAttribute("data-project-id");
-  expect(projectId).toBeTruthy();
-  await projectItem.click();
-  await expect(sort).toContainText("Recently updated");
-  await expect(screen.getByTestId("pull-requests-filter-count")).toHaveCount(0);
-  await expect(rows).toHaveCount(2, { timeout: UI_MS });
-  await expect(rows.first()).toHaveAttribute("data-number", "2");
-  await sort.click();
-  await page.locator('[data-testid="pull-requests-sort-item"][data-value="newest"]').click();
-  await expect(rows.first()).toHaveAttribute("data-number", "1");
-  expect(await storedView()).toEqual({
-    all: { sort: "oldest", filter: { review: [], checks: [], opener: "you" } },
-    [projectId ?? ""]: { sort: "newest", filter: { review: [], checks: [], opener: "anyone" } },
-  });
-  // Back on All projects, its own choice is read back.
-  await projectPicker.click();
-  await page.getByRole("menuitemradio", { name: "All projects" }).click();
-  await expect(sort).toContainText("Oldest");
-  await expect(screen.getByTestId("pull-requests-filter-count")).toHaveText("1");
-  await expect(rows.first()).toHaveAttribute("data-number", "2");
-  // Put both back to the default: nothing stays stored.
-  await projectPicker.click();
-  await page.locator(`[data-testid="pull-requests-project-item"][data-project-id="${projectId}"]`).click();
-  await expect(sort).toContainText("Newest");
-  await sort.click();
-  await page.locator('[data-testid="pull-requests-sort-item"][data-value="updated"]').click();
-  await expect(sort).toContainText("Recently updated");
-  await projectPicker.click();
-  await page.getByRole("menuitemradio", { name: "All projects" }).click();
-  await expect(sort).toContainText("Oldest");
+  expect(await storedView()).toEqual({ [e.projectId]: { sort: "oldest", filter: { review: [], checks: [], opener: "you" } } });
+  await expect(page.getByTestId("git-repo")).toBeVisible();
+  // Put it back to the default: nothing stays stored.
   await sort.click();
   await page.locator('[data-testid="pull-requests-sort-item"][data-value="updated"]').click();
   await filter.click();
@@ -473,14 +439,21 @@ esac
   await page.keyboard.press("Escape");
   await expect(page.evaluate(() => window.localStorage.getItem("aftermath.pullRequests.view"))).resolves.toBe("{}");
 
+  // UI v3: everyone's pull requests by default; "Created by me" asks gh for the owner's own.
+  expect(readFileSync(seen, "utf8")).toContain("pr list --state open");
+  await screen.getByTestId("pull-requests-scope-mine").click();
+  await expect.poll(() => readFileSync(seen, "utf8"), { timeout: UI_MS }).toContain("pr list --author @me --state open");
+  await expect(rows).toHaveCount(2, { timeout: UI_MS });
+  await screen.getByTestId("pull-requests-scope-everyone").click();
+
   await screen.getByTestId("pull-requests-merged").click();
   await expect(screen.getByTestId("pull-requests-empty")).toBeVisible({ timeout: UI_MS });
   await expect(rows).toHaveCount(0);
-  expect(readFileSync(seen, "utf8")).toContain("pr list --author @me --state merged");
+  expect(readFileSync(seen, "utf8")).toContain("pr list --state merged");
   // `gh pr list --state closed` answers merged PRs too: Closed shows only the closed one.
   await screen.getByTestId("pull-requests-closed").click();
   await expect(rows).toHaveCount(1, { timeout: UI_MS });
   await expect(rows.first()).toHaveAttribute("data-number", "4");
   await expect(screen.locator('[data-testid="pull-requests-row"][data-number="3"]')).toHaveCount(0);
-  expect(readFileSync(seen, "utf8")).toContain("pr list --author @me --state closed");
+  expect(readFileSync(seen, "utf8")).toContain("pr list --state closed");
 });

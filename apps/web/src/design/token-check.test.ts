@@ -385,7 +385,7 @@ describe("token-check: no token is undefined in any theme (UI v2 polish)", () =>
 
     test(`${theme.id}: the UI v2 polish resolves and reads`, () => {
       const vars = themeVars(css, theme.id, theme.scheme);
-      for (const token of ["--selected-row", "--selected-row-edge", "--content-top-light", "--primary-lit-fill", "--primary-lit-shadow"]) {
+      for (const token of ["--selected-row", "--selected-row-edge", "--content-top-light", "--primary-lit", "--primary-lit-shadow"]) {
         expect(() => substitute(`var(${token})`, vars), token).not.toThrow();
       }
       // The selected row (ui.css `.sb-sel`): the signal at its start, over the sidebar: visible, yet quiet.
@@ -405,15 +405,13 @@ describe("token-check: no token is undefined in any theme (UI v2 polish)", () =>
       const top = parseColor(substitute("color-mix(in srgb, var(--text) 3%, var(--bg))", vars));
       expect(top, `${theme.id} top light`).not.toEqual(bg);
       expect(contrast(top, bg), `${theme.id} top light stays quiet`).toBeLessThan(1.2);
-      // The lit primary (ui.css `.btn-solid`): white on a dark scheme, near-black on a light one,
-      // lit from the top; its words read (4.5:1) on both ends of the gradient.
+      // The primary (UI v3 `.s3-btn-primary`): a flat inverse fill, the text behind the background
+      // colour (off-white on a dark scheme, near-black on a light one); its words read (4.5:1).
       const lit = resolveColor("--primary-lit", vars);
-      const end = resolveColor("--primary-lit-end", vars);
       const words = resolveColor("--primary-lit-foreground", vars);
-      if (theme.scheme === "dark") expect(lit).toEqual([255, 255, 255, 1]);
-      else expect(Math.max(end[0], end[1], end[2]), `${theme.id} near-black`).toBeLessThan(40);
-      expect(contrast(words, lit), `${theme.id} primary words (top)`).toBeGreaterThanOrEqual(4.5);
-      expect(contrast(words, end), `${theme.id} primary words (bottom)`).toBeGreaterThanOrEqual(4.5);
+      expect(lit, `${theme.id} primary is the text`).toEqual(resolveColor("--text", vars));
+      if (theme.scheme === "light") expect(Math.max(lit[0], lit[1], lit[2]), `${theme.id} near-black`).toBeLessThan(40);
+      expect(contrast(words, lit), `${theme.id} primary words`).toBeGreaterThanOrEqual(4.5);
       expect(contrast(lit, bg), `${theme.id} primary stands out`).toBeGreaterThanOrEqual(3);
     });
   }

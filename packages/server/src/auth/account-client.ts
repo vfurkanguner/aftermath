@@ -70,8 +70,12 @@ export const sharedBoardOf = (x: unknown, remote: string): SharedBoard[] => {
 
 const PERIODS = ["daily", "weekly", "monthly"] as const;
 
-/** The Worker routes `teamsRequest` may call: teams, their members and invites, the account's invites, sharing a board. */
-const TEAMS_PATH = /^\/cloud\/(boards|teams(\/[A-Za-z0-9_-]+(\/(members|invites)(\/[A-Za-z0-9_-]+(\/resend)?)?)?)?|invites\/[A-Za-z0-9_-]+\/(accept|decline))$/;
+/**
+ * The Worker routes `teamsRequest` may call: teams, their members and invites, the account's invites,
+ * sharing a board, and (P8c) a team's logo and invite link, and using an invite link.
+ */
+const TEAMS_PATH =
+  /^\/cloud\/(boards|teams(\/[A-Za-z0-9_-]+(\/(logo|invite-link)|\/(members|invites)(\/[A-Za-z0-9_-]+(\/resend)?)?)?)?|invites\/[A-Za-z0-9_-]+\/(accept|decline)|invites\/link\/l-[A-Za-z0-9_-]{8,64}\.[A-Za-z0-9_-]{16,64}(\/accept)?)$/;
 
 const teamOf = (owner: unknown): string | null => {
   const o = owner as Record<string, unknown> | null;

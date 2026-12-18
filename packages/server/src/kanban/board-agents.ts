@@ -1,5 +1,6 @@
 import {
   type AgentId,
+  BOARD_DEFAULT_ACCOUNT_KEY_PREFIX,
   BOARD_DEFAULT_AGENT_KEY_PREFIX,
   BOARD_REVIEW_AGENT_KEY_PREFIX,
   type BoardAgentSettings,
@@ -39,6 +40,8 @@ export const readBoardAgents = (projectId: string, registered: ReadonlyArray<Age
     return {
       defaultAgent: parseDefaultAgent(yield* text(BOARD_DEFAULT_AGENT_KEY_PREFIX, projectId), registered),
       reviewAgent: parseReviewAgent(yield* text(BOARD_REVIEW_AGENT_KEY_PREFIX, projectId)),
+      // UI v3 P8a: the board's default account, as stored (the caller resolves it per card).
+      defaultAccountId: (yield* text(BOARD_DEFAULT_ACCOUNT_KEY_PREFIX, projectId)) ?? null,
     } satisfies BoardAgentSettings;
   });
 
@@ -47,4 +50,17 @@ export const writeBoardAgents = (projectId: string, p: Partial<BoardAgentSetting
   Effect.gen(function* () {
     if (p.defaultAgent !== undefined) yield* Settings.set(projectKey(BOARD_DEFAULT_AGENT_KEY_PREFIX, projectId), p.defaultAgent);
     if (p.reviewAgent !== undefined) yield* Settings.set(projectKey(BOARD_REVIEW_AGENT_KEY_PREFIX, projectId), p.reviewAgent);
+    if (p.defaultAccountId === null) yield* Settings.remove(projectKey(BOARD_DEFAULT_ACCOUNT_KEY_PREFIX, projectId));
+    else if (p.defaultAccountId !== undefined) yield* Settings.set(projectKey(BOARD_DEFAULT_ACCOUNT_KEY_PREFIX, projectId), p.defaultAccountId);
   });
+
+/**
+ * UI v3 P8a: the account a new card of `agent` gets when it names none: the board's default when
+ * it is of that kind (`kindOf` says; undefined: unknown or removed), else none (the settings'
+ * default of the kind, by the caller).
+ */
+export const boardDefaultAccountFor = (
+  stored: string | null | undefined,
+  agent: AgentId,
+  kindOf: (accountId: string) => AgentId | undefined,
+): string | undefined => (stored === null || stored === undefined || kindOf(stored) !== agent ? undefined : stored);

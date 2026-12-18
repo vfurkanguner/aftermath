@@ -95,7 +95,7 @@ const LaneCell = memo(function LaneCell({
       data-column={column}
       data-drop-id={laneCellId(column, laneId)}
       data-drop-target={lineAt !== null ? "true" : undefined}
-      className="board-lane-cell flex min-h-12 flex-1 basis-0 flex-col gap-2 rounded-lg bg-sidebar p-2"
+      className="board-lane-cell flex min-h-12 flex-1 basis-0 flex-col gap-2 rounded-card bg-s3-fill p-2"
     >
       {ids.map((id) => (
         <Fragment key={id}>
@@ -121,7 +121,7 @@ function GoalLaneTitle({ projectId, goalId }: { projectId: string; goalId: strin
         type="button"
         data-testid="lane-open-goal"
         onClick={() => actions.openDrawer(goalId)}
-        className="flex h-7 min-w-0 items-center gap-2 rounded-md px-1.5 text-ui-sm font-medium text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
+        className="flex h-7 min-w-0 items-center gap-2 rounded-md px-1.5 text-ui-sm font-medium text-text outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50"
       >
         <Icon name="goal" size="sm" weight="fill" data-hue={goalHue(goalId)} className={cn("shrink-0", HUE_TEXT[goalHue(goalId)])} aria-hidden="true" />
         <span data-testid="lane-title" className="min-w-0 truncate">
@@ -188,7 +188,7 @@ const Lane = memo(function Lane({
           aria-controls={bodyId}
           aria-label={`${collapsed ? "Show" : "Hide"} the cards of “${name}”`}
           onClick={() => toggleLane(projectId, laneId)}
-          className="flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted outline-none hover:bg-s3-fill hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
         >
           <Icon name={collapsed ? "chevronRight" : "chevronDown"} size="sm" aria-hidden="true" />
         </button>
@@ -203,7 +203,7 @@ const Lane = memo(function Lane({
           data-testid="lane-count"
           data-shown={shown === count ? undefined : shown}
           title={shown === count ? undefined : `${shown} of ${count} match the filter`}
-          className="min-w-5 rounded-full bg-surface-2 px-1.5 text-center text-ui-xs text-text-muted tabular-nums">
+          className="text-ui-sm font-medium text-s3-muted tabular-nums">
           {columnCountText(shown, count)}
         </span>
       </header>
@@ -269,7 +269,7 @@ export function GoalLanes({ projectId }: { projectId: string }) {
   return (
     <div
       data-testid="board-lanes"
-      className="board-columns flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-4 pt-1 pb-4"
+      className="board-columns flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-4 pt-3.5 pb-4"
     >
       <LaneColumnHeads projectId={projectId} />
       {shownLanes.map(([laneId, lists]) => (

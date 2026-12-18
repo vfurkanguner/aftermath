@@ -42,9 +42,18 @@ export const projectProfileState = (projectId: string) =>
     const project = yield* Projects.get(projectId);
     const root = Option.isSome(project) ? project.value.path : null;
     const detected = root === null ? EMPTY_PROFILE : yield* detectProfile(root);
+    const pinned = root === null ? null : yield* Effect.promise(() => pinnedManagerView(root).catch(() => null));
+    return yield* profileStateFrom(projectId, root, detected, pinned);
+  });
+
+/**
+ * `projectProfileState` from a detection already made (UI v3 board setup keeps its scan): the
+ * owner's stored edit, else `detected`, and the defaults it gives. Needs the SQL client.
+ */
+export const profileStateFrom = (projectId: string, root: string | null, detected: ProjectProfile, pinned: PinnedManagerView | null) =>
+  Effect.gen(function* () {
     const stored = parseStoredProfile(yield* Settings.get(projectKey(PROJECT_PROFILE_KEY_PREFIX, projectId)));
     const profile = stored ?? detected;
     const exists = (rel: string) => root !== null && existsSync(join(root, rel));
-    const pinned = root === null ? null : yield* Effect.promise(() => pinnedManagerView(root).catch(() => null));
     return { profile, detected, edited: stored !== null, defaultChecks: defaultMergeChecks(profile, exists), pinned } satisfies ProjectProfileState;
   });

@@ -513,8 +513,9 @@ test("subchat-pinned-parent", async () => {
   const e = await setup();
   const { chat, childThread } = await makeChild(e);
   const other = await createThread(e.page, e.projectId, "other chat");
-  // The panel's chats in order: a pinned chat moves to Pinned (above Recents) with its card chats.
-  const tree = e.page.getByTestId("sidebar-list");
+  // The panel's chats in order: a pinned chat moves to Pinned (above the tabs since UI v3, outside
+  // the list) with its card chats.
+  const tree = e.page.getByTestId("sidebar");
   await expect(tree.locator(rowSel(other.id))).toHaveCount(1, { timeout: UI_MS });
   await openRowMenu(e, chat.id);
   await e.page.getByTestId("thread-menu-pin").click();

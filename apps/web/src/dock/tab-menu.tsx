@@ -102,7 +102,7 @@ const tabName = (p: DockPanelParams | null): string => {
     case "board":
       return "Board";
     case "scm":
-      return "Source Control";
+      return "Git";
     case "usage":
       return "Usage";
     case "scheduled":
@@ -112,7 +112,7 @@ const tabName = (p: DockPanelParams | null): string => {
     case "docs":
       return "Docs";
     case "prs":
-      return "Pull requests";
+      return "Git";
     case "skills":
       return "Skills";
     case "plugins":
@@ -446,10 +446,22 @@ function TabMenuItems({ panelId }: { panelId: string }) {
 
 /* ---- The group menu ---- */
 
-/** The group's menu, on its empty strip: New chat, Reopen closed tab, Close all. */
-export function GroupMenuContent({ groupId }: { groupId: string }) {
+/**
+ * The group's menu, on its empty strip and on the strip's "…" (Tab actions): New chat, Reopen
+ * closed tab, Close all. `onCloseAutoFocus` and `onInteractOutside` let the "…" take focus back
+ * unless a click elsewhere closed the menu.
+ */
+export function GroupMenuContent({
+  groupId,
+  onCloseAutoFocus,
+  onInteractOutside,
+}: {
+  groupId: string;
+  onCloseAutoFocus?: (e: Event) => void;
+  onInteractOutside?: () => void;
+}) {
   return (
-    <ContextMenuContent data-testid="group-menu" data-group-id={groupId}>
+    <ContextMenuContent data-testid="group-menu" data-group-id={groupId} onCloseAutoFocus={onCloseAutoFocus} onInteractOutside={onInteractOutside}>
       <GroupMenuItems groupId={groupId} />
     </ContextMenuContent>
   );

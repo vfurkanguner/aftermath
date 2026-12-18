@@ -123,14 +123,14 @@ test("status-ports-live", async () => {
       JSON.stringify(["-R", realpathSync(repo)]),
     );
 
-    // Every theme: the popover in the theme's popover and muted-text tokens.
+    // Every theme: the popover in the theme's menu surface (UI v3: popovers are opaque menus) and muted-text tokens.
     for (const theme of DS_THEMES) {
       await applyTheme(page, theme);
       await openPopover(page);
       const { bg, popover, address, muted } = await pop.evaluate((el, port) => {
         const probe = document.createElement("span");
         probe.style.color = "var(--text-muted)";
-        probe.style.backgroundColor = "var(--popover)";
+        probe.style.backgroundColor = "var(--menu-bg)";
         el.append(probe);
         const cs = getComputedStyle(probe);
         const out = { popover: cs.backgroundColor, muted: cs.color };

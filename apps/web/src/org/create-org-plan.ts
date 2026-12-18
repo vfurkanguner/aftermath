@@ -73,6 +73,8 @@ export interface CreateOrgPlan {
   readonly address: string;
   /** The domain whose sign-ins join as Members, or null when "Join by email domain" is off. */
   readonly joinDomain: string | null;
+  /** P8c: the uploaded logo (a checked raster data URL, `org-logo-file.ts`), or absent: its letter. */
+  readonly logo?: string;
   readonly invites: readonly ShareInvite[];
   /** The boards (project ids) that move into the organization; the rest stay local. */
   readonly boards: readonly string[];
@@ -82,9 +84,9 @@ export const finishCreateOrgPlan = (plan: CreateOrgPlan): CreateOrgPlan => ({ ..
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
-/** The done step's line: who is invited, then which boards to move. */
-export const doneSummary = (name: string, invites: number, boards: number): string => {
-  const people = invites === 0 ? "" : `${plural(invites, "person", "people")} to invite. `;
+/** The done step's line: who was invited, then which boards to move. */
+export const doneSummary = (name: string, invited: number, boards: number): string => {
+  const people = invited === 0 ? "" : `${plural(invited, "person", "people")} invited. `;
   const pick =
     boards === 0
       ? `There are no local boards to move. New boards start local; share one into ${name} from its board.`

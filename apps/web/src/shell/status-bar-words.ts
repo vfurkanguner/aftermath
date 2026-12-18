@@ -1,11 +1,17 @@
-import type { Machine, McpServersList } from "@aftermath/contracts";
+import type { Account, AccountKind, Machine, McpServersList, RateLimitStatus } from "@aftermath/contracts";
+import { LEFT_LOW_BELOW, windowView } from "@/usage/plan-math";
+import { chipAccounts, selectedAccountOf } from "@/usage/selected-account";
 
 /*
  * The status bar's words and counts. Every number is
  * read from a source the app already has; nothing here is stored.
  */
 
-export const USAGE_HINT = "Claude usage this 5-hour window";
+const KIND_NAME: Readonly<Record<AccountKind, string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", muse: "Muse" };
+
+/** The "Used" chip's tooltip: the chip reads the first agent's 5-hour window. */
+export const usageHint = (kind: AccountKind): string => `${KIND_NAME[kind]} usage this 5-hour window`;
+export const USAGE_HINT = usageHint("claude");
 export const REFRESH_HINT = "Refresh";
 export const KEEP_AWAKE_HINT = "Keep this Mac awake while agents run";
 export const SHORTCUTS_HINT = "Keyboard shortcuts";
@@ -42,3 +48,106 @@ export const busyMachines = (machines: ReadonlyArray<Pick<Machine, "state">>): n
 export const terminalsHint = (n: number): string => `Terminal sessions: ${n}`;
 export const mcpHint = (n: number): string => `MCP servers connected: ${n}`;
 export const machinesHint = (n: number): string => `Machines busy: ${n}`;
+
+/** The agents the "Used" chip and its popover speak for, in this order (Claude's first). */
+const USAGE_KINDS: ReadonlyArray<AccountKind> = ["claude", "codex", "antigravity"];
+
+const windowOf = (limits: ReadonlyArray<RateLimitStatus>, accountId: string, window: string): RateLimitStatus | undefined =>
+  limits.find((l) => l.accountId === accountId && l.window === window);
+
+/** One agent in the "Used" chip: its logo and its selected account's 5-hour share used (`87%`, `—`). */
+export interface UsageChipItem {
+  readonly kind: AccountKind;
+  readonly accountId: string;
+  readonly percent: string;
+}
+
+/**
+ * The "Used" chip (StatusBarSlack): the selected Claude account's 5-hour share (else the first
+ * agent's that has an account), then each other agent's selected account that has a 5-hour
+ * reading. Empty without any account.
+ */
+export const usageChipItems = (
+  accounts: ReadonlyArray<Account> | null,
+  limits: ReadonlyArray<RateLimitStatus>,
+  now: number,
+): UsageChipItem[] => {
+  const { primary, others } = chipAccounts(accounts);
+  if (primary === undefined) return [];
+  const item = (a: Account): { item: UsageChipItem; known: boolean } => {
+    const five = windowOf(limits, a.id, "five_hour");
+    const left = five === undefined ? null : windowView(five, now).left;
+    return { item: { kind: a.kind, accountId: a.id, percent: usedPercent(left) }, known: left !== null };
+  };
+  return [item(primary).item, ...others.map(item).filter((o) => o.known).map((o) => o.item)];
+};
+
+/** One window's meter in the usage popover. */
+export interface UsageMeter {
+  readonly window: string;
+  readonly label: string;
+  /** `resets in 1 h 12 m`, `resets Mon 09:00`; null without a reset time. */
+  readonly reset: string | null;
+  /** The share used, 0 to 100; null when not known (or its reset has passed). */
+  readonly used: number | null;
+  /** Nearly gone: under `LEFT_LOW_BELOW` left, drawn in the warning colour. */
+  readonly low: boolean;
+}
+
+/** One account in the usage popover: who it is and its 5-hour and weekly meters. */
+export interface UsageAccount {
+  readonly accountId: string;
+  readonly kind: AccountKind;
+  readonly name: string;
+  /** `Claude · Max · in use`. */
+  readonly detail: string;
+  readonly meters: ReadonlyArray<UsageMeter>;
+}
+
+const METER_WINDOWS = [
+  { window: "five_hour", label: "5-hour window" },
+  { window: "seven_day", label: "This week" },
+] as const;
+
+const capitalised = (s: string): string => (s === "" ? s : `${s[0]!.toUpperCase()}${s.slice(1)}`);
+
+/**
+ * The usage popover's accounts (StatusBarSlack `.sb-used-pop`): every Claude, Codex and
+ * Antigravity account with a 5-hour or weekly reading, the agents in the chip's order, each
+ * agent's selected account ("in use") first.
+ */
+export const usageAccounts = (
+  accounts: ReadonlyArray<Account> | null,
+  limits: ReadonlyArray<RateLimitStatus>,
+  now: number,
+): UsageAccount[] =>
+  USAGE_KINDS.flatMap((kind) => {
+    const selected = selectedAccountOf(accounts, kind);
+    const ofKind = (accounts ?? []).filter((a) => a.kind === kind);
+    const ordered = selected === undefined ? ofKind : [selected, ...ofKind.filter((a) => a.id !== selected.id)];
+    return ordered.flatMap((a) => {
+      const meters = METER_WINDOWS.flatMap(({ window, label }) => {
+        const limit = windowOf(limits, a.id, window);
+        if (limit === undefined) return [];
+        const view = windowView(limit, now);
+        return [{ window, label, reset: view.reset, used: view.left === null ? null : 100 - view.left, low: view.left !== null && view.left < LEFT_LOW_BELOW }];
+      });
+      if (meters.length === 0) return [];
+      const plan = a.identity?.plan ?? null;
+      const detail = [KIND_NAME[kind], plan === null ? null : capitalised(plan), a.id === selected?.id ? "in use" : null]
+        .filter((s): s is string => s !== null)
+        .join(" · ");
+      return [{ accountId: a.id, kind, name: a.name, detail, meters }];
+    });
+  });
+
+/** The newest reading the popover shows, for its "Updated … ago"; null without one. */
+export const usageUpdatedAt = (limits: ReadonlyArray<RateLimitStatus>, shown: ReadonlyArray<UsageAccount>): string | null => {
+  const ids = new Set(shown.map((a) => a.accountId));
+  let newest: string | null = null;
+  for (const l of limits) {
+    if (!ids.has(l.accountId) || (l.window !== "five_hour" && l.window !== "seven_day")) continue;
+    if (newest === null || Date.parse(l.observedAt) > Date.parse(newest)) newest = l.observedAt;
+  }
+  return newest;
+};

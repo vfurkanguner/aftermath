@@ -41,6 +41,9 @@ const ILLUSTRATION_HUE: Readonly<Record<string, string>> = {
   allDone: "green",
 };
 
+/** UI v3's neutral drawings (`neutral: true`): the theme's text and surfaces, no hue tint. */
+const NEUTRAL_ILLUSTRATIONS: ReadonlySet<string> = new Set(["emptyBoard"]);
+
 type Pair ={ readonly id: string; readonly fg: number[]; readonly bg: number[] };
 
 const contrast = (a: readonly number[], b: readonly number[]): number => {
@@ -118,6 +121,10 @@ test("ds-color-smoke", async ({ shared }) => {
     const tintOf = new Map(pairs.hues.map((p) => [p.id.slice("hue:".length), p.bg.join(",")]));
     expect(pairs.backdrops.map((b) => b.name), theme.id).toEqual([...DS_ILLUSTRATIONS]);
     for (const b of pairs.backdrops) {
+      if (NEUTRAL_ILLUSTRATIONS.has(b.name)) {
+        expect([...tintOf.values()], `${theme.id} ${b.name} backdrop is no hue's tint`).not.toContain(b.fill);
+        continue;
+      }
       expect(b.fill, `${theme.id} ${b.name} backdrop is the ${ILLUSTRATION_HUE[b.name]} tint`).toBe(tintOf.get(ILLUSTRATION_HUE[b.name]!));
     }
     backdrops[theme.id] = pairs.backdrops[0]!.fill;

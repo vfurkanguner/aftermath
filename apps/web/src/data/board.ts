@@ -13,6 +13,7 @@ import {
   type ProjectProfile,
   type BoardPresets,
   type BoardSettings,
+  type BoardProjectSettingField,
   type WatchdogLimits,
   type MoveResult,
   type RiskLevel,
@@ -116,6 +117,8 @@ export interface DropIndicator {
   readonly cardId: string;
   readonly column: BoardColumn;
   readonly index: number;
+  /** P7b custom columns: the board column (within `column`, the stage) it lands in; absent: the stage's first. */
+  readonly columnId?: string;
 }
 
 const EMPTY_IDS: readonly string[] = Object.freeze([]);
@@ -836,7 +839,8 @@ export const setDropIndicator = (projectId: string, next: DropIndicator | null):
       next !== null &&
       prev.cardId === next.cardId &&
       prev.column === next.column &&
-      prev.index === next.index)
+      prev.index === next.index &&
+      prev.columnId === next.columnId)
   ) {
     return;
   }
@@ -1029,6 +1033,8 @@ const serverIndex = (entry: Entry, cardId: string, toColumn: BoardColumn, toInde
 
 export interface MoveOptions {
   readonly confirmInterrupt?: boolean;
+  /** P7b custom columns: the board column to land in, one that counts as `toColumn`. */
+  readonly columnId?: string;
   /**
    * `CardBusy("running")`: called before the move's placement is dropped, with no toast, so the
    * caller can hold the lists and ask to confirm without the card jumping back first.
@@ -1067,6 +1073,7 @@ export const moveCard = async (
       toColumn,
       toIndex: sendIndex,
       ...(opts.confirmInterrupt === true ? { confirmInterrupt: true } : {}),
+      ...(opts.columnId !== undefined ? { columnId: opts.columnId } : {}),
     }),
   );
   const mine = entry.placements.get(cardId) === placement;
@@ -1438,20 +1445,29 @@ export const setBoardPresets = async (
   return r.ok ? { ok: true, presets: r.value } : { ok: false, error: actionErrorCopy(r.error) };
 };
 
-/** `GetBoardSettings` (across every project), or null when it could not be read. */
-export const getBoardSettings = async (): Promise<BoardSettings | null> => {
-  const r = await call((c) => c.GetBoardSettings({}));
+/** `GetBoardSettings` (with `projectId`: that board's values), or null when it could not be read. */
+export const getBoardSettings = async (projectId?: string): Promise<BoardSettings | null> => {
+  const r = await call((c) => c.GetBoardSettings(projectId === undefined ? {} : { projectId }));
   return r.ok ? r.value : null;
 };
 
 /** `SetBoardSettings` for the pipeline: "Run the pipeline automatically" and "Automatic rounds". */
-export const setPipelineSettings = async (patch: {
-  readonly autoPipeline?: boolean;
-  readonly updateFromMain?: boolean;
-  readonly autoRounds?: number;
-  readonly watchdog?: WatchdogLimits;
-}): Promise<{ readonly ok: true; readonly settings: BoardSettings } | { readonly ok: false; readonly error: string }> => {
-  const r = await call((c) => c.SetBoardSettings(patch));
+export const setPipelineSettings = async (
+  patch: {
+    readonly autoPipeline?: boolean;
+    readonly updateFromMain?: boolean;
+    readonly autoRounds?: number;
+    readonly watchdog?: WatchdogLimits;
+    /** P7a: with `projectId`, drop these board overrides first (the board follows the global values). */
+    readonly reset?: ReadonlyArray<BoardProjectSettingField>;
+  },
+  /** P7a: the board whose overrides these are; absent: the global values. */
+  projectId?: string,
+): Promise<{ readonly ok: true; readonly settings: BoardSettings } | { readonly ok: false; readonly error: string }> => {
+  const { reset, ...rest } = patch;
+  const r = await call((c) =>
+    c.SetBoardSettings(projectId === undefined ? rest : { ...rest, projectId, ...(reset === undefined ? {} : { reset: [...reset] }) }),
+  );
   return r.ok ? { ok: true, settings: r.value } : { ok: false, error: actionErrorCopy(r.error) };
 };
 

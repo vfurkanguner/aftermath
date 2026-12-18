@@ -8,6 +8,7 @@ import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmente
 import { Switch } from "@/components/ui/switch";
 import { Toolbar, ToolbarGroup, ToolbarOverflow } from "@/components/ui/toolbar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import { type BoardMeta, resumeAllPaused, retryBoard, setAutoPull } from "@/data/board";
 import { useProject } from "@/data/store";
 import {
@@ -17,9 +18,9 @@ import {
   changeMaxRunning,
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
-} from "./board-settings";
+} from "./settings/sheet";
 import { clearBoardDialogRequest, useBoardDialogRequest } from "./board-dialog-request";
-import { BoardPresence, useBoardSharing } from "./board-presence";
+import { BoardMembers, BoardPresence, useBoardSharing } from "./board-presence";
 import { BoardSources } from "./board-sources";
 import { TicketImportDialog } from "./import/ticket-import-dialog";
 import { type BoardView, openTicketImport, requestNewCard, requestNewGoal, setBoardFilter, setBoardView, useBoardFilter, useBoardView } from "./board-ui-store";
@@ -28,14 +29,13 @@ import { MergeQueueChip } from "./merge-column-tools";
 import { NeedsYouStrip } from "./needs-you-strip";
 
 /*
- * UI 7: the board's one toolbar row. Left: the project, how many agents run, and the filter.
- * (Narrow, under 48rem: icon-only buttons and tighter gaps, so the row fits a 760 px dock.)
- * Since UI v2 (Shared board, card 2) the name is followed by where the board lives: "Shared
- * board" with its people, or "Local board · only you".
- * Right: the view (Flat or Group by goal), Share, New card and New goal, Auto-pull, the merge queue chip
- * and `…` (the board's settings and the rarely used actions). Under it, the sources row (UI v2,
- * Shared board card 1: the Import (Jira / Linear) button, and on a shared board Everyone / Mine /
- * My agents), then, only when there is something to say: the goals strip, the stale-updates line and the slim "Needs you" banner.
+ * UI v3 (BoardCardsSlack): the board's two rows. The title row: "Board", the project and where it
+ * lives ("Local board · only you" / "Shared board"), the running meta and the filter; at the end
+ * the people of a shared board, Flat / By goal, Share, New card, New goal, Auto-pull, the merge
+ * queue chip and `…` (the board's settings and the rarely used actions). (Narrow, under 48rem:
+ * icon-only buttons and tighter gaps, so the row fits a 760 px dock.) Under it, the filter row
+ * (`board-sources`: Everyone / Mine / My agents on a shared board, Import, and at its end "N cards
+ * need you"); then, only when there is something to say, the goals strip and the stale-updates line.
  */
 
 const STALE_TEXT = "The board may be out of date: its live updates stopped.";
@@ -48,13 +48,15 @@ const AUTO_PULL_HINT =
   "On: Todo cards start by themselves, in order, when a slot is free and their dependencies are in.";
 export const AUTO_PULL_UNREAD_COPY = "Couldn't read auto-pull.";
 const FILTER_LABEL = "Filter cards";
+const FILTER_PLACEHOLDER = "Filter";
 const NEW_CARD = "New card";
+const BOARD_TITLE = "Board";
 const SHARE = "Share";
 const NEW_GOAL = "New goal";
 const VIEW_LABEL = "Board view";
 const VIEWS: ReadonlyArray<{ readonly value: BoardView; readonly label: string; readonly icon: IconName }> = [
   { value: "flat", label: "Flat", icon: "board" },
-  { value: "goals", label: "Group by goal", icon: "goal" },
+  { value: "goals", label: "By goal", icon: "goal" },
 ];
 
 /** Goals 2: Flat (the columns, the default) or Group by goal (a swimlane per goal); kept per project. */
@@ -67,11 +69,20 @@ function ViewToggle({ projectId }: { projectId: string }) {
       aria-label={VIEW_LABEL}
       value={view}
       onValueChange={(v) => setBoardView(projectId, v === "goals" ? "goals" : "flat")}
-      className="h-7 shrink-0"
+      className="h-7.5 shrink-0 bg-s3-fill"
     >
       {VIEWS.map((v) => (
-        <SegmentedControlItem key={v.value} value={v.value} data-testid="board-view" data-view={v.value} aria-label={v.label} title={v.label} className="h-6 px-2 text-ui-sm @max-5xl:px-1.5">
-          <Icon name={v.icon} size="sm" weight={view === v.value ? "fill" : "regular"} aria-hidden="true" />
+        <SegmentedControlItem
+          key={v.value}
+          value={v.value}
+          data-testid="board-view"
+          data-view={v.value}
+          aria-label={v.label}
+          title={v.label}
+          className="h-6.5 rounded-md px-2.5 text-ui-sm font-medium @max-5xl:px-1.5"
+        >
+          {/* The words; a narrow row keeps the icon only (UI audit: overflow-clipped). */}
+          <Icon name={v.icon} size="sm" weight={view === v.value ? "fill" : "regular"} aria-hidden="true" className="hidden @max-5xl:inline" />
           <span className="@max-5xl:sr-only">{v.label}</span>
         </SegmentedControlItem>
       ))}
@@ -174,19 +185,25 @@ function BoardFilter({ projectId }: { projectId: string }) {
     [projectId, query],
   );
   return (
-    <InputGroup className="h-7 w-44 min-w-24 shrink rounded-md shadow-none @max-3xl:w-24">
-      <InputGroupAddon className="pl-2">
-        <Icon name="search" size="sm" aria-hidden="true" />
+    <InputGroup
+      className={cn(
+        // UI v3 (`.s3-quiet`): a quiet "Filter" that takes a soft wash on hover and while typed in.
+        "h-7 w-32 min-w-20 shrink rounded-md border-0 bg-transparent shadow-none hover:bg-s3-fill has-[input:focus]:bg-s3-fill @max-3xl:w-24",
+        query !== "" && "bg-s3-fill",
+      )}
+    >
+      <InputGroupAddon className="pl-2 text-s3-muted">
+        <Icon name="filter" size="sm" aria-hidden="true" />
       </InputGroupAddon>
       <InputGroupInput
         data-testid="board-filter"
         type="search"
         aria-label={FILTER_LABEL}
-        placeholder={FILTER_LABEL}
+        placeholder={FILTER_PLACEHOLDER}
         value={query}
         onChange={(e) => setBoardFilter(projectId, e.target.value)}
         onKeyDown={onKeyDown}
-        className="h-7 px-1 text-ui-sm [&::-webkit-search-cancel-button]:hidden"
+        className="h-7 px-1 text-ui-sm placeholder:text-s3-muted [&::-webkit-search-cancel-button]:hidden"
       />
       {query !== "" ? (
         <InputGroupAddon align="inline-end" className="pr-1">
@@ -333,19 +350,30 @@ export function BoardToolbar({
   }, [meta.needsApproval, meta.firstNeedsApproval, onReveal]);
   return (
     <header data-testid="board-toolbar" className="@container shrink-0">
-      <Toolbar aria-label="Board" className="h-12 gap-3 px-4">
-        <ToolbarGroup className="gap-3 @max-3xl:gap-2">
-          <h2 data-testid="board-title" className="min-w-0 truncate text-ui-md font-medium text-text">
-            {project?.name ?? "Board"}
+      {/* UI v3 (BoardCardsSlack `.s3-head`): "Board", the project and where it lives, then the
+          actions. 48 px with its hairline (the one-row specs hold it to 49). */}
+      <Toolbar aria-label="Board" className="h-12 gap-3 border-b border-sidebar-line pr-3.5 pl-5 @max-3xl:pl-4">
+        <ToolbarGroup className="gap-2.5 @max-3xl:gap-2">
+          <h2 data-testid="board-title" className="flex shrink-0 items-center gap-1.5 text-ui-dialog font-bold text-text">
+            <Icon name="board" className="text-s3-muted" aria-hidden="true" />
+            {BOARD_TITLE}
           </h2>
-          <BoardPresence sharing={sharing} />
+          {/* The project, then where the board lives: the project's name gives way first. */}
+          <span className="flex min-w-0 items-center gap-1.5 text-ui-base text-s3-muted">
+            <Icon name="folder" size="sm" className="shrink-0" aria-hidden="true" />
+            <span data-testid="board-project" title={project?.name} className="min-w-0 truncate">
+              {project?.name ?? ""}
+            </span>
+            <span aria-hidden="true">·</span>
+            <BoardPresence sharing={sharing} />
+          </span>
           {/* Below a 1280 px row (1440 px windows since the sidebar rail) the meta goes to assistive
               tech only, so the row's controls still fit in one line (UI audit: overflow-clipped).
               Above it, a row still short of room truncates it (its title says it whole). */}
           <span
             data-testid="board-running"
             title="Agents running now, of the most allowed at once"
-            className="min-w-0 truncate font-mono text-ui-xs text-text-muted tabular-nums @max-7xl:sr-only"
+            className="min-w-0 truncate font-mono text-ui-xs text-s3-muted tabular-nums @max-7xl:sr-only"
           >
             {`Running ${meta.runningAll} of ${meta.maxRunning}`}
           </span>
@@ -355,7 +383,7 @@ export function BoardToolbar({
               data-testid="board-needs-approval"
               data-count={meta.needsApproval}
               onClick={() => onReveal(meta.firstNeedsApproval as string, true)}
-              className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-ui-sm text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
+              className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-ui-sm text-text outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50"
             >
               <RunLamp state="needs-you" aria-hidden="true" />
               {/* Under a 48rem row the count stays; the words go to assistive tech. */}
@@ -371,6 +399,7 @@ export function BoardToolbar({
             and the running meta truncate), not by pushing the actions past the row's end. */}
         <ToolbarGroup align="end" className="shrink-0 gap-2 @max-3xl:gap-1">
           <ResumeAllPaused projectId={projectId} meta={meta} />
+          <BoardMembers sharing={sharing} />
           <ViewToggle projectId={projectId} />
           <Button
             type="button"
@@ -378,7 +407,7 @@ export function BoardToolbar({
             size="xs"
             data-testid="board-share"
             onClick={() => openDialog("share")}
-            className="h-7 px-2.5 @max-4xl:px-1.5"
+            className="h-7 gap-1.5 px-3 text-ui-sm font-semibold @max-4xl:px-1.5"
           >
             <Icon name="accounts" aria-hidden="true" />
             <span className="@max-4xl:sr-only">{SHARE}</span>
@@ -389,28 +418,47 @@ export function BoardToolbar({
             size="xs"
             data-testid="board-new-card"
             onClick={() => requestNewCard(projectId, "backlog")}
-            className="h-7 px-2.5 @max-4xl:px-1.5"
+            className="h-7 gap-1.5 px-3 text-ui-sm font-semibold @max-4xl:px-1.5"
           >
             <Icon name="add" aria-hidden="true" />
             <span className="@max-4xl:sr-only">{NEW_CARD}</span>
           </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            data-testid="board-new-goal"
-            onClick={() => requestNewGoal(projectId)}
-            className="h-7 px-2.5 @max-4xl:px-1.5"
-          >
-            <Icon name="goal" aria-hidden="true" />
-            <span className="@max-4xl:sr-only">{NEW_GOAL}</span>
-          </Button>
+          {/* Not in the design's row: a quiet icon beside New card (the goals specs press it). */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="quiet"
+                size="icon-compact"
+                data-testid="board-new-goal"
+                aria-label={NEW_GOAL}
+                onClick={() => requestNewGoal(projectId)}
+                className="size-7"
+              >
+                <Icon name="goal" aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{NEW_GOAL}</TooltipContent>
+          </Tooltip>
           <AutoPullToggle projectId={projectId} meta={meta} />
           <MergeQueueChip projectId={projectId} />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            data-testid="board-settings-open"
+            aria-label="Board settings"
+            title="Board settings"
+            onClick={() => openDialog("settings")}
+            className="size-7"
+          >
+            <Icon name="settings" aria-hidden="true" />
+          </Button>
           <BoardMenu projectId={projectId} maxRunning={meta.maxRunning} onOpenDialog={openDialog} />
         </ToolbarGroup>
       </Toolbar>
-      <BoardSources projectId={projectId} sharing={sharing} />
+      {/* The filter row (`.s3-bookmarks`): whose cards and Import, then "N cards need you". */}
+      <BoardSources projectId={projectId} sharing={sharing} end={<NeedsYouStrip projectId={projectId} cardIds={meta.needsYou} />} />
       <TicketImportDialog projectId={projectId} />
       <BoardSettingsDialogs projectId={projectId} signals={signals} />
       <GoalsStrip projectId={projectId} />
@@ -418,7 +466,7 @@ export function BoardToolbar({
         <div
           data-testid="board-stale"
           role="status"
-          className="mx-4 mb-2 flex h-8 items-center gap-2 rounded-md border border-border bg-surface-2 px-3 text-ui-sm text-text-muted"
+          className="mx-4 mt-2 flex h-8 items-center gap-2 rounded-lg bg-s3-fill px-3 text-ui-sm text-s3-muted"
         >
           <span>{STALE_TEXT}</span>
           <Button type="button" variant="secondary" size="xs" data-testid="board-stale-retry" onClick={() => retryBoard(projectId)} className="ml-auto">
@@ -426,7 +474,6 @@ export function BoardToolbar({
           </Button>
         </div>
       ) : null}
-      <NeedsYouStrip projectId={projectId} cardIds={meta.needsYou} />
     </header>
   );
 }

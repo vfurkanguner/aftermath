@@ -166,6 +166,13 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       // The sidebar's pin and delete are the owner's: a remote non-owner may do neither.
       SetThreadPinned: ({ threadId, pinned }) =>
         ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setPinned(threadId, pinned)), dbBoundary("SetThreadPinned")),
+      // UI v3 P8d (chat details): the owner's, like pins.
+      SetThreadArchived: ({ threadId, archived }) =>
+        ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setArchived(threadId, archived)), dbBoundary("SetThreadArchived")),
+      MoveThreadToProject: ({ threadId, projectId }) =>
+        ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.moveToProject(threadId, projectId)), dbBoundary("MoveThreadToProject")),
+      SetThreadPinnedFiles: ({ threadId, paths }) =>
+        ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setPinnedFiles(threadId, paths)), dbBoundary("SetThreadPinnedFiles")),
       // A root chat's cards (and their card and review chats) follow it to the new account; a card
       // chat's move moves its card (and the card's other chats) with it.
       SetThreadAccount: ({ threadId, accountId }) =>

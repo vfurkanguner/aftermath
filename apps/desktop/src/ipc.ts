@@ -34,6 +34,21 @@ export const MENU_COMMAND_CHANNEL = "aftermath:menu-command";
 export const MENU_COMMANDS = ["reopen-closed-tab"] as const;
 export type MenuCommand = (typeof MENU_COMMANDS)[number];
 
+/*
+ * `aftermath://` links (UI v3 P8e, `app-link.ts`). The main parses every link; the page never sees a
+ * URL. Main → renderer, no payload: a link is waiting. Renderer → main, invoke, no payload: take it
+ * (the newest; `null` when none). The page takes one on start too, so a cold launch's link waits for it.
+ * This Mac's own window only.
+ */
+export const APP_LINK_READY_CHANNEL = "aftermath:app-link-ready";
+export const APP_LINK_TAKE_CHANNEL = "aftermath:app-link-take";
+
+/** What the page learns of a link: an invite link's token (its shape checked), or that one came. */
+export type AppLinkEvent =
+  | { readonly kind: "join"; readonly token: string }
+  | { readonly kind: "invalid-join" }
+  | { readonly kind: "unsupported" };
+
 /** Synchronous preload → main query: whether the window can be seen right now (the same value). */
 export const WINDOW_SHOWN_QUERY_CHANNEL = "aftermath:window-shown-query";
 
@@ -100,6 +115,19 @@ export const DICTATION_CANCEL_CHANNEL = "aftermath:dictation-cancel";
 
 /** Main → renderer: a `DictationEvent` for the dictation this window started. */
 export const DICTATION_EVENT_CHANNEL = "aftermath:dictation-event";
+
+/**
+ * Voice mode (UI v3 P8d): the agent's reply read aloud by macOS's own speech (`say`). Renderer →
+ * main, invoke: `{ id, text }` (a fresh id per utterance; it replaces any this window speaks).
+ * Resolves to a `SpeechOutResult` when the speech ends, is stopped, or cannot run.
+ */
+export const SPEECH_OUT_SPEAK_CHANNEL = "aftermath:speech-out-speak";
+/** Renderer → main, send: no payload. Stops what this window speaks; its `speak` resolves `completed: false`. */
+export const SPEECH_OUT_STOP_CHANNEL = "aftermath:speech-out-stop";
+
+export type SpeechOutResult =
+  | { readonly ok: true; readonly completed: boolean }
+  | { readonly ok: false; readonly reason: "unsupported-os" | "invalid" | "failed" };
 
 /** Why dictation cannot start; the renderer words each one. */
 export type DictationUnavailable =

@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
-import { deriveProjectKey, Project } from "@aftermath/contracts";
+import { deriveProjectKey, isBoardIcon, Project } from "@aftermath/contracts";
 import { cardWorktreesDir } from "../git/worktree-location.js";
 import { realpathOrSelf } from "../sandbox/policy.js";
 
@@ -35,10 +35,28 @@ const keys = Effect.gen(function* () {
   return new Map(rows.flatMap((r) => (r.k === null ? [] : [[r.id, r.k] as const])));
 }).pipe(Effect.orElseSucceed(() => new Map<string, string>()));
 
-const withKey = (p: Project, all: ReadonlyMap<string, string>): Project => {
+/*
+ * UI v3 P8a (0088): each project's archive time and icon, read apart from its row (as the keys) so a
+ * database before 0088 still reads its projects.
+ */
+type Extras = { readonly archivedAt: string | null; readonly icon: string | null };
+const extras = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly id: string; readonly a: string | null; readonly i: string | null }>`
+    SELECT id, archived_at AS a, icon AS i FROM projects`;
+  return new Map(rows.map((r) => [r.id, { archivedAt: r.a, icon: r.i } satisfies Extras] as const));
+}).pipe(Effect.orElseSucceed(() => new Map<string, Extras>()));
+
+const withKey = (p: Project, all: ReadonlyMap<string, string>, more: ReadonlyMap<string, Extras> = new Map()): Project => {
   const key = all.get(p.id);
+  const extra = more.get(p.id);
   // AFT-584: where its worktrees are made (outside the project folder).
-  const located: Project = { ...p, worktreesDir: cardWorktreesDir(realpathOrSelf(p.path)) };
+  const located: Project = {
+    ...p,
+    worktreesDir: cardWorktreesDir(realpathOrSelf(p.path)),
+    ...(extra?.archivedAt === null || extra?.archivedAt === undefined ? {} : { archivedAt: extra.archivedAt }),
+    ...(extra?.icon === null || extra?.icon === undefined || !isBoardIcon(extra.icon) ? {} : { icon: extra.icon }),
+  };
   return key === undefined ? located : { ...located, cardKey: key };
 };
 
@@ -60,19 +78,60 @@ export const insertOrGet = (p: { readonly name: string; readonly path: string })
       ON CONFLICT(path) DO NOTHING`;
     const row = yield* Effect.fromOption(yield* byPath(p.path));
     yield* ensureKey(row, yield* keys);
-    return withKey(row, yield* keys);
+    return withKey(row, yield* keys, yield* extras);
   }).pipe(Effect.orDie);
 
 export const list = () =>
   Effect.gen(function* () {
     const rows = yield* all(undefined);
     const k = yield* keys;
-    return rows.map((r) => withKey(r, k));
+    const more = yield* extras;
+    return rows.map((r) => withKey(r, k, more));
   }).pipe(Effect.orDie);
 
 export const get = (id: string) =>
   Effect.gen(function* () {
     const row = yield* byId(id);
     if (Option.isNone(row)) return row;
-    return Option.some(withKey(row.value, yield* keys));
+    return Option.some(withKey(row.value, yield* keys, yield* extras));
+  }).pipe(Effect.orDie);
+
+/** UI v3 P8a: archives (now) or restores the project's board. */
+export const setArchived = (id: string, archived: boolean) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    archived
+      ? sql`UPDATE projects SET archived_at = COALESCE(archived_at, ${new Date().toISOString()}) WHERE id = ${id}`
+      : sql`UPDATE projects SET archived_at = NULL WHERE id = ${id}`,
+  ).pipe(Effect.asVoid, Effect.orDie);
+
+/** UI v3 P8a: the board's icon (null: none). */
+export const setIcon = (id: string, icon: string | null) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) => sql`UPDATE projects SET icon = ${icon} WHERE id = ${id}`).pipe(Effect.asVoid, Effect.orDie);
+
+/** UI v3 P8a: the archived projects' ids (the dispatcher pulls none of their cards). */
+export const archivedIds = Effect.map(extras, (m) => new Set([...m].flatMap(([id, e]) => (e.archivedAt === null ? [] : [id]))));
+
+/** UI v3 P8a: the project at `path` (a realpath), if any. */
+export const getByPath = (path: string) =>
+  Effect.gen(function* () {
+    const row = yield* byPath(path);
+    if (Option.isNone(row)) return row;
+    return Option.some(withKey(row.value, yield* keys, yield* extras));
+  }).pipe(Effect.orDie);
+
+/**
+ * UI v3 P8a: a new project at `path` (none may be there: the caller checked) named `name`, with
+ * `cardKey` when no other project holds it (else derived from the name). Returns it.
+ */
+export const insertNew = (p: { readonly name: string; readonly path: string; readonly cardKey: string | null; readonly icon: string | null }) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const id = crypto.randomUUID();
+    const taken = [...(yield* keys).values()];
+    yield* sql`INSERT INTO projects (id, name, path, created_at) VALUES (${id}, ${p.name}, ${p.path}, ${new Date().toISOString()})`;
+    const key = deriveProjectKey(p.cardKey ?? p.name, taken);
+    yield* sql`UPDATE projects SET card_key = ${key} WHERE id = ${id} AND card_key IS NULL`.pipe(Effect.ignore);
+    if (p.icon !== null) yield* sql`UPDATE projects SET icon = ${p.icon} WHERE id = ${id}`.pipe(Effect.ignore);
+    const row = yield* Effect.fromOption(yield* byId(id));
+    return withKey(row, yield* keys, yield* extras);
   }).pipe(Effect.orDie);

@@ -295,6 +295,33 @@ export const byAccount = (start: number, end: number) =>
       .sort(byCostThenTokens((r) => r.name || r.accountId));
   }).pipe(Effect.orDie);
 
+/**
+ * P8c: the models each account's turns used in the range (account × model), for the account cards.
+ * Like `byAccount` it is never filtered, and it reads each account through the covering
+ * `usage_models_account_at` index (pinned the same way). A turn's id comes from its own row, so a
+ * turn counts once per model it used. Unknown agents are left out, as in `byModel`.
+ */
+export const byAccountModel = (start: number, end: number) =>
+  Effect.gen(function* () {
+    const rows = yield* query(
+      `SELECT a.id AS accountId, u.agent AS agent, u.model AS model, ${totalsColumns("", "1", "t.turn_id")}
+      FROM accounts a CROSS JOIN usage_models u INDEXED BY usage_models_account_at
+        ON u.account_id = a.id AND u.at_ms >= ? AND u.at_ms < ?
+      JOIN usage_turns t ON t.thread_id = u.thread_id AND t.seq = u.seq
+      GROUP BY a.id, u.agent, u.model`,
+      [start, end],
+    );
+    const out = new Map<string, Array<{ agent: AgentIdType; model: string; totals: UsageTotals }>>();
+    for (const row of rows) {
+      const agent = decodeAgent(row.agent);
+      if (Option.isNone(agent)) continue;
+      const id = String(row.accountId);
+      out.set(id, [...(out.get(id) ?? []), { agent: agent.value, model: String(row.model), totals: readTotals(row) }]);
+    }
+    for (const list of out.values()) list.sort(byCostThenTokens((r) => r.model));
+    return out;
+  }).pipe(Effect.orDie);
+
 const decodeSnapshot = Schema.decodeUnknownOption(Schema.fromJsonString(UsageSnapshot));
 
 /** The latest snapshot stored for `sessionId` on this thread; null when none or undecodable. */
@@ -456,15 +483,21 @@ export const summaryRows = (
 ) =>
   Effect.gen(function* () {
     const [start, end] = rangeBounds(w, range);
-    return yield* Effect.all({
+    const rows = yield* Effect.all({
       tiles: tiles(w, accountId),
       daily: daily(w, accountId),
       byProject: byProject(start, end, accountId),
       byModel: byModel(start, end, accountId),
       topThreads: topThreads(start, end, topLimit, accountId, scope),
       byAccount: byAccount(start, end),
+      accountModels: byAccountModel(start, end),
       rateLimits: rateLimits(accountId),
     });
+    const { accountModels, ...rest } = rows;
+    return {
+      ...rest,
+      byAccount: rest.byAccount.map((a) => ({ ...a, models: accountModels.get(a.accountId) ?? [] })),
+    };
   }) satisfies Effect.Effect<
     Omit<UsageSummary, "timeZone" | "endDay" | "range" | "queryMs" | "computing">,
     never,

@@ -13,7 +13,7 @@ import { DetailList, DetailRow } from "./card-drawer/detail-row";
 import { DrawerMoreMenu, DrawerNotices, DrawerPrimaryAction, type DrawerActionHandlers } from "./card-drawer/drawer-actions";
 import { DrawerHeader, DrawerLastError } from "./card-drawer/drawer-header";
 import { TicketLink } from "./card-drawer/ticket-link";
-import { DrawerSection } from "./card-drawer/drawer-section";
+import { DRAWER_FRAME, DrawerSection } from "./card-drawer/drawer-section";
 import {
   DRAWER_TAB_LABEL,
   DRAWER_TABS,
@@ -91,12 +91,6 @@ const MERGE_TEXT: Readonly<Partial<Record<StatusTone, string>>> = {
   warning: "text-status-warning",
 };
 
-/** A tab's count chip by tone: failed tests are danger; a review's findings warn only with changes. */
-const COUNT_TONE_CLASS: Readonly<Partial<Record<StatusTone, string>>> = {
-  danger: "bg-status-danger-bg text-status-danger",
-  warning: "bg-status-warning-bg text-status-warning",
-  neutral: "bg-status-neutral-bg text-status-neutral",
-};
 
 /** While a run is going, the header's "running 12 m" is re-read every half minute. */
 const TICK_MS = 30_000;
@@ -193,7 +187,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
       aria-modal="false"
       aria-label="Card details"
       onKeyDown={d.onKeyDown}
-      className="absolute inset-y-0 right-0 z-20 flex w-155 max-w-full flex-col border-l border-border bg-surface shadow-lg"
+      className={DRAWER_FRAME}
     >
       <DrawerHeader
         title={d.title}
@@ -232,8 +226,8 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
         onValueChange={(v) => setPicked(v as DrawerTab)}
         className="flex min-h-0 flex-1 flex-col gap-0"
       >
-        <div className="shrink-0 px-6">
-          <TabsList variant="underline" aria-label={COPY.tabs} className="outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+        <div className="mt-1.5 shrink-0 border-b border-sidebar-line px-6">
+          <TabsList variant="underline" aria-label={COPY.tabs} className="h-10 border-b-0 outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
             {DRAWER_TABS.map((t) => {
               const count = t === "review" ? findings : t === "tests" ? failed : t === "comments" ? comments.length : 0;
               const tone = t === "tests" ? "danger" : t === "comments" ? "neutral" : reviewTone;
@@ -244,7 +238,7 @@ export function CardDrawer({ projectId, cardId, onClose }: CardDrawerProps) {
                     <span
                       data-testid="drawer-tab-count"
                       data-tone={tone}
-                      className={cn("inline-flex h-4.5 items-center rounded-full px-1.5 font-mono text-ui-xs tabular-nums", COUNT_TONE_CLASS[tone])}
+                      className="text-ui-sm font-normal text-text-muted tabular-nums"
                     >
                       {count}
                     </span>

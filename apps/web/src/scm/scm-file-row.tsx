@@ -122,6 +122,8 @@ export function ScmGroupSection({
     <Section
       data-testid={`scm-group-${group.id}`}
       title={group.title}
+      // Straight under the Git page's h1 (axe heading-order).
+      level={2}
       icon={<TintedIcon name={look.icon} hue={look.hue} size="sm" />}
       description={`${group.rows.length} ${plural}`}
       actions={

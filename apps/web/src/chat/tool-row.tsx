@@ -56,8 +56,15 @@ export function ToolRow({ part, grouped = false }: { part: ToolPart; grouped?: b
   const description = command === undefined ? undefined : stringField(part, "description");
   return (
     <div data-testid="tool-row" data-state={state}>
-      <Tool open={open} onOpenChange={onOpenChange} grouped={grouped}>
+      {/* UI v3 (ChatSlack `.s3-tool`): a compact 32 px row on the sidebar hairline, no fill. */}
+      <Tool
+        open={open}
+        onOpenChange={onOpenChange}
+        grouped={grouped}
+        className={grouped ? "bg-transparent" : "mb-1 border-sidebar-line bg-transparent"}
+      >
         <ToolHeader
+          className="min-h-8 gap-2.5 py-1.5 hover:bg-s3-fill focus-visible:bg-s3-fill"
           type={`tool-${part.name}`}
           title={command ?? toolSummary(part.name, part.input, state !== "running")}
           prompt={command !== undefined}
@@ -100,7 +107,7 @@ export function CommandGroup({ parts }: { parts: ToolPart[] }) {
           className="transition-transform duration-[var(--motion-fast)] group-data-[state=open]/commands:rotate-90"
         />
       </CollapsibleTrigger>
-      <CollapsibleContent className="divide-y divide-border overflow-hidden rounded-md border border-border">
+      <CollapsibleContent className="divide-y divide-sidebar-line overflow-hidden rounded-md border border-sidebar-line">
         {parts.map((p) => (
           <ToolRow key={p.toolCallId} part={p} grouped />
         ))}
@@ -150,11 +157,11 @@ export function SubagentGroup({
       onOpenChange={onOpenChange}
       data-testid="subagent-group"
       data-run-state={state}
-      className="group/subagent not-prose mb-2 w-full overflow-hidden rounded-lg border border-border bg-surface/50"
+      className="group/subagent not-prose mb-2 w-full overflow-hidden rounded-lg border border-sidebar-line"
     >
       <CollapsibleTrigger
         data-testid="subagent-toggle"
-        className="flex w-full min-w-0 items-center gap-2 px-3 py-2 text-left text-[13px] outline-none hover:bg-surface focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-2 text-left text-[13px] outline-none hover:bg-s3-fill focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
       >
         <StepMark name="agent" tone={STEP_STATE_TONE[state]} size="xs" pulse={state === "running"} />
         <span data-testid="subagent-title" className="min-w-0 truncate text-text" title={description}>
@@ -184,7 +191,7 @@ export function SubagentGroup({
           className="shrink-0 text-text-muted transition-transform duration-[var(--motion-fast)] group-data-[state=open]/subagent:rotate-90"
         />
       </CollapsibleTrigger>
-      <CollapsibleContent className="flex flex-col gap-3 border-t border-border px-3 py-3">
+      <CollapsibleContent className="flex flex-col gap-3 border-t border-sidebar-line px-3 py-3">
         {prompt === undefined ? null : (
           <details data-testid="subagent-prompt" className="text-xs text-text-muted">
             <summary className="cursor-pointer select-none outline-none hover:text-text">Instructions</summary>

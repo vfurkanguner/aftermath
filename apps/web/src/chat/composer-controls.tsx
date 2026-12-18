@@ -21,23 +21,17 @@ import { useWorkspace } from "@/data/store";
 import { cn } from "@/lib/utils";
 
 /*
- * The unified composer's controls row (UI v2): under the
- * message box, small ghost chips: the project (a draft only), the account, the agent and model
- * pill, the machine chip on a root chat (where it runs, `machine-picker.tsx`), then Worktree (a
- * draft only) and the permission mode on the right.
- * Every chip has one style: 26 px tall, the 12 px text role, the medium radius.
+ * The composer's controls (UI v3, ComposerSlack.dc.html): inside the message box's bottom row,
+ * soft chips: the account, the project (a draft only), the mode with the agent and model, the
+ * machine chip on a root chat (where it runs, `machine-picker.tsx`), then Worktree (a draft only).
+ * Every chip has one style (`.s3-chip`): 28 px tall, the 12 px text role, 8 px round, a soft fill.
  */
 
 /** A chip of the controls row (a ghost `Button`, or a `SelectTrigger` drawn the same). */
 export const CHIP_CLASS =
-  "h-6.5 gap-1.5 rounded-md border-0 bg-transparent px-2 text-ui-sm font-normal text-text shadow-none hover:bg-surface-2 dark:bg-transparent dark:hover:bg-surface-2";
+  "h-7 gap-1.5 rounded-md border-0 bg-s3-fill px-2.5 text-ui-sm font-normal text-text shadow-none hover:bg-s3-fill-2 dark:bg-s3-fill dark:hover:bg-s3-fill-2";
 /** A chip whose choice is off or at rest (Worktree off, the permission mode): muted until hovered. */
 export const CHIP_QUIET_CLASS = "text-text-muted hover:text-text";
-
-/** The hairline between the project chip and the rest. */
-export function ChipDivider() {
-  return <span aria-hidden="true" className="mx-1 h-3.5 w-px shrink-0 bg-border" />;
-}
 
 /** The project's mark: its first letter on a small tile, as in the rail. */
 function ProjectTile({ name }: { readonly name: string }) {
@@ -144,10 +138,13 @@ export const modelLabelOf = (agent: AgentInfo | undefined, model: string): strin
 const MENU_CONTENT_SELECTOR = '[data-slot="dropdown-menu-content"]';
 const AGENT_OPTION_SELECTOR = '[data-testid="agent-option"]';
 
-const PILL_CLASS =
-  "flex h-6.5 min-w-0 shrink items-center rounded-md text-ui-sm text-text ring-1 ring-border ring-inset";
+const PILL_CLASS = "flex h-7 min-w-0 shrink items-center rounded-md text-ui-sm text-text";
 
-/** The pill's face: the agent's mark and name, a hairline, the model. */
+/**
+ * The pill's face (UI v3, ComposerSlack "Ask · Opus 5.5"): after the mode, a muted "·" and the
+ * model. The agent's name is the control's text for assistive tech; its mark shows for an agent
+ * other than Claude, whom the placeholder already names.
+ */
 function PillFace({
   agent,
   agentLabel,
@@ -161,20 +158,19 @@ function PillFace({
 }) {
   return (
     <>
-      <span className="flex shrink-0 items-center gap-1.5 pr-2 pl-1.5">
-        <AgentMark kind={agent} className="size-4 [&_svg]:size-3" />
-        {/* A narrow panel (under 448 px) keeps the agent's mark and the model. */}
-        <span className="@max-md/panel:sr-only">
-          {fixed ? <span className="sr-only">{FIXED_AGENT_PREFIX}</span> : null}
+      <span className="flex shrink-0 items-center gap-1.5 pl-0.5">
+        <span aria-hidden="true" className="text-text-muted">·</span>
+        {agent === "claude" ? null : <AgentMark kind={agent} className="size-4 [&_svg]:size-3" />}
+        <span className="sr-only">
+          {fixed ? FIXED_AGENT_PREFIX : null}
           {agentLabel}
         </span>
       </span>
-      <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-border" />
-      <span className="flex min-w-0 items-center gap-1.5 pr-1.5 pl-2">
+      <span className="flex min-w-0 items-center gap-1.5 pr-2 pl-1.5">
         <span
           data-testid="model-picker"
           data-fixed={fixed ? "true" : undefined}
-          className="min-w-0 truncate"
+          className="min-w-0 truncate text-text-muted"
         >
           {fixed ? <span className="sr-only">{FIXED_MODEL_PREFIX}</span> : null}
           {modelLabel}
@@ -221,7 +217,7 @@ export function AgentModelPill({
         data-testid="agent-picker"
         data-fixed="true"
         title={`${FIXED_AGENT_PREFIX}${agentLabel} · ${FIXED_MODEL_PREFIX}${modelLabel}`}
-        className={cn(PILL_CLASS, "text-text-muted")}
+        className={PILL_CLASS}
       >
         <PillFace agent={agent} agentLabel={agentLabel} modelLabel={modelLabel} fixed />
       </span>
@@ -243,7 +239,7 @@ export function AgentModelPill({
           title={`${agentLabel} · ${modelLabel}`}
           className={cn(
             PILL_CLASS,
-            "cursor-default hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-text-muted data-[state=open]:bg-surface-2",
+            "cursor-default rounded-l-none hover:bg-s3-fill-2 focus-visible:outline-2 focus-visible:outline-text-muted data-[state=open]:bg-s3-fill-2",
           )}
         >
           <PillFace agent={agent} agentLabel={agentLabel} modelLabel={modelLabel} fixed={false} />
