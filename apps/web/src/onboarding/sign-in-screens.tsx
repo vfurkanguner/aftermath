@@ -67,32 +67,43 @@ const COPY_NOT_YOU = "Not you?";
 const COPY_OTHER_ACCOUNT = "Sign in with another account";
 const COPY_SIGNED_IN = "Signed in";
 
-/** The tall buttons of the sign-in column (42 px in the design). */
-const TALL = "h-10.5 w-full gap-2.5 rounded-lg text-ui-md";
+/** The tall buttons of the sign-in column (UI v3: 40 px, 12 px corners). */
+const TALL = "h-10 w-full gap-2 rounded-card text-ui-md font-semibold";
 /** Solid: the text colour as the fill (Continue with Apple, Open Mail). */
 const SOLID = "bg-text text-bg shadow-none hover:bg-text/90";
-/** Raised: a surface with a hairline (Continue with Google). */
-const RAISED = "bg-surface text-text shadow-none ring-1 ring-border ring-inset hover:bg-surface-2";
-/** Line: a hairline only (Continue with email, Resend). */
-const LINE = "bg-transparent text-text shadow-none ring-1 ring-border ring-inset hover:bg-surface";
+/** Line: a hairline only (Continue with Google, Continue with email, Resend). */
+const LINE = "bg-transparent text-text shadow-outline hover:bg-s3-fill";
 
-/** A screen's head: its headline and one line under it. */
-function ScreenHead({ title, children }: { readonly title: string; readonly children: ReactNode }) {
+/** A screen's head: its headline and, when it has one, a line under it. */
+function ScreenHead({ title, children }: { readonly title: string; readonly children?: ReactNode }) {
   return (
-    <div className="flex flex-col gap-2">
-      <h2 data-testid="sign-in-screen-title" className="text-ui-display font-semibold text-text">
+    <div className="flex flex-col gap-1.5">
+      <h2 data-testid="sign-in-screen-title" className="text-ui-moment font-bold text-text">
         {title}
       </h2>
-      <p className="text-ui-md text-text-muted">{children}</p>
+      {children === undefined ? null : <p className="text-ui-md text-text-muted">{children}</p>}
     </div>
   );
 }
 
-/** The app's own mark on a raised tile (the start screen's head). */
-function MarkTile() {
+/** The app's own mark on a soft disc (the start screen's head): the horizon, the half sun and its two lines. */
+function MarkHero() {
   return (
-    <span aria-hidden="true" className="flex size-16 items-center justify-center rounded-2xl bg-surface-2 text-text shadow-lg ring-1 ring-border ring-inset">
-      <AftermathMark className="w-9" />
+    <span aria-hidden="true" data-testid="sign-in-mark" className="flex h-30 w-40 items-center justify-center">
+      <span className="flex size-25 items-center justify-center rounded-full bg-text/5 text-text">
+        <AftermathMark className="w-14" />
+      </span>
+    </span>
+  );
+}
+
+/** "Check your email": the envelope on its soft disc. */
+function MailHero() {
+  return (
+    <span aria-hidden="true" className="flex h-30 w-40 items-center justify-center">
+      <span className="flex size-25 items-center justify-center rounded-full bg-text/5 text-text">
+        <Icon name="mail" size="auto" weight="duotone" className="size-12" />
+      </span>
     </span>
   );
 }
@@ -100,16 +111,16 @@ function MarkTile() {
 /** The invite: the organization, who invited them, a line about it, a few members. */
 function InviteCard({ invite }: { readonly invite: SignInInvite }) {
   return (
-    <div data-testid="sign-in-invite" className="flex w-full items-center gap-3.5 rounded-xl bg-surface px-4 py-3.5 text-left ring-1 ring-border ring-inset">
-      <AccountAvatar name={invite.team} seed={invite.team} className="size-11 rounded-lg text-ui-title" />
+    <div data-testid="sign-in-invite" className="mb-2 flex w-full items-center gap-3 rounded-xl bg-surface px-3.5 py-3 text-left ring-1 ring-sidebar-line ring-inset">
+      <AccountAvatar name={invite.team} seed={invite.team} className="size-9 rounded-lg text-ui-base" />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-ui-md font-medium text-text">{inviteLine(invite)}</span>
+        <span className="truncate text-ui-md font-semibold text-text">{inviteLine(invite)}</span>
         {invite.detail === null ? null : <span className="truncate text-ui-sm text-text-muted">{invite.detail}</span>}
       </span>
       {invite.members.length === 0 ? null : (
         <span aria-hidden="true" className="flex -space-x-2">
           {invite.members.slice(0, 3).map((name) => (
-            <AccountAvatar key={name} name={name} seed={name} className="size-6.5 text-ui-xs ring-2 ring-surface" />
+            <AccountAvatar key={name} name={name} seed={name} className="size-5 text-ui-xs ring-2 ring-surface" />
           ))}
         </span>
       )}
@@ -117,15 +128,15 @@ function InviteCard({ invite }: { readonly invite: SignInInvite }) {
   );
 }
 
-/** A status line in a hairline box (waiting for the browser or the link; why it stopped). */
+/** A status line on a soft fill (waiting for the browser or the link; why it stopped). */
 function StatusBox({ tone, children, ...props }: { readonly tone: "muted" | "danger"; readonly children: ReactNode; readonly "data-testid"?: string }) {
   return (
     <div
       {...props}
       role="status"
       className={cn(
-        "flex min-h-10.5 w-full items-center justify-center gap-2.5 rounded-lg px-3.5 py-2 text-ui-base ring-1 ring-border ring-inset",
-        tone === "danger" ? "text-status-danger" : "text-text-muted",
+        "flex min-h-9 w-full items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-ui-sm",
+        tone === "danger" ? "bg-status-danger-bg text-status-danger" : "bg-s3-fill text-text-muted",
       )}
     >
       {children}
@@ -191,9 +202,9 @@ export function SignInPanel(props: SignInPanelProps) {
   if (screen.kind === "check") {
     const check = checkState(attempt);
     return (
-      <div data-testid="sign-in-screen" data-screen="check" className="mx-auto flex w-95 max-w-full flex-col items-center gap-6 text-center">
-        <span aria-hidden="true" className="flex size-16 items-center justify-center rounded-2xl bg-tint/15 text-tint ring-1 ring-tint/35 ring-inset">
-          <Icon name="mail" size="auto" className="size-7" />
+      <div data-testid="sign-in-screen" data-screen="check" className="mx-auto flex w-85 max-w-full flex-col items-stretch gap-3 text-center">
+        <span className="flex justify-center">
+          <MailHero />
         </span>
         <ScreenHead title={COPY_CHECK_TITLE}>
           We asked for a sign-in link to{" "}
@@ -211,17 +222,17 @@ export function SignInPanel(props: SignInPanelProps) {
             {COPY_REFUSED}
           </StatusBox>
         ) : pending ? (
-          <StatusBox tone="muted" data-testid="sign-in-check-waiting">
-            <Spinner className="size-3.5" />
+          <span role="status" data-testid="sign-in-check-waiting" className="flex h-6.5 items-center gap-1 self-center rounded-sm bg-s3-fill px-2.5 text-ui-xs font-medium text-text-muted">
+            <Spinner className="size-3" />
             {COPY_CHECK_WAITING}
-          </StatusBox>
+          </span>
         ) : null}
         {failed === null ? null : (
           <StatusBox tone="danger" data-testid="sign-in-start-failed">
             {failed}
           </StatusBox>
         )}
-        <div className="flex w-full gap-2.5">
+        <div className="flex w-full gap-2">
           {props.onOpenMail === undefined ? null : (
             <Button data-testid="sign-in-open-mail" variant="secondary" className={cn(TALL, SOLID, "flex-1")} onClick={props.onOpenMail}>
               {COPY_OPEN_MAIL}
@@ -234,7 +245,7 @@ export function SignInPanel(props: SignInPanelProps) {
         <span data-testid="sign-in-check-browser" className="text-ui-sm text-text-muted">
           {COPY_CHECK_BROWSER}
         </span>
-        <Button data-testid="sign-in-other-email" variant="ghost" size="compact" className="text-text-muted" onClick={props.onBack}>
+        <Button data-testid="sign-in-other-email" variant="quiet" size="compact" className="self-center" onClick={props.onBack}>
           {COPY_OTHER_EMAIL}
         </Button>
       </div>
@@ -249,17 +260,24 @@ export function SignInPanel(props: SignInPanelProps) {
       data-testid="sign-in-screen"
       data-screen="start"
       data-invite={invite === null ? undefined : "true"}
-      className="mx-auto flex w-95 max-w-full flex-col items-center gap-6 text-center"
+      className="mx-auto flex w-85 max-w-full flex-col items-stretch gap-3 text-center"
     >
-      {invite === null ? <MarkTile /> : <InviteCard invite={invite} />}
-      <ScreenHead title={copy.title}>{copy.description}</ScreenHead>
-      <div className="flex w-full flex-col gap-2.5">
+      {invite === null ? (
+        <span className="flex justify-center">
+          <MarkHero />
+        </span>
+      ) : (
+        <InviteCard invite={invite} />
+      )}
+      {/* The start screen's headline stands alone (SignInSlack.dc.html); an invite says which address. */}
+      <ScreenHead title={copy.title}>{invite === null ? undefined : copy.description}</ScreenHead>
+      <div className="mt-1.5 flex w-full flex-col gap-3">
         {web.map((provider) => (
           <Button
             key={provider}
             data-testid={`sign-in-${provider}`}
             variant="secondary"
-            className={cn(TALL, provider === "apple" ? SOLID : RAISED)}
+            className={cn(TALL, provider === "apple" ? SOLID : LINE)}
             disabled={busy || pending}
             onClick={() => props.onProvider(provider)}
           >
@@ -275,7 +293,7 @@ export function SignInPanel(props: SignInPanelProps) {
         ))}
         {emailOffered(options) ? (
           <form
-            className="flex flex-col gap-2.5"
+            className="flex flex-col gap-3"
             noValidate
             onSubmit={(event) => {
               event.preventDefault();
@@ -283,10 +301,10 @@ export function SignInPanel(props: SignInPanelProps) {
             }}
           >
             {web.length === 0 ? null : (
-              <div aria-hidden="true" className="my-1.5 flex items-center gap-3 text-ui-sm text-text-muted">
-                <span className="h-px flex-1 bg-border" />
+              <div aria-hidden="true" className="flex items-center gap-2.5 text-ui-sm text-text-muted">
+                <span className="h-px flex-1 bg-sidebar-line" />
                 {COPY_OR}
-                <span className="h-px flex-1 bg-border" />
+                <span className="h-px flex-1 bg-sidebar-line" />
               </div>
             )}
             <Input
@@ -299,7 +317,7 @@ export function SignInPanel(props: SignInPanelProps) {
               value={props.draft}
               disabled={busy || pending}
               aria-invalid={props.draftInvalid ? true : undefined}
-              className="h-10.5 rounded-lg bg-surface px-3 text-ui-md shadow-none md:text-ui-md"
+              className="h-10 rounded-card border-0 bg-surface px-3 text-ui-md shadow-none ring-1 ring-sidebar-line ring-inset md:text-ui-md"
               onChange={(event) => props.onDraft(event.target.value)}
             />
             {props.draftInvalid ? (
@@ -328,13 +346,13 @@ export function SignInPanel(props: SignInPanelProps) {
         </StatusBox>
       )}
       {invite === null ? (
-        <div className="flex flex-col items-center gap-1">
+        <div className="mt-1.5 flex flex-col items-center gap-1">
           {props.onSkip === undefined ? null : (
-            <Button data-testid="sign-in-skip" variant="ghost" size="compact" onClick={props.onSkip}>
+            <Button data-testid="sign-in-skip" variant="quiet" size="compact" onClick={props.onSkip}>
               {COPY_SKIP}
             </Button>
           )}
-          <span data-testid="sign-in-skip-note" className="text-ui-sm text-text-muted">
+          <span data-testid="sign-in-skip-note" className="text-ui-xs text-text-muted">
             {SKIP_NOTE}
           </span>
         </div>

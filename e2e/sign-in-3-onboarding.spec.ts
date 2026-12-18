@@ -123,9 +123,9 @@ test("onboarding-first-launch", async () => {
   await expect(dialog(page).locator('[aria-current="step"]')).toHaveCount(0);
   await expect(page.getByTestId("onboarding-skip")).toHaveCount(0);
   await expect(page.getByTestId("onboarding-progress")).toHaveText("");
-  await expect(page.getByTestId("onboarding-stepper")).toContainText("Every step can be skipped");
-  // The frame (design: a 1000 × 640 card, a 232 px step list on its left), shrunk only to fit a
-  // smaller window; the list sits at the card's left edge, the step's body beside it.
+  // UI v3 (OnboardingSlack.dc.html): the frame is the window's own panel (8 px in from its sides
+  // and bottom, under the 32 px top bar), a 240 px step list on its left; the list sits at the
+  // panel's left edge, the step's body beside it.
   // Layout sizes (offsetWidth/Height), not the bounding box: the dialog opens with a short scale-in,
   // and a box read mid-animation is a pixel or two short.
   const layout = await dialog(page).evaluate((frame) => {
@@ -142,9 +142,9 @@ test("onboarding-first-launch", async () => {
       view: { w: window.innerWidth, h: window.innerHeight },
     };
   });
-  expect(Math.abs(layout.w - Math.min(1000, layout.view.w * 0.94)), `frame width ${layout.w} in ${layout.view.w}`).toBeLessThanOrEqual(1);
-  expect(Math.abs(layout.h - Math.min(640, layout.view.h * 0.9)), `frame height ${layout.h} in ${layout.view.h}`).toBeLessThanOrEqual(1);
-  expect(Math.abs(layout.listW - 232), `list width ${layout.listW}`).toBeLessThanOrEqual(1);
+  expect(Math.abs(layout.w - (layout.view.w - 16)), `frame width ${layout.w} in ${layout.view.w}`).toBeLessThanOrEqual(1);
+  expect(Math.abs(layout.h - (layout.view.h - 40)), `frame height ${layout.h} in ${layout.view.h}`).toBeLessThanOrEqual(1);
+  expect(Math.abs(layout.listW - 240), `list width ${layout.listW}`).toBeLessThanOrEqual(1);
   expect(layout.listLeft, "the list starts at the card's left edge").toBeLessThanOrEqual(1);
   expect(layout.bodyAfterList, "the step's body sits beside the list").toBe(true);
   await shot(page, "first-launch-welcome");
@@ -175,17 +175,17 @@ test("onboarding-first-launch", async () => {
   expect(await agents.evaluateAll((els) => els.map((el) => el.getAttribute("data-agent")))).toEqual(AGENTS);
   await expect(agents.locator("[data-agent-logo]")).toHaveCount(AGENTS.length);
   await expect(page.getByTestId("onboarding-default-model")).toContainText("Claude", { timeout: UI_MS });
-  // UI v2 audit detail pass (Onboarding.dc.html), in every theme: the frame's 20 px corners, the
-  // description on a 20 px line, Skip and Continue 34 high (Continue padded 18), agent rows at least
-  // 64 high with parts 14 apart, the default-model pill padded 10.
+  // UI v3 (OnboardingSlack.dc.html), in every theme: the panel's 14 px corners, the description on
+  // a 20 px line, Skip and Continue 30 high (Continue padded 12), agent rows of a group at least
+  // 44 high with parts 12 apart, the default-model chip padded 10.
   await expectCssInEveryTheme(page, [
-    [page.getByTestId("onboarding"), "border-top-left-radius", "20px"],
+    [page.getByTestId("onboarding"), "border-top-left-radius", "14px"],
     [page.getByTestId("onboarding-body").locator("header p").first(), "line-height", "20px"],
-    [page.getByTestId("onboarding-skip"), "height", "34px"],
-    [page.getByTestId("onboarding-continue"), "height", "34px"],
-    [page.getByTestId("onboarding-continue"), "padding-left", "18px"],
-    [agents.first(), "min-height", "64px"],
-    [agents.first(), "column-gap", "14px"],
+    [page.getByTestId("onboarding-skip"), "height", "30px"],
+    [page.getByTestId("onboarding-continue"), "height", "30px"],
+    [page.getByTestId("onboarding-continue"), "padding-left", "12px"],
+    [agents.first(), "min-height", "44px"],
+    [agents.first(), "column-gap", "12px"],
     [page.getByTestId("onboarding-default-model"), "padding-left", "10px"],
   ]);
   await expect(agents.and(page.locator('[data-state="checking"]'))).toHaveCount(0, { timeout: UI_MS });
@@ -280,11 +280,11 @@ test("onboarding-first-launch", async () => {
   await expect(again.page.getByTestId("onboarding-theme-midnight")).toHaveAttribute("aria-checked", "true");
   await again.page.getByTestId("onboarding-theme-graphite").click();
   await expect(html).toHaveAttribute("data-theme", "graphite");
-  // UI v2 audit detail pass: a theme swatch is 72 by 50.
+  // UI v3: a theme swatch is 84 by 52.
   const swatch = again.page.getByTestId("onboarding-theme-graphite").locator("span").first();
   await expectCssInEveryTheme(again.page, [
-    [swatch, "width", "72px"],
-    [swatch, "height", "50px"],
+    [swatch, "width", "84px"],
+    [swatch, "height", "52px"],
   ]);
   await expect(again.page.getByTestId("approvals-mode")).toHaveAttribute("data-value", "auto", { timeout: UI_MS });
   await again.page.getByTestId("approvals-mode-ask").click();
@@ -321,11 +321,15 @@ test("onboarding-first-launch", async () => {
   expect(done.finished).toEqual(["welcome", "workspace", "project", "prefs", "phone"]);
   const summary = again.page.getByTestId("onboarding-done");
   await expect(summary).toBeVisible({ timeout: UI_MS });
-  await expect(again.page.getByTestId("onboarding-summary")).toContainText("2 projects added");
+  // UI v3: the summary is a card of rows (Workspace, Agents, Machines, Projects), each value beside
+  // its name.
+  await expect(again.page.getByTestId("onboarding-summary")).toContainText("2 added");
   await expect(again.page.getByTestId("onboarding-summary")).toContainText("Just me");
+  await expect(again.page.getByTestId("onboarding-summary-line")).toHaveCount(4);
   await expect(again.page.getByTestId("onboarding-starter")).toHaveCount(3);
-  // UI v2 audit detail pass: the title "You are set" 22/28 at 600 (text-ui-moment survives cn beside
-  // text-text), the summary and "Start with" stacks 10 apart, the starters 30 high at 12 px.
+  // UI v3 (OnboardingSlack.dc.html, done): the title "You are set" 22/28 at 600 (text-ui-moment
+  // survives cn beside text-text), the summary a 12 px card of 40 px rows, the "Try first" prompts
+  // 40 px rows at 13 px, 2 apart.
   const doneTitle = summary.getByRole("heading", { name: "You are set" });
   await expect(doneTitle).toBeVisible();
   const starter = again.page.getByTestId("onboarding-starter").first();
@@ -333,12 +337,12 @@ test("onboarding-first-launch", async () => {
     [doneTitle, "font-size", "22px"],
     [doneTitle, "line-height", "28px"],
     [doneTitle, "font-weight", "600"],
-    [again.page.getByTestId("onboarding-summary"), "row-gap", "10px"],
     [again.page.getByTestId("onboarding-summary"), "border-top-left-radius", "12px"],
-    [starter.locator("../.."), "row-gap", "10px"],
-    [starter, "height", "30px"],
+    [again.page.getByTestId("onboarding-summary-line").first(), "height", "40px"],
+    [starter.locator(".."), "row-gap", "2px"],
+    [starter, "height", "40px"],
     [starter, "padding-left", "12px"],
-    [starter, "font-size", "12px"],
+    [starter, "font-size", "13px"],
   ]);
   await shot(again.page, "first-launch-done");
   await again.page.getByTestId("onboarding-done-chat").click();
@@ -631,7 +635,7 @@ test("onboarding-every-theme", async () => {
   const { page } = await launchFresh(h);
   await atStep(page, "welcome");
   const frame = dialog(page);
-  // The step's body and the footer under it start at one inset (design: 40 px).
+  // The step's body and the footer under it start at one inset (UI v3: 28 px).
   const insets = await Promise.all(["onboarding-body", "onboarding-footer"].map((id) => page.getByTestId(id).evaluate((el) => getComputedStyle(el).paddingLeft)));
   expect(new Set(insets).size, `one inset: ${JSON.stringify(insets)}`).toBe(1);
   const worst: Record<string, number> = {};
@@ -642,9 +646,7 @@ test("onboarding-every-theme", async () => {
       frame.locator('[data-slot="dialog-description"]'),
       // The current step's label (Welcome has none current: the first row's), and the progress.
       (step === "welcome" ? frame.locator('[data-slot="stepper-step"]').first() : frame.locator('[aria-current="step"]')).locator("span").last(),
-      ...(step === "welcome" ? [] : [page.getByTestId("onboarding-progress")]),
-      // The list's foot note, muted on the card's surface.
-      page.getByTestId("onboarding-stepper").getByText("Every step can be skipped"),
+      // UI v3: the progress is bars (its words are for screen readers) and the list has no foot note.
       // A step's first row (the workspace step's first choice card, by its title); the projects
       // step on a fresh home has none, only its "none found" note.
       // Preferences and Phone: a theme's name, a phone line.

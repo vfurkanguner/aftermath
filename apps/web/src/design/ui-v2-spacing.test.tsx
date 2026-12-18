@@ -47,10 +47,10 @@ describe("shared pieces", () => {
 
   test("cn keeps the page and display type steps beside a text colour (DialogTitle's own text-lg goes)", () => {
     // DialogTitle is `cn("text-lg leading-none font-semibold", className)`: the onboarding step title,
-    // with its className as onboarding.tsx passes it (20/26: the page step's own line height).
+    // with its className as onboarding.tsx passes it (UI v3: 22/28, the moment step's own line height).
     const passed = /<DialogTitle className="([^"]*)">\{copy\.title\}/.exec(source("onboarding/onboarding.tsx"))?.[1] ?? "";
     const title = cn("text-lg leading-none font-semibold", passed).split(" ");
-    expect(title).toEqual(expect.arrayContaining(["text-ui-page", "leading-(--line-height-ui-page)", "text-text"]));
+    expect(title).toEqual(expect.arrayContaining(["text-ui-moment", "leading-(--line-height-ui-moment)", "text-text"]));
     expect(title).not.toContain("text-lg");
     expect(title).not.toContain("leading-none");
     expect(cn("text-ui-title", "text-ui-display text-text").split(" ")).toEqual(["text-ui-display", "text-text"]);
@@ -94,9 +94,9 @@ describe("screens", () => {
     ["components/ai-elements/tool.tsx", "tool label 13 px token", "font-sans text-ui-base", `text-${"["}13px]`],
     ["side/side-tab-strip.tsx", "side tab 28 px, 13 px", "flex h-7 items-center gap-2 rounded-md pr-6 pl-2.5 text-ui-base", "h-6 items-center gap-1"],
     ["side/changes/changes-tab.tsx", "diff file header 40 px", "flex h-10 shrink-0 items-center gap-2 border-b border-border pr-3 pl-4", "flex h-9 shrink-0"],
-    ["onboarding/onboarding.tsx", "step title 20/26", 'DialogTitle className="text-ui-page leading-(--line-height-ui-page)', 'DialogTitle className="text-ui-title'],
-    ["onboarding/onboarding-steps.tsx", "workspace choice 12 px, gap 14", "gap-3.5 rounded-card px-4 py-3.5", "gap-4 rounded-xl px-4 py-3"],
-    ["onboarding/sign-in-screens.tsx", "Skip for now 30 px", 'data-testid="sign-in-skip" variant="ghost" size="compact"', 'data-testid="sign-in-skip" variant="ghost" size="sm"'],
+    ["onboarding/onboarding.tsx", "step title 22/28 (UI v3)", 'DialogTitle className="text-ui-moment leading-(--line-height-ui-moment)', 'DialogTitle className="text-ui-title'],
+    ["onboarding/onboarding-steps.tsx", "workspace choice 12 px, gap 12 (UI v3 .s3-opt)", "gap-3 rounded-card bg-surface px-3.5 py-3", "gap-4 rounded-xl px-4 py-3"],
+    ["onboarding/sign-in-screens.tsx", "Skip for now 30 px, quiet (UI v3)", 'data-testid="sign-in-skip" variant="quiet" size="compact"', 'data-testid="sign-in-skip" variant="ghost" size="sm"'],
     ["usage/usage-panel.tsx", "range and metric `.seg.sm`", '<SegmentedControl\n      size="sm"', "\u0000"],
     ["shell/pull-requests.tsx", "summary chip 30 px, 8 px", "h-7.5 items-center gap-2 rounded-md", "h-8 items-center gap-2 rounded-lg"],
     ["shell/scheduled-tasks.tsx", "New task and filters 8 px", "h-7.5 gap-1.5 rounded-md px-3", "h-7.5 gap-1.5 rounded-lg px-3"],

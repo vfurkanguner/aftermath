@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { workEmailDomain } from "@/onboarding/onboarding-model";
+import { Group, StepBars } from "@/onboarding/onboarding-ui";
 import {
   ADDRESS_HOST,
   ADDRESS_MAX,
@@ -117,45 +118,31 @@ export function CreateOrgDialog({ open, onOpenChange, ...props }: CreateOrgDialo
   );
 }
 
-/** The organization's letter tile, in the accent fill. */
+/** The organization's letter tile: a neutral raised tile (UI v3 workspace tiles). */
 function OrgTile({ name, className }: { readonly name: string; readonly className: string }) {
   return (
-    <span aria-hidden="true" data-testid="create-org-tile" className={cn("flex shrink-0 items-center justify-center rounded-lg bg-tint-fill font-semibold text-tint-foreground", className)}>
+    <span aria-hidden="true" data-testid="create-org-tile" className={cn("flex shrink-0 items-center justify-center rounded-xl bg-surface-2 font-semibold text-text ring-1 ring-sidebar-line ring-inset", className)}>
       {initialsOf(name.trim() === "" ? "?" : name).slice(0, 1)}
     </span>
   );
 }
 
-/** Where the four steps stand: a wide accent pill for the current one, dots for the rest. */
+/** Where the four steps stand: a bar per step, the ones reached filled. */
 function StepDots({ step }: { readonly step: Step }) {
   const at = STEPS.indexOf(step);
-  return (
-    <span role="img" aria-label={CREATE_ORG_COPY.step(at + 1)} data-testid="create-org-step" data-step={at + 1} className="flex items-center gap-1">
-      {STEPS.map((s, i) => (
-        <span key={s} aria-hidden="true" className={cn("h-1.5 rounded-full", i === at ? "w-4 bg-tint-fill" : "w-1.5 bg-border")} />
-      ))}
-    </span>
-  );
+  return <StepBars at={at} of={STEPS.length} label={CREATE_ORG_COPY.step(at + 1)} data-testid="create-org-step" data-step={at + 1} />;
 }
 
-/** A label and hint on the left, its control on the right (the design's setting rows). */
+/** A label and hint on the left, its control on the right (a row of a group). */
 function OptionRow({ label, hint, children }: { readonly label: string; readonly hint: string; readonly children: ReactNode }) {
   return (
-    <div className="flex items-center gap-4">
+    <div className="flex min-h-14 items-center gap-4 px-3.5 py-2.5">
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="text-ui-base text-text">{label}</span>
         <span className="text-ui-sm text-text-muted">{hint}</span>
       </span>
       {children}
     </div>
-  );
-}
-
-function ToolLogo({ tool }: { readonly tool: OrgTool }) {
-  return (
-    <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-text">
-      <BrandLogo id={tool} size="lg" />
-    </span>
   );
 }
 
@@ -231,11 +218,12 @@ function CreateOrgSteps({
     };
   });
 
+  // UI v3: the title alone; the intro stays for screen readers.
   const header = (title: string, intro: string) => (
-    <header className="flex shrink-0 items-start gap-3 pt-5 pr-4 pb-4 pl-6">
-      <div className="flex flex-1 flex-col gap-1">
-        <DialogTitle className="text-ui-dialog font-semibold">{title}</DialogTitle>
-        <DialogDescription className="text-ui-sm text-text-muted">{intro}</DialogDescription>
+    <header className="flex shrink-0 items-center gap-3 pt-5 pr-4 pb-5 pl-6">
+      <div className="flex flex-1 flex-col">
+        <DialogTitle className="text-ui-dialog font-bold">{title}</DialogTitle>
+        <DialogDescription className="sr-only">{intro}</DialogDescription>
       </div>
       <Button type="button" variant="ghost" size="icon-sm" aria-label={CREATE_ORG_COPY.close} data-testid="create-org-close" onClick={close} className="size-7 text-text-muted">
         <Icon name="close" aria-hidden="true" />
@@ -251,17 +239,17 @@ function CreateOrgSteps({
       {step === "done" ? (
         <div className="flex shrink-0 flex-col items-center gap-3 px-6 pt-8 pb-2 text-center">
           <OrgTile name={name} className="size-16 text-ui-display" />
-          <DialogTitle className="text-ui-headline font-semibold">{CREATE_ORG_COPY.doneTitle(shown)}</DialogTitle>
+          <DialogTitle className="text-ui-headline font-bold">{CREATE_ORG_COPY.doneTitle(shown)}</DialogTitle>
           <DialogDescription data-testid="create-org-summary" className="max-w-100 text-ui-sm text-text-muted">
             {doneSummary(shown, invites.length, boards.length)}
           </DialogDescription>
         </div>
       ) : null}
 
-      <div className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pb-6", step === "done" ? "gap-2 pt-4" : "gap-5 pt-1")}>
+      <div className={cn("flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pb-6", step === "done" ? "gap-2 pt-4" : "gap-4 pt-0")}>
         {step === "name" ? (
           <>
-            <div className="flex items-center gap-4">
+            <div className="flex items-center gap-3">
               <OrgTile name={name} className="size-14 text-ui-tile" />
               <span className="text-ui-sm text-text-muted">{CREATE_ORG_COPY.logoHint}</span>
             </div>
@@ -272,7 +260,7 @@ function CreateOrgSteps({
                 value={name}
                 maxLength={ORG_NAME_MAX + 1}
                 placeholder={CREATE_ORG_COPY.namePlaceholder}
-                className="h-8.5 px-2.5 text-ui-base"
+                className="h-8.5 rounded-lg px-2.5 text-ui-base"
                 onChange={(e) => setName(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") next();
@@ -280,7 +268,7 @@ function CreateOrgSteps({
               />
             </Field>
             <Field size="sm" label={CREATE_ORG_COPY.address} hint={addressError === undefined ? CREATE_ORG_COPY.addressHint : undefined} error={addressError}>
-              <div className="flex h-8.5 items-center rounded-md border border-border bg-bg px-2.5 font-mono text-ui-base focus-within:ring-3 focus-within:ring-ring/50">
+              <div className="flex h-8.5 items-center rounded-lg border border-input bg-surface px-2.5 font-mono text-ui-base focus-within:ring-3 focus-within:ring-ring/50">
                 <span className="text-text-muted">{ADDRESS_HOST}</span>
                 <input
                   data-testid="create-org-address"
@@ -292,24 +280,32 @@ function CreateOrgSteps({
                 />
               </div>
             </Field>
-            <div className="h-px shrink-0 bg-border" />
-            <OptionRow
-              label={CREATE_ORG_COPY.joinByDomain}
-              hint={domain === null ? CREATE_ORG_COPY.joinByDomainOff : CREATE_ORG_COPY.joinByDomainHint(domain)}
-            >
-              <Switch
-                data-testid="create-org-join-by-domain"
-                aria-label={CREATE_ORG_COPY.joinByDomain}
-                checked={domain !== null && joinByDomain}
-                disabled={domain === null}
-                onCheckedChange={setJoinByDomain}
-              />
-            </OptionRow>
-            {domain !== null && joinByDomain ? (
-              <Field size="sm" label={CREATE_ORG_COPY.domain} hint={CREATE_ORG_COPY.domainHint(me?.email ?? "")}>
-                <Input data-testid="create-org-domain" value={domain} readOnly className="h-8.5 px-2.5 text-ui-base" />
-              </Field>
-            ) : null}
+            <Group className="mt-1">
+              <OptionRow
+                label={CREATE_ORG_COPY.joinByDomain}
+                hint={domain === null ? CREATE_ORG_COPY.joinByDomainOff : CREATE_ORG_COPY.joinByDomainHint(domain)}
+              >
+                <Switch
+                  data-testid="create-org-join-by-domain"
+                  aria-label={CREATE_ORG_COPY.joinByDomain}
+                  checked={domain !== null && joinByDomain}
+                  disabled={domain === null}
+                  onCheckedChange={setJoinByDomain}
+                />
+              </OptionRow>
+              {domain !== null && joinByDomain ? (
+                <label className="flex min-h-11 items-center gap-4 px-3.5 py-1.5" title={CREATE_ORG_COPY.domainHint(me?.email ?? "")}>
+                  <span className="min-w-0 flex-1 text-ui-base text-text">{CREATE_ORG_COPY.domain}</span>
+                  <input
+                    data-testid="create-org-domain"
+                    value={domain}
+                    readOnly
+                    size={Math.max(4, domain.length)}
+                    className="h-7 rounded-md bg-s3-fill px-2 text-center text-ui-sm text-text outline-none"
+                  />
+                </label>
+              ) : null}
+            </Group>
           </>
         ) : null}
 
@@ -330,7 +326,7 @@ function CreateOrgSteps({
                       add();
                     }
                   }}
-                  className="h-8.5 min-w-0 flex-1 px-2.5 text-ui-base"
+                  className="h-8.5 min-w-0 flex-1 rounded-lg px-2.5 text-ui-base"
                 />
                 <RoleSelect value={draftRole} onChange={setDraftRole} label={CREATE_ORG_COPY.inviteRole} testId="create-org-invite-role" />
                 <Button type="button" size="sm" data-testid="create-org-invite-add" disabled={draft.trim() === ""} onClick={add} className="h-8.5 rounded-md px-3.5 text-ui-sm">
@@ -363,18 +359,6 @@ function CreateOrgSteps({
                 </li>
               ))}
             </ul>
-            <div className="h-px shrink-0 bg-border" />
-            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-bg px-3.5 py-3">
-              <span className="text-ui-sm font-medium text-text">{CREATE_ORG_COPY.roles}</span>
-              <span className="text-ui-sm text-text-muted">
-                {(["admin", "member", "viewer"] as const).map((role, i) => (
-                  <span key={role}>
-                    {i > 0 ? ". " : null}
-                    <b className="font-medium text-text">{ROLE_COPY[role].label}</b> {ROLE_COPY[role].meaning.toLowerCase()}
-                  </span>
-                ))}
-              </span>
-            </div>
             {invites.length > 0 ? (
               <p data-testid="create-org-invites-later" className="text-ui-sm text-text-muted">
                 {CREATE_ORG_COPY.invitesLater(shown)}
@@ -385,18 +369,20 @@ function CreateOrgSteps({
 
         {step === "connect" ? (
           <>
-            {ORG_TOOLS.map((tool) => (
-              <div key={tool} data-testid={`create-org-tool-${tool}`} className="flex min-h-15 items-center gap-3 rounded-card border border-border bg-bg px-3.5 py-2">
-                <ToolLogo tool={tool} />
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="text-ui-base text-text">{TOOL_COPY[tool].name}</span>
-                  <span className="text-ui-sm text-text-muted">{TOOL_COPY[tool].meta}</span>
-                </span>
-                <Button type="button" variant="secondary" size="compact" disabled data-testid={`create-org-connect-${tool}`} className="px-3">
-                  {CREATE_ORG_COPY.connect}
-                </Button>
-              </div>
-            ))}
+            <Group>
+              {ORG_TOOLS.map((tool) => (
+                <div key={tool} data-testid={`create-org-tool-${tool}`} className="flex min-h-15 items-center gap-3 px-3.5 py-2">
+                  <BrandLogo id={tool} size="lg" />
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="text-ui-base font-semibold text-text">{TOOL_COPY[tool].name}</span>
+                    <span className="text-ui-sm text-text-muted">{TOOL_COPY[tool].meta}</span>
+                  </span>
+                  <Button type="button" variant="secondary" size="compact" disabled data-testid={`create-org-connect-${tool}`} className="px-3 font-semibold">
+                    {CREATE_ORG_COPY.connect}
+                  </Button>
+                </div>
+              ))}
+            </Group>
             <p data-testid="create-org-connect-later" className="text-ui-sm text-text-muted">
               {CREATE_ORG_COPY.connectLater}
             </p>
@@ -406,49 +392,48 @@ function CreateOrgSteps({
 
         {step === "done" && boards.length > 0 ? (
           <>
-            <span className="text-ui-sm font-medium text-text">{CREATE_ORG_COPY.moveBoards(shown)}</span>
-            {boards.map((b) => {
-              const on = !unpicked.includes(b.id);
-              return (
-                <button
-                  key={b.id}
-                  type="button"
-                  role="checkbox"
-                  aria-checked={on}
-                  data-testid="create-org-board"
-                  data-board-id={b.id}
-                  onClick={() => setUnpicked((l) => toggleBoard(l, b.id))}
-                  className="flex min-h-13 w-full items-center gap-3 rounded-lg border border-border bg-bg px-3.5 py-1.5 text-left outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
-                >
-                  <span
-                    aria-hidden="true"
-                    className={cn(
-                      "flex size-4 shrink-0 items-center justify-center rounded-sm",
-                      on ? "bg-tint-fill text-tint-foreground" : "border-2 border-text-muted",
-                    )}
+            <span className="px-0.5 text-ui-base font-semibold text-text">{CREATE_ORG_COPY.moveBoards(shown)}</span>
+            <Group>
+              {boards.map((b) => {
+                const on = !unpicked.includes(b.id);
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={on}
+                    data-testid="create-org-board"
+                    data-board-id={b.id}
+                    onClick={() => setUnpicked((l) => toggleBoard(l, b.id))}
+                    className="flex min-h-14 w-full items-center gap-3 px-3.5 py-1.5 text-left outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
                   >
-                    {on ? <Icon name="check" size="auto" className="size-3" /> : null}
-                  </span>
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate text-ui-base text-text">{b.name}</span>
-                    <span className="truncate font-mono text-ui-xs text-text-muted">{b.path}</span>
-                  </span>
-                </button>
-              );
-            })}
+                    <span
+                      aria-hidden="true"
+                      className={cn("flex size-4 shrink-0 items-center justify-center rounded", on ? "bg-text text-bg" : "ring-1 ring-text-muted ring-inset")}
+                    >
+                      {on ? <Icon name="check" size="auto" className="size-3" /> : null}
+                    </span>
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="truncate text-ui-base text-text">{b.name}</span>
+                      <span className="truncate font-mono text-ui-xs text-text-muted">{b.path}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </Group>
           </>
         ) : null}
       </div>
 
-      <footer className="flex shrink-0 items-center gap-2 border-t border-border py-3.5 pr-4 pl-6">
-        <span className="flex flex-1 items-center gap-2">
+      <footer className="flex shrink-0 items-center gap-2 border-t border-sidebar-line py-3.5 pr-5 pl-6">
+        <span className="flex flex-1 items-center">
           <StepDots step={step} />
-          {step === "invite" || step === "connect" ? (
-            <Button type="button" variant="ghost" size="xs" data-testid="create-org-skip" onClick={skip} className="text-ui-sm font-normal text-text-muted">
-              {CREATE_ORG_COPY.skip}
-            </Button>
-          ) : null}
         </span>
+        {step === "invite" || step === "connect" ? (
+          <Button type="button" variant="quiet" size="compact" data-testid="create-org-skip" onClick={skip} className="mr-1">
+            {CREATE_ORG_COPY.skip}
+          </Button>
+        ) : null}
         {step === "name" ? (
           <Button type="button" variant="secondary" size="sm" data-testid="create-org-cancel" onClick={close} className={dialogFooterButton.secondary}>
             {CREATE_ORG_COPY.cancel}

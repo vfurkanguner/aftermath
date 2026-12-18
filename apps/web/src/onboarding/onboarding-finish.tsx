@@ -2,11 +2,9 @@ import { type AppSettings, type OnboardingPrefs, type RemoteHostState, type Sign
 import { Effect, Stream } from "effect";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { SettingRow } from "@/components/ui/field";
-import { Icon } from "@/components/ui/icon";
-import { Illustration } from "@/components/ui/illustration";
-import { Separator } from "@/components/ui/separator";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { Switch } from "@/components/ui/switch";
 import { useAccounts } from "@/data/accounts";
 import { call, onConnected } from "@/data/connection";
@@ -20,7 +18,11 @@ import { APPROVALS_HINT, APPROVALS_LABEL, ApprovalsControl } from "@/settings/ap
 import { QrCode } from "@/settings/phone-pairing-qr";
 import { useSignIn } from "@/settings/sign-in-section";
 import { getTheme, setTheme, THEMES, useTheme } from "@/settings/theme";
+import { OnboardingFrame, StepNav, useSignInOptions } from "./onboarding-frame";
+import { useMachines } from "./onboarding-machines-projects";
+import { machineGroups, pickedWorkspace, visibleSteps } from "./onboarding-model";
 import { closeSummary } from "./onboarding-store";
+import { Group, RingArt } from "./onboarding-ui";
 
 /*
  * The end of desktop onboarding (UI v2: V2OnbPrefs, V2OnbPhone, V2OnbDone): a few preferences
@@ -33,10 +35,10 @@ const COPY_SAVE_FAILED = "Could not save the change. Try again.";
 
 const COPY_THEME = "Theme";
 const COPY_NOTIFY = "Notify me";
-const COPY_NOTIFY_HINT = "When an agent needs you or a card is ready to merge";
+const COPY_NOTIFY_HINT = "When an agent needs you or a card is ready";
 const COPY_COMPUTER = "Computer use";
-const COPY_COMPUTER_OFF = "Off. Agents ask for each app the first time they need it";
-const COPY_COMPUTER_ON = "On. Agents ask for each app the first time they need it; macOS asks for its permissions";
+const COPY_COMPUTER_OFF = "Agents ask per app the first time";
+const COPY_COMPUTER_ON = "Agents ask per app the first time; macOS asks for its permissions";
 
 /** The themes as small swatch cards: one radio group, one tab stop, arrows move the choice. */
 function ThemeChoices() {
@@ -52,11 +54,11 @@ function ThemeChoices() {
     e.currentTarget.querySelector<HTMLElement>(`[data-theme-id="${next.id}"]`)?.focus();
   };
   return (
-    <div className="flex flex-col gap-3">
-      <span id="onboarding-theme-label" className="text-ui-sm font-medium text-text">
+    <div className="flex flex-col gap-2.5">
+      <span id="onboarding-theme-label" className="px-0.5 text-ui-base font-semibold text-text">
         {COPY_THEME}
       </span>
-      <div role="radiogroup" aria-labelledby="onboarding-theme-label" onKeyDown={onKeyDown} className="flex flex-wrap gap-3">
+      <div role="radiogroup" aria-labelledby="onboarding-theme-label" onKeyDown={onKeyDown} className="flex flex-wrap gap-x-2.5 gap-y-3">
         {THEMES.map((t) => {
           const checked = t.id === theme;
           return (
@@ -69,15 +71,16 @@ function ThemeChoices() {
               data-theme-id={t.id}
               data-testid={`onboarding-theme-${t.id}`}
               onClick={() => setTheme(t.id)}
-              className="flex flex-col items-center gap-2 rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              className="flex flex-col items-start gap-1.5 rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             >
               <span
                 aria-hidden="true"
-                className={cn("relative flex h-12.5 w-18 overflow-hidden rounded-lg", checked ? "ring-2 ring-tint" : "ring-1 ring-border")}
+                className={cn("relative flex h-13 w-21 overflow-hidden rounded-lg", checked ? "ring-2 ring-text" : "ring-1 ring-sidebar-line")}
                 style={{ background: t.swatch[0] }}
               >
-                <span className="absolute top-2 bottom-2 left-2 w-4 rounded-sm" style={{ background: t.swatch[1] }} />
-                <span className="absolute top-3 left-8 h-1.5 w-8 rounded-full" style={{ background: t.swatch[2] }} />
+                <span className="absolute top-2 bottom-2 left-2 w-3.5 rounded-xs" style={{ background: t.swatch[1] }} />
+                <span className="absolute top-2.5 left-8 h-1 w-9 rounded-full" style={{ background: t.swatch[2] }} />
+                <span className="absolute top-4.5 left-8 h-1 w-6 rounded-full opacity-60" style={{ background: t.swatch[2] }} />
               </span>
               <span data-slot="onboarding-row-title" className={cn("text-ui-sm", checked ? "text-text" : "text-text-muted")}>
                 {t.label}
@@ -106,10 +109,9 @@ export function PrefsStep({ settings }: { readonly settings: AppSettings }) {
     });
   const computerOn = settings.computer.claudeUsesApps;
   return (
-    <div data-testid="onboarding-step-prefs" className="flex flex-col gap-6">
+    <div data-testid="onboarding-step-prefs" className="flex flex-col gap-5">
       <ThemeChoices />
-      <Separator />
-      <div className="-mx-4 flex flex-col">
+      <Group>
         <SettingRow label={APPROVALS_LABEL} hint={APPROVALS_HINT}>
           <ApprovalsControl sandbox={settings.sandbox} onSaved={saved} />
         </SettingRow>
@@ -119,7 +121,7 @@ export function PrefsStep({ settings }: { readonly settings: AppSettings }) {
         <SettingRow label={COPY_COMPUTER} hint={computerOn ? COPY_COMPUTER_ON : COPY_COMPUTER_OFF}>
           <Switch data-testid="onboarding-computer" data-checked={computerOn ? "true" : "false"} checked={computerOn} onCheckedChange={setComputer} />
         </SettingRow>
-      </div>
+      </Group>
       {error === null ? null : (
         <span data-testid="onboarding-prefs-failed" className="text-ui-sm text-status-danger">
           {error}
@@ -156,7 +158,7 @@ const COPY_QR_FAILED = "Could not open pairing. Try again.";
 function PhoneLine({ n, children, action, ...props }: { readonly n: number; readonly children: ReactNode; readonly action?: ReactNode } & { readonly "data-testid"?: string; readonly "data-ready"?: string }) {
   return (
     <div className="flex items-start gap-2.5" {...props}>
-      <span aria-hidden="true" className="flex size-5.5 shrink-0 items-center justify-center rounded-sm bg-surface-2 font-mono text-ui-xs text-text">
+      <span aria-hidden="true" className="flex size-5.5 shrink-0 items-center justify-center rounded-sm bg-s3-fill font-mono text-ui-xs text-text">
         {n}
       </span>
       <div className="flex min-w-0 flex-col items-start gap-2 pt-0.5">
@@ -213,19 +215,19 @@ export function PhoneStep({ options, onSignIn }: { readonly options: SignInOptio
   // The code on the left: the pairing code once asked for, else the app's download link.
   const code =
     phoneUrl !== undefined ? (
-      <QrCode data-testid="remote-phone-qr" url={phoneUrl} label={COPY_PAIR} className="p-2" />
+      <QrCode data-testid="remote-phone-qr" url={phoneUrl} label={COPY_PAIR} className="size-39 rounded-card p-2" />
     ) : IPHONE_APP_URL !== null ? (
-      <QrCode data-testid="onboarding-phone-app-qr" url={IPHONE_APP_URL} label={COPY_APP_QR} className="p-2" />
+      <QrCode data-testid="onboarding-phone-app-qr" url={IPHONE_APP_URL} label={COPY_APP_QR} className="size-39 rounded-card p-2" />
     ) : (
-      <span aria-hidden="true" className="flex size-44 shrink-0 items-center justify-center rounded-md bg-surface-2 text-text-muted">
-        <Icon name="phone" size="lg" />
+      <span aria-hidden="true" className="flex size-39 shrink-0 items-center justify-center rounded-card bg-s3-fill text-text-muted">
+        <Icon name="phone" size="lg" weight="duotone" />
       </span>
     );
 
   let n = 0;
   return (
-    <div data-testid="onboarding-step-phone" className="flex flex-col gap-6">
-      <div className="flex items-center gap-8">
+    <div data-testid="onboarding-step-phone" className="flex flex-col gap-5">
+      <div className="flex items-center gap-7">
         {code}
         <div className="flex min-w-0 flex-col gap-4">
           <PhoneLine
@@ -233,7 +235,7 @@ export function PhoneStep({ options, onSignIn }: { readonly options: SignInOptio
             data-testid="onboarding-phone-download"
             action={
               IPHONE_APP_URL === null ? undefined : (
-                <Button asChild variant="ghost" size="sm">
+                <Button asChild variant="quiet" size="compact">
                   <a data-testid="onboarding-phone-download-link" href={IPHONE_APP_URL} target="_blank" rel="noreferrer">
                     <Icon name="external" size="sm" />
                     {COPY_OPEN_LINK}
@@ -251,11 +253,11 @@ export function PhoneStep({ options, onSignIn }: { readonly options: SignInOptio
               data-ready={accountReady ? "true" : "false"}
               action={
                 !state.signedIn && onSignIn !== null ? (
-                  <Button data-testid="onboarding-phone-go-sign-in" variant="outline" size="sm" onClick={onSignIn}>
+                  <Button data-testid="onboarding-phone-go-sign-in" variant="outline" size="compact" className="font-semibold" onClick={onSignIn}>
                     {COPY_SIGN_IN}
                   </Button>
                 ) : accountReady && !on ? (
-                  <Button data-testid="onboarding-phone-remote-on" variant="outline" size="sm" disabled={busy || host === null} onClick={() => run(async () => void (await turnOn()))}>
+                  <Button data-testid="onboarding-phone-remote-on" variant="outline" size="compact" className="font-semibold" disabled={busy || host === null} onClick={() => run(async () => void (await turnOn()))}>
                     {COPY_TURN_ON}
                   </Button>
                 ) : undefined
@@ -273,7 +275,7 @@ export function PhoneStep({ options, onSignIn }: { readonly options: SignInOptio
                   {phoneUrl}
                 </code>
               ) : state.signedIn ? (
-                <Button data-testid="onboarding-phone-qr-show" variant="outline" size="sm" disabled={busy || host === null} onClick={showCode}>
+                <Button data-testid="onboarding-phone-qr-show" variant="outline" size="compact" className="font-semibold" disabled={busy || host === null} onClick={showCode}>
                   {COPY_SHOW_CODE}
                 </Button>
               ) : (
@@ -297,53 +299,58 @@ export function PhoneStep({ options, onSignIn }: { readonly options: SignInOptio
 // ---------------------------------------------------------------- Done
 
 const COPY_DONE_TITLE = "You are set";
-const COPY_ON_THE_LEFT = "Your projects are on the left.";
-const COPY_ADD_ONE = "Add a project from the sidebar to start.";
-const COPY_AGENTS_READY = "Your agents are ready.";
-const COPY_START_WITH = "Start with";
+const COPY_SET_UP = "Set up";
+const COPY_TRY_FIRST = "Try first";
 const COPY_OPEN_BOARD = "Open the board";
 const COPY_START_CHAT = "Start a chat";
 const COPY_ADD_PROJECT = "Add a project";
+const COPY_WORKSPACE = "Workspace";
+const COPY_AGENTS = "Agents";
+const COPY_MACHINES = "Machines";
+const COPY_PROJECTS = "Projects";
 const WORKSPACE_LINE = {
   join: "Joining your organization",
-  personal: "Just me · boards stay on this Mac",
-  create: "An organization to create",
+  personal: "Just me",
+  create: "A new organization",
 } as const;
-const COPY_CLAUDE_READY = "Claude Code ready";
-const COPY_CLAUDE_NOT_READY = "Claude Code not signed in yet";
-const COPY_THIS_MAC = "Agents run on this Mac";
-const COPY_PROJECTS = (n: number) => (n === 0 ? "No project yet" : n === 1 ? "1 project added" : `${n} projects added`);
+const COPY_NO_AGENT = "None signed in yet";
+const COPY_THIS_MAC = "This Mac";
+const COPY_CLOUD = "Cloud";
+const COPY_PROJECTS_ADDED = (n: number) => (n === 0 ? "None yet" : `${n} added`);
 const STARTERS = (name: string): ReadonlyArray<string> => [`Explain how ${name} is built`, `Find a small bug in ${name} and fix it`, `Suggest the first cards for the ${name} board`];
 
-/** One line of the summary: a check when it is in place, a quiet dot when it is still to do. */
-function SummaryLine({ ok, children }: { readonly ok: boolean; readonly children: ReactNode }) {
+/** One row of the summary: its icon, its name, what is set, and a check when it is in place. */
+function SummaryLine({ icon, label, ok, children }: { readonly icon: IconName; readonly label: string; readonly ok: boolean; readonly children: ReactNode }) {
   return (
-    <span data-testid="onboarding-summary-line" data-ok={ok ? "true" : "false"} className="flex items-center gap-3 text-ui-base text-text">
-      <span
-        aria-hidden="true"
-        className={cn("flex size-5 shrink-0 items-center justify-center rounded-full", ok ? "bg-status-success-bg text-status-success" : "bg-surface-2 text-text-muted")}
-      >
-        {ok ? <Icon name="check" size="sm" className="size-3" /> : <span className="size-1.5 rounded-full bg-current" />}
-      </span>
-      {children}
-    </span>
+    <div role="listitem" data-testid="onboarding-summary-line" data-ok={ok ? "true" : "false"} className="flex h-10 items-center gap-2.5 px-3.5 text-ui-base">
+      <Icon name={icon} size="md" className="text-text-muted" />
+      <span className="w-23 shrink-0 text-text-muted">{label}</span>
+      <span className="min-w-0 flex-1 truncate text-text">{children}</span>
+      {ok ? <Icon name="check" size="md" className="text-text-muted" /> : <span aria-hidden="true" className="mx-1.5 size-1.5 rounded-full bg-text-muted" />}
+    </div>
   );
 }
 
 /**
- * After Finish: what is set up, a few first chats to start with (in the first project), and the
- * way in: its board or a new chat (or adding a project when there is none). Any of them, Escape
- * or a click outside closes it; it is shown once, right after the last step.
+ * After Finish, in the setup's own frame (every step ticked): what is set up, a few first chats
+ * to try (in the first project), and the way in: a new chat or the board (or adding a project
+ * when there is none). Any of them, Escape or a click outside closes it; it is shown once, right
+ * after the last step.
  */
 export function DoneDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
   const workspace = useWorkspace();
   const accounts = useAccounts();
+  const machines = useMachines();
+  const options = useSignInOptions("done");
   const { state } = useSignIn();
+  const accountSignIn = options?.account === true;
+  const listed = visibleSteps(accountSignIn).filter((s) => s !== "welcome" && s !== "sign-in");
   const projects = workspace?.projects ?? [];
   const first = projects[0]?.project ?? null;
-  const claudeReady = (accounts ?? []).some((a) => a.kind === "claude" && a.status === "ok");
-  const firstName = state.signedIn ? (state.name?.split(" ")[0] ?? null) : null;
-  const lead = [first === null ? COPY_ADD_ONE : COPY_ON_THE_LEFT, ...(claudeReady ? [COPY_AGENTS_READY] : [])].join(" ");
+  const readyOf = (kind: "claude" | "codex") => (accounts ?? []).some((a) => a.kind === kind && a.status === "ok");
+  const agents = [...(readyOf("claude") ? ["Claude Code"] : []), ...(readyOf("codex") ? ["Codex"] : [])];
+  const { others, cloud } = machineGroups(machines ?? []);
+  const where = [COPY_THIS_MAC, ...others.filter((m) => m.connected).map((m) => m.name), ...(cloud.length > 0 ? [COPY_CLOUD] : [])];
 
   const chat = (text?: string) => {
     closeSummary();
@@ -353,67 +360,80 @@ export function DoneDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
   };
 
   return (
-    <Dialog open onOpenChange={(open) => (open ? undefined : closeSummary())}>
-      <DialogContent
-        data-testid="onboarding-done"
-        showCloseButton={false}
-        className="flex max-h-[90dvh] w-140 max-w-[94vw] flex-col items-center gap-6 overflow-y-auto rounded-xl border-border bg-bg p-10 text-center sm:max-w-[94vw]"
-      >
-        <Illustration name="allDone" size="sm" />
-        <div className="flex flex-col gap-2">
-          <DialogTitle className="text-ui-moment leading-(--line-height-ui-moment) font-semibold text-text">{COPY_DONE_TITLE}</DialogTitle>
-          <DialogDescription className="text-ui-base text-text-muted">{firstName === null ? lead : `${firstName}, ${lead.charAt(0).toLowerCase()}${lead.slice(1)}`}</DialogDescription>
-        </div>
-        <div data-testid="onboarding-summary" className="flex flex-col items-start gap-2.5 rounded-card bg-surface px-5 py-4 text-left ring-1 ring-border">
-          {prefs.workspace === undefined ? null : <SummaryLine ok>{WORKSPACE_LINE[prefs.workspace]}</SummaryLine>}
-          <SummaryLine ok={claudeReady}>{claudeReady ? COPY_CLAUDE_READY : COPY_CLAUDE_NOT_READY}</SummaryLine>
-          <SummaryLine ok>{COPY_THIS_MAC}</SummaryLine>
-          <SummaryLine ok={projects.length > 0}>{COPY_PROJECTS(projects.length)}</SummaryLine>
-        </div>
-        {first === null ? null : (
-          <div className="flex flex-col items-center gap-2.5">
-            <span className="text-ui-sm text-text-muted">{COPY_START_WITH}</span>
-            <div className="flex flex-wrap justify-center gap-2">
+    <OnboardingFrame testId="onboarding-done" onClose={closeSummary}>
+      <StepNav steps={listed} accountSignIn={accountSignIn} stateOf={(s) => (s !== "sign-in" || state.signedIn ? "past" : "next")} />
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-7 py-10">
+        <div className="m-auto flex w-full max-w-115 flex-col items-center gap-3.5">
+          <RingArt icon="done" />
+          <DialogTitle className="mt-1 text-ui-moment leading-(--line-height-ui-moment) font-semibold text-text">{COPY_DONE_TITLE}</DialogTitle>
+          <DialogDescription className="sr-only">{COPY_SET_UP}</DialogDescription>
+          <Group data-testid="onboarding-summary" role="list" aria-label={COPY_SET_UP} className="mt-1 w-full">
+            <SummaryLine icon="organization" label={COPY_WORKSPACE} ok>
+              {WORKSPACE_LINE[pickedWorkspace(prefs.workspace, null)]}
+            </SummaryLine>
+            <SummaryLine icon="agent" label={COPY_AGENTS} ok={agents.length > 0}>
+              {agents.length === 0 ? COPY_NO_AGENT : agents.join(", ")}
+            </SummaryLine>
+            <SummaryLine icon="computer" label={COPY_MACHINES} ok>
+              {where.join(", ")}
+            </SummaryLine>
+            <SummaryLine icon="folder" label={COPY_PROJECTS} ok={projects.length > 0}>
+              {COPY_PROJECTS_ADDED(projects.length)}
+            </SummaryLine>
+          </Group>
+          {first === null ? null : (
+            <div className="mt-2.5 flex w-full flex-col gap-0.5">
+              <span className="px-3 pb-1 text-ui-sm font-medium text-text-muted">{COPY_TRY_FIRST}</span>
               {STARTERS(first.name).map((text) => (
-                <Button key={text} data-testid="onboarding-starter" variant="outline" size="compact" className="rounded-full px-3" onClick={() => chat(text)}>
-                  {text}
-                </Button>
+                <button
+                  key={text}
+                  type="button"
+                  data-testid="onboarding-starter"
+                  onClick={() => chat(text)}
+                  className="flex h-10 w-full items-center gap-2.5 rounded-lg px-3 text-left text-ui-base text-text outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  <Icon name="chat" size="md" className="text-text-muted" />
+                  <span className="min-w-0 flex-1 truncate">{text}</span>
+                  <Icon name="arrowRight" size="sm" className="text-text-muted" />
+                </button>
               ))}
             </div>
-          </div>
-        )}
-        <div className="flex gap-3">
-          {first === null ? (
-            <Button
-              data-testid="onboarding-done-add-project"
-              variant="default"
-              onClick={() => {
-                closeSummary();
-                addLocalProject(true);
-              }}
-            >
-              <Icon name="folderAdd" size="sm" />
-              {COPY_ADD_PROJECT}
-            </Button>
-          ) : (
-            <>
+          )}
+          <div className="mt-2.5 flex w-full items-center gap-2">
+            {first === null ? (
               <Button
-                data-testid="onboarding-done-board"
-                variant="outline"
+                data-testid="onboarding-done-add-project"
+                variant="primary"
+                className="h-9.5 flex-1 rounded-md font-semibold"
                 onClick={() => {
                   closeSummary();
-                  openBoard(first.id);
+                  addLocalProject(true);
                 }}
               >
-                {COPY_OPEN_BOARD}
+                <Icon name="folderAdd" size="sm" />
+                {COPY_ADD_PROJECT}
               </Button>
-              <Button data-testid="onboarding-done-chat" variant="default" onClick={() => chat()}>
-                {COPY_START_CHAT}
-              </Button>
-            </>
-          )}
+            ) : (
+              <>
+                <Button data-testid="onboarding-done-chat" variant="primary" className="h-9.5 flex-1 rounded-md font-semibold" onClick={() => chat()}>
+                  {COPY_START_CHAT}
+                </Button>
+                <Button
+                  data-testid="onboarding-done-board"
+                  variant="outline"
+                  className="h-9.5 rounded-md px-4 font-semibold"
+                  onClick={() => {
+                    closeSummary();
+                    openBoard(first.id);
+                  }}
+                >
+                  {COPY_OPEN_BOARD}
+                </Button>
+              </>
+            )}
+          </div>
         </div>
-      </DialogContent>
-    </Dialog>
+      </div>
+    </OnboardingFrame>
   );
 }
