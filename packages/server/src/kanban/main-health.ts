@@ -56,7 +56,8 @@ export const mainHealthChecks = <C extends { readonly command: string; readonly 
 // Parsing tsc/eslint-style output.
 // ---------------------------------------------------------------------------------------------
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI escapes are control characters.
+// ANSI escapes are control characters.
+// eslint-disable-next-line no-control-regex
 const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
 /** A source path: no spaces, colons or parentheses, with an extension. */
 const FILE = String.raw`([^\s:()[\]]+\.[A-Za-z][A-Za-z0-9]*)`;
