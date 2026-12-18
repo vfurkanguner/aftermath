@@ -39,7 +39,7 @@ import { getBoardPresets, setBoardPresets, setPipelineSettings } from "@/data/bo
 import { setBoardColumns, useBoardColumns } from "@/data/board-columns";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
-import { ACTION_COPY, COLUMNS_INVALID_COPY, newColumnId } from "./columns-view";
+import { ACTION_COPY, COLUMNS_INVALID_COPY, moveColumn, newColumnId } from "./columns-view";
 import { BlockRow, HINT, NATIVE_SELECT, Row, SaveRow, Stepper, useDirty, useSettingsSheet } from "./rows";
 
 /*
@@ -91,7 +91,7 @@ const NO_TURN: ReadonlySet<BoardColumnAction> = new Set(["none", "ask", "merge"]
 
 const COLUMNS_COPY = {
   title: "Columns",
-  hint: "Cards move top to bottom. Open a column to set what happens there.",
+  hint: "Cards move top to bottom. Open a column to set what happens there; drag one to reorder it within its stage.",
   add: "Add column",
   reset: "Use the fixed columns",
   customPrompt: "Custom prompt",
@@ -113,6 +113,16 @@ function ColumnList({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // P8a: a column is dragged among its own stage's columns (its `countsAs` never changes).
+  const [drag, setDrag] = useState<{ readonly from: number; readonly over: number | null } | null>(null);
+  const reorder = async (from: number, to: number): Promise<void> => {
+    const next = moveColumn(columns, from, to);
+    if (next === null || busy) return;
+    setBusy(true);
+    const r = await setBoardColumns(projectId, next);
+    setBusy(false);
+    setError(r.ok ? null : r.error);
+  };
   const reset = async (): Promise<void> => {
     setBusy(true);
     const r = await setBoardColumns(projectId, []);
@@ -150,9 +160,41 @@ function ColumnList({
             data-slot="setting-row"
             data-testid="workflow-column"
             data-column-id={c.id}
+            data-drop={drag !== null && drag.over === i && drag.from !== i ? "true" : undefined}
+            draggable={!busy}
+            aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
             onClick={() => onOpen(c.id)}
-            className="group flex min-h-14 items-center gap-3 px-3.5 py-2.5 text-left outline-none hover:bg-s3-fill focus-visible:bg-s3-fill"
+            onKeyDown={(e) => {
+              if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+              e.preventDefault();
+              void reorder(i, e.key === "ArrowUp" ? i - 1 : i + 1);
+            }}
+            onDragStart={(e) => {
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData("text/plain", c.id);
+              setDrag({ from: i, over: null });
+            }}
+            onDragOver={(e) => {
+              if (drag === null || moveColumn(columns, drag.from, i) === null) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              if (drag.over !== i) setDrag({ from: drag.from, over: i });
+            }}
+            onDragLeave={() => (drag !== null && drag.over === i ? setDrag({ from: drag.from, over: null }) : undefined)}
+            onDrop={(e) => {
+              e.preventDefault();
+              const from = drag?.from;
+              setDrag(null);
+              if (from !== undefined) void reorder(from, i);
+            }}
+            onDragEnd={() => setDrag(null)}
+            className={cn(
+              "group flex min-h-14 items-center gap-3 px-3.5 py-2.5 text-left outline-none hover:bg-s3-fill focus-visible:bg-s3-fill",
+              drag !== null && drag.from === i && "opacity-50",
+              drag !== null && drag.over === i && drag.from !== i && "bg-s3-fill-2",
+            )}
           >
+            <Icon name="chevronUpDown" size="sm" className="cursor-grab text-text-muted opacity-0 group-hover:opacity-100" aria-hidden="true" />
             <span className="w-4 text-ui-sm text-text-muted tabular-nums">{i + 1}</span>
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="flex items-center gap-2">

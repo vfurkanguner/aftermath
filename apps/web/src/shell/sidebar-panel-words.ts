@@ -55,6 +55,14 @@ export const boardMenuRows = (
   selectedId: string | null,
 ): BoardMenuRow[] => projects.map(({ id, name }) => ({ projectId: id, name, checked: id === selectedId }));
 
+/** UI v3 P8a: the boards the lists show, and the archived ones (the boards menu's "Archived"), in order. */
+export const splitArchivedBoards = <B extends { readonly project: { readonly archivedAt?: string | undefined } }>(
+  boards: ReadonlyArray<B>,
+): { readonly active: ReadonlyArray<B>; readonly archived: ReadonlyArray<B> } => ({
+  active: boards.filter((b) => b.project.archivedAt === undefined),
+  archived: boards.filter((b) => b.project.archivedAt !== undefined),
+});
+
 /**
  * A Boards menu row's counts: "15 cards · 3 in progress · 2 need you"; the in-progress and
  * needs-you parts only when non-zero. "No cards" on an empty board.

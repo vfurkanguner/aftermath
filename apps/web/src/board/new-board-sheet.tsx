@@ -31,7 +31,7 @@ const ADD_PROJECT = "__add-project";
  */
 export function NewBoardSheet() {
   const workspace = useWorkspace();
-  const projects = workspace?.projects.map((e) => e.project) ?? [];
+  const projects = (workspace?.projects.map((e) => e.project) ?? []).filter((p) => p.archivedAt === undefined);
   const [template, setTemplate] = useState<BoardTemplateId>("ship");
   const [projectId, setProjectId] = useState<string | null>(null);
   const machine = remoteHost()?.hostName ?? "This Mac";

@@ -504,12 +504,16 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           if (Option.isSome(chat)) yield* chat.value.workspaceChanged;
           return copy;
         }).pipe(dbBoundary("DuplicateBoard")),
-      DryRunBoardSetup: ({ projectId }) =>
+      DryRunBoardSetup: ({ projectId, worktreeSetup, mergeChecks }) =>
         Stream.unwrap(
           Effect.gen(function* () {
             const project = Option.getOrNull(yield* Projects.get(projectId).pipe(Effect.provideContext(db)));
             if (project === null) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
             if (dryRuns.has(projectId)) return yield* Effect.fail(new DryRunBusy({ projectId }));
+            // The screen's unsaved edits, checked as `ApplyBoardSetup` checks them (nothing written).
+            const invalid = applyBoardSetupInvalid({ mergeChecks, worktreeSetup });
+            if (invalid !== null) return yield* Effect.fail(new CardInvalid({ reason: invalid }));
+            const checks = mergeChecks === undefined ? null : cleanMergeChecks(mergeChecks);
             const tests = yield* readTestSettings(projectId).pipe(Effect.provideContext(db));
             const merge = yield* mergeSettingsOf(projectId);
             const root = project.path;
@@ -517,8 +521,8 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
             return dryRunBoardSetup({
               projectId,
               root,
-              worktreeSetup: tests.worktreeSetup,
-              checks: merge.checks,
+              worktreeSetup: worktreeSetup ?? tests.worktreeSetup,
+              checks: checks ?? merge.checks,
               profile: merge.profile,
               sandbox: (cwd) => (Option.isSome(chat) ? chat.value.harnessSandbox(projectId, cwd) : Effect.succeed(null)),
               head: repoFacts(root).pipe(Effect.map((f) => f.headSha)),

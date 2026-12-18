@@ -49,3 +49,29 @@ export const newColumnId = (name: string, taken: ReadonlyArray<string>): string 
   if (!used.has(base)) return base;
   for (let n = 2; ; n += 1) if (!used.has(`${base}-${n}`)) return `${base}-${n}`;
 };
+
+/**
+ * UI v3 P8a: where the column at `index` may be dragged: the indexes of its own stage's columns
+ * (a column keeps its `countsAs`, and stages stay in board order). `[index, index]` for a stage
+ * with one column.
+ */
+export const reorderRange = (columns: ReadonlyArray<{ readonly countsAs: string }>, index: number): readonly [number, number] => {
+  const stage = columns[index]?.countsAs;
+  if (stage === undefined) return [index, index];
+  let first = index;
+  let last = index;
+  while (first > 0 && columns[first - 1]?.countsAs === stage) first -= 1;
+  while (last < columns.length - 1 && columns[last + 1]?.countsAs === stage) last += 1;
+  return [first, last];
+};
+
+/** The columns with the one at `from` moved to `to`, or null when `to` is outside its stage (or no move). */
+export const moveColumn = <C extends { readonly countsAs: string }>(columns: ReadonlyArray<C>, from: number, to: number): C[] | null => {
+  const [first, last] = reorderRange(columns, from);
+  if (from === to || to < first || to > last) return null;
+  const next = [...columns];
+  const [moved] = next.splice(from, 1);
+  if (moved === undefined) return null;
+  next.splice(to, 0, moved);
+  return next;
+};

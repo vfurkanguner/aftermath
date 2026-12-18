@@ -3438,12 +3438,18 @@ export const BoardRpcs = RpcGroup.make(
    * UI v3 P8a (owner only): tries the board's setup without a card: a temp worktree from the
    * checkout's HEAD, its dependencies mirrored as a card worktree's, the worktree setup, then each
    * merge check, streamed step by step, then `done`. The worktree is removed at the end (or when
-   * the stream is interrupted). One at a time per board (`DryRunBusy`).
+   * the stream is interrupted). One at a time per board (`DryRunBusy`). Bad edits fail
+   * `CardInvalid("merge-checks" | "test-settings")` as `ApplyBoardSetup` would.
    */
   Rpc.make("DryRunBoardSetup", {
-    payload: { projectId: Schema.String },
+    payload: {
+      projectId: Schema.String,
+      /** The setup screen's unsaved edits, tried instead of the stored values (nothing is written). */
+      worktreeSetup: Schema.optionalKey(Schema.String),
+      mergeChecks: Schema.optionalKey(Schema.Array(Schema.String)),
+    },
     success: DryRunEvent,
-    error: Schema.Union([NotFound, DryRunBusy, DbError]),
+    error: Schema.Union([NotFound, DryRunBusy, CardInvalid, DbError]),
     stream: true,
   }),
   Rpc.make("DetectBoardSetup", {

@@ -1,11 +1,11 @@
 import { MAX_RUNNING_MAX, MAX_RUNNING_MIN } from "@aftermath/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SourceLogo } from "@/components/source-logos";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { setMaxRunning } from "@/data/board";
 import { useProject } from "@/data/store";
 import { cn } from "@/lib/utils";
+import { BoardMark } from "../board-mark";
 import { ConfirmDialog } from "../confirm-dialog";
 import { EnvironmentSettings } from "../environment-settings";
 import { type OpenSignal, useOpenSignal } from "../open-signal";
@@ -180,7 +180,7 @@ function BoardSettingsSheet({
         <div className="flex min-h-0 flex-1">
           <nav aria-label="Board settings" className="flex w-55 shrink-0 flex-col gap-1 border-r border-sidebar-line bg-s3-side p-2.5">
             <div className="mb-2 flex items-center gap-2.5 px-2 py-2">
-              <SourceLogo source="aftermath" className="size-8 rounded-lg" />
+              <BoardMark icon={project?.icon} className="size-8 rounded-lg" testId="board-settings-mark" />
               <span className="flex min-w-0 flex-col">
                 <span className="truncate text-ui-base font-semibold text-text">{project?.name ?? ""}</span>
                 <span className="text-ui-sm text-text-muted">Board</span>
