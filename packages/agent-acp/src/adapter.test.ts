@@ -386,3 +386,36 @@ describe("generic ACP adapter against a fake ACP agent", () => {
     ]);
   });
 });
+
+describe("AFT-587: an ACP agent's own commands", () => {
+  const announced = [
+    { name: "web", description: "Search the web", input: { hint: "query to search for" } },
+    { name: "plan", description: "Make a plan" },
+  ];
+
+  test("available_commands_update sent before the first turn reaches that turn as the chat's catalog", async () => {
+    const { adapter } = setup({ commands: announced, prompts: [{ steps: [{ update: text("ok") }] }] });
+    const events = await collect(adapter.startTurn(ctxOf()));
+    expect(events.filter((e) => e.type === "commands")).toEqual([
+      {
+        type: "commands",
+        commands: [
+          { name: "web", description: "Search the web", argumentHint: "query to search for", source: "builtin" },
+          { name: "plan", description: "Make a plan", argumentHint: "", source: "builtin" },
+        ],
+      },
+    ]);
+  });
+
+  test("an update during a turn replaces the catalog, and a command is sent to the agent as its own prompt", async () => {
+    const { adapter, agents } = setup({
+      prompts: [{ steps: [{ update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "web", description: "Web" }] } }, { update: text("done") }] }],
+    });
+    const events = await collect(adapter.startTurn(ctxOf({ input: { text: "/web aftermath acp", attachments: [] } })));
+    expect(events.filter((e) => e.type === "commands")).toEqual([
+      { type: "commands", commands: [{ name: "web", description: "Web", argumentHint: "", source: "builtin" }] },
+    ]);
+    const prompt = agents[0]!.received.find((r) => r.method === "session/prompt")?.params as { prompt: ReadonlyArray<{ type: string; text?: string }> };
+    expect(prompt.prompt[0]).toEqual({ type: "text", text: "/web aftermath acp" });
+  });
+});

@@ -237,8 +237,11 @@ interface Session {
   /** The session offers `model` as a config option (else `session/set_model` when it listed models). */
   modelOption: boolean;
   modes: ReadonlyArray<string>;
-  /** AFT-587: the commands the session last announced (`available_commands_update`); null: none yet. */
-  commands: CommandsSignal | null;
+  /**
+   * AFT-587: the commands each ACP session last announced (`available_commands_update`), by its
+   * id: an agent announces them as `session/new` answers, before the adapter has the id.
+   */
+  readonly commands: Map<string, CommandsSignal>;
   /** The loopback bridge carrying the turns' tools and Aftermath's MCP servers; null: none. */
   readonly bridge: ToolBridge | null;
   readonly upstreams: ReadonlyArray<BridgeUpstream>;
@@ -339,16 +342,16 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
   const wire = (threadId: string, session: Session): void => {
     session.client.onNotification((method, params) => {
       if (method !== METHODS.update || !isRecord(params)) return;
-      if (params["sessionId"] !== session.acpSessionId) return;
       const update = params["update"];
-      // AFT-587: an agent announces its commands when the session opens, often before any turn:
-      // kept, and handed to each turn (the composer's catalog).
+      // AFT-587: an agent announces its commands when the session opens, before any turn: kept,
+      // and handed to each turn (the composer's catalog).
       const commands = commandsFromAcp(update);
-      if (commands !== null) {
-        session.commands = commands;
-        session.turn?.push(commands);
+      if (commands !== null && typeof params["sessionId"] === "string") {
+        session.commands.set(params["sessionId"], commands);
+        if (params["sessionId"] === session.acpSessionId) session.turn?.push(commands);
         return;
       }
+      if (params["sessionId"] !== session.acpSessionId) return;
       if (session.loading || session.turn === null) return;
       if (isRecord(update) && update["sessionUpdate"] === "current_mode_update" && typeof update["currentModeId"] === "string") {
         session.currentMode = update["currentModeId"];
@@ -489,7 +492,7 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
           currentMode: null,
           modelOption: false,
           modes: [],
-          commands: null,
+          commands: new Map(),
           bridge,
           upstreams,
           mcpServers,
@@ -541,7 +544,8 @@ export const makeAcpAdapter = (spec: AcpAgentSpec, opts: AcpAdapterOptions = {})
       }
       const turn: ActiveTurn = { ctx, mapper: new UpdateMapper(ctx.turnId), push: (event) => feed.push(event), cancelled: false };
       s.turn = turn;
-      if (s.commands !== null) feed.push(s.commands);
+      const announced = s.commands.get(sessionId);
+      if (announced !== undefined) feed.push(announced);
       starting.delete(ctx.threadId);
       if (stopped.delete(ctx.threadId)) {
         s.turn = null;

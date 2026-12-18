@@ -27,8 +27,9 @@ export const claudeCommandSource = (
 ): CommandSource => {
   if (cmd.builtin === true) return "builtin";
   if (skills.has(cmd.name)) return "skill";
-  if (cmd.name.includes(":")) return "plugin";
-  return isProjectCommand?.(cmd.name) === true ? "project" : "personal";
+  // A project's `.claude/commands/<dir>/<name>.md` is `/dir:name`, as a plugin's command is.
+  if (isProjectCommand?.(cmd.name) === true) return "project";
+  return cmd.name.includes(":") ? "plugin" : "personal";
 };
 
 /** True when `cwd` defines `/name` (`a:b` lives at `.claude/commands/a/b.md`) or a project skill of that name. */

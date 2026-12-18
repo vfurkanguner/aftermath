@@ -439,6 +439,12 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
   const sessions = new Map<string, Session>();
   const spawnServer = opts.spawnServer ?? defaultSpawn;
   const baseEnv = opts.baseEnv ?? process.env;
+  /** AFT-587: an account's prompts folder (its `CODEX_HOME`, else the env's `~/.codex`); null: no home to read. */
+  const promptsDirOf = (configDir: string | null): string | null => {
+    if (configDir !== null) return codexPromptsDir(configDir);
+    const home = baseEnv["HOME"];
+    return home === undefined || home === "" ? null : codexPromptsDir(null, home);
+  };
   const upstreamChildren = (threadId: string): UpstreamChildHooks => ({
     onSpawned: (pid) => opts.onChildSpawned?.(pid, threadId),
     onExited: (pid) => opts.onChildExited?.(pid),
@@ -796,8 +802,9 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       s.turn = turn;
       starting.delete(ctx.threadId);
       // AFT-587: the account's custom prompts (the composer's "/" menu), read again each turn.
-      const promptsDir = codexPromptsDir(ctx.account.configDir);
-      feed.push(codexCommandsSignal(promptsDir));
+      const promptsDir = promptsDirOf(ctx.account.configDir);
+      const prompts = promptsDir === null ? null : codexCommandsSignal(promptsDir);
+      if (prompts !== null && prompts.commands.length > 0) feed.push(prompts);
       // Stopped while the turn was starting: nothing is sent, the stream ends as a stopped turn's.
       if (stopped.delete(ctx.threadId)) {
         turn.end();
@@ -805,7 +812,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       }
       const request: TurnStartParams = {
         threadId: codexThreadId,
-        input: turnInput(ctx, promptsDir),
+        input: turnInput(ctx, promptsDir ?? undefined),
         cwd: ctx.cwd,
         approvalPolicy: codexPolicy(ctx).approvalPolicy,
         ...(codexPolicy(ctx).legacy === undefined ? {} : { sandboxPolicy: codexPolicy(ctx).legacy!.sandboxPolicy }),

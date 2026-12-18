@@ -590,3 +590,25 @@ describe("codexEnv", () => {
     expect(env).toEqual({ PATH: "/bin", DATABASE_URL: "pg://x" });
   });
 });
+
+describe("AFT-587: Codex's custom prompts", () => {
+  test("the account's prompts are the chat's catalog, and /prompts:<name> reaches Codex expanded", async () => {
+    const home = mkdtempSync(join(tmpdir(), "aft-codex-home-"));
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(join(home, "prompts"));
+    writeFileSync(join(home, "prompts", "fix.md"), "---\ndescription: Fix an issue\nargument-hint: <issue>\n---\nFix issue $1 and add a test.\n");
+    try {
+      const server = happyTurn(new FakeAppServer());
+      const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: { PATH: "/bin" } });
+      const events = await collect(
+        adapter.startTurn(ctxOf({ account: { ...account, configDir: home }, input: { text: "/prompts:fix 42", attachments: [] } })),
+      );
+      expect(events.filter((e) => e.type === "commands")).toEqual([
+        { type: "commands", commands: [{ name: "prompts:fix", description: "Fix an issue", argumentHint: "<issue>", source: "personal" }] },
+      ]);
+      expect(server.requests("turn/start")[0]?.params).toMatchObject({ input: [{ type: "text", text: "Fix issue 42 and add a test." }] });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
