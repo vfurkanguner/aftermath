@@ -137,6 +137,24 @@ export class EditorRefused extends Schema.TaggedError<EditorRefused>()("EditorRe
 const Errors = Schema.Union([EditorRefused, NotFound, DbError]);
 const Base = { projectId: Schema.String, target: EditorTarget };
 
+/** At most this many linked cards come back for one doc (the newest first). */
+export const DOC_LINKED_CARDS_MAX = 20;
+
+/**
+ * Docs (UI v3 P8c): who last edited a page and the cards that mention it. `editedBy`: the last
+ * commit that touched the file (`name` is its author), or, when the file has changes not committed
+ * yet, `uncommitted` with the file's own time (`name` is null: edited on this machine); null when
+ * git knows nothing of it. `at` is Unix milliseconds. `linkedCards`: the project's cards whose title
+ * or description names the page's path.
+ */
+export const DocInfo = Schema.Struct({
+  editedBy: Schema.NullOr(Schema.Struct({ name: Schema.NullOr(Schema.String), at: Schema.Number, uncommitted: Schema.Boolean })),
+  linkedCards: Schema.Array(
+    Schema.Struct({ cardId: Schema.String, key: Schema.String, title: Schema.String, column: Schema.String }),
+  ),
+});
+export type DocInfo = typeof DocInfo.Type;
+
 /** Paths (or command names) one inspect call may ask about. */
 export const CHAT_PATHS_MAX = 64;
 
@@ -177,6 +195,8 @@ export const EditorRpcs = RpcGroup.make(
     error: Errors,
   }),
   Rpc.make("EditorReadFile", { payload: { ...Base, path: Schema.String }, success: EditorFile, error: Errors }),
+  /** Docs: the page's last editor and the cards that mention it (`DocInfo`). */
+  Rpc.make("EditorDocInfo", { payload: { ...Base, path: Schema.String }, success: DocInfo, error: Errors }),
   /**
    * Writes the whole file. `ifMatch`: the etag it was read with (`conflict` when the file changed
    * since); null creates it (`exists` when it is there). Refused while the card's agent runs.

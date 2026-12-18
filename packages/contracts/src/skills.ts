@@ -33,6 +33,8 @@ export const SkillItem = Schema.Struct({
   path: Schema.String,
   /** False when `~/.claude/settings.json` denies `Skill(<name>)`. */
   enabled: Schema.Boolean,
+  /** P8c: how many times an agent loaded it in Aftermath's chats in the last 30 days (`Skill` tool calls). */
+  uses30d: Schema.optionalKey(Schema.Int),
 });
 export type SkillItem = typeof SkillItem.Type;
 
@@ -91,6 +93,34 @@ export class SkillInvalid extends Schema.TaggedError<SkillInvalid>()("SkillInval
 
 const Errors = Schema.Union([SettingsWriteFailed, NotFound, DbError]);
 
+/**
+ * Plugins' "Add from a repo" (P8c) failed: the source is not one Aftermath runs, Claude Code is not
+ * there, or `claude plugin marketplace add` failed (`message`: why, in the CLI's words when it said).
+ */
+export class PluginRepoFailed extends Schema.TaggedError<PluginRepoFailed>()("PluginRepoFailed", {
+  reason: Schema.Literals(["invalid", "no-cli", "failed", "busy"]),
+  message: Schema.String,
+}) {}
+
+export const PLUGIN_REPO_SOURCE_MAX = 300;
+const GITHUB_SHORTHAND = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
+const HTTPS_GIT = /^https:\/\/[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})(?::\d{1,5})?\/[A-Za-z0-9._~\/-]{1,250}(?:#[A-Za-z0-9._\/-]{1,100})?$/;
+const SSH_GIT = /^git@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252}):[A-Za-z0-9._~\/-]{1,250}$/;
+
+/**
+ * Why `source` is not a repository "Add from a repo" passes to the CLI, or null: a GitHub
+ * `owner/repo`, an `https://` URL (no user or password in it) or a `git@host:path` address, without
+ * whitespace, `..` or a leading dash (never read as a flag).
+ */
+export const pluginRepoSourceProblem = (source: string): string | null => {
+  const s = source.trim();
+  if (s === "") return "Type a GitHub owner/repo or a git URL.";
+  if (s.length > PLUGIN_REPO_SOURCE_MAX) return `Up to ${PLUGIN_REPO_SOURCE_MAX} characters.`;
+  if (s.startsWith("-") || /[\s\u0000-\u001f\u007f]/.test(s) || s.includes("..")) return "That is not a repository address.";
+  if (GITHUB_SHORTHAND.test(s) || HTTPS_GIT.test(s) || SSH_GIT.test(s)) return null;
+  return "Use owner/repo, an https:// git URL, or git@host:path.";
+};
+
 /** A new skill's folder name: lower-case letters, digits and dashes (the CLI's own rule). */
 export const NEW_SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const NEW_SKILL_NAME_MAX = 64;
@@ -121,6 +151,15 @@ export const SkillsRpcs = RpcGroup.make(
   }),
   Rpc.make("ListPlugins", { payload: {}, success: PluginsList, error: Schema.Union([DbError]) }),
   Rpc.make("SetPluginEnabled", { payload: { key: Schema.String, enabled: Schema.Boolean }, error: Errors }),
+  /**
+   * P8c "Add from a repo": runs `claude plugin marketplace add <source>` (a checked `source`, never
+   * through a shell); `marketplaces` are the ones it added, `plugins` what they offer (Discover).
+   */
+  Rpc.make("AddPluginRepo", {
+    payload: { source: Schema.String },
+    success: Schema.Struct({ marketplaces: Schema.Array(Schema.String), plugins: Schema.Array(PluginItem) }),
+    error: Schema.Union([PluginRepoFailed, DbError]),
+  }),
 );
 
 // ---------------------------------------------------------------- pure helpers

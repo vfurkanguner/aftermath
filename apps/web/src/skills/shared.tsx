@@ -33,7 +33,7 @@ export function SearchBox({
 export const rpcErrorText = (error: unknown): string => {
   if (typeof error === "object" && error !== null && "_tag" in error) {
     const e = error as { _tag: unknown; message?: unknown; what?: unknown };
-    if ((e._tag === "SettingsWriteFailed" || e._tag === "SkillInvalid") && typeof e.message === "string") return e.message;
+    if ((e._tag === "SettingsWriteFailed" || e._tag === "SkillInvalid" || e._tag === "PluginRepoFailed") && typeof e.message === "string") return e.message;
     if (e._tag === "NotFound") return `That ${typeof e.what === "string" ? e.what : "item"} is gone.`;
     if (e._tag === "Disconnected") return "Not connected to Aftermath.";
   }

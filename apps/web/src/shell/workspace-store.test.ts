@@ -13,6 +13,7 @@ import {
   projectsInWorkspace,
   resetWorkspaceStateForTests,
   selectWorkspace,
+  setOrganizationLogo,
   workspaceDetail,
   workspaceLetter,
   workspacesOf,
@@ -127,5 +128,24 @@ describe("actions", () => {
 
   it("an organization needs a name", () => {
     expect(() => addOrganization("  ")).toThrow();
+  });
+});
+
+describe("organization logo (P8c)", () => {
+  const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  it("keeps a stored raster logo and drops anything else", () => {
+    const raw = (logo: string) => JSON.stringify({ organizations: [{ id: "acme", name: "Acme", logo }], current: "acme", boards: {} });
+    expect(parseWorkspaceState(raw(PNG)).organizations[0]?.logo).toBe(PNG);
+    expect(parseWorkspaceState(raw("https://evil.example/x.png")).organizations[0]?.logo).toBeUndefined();
+    expect(parseWorkspaceState(raw("data:image/svg+xml;base64,PHN2Zy8+")).organizations[0]?.logo).toBeUndefined();
+  });
+  it("sets and clears a logo; an invalid one is ignored", () => {
+    resetWorkspaceStateForTests(withAcme);
+    setOrganizationLogo("acme", PNG);
+    expect(getWorkspaceState().organizations[0]?.logo).toBe(PNG);
+    setOrganizationLogo("acme", "data:image/png;base64,AAAA");
+    expect(getWorkspaceState().organizations[0]?.logo).toBe(PNG);
+    setOrganizationLogo("acme", null);
+    expect(getWorkspaceState().organizations[0]?.logo).toBeUndefined();
   });
 });

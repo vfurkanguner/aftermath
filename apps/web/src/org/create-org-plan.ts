@@ -73,6 +73,8 @@ export interface CreateOrgPlan {
   readonly address: string;
   /** The domain whose sign-ins join as Members, or null when "Join by email domain" is off. */
   readonly joinDomain: string | null;
+  /** P8c: the uploaded logo (a checked raster data URL, `org-logo-file.ts`), or absent: its letter. */
+  readonly logo?: string;
   readonly invites: readonly ShareInvite[];
   /** The boards (project ids) that move into the organization; the rest stay local. */
   readonly boards: readonly string[];

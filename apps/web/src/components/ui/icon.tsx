@@ -244,6 +244,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   rename: PencilSimpleLineIcon,
   delete: TrashIcon,
   copy: CopyIcon,
+  link: LinkIcon,
   duplicate: StackIcon,
   search: MagnifyingGlassIcon,
   send: PaperPlaneTiltIcon,

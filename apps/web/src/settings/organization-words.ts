@@ -85,3 +85,19 @@ export const policyRows = (policy: TeamPolicyView | undefined): { readonly label
     { label: "Settings the organization fixes", value: locked.length === 0 ? "None" : locked.join(", ") },
   ];
 };
+
+/** P8c: when an invite link stops working, in words: "expires in 7 days", "expires in 5 hours". */
+export const linkExpiresIn = (expiresAtS: number, nowMs: number): string => {
+  const left = expiresAtS * 1000 - nowMs;
+  if (left <= 0) return "expired";
+  const hours = Math.floor(left / 3_600_000);
+  if (hours < 1) return "expires in under an hour";
+  if (hours < 48) return `expires in ${plural(hours, "hour", "hours")}`;
+  return `expires in ${plural(Math.round(hours / 24), "day", "days")}`;
+};
+
+/** The invite link row's second line: "Joins as a Member · expires in 7 days · used twice". */
+export const inviteLinkLine = (link: { readonly role: RolePreset | "custom"; readonly expiresAt: number; readonly uses: number }, nowMs: number): string => {
+  const used = link.uses === 0 ? "" : ` · used ${link.uses === 1 ? "once" : link.uses === 2 ? "twice" : `${link.uses} times`}`;
+  return `Joins as a ${ROLE_LABELS[link.role]} · ${linkExpiresIn(link.expiresAt, nowMs)}${used}`;
+};

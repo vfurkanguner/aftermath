@@ -198,7 +198,11 @@ function WorkspaceTile({ workspace, personalName }: { readonly workspace: Worksp
         workspace.organization ? "bg-workspace-tile-to text-workspace-tile-fg" : "bg-surface-2 text-text",
       )}
     >
-      {workspaceLetter(workspace, personalName)}
+      {workspace.logo === undefined ? (
+        workspaceLetter(workspace, personalName)
+      ) : (
+        <img data-testid="workspace-logo" src={workspace.logo} alt="" draggable={false} className="size-full rounded-md object-cover" />
+      )}
     </span>
   );
 }

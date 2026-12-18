@@ -36,6 +36,7 @@ export * from "./access.js";
 export * from "./team-permissions.js";
 export * from "./team-policy.js";
 export * from "./teams.js";
+export * from "./org-logo.js";
 export * from "./push.js";
 export * from "./mcp-guard.js";
 export * from "./outside-sessions.js";

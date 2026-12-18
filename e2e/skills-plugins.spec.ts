@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, expect } from "@playwright/test";
 import { type Launched, launchApp, makeScratchHome, removeTempRoot } from "./helpers/launch";
-import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
+import { addProject, FIXTURES_DIR, makeGitRepo, send } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 
 /*
@@ -106,6 +106,9 @@ test("skills-panel-list-filter-switch-new", async () => {
   apps.push(launched);
   const { page } = launched;
   await addProject(launched, repo);
+  // P8c: a chat whose agent loads the code-review skill (a `Skill` tool call) counts one use.
+  await send(page, "skill-use");
+  await expect(page.getByText("Reviewed with the skill.")).toBeVisible({ timeout: UI_MS });
 
   await page.getByTestId("rail-skills").click();
   const panel = page.getByTestId("skills-panel");
@@ -121,6 +124,9 @@ test("skills-panel-list-filter-switch-new", async () => {
   await expect(rows.nth(1)).toHaveAttribute("data-name", "release-notes");
   await expect(rows.nth(2)).toHaveAttribute("data-name", "design-kit:design-tokens");
   await expect(rows.nth(2)).toContainText("From design-kit");
+  // P8c (SkillsSlack): each row's uses over the last 30 days.
+  await expect(rows.nth(0).getByTestId("skills-uses")).toHaveText("1 use");
+  await expect(rows.nth(1).getByTestId("skills-uses")).toHaveText("Not used yet");
   // UI v3 (SkillsSlack): the row's name/description stack is 3 apart; the source chip is
   // padded 7 with a 6 radius; New skill is 28 high, radius 8, 12 px, padded 12.
   await expect(rows.first().getByTestId("skills-row-text")).toHaveCSS("row-gap", "3px");
@@ -306,4 +312,63 @@ test("plugins-panel-icon-budget", async () => {
   const total = await drawn.evaluateAll((imgs) => imgs.reduce((n, img) => n + (img.getAttribute("src") ?? "").length, 0));
   expect(total).toBeLessThanOrEqual(2 * 1024 * 1024);
   await screenshot(page, "plugins-panel-icon-budget", "discover");
+});
+
+/*
+ * P8c "Add from a repo": the page head's button takes a GitHub owner/repo (or git URL), the server
+ * runs `claude plugin marketplace add <source>` (here the stand-in CLI, `AFTERMATH_TEST_ACCOUNT_CLI`),
+ * and the marketplace's plugins show under Discover. How this can fail: a bad source reaches the
+ * CLI, the CLI's error is lost, or the new marketplace's plugins do not show.
+ */
+test("plugins-panel-add-from-repo", async () => {
+  test.setTimeout(90_000);
+  const { root, home, config } = seedHome();
+  roots.push(root);
+  // The stand-in: checks its argv, fails for acme/missing, else adds the `kit` marketplace.
+  const cli = join(root, "fake-claude-plugin.sh");
+  writeFileSync(
+    cli,
+    [
+      "#!/bin/sh",
+      '[ "$1 $2 $3" = "plugin marketplace add" ] || { echo "unexpected argv: $*" >&2; exit 2; }',
+      'case "$4" in acme/missing) echo "Error: repository not found: $4" >&2; exit 1;; esac',
+      'cfg="$HOME/.claude/plugins"; m="$cfg/marketplaces/kit"',
+      'mkdir -p "$m/.claude-plugin"',
+      `printf '%s' '{"name":"kit","owner":{"name":"Acme"},"plugins":[{"name":"figma","description":"Read frames and design tokens","category":"design"}]}' > "$m/.claude-plugin/marketplace.json"`,
+      'known="$cfg/known_marketplaces.json"; body=$(cat "$known")',
+      'printf \'%s\' "${body%\\}},\\"kit\\":{\\"installLocation\\":\\"$m\\"}}" > "$known"',
+      'printf \'%s\\n\' "$4" > "$cfg/.added-source"',
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+
+  const launched = await launchApp({ AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR, AFTERMATH_TEST_ACCOUNT_CLI: cli }, { home });
+  apps.push(launched);
+  const { page } = launched;
+
+  await page.getByTestId("rail-plugins").click();
+  const panel = page.getByTestId("plugins-panel");
+  await expect(panel.getByTestId("plugins-view-installed")).toHaveText("Installed · 2", { timeout: UI_MS });
+  await panel.getByTestId("plugins-add-repo").click();
+  const dialog = page.getByTestId("plugins-add-repo-dialog");
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
+
+  // A source that could be read as a flag or a shell never reaches the CLI.
+  await dialog.getByTestId("plugins-add-repo-source").fill("--help");
+  await dialog.getByTestId("plugins-add-repo-submit").click();
+  await expect(dialog.getByTestId("plugins-add-repo-error")).toHaveText("That is not a repository address.");
+  // The CLI's own error comes back.
+  await dialog.getByTestId("plugins-add-repo-source").fill("acme/missing");
+  await dialog.getByTestId("plugins-add-repo-submit").click();
+  await expect(dialog.getByTestId("plugins-add-repo-error")).toContainText("repository not found", { timeout: UI_MS });
+  // A good one: added, and its plugin is under Discover.
+  await dialog.getByTestId("plugins-add-repo-source").fill("acme/claude-plugins");
+  await dialog.getByTestId("plugins-add-repo-submit").click();
+  await expect(dialog).toHaveCount(0, { timeout: 30_000 });
+  await expect(panel.getByTestId("plugins-added")).toHaveText("Added kit: 1 plugin under Discover.");
+  await expect(panel).toHaveAttribute("data-view", "discover");
+  await expect(panel.locator('[data-key="figma@kit"]')).toBeVisible({ timeout: UI_MS });
+  expect(readFileSync(join(config, "plugins", ".added-source"), "utf8")).toBe("acme/claude-plugins\n");
+  await screenshot(page, "plugins-panel-add-from-repo", "added");
 });

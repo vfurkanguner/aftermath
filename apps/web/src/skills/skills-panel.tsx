@@ -16,7 +16,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { call } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
 import { cn } from "@/lib/utils";
-import { SKILL_FILTERS, type SkillFilter, filterSkills, skillSourceLabel } from "./skills-view";
+import { SKILL_FILTERS, type SkillFilter, filterSkills, skillSourceLabel, skillUsesLabel } from "./skills-view";
 import { SearchBox, rpcErrorText } from "./shared";
 
 /*
@@ -134,6 +134,7 @@ export function SkillsPanel() {
 /** One skill (a 60 px row): its tile, mono name and where it is from, what it does, More, its switch. */
 function SkillRow({ skill, onToggle }: { readonly skill: SkillItem; readonly onToggle: (enabled: boolean) => void }) {
   const copy = (text: string) => void navigator.clipboard?.writeText(text).catch(() => undefined);
+  const uses = skillUsesLabel(skill.uses30d);
   return (
     <div
       data-testid="skills-row"
@@ -155,6 +156,11 @@ function SkillRow({ skill, onToggle }: { readonly skill: SkillItem; readonly onT
           {skill.description || "No description"}
         </span>
       </span>
+      {uses === null ? null : (
+        <span data-testid="skills-uses" data-uses={skill.uses30d} title="Last 30 days" className="shrink-0 text-ui-sm whitespace-nowrap text-s3-muted tabular-nums">
+          {uses}
+        </span>
+      )}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button data-testid="skills-more" variant="quiet" size="icon-xs" aria-label={`More for ${skill.name}`} className="size-6.5">
