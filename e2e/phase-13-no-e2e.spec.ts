@@ -21,6 +21,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { closeBoardSettings, openBoardSettings } from "./helpers/board-settings";
 import { card, makeBoardRepo, readyBoard, rpcCard, rpcMove } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, setWindowSize, sleep, UI_MS, WINDOW_WIDE } from "./helpers/phase13";
@@ -220,8 +221,8 @@ test("e2e-scripts-from-package-json-asked-once-and-listed-in-tests-settings", as
 
   // Tests settings: both scripts listed; Use fills the E2E command and folder; Require e2e is saved.
   await setWindowSize(e, WINDOW_WIDE);
-  await e.page.getByTestId("board-menu").click();
-  await e.page.getByTestId("board-test-settings-open").click();
+  // Board settings › Advanced › Tests (the board's `…` menu is gone, 2026-12-19): each change saves.
+  await openBoardSettings(e.page, "advanced");
   const dialog = e.page.getByTestId("board-test-settings");
   const scripts = dialog.getByTestId("test-settings-scripts");
   await expect(scripts).toContainText("npm run e2e:web --", { timeout: UI_MS });
@@ -234,7 +235,7 @@ test("e2e-scripts-from-package-json-asked-once-and-listed-in-tests-settings", as
   await expect(dialog.getByTestId("test-settings-project-folder")).toHaveValue("apps/site");
   await requireE2e.check();
   await screenshot(e.page, "e2e-scripts-from-package-json-asked-once-and-listed-in-tests-settings", "settings");
-  await dialog.getByTestId("test-settings-save").click();
+  await closeBoardSettings(e.page);
   await expect(dialog).toBeHidden({ timeout: UI_MS });
   await expect.poll(async () => (await read()).requireE2e, { timeout: UI_MS, ...POLL }).toBe(true);
   expect(await read()).toMatchObject({ e2eCommand: "npm run test:e2e --", projectFolder: "apps/site" });

@@ -74,8 +74,10 @@ export function BoardPresence({ sharing }: { sharing: BoardSharing | null }) {
       className={metaClass}
     >
       <Icon name={local ? "computer" : "cloud"} size="sm" aria-hidden="true" />
-      {/* A row under 80rem keeps the icon; the words go to assistive tech (UI audit: overflow-clipped). */}
+      {/* A row under 80rem keeps one short word, never the icon alone (UI audit: overflow-clipped). */}
       <span className="@max-7xl:sr-only">{local ? PRESENCE_COPY.local : PRESENCE_COPY.shared}</span>
+      {/* Drawn by CSS, so the element's text stays the full words. */}
+      <span aria-hidden="true" className={local ? "@max-7xl:after:content-['Local']" : "@max-7xl:after:content-['Shared']"} />
     </span>
   );
 }

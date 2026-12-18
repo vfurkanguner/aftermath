@@ -1,38 +1,31 @@
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { RunLamp } from "@/components/run-lamp";
 import { Button } from "@/components/ui/button";
-import { DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Icon, type IconName } from "@/components/ui/icon";
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
-import { Toolbar, ToolbarGroup, ToolbarOverflow } from "@/components/ui/toolbar";
+import { Toolbar, ToolbarGroup } from "@/components/ui/toolbar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { type BoardMeta, resumeAllPaused, retryBoard, setAutoPull } from "@/data/board";
 import { useProject } from "@/data/store";
-import {
-  type BoardDialog,
-  type BoardDialogSignals,
-  BoardSettingsDialogs,
-  changeMaxRunning,
-  MAX_RUNNING_MAX,
-  MAX_RUNNING_MIN,
-} from "./settings/sheet";
+import { isBoardIcon } from "@aftermath/contracts";
+import { type BoardDialog, type BoardDialogSignals, BoardSettingsDialogs } from "./settings/sheet";
 import { clearBoardDialogRequest, useBoardDialogRequest } from "./board-dialog-request";
 import { BoardMembers, BoardPresence, useBoardSharing } from "./board-presence";
 import { BoardSources } from "./board-sources";
 import { TicketImportDialog } from "./import/ticket-import-dialog";
-import { type BoardView, openTicketImport, requestNewCard, requestNewGoal, setBoardFilter, setBoardView, useBoardFilter, useBoardView } from "./board-ui-store";
+import { type BoardView, requestNewCard, requestNewGoal, setBoardFilter, setBoardView, useBoardFilter, useBoardView } from "./board-ui-store";
 import { GoalsStrip } from "./goals-strip";
 import { MergeQueueChip } from "./merge-column-tools";
 import { NeedsYouStrip } from "./needs-you-strip";
 
 /*
- * UI v3 (BoardCardsSlack): the board's two rows. The title row: "Board", the project and where it
- * lives ("Local board · only you" / "Shared board"), the running meta and the filter; at the end
- * the people of a shared board, Flat / By goal, Share, New card, New goal, Auto-pull, the merge
- * queue chip and `…` (the board's settings and the rarely used actions). (Narrow, under 48rem:
+ * UI v3 (BoardCardsSlack): the board's two rows. The title row: the board's icon and its project's
+ * name, where it lives ("Local board · only you" / "Shared board"), the running meta and the
+ * filter; at the end the people of a shared board, Flat / By goal, Share, New card, New goal,
+ * Auto-pull, the merge queue chip and the gear (Board settings, where every board setting lives:
+ * the old `…` menu is gone). (Narrow, under 48rem:
  * icon-only buttons and tighter gaps, so the row fits a 760 px dock.) Under it, the filter row
  * (`board-sources`: Everyone / Mine / My agents on a shared board, Import, and at its end "N cards
  * need you"); then, only when there is something to say, the goals strip and the stale-updates line.
@@ -50,6 +43,7 @@ export const AUTO_PULL_UNREAD_COPY = "Couldn't read auto-pull.";
 const FILTER_LABEL = "Filter cards";
 const FILTER_PLACEHOLDER = "Filter";
 const NEW_CARD = "New card";
+/** Until the workspace knows the project. */
 const BOARD_TITLE = "Board";
 const SHARE = "Share";
 const NEW_GOAL = "New goal";
@@ -185,17 +179,16 @@ function BoardFilter({ projectId }: { projectId: string }) {
     [projectId, query],
   );
   return (
-    <InputGroup
+    // UI v3 (`.s3-quiet`): a quiet "Filter" chip, its funnel then the field, that takes a soft wash
+    // on hover and while typed in.
+    <label
       className={cn(
-        // UI v3 (`.s3-quiet`): a quiet "Filter" that takes a soft wash on hover and while typed in.
-        "h-7 w-32 min-w-20 shrink rounded-md border-0 bg-transparent shadow-none hover:bg-s3-fill has-[input:focus]:bg-s3-fill @max-3xl:w-24",
+        "flex h-7 w-32 min-w-20 shrink cursor-text items-center gap-1.5 rounded-md px-2 text-s3-muted hover:bg-s3-fill has-[input:focus]:bg-s3-fill has-[input:focus-visible]:ring-3 has-[input:focus-visible]:ring-ring/50 @max-3xl:w-24",
         query !== "" && "bg-s3-fill",
       )}
     >
-      <InputGroupAddon className="pl-2 text-s3-muted">
-        <Icon name="filter" size="sm" aria-hidden="true" />
-      </InputGroupAddon>
-      <InputGroupInput
+      <Icon name="filter" size="sm" className="shrink-0" aria-hidden="true" />
+      <input
         data-testid="board-filter"
         type="search"
         aria-label={FILTER_LABEL}
@@ -203,122 +196,20 @@ function BoardFilter({ projectId }: { projectId: string }) {
         value={query}
         onChange={(e) => setBoardFilter(projectId, e.target.value)}
         onKeyDown={onKeyDown}
-        className="h-7 px-1 text-ui-sm placeholder:text-s3-muted [&::-webkit-search-cancel-button]:hidden"
+        className="h-7 min-w-0 flex-1 bg-transparent text-ui-sm text-text outline-none placeholder:text-s3-muted [&::-webkit-search-cancel-button]:hidden"
       />
       {query !== "" ? (
-        <InputGroupAddon align="inline-end" className="pr-1">
-          <InputGroupButton
-            size="icon-xs"
-            data-testid="board-filter-clear"
-            aria-label="Clear the filter"
-            onClick={() => setBoardFilter(projectId, "")}
-          >
-            <Icon name="close" size="sm" aria-hidden="true" />
-          </InputGroupButton>
-        </InputGroupAddon>
+        <button
+          type="button"
+          data-testid="board-filter-clear"
+          aria-label="Clear the filter"
+          onClick={() => setBoardFilter(projectId, "")}
+          className="flex size-5 shrink-0 items-center justify-center rounded-sm hover:text-text"
+        >
+          <Icon name="close" size="sm" aria-hidden="true" />
+        </button>
       ) : null}
-    </InputGroup>
-  );
-}
-
-/** Ticket import: the menu's way to the Import dialog (the row's Import button is the other). */
-const IMPORT_ITEM = "Import tickets…";
-
-const DIALOG_ITEMS: ReadonlyArray<{ readonly key: BoardDialog; readonly label: string; readonly icon: IconName; readonly testId: string }> = [
-  { key: "share", label: "Share board…", icon: "cloud", testId: "board-share-open" },
-  { key: "tests", label: "Test settings…", icon: "test", testId: "board-test-settings-open" },
-  { key: "agents", label: "Agent settings…", icon: "agent", testId: "board-agent-settings-open" },
-  { key: "environment", label: "Environment…", icon: "terminal", testId: "board-environment-open" },
-  { key: "pipeline", label: "Pipeline…", icon: "review", testId: "board-pipeline-open" },
-  { key: "merge", label: "Merge settings…", icon: "merge", testId: "board-merge-settings-open" },
-  { key: "cardKey", label: "Card key…", icon: "tag", testId: "board-card-key-open" },
-  { key: "folders", label: "Allowed folders…", icon: "approveFolder", testId: "board-allowed-folders-open" },
-  { key: "orphans", label: "Worktrees…", icon: "worktree", testId: "board-orphans-open" },
-];
-
-/** The `…` menu: agents at once (a stepper that keeps the menu open), then each settings dialog. */
-function BoardMenu({ projectId, maxRunning, onOpenDialog }: { projectId: string; maxRunning: number; onOpenDialog: (key: BoardDialog) => void }) {
-  const [busy, setBusy] = useState(false);
-  // An item that opens a dialog keeps the focus there: the menu does not take it back.
-  const toDialog = useRef(false);
-  const step = (e: Event, next: number): void => {
-    e.preventDefault();
-    if (busy) return;
-    const sent = changeMaxRunning(projectId, next);
-    if (sent === null) return;
-    setBusy(true);
-    void sent.finally(() => setBusy(false));
-  };
-  return (
-    <ToolbarOverflow
-      label="Board settings"
-      data-testid="board-menu"
-      contentProps={{
-        className: "w-56",
-        onCloseAutoFocus: (e) => {
-          if (toDialog.current) e.preventDefault();
-          toDialog.current = false;
-        },
-      }}
-    >
-      {/*
-        A menu owns only menu items, groups and separators: no child here carries an ARIA
-        attribute of its own (axe aria-required-children), so the value is plain text in the
-        label, and each stepper item says it in its name.
-      */}
-      <DropdownMenuLabel className="flex items-center gap-2 text-ui-xs font-normal text-text-muted">
-        <span>Agents at once, every project</span>
-        <span data-testid="board-settings-value" className="ml-auto text-ui-base text-text tabular-nums">
-          {maxRunning}
-        </span>
-      </DropdownMenuLabel>
-      <DropdownMenuGroup data-testid="board-settings" aria-label="Agents running at once" className="flex items-center gap-1 px-2 pb-1">
-        <DropdownMenuItem
-          data-testid="board-settings-dec"
-          aria-label={`Fewer agents at once (now ${maxRunning})`}
-          disabled={busy || maxRunning <= MAX_RUNNING_MIN}
-          onSelect={(e) => step(e, maxRunning - 1)}
-          className="size-7 justify-center p-0"
-        >
-          <Icon name="minus" size="sm" aria-hidden="true" />
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          data-testid="board-settings-inc"
-          aria-label={`More agents at once (now ${maxRunning})`}
-          disabled={busy || maxRunning >= MAX_RUNNING_MAX}
-          onSelect={(e) => step(e, maxRunning + 1)}
-          className="size-7 justify-center p-0"
-        >
-          <Icon name="add" size="sm" aria-hidden="true" />
-        </DropdownMenuItem>
-      </DropdownMenuGroup>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem
-        data-testid="board-import-open"
-        onSelect={() => {
-          toDialog.current = true;
-          openTicketImport(projectId);
-        }}
-        className="text-ui-base"
-      >
-        <Icon name="fileData" size="sm" aria-hidden="true" />
-        {IMPORT_ITEM}
-      </DropdownMenuItem>
-      {DIALOG_ITEMS.map((item) => (
-        <DropdownMenuItem
-          key={item.key}
-          data-testid={item.testId}
-          onSelect={() => {
-            toDialog.current = true;
-            onOpenDialog(item.key);
-          }}
-          className="text-ui-base"
-        >
-          <Icon name={item.icon} size="sm" aria-hidden="true" />
-          {item.label}
-        </DropdownMenuItem>
-      ))}
-    </ToolbarOverflow>
+    </label>
   );
 }
 
@@ -335,7 +226,7 @@ export function BoardToolbar({
   const sharing = useBoardSharing(projectId);
   const [signals, setSignals] = useState<BoardDialogSignals>({});
   const openDialog = useCallback((key: BoardDialog) => setSignals((s) => ({ ...s, [key]: (s[key] ?? 0) + 1 })), []);
-  // The status bar's Resources › "Clean up workspaces" asks for the orphaned worktrees dialog.
+  // The status bar's Resources › "Clean up workspaces" asks for the sheet at Advanced › Worktrees.
   const dialogRequest = useBoardDialogRequest(projectId);
   useEffect(() => {
     if (dialogRequest === null) return;
@@ -350,21 +241,18 @@ export function BoardToolbar({
   }, [meta.needsApproval, meta.firstNeedsApproval, onReveal]);
   return (
     <header data-testid="board-toolbar" className="@container shrink-0">
-      {/* UI v3 (BoardCardsSlack `.s3-head`): "Board", the project and where it lives, then the
-          actions. 48 px with its hairline (the one-row specs hold it to 49). */}
+      {/* UI v3 (BoardCardsSlack `.s3-head`): the board (its icon and project name) and where it
+          lives, then the actions. 48 px with its hairline (the one-row specs hold it to 49). */}
       <Toolbar aria-label="Board" className="h-12 gap-3 border-b border-sidebar-line pr-3.5 pl-5 @max-3xl:pl-4">
         <ToolbarGroup className="gap-2.5 @max-3xl:gap-2">
-          <h2 data-testid="board-title" className="flex shrink-0 items-center gap-1.5 text-ui-dialog font-bold text-text">
-            <Icon name="board" className="text-s3-muted" aria-hidden="true" />
-            {BOARD_TITLE}
-          </h2>
-          {/* The project, then where the board lives: the project's name gives way first. */}
-          <span className="flex min-w-0 items-center gap-1.5 text-ui-base text-s3-muted">
-            <Icon name="folder" size="sm" className="shrink-0" aria-hidden="true" />
-            <span data-testid="board-project" title={project?.name} className="min-w-0 truncate">
-              {project?.name ?? ""}
+          <h2 data-testid="board-title" title={project?.name} className="flex min-w-0 shrink items-center gap-1.5 text-ui-dialog font-bold text-text">
+            <Icon name={isBoardIcon(project?.icon) ? project.icon : "board"} className="shrink-0 text-s3-muted" aria-hidden="true" />
+            <span data-testid="board-project" className="min-w-0 truncate">
+              {project?.name ?? BOARD_TITLE}
             </span>
-            <span aria-hidden="true">·</span>
+          </h2>
+          {/* Where the board lives ("Local board · only you" / "Shared board"). */}
+          <span className="flex shrink-0 items-center text-ui-base text-s3-muted">
             <BoardPresence sharing={sharing} />
           </span>
           {/* Below a 1280 px row (1440 px windows since the sidebar rail) the meta goes to assistive
@@ -454,7 +342,6 @@ export function BoardToolbar({
           >
             <Icon name="settings" aria-hidden="true" />
           </Button>
-          <BoardMenu projectId={projectId} maxRunning={meta.maxRunning} onOpenDialog={openDialog} />
         </ToolbarGroup>
       </Toolbar>
       {/* The filter row (`.s3-bookmarks`): whose cards and Import, then "N cards need you". */}
