@@ -27,6 +27,7 @@ import { cleanProfile } from "../kanban/project-profile.js";
 import { projectProfileState } from "../kanban/project-profile-store.js";
 import { cleanMergeChecks, parseMergeAuto, parseMergeChecks, parseMergePaused } from "../kanban/merge-queue.js";
 import { saveMergeSettings } from "../kanban/merge-settings.js";
+import { readBoardRules, writeBoardRules } from "../kanban/rules.js";
 import { applyBoardSetupInvalid, detectBoardSetup, makeBoardSetupScans } from "../kanban/board-setup.js";
 import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
@@ -361,6 +362,20 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
         requireProject(projectId).pipe(Effect.andThen(Effect.sync(() => engine.boardColumns(projectId))), dbBoundary("GetBoardColumns")),
       SetBoardColumns: ({ projectId, columns }) =>
         requireProject(projectId).pipe(Effect.andThen(engine.setBoardColumns(projectId, columns)), dbBoundary("SetBoardColumns")),
+      GetBoardRules: ({ projectId }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(readBoardRules(projectId).pipe(Effect.provideContext(db))),
+          Effect.map((rules) => ({ projectId, rules })),
+          dbBoundary("GetBoardRules"),
+        ),
+      // P7f: checked against the board's columns as the engine reads them; one bad rule writes nothing.
+      SetBoardRules: ({ projectId, rules }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(writeBoardRules(projectId, rules, engine.boardColumns(projectId).columns).pipe(Effect.provideContext(db))),
+          // The rules' watch takes the board's first (silent) look now, not at its next change.
+          Effect.tap(() => engine.changed(projectId)),
+          dbBoundary("SetBoardRules"),
+        ),
       GetBoardAutoPull: ({ projectId }) =>
         requireProject(projectId).pipe(
           Effect.andThen(engine.autoPullOf(projectId)),
