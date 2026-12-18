@@ -848,8 +848,10 @@ export function Composer({
   /** The @ button: types an `@` at the caret (a space first after a word) and opens the menu. */
   const insertMention = (): void => {
     const input = inputEl();
-    const start = input?.selectionStart ?? text.length;
-    const end = input?.selectionEnd ?? start;
+    // A field never focused reports a caret at 0: the last caret it had, else the end of the text.
+    const focused = input !== null && document.activeElement === input;
+    const start = Math.min(focused ? input.selectionStart : (caret.current?.start ?? text.length), text.length);
+    const end = Math.min(focused ? input.selectionEnd : (caret.current?.end ?? start), text.length);
     const before = text.slice(0, start);
     const lead = before === "" || /\s$/.test(before) ? "" : " ";
     const at = start + lead.length;
