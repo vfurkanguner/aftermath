@@ -29,7 +29,9 @@ import {
   type WatchdogLimits,
 } from "@aftermath/contracts";
 import { useEffect, useRef, useState } from "react";
+import { AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
+import { Combobox } from "@/components/ui/combobox";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Section } from "@/components/ui/section";
@@ -41,6 +43,9 @@ import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import { ACTION_COPY, COLUMNS_INVALID_COPY, moveColumn, newColumnId } from "./columns-view";
 import { BlockRow, HINT, NATIVE_SELECT, Row, SaveRow, Stepper, useDirty, useSettingsSheet } from "./rows";
+
+/** The combobox value for "no choice" (the board default, the default next column). */
+const DEFAULT_AGENT = "__default";
 
 /*
  * Workflow (UI v3 BoardSettingsSheetSlack, P7b): the board's columns, top to bottom, each opening
@@ -461,38 +466,29 @@ function ColumnPage({
               <div className="flex flex-col gap-2">
                 <div className="flex flex-col rounded-card border border-sidebar-line bg-surface">
                   <Row label={COLUMN_COPY.runsWith}>
-                    <select
+                    <Combobox
                       data-testid="column-agent-provider"
                       aria-label={COLUMN_COPY.runsWith}
-                      className={NATIVE_SELECT}
-                      value={draft.agent?.provider ?? ""}
-                      onChange={(e) => {
-                        const pick = agents.find((a) => a.id === e.target.value);
+                      size="sm"
+                      className="max-w-60"
+                      value={draft.agent?.provider ?? DEFAULT_AGENT}
+                      options={[{ value: DEFAULT_AGENT, label: COLUMN_COPY.boardDefault }, ...agents.map((a) => ({ value: a.id, label: a.label, icon: <AgentMark kind={a.id} className="size-4 [&_svg]:size-3" /> }))]}
+                      onValueChange={(v) => {
+                        const pick = agents.find((a) => a.id === v);
                         set({ agent: pick === undefined ? undefined : { provider: pick.id, model: pick.models[0]?.id ?? "default" } });
                       }}
-                    >
-                      <option value="">{COLUMN_COPY.boardDefault}</option>
-                      {agents.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.label}
-                        </option>
-                      ))}
-                    </select>
+                    />
                     {draft.agent === undefined ? null : (
                       <>
-                        <select
+                        <Combobox
                           data-testid="column-agent-model"
                           aria-label="Model"
-                          className={NATIVE_SELECT}
+                          size="sm"
+                          className="max-w-48"
                           value={draft.agent.model}
-                          onChange={(e) => draft.agent !== undefined && set({ agent: { ...draft.agent, model: e.target.value } })}
-                        >
-                          {(agent?.models ?? [{ id: draft.agent.model, label: draft.agent.model }]).map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.label}
-                            </option>
-                          ))}
-                        </select>
+                          options={(agent?.models ?? [{ id: draft.agent.model, label: draft.agent.model }]).map((m) => ({ value: m.id, label: m.label }))}
+                          onValueChange={(v) => draft.agent !== undefined && set({ agent: { ...draft.agent, model: v } })}
+                        />
                         <select
                           data-testid="column-agent-effort"
                           aria-label="Effort"
@@ -613,14 +609,15 @@ function NextStep({
         </span>
       }
     >
-      <select data-testid={testId} aria-label={label} className={NATIVE_SELECT} value={value ?? ""} onChange={(e) => onChange(e.target.value === "" ? undefined : e.target.value)}>
-        <option value="">{COLUMN_COPY.nextDefault}</option>
-        {options.map((c) => (
-          <option key={c.id} value={c.id}>
-            {c.name}
-          </option>
-        ))}
-      </select>
+      <Combobox
+        data-testid={testId}
+        aria-label={label}
+        size="sm"
+        className="max-w-60"
+        value={value ?? DEFAULT_AGENT}
+        options={[{ value: DEFAULT_AGENT, label: COLUMN_COPY.nextDefault }, ...options.map((c) => ({ value: c.id, label: c.name }))]}
+        onValueChange={(v) => onChange(v === DEFAULT_AGENT ? undefined : v)}
+      />
     </Row>
   );
 }

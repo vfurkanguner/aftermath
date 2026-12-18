@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { Icon, type IconName } from "./icon";
 import { InModalDialogContext, useOverlayRoot } from "./overlay-root";
 import { FIELD_TRIGGER } from "./select";
-import { MENU_ROW, MenuRowIcon } from "./menu-row";
+import { MENU_ROW_BASE, MenuRowIcon } from "./menu-row";
 import { filterOptions, splitByRanges, toggleValue, type MatchRange } from "./combobox-match";
 
 /*
@@ -90,6 +90,10 @@ export type ComboboxProps = (Single | Multiple) & {
   /** Adds a "Create …" row while the query names no existing option. */
   readonly onCreate?: (query: string) => void;
   readonly createLabel?: (query: string) => React.ReactNode;
+  /** The Create row's `data-testid` (default `combobox-create`). */
+  readonly createTestId?: string;
+  /** A muted note under the list (what the choice does). */
+  readonly footer?: React.ReactNode;
   /** Per group name (`ComboboxOption.group`): its heading and attributes. */
   readonly groups?: Readonly<Record<string, ComboboxGroup>>;
   /** Rows under the list that run an action. */
@@ -125,6 +129,9 @@ export type ComboboxProps = (Single | Multiple) & {
 };
 
 const CREATE_VALUE = "\u0000create";
+/** cmdk takes an empty item value as "use the row's text": an empty option value goes through this. */
+const EMPTY_VALUE = "\u0000empty";
+const toItemValue = (v: string): string => (v === "" ? EMPTY_VALUE : v);
 const actionValue = (id: string) => `\u0000action:${id}`;
 
 /** The label with its matched letters marked. */
@@ -134,7 +141,7 @@ function Highlighted({ label, ranges }: { label: string; ranges: ReadonlyArray<M
     <>
       {splitByRanges(label, ranges).map((p, i) =>
         p.hit ? (
-          <mark key={i} data-slot="combobox-match" className="rounded-[3px] bg-transparent font-semibold text-text underline decoration-text-muted/60 underline-offset-2">
+          <mark key={i} data-slot="combobox-match" className="rounded-xs bg-transparent font-semibold text-text underline decoration-text-muted/60 underline-offset-2">
             {p.text}
           </mark>
         ) : (
@@ -166,13 +173,13 @@ function ComboboxRow({
       data-value={option.value}
       data-checked={selected ? "true" : undefined}
       {...option.data}
-      value={option.value}
+      value={toItemValue(option.value)}
       disabled={option.disabled}
       // The option is named by its label alone (as a select's option is), not its muted line.
       aria-labelledby={labelId}
       onSelect={() => onPick(option.value)}
       className={cn(
-        MENU_ROW,
+        MENU_ROW_BASE,
         "data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 [&_svg:not([class*='text-'])]:text-text-muted",
         option.description !== undefined && "py-1.5",
       )}
@@ -181,7 +188,7 @@ function ComboboxRow({
         <span
           aria-hidden="true"
           className={cn(
-            "flex size-4 shrink-0 items-center justify-center rounded-[5px] border border-sidebar-line",
+            "flex size-4 shrink-0 items-center justify-center rounded-sm border border-sidebar-line",
             selected && "border-transparent bg-text text-bg",
           )}
         >
@@ -236,6 +243,8 @@ function Combobox(props: ComboboxProps) {
     filter = true,
     onCreate,
     createLabel = (q: string) => <>Create “{q}”</>,
+    createTestId = "combobox-create",
+    footer,
     actions = [],
     groups = {},
     disabled = false,
@@ -283,7 +292,7 @@ function Combobox(props: ComboboxProps) {
     setWasOpen(open);
     if (open) {
       setQuery("");
-      setActive(selectedValues[0] ?? "");
+      setActive(selectedValues[0] === undefined ? "" : toItemValue(selectedValues[0]));
     }
   }
   const listRef = React.useRef<HTMLDivElement | null>(null);
@@ -302,13 +311,16 @@ function Combobox(props: ComboboxProps) {
   const trimmed = query.trim();
   const exact = options.some((o) => o.label.toLowerCase() === trimmed.toLowerCase());
   const showCreate = onCreate !== undefined && trimmed !== "" && !exact;
+  // A typed name that only loosely matches what exists is most likely new: Create comes first, so Enter makes it.
+  const createFirst = showCreate && !rows.some((r) => r.match.score >= 600);
 
   const pick = (value: string) => {
     if (multiple) {
       (props.onValueChange as (v: string[]) => void)(toggleValue(props.value as ReadonlyArray<string>, value));
       return;
     }
-    (props.onValueChange as (v: string) => void)(value);
+    // As a select: picking the chosen row again only closes the list.
+    if (props.value !== value) (props.onValueChange as (v: string) => void)(value);
     setOpen(false);
   };
 
@@ -365,8 +377,10 @@ function Combobox(props: ComboboxProps) {
             e.preventDefault();
             (e.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>("[cmdk-root]")?.focus();
           }}
+          // At most 420 px either way, and never past the room the side has.
+          style={{ maxHeight: "min(420px, var(--radix-popover-content-available-height))", maxWidth: "min(420px, var(--radix-popover-content-available-width))" }}
           className={cn(
-            "z-50 flex max-h-[min(420px,var(--radix-popover-content-available-height))] w-(--radix-popover-trigger-width) min-w-64 max-w-[min(420px,var(--radix-popover-content-available-width))] origin-(--radix-popover-content-transform-origin) flex-col overflow-hidden rounded-xl border border-menu-border bg-menu-bg p-0 text-text shadow-menu outline-hidden",
+            "z-50 flex w-(--radix-popover-trigger-width) min-w-64 origin-(--radix-popover-content-transform-origin) flex-col overflow-hidden rounded-xl border border-menu-border bg-menu-bg p-0 text-text shadow-menu outline-hidden",
             contentClassName,
           )}
         >
@@ -416,6 +430,21 @@ function Combobox(props: ComboboxProps) {
                   {emptyText}
                 </div>
               ) : null}
+              {showCreate && createFirst ? (
+                <CommandPrimitive.Item
+                  data-slot="combobox-item"
+                  data-testid={createTestId}
+                  value={CREATE_VALUE}
+                  onSelect={() => {
+                    onCreate?.(trimmed);
+                    if (!multiple) setOpen(false);
+                  }}
+                  className={cn(MENU_ROW_BASE, "data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50")}
+                >
+                  <MenuRowIcon icon="add" />
+                  <span className="min-w-0 flex-1 truncate">{createLabel(trimmed)}</span>
+                </CommandPrimitive.Item>
+              ) : null}
               {groupRows(rows).map((g, gi) => (
                 <CommandPrimitive.Group
                   key={g.heading ?? `\u0000${gi}`}
@@ -440,16 +469,16 @@ function Combobox(props: ComboboxProps) {
                   ))}
                 </CommandPrimitive.Group>
               ))}
-              {showCreate ? (
+              {showCreate && !createFirst ? (
                 <CommandPrimitive.Item
                   data-slot="combobox-item"
-                  data-testid="combobox-create"
+                  data-testid={createTestId}
                   value={CREATE_VALUE}
                   onSelect={() => {
                     onCreate?.(trimmed);
                     if (!multiple) setOpen(false);
                   }}
-                  className={MENU_ROW}
+                  className={cn(MENU_ROW_BASE, "data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50")}
                 >
                   <MenuRowIcon icon="add" />
                   <span className="min-w-0 flex-1 truncate">{createLabel(trimmed)}</span>
@@ -468,7 +497,7 @@ function Combobox(props: ComboboxProps) {
                         setOpen(false);
                         a.onSelect();
                       }}
-                      className={cn(MENU_ROW, "data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50")}
+                      className={cn(MENU_ROW_BASE, "data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50")}
                     >
                       {a.icon !== undefined ? <MenuRowIcon icon={a.icon} /> : null}
                       <span className="min-w-0 flex-1 truncate">{a.label}</span>
@@ -478,6 +507,11 @@ function Combobox(props: ComboboxProps) {
                 </CommandPrimitive.Group>
               ) : null}
             </CommandPrimitive.List>
+            {footer !== undefined && footer !== null ? (
+              <div data-slot="combobox-footer" className="shrink-0 border-t border-sidebar-line px-3 py-2 text-ui-xs text-text-muted">
+                {footer}
+              </div>
+            ) : null}
           </CommandPrimitive>
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>

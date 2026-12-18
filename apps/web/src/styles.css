@@ -1205,26 +1205,6 @@
   animation-name: am-slide-from-right;
 }
 
-/*
- * Menus, select lists and comboboxes also leave: a short fade, so a picked row does not blink out.
- * Radix keeps the content mounted until the animation ends; reduced motion drops it (below).
- */
-:is(
-    [data-slot="dropdown-menu-content"],
-    [data-slot="context-menu-content"],
-    [data-slot="dropdown-menu-sub-content"],
-    [data-slot="context-menu-sub-content"],
-    [data-slot="select-content"],
-    [data-slot="combobox-content"]
-  )[data-state="closed"] {
-  animation: am-fade-out 90ms var(--motion-easing) forwards;
-}
-@keyframes am-fade-out {
-  to {
-    opacity: 0;
-  }
-}
-
 /* A toast enters from below; it leaves at once (the host unmounts it). */
 [data-testid="start-toast"],
 [data-testid="board-notice"] {
@@ -1270,7 +1250,6 @@
   :root [data-testid="start-toast"],
   :root [data-testid="board-notice"],
   :root [data-testid="card-drawer"],
-  :root [data-slot$="-content"][data-state="closed"],
   :root .dockview-theme-aftermath .dv-groupview > .dv-content-container > * {
     animation: none;
   }

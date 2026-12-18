@@ -23,16 +23,7 @@ import {
   PromptInputTextarea,
 } from "@/components/ai-elements/prompt-input";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectSeparator,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { selectAccount, useAccounts } from "@/data/accounts";
 import { useProjectHead } from "@/data/project-head";
@@ -143,8 +134,6 @@ export type ComposerTarget =
       movable?: boolean | undefined;
     };
 
-/** The account picker's "Add account…" row; never an account id (those are UUIDs). */
-const ADD_ACCOUNT_VALUE = "__add-account__";
 
 /** The thread's account is gone (removed): the picker says so until another is chosen. */
 const REMOVED_ACCOUNT_VALUE = "__removed-account__";
@@ -178,77 +167,79 @@ function AccountPicker({
   const ofKind = (accounts ?? []).filter((a) => a.kind === agent);
   if (current === undefined && !removed) return null;
   const label = current === undefined ? REMOVED_ACCOUNT_LABEL : accountLabel(current);
-  return (
-    <Select
-      value={current?.id ?? REMOVED_ACCOUNT_VALUE}
-      disabled={disabled}
-      onValueChange={(v) => {
-        // Not an account: opens Settings on Accounts, where accounts are added; the choice stays as it was.
-        if (v === ADD_ACCOUNT_VALUE) openSettingsTab("accounts");
-        else if (v !== REMOVED_ACCOUNT_VALUE) onChange(v);
-      }}
-    >
-      <SelectTrigger
-        data-testid="account-picker"
-        aria-label="Account"
-        title={
-          disabled && disabledHint !== undefined
-            ? disabledHint
-            : `Account: ${label}${current?.identity?.email ? ` (${current.identity.email})` : ""}${current?.credentialWarning === true ? `. ${CREDENTIAL_WARNING}` : ""}`
-        }
-        size="sm"
-        // UI v3 (ComposerSlack): the account's initial on a round soft fill, then the caret.
-        className={cn(CHIP_CLASS, "shrink-0 bg-transparent px-1.5 dark:bg-transparent [&>svg:last-child]:text-text-muted", removed && current === undefined && "text-warn")}
-      >
-        {current === undefined ? (
-          <Icon name="account" size="sm" className="shrink-0 text-warn" aria-hidden="true" />
-        ) : (
+  const options: ComboboxOption[] = [
+    ...(current === undefined ? [{ value: REMOVED_ACCOUNT_VALUE, label: REMOVED_ACCOUNT_LABEL, icon: "account" as const, disabled: true }] : []),
+    ...ofKind.map((a): ComboboxOption => {
+      const name = accountLabel(a);
+      const email = a.identity?.email;
+      return {
+        value: a.id,
+        label: name,
+        keywords: email ? [email] : [],
+        description: email && email !== name ? <span data-testid="account-picker-email">{email}</span> : undefined,
+        icon: (
+          // The letter is drawn from an attribute: the option's text stays the account's name alone.
           <span
             aria-hidden="true"
-            data-testid="account-avatar"
-            data-initials={initialsOf(label)}
-            data-letter={label.slice(0, 1)}
-            // Drawn from an attribute, so the trigger's text stays the account's name alone.
+            data-letter={name.slice(0, 1)}
             className="flex size-4.5 shrink-0 items-center justify-center rounded-full bg-s3-fill-2 text-ui-xs leading-none font-semibold text-text uppercase before:content-[attr(data-letter)]"
           />
-        )}
-        {/* Moved here from the chat header's account chip (UI v2): its init reported another login. */}
-        {current?.credentialWarning === true ? (
-          <span data-testid="account-chip-warning" role="img" aria-label={CREDENTIAL_WARNING} className="size-1.5 shrink-0 rounded-full bg-warn" />
-        ) : null}
-        {/* The name is the control's text (and its tooltip); only the avatar is drawn. */}
-        {/* Wrapped: the trigger's own `*:data-[slot=select-value]` rules would undo `sr-only` on the value itself. */}
-        <span className="sr-only">
-          <SelectValue>{label}</SelectValue>
-        </span>
-      </SelectTrigger>
-      <SelectContent>
-        <SelectGroup>
-          <SelectLabel>Account</SelectLabel>
+        ),
+        meta: a.credentialWarning === true ? <span role="img" aria-label={CREDENTIAL_WARNING} title={CREDENTIAL_WARNING} className="inline-block size-1.5 rounded-full bg-warn" /> : undefined,
+      };
+    }),
+  ];
+  return (
+    <Combobox
+      aria-label="Account"
+      searchPlaceholder="Search accounts…"
+      emptyText="No accounts"
+      options={options}
+      value={current?.id ?? REMOVED_ACCOUNT_VALUE}
+      disabled={disabled}
+      side="top"
+      onValueChange={(v) => {
+        if (v !== REMOVED_ACCOUNT_VALUE) onChange(v);
+      }}
+      // Not an account: opens Settings on Accounts, where accounts are added; the choice stays as it was.
+      actions={[{ id: "add", label: "Add another account…", icon: "add", testId: "account-picker-add", onSelect: () => openSettingsTab("accounts") }]}
+      trigger={
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid="account-picker"
+          aria-label="Account"
+          title={
+            disabled && disabledHint !== undefined
+              ? disabledHint
+              : `Account: ${label}${current?.identity?.email ? ` (${current.identity.email})` : ""}${current?.credentialWarning === true ? `. ${CREDENTIAL_WARNING}` : ""}`
+          }
+          // UI v3 (ComposerSlack): the account's initial on a round soft fill, then the caret.
+          className={cn(CHIP_CLASS, "shrink-0 bg-transparent px-1.5 dark:bg-transparent", removed && current === undefined && "text-warn")}
+        >
           {current === undefined ? (
-            <SelectItem value={REMOVED_ACCOUNT_VALUE} disabled>
-              {REMOVED_ACCOUNT_LABEL}
-            </SelectItem>
+            <Icon name="account" size="sm" className="shrink-0 text-warn" aria-hidden="true" />
+          ) : (
+            <span
+              aria-hidden="true"
+              data-testid="account-avatar"
+              data-initials={initialsOf(label)}
+              data-letter={label.slice(0, 1)}
+              // Drawn from an attribute, so the trigger's text stays the account's name alone.
+              className="flex size-4.5 shrink-0 items-center justify-center rounded-full bg-s3-fill-2 text-ui-xs leading-none font-semibold text-text uppercase before:content-[attr(data-letter)]"
+            />
+          )}
+          {/* Moved here from the chat header's account chip (UI v2): its init reported another login. */}
+          {current?.credentialWarning === true ? (
+            <span data-testid="account-chip-warning" role="img" aria-label={CREDENTIAL_WARNING} className="size-1.5 shrink-0 rounded-full bg-warn" />
           ) : null}
-          {ofKind.map((a) => (
-            <SelectItem key={a.id} value={a.id} textValue={accountLabel(a)}>
-              <span className="flex min-w-0 flex-col">
-                <span className="truncate">{accountLabel(a)}</span>
-                {a.identity?.email && a.identity.email !== accountLabel(a) ? (
-                  <span data-testid="account-picker-email" className="truncate text-xs text-text-muted">
-                    {a.identity.email}
-                  </span>
-                ) : null}
-              </span>
-            </SelectItem>
-          ))}
-        </SelectGroup>
-        <SelectSeparator />
-        <SelectItem value={ADD_ACCOUNT_VALUE} data-testid="account-picker-add">
-          Add another account…
-        </SelectItem>
-      </SelectContent>
-    </Select>
+          {/* The name is the control's text (and its tooltip); only the avatar is drawn. */}
+          <span className="sr-only">{label}</span>
+          <Icon name="chevronDown" size="sm" className="text-text-muted" aria-hidden="true" />
+        </Button>
+      }
+    />
   );
 }
 

@@ -244,11 +244,19 @@ test("ds-keyboard-combobox", async ({ shared }) => {
   await expect(list.locator('[aria-selected="true"]')).toHaveAttribute("data-value", "fix/login-redirect");
   await screenshot(page, "ds-keyboard-combobox", "open");
   // Typing filters fuzzily and marks the matched letters.
+  // (The Create and action rows carry a testid; the branch rows do not.)
+  const rows = list.locator('[role="option"]:not([data-testid])');
   await input.fill("lgn");
-  await expect(options).toHaveCount(1);
-  await expect(options.first()).toHaveAttribute("data-value", "fix/login-redirect");
-  await expect(options.first().locator("mark")).not.toHaveCount(0);
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-value", "fix/login-redirect");
+  await expect(rows.first().locator("mark")).toHaveCount(3);
+  // A loose (letters-only) match leaves the name most likely new: Create comes first.
+  await expect(options.first()).toHaveAttribute("data-testid", "combobox-create");
   await screenshot(page, "ds-keyboard-combobox", "filtered");
+  // A real substring puts the match first, so Enter picks it.
+  await input.fill("login");
+  await expect(rows).toHaveCount(1);
+  await expect(list.locator('[aria-selected="true"]')).toHaveAttribute("data-value", "fix/login-redirect");
   await page.keyboard.press("Enter");
   await expect(list).toHaveCount(0);
   await expect(trigger).toHaveText("fix/login-redirect");
@@ -303,7 +311,7 @@ test("ds-menus-look", async ({ shared }) => {
   await page.getByRole("menuitem", { name: "Move to" }).hover();
   await expect(page.locator('[data-slot="dropdown-menu-sub-content"]')).toBeVisible();
   await screenshot(page, "ds-menus-look", "dropdown");
-  await page.keyboard.press("Escape");
+  // Escape closes the whole menu, submenu included (a second one would close the gallery).
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await page.getByTestId("ds-select").click();

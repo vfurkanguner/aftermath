@@ -2,6 +2,7 @@ import { BOARD_ICONS, type BoardIcon, isBoardIcon, MAX_RUNNING_MAX, MAX_RUNNING_
 import { useEffect, useState } from "react";
 import { BOARD_SOURCE_NAME, SourceLogo } from "@/components/source-logos";
 import { Button } from "@/components/ui/button";
+import { Combobox } from "@/components/ui/combobox";
 import { Icon } from "@/components/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useAccounts } from "@/data/accounts";
@@ -17,7 +18,7 @@ import { call } from "@/data/connection";
 import { useProject } from "@/data/store";
 import { PRESENCE_COPY, presenceText, useBoardSharing } from "../board-presence";
 import { openTicketImport } from "../board-ui-store";
-import { HINT, NATIVE_SELECT, Row, Stepper, useSettingsSheet } from "./rows";
+import { HINT, Row, Stepper, useSettingsSheet } from "./rows";
 
 /*
  * General and Sources (UI v3 BoardSettingsSheetSlack). The board is its project: name and folder
@@ -157,25 +158,21 @@ export function GeneralPane({ projectId, openShare }: { projectId: string; openS
           </span>
         </Row>
         <Row label={GENERAL_COPY.account} hint={GENERAL_COPY.accountHint}>
-          <select
+          <Combobox
             data-testid="board-settings-account"
             aria-label={GENERAL_COPY.account}
-            className={cn(NATIVE_SELECT, "max-w-60")}
+            size="sm"
+            className="max-w-60"
             disabled={busy || defaultAccount === undefined || accounts === null}
             value={defaultAccount ?? NO_ACCOUNT}
-            onChange={(e) => void pickAccount(e.target.value)}
-          >
-            <option value={NO_ACCOUNT}>{GENERAL_COPY.accountDefault}</option>
-            {(accounts ?? []).map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name} · {AGENT_NAME[a.kind] ?? a.kind}
-              </option>
-            ))}
-            {/* A stored account that is gone is still shown as chosen (the server ignores it). */}
-            {defaultAccount != null && accounts !== null && !accounts.some((a) => a.id === defaultAccount) ? (
-              <option value={defaultAccount}>{defaultAccount}</option>
-            ) : null}
-          </select>
+            options={[
+              { value: NO_ACCOUNT, label: GENERAL_COPY.accountDefault },
+              ...(accounts ?? []).map((a) => ({ value: a.id, label: a.name, description: AGENT_NAME[a.kind] ?? a.kind, testId: "board-settings-account-option" })),
+              // A stored account that is gone is still shown as chosen (the server ignores it).
+              ...(defaultAccount != null && accounts !== null && !accounts.some((a) => a.id === defaultAccount) ? [{ value: defaultAccount, label: defaultAccount }] : []),
+            ]}
+            onValueChange={(v) => void pickAccount(v)}
+          />
         </Row>
         <Row label={GENERAL_COPY.agentsAtOnce} hint={GENERAL_COPY.agentsAtOnceHint}>
           <Stepper

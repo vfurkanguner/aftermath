@@ -50,7 +50,7 @@ export function MenuShortcutKeys({ keys, className }: { keys: string | ReadonlyA
         <kbd
           key={`${k}-${i}`}
           aria-hidden="true"
-          className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-[5px] bg-s3-fill px-1 font-sans text-ui-xs leading-none font-medium text-text-muted"
+          className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-sm bg-s3-fill px-1 font-sans text-ui-xs leading-none font-medium text-text-muted"
         >
           {k}
         </kbd>
@@ -101,8 +101,10 @@ export function MenuRowCheck({ children }: { children?: React.ReactNode }) {
 }
 
 /** One class for every menu row: 32 px, 8 px sides, 8 px gap, a soft wash when highlighted. */
-export const MENU_ROW =
-  "relative flex min-h-8 w-full cursor-default items-center gap-2 rounded-md px-2 py-1 text-ui-base text-text outline-hidden select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-icon-md";
+export const MENU_ROW_BASE =
+  "relative flex min-h-8 w-full cursor-default items-center gap-2 rounded-md px-2 py-1 text-ui-base text-text outline-hidden select-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-icon-md";
+/** Radix marks a disabled row with a bare `data-disabled`. (cmdk writes `data-disabled="false"` too: the combobox uses the base.) */
+export const MENU_ROW = `${MENU_ROW_BASE} data-[disabled]:pointer-events-none data-[disabled]:opacity-50`;
 
 /** The section label above a group of rows. */
 export const MENU_LABEL = "px-2 pt-2 pb-1 text-ui-xs font-semibold text-text-muted";

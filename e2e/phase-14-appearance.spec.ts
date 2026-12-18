@@ -397,19 +397,20 @@ test("composer-unified-controls-row", async () => {
   await options.filter({ hasNotText: basename(second) }).click();
   await expect(panel).not.toHaveAttribute("data-project-id", before, { timeout: UI_MS });
   await expect(panel.getByTestId("composer-input")).toHaveValue("kept across projects");
-  // The agent and model pill: the agents, the current agent's models beside them.
+  // The agent and model pill: one searchable list, every agent's models under its name and mark.
   await controls.getByTestId("agent-picker").click();
   await expect(page.getByTestId("agent-option")).not.toHaveCount(0, { timeout: UI_MS });
-  const modelMenu = page.getByTestId("model-menu");
+  const modelMenu = page.locator('[data-testid="model-menu"][data-agent="claude"]');
   await expect(modelMenu).toBeVisible();
-  await expect(modelMenu).toHaveAttribute("aria-label", "Claude models");
-  // The current model is the checked one, and the models stay open as the pointer moves into them.
-  await expect(modelMenu.getByRole("menuitemradio", { name: "Default", exact: true })).toHaveAttribute("aria-checked", "true");
-  await modelMenu.getByRole("menuitemradio", { name: "Haiku 5.5", exact: true }).hover();
-  await expect(modelMenu).toBeVisible();
-  await expect(page.getByRole("menuitemradio")).toHaveCount(MODEL_LABELS.length);
+  await expect(modelMenu.getByTestId("agent-option")).toHaveText("Claude");
+  // The current model is the checked one.
+  await expect(modelMenu.locator('[data-checked="true"]')).toHaveAttribute("data-model", "default");
+  await expect(modelMenu.getByRole("option")).toHaveCount(MODEL_LABELS.length);
   await screenshot(page, t, "agent-model-menu");
-  await page.getByRole("menuitemradio", { name: "Sonnet 5.5", exact: true }).click();
+  // Typing filters the models.
+  await page.getByTestId("agent-model-menu").getByRole("combobox").fill("sonnet 5");
+  await expect(modelMenu.getByRole("option", { name: "Sonnet 5.5", exact: true })).toBeVisible();
+  await modelMenu.getByRole("option", { name: "Sonnet 5.5", exact: true }).click();
   await expect(controls.getByTestId("model-picker")).toHaveText("Sonnet 5.5");
   // Sent, the chat's project and model are fixed: no project chip, no Worktree, the pill reads as text.
   await panel.getByTestId("composer-send").click();
@@ -432,11 +433,11 @@ test("composer-model-versions", async () => {
   await expect(picker).toHaveText("Default");
   // The agent and model pill opens on its agents, the current agent's models beside them.
   await picker.click();
-  const options = page.getByTestId("model-menu").getByRole("menuitemradio");
+  const options = page.locator('[data-testid="model-menu"][data-agent="claude"]').getByRole("option");
   await expect(options).toHaveCount(MODEL_LABELS.length, { timeout: UI_MS });
   expect((await options.allTextContents()).map((s) => s.trim())).toEqual(MODEL_LABELS);
   await screenshot(page, t, "open");
-  await page.getByRole("menuitemradio", { name: "Opus 5.5", exact: true }).click();
+  await options.filter({ hasText: /^Opus 5\.5$/ }).click();
   await expect(picker).toHaveText("Opus 5.5");
   await send(page, "echo versions");
   await expect(page.getByTestId("message-user")).toHaveCount(1, { timeout: TURN_MS });

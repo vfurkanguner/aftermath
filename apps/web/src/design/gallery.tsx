@@ -263,7 +263,7 @@ export function DesignGallery({ onClose }: { readonly onClose: () => void }) {
 const BRANCHES: ReadonlyArray<ComboboxOption> = [
   { value: "main", label: "main", icon: "branch", meta: "Default", group: "Local" },
   { value: "fix/login-redirect", label: "fix/login-redirect", icon: "branch", description: "2 ahead · 1 hour ago", group: "Local" },
-  { value: "feature/menus-combobox", label: "feature/menus-combobox", icon: "branch", description: "Draft PR #412", group: "Local" },
+  { value: "feature/menus-combobox", label: "feature/menus-combobox", icon: "branch", description: "Draft pull request 412", group: "Local" },
   { value: "origin/release-0.0.7", label: "origin/release-0.0.7", icon: "cloud", group: "Remote" },
   { value: "origin/ui-v3", label: "origin/ui-v3", icon: "cloud", group: "Remote" },
 ];

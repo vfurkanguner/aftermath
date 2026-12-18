@@ -13,6 +13,7 @@
 // - Delete leaves the rule stored.
 import { expect, test } from "@playwright/test";
 import { card, rpcCard, rpcMove } from "./helpers/board";
+import { comboboxValues, pickComboboxOption } from "./helpers/combobox";
 import { rawRpc } from "./helpers/observe";
 import { disposeP13, newP13Tracker, p13, setupP13, UI_MS } from "./helpers/phase13";
 
@@ -66,14 +67,15 @@ test("automations-rule-built-in-the-sheet-labels-a-card-entering-review", async 
   expect(await rules(), "nothing stored by a refused save").toEqual([]);
 
   await page.getByTestId("rule-name").fill("Review cards are bugs");
-  await page.getByTestId("rule-trigger").selectOption("enters-column");
-  await page.getByTestId("rule-trigger-column").selectOption("review");
+  await pickComboboxOption(e.page, page.getByTestId("rule-trigger"), "enters-column");
+  await pickComboboxOption(e.page, page.getByTestId("rule-trigger-column"), "review");
   // The builder never offers what the server refuses.
-  const actionKinds = await page.getByTestId("rule-action-kind").first().locator("option").evaluateAll((els) => els.map((el) => (el as HTMLOptionElement).value));
+  const actionKinds = await comboboxValues(e.page, page.getByTestId("rule-action-kind").first());
+  expect(actionKinds).toContain("add-label");
   expect(actionKinds).not.toContain("ask-owner");
   expect(actionKinds).not.toContain("update-from-main");
-  await page.getByTestId("rule-action-kind").first().selectOption("add-label");
-  await page.getByTestId("rule-action-label").selectOption("bug");
+  await pickComboboxOption(e.page, page.getByTestId("rule-action-kind").first(), "add-label");
+  await pickComboboxOption(e.page, page.getByTestId("rule-action-label"), "bug");
   await screenshot(e.page, "automations-rule-built-in-the-sheet-labels-a-card-entering-review", "builder");
   await page.getByTestId("rule-save").click();
 
