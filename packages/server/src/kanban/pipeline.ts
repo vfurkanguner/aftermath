@@ -5,6 +5,7 @@ import {
   AUTO_ROUNDS_MAX,
   AUTO_ROUNDS_MIN,
   type BoardColumn,
+  type CardAttention,
   type CardRunKind,
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
@@ -1164,6 +1165,43 @@ export const suiteSettleColumn = (p: {
 /** Done refused: the card's uncommitted work could not be committed (or its status read). */
 export const COMMIT_BEFORE_DONE_COPY =
   "Commit your work before Done: the card's worktree has uncommitted changes the harness could not commit.";
+
+/**
+ * AFT-604: the attentions of a run that ended in error (the agent's run failed or was cut short, a
+ * review or test errored, the harness failed it). `board_resume_card` from the owner's chat
+ * restarts such a card as its Resume button does, not only a run paused by a retry or rate limit.
+ */
+export const RESUMABLE_ERRORS: ReadonlyArray<CardAttention> = ["failed", "interrupted", "review-error", "test-error", "harness-error"];
+
+/** AFT-604: the owner's chat's Resume restarts this card (`RESUMABLE_ERRORS`, nothing live). */
+export const ownerResumeRestarts = (p: { readonly attention: CardAttention | null; readonly live: boolean }): boolean =>
+  !p.live && p.attention !== null && RESUMABLE_ERRORS.includes(p.attention);
+
+/** How many uncommitted paths `commitBeforeReviewCopy` names before "and N more". */
+const COMMIT_BEFORE_REVIEW_NAMED = 3;
+
+/**
+ * AFT-604: a move into Review refused while the card's worktree has uncommitted work: the review
+ * reads the card's commits, so it would only fail to start. Names the paths (a few).
+ */
+export const commitBeforeReviewCopy = (paths: ReadonlyArray<string>): string => {
+  const named = paths.slice(0, COMMIT_BEFORE_REVIEW_NAMED).join(", ");
+  const more = paths.length > COMMIT_BEFORE_REVIEW_NAMED ? ` and ${paths.length - COMMIT_BEFORE_REVIEW_NAMED} more` : "";
+  const files = paths.length === 1 ? "1 file" : `${paths.length} files`;
+  return `Commit your work before Review: the card's worktree has uncommitted changes (${files}: ${named}${more}). Commit them, then move the card again. Nothing was changed.`;
+};
+
+/**
+ * AFT-604: what a move into Review needs, from the worktree's uncommitted paths
+ * (`uncommittedPaths`; null: no active worktree, or its status could not be read, which the
+ * review's own start checks again and fails closed on). The refusal text, or null to let it in.
+ * Generated e2e output alone is never the card's work (`doneCommitDecision`).
+ */
+export const reviewCommitRefusal = (uncommitted: ReadonlyArray<string> | null): string | null => {
+  if (uncommitted === null) return null;
+  const work = uncommitted.filter((p) => !isGeneratedPath(p));
+  return work.length === 0 ? null : commitBeforeReviewCopy(work);
+};
 
 /** Card activity of a passed suite whose card could not be committed (exact copy). */
 export const COMMIT_BEFORE_DONE_LINE = "Uncommitted work → back to In progress";

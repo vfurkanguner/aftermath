@@ -298,6 +298,8 @@ import {
   COMMIT_BEFORE_DONE_LINE,
   committedBeforeDoneLine,
   doneCommitDecision,
+  ownerResumeRestarts,
+  reviewCommitRefusal,
   DIFF_GATES_UNREAD_COPY,
   fixRunLine,
   carriesLastVerdict,
@@ -1420,6 +1422,24 @@ export interface KanbanEngineShape {
    * reset (no round spent). False: nothing of the card was waiting.
    */
   readonly resumeNow: (cardId: string) => Effect.Effect<boolean, CardNotFound>;
+  /**
+   * AFT-604 `board_resume_card` (the owner's own chat): `resumeNow` for a paused run; else, for a
+   * card whose run ended in error (`RESUMABLE_ERRORS`, no run live), what the card's Resume button
+   * does (`resume`). `nothing`: neither applied. `mayStart` is asked before a restart (an agent's
+   * starts per turn); false: `capped`, nothing started.
+   */
+  readonly resumeForOwner: (
+    cardId: string,
+    caller: TurnCaller,
+    starterAccountId: string | undefined,
+    mayStart: () => boolean,
+  ) => Effect.Effect<
+    | { readonly kind: "resumed-now" }
+    | { readonly kind: "restarted"; readonly start: StartInfo | null }
+    | { readonly kind: "capped" }
+    | { readonly kind: "nothing" },
+    CardNotFound | CardBusy | WorktreeError
+  >;
   /** "Resume all paused": `resumeNow` for every paused run of the project on `accountId`; their cards. */
   readonly resumeAllPaused: (projectId: string, accountId: string) => Effect.Effect<ReadonlyArray<string>>;
   /** The card's live `test` run while it only waits (window or queued), else undefined. */
@@ -6367,6 +6387,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       });
 
     /**
+     * AFT-604: a move into Review refused while the card's worktree has uncommitted work (a review
+     * of it would only fail to start): the refusal text, or null (clean, no active worktree, or
+     * unread: the review's start reads the worktree again). Git, so run before the project lock.
+     */
+    const reviewMoveCommit = (cardId: string) =>
+      Effect.gen(function* () {
+        const w = Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
+        if (w === null || w.state !== "active") return null;
+        const paths = yield* uncommittedPaths(w.path).pipe(
+          Effect.map((p): ReadonlyArray<string> | null => p),
+          Effect.catch(() => Effect.succeed(null)),
+        );
+        return reviewCommitRefusal(paths);
+      });
+
+    /**
      * C0 §3: the diff gates of a card moved into Review while the pipeline is off (no review run
      * reads them then), or null when there is no change on disk to check (no active worktree).
      * Git, so run before the project lock.
@@ -6533,6 +6569,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // lock; a card that entered Review meanwhile is a reorder under the lock too).
         const reviewGates =
           toColumn === "review" && first.column !== "review" && !movePipelineOn(first.projectId) ? yield* reviewMoveGates(cardId) : null;
+        // AFT-604: Review reads the card's commits, so uncommitted work keeps the card out with a
+        // named reason (the same window as above), never a review that fails to start.
+        const reviewCommit = toColumn === "review" && first.column !== "review" ? yield* reviewMoveCommit(cardId) : null;
         /** The activity lines of a gate stop on a move into Review (added after the move's own line). */
         let gateLines: ReadonlyArray<string> = [];
         const outcome = yield* withProject(
@@ -6577,6 +6616,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }
             if (agent === undefined && commitRefusal !== null && toColumn !== from) {
               return yield* Effect.fail(new CardInvalid({ reason: "uncommitted" }));
+            }
+            if (reviewCommit !== null && toColumn !== from) {
+              return yield* Effect.fail(
+                agent === undefined ? new CardInvalid({ reason: "uncommitted-review" }) : new AgentMoveRefused({ message: reviewCommit }),
+              );
             }
             // Pipeline: the owner's move to another column hands the card a fresh set of rounds
             // (written once the move succeeded, still under the lock). So does an agent's move made
@@ -7954,6 +7998,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return released;
       });
 
+    const resumeForOwner: KanbanEngineShape["resumeForOwner"] = (cardId, caller, starterAccountId, mayStart) =>
+      Effect.gen(function* () {
+        if (yield* resumeNow(cardId)) return { kind: "resumed-now" } as const;
+        const card = yield* getCard(cardId);
+        if (!ownerResumeRestarts({ attention: card.attention, live: liveRunOf(cardId) !== undefined })) {
+          return { kind: "nothing" } as const;
+        }
+        if (!mayStart()) return { kind: "capped" } as const;
+        const start = yield* resume(cardId, caller, starterAccountId);
+        return { kind: "restarted", start } as const;
+      });
+
     const resumeAllPaused: KanbanEngineShape["resumeAllPaused"] = (projectId, accountId) =>
       Effect.gen(function* () {
         const cardIds = yield* withProject(
@@ -9249,6 +9305,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       runPrecheckFor,
       stopForOwner,
       resumeNow,
+      resumeForOwner,
       resumeAllPaused,
       waitingTestOf,
       cancelWaitingTest,
