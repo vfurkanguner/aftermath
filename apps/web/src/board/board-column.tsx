@@ -2,8 +2,10 @@ import {
   BOARD_COLUMN_LABELS,
   BOARD_COLUMNS,
   type BoardColumn as BoardColumnId,
+  type BoardColumnDef,
   flakyBadgeCopy,
   flakyBadgeTitle,
+  resolveCardColumn,
 } from "@aftermath/contracts";
 import { useDroppable } from "@dnd-kit/react";
 import { Fragment, memo, useEffect, useMemo, useState } from "react";
@@ -28,6 +30,12 @@ import { FollowUpsGroup } from "./follow-ups-group";
 import { BoardCard } from "./board-card";
 import { columnCountText, requestNewCard, shownCount, useBoardFilter, useCardFacets, useGoalFilter } from "./board-ui-store";
 import { NewCard } from "./new-card";
+import { openBoardSetupSheet } from "./board-sheets";
+
+/** P7b: a custom column's droppable id (a built-in column's is its stage, as before). */
+export const LANE_DROP_PREFIX = "lane:";
+export const laneDropId = (lane: BoardColumnDef): string => (lane.id === lane.countsAs ? lane.id : `${LANE_DROP_PREFIX}${lane.id}`);
+const NO_IDS: readonly string[] = [];
 
 /** UI 7: each column's icon in its header. */
 const COLUMN_ICON: Readonly<Record<BoardColumnId, IconName>> = {
@@ -45,8 +53,8 @@ const EMPTY_FILTERED = "No matching cards";
 export const BOARD_HINT = "Drag a card here to start an agent";
 /** UI 9: the whole board is empty (Backlog says it, with the way to start). */
 const BOARD_EMPTY_TITLE = "No cards yet";
-const BOARD_EMPTY_LINE = "Add a card for the first task.";
 const BOARD_EMPTY_ACTION = "New card";
+const BOARD_SETUP_ACTION = "Set up board";
 
 /** Below a card's own priority, so a card under the pointer wins over its column. */
 const COLUMN_COLLISION_PRIORITY = 1;
@@ -82,6 +90,17 @@ function useMountedCount(total: number): number {
   return Math.min(mounted, total);
 }
 
+/**
+ * P7b custom columns: the ids of `stageIds` that sit in `lane` (each card's `columnId` resolved
+ * against the board's columns), as one string so the column re-renders only when they change.
+ */
+const laneKeyOf = (
+  stageIds: readonly string[],
+  lanes: readonly BoardColumnDef[],
+  lane: BoardColumnDef,
+  columnIdOf: (id: string) => string | undefined,
+): string => stageIds.filter((id) => resolveCardColumn(lanes, lane.countsAs, columnIdOf(id))?.id === lane.id).join("\n");
+
 /** Where a dragged card would land: a line that takes no space (its margins cancel the gap). */
 function DropLine() {
   return <div data-testid="board-drop-indicator" aria-hidden="true" className="board-drop-indicator" />;
@@ -110,33 +129,61 @@ function FlakyBadge({ projectId }: { projectId: string }) {
 export const BoardColumn = memo(function BoardColumn({
   projectId,
   column,
+  lane,
+  lanes,
 }: {
   projectId: string;
+  /** The stage (the built-in column the engine sees). */
   column: BoardColumnId;
+  /** P7b: the board column this is, when the board has its own columns (`lanes`); absent: the stage's. */
+  lane?: BoardColumnDef;
+  lanes?: readonly BoardColumnDef[];
 }) {
-  const ids = useColumnIds(projectId, column);
-  const indicator = useDropIndicator(projectId, column);
+  const stageIds = useColumnIds(projectId, column);
+  const stageIndicator = useDropIndicator(projectId, column);
+  // P7b: a stage split into several columns shows each its own cards; the stage's first column
+  // also takes the cards whose column is gone, its goals, its groups and its `+`.
+  const custom = lane !== undefined && lanes !== undefined;
+  const firstOfStage = !custom || lanes.find((c) => c.countsAs === column) === lane;
+  const laneKey = useBoardSelect(projectId, (lists, card) =>
+    custom ? laneKeyOf(lists[column], lanes, lane, (id) => card(id)?.columnId) : "",
+  );
+  const ids = useMemo(() => (!custom ? stageIds : laneKey === "" ? NO_IDS : laneKey.split("\n")), [custom, stageIds, laneKey]);
+  const indicator =
+    stageIndicator === null || !custom
+      ? stageIndicator
+      : (stageIndicator.columnId ?? resolveCardColumn(lanes, column, undefined)?.id) === lane.id
+        ? stageIndicator
+        : null;
   const { ref } = useDroppable({
-    id: column,
+    id: lane === undefined ? column : laneDropId(lane),
     type: "column",
     accept: COLUMN_ACCEPT,
     collisionPriority: COLUMN_COLLISION_PRIORITY,
   });
-  const label = BOARD_COLUMN_LABELS[column];
-  const headingId = `board-col-${projectId}-${column}`;
+  const label = lane?.name ?? BOARD_COLUMN_LABELS[column];
+  const headingId = `board-col-${projectId}-${lane?.id ?? column}`;
   // The filter hides cards (each card reads it itself); the column counts the ones that show, live:
   // a card renamed into or out of the filter counts at once.
   const query = useBoardFilter(projectId);
   const goal = useGoalFilter(projectId);
   const facets = useCardFacets(projectId);
   const shown = useBoardSelect(projectId, (lists, card) =>
-    shownCount(lists[column], (id) => card(id)?.title, query, goal, (id) => card(id)?.parentId, facets, card),
+    shownCount(
+      custom ? lists[column].filter((id) => resolveCardColumn(lanes, column, card(id)?.columnId)?.id === lane.id) : lists[column],
+      (id) => card(id)?.title,
+      query,
+      goal,
+      (id) => card(id)?.parentId,
+      facets,
+      card,
+    ),
   );
   // UI 12: the goals whose derived column is this one, as parent cards above the column's cards
   // (in Done, between them by finish time: see below), left out of its count (a goal is no card of
   // its own column). One string, so the column re-renders only when that set changes.
   const goals = useGoalIds(projectId);
-  const parentKey = useBoardSelect(projectId, (_lists, card) => goalsInColumn(goals, column, card).join("\n"));
+  const parentKey = useBoardSelect(projectId, (_lists, card) => (firstOfStage ? goalsInColumn(goals, column, card).join("\n") : ""));
   const parents = useMemo(() => (parentKey === "" ? [] : parentKey.split("\n")), [parentKey]);
   const parentShown = useBoardSelect(projectId, (lists, card) =>
     parents.some((id) => {
@@ -167,74 +214,92 @@ export const BoardColumn = memo(function BoardColumn({
         : [...parents.map((id) => ({ id, goal: true })), ...ids.map((id) => ({ id, goal: false }))],
     [column, doneKey, parents, ids],
   );
+  // The indicator's index counts the stage's cards (the dragged one left out); a split stage's
+  // column counts its own cards before that place.
+  const laneIndex = useMemo(
+    () =>
+      indicator === null || !custom
+        ? (indicator?.index ?? -1)
+        : stageIds
+            .filter((id) => id !== indicator.cardId)
+            .slice(0, indicator.index)
+            .filter((id) => ids.includes(id)).length,
+    [indicator, custom, stageIds, ids],
+  );
   const mounted = useMountedCount(entries.length);
   // UI 9: the whole board is empty (loaded, no card or goal anywhere): Backlog shows the empty board.
   const loaded = useBoard(projectId, false).state === "ready";
   const noCards = useBoardSelect(projectId, (lists) => BOARD_COLUMNS.every((c) => lists[c].length === 0));
   const parked = useArchivedIds(projectId).length + useFollowUpIds(projectId).length;
-  const boardEmpty = column === "backlog" && loaded && noCards && parked === 0 && goals.length === 0;
+  const boardEmpty = column === "backlog" && firstOfStage && loaded && noCards && parked === 0 && goals.length === 0;
   // The indicator's index counts the cards with the dragged one left out; in Done the line is at the top.
-  const lineAt = indicator === null ? -1 : dropLineBefore(column, entries, indicator.cardId, indicator.index);
+  const lineAt = indicator === null ? -1 : dropLineBefore(column, entries, indicator.cardId, laneIndex);
   const rendered = mounted < entries.length ? entries.slice(0, mounted) : entries;
   return (
     <section
       data-testid="board-column"
       data-column={column}
+      data-column-id={lane?.id}
       data-drop-target={indicator !== null ? "true" : undefined}
       aria-labelledby={headingId}
-      className="board-column flex max-h-full min-h-0 flex-1 basis-0 flex-col rounded-xl bg-sidebar"
+      className="board-column flex max-h-full min-h-0 flex-1 basis-0 flex-col gap-2"
     >
-      {/* The label row is 40 px; an open new-card form wraps onto its own line below it, in flow, so
-          it pushes the cards down instead of covering them (audit m09, axe target-size). */}
-      <header data-testid="board-column-header" className="board-column-header relative z-10 flex shrink-0 flex-wrap items-center gap-x-2 px-3">
-        <span className="flex h-10 min-w-0 items-center gap-2">
-          <Icon name={COLUMN_ICON[column]} size="sm" className="text-text-muted" aria-hidden="true" />
-          <h3 id={headingId} className="truncate text-ui-sm font-medium text-text">
+      {/* UI v3 (`.s3-colh`): the stage's icon, the name and count, `+` at the end. 30 px; an open
+          new-card form wraps onto its own line below it, in flow, so it pushes the cards down
+          instead of covering them (audit m09, axe target-size). */}
+      <header data-testid="board-column-header" className="board-column-header relative z-10 flex shrink-0 flex-wrap items-center gap-x-1.5 bg-bg pr-1 pl-1.5">
+        <span className="flex h-7.5 min-w-0 items-center gap-1.5">
+          <Icon name={COLUMN_ICON[column]} size="sm" className="shrink-0 text-s3-muted" aria-hidden="true" />
+          <h3 id={headingId} className="truncate text-ui-sm font-semibold text-text">
             {label}
           </h3>
           <span
             data-testid="board-column-count"
             data-shown={shown === ids.length ? undefined : shown}
             title={shown === ids.length ? undefined : `${shown} of ${ids.length} match the filter`}
-            className="min-w-5 rounded-full bg-surface-2 px-1.5 text-center text-ui-xs text-text-muted tabular-nums"
+            className="text-ui-sm font-medium text-s3-muted tabular-nums"
           >
             {columnCountText(shown, ids.length)}
           </span>
         </span>
-        {column === "test" ? <FlakyBadge projectId={projectId} /> : null}
-        {column === "backlog" || column === "todo" ? (
+        {column === "test" && firstOfStage ? <FlakyBadge projectId={projectId} /> : null}
+        {(column === "backlog" || column === "todo") && firstOfStage ? (
           <NewCard projectId={projectId} column={column} label={label} />
         ) : null}
       </header>
       <div
         ref={ref}
         data-testid="board-column-body"
-        className="flex min-h-16 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2"
+        className="flex min-h-16 flex-1 flex-col gap-2 overflow-y-auto px-0.5 pb-3"
       >
         {boardEmpty && indicator === null ? (
-          // UI 9: a board with no card at all says so once, in its first column, with the way to start.
+          // UI 9 / UI v3: a board with no card at all says so once, in its first column, with the way to start.
           <EmptyState
             data-testid="board-empty"
             illustration="emptyBoard"
-            illustrationSize="sm"
-            className="px-2 py-6"
+            illustrationSize="lg"
+            className="gap-3.5 px-2 py-8"
             title={BOARD_EMPTY_TITLE}
-            description={BOARD_EMPTY_LINE}
             action={
-              <Button data-testid="board-empty-new-card" variant="secondary" size="sm" onClick={() => requestNewCard(projectId, "backlog")}>
-                <Icon name="add" size="sm" />
-                {BOARD_EMPTY_ACTION}
-              </Button>
+              <span className="flex flex-col items-center gap-1">
+                <Button data-testid="board-empty-new-card" variant="primary" size="sm" onClick={() => requestNewCard(projectId, "backlog")}>
+                  <Icon name="add" size="sm" />
+                  {BOARD_EMPTY_ACTION}
+                </Button>
+                <Button data-testid="board-empty-setup" variant="quiet" size="row" onClick={() => openBoardSetupSheet(projectId)}>
+                  {BOARD_SETUP_ACTION}
+                </Button>
+              </span>
             }
           />
         ) : !anyShown && indicator === null ? (
           <div
             data-testid="board-column-empty"
-            className="flex min-h-16 items-center justify-center rounded-lg px-3 text-center text-ui-xs text-text-muted"
+            className="flex min-h-16 items-center justify-center px-3 text-center text-ui-xs text-s3-muted"
           >
             {ids.length > 0 ? (
               EMPTY_FILTERED
-            ) : column === "in_progress" ? (
+            ) : column === "in_progress" && firstOfStage ? (
               <span data-testid="board-hint">{BOARD_HINT}</span>
             ) : (
               EMPTY_TEXT
@@ -249,8 +314,8 @@ export const BoardColumn = memo(function BoardColumn({
         ))}
         {lineAt >= rendered.length ? <DropLine /> : null}
       </div>
-      {column === "backlog" ? <FollowUpsGroup projectId={projectId} /> : null}
-      {column === "backlog" ? <ArchivedGroup projectId={projectId} /> : null}
+      {column === "backlog" && firstOfStage ? <FollowUpsGroup projectId={projectId} /> : null}
+      {column === "backlog" && firstOfStage ? <ArchivedGroup projectId={projectId} /> : null}
     </section>
   );
 });

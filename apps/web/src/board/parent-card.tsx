@@ -1,6 +1,5 @@
 import { BOARD_COLUMN_LABELS, needsYouOf } from "@aftermath/contracts";
 import { memo, useId, useMemo, useState } from "react";
-import { HUE_SOLID, HUE_TEXT, HUE_TINT } from "@/components/ui/hue";
 import { Icon } from "@/components/ui/icon";
 import { Meter } from "@/components/ui/progress";
 import { StatusBadge } from "@/components/ui/status";
@@ -30,12 +29,11 @@ import {
 } from "./goal-view";
 
 /*
- * UI 12 (owner 2026-12-12), redrawn for UI v2: a goal on
- * the board as a parent card, at the top of its derived column, drawn as a stack of cards (two
- * layers peek out under it). Its head is tinted in the goal's own hue (`goalHue`, which its child
- * cards reuse on their goal chip): a filled goal icon on the hue, "Goal" and its title, how many
- * of its cards need the owner, and its progress in one segment per card. Under it, its subtasks:
- * each with its column's icon in that column's hue, its title (struck through once done) and the
+ * UI 12 (owner 2026-12-12), redrawn for UI v3 (BoardCardsSlack): a goal on the board as a parent
+ * card, at the top of its derived column: flat and neutral like the other cards. Its head: the goal
+ * icon and title, how many of its cards need the owner, and its progress in one segment per card.
+ * Its hue (`goalHue`) stays in `data-hue` for the goal drawer. Under a hairline, its subtasks: each
+ * with its column's icon (bright where work runs), its title (struck through once done) and the
  * agent that works it. Long lists fold to the first few behind "+N more"; "Open goal" and the head
  * open the goal, a subtask opens that card.
  *
@@ -53,7 +51,9 @@ const COPY = {
 } as const;
 
 const ROW_CLASS =
-  "flex h-7.5 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left text-ui-xs outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50";
+  "flex h-7.5 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left text-ui-sm outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50";
+/** UI v3: a subtask's column icon is in the text colour while work runs there, quiet otherwise. */
+const ACTIVE_COLUMNS: ReadonlySet<string> = new Set(["in_progress", "review", "test", "merge"]);
 const FOOT_BUTTON =
   "inline-flex h-6 min-w-0 items-center gap-1 rounded-md px-1.5 text-ui-xs outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
 
@@ -92,7 +92,7 @@ const SubtaskRow = memo(function SubtaskRow({ projectId, cardId }: { projectId: 
             size="sm"
             data-testid="parent-subtask-state"
             data-hue={COLUMN_HUE[card.column]}
-            className={cn("shrink-0", HUE_TEXT[COLUMN_HUE[card.column]])}
+            className={cn("shrink-0", ACTIVE_COLUMNS.has(card.column) ? "text-text" : "text-s3-muted")}
             aria-hidden="true"
           />
         )}
@@ -110,10 +110,7 @@ const SubtaskRow = memo(function SubtaskRow({ projectId, cardId }: { projectId: 
           role="img"
           aria-label={COPY.agent(agent)}
           title={COPY.agent(agent)}
-          className={cn(
-            "inline-flex size-4 shrink-0 items-center justify-center rounded-full",
-            card.agent === "claude" ? "bg-brand-claude-bg" : "bg-surface-2 text-text",
-          )}
+          className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-surface-2 text-text ring-2 ring-surface"
         >
           <BrandLogo id={agentLogoId(card.agent)} size="auto" className="size-2.5" />
         </span>
@@ -188,13 +185,9 @@ export function GoalLink({ projectId, goalId }: { projectId: string; goalId: str
       data-hue={hue}
       title={COPY.open(goal.title)}
       onClick={() => actions.openDrawer(goalId)}
-      className={cn(
-        "inline-flex h-6 max-w-56 min-w-0 items-center gap-1.5 rounded-full px-2.5 text-ui-sm font-medium outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50",
-        HUE_TINT[hue],
-        HUE_TEXT[hue],
-      )}
+      className="inline-flex h-6 max-w-56 min-w-0 items-center gap-1.5 rounded-md bg-s3-fill px-2 text-ui-sm font-medium text-text outline-none hover:bg-s3-fill-2 focus-visible:ring-3 focus-visible:ring-ring/50"
     >
-      <Icon name="goal" size="sm" weight="fill" className="shrink-0" aria-hidden="true" />
+      <Icon name="goal" size="sm" className="shrink-0 text-s3-muted" aria-hidden="true" />
       <span className="sr-only">Goal: </span>
       <span className="min-w-0 truncate">{goal.title}</span>
     </button>
@@ -250,16 +243,14 @@ export const ParentCard = memo(function ParentCard({ projectId, goalId }: { proj
             onClick={() => actions.openDrawer(goalId)}
             className="group/head flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           >
-            <span
-              data-testid="parent-card-icon"
-              className={cn("inline-flex size-6 shrink-0 items-center justify-center rounded-md text-surface", HUE_SOLID[hue])}
-            >
-              <Icon name="goal" size="sm" weight="fill" aria-hidden="true" />
+            <span data-testid="parent-card-icon" className="inline-flex shrink-0 text-text">
+              <Icon name="goal" size="sm" aria-hidden="true" />
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
-              <span data-testid="parent-card-kind" className={cn("text-ui-xs font-medium", HUE_TEXT[hue])}>
+              {/* UI v3: the goal icon says it; the word stays for assistive tech. */}
+              <span data-testid="parent-card-kind" className="sr-only">
                 {COPY.goal}
-                <span className="sr-only">: </span>
+                <span>: </span>
               </span>
               <span
                 data-testid="parent-card-title"
@@ -284,13 +275,13 @@ export const ParentCard = memo(function ParentCard({ projectId, goalId }: { proj
           </button>
           <div className="flex w-full min-w-0 items-center gap-2 px-1.5">
             <GoalProgressBar title={goal.title} done={progress.done} total={progress.total} />
-            <span data-testid="parent-card-progress" className="shrink-0 font-mono text-ui-xs text-text-muted tabular-nums">
+            <span data-testid="parent-card-progress" className="shrink-0 font-mono text-ui-xs text-s3-muted tabular-nums">
               {goalProgressText(progress)}
             </span>
           </div>
         </div>
         {subtasks.length === 0 ? (
-          <div data-testid="parent-subtasks-empty" className="px-3 pt-2 text-ui-xs text-text-muted">
+          <div data-testid="parent-subtasks-empty" className="mx-3 border-t border-sidebar-line pt-2 text-ui-xs text-s3-muted">
             {COPY.noCards}
           </div>
         ) : (
@@ -299,7 +290,7 @@ export const ParentCard = memo(function ParentCard({ projectId, goalId }: { proj
             data-testid="parent-subtasks"
             data-count={subtasks.length}
             aria-label={COPY.subtasks(goal.title)}
-            className="flex flex-col gap-px px-1.5 pt-1.5"
+            className="mx-1.5 flex flex-col gap-px border-t border-sidebar-line pt-1.5"
           >
             {shown.map((id) => (
               <SubtaskRow key={id} projectId={projectId} cardId={id} />
@@ -315,7 +306,7 @@ export const ParentCard = memo(function ParentCard({ projectId, goalId }: { proj
               aria-expanded={expanded}
               aria-controls={listId}
               onClick={() => setExpanded((x) => !x)}
-              className={cn(FOOT_BUTTON, "text-text-muted hover:bg-surface-2 hover:text-text")}
+              className={cn(FOOT_BUTTON, "text-s3-muted hover:bg-s3-fill hover:text-text")}
             >
               {expanded ? FEWER_SUBTASKS : moreSubtasksText(more)}
             </button>
@@ -326,7 +317,7 @@ export const ParentCard = memo(function ParentCard({ projectId, goalId }: { proj
             data-testid="parent-card-open-goal"
             title={COPY.open(goal.title)}
             onClick={() => actions.openDrawer(goalId)}
-            className={cn(FOOT_BUTTON, "font-medium hover:underline", HUE_TEXT[hue])}
+            className={cn(FOOT_BUTTON, "font-medium text-text hover:bg-s3-fill")}
           >
             {OPEN_GOAL}
             <span className="sr-only">{`: ${goal.title}`}</span>

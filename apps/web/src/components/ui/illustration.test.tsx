@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vite-plus/test";
 import { Avatar, initialsOf } from "./avatar";
 import { HUES, hueOf } from "./hue";
-import { ILLUSTRATION_NAMES, Illustration, illustrationHue } from "./illustration";
+import { ILLUSTRATION_NAMES, Illustration, illustrationHue, illustrationNeutral } from "./illustration";
 import { ColorDot, TintedIcon } from "./tinted-icon";
 
 /* UI 8: the illustration set, tinted icons and avatars. */
@@ -28,6 +28,12 @@ describe("Illustration", () => {
       // Every colour is a token: no hex, rgb() or named colour in a fill or stroke.
       const colours = [...svg.matchAll(/(?:fill|stroke)="([^"]*)"/g)].map((m) => m[1]!);
       expect(colours.length, name).toBeGreaterThan(3);
+      if (illustrationNeutral(name)) {
+        // UI v3's neutral drawings: the theme's text (as is, or as a wash) and surfaces only.
+        for (const c of colours)
+          expect(c, `${name} ${c}`).toMatch(/^(?:none|var\(--(?:text|surface|surface-2)\)|color-mix\(in srgb, var\(--text\) \d+%, transparent\))$/);
+        continue;
+      }
       for (const c of colours) expect(c, `${name} ${c}`).toMatch(/^(?:none|var\(--(?:illo-(?:line|paper|shade)|hue-[a-z]+-(?:fg|bg))\))$/);
       // Drawn in its own hue (its tint behind, its ink in front).
       expect(svg, name).toContain(`var(--hue-${illustrationHue(name)}-bg)`);

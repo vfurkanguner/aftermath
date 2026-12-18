@@ -56,7 +56,7 @@ export function MergeQueueChip({ projectId }: { projectId: string }) {
         data-testid="board-merge-chip"
         data-paused={paused ? "true" : undefined}
         className={cn(
-          "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border px-2.5 text-ui-sm text-text-muted outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:bg-surface-2 data-[state=open]:text-text",
+          "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-sidebar-line px-2.5 text-ui-sm text-text-muted outline-none hover:bg-s3-fill hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:bg-surface-2 data-[state=open]:text-text",
           paused && "border-status-warning-border text-status-warning",
         )}
       >

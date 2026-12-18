@@ -2,7 +2,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test, vi } from "vite-plus/test";
 import { HUES } from "../components/ui/hue";
-import { ILLUSTRATION_NAMES, illustrationHue } from "../components/ui/illustration";
+import { ILLUSTRATION_NAMES, illustrationHue, illustrationNeutral } from "../components/ui/illustration";
 import { THEMES } from "../settings/theme-list";
 import { DesignGallery } from "./gallery";
 import { contrast, declarationsOf, over, parseColor, resolveColor, substitute, themeVars, type Rgba, type Vars } from "./token-check";
@@ -155,6 +155,10 @@ describe("ds-color in every theme (was e2e ui-8-color-foundation › ds-color-ev
         const name = svg.attrs["data-illustration"] as (typeof ILLUSTRATION_NAMES)[number];
         const disc = svg.children.find((c) => c.tag === "circle");
         expect(disc, `${name}: a backdrop disc`).toBeDefined();
+        expect(svg.attrs["aria-hidden"], `${theme.id} ${name} decorative`).toBe("true");
+        expect(sizeOf(svg, vars), `${theme.id} ${name} size`).toEqual([128, 96]);
+        // UI v3's neutral drawings (the empty board) wear no hue: their disc is a wash of the text.
+        if (illustrationNeutral(name)) continue;
         const fill = rgbKey(over(parseColor(substitute(disc!.attrs.fill!, vars)), surface));
         expect(fill, `${theme.id} ${name} backdrop is the ${illustrationHue(name)} tint`).toBe(tintOf.get(illustrationHue(name)));
         expect(svg.attrs["aria-hidden"], `${theme.id} ${name} decorative`).toBe("true");
