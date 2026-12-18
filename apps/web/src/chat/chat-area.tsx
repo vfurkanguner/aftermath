@@ -118,8 +118,9 @@ export function ChatArea({
         />
       ) : (
         // The details panel sits over the right edge: the conversation and its composer make room
-        // for it instead of running under it (its send button stays in reach).
-        <div className={cn("flex min-h-0 w-full flex-1 flex-col items-center", detailsOpen && "pr-80")}>
+        // for it when the panel is wide enough, instead of running under it (its send button stays
+        // in reach); a narrow panel keeps the overlay.
+        <div className={cn("flex min-h-0 w-full flex-1 flex-col items-center", detailsOpen && "@3xl/panel:pr-80")}>
           <ThreadConversation
             threadId={threadId}
             visible={visible}

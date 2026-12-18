@@ -47,7 +47,11 @@ export function ScmDiffView({
   );
 
   return (
-    <div data-testid="scm-diff-view">
+    // The diff's scroller takes keyboard focus: a ring on it, as in the Changes tab and the review pane.
+    <div
+      data-testid="scm-diff-view"
+      className="[&_diffs-container:focus-within]:outline-2 [&_diffs-container:focus-within]:-outline-offset-2 [&_diffs-container:focus-within]:outline-text"
+    >
       {selectable ? (
         // UI 11: the lines bar and each hunk on even 28 px rows, 12 px from the edges, actions at the end.
         <div className="flex flex-col gap-1 border-b border-sidebar-line px-3 py-2">
