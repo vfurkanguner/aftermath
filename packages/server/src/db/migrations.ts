@@ -1432,7 +1432,7 @@ const chatDetailsMigration = Effect.gen(function* () {
 });
 
 /**
- * 0087 board archive and icon (UI v3 P8a): `projects.archived_at` (ISO; NULL: not archived) and
+ * 0088 board archive and icon (UI v3 P8a): `projects.archived_at` (ISO; NULL: not archived) and
  * `projects.icon` (a `BOARD_ICONS` name; NULL: the Aftermath mark). Idempotent.
  */
 const projectArchiveIconMigration = Effect.gen(function* () {
@@ -1566,5 +1566,5 @@ export const migrations = {
   "0084_card_needs_decision": cardNeedsDecisionMigration,
   "0085_card_column_def": cardColumnDefMigration,
   "0086_chat_details": chatDetailsMigration,
-  "0087_project_archive_icon": projectArchiveIconMigration,
+  "0088_project_archive_icon": projectArchiveIconMigration,
 };

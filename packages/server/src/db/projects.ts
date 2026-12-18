@@ -36,8 +36,8 @@ const keys = Effect.gen(function* () {
 }).pipe(Effect.orElseSucceed(() => new Map<string, string>()));
 
 /*
- * UI v3 P8a (0087): each project's archive time and icon, read apart from its row (as the keys) so a
- * database before 0087 still reads its projects.
+ * UI v3 P8a (0088): each project's archive time and icon, read apart from its row (as the keys) so a
+ * database before 0088 still reads its projects.
  */
 type Extras = { readonly archivedAt: string | null; readonly icon: string | null };
 const extras = Effect.gen(function* () {
