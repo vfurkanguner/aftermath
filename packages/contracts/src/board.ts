@@ -2470,6 +2470,105 @@ export type DryRunEvent = typeof DryRunEvent.Type;
 /** `DryRunBoardSetup` while another dry run of the board is going. */
 export class DryRunBusy extends Schema.TaggedError<DryRunBusy>()("DryRunBusy", { projectId: Schema.String }) {}
 
+/*
+ * Board setup by an agent (owner decision 2026-12-19: "the agent finds the setup and brings it to
+ * the user"). "Set up board" starts one read-only turn of the board's default agent in the
+ * project's checkout, seeded with `DetectBoardSetup`'s result. The agent reads the repo (lockfile,
+ * workspaces, scripts, CI files, e2e config, docs, env needs) and hands in a proposal with
+ * `board_propose_setup`; the setup sheet shows it row by row (value and reason), the owner edits
+ * and applies it (`ApplyBoardSetup` + `SetBoardColumns`). The setup chat is a real thread.
+ */
+
+/** The in-process tool server a setup turn gets (`mcp__aftermath-setup__board_propose_setup`). */
+export const BOARD_SETUP_SERVER_NAME = "aftermath-setup";
+export const BOARD_SETUP_TOOL_NAME = "board_propose_setup";
+/** `board.setupAgent.<projectId>`: the last setup chat, proposal and when the board was last set up (JSON). */
+export const BOARD_SETUP_AGENT_KEY_PREFIX = "board.setupAgent";
+/** The workflow templates a proposal may suggest (the web's `BOARD_TEMPLATES` ids). */
+export const BOARD_SETUP_TEMPLATE_IDS = ["ship", "triage", "research", "blank"] as const;
+export const BoardSetupTemplateId = Schema.Literals(BOARD_SETUP_TEMPLATE_IDS);
+export type BoardSetupTemplateId = typeof BoardSetupTemplateId.Type;
+/** A proposal's one-line reasons and notes: at most this many characters each. */
+export const BOARD_SETUP_REASON_MAX = 300;
+/** A proposal's environment notes, warnings and questions: at most this many each. */
+export const BOARD_SETUP_NOTES_MAX = 8;
+/** The live steps a setup run keeps (the newest). */
+export const BOARD_SETUP_STEPS_MAX = 40;
+
+const SetupReason = Schema.String.check(Schema.isMaxLength(BOARD_SETUP_REASON_MAX));
+const SetupCommand = Schema.String.check(Schema.isMaxLength(TEST_SETTING_MAX));
+const SetupNotes = Schema.Array(SetupReason).check(Schema.isMaxLength(BOARD_SETUP_NOTES_MAX));
+
+export const BoardSetupProposalCheck = Schema.Struct({
+  label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
+  command: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MERGE_CHECK_MAX_CHARS)),
+  reason: SetupReason,
+});
+export type BoardSetupProposalCheck = typeof BoardSetupProposalCheck.Type;
+
+/**
+ * `board_propose_setup`'s proposal: each item with the one-line reason the agent found for it
+ * ("pinned in package.json", "CI runs `pnpm test` in ci.yml"). `e2eCommand.value` null: no e2e
+ * suite; `worktreeSetup.value` "": nothing to run in a new worktree.
+ */
+export const BoardSetupProposal = Schema.Struct({
+  packageManager: Schema.Struct({
+    name: Schema.Literals(PROJECT_PACKAGE_MANAGERS),
+    version: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(40))),
+    reason: SetupReason,
+  }),
+  worktreeSetup: Schema.Struct({ value: SetupCommand, reason: SetupReason }),
+  e2eCommand: Schema.Struct({ value: Schema.NullOr(SetupCommand), reason: SetupReason }),
+  mergeChecks: Schema.Array(BoardSetupProposalCheck).check(Schema.isMaxLength(MERGE_CHECKS_MAX)),
+  autoMerge: Schema.Struct({ value: Schema.Boolean, reason: SetupReason }),
+  template: Schema.Struct({ value: BoardSetupTemplateId, reason: SetupReason }),
+  environment: SetupNotes,
+  warnings: SetupNotes,
+  questions: SetupNotes,
+});
+export type BoardSetupProposal = typeof BoardSetupProposal.Type;
+
+/** One live step of a setup run: a tool call in short form ("Read", "package.json"). */
+export const BoardSetupStep = Schema.Struct({
+  verb: Schema.String,
+  target: Schema.String,
+  done: Schema.Boolean,
+});
+export type BoardSetupStep = typeof BoardSetupStep.Type;
+
+export const BOARD_SETUP_RUN_STATES = ["working", "proposed", "failed"] as const;
+/**
+ * A project's setup run as the sheet shows it: `working` (the turn reads the repo; `steps` live),
+ * `proposed` (`proposal` handed in), `failed` (`error`: why; the sheet falls back to detection).
+ * A later turn in the setup chat (the owner asked the agent) works again and may re-propose.
+ */
+export const BoardSetupRun = Schema.Struct({
+  projectId: Schema.String,
+  state: Schema.Literals(BOARD_SETUP_RUN_STATES),
+  threadId: Schema.String,
+  agent: AgentId,
+  startedAt: Schema.String,
+  steps: Schema.Array(BoardSetupStep),
+  proposal: Schema.optionalKey(BoardSetupProposal),
+  proposedAt: Schema.optionalKey(Schema.String),
+  error: Schema.optionalKey(Schema.String),
+});
+export type BoardSetupRun = typeof BoardSetupRun.Type;
+
+/** `GetBoardSetupAgent`: the project's run (live, else the last stored one) and when it was last set up. */
+export const BoardSetupAgentState = Schema.Struct({
+  run: Schema.NullOr(BoardSetupRun),
+  /** The last `ApplyBoardSetup` (ISO); null: never. */
+  lastSetUpAt: Schema.NullOr(Schema.String),
+});
+export type BoardSetupAgentState = typeof BoardSetupAgentState.Type;
+
+/** `StartBoardSetupAgent` could not start the turn (the sheet falls back to detection). */
+export class BoardSetupAgentUnavailable extends Schema.TaggedError<BoardSetupAgentUnavailable>()("BoardSetupAgentUnavailable", {
+  reason: Schema.Literals(["no-account", "start-failed"]),
+  message: Schema.String,
+}) {}
+
 export class CardBusy extends Schema.TaggedError<CardBusy>()("CardBusy", {
   /** `moving`: the card's chat is moving to (or arriving from) another machine (thread move). */
   reason: Schema.Literals(["running", "starting", "queued", "not-interrupted", "not-in-progress", "moving"]),
@@ -3473,6 +3572,29 @@ export const BoardRpcs = RpcGroup.make(
     },
     success: BoardSetup,
     error: Schema.Union([NotFound, CardInvalid, DbError]),
+  }),
+  /**
+   * Board setup by an agent (owner only): starts a read-only turn of the board's default agent in
+   * the project's checkout (in its setup chat), seeded with `DetectBoardSetup`. A run already
+   * working is returned as it is. No account or a turn that cannot start fails
+   * `BoardSetupAgentUnavailable` (the sheet shows the detection instead).
+   */
+  Rpc.make("StartBoardSetupAgent", {
+    payload: { projectId: Schema.String },
+    success: BoardSetupRun,
+    error: Schema.Union([NotFound, BoardSetupAgentUnavailable, DbError]),
+  }),
+  /** The project's setup run (live, else the last stored proposal) and when it was last set up. */
+  Rpc.make("GetBoardSetupAgent", {
+    payload: { projectId: Schema.String },
+    success: BoardSetupAgentState,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /** Stops a working setup run's turn (the run fails "stopped"); nothing else changes. */
+  Rpc.make("CancelBoardSetupAgent", {
+    payload: { projectId: Schema.String },
+    success: Schema.Void,
+    error: Schema.Union([NotFound, DbError]),
   }),
   /**
    * Writes the given fields. Out of `MAX_RUNNING_MIN..MAX_RUNNING_MAX` fails
