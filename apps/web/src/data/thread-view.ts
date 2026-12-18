@@ -1,4 +1,4 @@
-import type { Actor, InterruptReason, StoredAttachmentRef, ThreadEvent, TurnFailureReason } from "@aftermath/contracts";
+import type { Actor, AgentId, InterruptReason, StoredAttachmentRef, ThreadEvent, TurnFailureReason } from "@aftermath/contracts";
 
 export type TurnState = "running" | "completed" | "failed" | "interrupted";
 export type Decision = "approve" | "approve-always" | "approve-folder" | "deny" | "cancelled";
@@ -69,6 +69,11 @@ export interface TurnView {
   usage: TurnUsageView | null;
   /** AFT-530: the agent's suggested next message, written after the turn ended; null when none. */
   suggestion: string | null;
+  /** UI v3: the agent and model the turn ran with (`turn-started`); null before it arrives. */
+  agent: AgentId | null;
+  model: string | null;
+  /** UI v3: the account the turn ran with; null when the event did not say (older turns). */
+  accountId: string | null;
 }
 
 /** A turn's usage, retries added together. Cache fields are null unless every event had detail. */
@@ -108,6 +113,9 @@ const newTurn = (turnId: string): TurnView => ({
   parts: [],
   usage: null,
   suggestion: null,
+  agent: null,
+  model: null,
+  accountId: null,
 });
 
 const addNullable = (a: number | null, b: number | null): number | null =>
@@ -265,6 +273,9 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
         turn.userAttachments = [...(body.attachments ?? [])];
         break;
       case "turn-started":
+        turn.agent = body.agent;
+        turn.model = body.model;
+        turn.accountId = body.accountId ?? null;
         break;
       case "text-delta":
         appendText(turn, "text", body.partId, body.text, body.parentToolCallId);

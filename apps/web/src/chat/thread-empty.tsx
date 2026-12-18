@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { Icon } from "@/components/ui/icon";
 import { TURN_SCROLL_CLASS } from "./turn-list";
 
 const EMPTY_COPY = "Type your first message below to start this chat.";
@@ -25,11 +26,16 @@ export function ThreadEmpty({ branch }: { branch: string | null }) {
     };
   }, []);
   return (
-    <div ref={ref} data-testid="thread-empty" className="flex flex-col items-center gap-1 py-12 text-center text-sm text-text-muted">
+    // UI v3 (HomeSlack's quiet empty states): one muted line, the worktree branch as a soft chip.
+    <div ref={ref} data-testid="thread-empty" className="flex flex-col items-center gap-2.5 py-16 text-center text-ui-base text-text-muted">
       <p>{EMPTY_COPY}</p>
       {branch === null ? null : (
-        <p>
-          It works in its own worktree on branch <span className="font-mono text-text">{branch}</span>.
+        <p className="inline-flex items-center gap-1.5">
+          It works in its own worktree on branch
+          <span className="inline-flex h-6 items-center gap-1 rounded-md bg-s3-fill px-2 font-mono text-ui-xs text-text">
+            <Icon name="branch" size="sm" aria-hidden="true" className="text-text-muted" />
+            {branch}
+          </span>
         </p>
       )}
     </div>

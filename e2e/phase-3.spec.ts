@@ -445,7 +445,8 @@ test("composer-focus-ring", async () => {
       expect(await shadowOf(group)).toBe("none");
       await expect
         .poll(async () => {
-          const [rest, themeBorder] = await resolveRgb(page, [await borderTopColorOf(), await rootVar("--border")]);
+          // UI v3 (ComposerSlack): the resting edge is the text at 16 % (`--control-ring`).
+          const [rest, themeBorder] = await resolveRgb(page, [await borderTopColorOf(), await rootVar("--control-ring")]);
           return JSON.stringify(rest) === JSON.stringify(themeBorder);
         })
         .toBe(true);
