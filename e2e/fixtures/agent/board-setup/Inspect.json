@@ -1,0 +1,35 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Read",
+      "input": {
+        "file_path": "README.md"
+      },
+      "output": "# repo",
+      "holdMs": 2500
+    },
+    {
+      "type": "tool",
+      "name": "Glob",
+      "input": {
+        "pattern": ".github/workflows/*"
+      },
+      "output": "",
+      "holdMs": 1500
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-setup",
+      "tool": "board_propose_setup",
+      "input": {
+        "proposal": "{\"packageManager\": {\"name\": \"npm\", \"reason\": \"No lockfile; npm by default\"}, \"worktreeSetup\": {\"value\": \"echo ready\", \"reason\": \"Nothing to install: the repo has no dependencies\"}, \"e2eCommand\": {\"value\": null, \"reason\": \"No e2e config or script\"}, \"mergeChecks\": [{\"label\": \"Status\", \"command\": \"git status --short\", \"reason\": \"The only check that runs here\"}], \"autoMerge\": {\"value\": false, \"reason\": \"No CI to back an automatic merge\"}, \"template\": {\"value\": \"ship\", \"reason\": \"A code project\"}, \"environment\": [\"No env vars needed\"], \"warnings\": [], \"questions\": [\"Should cards run lint too?\"]}"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Proposed: npm, git status as the merge check.",
+      "chunkSize": 16
+    }
+  ]
+}

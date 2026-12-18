@@ -4,6 +4,12 @@ import {
   BOARD_TEMPLATES,
   applyFields,
   columnChain,
+  elapsed,
+  lastSetUpCopy,
+  proposalDraft,
+  withEnvironment,
+  proposedManager,
+  startingTemplate,
   effectiveE2e,
   packageManagerLine,
   parseChecks,
@@ -123,5 +129,56 @@ describe("applyFields", () => {
     const out = applyFields(stored, setupDraft(stored));
     expect(out.worktreeFiles).toBeUndefined();
     expect(out.services).toBeUndefined();
+  });
+});
+
+describe("the agent's proposal", () => {
+  const proposal = {
+    packageManager: { name: "pnpm", version: "10.18.2", reason: "pinned" },
+    worktreeSetup: { value: "pnpm install", reason: "r" },
+    e2eCommand: { value: null, reason: "r" },
+    mergeChecks: [
+      { label: "Typecheck", command: "pnpm typecheck", reason: "r" },
+      { label: "Tests", command: "pnpm test", reason: "r" },
+    ],
+    autoMerge: { value: true, reason: "r" },
+    template: { value: "triage", reason: "r" },
+    environment: [],
+    warnings: [],
+    questions: [],
+  } as const;
+
+  test("becomes the sheet's draft (no e2e: an empty command)", () => {
+    expect(proposalDraft(proposal)).toEqual({
+      e2eCommand: "",
+      worktreeSetup: "pnpm install",
+      worktreeFiles: null,
+      services: null,
+      checks: "pnpm typecheck\npnpm test",
+      autoMerge: true,
+    });
+    // AFT-596: not read yet, nothing written; the detection then fills them (stored, else suggested).
+    expect(applyFields(setup(), proposalDraft(proposal))).not.toHaveProperty("worktreeFiles");
+    const s = setup({ worktreeFiles: { suggested: ".env", current: "" }, services: { suggested: "", current: "Docker" } });
+    const filled = withEnvironment(proposalDraft(proposal), s);
+    expect([filled.worktreeFiles, filled.services]).toEqual([".env", "Docker"]);
+    expect(applyFields(s, filled)).toMatchObject({ worktreeFiles: ".env" });
+    expect(applyFields(s, filled)).not.toHaveProperty("services");
+    expect(proposedManager(proposal)).toBe("pnpm 10.18.2");
+  });
+
+  test("its workflow never resets a board's own columns; New board's pick wins", () => {
+    expect(startingTemplate(undefined, "triage", false)).toBe("triage");
+    expect(startingTemplate(undefined, "triage", true)).toBeUndefined();
+    expect(startingTemplate("research", "triage", false)).toBe("research");
+  });
+
+  test("Last set up and the elapsed clock", () => {
+    const now = Date.parse("2026-12-19T12:00:00Z");
+    expect(lastSetUpCopy(null, now)).toBeNull();
+    expect(lastSetUpCopy("2026-12-19T11:59:30Z", now)).toBe("Last set up just now");
+    expect(lastSetUpCopy("2026-12-19T11:50:00Z", now)).toBe("Last set up 10 min ago");
+    expect(lastSetUpCopy("2026-12-16T12:00:00Z", now)).toBe("Last set up 3 days ago");
+    expect(elapsed("2026-12-19T11:59:18Z", now)).toBe("0:42");
   });
 });

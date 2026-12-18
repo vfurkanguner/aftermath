@@ -99,6 +99,7 @@ import {
   shownColumnOf,
 } from "./goals.js";
 import { GoalPlanner } from "./goal-planner.js";
+import { BoardSetupAgent } from "./board-setup-agent-service.js";
 import {
   agentPriorityRefusal,
   agentTypeRefusal,
@@ -355,6 +356,7 @@ export const agentToolsLayer = Layer.effectDiscard(
     const chat = yield* ChatService;
     const registry = yield* AgentRegistry;
     const planner = yield* GoalPlanner;
+    const setupAgent = yield* BoardSetupAgent;
 
     const labelOf = (agent: string): string => {
       try {
@@ -1819,6 +1821,8 @@ export const agentToolsLayer = Layer.effectDiscard(
     // Neither, and the turn gets no server at all.
     chat.addTurnTools(({ threadId, turnId, projectId, caller, starterAccountId, cardTurn, unattended, origin }) => {
       if (!board.hasBoard(projectId)) return [];
+      // A board's setup chat gets only its own tool (`board_propose_setup`), never the card tools.
+      if (setupAgent.projectOfThread(threadId) !== undefined) return [];
       if (engine.isReviewThread(threadId)) {
         return engine.reviewCardOf(threadId) === null
           ? []

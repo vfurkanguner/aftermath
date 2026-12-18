@@ -34,6 +34,7 @@ import {
   type PlanChild,
   planningPrompt,
 } from "./goal-plan.js";
+import { boardSetupAgentLayer } from "./board-setup-agent-service.js";
 import { GoalPlanner, goalPlannerLayer, PLAN_BUSY, PLANNER_DISALLOWED_TOOLS } from "./goal-planner.js";
 import { GOAL_OWNER_ONLY } from "./goals.js";
 import { TICKET_ARGS_COPY } from "./ticket-import.js";
@@ -249,6 +250,7 @@ const harness = <A>(body: (h: Harness) => Effect.Effect<A, unknown, SqlClient.Sq
       );
       const layer = agentToolsLayer.pipe(
         Layer.provideMerge(goalPlannerLayer),
+        Layer.provideMerge(boardSetupAgentLayer),
         Layer.provideMerge(boardServiceLayer()),
         Layer.provideMerge(deps),
         Layer.provide(Layer.succeedContext(db)),
@@ -319,7 +321,7 @@ describe("planning run: plan → draft → edit → approve", () => {
         expect(h.sent).toHaveLength(1);
         expect(h.sent[0]!.text).toContain("docs/goals.md");
         // Read-only: no edits and no shell for any turn in the goal's chat.
-        const options = yield* h.prompts[0]!({ threadId: started.threadId!, turnId: "turn-1", projectId: h.projectId });
+        const options = yield* h.prompts.at(-1)!({ threadId: started.threadId!, turnId: "turn-1", projectId: h.projectId });
         expect(options.disallowedTools).toEqual(PLANNER_DISALLOWED_TOOLS);
         expect(options.disallowedTools).toEqual(expect.arrayContaining(["Write", "Edit", "Bash"]));
         expect(options.systemPromptAppend).toContain("board_propose_plan");

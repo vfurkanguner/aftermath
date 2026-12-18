@@ -1,74 +1,78 @@
-import type { BoardSetup, DryRunStep } from "@aftermath/contracts";
+import type { BoardSetup, BoardSetupProposal, BoardSetupRun, DryRunStep } from "@aftermath/contracts";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { AgentLogoMark } from "@/components/agent-logo";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { SectionGroup } from "@/components/ui/section";
-import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { actionErrorCopy } from "@/data/board";
 import { applyDryRunEvent, runDryRun } from "@/data/board-admin";
 import { setBoardColumns, useBoardColumns, useBoardColumnsLoaded } from "@/data/board-columns";
+import { boardSetupAgentState, cancelBoardSetupAgent, SETUP_POLL_MS, startBoardSetupAgent } from "@/data/board-setup-agent";
 import { call } from "@/data/connection";
-import { addProject, useWorkspace } from "@/data/store";
-import { openBoard } from "@/dock/dock-store";
-import { cn } from "@/lib/utils";
+import { useWorkspace } from "@/data/store";
+import { openBoard, openThread } from "@/dock/dock-store";
 import { remoteHost } from "@/remote/remote-config";
+import { agentName } from "./card-footer-view";
 import { DRY_RUN_COPY, DryRunPanel, type DryRunView } from "./dry-run-panel";
 import {
   BOARD_TEMPLATES,
   type BoardTemplateId,
   type SetupDraft,
-  type SetupRowId,
   applyFields,
+  elapsed,
   packageManagerLine,
+  parseChecks,
+  proposalDraft,
+  withEnvironment,
+  proposedManager,
   rowWarnings,
   scanWarning,
-  scannedAgo,
-  scriptNames,
   setupDraft,
+  startingTemplate,
   templateById,
   templateOf,
   templateWrite,
-  workspacesLine,
 } from "./board-setup-view";
 import { closeBoardSheet } from "./board-sheets";
 
 const COPY = {
-  title: "Set up this board",
-  sub: "We read the repo so cards run the way your project does",
-  project: "Project",
-  found: "What we found",
-  workflow: "Workflow",
-  rescan: "Rescan",
-  scanning: "Reading the project…",
-  retry: "Try again",
-  loadFailed: "Could not read the project.",
-  change: "Change",
-  done: "Done",
-  addProject: "Add a project…",
-  ownColumns: "This board's columns",
+  title: (name: string) => `Set up ${name}`,
+  reading: "Agent is reading the repo…",
+  starting: "Starting the agent…",
+  proposed: (agent: string, ago: string) => `${agent} proposed this setup · ${ago}`,
+  runAgain: "Run again",
+  openChat: "Open chat",
+  ask: "Ask the agent",
+  tryIt: "Try it",
+  stop: "Stop",
   cancel: "Cancel",
-  create: "Create board",
+  apply: "Apply",
+  edit: "Edit",
+  done: "Done",
+  retry: "Try again",
+  detected: "Showing what we detected.",
+  loadFailed: "Could not read the project.",
+  ownColumns: "This board's columns",
   rows: {
     packageManager: "Package manager",
-    workspaces: "Workspaces",
-    scripts: "Scripts",
-    e2e: "E2E tests",
     worktreeSetup: "Worktree setup",
     worktreeFiles: "Worktree files",
     services: "Services",
     mergeChecks: "Merge checks",
-  } satisfies Record<SetupRowId, string>,
-  noScripts: "None found",
-  scriptsRoot: "Root package.json",
-  scriptsBoth: "Root and workspace package.json",
+    e2e: "E2E tests",
+    merge: "Merge",
+    workflow: "Workflow",
+    environment: "Environment",
+  },
   noE2e: "None: cards skip the suite",
   noSetup: "None",
-  setupDetail: "Runs once in each card worktree, before the agent starts",
+  setupDetail: "Runs once in each card worktree",
   filesDetail: "Gitignored files copied from the checkout into each card worktree and the merge tree",
   noFiles: "None",
   filesHint: "One path per line (.env, apps/ios/Generated)",
@@ -76,113 +80,173 @@ const COPY = {
   noServices: "None",
   servicesHint: "One per line: Postgres 127.0.0.1:5437, or Docker",
   noChecks: "None: cards merge unchecked",
-  autoMerge: "Merge automatically",
+  autoMerge: "Automatically",
   autoMergeOff: "A Merge button on each card",
+  autoMergeSwitch: "Merge automatically",
   checksHint: "One command per line",
+  checksFound: "From your scripts",
 } as const;
 
+type RowId = keyof typeof COPY.rows;
+
+/** Where the sheet is: the agent at work, its proposal, or the detection it falls back to. */
+type Phase =
+  | { readonly kind: "starting" }
+  | { readonly kind: "working"; readonly run: BoardSetupRun }
+  | { readonly kind: "proposal"; readonly run: BoardSetupRun; readonly proposal: BoardSetupProposal }
+  | { readonly kind: "fallback"; readonly note: string; readonly run: BoardSetupRun | null };
+
+const phaseOf = (run: BoardSetupRun): Phase =>
+  run.state === "working"
+    ? { kind: "working", run }
+    : run.state === "proposed" && run.proposal !== undefined
+      ? { kind: "proposal", run, proposal: run.proposal }
+      : { kind: "fallback", note: `${run.error ?? ""} ${COPY.detected}`.trim(), run };
+
+const agoCopy = (at: string | undefined, now: number): string => {
+  const t = at === undefined ? Number.NaN : Date.parse(at);
+  if (Number.isNaN(t)) return "just now";
+  const s = Math.max(0, Math.round((now - t) / 1000));
+  if (s < 60) return "just now";
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+};
+
 /**
- * Board setup (UI v3 BoardSetupSheetSlack): one screen in three parts. 1 Project (and the machine
- * it lives on); 2 What we found (`DetectBoardSetup`: package manager, workspaces, scripts, the E2E
- * command, the worktree setup, the merge checks, with Rescan), the writable ones editable in place;
- * 3 the workflow template. Create board writes the edits (`ApplyBoardSetup`) and the template's
- * columns (`SetBoardColumns`), then opens the board. P8a: Dry run tries the setup with the screen's
- * edits (`DryRunBoardSetup`: a temp worktree, the setup, the merge checks), nothing written.
+ * Board setup (UI v3 BoardSetupSheetSlack; owner decision 2026-12-19: the agent finds the setup and
+ * brings it). Opening the sheet starts a read-only turn of the board's default agent in the project
+ * (`StartBoardSetupAgent`): "Agent is reading the repo…" with its live steps, then its proposal row
+ * by row (value and the reason it found), each editable in place. Apply writes it (`ApplyBoardSetup`,
+ * and the workflow's columns through `SetBoardColumns`); Try it is the dry run; Ask the agent opens
+ * the setup chat. No account, or a turn that fails: the detection (`DetectBoardSetup`) with a note.
+ * A proposal not yet applied is shown again on the next open (Run again starts afresh).
  */
-export function BoardSetupSheet({ projectId: initialProject, template }: { readonly projectId: string; readonly template?: string }) {
+export function BoardSetupSheet({ projectId, template }: { readonly projectId: string; readonly template?: string }) {
   const workspace = useWorkspace();
-  // UI v3 P8a: archived boards are not offered (the one being set up stays).
-  const projects = (workspace?.projects.map((e) => e.project) ?? []).filter((p) => p.archivedAt === undefined || p.id === initialProject);
-  const [projectId, setProjectId] = useState(initialProject);
+  const project = workspace?.projects.find((e) => e.project.id === projectId)?.project;
   const [setup, setSetup] = useState<BoardSetup | null>(null);
-  const [draft, setDraft] = useState<SetupDraft | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [scanning, setScanning] = useState(false);
-  const [editing, setEditing] = useState<SetupRowId | null>(null);
+  const [phase, setPhase] = useState<Phase>({ kind: "starting" });
+  const [draft, setDraft] = useState<SetupDraft | null>(null);
+  const [editing, setEditing] = useState<RowId | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const board = useBoardColumns(projectId);
-  // Create waits for the real columns: the placeholder fixed set must never overwrite custom ones.
+  // Apply waits for the real columns: the placeholder fixed set must never overwrite custom ones.
   const columnsLoaded = useBoardColumnsLoaded(projectId);
-  /** undefined: the board's own columns (or New board's pick). */
-  const [chosen, setChosen] = useState<BoardTemplateId | undefined>(templateById(template)?.id);
-  /** Picked here (not only carried over from New board, whose Ship code is its default). */
-  const [pickedHere, setPickedHere] = useState(false);
-  // New board's default never resets a board that has columns of its own.
-  const picked = !pickedHere && chosen === "ship" && board.custom ? undefined : chosen;
-  const setPicked = (next: BoardTemplateId | undefined): void => {
-    setChosen(next);
-    setPickedHere(true);
-  };
+  const fromNewBoard = templateById(template)?.id;
+  /** The owner's own pick of a workflow (undefined: not picked here). */
+  const [picked, setPicked] = useState<{ readonly id: BoardTemplateId | undefined } | null>(null);
   const [dry, setDry] = useState<DryRunView>({ kind: "idle" });
   const dryAbort = useRef<AbortController | null>(null);
-  // Closing the sheet or picking another project stops a dry run (the server removes its worktree).
+  const alive = useRef(true);
   useEffect(() => {
-    setDry({ kind: "idle" });
+    alive.current = true;
     return () => {
+      alive.current = false;
       dryAbort.current?.abort();
-      dryAbort.current = null;
     };
+  }, []);
+
+  const detect = useCallback(async (): Promise<void> => {
+    setLoadError(null);
+    const r = await call((c) => c.DetectBoardSetup({ projectId, rescan: false }));
+    if (!alive.current) return;
+    if (!r.ok) setLoadError(COPY.loadFailed);
+    else setSetup(r.value);
   }, [projectId]);
-  const latest = useRef(initialProject);
-  latest.current = projectId;
 
-  const scan = useCallback(
-    async (rescan: boolean): Promise<void> => {
-      setScanning(true);
-      setLoadError(null);
-      const r = await call((c) => c.DetectBoardSetup({ projectId, rescan }));
-      // Another project was picked meanwhile: its own scan shows.
-      if (latest.current !== projectId) return;
-      setScanning(false);
-      if (!r.ok) {
-        setLoadError(COPY.loadFailed);
-        return;
-      }
-      setSetup(r.value);
-      setDraft(setupDraft(r.value));
-      setEditing(null);
-      setNow(Date.now());
-    },
-    [projectId],
-  );
+  const enter = useCallback((next: Phase): void => {
+    setPhase(next);
+    setEditing(null);
+    setPicked(null);
+    if (next.kind === "proposal") setDraft(proposalDraft(next.proposal));
+    else if (next.kind === "fallback") setDraft(null);
+  }, []);
+
+  const start = useCallback(async (): Promise<void> => {
+    setPhase({ kind: "starting" });
+    setError(null);
+    setDry({ kind: "idle" });
+    const r = await startBoardSetupAgent(projectId);
+    if (!alive.current) return;
+    if (r.ok) enter(phaseOf(r.run));
+    else enter({ kind: "fallback", note: r.message, run: null });
+  }, [projectId, enter]);
+
+  // Opening: a run at work is followed; a proposal not applied yet is shown again; else the agent starts.
+  useEffect(() => {
+    void detect();
+    void (async () => {
+      const state = await boardSetupAgentState(projectId);
+      if (!alive.current) return;
+      const run = state?.run ?? null;
+      const unapplied =
+        run !== null &&
+        run.state === "proposed" &&
+        run.proposedAt !== undefined &&
+        (state?.lastSetUpAt === null || state?.lastSetUpAt === undefined || run.proposedAt > state.lastSetUpAt);
+      if (run !== null && (run.state === "working" || unapplied)) enter(phaseOf(run));
+      else await start();
+    })();
+  }, [projectId, detect, start, enter]);
+
+  // While the agent works, its steps and then its outcome.
+  const working = phase.kind === "working";
+  useEffect(() => {
+    if (!working) return;
+    const t = setInterval(() => {
+      void boardSetupAgentState(projectId).then((s) => {
+        if (!alive.current || s?.run == null) return;
+        const run = s.run;
+        if (run.state === "working") setPhase((p) => (p.kind === "working" ? { kind: "working", run } : p));
+        else enter(phaseOf(run));
+      });
+    }, SETUP_POLL_MS);
+    return () => clearInterval(t);
+  }, [working, projectId, enter]);
+
+  // The fallback edits the detection.
+  useEffect(() => {
+    if (phase.kind === "fallback" && draft === null && setup !== null) setDraft(setupDraft(setup));
+  }, [phase.kind, draft, setup]);
+  // AFT-596: a proposal's draft takes the detection's worktree files and services once it is read.
+  useEffect(() => {
+    if (draft !== null && setup !== null && (draft.worktreeFiles === null || draft.services === null)) setDraft(withEnvironment(draft, setup));
+  }, [draft, setup]);
 
   useEffect(() => {
-    setSetup(null);
-    setDraft(null);
-    void scan(false);
-  }, [scan]);
-
-  // "Scanned 4 s ago" stays current while the sheet is open.
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 5_000);
+    const t = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(t);
   }, []);
 
+  const suggested = phase.kind === "proposal" ? phase.proposal.template.value : undefined;
+  const chosen = picked !== null ? picked.id : startingTemplate(fromNewBoard, suggested, board.custom);
   const current = templateOf(board.columns, board.custom);
-  const shown = picked ?? current;
+  const shown = chosen ?? current;
   const chain = (shown === null ? board.columns : (templateById(shown)?.columns ?? board.columns)).map((c) => c.name);
 
-  const create = async (): Promise<void> => {
-    if (setup === null || draft === null || busy) return;
+  const ready = setup !== null && draft !== null && (phase.kind === "proposal" || phase.kind === "fallback");
+
+  const apply = async (): Promise<void> => {
+    if (!ready || busy) return;
     setBusy(true);
     setError(null);
     const fields = applyFields(setup, draft);
-    if (Object.keys(fields).length > 0) {
-      const r = await call((c) => c.ApplyBoardSetup({ projectId, ...fields }));
-      if (!r.ok) {
-        setBusy(false);
-        setError(actionErrorCopy(r.error));
-        return;
-      }
+    // Always written (an apply is what "Last set up" records), even when nothing changed.
+    const r = await call((c) => c.ApplyBoardSetup({ projectId, ...fields }));
+    if (!r.ok) {
+      setBusy(false);
+      setError(actionErrorCopy(r.error));
+      return;
     }
-    const columns = templateWrite(picked ?? null, board.columns, board.custom);
+    const columns = templateWrite(chosen ?? null, board.columns, board.custom);
     if (columns !== null) {
-      const r = await setBoardColumns(projectId, columns);
-      if (!r.ok) {
+      const w = await setBoardColumns(projectId, columns);
+      if (!w.ok) {
         setBusy(false);
-        setError(r.error);
+        setError(w.error);
         return;
       }
     }
@@ -191,19 +255,18 @@ export function BoardSetupSheet({ projectId: initialProject, template }: { reado
     openBoard(projectId);
   };
 
-  const dryRun = async (): Promise<void> => {
+  const tryIt = async (): Promise<void> => {
     if (dry.kind === "running") {
       dryAbort.current?.abort();
       return;
     }
-    if (setup === null || draft === null) return;
-    const fields = applyFields(setup, draft);
+    if (!ready) return;
     const abort = new AbortController();
     dryAbort.current = abort;
     let steps: ReadonlyArray<DryRunStep> = [];
     let ended: boolean | null = null;
     setDry({ kind: "running", steps });
-    const error = await runDryRun(
+    const failure = await runDryRun(
       projectId,
       (e) => {
         if (e.kind === "done") ended = e.ok;
@@ -211,154 +274,73 @@ export function BoardSetupSheet({ projectId: initialProject, template }: { reado
         if (!abort.signal.aborted) setDry({ kind: "running", steps });
       },
       abort.signal,
-      { worktreeSetup: fields.worktreeSetup, mergeChecks: fields.mergeChecks },
+      { worktreeSetup: draft.worktreeSetup.trim(), mergeChecks: [...parseChecks(draft.checks)] },
     );
-    // A run another one (or another project) replaced leaves the view to its successor.
-    if (dryAbort.current !== abort) return;
+    if (dryAbort.current !== abort || !alive.current) return;
     dryAbort.current = null;
-    if (error !== null) setDry({ kind: "error", steps, message: error });
+    if (failure !== null) setDry({ kind: "error", steps, message: failure });
     else if (ended === null) setDry({ kind: "error", steps, message: DRY_RUN_COPY.stopped });
     else setDry({ kind: "done", steps, ok: ended });
   };
 
-  const pickProject = async (value: string): Promise<void> => {
-    if (value !== ADD_PROJECT) {
-      setProjectId(value);
-      setChosen(templateById(template)?.id);
-      setPickedHere(false);
-      return;
-    }
-    const id = await addProject();
-    if (id !== null) setProjectId(id);
+  const run = phase.kind === "starting" ? null : phase.run;
+  const openChat = (): void => {
+    if (run === null) return;
+    closeBoardSheet();
+    openThread(run.threadId, projectId);
   };
 
-  const project = projects.find((p) => p.id === projectId);
-  const warnings = setup === null ? {} : rowWarnings(setup.warnings);
-  const projectWarning = setup === null ? null : scanWarning(setup.warnings);
   const machine = remoteHost()?.hostName ?? "This Mac";
+  const name = project?.name ?? projectId;
 
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : closeBoardSheet())}>
       <DialogContent
         data-testid="board-setup-sheet"
         data-project-id={projectId}
+        data-phase={phase.kind}
         className="flex max-h-5/6 flex-col gap-0 overflow-hidden rounded-dialog border-0 bg-bg p-0 shadow-sheet ring-1 ring-sidebar-line sm:max-w-195"
       >
-        <header className="flex shrink-0 flex-col gap-0.5 pt-4.5 pr-12 pb-3 pl-6">
-          <DialogTitle className="text-ui-headline font-semibold">{COPY.title}</DialogTitle>
-          <DialogDescription className="text-ui-sm text-s3-muted">{COPY.sub}</DialogDescription>
+        <header className="flex shrink-0 flex-col gap-0.5 pt-4.5 pr-12 pb-3.5 pl-6">
+          <DialogTitle className="text-ui-headline font-semibold">{COPY.title(name)}</DialogTitle>
+          <DialogDescription className="truncate font-mono text-ui-sm text-s3-muted">
+            {project?.path ?? ""} · {machine}
+          </DialogDescription>
         </header>
 
-        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pt-1.5 pb-4.5">
-          <Step n={1} title={COPY.project} />
-          <div className="flex gap-2">
-            <Select value={projectId} onValueChange={(v) => void pickProject(v)}>
-              <SelectTrigger data-testid="board-setup-project" className={cn(FIELD, "min-w-0 flex-1")}>
-                <Icon name="folder" size="sm" className="text-s3-muted" />
-                <SelectValue>
-                  <span className="font-medium">{project?.name ?? projectId}</span>
-                  {project === undefined ? null : (
-                    <span className="min-w-0 truncate font-mono text-ui-sm text-s3-muted">{project.path}</span>
-                  )}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {projects.map((p) => (
-                  <SelectItem key={p.id} value={p.id} data-testid="board-setup-project-option">
-                    {p.name}
-                  </SelectItem>
-                ))}
-                <SelectSeparator />
-                <SelectItem value={ADD_PROJECT} data-testid="board-setup-add-project">
-                  {COPY.addProject}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-            {/* A project lives on the machine this window runs on: shown, not picked. */}
-            <div data-testid="board-setup-machine" className={cn(FIELD, "w-50 shrink-0 text-text")}>
-              <Icon name="computer" size="sm" className="text-s3-muted" />
-              <span className="min-w-0 flex-1 truncate">{machine}</span>
-            </div>
-          </div>
-
-          <Step n={2} title={COPY.found}>
-            <span data-testid="board-setup-scanned" className="flex items-center gap-1.5 text-ui-sm text-s3-muted">
-              {scanning ? <Spinner className="size-3" /> : <Icon name="refresh" size="auto" className="size-3" />}
-              {setup === null ? null : scannedAgo(setup.scannedAt, now)}
-            </span>
-            <Button
-              type="button"
-              variant="quiet"
-              size="xs"
-              data-testid="board-setup-rescan"
-              disabled={scanning || busy}
-              onClick={() => void scan(true)}
-            >
-              {COPY.rescan}
-            </Button>
-          </Step>
-          {setup === null || draft === null ? (
-            <SectionGroup data-testid="board-setup-found">
-              <div className="flex min-h-11.5 items-center gap-2.5 px-3 text-ui-base text-s3-muted">
-                {loadError === null ? (
-                  <>
-                    <Spinner className="size-4" />
-                    {COPY.scanning}
-                  </>
-                ) : (
-                  <>
-                    <Icon name="warning" size="sm" />
-                    <span data-testid="board-setup-load-error" className="flex-1">
-                      {loadError}
-                    </span>
-                    <Button type="button" variant="quiet" size="xs" onClick={() => void scan(false)}>
-                      {COPY.retry}
-                    </Button>
-                  </>
-                )}
-              </div>
-            </SectionGroup>
+        <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto px-6 pt-1 pb-5">
+          {phase.kind === "starting" || phase.kind === "working" ? (
+            <Working phase={phase} now={now} />
+          ) : phase.kind === "proposal" ? (
+            draft === null ? null : (
+              <Proposal
+                run={phase.run}
+                proposal={phase.proposal}
+                setup={setup}
+                draft={draft}
+                editing={editing}
+                disabled={busy}
+                now={now}
+                workflow={<Workflow shown={shown} current={current} chain={chain} onPick={(id) => setPicked({ id })} />}
+                onEdit={setEditing}
+                onDraft={(patch) => setDraft((d) => (d === null ? d : { ...d, ...patch }))}
+                onRunAgain={() => void start()}
+              />
+            )
           ) : (
-            <Found
+            <Fallback
+              note={phase.note}
               setup={setup}
+              loadError={loadError}
               draft={draft}
-              warnings={warnings}
-              projectWarning={projectWarning}
               editing={editing}
               disabled={busy}
+              workflow={<Workflow shown={shown} current={current} chain={chain} onPick={(id) => setPicked({ id })} />}
               onEdit={setEditing}
               onDraft={(patch) => setDraft((d) => (d === null ? d : { ...d, ...patch }))}
+              onRetry={() => void (setup === null ? detect() : start())}
             />
           )}
-
-          <Step n={3} title={COPY.workflow} />
-          <div className="flex min-w-0 items-center gap-3">
-            <Select
-              value={shown ?? OWN}
-              onValueChange={(v) => setPicked(v === OWN ? undefined : (templateById(v)?.id ?? undefined))}
-            >
-              <SelectTrigger data-testid="board-setup-template" size="sm" className="shrink-0 rounded-lg border-0 bg-s3-fill">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {current === null ? <SelectItem value={OWN}>{COPY.ownColumns}</SelectItem> : null}
-                {BOARD_TEMPLATES.map((t) => (
-                  <SelectItem key={t.id} value={t.id} data-testid="board-setup-template-option">
-                    <Icon name={t.icon} size="sm" />
-                    {t.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <ol data-testid="board-setup-chain" className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-ui-base text-s3-muted">
-              {chain.map((name, i) => (
-                <li key={`${i}-${name}`} className="flex shrink-0 items-center gap-1.5">
-                  {i === 0 ? null : <Icon name="chevronRight" size="auto" className="size-3" />}
-                  <span className="text-text">{name}</span>
-                </li>
-              ))}
-            </ol>
-          </div>
         </div>
 
         {dry.kind === "idle" ? null : (
@@ -367,156 +349,329 @@ export function BoardSetupSheet({ projectId: initialProject, template }: { reado
           </div>
         )}
         <footer className="flex shrink-0 items-center gap-2 border-t border-sidebar-line px-6 py-3.5">
+          {phase.kind === "working" ? (
+            <Button type="button" variant="quiet" size="sm" data-testid="board-setup-open-chat" onClick={openChat}>
+              <Icon name="chatCircle" size="sm" />
+              {COPY.openChat}
+            </Button>
+          ) : phase.kind === "proposal" ? (
+            <Button type="button" variant="quiet" size="sm" data-testid="board-setup-ask" onClick={openChat}>
+              <Icon name="chatCircle" size="sm" />
+              {COPY.ask}
+            </Button>
+          ) : null}
           <span data-testid="board-setup-error" role="status" className="min-w-0 flex-1 truncate text-ui-sm text-danger-text">
-            {error ?? <span className="text-s3-muted">{DRY_RUN_COPY.hint}</span>}
+            {error}
           </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            data-testid="board-setup-dry-run-button"
-            className="rounded-md px-3.5"
-            disabled={setup === null || busy || scanning}
-            onClick={() => void dryRun()}
-          >
-            {dry.kind === "running" ? <Spinner className="size-3.5" /> : null}
-            {dry.kind === "running" ? DRY_RUN_COPY.stop : DRY_RUN_COPY.run}
-          </Button>
-          <Button type="button" variant="outline" size="sm" className="rounded-md px-3.5" onClick={closeBoardSheet}>
-            {COPY.cancel}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            data-testid="board-setup-create"
-            className="rounded-md px-4"
-            disabled={setup === null || !columnsLoaded || busy || scanning}
-            onClick={() => void create()}
-          >
-            {busy ? <Spinner className="size-3.5" /> : null}
-            {COPY.create}
-          </Button>
+          {phase.kind === "starting" || phase.kind === "working" ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="board-setup-cancel"
+              className="rounded-md px-3.5"
+              disabled={phase.kind === "starting"}
+              onClick={() => void cancelBoardSetupAgent(projectId)}
+            >
+              {COPY.cancel}
+            </Button>
+          ) : (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="board-setup-dry-run-button"
+                className="rounded-md px-3.5"
+                disabled={!ready || busy}
+                onClick={() => void tryIt()}
+              >
+                {dry.kind === "running" ? <Spinner className="size-3.5" /> : <Icon name="test" size="sm" />}
+                {dry.kind === "running" ? COPY.stop : COPY.tryIt}
+              </Button>
+              <Button type="button" variant="outline" size="sm" className="rounded-md px-3.5" onClick={closeBoardSheet}>
+                {COPY.cancel}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                data-testid="board-setup-create"
+                className="rounded-md px-4"
+                disabled={!ready || !columnsLoaded || busy}
+                onClick={() => void apply()}
+              >
+                {busy ? <Spinner className="size-3.5" /> : null}
+                {COPY.apply}
+              </Button>
+            </>
+          )}
         </footer>
       </DialogContent>
     </Dialog>
   );
 }
 
-const ADD_PROJECT = "__add-project";
-const OWN = "__own";
-const FIELD =
-  "flex h-10 items-center gap-2 rounded-field border-0 bg-s3-fill px-3 text-ui-base data-[size=default]:h-10 hover:bg-s3-fill-2";
-
-/** A numbered part's heading ("1 Project"), with what sits on its right. */
-function Step({ n, title, children }: { readonly n: number; readonly title: string; readonly children?: ReactNode }) {
+/** "Agent is reading the repo…": its tool calls as they come, the running one last. */
+function Working({ phase, now }: { readonly phase: Extract<Phase, { kind: "starting" | "working" }>; readonly now: number }) {
+  const run = phase.kind === "working" ? phase.run : null;
   return (
-    <div className="flex min-h-6 items-center gap-2">
-      <span aria-hidden className="inline-flex size-4.5 items-center justify-center rounded-full bg-s3-fill-2 font-mono text-ui-xs font-semibold">
-        {n}
-      </span>
-      <h3 className="flex-1 text-ui-base font-semibold">{title}</h3>
-      {children}
+    <div data-testid="board-setup-working" className="flex flex-col gap-3.5">
+      <div className="flex min-h-7 items-center gap-2.5">
+        <Spinner className="size-4" />
+        <span className="flex-1 text-ui-md font-medium">{run === null ? COPY.starting : COPY.reading}</span>
+        {run === null ? null : (
+          <span className="flex items-center gap-1.5 text-ui-sm text-s3-muted">
+            <AgentLogoMark agent={run.agent} size="sm" />
+            {agentName(run.agent)} · {elapsed(run.startedAt, now)}
+          </span>
+        )}
+      </div>
+      {run === null || run.steps.length === 0 ? null : (
+        <SectionGroup>
+          {run.steps.map((s, i) => (
+            <div
+              key={`${i}-${s.verb}`}
+              data-testid="board-setup-step"
+              data-done={s.done ? "true" : "false"}
+              className="flex min-h-8.5 items-center gap-2.5 px-3.5 text-ui-sm"
+            >
+              {s.done ? <Icon name="check" size="sm" className="text-s3-muted" /> : <Spinner className="size-3.5" />}
+              <span className="w-14 shrink-0 text-s3-muted">{s.verb}</span>
+              <span className="min-w-0 flex-1 truncate font-mono">{s.target}</span>
+            </div>
+          ))}
+        </SectionGroup>
+      )}
     </div>
   );
 }
 
-function Found({
+type RowsProps = {
+  readonly setup: BoardSetup | null;
+  readonly draft: SetupDraft;
+  readonly editing: RowId | null;
+  readonly disabled: boolean;
+  readonly workflow: ReactNode;
+  readonly onEdit: (row: RowId | null) => void;
+  readonly onDraft: (patch: Partial<SetupDraft>) => void;
+};
+
+/** The agent's proposal: each row's value and the reason it gave; the writable ones edit in place. */
+function Proposal({
+  run,
+  proposal,
+  now,
+  onRunAgain,
+  ...rows
+}: RowsProps & {
+  readonly run: BoardSetupRun;
+  readonly proposal: BoardSetupProposal;
+  readonly now: number;
+  readonly onRunAgain: () => void;
+}) {
+  const checkReasons = [...new Set(proposal.mergeChecks.map((c) => c.reason).filter((r) => r !== ""))].join(" · ");
+  const labels = new Map(proposal.mergeChecks.map((c) => [c.command, c.label]));
+  return (
+    <div data-testid="board-setup-proposal" className="flex flex-col gap-3.5">
+      <div className="flex min-h-6 items-center gap-2 text-ui-sm text-s3-muted">
+        <AgentLogoMark agent={run.agent} size="sm" />
+        <span className="flex-1">{COPY.proposed(agentName(run.agent), agoCopy(run.proposedAt, now))}</span>
+        <Button type="button" variant="quiet" size="xs" data-testid="board-setup-rerun" disabled={rows.disabled} onClick={onRunAgain}>
+          {COPY.runAgain}
+        </Button>
+      </div>
+      <SetupRows
+        {...rows}
+        reasons={{
+          packageManager: proposal.packageManager.reason,
+          worktreeSetup: proposal.worktreeSetup.reason,
+          worktreeFiles: COPY.filesDetail,
+          services: COPY.servicesDetail,
+          mergeChecks: checkReasons,
+          e2e: proposal.e2eCommand.reason,
+          merge: proposal.autoMerge.reason,
+          workflow: proposal.template.reason,
+        }}
+        packageManager={proposedManager(proposal)}
+        labels={labels}
+        environment={proposal.environment}
+      />
+      {proposal.warnings.map((w) => (
+        <Note key={`w-${w}`} icon="warning" testId="board-setup-warning">
+          {w}
+        </Note>
+      ))}
+      {proposal.questions.map((q) => (
+        <Note key={`q-${q}`} icon="chatCircle" testId="board-setup-question">
+          {q}
+        </Note>
+      ))}
+    </div>
+  );
+}
+
+/** No agent (or its turn failed): the detection, with why. */
+function Fallback({
+  note,
   setup,
+  loadError,
   draft,
-  warnings,
-  projectWarning,
+  onRetry,
+  ...rows
+}: Omit<RowsProps, "draft"> & {
+  readonly note: string;
+  readonly loadError: string | null;
+  readonly draft: SetupDraft | null;
+  readonly onRetry: () => void;
+}) {
+  const warnings = setup === null ? {} : rowWarnings(setup.warnings);
+  const projectWarning = setup === null ? null : scanWarning(setup.warnings);
+  const labels = new Map((setup?.mergeChecks.current ?? []).concat(setup?.mergeChecks.defaults ?? []).map((c) => [c.command, c.label]));
+  return (
+    <div data-testid="board-setup-fallback" className="flex flex-col gap-3.5">
+      <Note icon="info" testId="board-setup-note" action={<RetryButton onClick={onRetry} />}>
+        {loadError ?? projectWarning ?? note}
+      </Note>
+      {setup === null || draft === null ? (
+        loadError === null ? (
+          <div className="flex min-h-11.5 items-center gap-2.5 px-3 text-ui-base text-s3-muted">
+            <Spinner className="size-4" />
+          </div>
+        ) : null
+      ) : (
+        <SetupRows
+          {...rows}
+          setup={setup}
+          draft={draft}
+          reasons={{
+            packageManager: warnings.packageManager ?? packageManagerLine(setup).detail,
+            worktreeSetup: COPY.setupDetail,
+            worktreeFiles: COPY.filesDetail,
+            services: COPY.servicesDetail,
+            mergeChecks: warnings.mergeChecks ?? COPY.checksFound,
+            e2e: warnings.e2e ?? setup.e2e.configFile ?? undefined,
+          }}
+          packageManager={packageManagerLine(setup).value}
+          labels={labels}
+          environment={[]}
+        />
+      )}
+    </div>
+  );
+}
+
+function RetryButton({ onClick }: { readonly onClick: () => void }) {
+  return (
+    <Button type="button" variant="quiet" size="xs" data-testid="board-setup-retry" className="-my-0.5" onClick={onClick}>
+      {COPY.retry}
+    </Button>
+  );
+}
+
+function Note({
+  icon,
+  testId,
+  action,
+  children,
+}: {
+  readonly icon: IconName;
+  readonly testId: string;
+  readonly action?: ReactNode;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div data-testid={testId} className="flex items-start gap-2.5 rounded-card bg-s3-fill px-3 py-2.5 text-ui-sm leading-snug">
+      <Icon name={icon} size="sm" className="mt-px shrink-0" />
+      <span className="min-w-0 flex-1">{children}</span>
+      {action}
+    </div>
+  );
+}
+
+/** The workflow picker and its columns, as the Workflow row's value. */
+function Workflow({
+  shown,
+  current,
+  chain,
+  onPick,
+}: {
+  readonly shown: BoardTemplateId | null;
+  readonly current: BoardTemplateId | null;
+  readonly chain: ReadonlyArray<string>;
+  readonly onPick: (id: BoardTemplateId | undefined) => void;
+}) {
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <Select value={shown ?? OWN} onValueChange={(v) => onPick(v === OWN ? undefined : (templateById(v)?.id ?? undefined))}>
+        <SelectTrigger data-testid="board-setup-template" size="sm" className="h-7 shrink-0 rounded-lg border-0 bg-s3-fill">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {current === null ? <SelectItem value={OWN}>{COPY.ownColumns}</SelectItem> : null}
+          {BOARD_TEMPLATES.map((t) => (
+            <SelectItem key={t.id} value={t.id} data-testid="board-setup-template-option">
+              <Icon name={t.icon} size="sm" />
+              {t.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <span data-testid="board-setup-chain" className="min-w-0 truncate text-ui-sm text-s3-muted">
+        {chain.join(" → ")}
+      </span>
+    </span>
+  );
+}
+
+const OWN = "__own";
+
+/** The rows both the proposal and the fallback show. */
+function SetupRows({
+  draft,
   editing,
   disabled,
+  workflow,
   onEdit,
   onDraft,
-}: {
-  readonly setup: BoardSetup;
-  readonly draft: SetupDraft;
-  readonly warnings: Partial<Record<SetupRowId, string>>;
-  readonly projectWarning: string | null;
-  readonly editing: SetupRowId | null;
-  readonly disabled: boolean;
-  readonly onEdit: (row: SetupRowId | null) => void;
-  readonly onDraft: (patch: Partial<SetupDraft>) => void;
+  reasons,
+  packageManager,
+  labels,
+  environment,
+}: RowsProps & {
+  readonly reasons: Partial<Record<RowId, string | undefined>>;
+  readonly packageManager: string;
+  readonly labels: ReadonlyMap<string, string>;
+  readonly environment: ReadonlyArray<string>;
 }) {
-  const pm = packageManagerLine(setup);
-  const ws = workspacesLine(setup);
-  const scripts = scriptNames(setup);
-  const checks = draft.checks.split("\n").filter((l) => l.trim() !== "");
-  const labelOf = new Map(setup.mergeChecks.current.concat(setup.mergeChecks.defaults).map((c) => [c.command, c.label]));
-  const toggle = (row: SetupRowId) => (editing === row ? onEdit(null) : onEdit(row));
+  const checks = parseChecks(draft.checks);
+  const toggle = (row: RowId) => (editing === row ? onEdit(null) : onEdit(row));
+  const editable = (row: RowId) => ({ editing: editing === row, disabled, onToggle: () => toggle(row) });
   return (
-    <SectionGroup data-testid="board-setup-found">
-      {projectWarning === null ? null : (
-        <div data-testid="board-setup-project-warning" className="flex min-h-11.5 items-center gap-2.5 px-3 text-ui-base">
-          <Icon name="warning" size="sm" />
-          {projectWarning}
-        </div>
-      )}
-      <Row id="packageManager" warning={warnings.packageManager} detail={pm.detail}>
-        <span className="font-medium">{pm.value}</span>
-      </Row>
-      <Row id="workspaces" detail={ws.detail}>
-        <span className="font-medium">{ws.value}</span>
-        {ws.runner === null ? null : <span className="text-s3-muted">· {ws.runner}</span>}
-      </Row>
-      <Row id="scripts" warning={warnings.scripts} detail={setup.workspaceScripts.length > 0 ? COPY.scriptsBoth : COPY.scriptsRoot}>
-        {scripts.length === 0 ? (
-          <span className="text-s3-muted">{COPY.noScripts}</span>
-        ) : (
-          scripts.map((s) => (
-            <span key={s} className="inline-flex h-5.5 items-center rounded-md bg-s3-fill px-1.75 font-mono text-ui-xs">
-              {s}
-            </span>
-          ))
-        )}
-      </Row>
-      <Row
-        id="e2e"
-        warning={warnings.e2e}
-        detail={setup.e2e.configFile ?? undefined}
-        editing={editing === "e2e"}
-        disabled={disabled}
-        onToggle={() => toggle("e2e")}
-        editor={
-          <Input
-            data-testid="board-setup-e2e-input"
-            autoFocus
-            className="h-8 font-mono text-ui-sm"
-            value={draft.e2eCommand}
-            placeholder={setup.e2e.defaultCommand}
-            onChange={(e) => onDraft({ e2eCommand: e.target.value })}
-          />
-        }
-      >
-        {draft.e2eCommand.trim() === "" ? <span className="text-s3-muted">{COPY.noE2e}</span> : <Code>{draft.e2eCommand}</Code>}
+    <SectionGroup data-testid="board-setup-rows">
+      <Row id="packageManager" reason={reasons.packageManager}>
+        <span className="font-medium">{packageManager}</span>
       </Row>
       <Row
         id="worktreeSetup"
-        detail={COPY.setupDetail}
-        editing={editing === "worktreeSetup"}
-        disabled={disabled}
-        onToggle={() => toggle("worktreeSetup")}
+        reason={reasons.worktreeSetup}
+        {...editable("worktreeSetup")}
         editor={
           <Input
             data-testid="board-setup-worktree-input"
             autoFocus
             className="h-8 font-mono text-ui-sm"
             value={draft.worktreeSetup}
-            placeholder={setup.worktreeSetup.suggested}
             onChange={(e) => onDraft({ worktreeSetup: e.target.value })}
           />
         }
       >
         {draft.worktreeSetup.trim() === "" ? <span className="text-s3-muted">{COPY.noSetup}</span> : <Code>{draft.worktreeSetup}</Code>}
       </Row>
-      {setup.worktreeFiles === undefined ? null : (
+      {draft.worktreeFiles === null ? null : (
         <Row
           id="worktreeFiles"
-          detail={COPY.filesDetail}
-          editing={editing === "worktreeFiles"}
-          disabled={disabled}
-          onToggle={() => toggle("worktreeFiles")}
+          reason={reasons.worktreeFiles}
+          {...editable("worktreeFiles")}
           editor={
             <Textarea
               data-testid="board-setup-files-input"
@@ -524,7 +679,7 @@ function Found({
               rows={Math.max(3, draft.worktreeFiles.split("\n").length + 1)}
               className="font-mono text-ui-sm"
               value={draft.worktreeFiles}
-              placeholder={setup.worktreeFiles.suggested || COPY.filesHint}
+              placeholder={COPY.filesHint}
               onChange={(e) => onDraft({ worktreeFiles: e.target.value })}
             />
           }
@@ -536,13 +691,11 @@ function Found({
           )}
         </Row>
       )}
-      {setup.services === undefined ? null : (
+      {draft.services === null ? null : (
         <Row
           id="services"
-          detail={COPY.servicesDetail}
-          editing={editing === "services"}
-          disabled={disabled}
-          onToggle={() => toggle("services")}
+          reason={reasons.services}
+          {...editable("services")}
           editor={
             <Textarea
               data-testid="board-setup-services-input"
@@ -550,7 +703,7 @@ function Found({
               rows={Math.max(3, draft.services.split("\n").length + 1)}
               className="font-mono text-ui-sm"
               value={draft.services}
-              placeholder={setup.services.suggested || COPY.servicesHint}
+              placeholder={COPY.servicesHint}
               onChange={(e) => onDraft({ services: e.target.value })}
             />
           }
@@ -564,84 +717,100 @@ function Found({
       )}
       <Row
         id="mergeChecks"
-        warning={warnings.mergeChecks}
-        detail={draft.autoMerge ? COPY.autoMerge : COPY.autoMergeOff}
-        editing={editing === "mergeChecks"}
-        disabled={disabled}
-        onToggle={() => toggle("mergeChecks")}
+        reason={reasons.mergeChecks}
+        {...editable("mergeChecks")}
         editor={
-          <div className="flex flex-col gap-2">
-            <Textarea
-              data-testid="board-setup-checks-input"
-              autoFocus
-              rows={Math.max(3, checks.length + 1)}
-              className="font-mono text-ui-sm"
-              value={draft.checks}
-              placeholder={COPY.checksHint}
-              onChange={(e) => onDraft({ checks: e.target.value })}
-            />
-            <label className="flex items-center gap-2 text-ui-sm">
-              <Switch
-                data-testid="board-setup-auto-merge"
-                checked={draft.autoMerge}
-                onCheckedChange={(on) => onDraft({ autoMerge: on })}
-              />
-              {COPY.autoMerge}
-            </label>
-          </div>
+          <Textarea
+            data-testid="board-setup-checks-input"
+            autoFocus
+            rows={Math.max(3, checks.length + 1)}
+            className="font-mono text-ui-sm"
+            value={draft.checks}
+            placeholder={COPY.checksHint}
+            onChange={(e) => onDraft({ checks: e.target.value })}
+          />
         }
       >
         {checks.length === 0 ? (
           <span className="text-s3-muted">{COPY.noChecks}</span>
         ) : (
-          <span className="min-w-0 truncate">{checks.map((c) => labelOf.get(c.trim()) ?? c.trim()).join(" · ")}</span>
+          <span className="min-w-0 truncate">{checks.map((c) => labels.get(c) ?? c).join(" · ")}</span>
         )}
       </Row>
+      <Row
+        id="e2e"
+        reason={reasons.e2e}
+        {...editable("e2e")}
+        editor={
+          <Input
+            data-testid="board-setup-e2e-input"
+            autoFocus
+            className="h-8 font-mono text-ui-sm"
+            value={draft.e2eCommand}
+            onChange={(e) => onDraft({ e2eCommand: e.target.value })}
+          />
+        }
+      >
+        {draft.e2eCommand.trim() === "" ? <span className="text-s3-muted">{COPY.noE2e}</span> : <Code>{draft.e2eCommand}</Code>}
+      </Row>
+      <Row
+        id="merge"
+        reason={reasons.merge}
+        {...editable("merge")}
+        editor={
+          <label className="flex h-8 items-center gap-2 text-ui-sm">
+            <Switch data-testid="board-setup-auto-merge" checked={draft.autoMerge} onCheckedChange={(on) => onDraft({ autoMerge: on })} />
+            {COPY.autoMergeSwitch}
+          </label>
+        }
+      >
+        <span className="font-medium">{draft.autoMerge ? COPY.autoMerge : COPY.autoMergeOff}</span>
+      </Row>
+      <Row id="workflow" reason={reasons.workflow}>
+        {workflow}
+      </Row>
+      {environment.length === 0 ? null : (
+        <Row id="environment">
+          <span className="flex min-w-0 flex-col gap-0.5">
+            {environment.map((e) => (
+              <span key={e} className="min-w-0 truncate">
+                {e}
+              </span>
+            ))}
+          </span>
+        </Row>
+      )}
     </SectionGroup>
   );
 }
 
-const ROW_ICON = { ok: "check", warning: "warning" } as const satisfies Record<string, IconName>;
-
-/**
- * One finding: its status icon, label, what was found (and the line under it), and Change for the
- * ones the setup writes, which opens the editor in place.
- */
+/** One row: its label, the value (or its editor) with the reason under it, and Edit / Done. */
 function Row({
   id,
-  warning,
-  detail,
+  reason,
   editing = false,
   disabled = false,
   onToggle,
   editor,
   children,
 }: {
-  readonly id: SetupRowId;
-  readonly warning?: string | undefined;
-  readonly detail?: string | undefined;
+  readonly id: RowId;
+  readonly reason?: string | undefined;
   readonly editing?: boolean;
   readonly disabled?: boolean;
   readonly onToggle?: () => void;
   readonly editor?: ReactNode;
   readonly children: ReactNode;
 }) {
-  const sub = warning ?? detail;
   return (
     <div
       data-testid={`board-setup-row-${id}`}
-      data-warning={warning === undefined ? undefined : "true"}
-      className="flex min-h-11.5 items-center gap-2.5 py-1.5 pr-2 pl-3 text-ui-base"
+      className="flex min-h-12 items-center gap-3 py-1.75 pr-2 pl-3.5 text-ui-base"
     >
-      <Icon name={warning === undefined ? ROW_ICON.ok : ROW_ICON.warning} size="sm" className="shrink-0 text-text" />
-      <span className="w-29.5 shrink-0 text-s3-muted">{COPY.rows[id]}</span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        {editing ? (
-          editor
-        ) : (
-          <span className="flex min-w-0 flex-wrap items-center gap-1.5">{children}</span>
-        )}
-        {sub === undefined || editing ? null : <span className="truncate text-ui-xs text-s3-muted">{sub}</span>}
+      <span className="w-32 shrink-0 text-s3-muted">{COPY.rows[id]}</span>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.75">
+        {editing ? editor : <span className="flex min-w-0 flex-wrap items-center gap-1.5">{children}</span>}
+        {reason === undefined || reason === "" ? null : <span className="truncate text-ui-xs text-s3-muted">{reason}</span>}
       </span>
       {onToggle === undefined ? null : (
         <Button
@@ -653,7 +822,7 @@ function Row({
           className="shrink-0"
           onClick={onToggle}
         >
-          {editing ? COPY.done : id === "mergeChecks" ? "Edit" : COPY.change}
+          {editing ? COPY.done : COPY.edit}
         </Button>
       )}
     </div>

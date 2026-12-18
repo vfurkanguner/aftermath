@@ -48,6 +48,7 @@ import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
 import { importTickets } from "../kanban/ticket-import.js";
 import { GoalPlanner } from "../kanban/goal-planner.js";
+import { BoardSetupAgent } from "../kanban/board-setup-agent-service.js";
 import { ChatService } from "../chat/chat-service.js";
 import { callerOf, KanbanEngine, ownerMergeWrite } from "../kanban/engine.js";
 import { boardSettingsInvalid } from "../kanban/pipeline.js";
@@ -73,6 +74,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
     const reports = yield* TestReportCaps;
     const worktreeChats = yield* worktreeChatBoardHandlers;
     const planner = yield* GoalPlanner;
+    const setupAgent = yield* BoardSetupAgent;
     // Card keys: a new project key reaches every window through the workspace (its projects).
     const chat = yield* Effect.serviceOption(ChatService);
     // Attribution (remote-access Task 11): a paired account's action gets a line, on its card when
@@ -563,8 +565,21 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
             );
             if (!saved) return yield* Effect.fail(new CardInvalid({ reason: "merge-checks" }));
           }
+          // "Last set up" (Board settings): any apply counts.
+          yield* setupAgent.markSetUp(projectId);
           return yield* boardSetupOf(projectId, false);
         }).pipe(dbBoundary("ApplyBoardSetup")),
+      // Board setup by an agent (owner only by access class).
+      StartBoardSetupAgent: ({ projectId }) =>
+        Effect.gen(function* () {
+          const detected = yield* boardSetupOf(projectId, false);
+          const s = yield* starter;
+          return yield* setupAgent.start(projectId, detected, { caller: s.caller, accountId: s.accountId });
+        }).pipe(dbBoundary("StartBoardSetupAgent")),
+      GetBoardSetupAgent: ({ projectId }) =>
+        requireProject(projectId).pipe(Effect.andThen(setupAgent.get(projectId)), dbBoundary("GetBoardSetupAgent")),
+      CancelBoardSetupAgent: ({ projectId }) =>
+        requireProject(projectId).pipe(Effect.andThen(setupAgent.cancel(projectId)), dbBoundary("CancelBoardSetupAgent")),
       SetBoardSettings: ({ maxRunning, maxTestRuns, agentsManageCards, agentRunDepth, autoPipeline, updateFromMain, autoRounds, watchdog, projectId, reset }) =>
         Effect.gen(function* () {
           // Every field is checked before any is written: one bad field writes nothing.

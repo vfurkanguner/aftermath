@@ -1195,7 +1195,7 @@ export interface KanbanEngineShape {
   readonly waitingForOf: (cardId: string) => BoardCard["waitingFor"];
   /** C1 §2/§3: when the card's queued retry, or its account's rate limit, lets it start (ISO); else null. */
   readonly retryAtOf: (cardId: string) => string | null;
-  /** AFT-596: why the card's queued Test run is held (a service its tests need is down), or null. */
+  /** AFT-596: why the card's Test run is held (a service its tests need is down; also while it checks again), or null. */
   readonly serviceDownOf: (cardId: string) => string | null;
   /**
    * Harness 2026-12-15: while its project's main is red, the card's e2e run waiting for a test slot:
@@ -9224,10 +9224,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // AFT-527: a queued agent run always says what holds it ("dispatcher": nothing does).
         return queuedWhy(run);
       },
-      serviceDownOf: (cardId) => {
-        const run = liveRunOf(cardId);
-        return run !== undefined && run.phase === "queued" ? (run.serviceDown ?? null) : null;
-      },
+      // Also while a held run checks again (it is starting then): cleared once its services answer.
+      serviceDownOf: (cardId) => liveRunOf(cardId)?.serviceDown ?? null,
       retryAtOf: (cardId) => {
         const run = liveRunOf(cardId);
         if (run === undefined || run.phase !== "queued") return null;

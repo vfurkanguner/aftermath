@@ -180,8 +180,9 @@ gitTest(
           yield* until(() => engine.waitingForOf("c") === "service", "the Test run held for its service");
           expect(engine.serviceDownOf("c")).toMatch(new RegExp(`^Postgres at 127\\.0\\.0\\.1:${port} is not reachable\\. Start it`));
           yield* Effect.sleep(1000);
-          // Still held through rechecks; no suite ran; never a failure on the card.
-          expect(engine.waitingForOf("c")).toBe("service");
+          // Still held through rechecks (back to waiting after each); no suite ran; never a failure on the card.
+          expect(engine.serviceDownOf("c")).not.toBeNull();
+          yield* until(() => engine.waitingForOf("c") === "service", "the Test run back to waiting after a recheck");
           expect(planned()).toEqual([]);
           const card = yield* Cards.get("c");
           expect(card._tag === "Some" ? card.value.attention : "gone").toBeNull();
