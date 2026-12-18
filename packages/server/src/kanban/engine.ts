@@ -56,6 +56,12 @@ import {
   BOARD_RESUME_AFTER_RESTART_KEY,
   RESUME_AFTER_RESTART_DEFAULT,
   type BoardColumn,
+  type BoardColumnDef,
+  type BoardColumns,
+  type BoardProjectSettingField,
+  defaultBoardColumns,
+  columnActionOf,
+  resolveCardColumn,
   type BoardGit,
   CardBusy,
   CardInvalid,
@@ -84,6 +90,23 @@ import {
   DEFAULT_MODEL_ID,
 } from "@aftermath/contracts";
 import { readBoardAgents, reviewAgentFor } from "./board-agents.js";
+import {
+  columnTurnAppend,
+  columnWaits,
+  dispatchCapacity,
+  landingColumnDefId,
+  readAllBoardColumns,
+  readBoardColumns,
+  writeBoardColumns,
+} from "./board-columns.js";
+import {
+  effectiveSettings,
+  overriddenFields,
+  type ProjectBoardOverrides,
+  type ProjectBoardSettings,
+  readAllOverrides,
+  writeProjectOverrides,
+} from "./board-project-settings.js";
 import {
   Cause,
   Context,
@@ -334,6 +357,7 @@ import {
   suiteProductFinding,
   suiteSettleColumn,
   movesResetRounds,
+  boardSettingsInvalid,
 } from "./pipeline.js";
 import {
   PRECHECK_BUSY,
@@ -1238,6 +1262,11 @@ export interface KanbanEngineShape {
     readonly actor?: Actor | undefined;
     /** With an `actor`: that account is the host's owner (Task 5b fix round 3; absent: not the owner). */
     readonly actorIsOwner?: boolean | undefined;
+    /**
+     * P7b: the board column to land in. It must count as `toColumn` (else `CardInvalid("board-columns")`);
+     * absent: the card stays in its column on a reorder, else lands by the next steps or in the stage's first column.
+     */
+    readonly columnId?: string | undefined;
   }) => Effect.Effect<StartInfo | null, CardNotFound | CardBusy | CardInvalid | AgentMoveRefused>;
   /**
    * `actor`: a remote account's Undo (remote-access Task 11): an "Undone by {name} (remote)" line,
@@ -1412,8 +1441,11 @@ export interface KanbanEngineShape {
    * the turn is no such run (a review, a test, an untracked owner turn).
    */
   readonly askOwner: (p: { readonly threadId: string; readonly turnId: string; readonly question: string }) => boolean;
-  /** "Let agents manage cards" and "Agent-started run depth" (board settings, across every project). */
-  readonly agentSettings: () => {
+  /**
+   * "Let agents manage cards", "Agent-started run depth" and the pipeline settings: the global
+   * values, or with `projectId` (P7a) that board's (its overrides over the global values).
+   */
+  readonly agentSettings: (projectId?: string) => {
     readonly agentsManageCards: boolean;
     readonly agentRunDepth: number;
     /** "Run the pipeline automatically". */
@@ -1441,6 +1473,21 @@ export interface KanbanEngineShape {
     /** C1 §4: out of `WATCHDOG_MIN_MIN..WATCHDOG_MIN_MAX` fails `CardInvalid("watchdog")`. */
     readonly watchdog?: WatchdogLimits;
   }) => Effect.Effect<void, CardInvalid>;
+  /** P7a: the fields a board overrides (empty: it follows the global values). */
+  readonly projectOverridden: (projectId: string) => ReadonlyArray<BoardProjectSettingField>;
+  /**
+   * P7a: drops the board's `reset` overrides, then writes `patch` as its overrides. Every value is
+   * checked first (the same `CardInvalid` reasons as the global setters); one bad value writes nothing.
+   */
+  readonly setProjectBoardSettings: (
+    projectId: string,
+    patch: ProjectBoardOverrides,
+    reset: ReadonlyArray<BoardProjectSettingField>,
+  ) => Effect.Effect<void, CardInvalid>;
+  /** P7b: the board's columns as the engine reads them (the fixed ones when none are stored). */
+  readonly boardColumns: (projectId: string) => BoardColumns;
+  /** P7b: replaces the board's columns (`writeBoardColumns`); invalid ones fail `CardInvalid("board-columns")`. */
+  readonly setBoardColumns: (projectId: string, columns: ReadonlyArray<BoardColumnDef>) => Effect.Effect<BoardColumns, CardInvalid>;
   /**
    * C1 dispatcher: starts Todo cards of auto-pull projects while slots are free (rank order, their
    * dependencies' code reachable; see `dispatcher.ts`). Idempotent; its own semaphore, so overlapping
@@ -1574,8 +1621,32 @@ const TEMP_RANK_PREFIX = "~";
  * Puts the card at `index` of `column` (the card itself left out of the count, `index`
  * clamped). One row update; a key longer than `RANK_MAX_LENGTH` rebalances the whole column in
  * one transaction. Runs under the project lock, so a rank collision is a defect.
+ * P7b: the card lands in board column `columnDefId` (null: the stage's first); absent, a reorder
+ * keeps its column and a stage change follows the next steps of the column it left
+ * (`landingColumnDefId`).
  */
-export const placeCard = (card: Pick<CardRow, "id" | "projectId" | "column" | "rank">, column: BoardColumn, index: number) =>
+export const placeCard = (
+  card: Pick<CardRow, "id" | "projectId" | "column" | "rank" | "columnDefId">,
+  column: BoardColumn,
+  index: number,
+  columnDefId?: string | null,
+) =>
+  Effect.gen(function* () {
+    const rank = yield* placeRank(card, column, index);
+    const fromDefId = card.columnDefId ?? null;
+    const def =
+      columnDefId !== undefined
+        ? columnDefId
+        : card.column === column
+          ? fromDefId
+          : landingColumnDefId(yield* readBoardColumns(card.projectId), card.column, fromDefId, column);
+    // `Cards.move` cleared it on a stage change; a reorder keeps what it had.
+    if (def !== null && (card.column !== column || def !== fromDefId)) yield* Cards.setColumnDef(card.id, def);
+    else if (def === null && card.column === column && fromDefId !== null) yield* Cards.setColumnDef(card.id, null);
+    return rank;
+  });
+
+const placeRank = (card: Pick<CardRow, "id" | "projectId" | "column" | "rank">, column: BoardColumn, index: number) =>
   Effect.gen(function* () {
     const ranks = yield* Cards.neighbours(card.projectId, column);
     const others = card.column === column ? ranks.filter((r) => r !== card.rank) : ranks;
@@ -2066,17 +2137,34 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const scope = yield* Effect.scope;
 
     let maxRunning = parseMaxRunning(yield* Settings.get(BOARD_MAX_RUNNING_KEY).pipe(withDb));
-    let agentRunDepth = parseAgentRunDepth(yield* Settings.get(BOARD_AGENT_RUN_DEPTH_KEY).pipe(withDb));
-    let agentsManageCards = parseFlag(
-      yield* Settings.get(BOARD_AGENTS_MANAGE_CARDS_KEY).pipe(withDb),
-      AGENTS_MANAGE_CARDS_DEFAULT,
-    );
-    let autoPipeline = parseFlag(
-      yield* Settings.get(BOARD_AUTO_PIPELINE_KEY).pipe(withDb),
-      opts.pipelineDefault ?? AUTO_PIPELINE_DEFAULT,
-    );
-    let autoRounds = parseAutoRounds(yield* Settings.get(BOARD_AUTO_ROUNDS_KEY).pipe(withDb));
-    let updateFromMain = parseFlag(yield* Settings.get(BOARD_UPDATE_FROM_MAIN_KEY).pipe(withDb), UPDATE_FROM_MAIN_DEFAULT);
+    /**
+     * P7a: the global board settings, and each board's overrides (`board-project-settings.ts`).
+     * Every run reads its own project's values (`cfg`).
+     */
+    let globalBoard: ProjectBoardSettings = {
+      agentRunDepth: parseAgentRunDepth(yield* Settings.get(BOARD_AGENT_RUN_DEPTH_KEY).pipe(withDb)),
+      agentsManageCards: parseFlag(yield* Settings.get(BOARD_AGENTS_MANAGE_CARDS_KEY).pipe(withDb), AGENTS_MANAGE_CARDS_DEFAULT),
+      autoPipeline: parseFlag(
+        yield* Settings.get(BOARD_AUTO_PIPELINE_KEY).pipe(withDb),
+        opts.pipelineDefault ?? AUTO_PIPELINE_DEFAULT,
+      ),
+      autoRounds: parseAutoRounds(yield* Settings.get(BOARD_AUTO_ROUNDS_KEY).pipe(withDb)),
+      updateFromMain: parseFlag(yield* Settings.get(BOARD_UPDATE_FROM_MAIN_KEY).pipe(withDb), UPDATE_FROM_MAIN_DEFAULT),
+      watchdog: parseWatchdogLimits(yield* Settings.get(BOARD_WATCHDOG_KEY).pipe(withDb)),
+    };
+    const projectOverrides = yield* readAllOverrides.pipe(withDb);
+    const cfg = (projectId: string): ProjectBoardSettings => effectiveSettings(globalBoard, projectOverrides.get(projectId));
+    /** P7b: each board's stored columns (absent: the fixed columns), read at boot, written by `setBoardColumns`. */
+    const columnsByProject = yield* readAllBoardColumns.pipe(withDb);
+    const columnsOf = (projectId: string): ReadonlyArray<BoardColumnDef> => columnsByProject.get(projectId) ?? defaultBoardColumns();
+    /** P7b: the board column a card sits in. */
+    const columnOfCard = (card: Pick<CardRow, "projectId" | "column" | "columnDefId">) =>
+      resolveCardColumn(columnsOf(card.projectId), card.column, card.columnDefId ?? null);
+    /** P7b: the card sits in a column that waits for a person to move it on (`ask`). */
+    const columnAsks = (card: Pick<CardRow, "projectId" | "column" | "columnDefId">) => {
+      const def = columnOfCard(card);
+      return def !== undefined && columnActionOf(def) === "ask";
+    };
     /** C1 §5: the desktop's last `suspend` and the wake after it (`onPower`). */
     let power: PowerWindow = { suspendAtMs: null, resumeAtMs: null };
     /**
@@ -2093,10 +2181,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (run.overdueInterruptedAtMs !== undefined) run.overdueInterruptedAtMs += sleptMs;
       }
     };
-    let watchdog = parseWatchdogLimits(yield* Settings.get(BOARD_WATCHDOG_KEY).pipe(withDb));
-    /** C1 §4: the watchdog's limits in ms (the e2e idle override replaces the setting's idle). */
-    const watchdogLimits = () => {
-      const l = limitsMs(watchdog);
+    /** C1 §4: the project's watchdog limits in ms (the e2e idle override replaces the setting's idle). */
+    const watchdogLimits = (projectId: string) => {
+      const l = limitsMs(cfg(projectId).watchdog);
       return {
         ...l,
         ...(opts.watchdogIdleMs === undefined ? {} : { idleMs: opts.watchdogIdleMs }),
@@ -3493,7 +3580,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     const suiteBehindMain = (run: LiveRun): Effect.Effect<{ readonly main: string; readonly mainSha: string } | null> =>
       Effect.gen(function* () {
-        if (!updateFromMain || !autoPipeline) return null;
+        const board = cfg(run.projectId);
+        if (!board.updateFromMain || !board.autoPipeline) return null;
         const project = Option.getOrNull(yield* Projects.get(run.projectId).pipe(withDb));
         const worktree = Option.getOrNull(yield* Worktrees.byCard(run.cardId).pipe(withDb));
         if (project === null || worktree === null) return null;
@@ -3955,7 +4043,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // Harness 2026-12-15: a flaky test's card repeats that test alone, not the selection.
               ...(flakyRepeat === undefined ? {} : { repeatTests: flakyRepeat }),
               // Harness 2026-12-13: a runner silent (no output, no CPU use) this long is hung.
-              idleMs: watchdogLimits().suiteIdleMs,
+              idleMs: watchdogLimits(run.projectId).suiteIdleMs,
               ...(policy === null
                 ? {
                     workers: run.workers,
@@ -4067,6 +4155,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     const gateStopWrite = (card: CardRow, outcome: GateStopOutcome, mayStart: boolean) =>
       Effect.gen(function* () {
+        const { autoPipeline, autoRounds } = cfg(card.projectId);
         const stop = gateStop({ outcome, autoPipeline, mayStart, usedRounds: card.autoRounds, limit: autoRounds });
         yield* applyGateStop(card, stop);
         for (const line of stop.activity) yield* CardActivity.add(card.id, line);
@@ -4102,6 +4191,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         run.projectId,
         Effect.gen(function* () {
           if (!stillStarting(run)) return;
+          const { autoPipeline, autoRounds } = cfg(run.projectId);
           let step: PipelineStep | null = null;
           yield* settle(
             run,
@@ -4159,6 +4249,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         run.projectId,
         Effect.gen(function* () {
           if (!stillStarting(run)) return;
+          const { autoPipeline, autoRounds } = cfg(run.projectId);
           let step: PipelineStep | null = null;
           yield* settle(
             run,
@@ -4223,6 +4314,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       baseline: { readonly verdicts: ReadonlyArray<FailureVerdict>; readonly mergeBase: string | null } | null = null,
     ) =>
       Effect.gen(function* () {
+        const { autoPipeline, autoRounds, updateFromMain } = cfg(run.projectId);
         const sql = yield* SqlClient.SqlClient;
         // Harness 2026-12-15: a passed Test run of the red main's card reads its change (outside the
         // transaction): a tests-only fix records its bug proof from this run.
@@ -4596,7 +4688,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // A requeued run decides again: an old note never outlives the conflict it was for.
         delete run.mainNote;
         delete run.mainUpdate;
-        const turn = cardSyncTurnFor(updateFromMain, run.kind);
+        const turn = cardSyncTurnFor(cfg(run.projectId).updateFromMain, run.kind);
         if (turn === null) return w;
         /** The new base, written in the move's own uninterruptible step (a timeout never loses it). */
         const recordBase = (baseSha: string) =>
@@ -4687,7 +4779,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (current === null || current.attention !== "main-conflict" || liveRunOf(run.cardId) !== undefined) return;
           const line = mainConflictStewardLine(conflict.main, conflict.mainSha);
           const lines = yield* CardActivity.list(run.cardId, STEWARD_LINES_READ).pipe(withDb);
-          const next = mainConflictStep({ autoPipeline, tries: stewardTries(lines, line) });
+          const next = mainConflictStep({ autoPipeline: cfg(run.projectId).autoPipeline, tries: stewardTries(lines, line) });
           if (next.kind === "owner") return;
           yield* mainConflictStewardWrite(current, line).pipe(withDb);
           // Undo of this run leaves the card waiting in In progress with the conflict's message.
@@ -4972,8 +5064,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // when the project reviews with the other agent (cross-model review), on that agent's
           // default model and default account.
           const reviewMode = (yield* readBoardAgents(card.value.projectId, []).pipe(withDb)).reviewAgent;
+          // P7b: the card's Review column may name the agent its reviews run with (when registered).
+          const registered = chat.getAgents().map((a) => a.id);
+          const columnAgent = columnOfCard(card.value)?.agent;
+          const columnPick = columnAgent !== undefined && registered.includes(columnAgent.provider) ? columnAgent : undefined;
           const reviewAgent =
-            reviewMode === "same" ? card.value.agent : reviewAgentFor(card.value.agent, reviewMode, chat.getAgents().map((a) => a.id));
+            columnPick !== undefined
+              ? columnPick.provider
+              : reviewMode === "same"
+                ? card.value.agent
+                : reviewAgentFor(card.value.agent, reviewMode, registered);
           const ownAgent = reviewAgent === card.value.agent;
           const reviewAccountId = ownAgent
             ? card.value.accountId
@@ -4985,7 +5085,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             .createThreadInternal({
               projectId: card.value.projectId,
               agent: reviewAgent,
-              model: ownAgent ? card.value.model : DEFAULT_MODEL_ID,
+              model: columnPick !== undefined ? columnPick.model : ownAgent ? card.value.model : DEFAULT_MODEL_ID,
               permissionMode: card.value.permissionMode,
               title: `${REVIEW_THREAD_TITLE_PREFIX}${card.value.title}`.slice(0, TITLE_MAX),
               accountId: reviewAccountId,
@@ -5346,7 +5446,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (card.createdByRunId === null) return 1;
         const run = yield* CardRuns.get(card.createdByRunId).pipe(withDb);
         // The creating run is gone (deleted with its card): counted as deep as allowed + 1 (fail closed).
-        return Option.isSome(run) ? run.value.depth + 1 : agentRunDepth + 1;
+        return Option.isSome(run) ? run.value.depth + 1 : cfg(card.projectId).agentRunDepth + 1;
       });
 
     /** Account blocks: needs login (memory), or a rejected rate limit until a future `resetsAt` (DB). */
@@ -5371,6 +5471,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * no live run, auto-pull still on, and a slot free. Placed at the bottom of In progress (it never
      * jumps queued work), a `first`/`continue` run with no undo window. True when it started (or queued).
      */
+    /** P7b: whether the board's first Started column has room (no WIP limit: always). */
+    const wipFreeOf = (projectId: string) =>
+      Effect.gen(function* () {
+        const columns = columnsOf(projectId);
+        if (columns.find((c) => c.countsAs === "in_progress")?.wip === undefined) return true;
+        return (dispatchCapacity(columns, yield* Cards.listByProject(projectId).pipe(withDb)) ?? 1) > 0;
+      });
+
     const dispatchStart = (cardId: string, projectId: string, depth: number, pickedDependsOn: ReadonlyArray<string>) =>
       withProject(
         projectId,
@@ -5380,18 +5488,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             card: Option.getOrNull(row),
             projectId,
             pickedDependsOn,
-            held: heldFromDispatch.has(cardId),
+            held: heldFromDispatch.has(cardId) || (Option.isSome(row) && columnAsks(row.value)),
             hasLiveRun: liveRunOf(cardId) !== undefined,
             // Harness 2026-12-13: re-checked as the pick counted it (a test turn that started
             // waiting meanwhile keeps its slot).
             slotFree: !dispatchHeld && dispatchSlotsFree() > 0,
             autoPull: yield* autoPullOf(projectId),
+            wipFree: yield* wipFreeOf(projectId),
             satisfied: reachability.satisfied,
           });
           if (!allowed || Option.isNone(row)) return false;
           const card = row.value;
           const bottom = (yield* Cards.neighbours(projectId, "in_progress").pipe(withDb)).length;
-          yield* placeCard(card, "in_progress", bottom).pipe(withDb);
+          // P7b: a pulled card lands in the first Started column (the one whose WIP the pull counts).
+          yield* placeCard(card, "in_progress", bottom, null).pipe(withDb);
           // Owner ruling "only me": a card a non-owner wrote runs as them, never as this Mac.
           const starter = dispatchCaller(card.nonOwnerAuthor);
           const run = yield* insertLive(card, card.threadId === null ? "first" : "continue", "queued", {
@@ -5453,6 +5563,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           (c) =>
             autoPullable(c) &&
             !heldFromDispatch.has(c.id) &&
+            // P7b: a To do column that asks a person is never pulled from.
+            !columnAsks(c) &&
             (c.threadId === null || !moveFrozen.has(c.threadId)),
         );
         // AFT-564: auto-pull off, the pass still reads the dependencies of Todo cards that have
@@ -5489,12 +5601,24 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             attention: c.attention,
             accountId: c.accountId,
             dependsOn: c.dependsOn,
-            overDepth: agentMoveTooDeep({ toColumn: "in_progress", depth, agentRunDepth, ownCard: false, reviewStarts: false }),
+            overDepth: agentMoveTooDeep({
+              toColumn: "in_progress",
+              depth,
+              agentRunDepth: cfg(project.id).agentRunDepth,
+              ownCard: false,
+              reviewStarts: false,
+            }),
             priority: c.priority,
             waitingSinceMs: since.get(c.id) ?? null,
           });
         }
-        inputs.push({ id: project.id, autoPull, lastDispatchedAt: lastDispatchedAt.get(project.id) ?? null, todo: entries });
+        inputs.push({
+          id: project.id,
+          autoPull,
+          lastDispatchedAt: lastDispatchedAt.get(project.id) ?? null,
+          todo: entries,
+          capacity: dispatchCapacity(columnsOf(project.id), cards),
+        });
       }
       // Card fields: what aging raised, for the board (only a change is signalled).
       const aged = new Map<string, CardPriority>();
@@ -5833,7 +5957,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       },
     ): Effect.Effect<StartInfo | null> =>
       Effect.gen(function* () {
-        if (!reviewWouldStart({ autoPipeline: p.pipelineOn ?? autoPipeline, cardThreadId: card.threadId }) || liveRunOf(card.id) !== undefined) return null;
+        const pipelineOn = p.pipelineOn ?? cfg(card.projectId).autoPipeline;
+        if (!reviewWouldStart({ autoPipeline: pipelineOn, cardThreadId: card.threadId }) || liveRunOf(card.id) !== undefined) return null;
+        // P7b: a Review column that waits for a person (`ask`, `none`) starts no review there; the
+        // card as stored now (a caller's row may predate the move that placed it).
+        const placed = Option.getOrElse(yield* Cards.get(card.id).pipe(withDb), () => card);
+        if (placed.column === "review" && columnWaits(columnOfCard(placed))) return null;
         const common = {
           caller: p.caller,
           starterAccountId: p.starterAccountId,
@@ -5909,7 +6038,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const found = yield* Cards.get(cardId).pipe(withDb);
         if (Option.isNone(found) || found.value.column !== "merge" || liveRunOf(cardId) !== undefined) return false;
         const card = found.value;
-        const fix = yield* mergeSendBackWrite(card, back, { autoPipeline, autoRounds }).pipe(withDb);
+        const fix = yield* mergeSendBackWrite(card, back, cfg(card.projectId)).pipe(withDb);
         if (fix !== null) {
           // Undo of this fix leaves the note on the card (Resume then has it).
           yield* requestFix(
@@ -6251,6 +6380,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       agent,
       actor,
       actorIsOwner,
+      columnId,
     }: Parameters<KanbanEngineShape["move"]>[0]) =>
       Effect.gen(function* () {
         // Task 5b fix round 3: who starts any run this move queues (an agent's: its calling turn's).
@@ -6276,6 +6406,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // A merged card (on main) moved to Merge or Done lands in Done: never stuck in Merge.
         const mergeInUse = yield* mergeColumnInUse(first.projectId, mergeHooks !== null).pipe(withDb);
         const toColumn = landingColumn(asked, mergeInUse, first.column, first.mergeState === "merged");
+        // P7b: the board column the card lands in. An explicit column must count as the stage
+        // asked for; when the landing differs (Done through Merge) it lands in that stage's first.
+        const boardColumns = columnsOf(first.projectId);
+        if (columnId !== undefined) {
+          const def = boardColumns.find((c) => c.id === columnId);
+          if (def === undefined || def.countsAs !== asked) return yield* Effect.fail(new CardInvalid({ reason: "board-columns" }));
+        }
+        const landingDefId = landingColumnDefId(boardColumns, first.column, first.columnDefId ?? null, toColumn, columnId);
+        /** Under the lock: the landing again, from the card and the columns as they are now. */
+        const landingNow = (now: CardRow) =>
+          landingColumnDefId(columnsOf(now.projectId), now.column, now.columnDefId ?? null, toColumn, columnId);
+        /** The pipeline switch for this move: the board's, off while the landing column waits for a person. */
+        const movePipelineOn = (projectId: string) =>
+          cfg(projectId).autoPipeline && !columnWaits(resolveCardColumn(boardColumns, toColumn, landingDefId));
         // AFT-561: an agent's move of a card in Merge to Done (which lands back in Merge) was
         // refused as "already in Merge", leaving the owner no way out. For the owner's own chat it
         // is "Mark merged and close" (only when the branch is on its base); anyone else is told
@@ -6351,7 +6495,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // A reorder within Review never reaches `intoReview`: no git read for it (as read before the
         // lock; a card that entered Review meanwhile is a reorder under the lock too).
         const reviewGates =
-          toColumn === "review" && first.column !== "review" && !autoPipeline ? yield* reviewMoveGates(cardId) : null;
+          toColumn === "review" && first.column !== "review" && !movePipelineOn(first.projectId) ? yield* reviewMoveGates(cardId) : null;
         /** The activity lines of a gate stop on a move into Review (added after the move's own line). */
         let gateLines: ReadonlyArray<string> = [];
         const outcome = yield* withProject(
@@ -6360,7 +6504,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // The pipeline switch as this move reads it, once: the depth check, the agent's start
             // slot, the gate stop and the review request all decide from the same value, so the
             // owner turning it on meanwhile never starts a review nobody reserved a slot for.
-            const pipelineOn = autoPipeline;
+            const pipelineOn = movePipelineOn(first.projectId);
+            const { agentRunDepth } = cfg(first.projectId);
             let card = yield* getCard(cardId);
             const live = liveRunOf(card.id);
             const from = card.column;
@@ -6574,7 +6719,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 yield* log(`card ${card.id} owner turn stopped`);
               }
               if (toColumn !== "in_progress" && toColumn !== "test") {
-                yield* placeCard(card, toColumn, toIndex).pipe(withDb);
+                yield* placeCard(card, toColumn, toIndex, landingNow(card)).pipe(withDb);
                 if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
                 unsaved.delete(card.id);
                 if (toColumn === "review") return { start: yield* intoReview(), freed };
@@ -6588,7 +6733,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }
             if (toColumn === "in_progress" && from !== "in_progress") {
               if (liveRunOf(card.id) !== undefined) return yield* Effect.fail(new CardInvalid({ reason: "column" }));
-              yield* placeCard(card, toColumn, toIndex).pipe(withDb);
+              yield* placeCard(card, toColumn, toIndex, landingNow(card)).pipe(withDb);
               // Queued runs that could start now go first: board order stays strict.
               const reserved = slotFree();
               const run = yield* insertLive(card, card.threadId === null ? "first" : "continue", "window", {
@@ -6607,12 +6752,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // Into Review from a column without a run (To do, Done): placed, then its review (a
             // card that never ran gets none and parks there).
             if (toColumn === "review" && from !== "review") {
-              yield* placeCard(card, toColumn, toIndex).pipe(withDb);
+              yield* placeCard(card, toColumn, toIndex, landingNow(card)).pipe(withDb);
               return { start: yield* intoReview(), freed: false };
             }
             // Within a column, or between two columns that are not In Progress. Within In
             // Progress (or Review) this changes the queue order.
-            yield* placeCard(card, toColumn, toIndex).pipe(withDb);
+            yield* placeCard(card, toColumn, toIndex, landingNow(card)).pipe(withDb);
             return { start: null, freed: false };
           }).pipe(
             // 2026-12-07: the owner's cancel parks the card with `cancelled`; any other move by the
@@ -6783,7 +6928,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 newest: Option.isSome(newest) ? { kind: newest.value.kind, state: newest.value.state } : null,
               });
               if (!allowed) return yield* Effect.fail(new CardBusy({ reason: "not-interrupted" }));
-              const ruleFiles = ruleFileResume({ attention: card.attention, accepting, autoPipeline });
+              const ruleFiles = ruleFileResume({ attention: card.attention, accepting, autoPipeline: cfg(card.projectId).autoPipeline });
               // Unreadable: nothing is let through (fail closed).
               if (ruleFiles.kind === "unread") return yield* Effect.fail(new WorktreeError({ reason: "git-error" }));
               if (ruleFiles.kind === "accept") {
@@ -7465,7 +7610,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           sandbox: null,
           extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites), ...p.extraEnv },
           workers: holder.workers,
-          idleMs: watchdogLimits().suiteIdleMs,
+          idleMs: watchdogLimits(holder.projectId).suiteIdleMs,
           plan: (plan: SuitePlan, queued: () => void) => requestSuiteSlot(holder, plan, p.baseMs, queued),
           ...(p.keepScreenshots === undefined ? {} : { keepScreenshots: p.keepScreenshots }),
         });
@@ -7490,7 +7635,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (live === null) return Effect.succeed({ refused: PRECHECK_NOT_A_CARD_RUN });
         // The turn's time left before the watchdog cuts it, as the watchdog counts it.
         const turnLeftMs = precheckTurnLeftMs({
-          limitMs: totalMs(live.kind, watchdogLimits()),
+          limitMs: totalMs(live.kind, watchdogLimits(live.projectId)),
           turn: chat.turnActivity(p.threadId),
           turnId: p.turnId,
           nowMs: Date.now(),
@@ -7796,11 +7941,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         if (depth !== undefined) {
           yield* Settings.set(BOARD_AGENT_RUN_DEPTH_KEY, String(depth)).pipe(withDb);
-          agentRunDepth = depth;
+          globalBoard = { ...globalBoard, agentRunDepth: depth };
         }
         if (p.agentsManageCards !== undefined) {
           yield* Settings.set(BOARD_AGENTS_MANAGE_CARDS_KEY, String(p.agentsManageCards)).pipe(withDb);
-          agentsManageCards = p.agentsManageCards;
+          globalBoard = { ...globalBoard, agentsManageCards: p.agentsManageCards };
         }
       });
 
@@ -7815,23 +7960,55 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // while it is off starts nothing (the card stays where it is, as before the pipeline).
         if (p.autoPipeline !== undefined) {
           yield* Settings.set(BOARD_AUTO_PIPELINE_KEY, String(p.autoPipeline)).pipe(withDb);
-          autoPipeline = p.autoPipeline;
+          globalBoard = { ...globalBoard, autoPipeline: p.autoPipeline };
         }
         // From the next run's start on.
         if (p.updateFromMain !== undefined) {
           yield* Settings.set(BOARD_UPDATE_FROM_MAIN_KEY, String(p.updateFromMain)).pipe(withDb);
-          updateFromMain = p.updateFromMain;
+          globalBoard = { ...globalBoard, updateFromMain: p.updateFromMain };
         }
         // A lower limit applies from the next automatic return; rounds already counted stay.
         if (rounds !== undefined) {
           yield* Settings.set(BOARD_AUTO_ROUNDS_KEY, String(rounds)).pipe(withDb);
-          autoRounds = rounds;
+          globalBoard = { ...globalBoard, autoRounds: rounds };
         }
         // New limits apply from the watchdog's next tick, to turns already running too.
         if (p.watchdog !== undefined) {
           yield* Settings.set(BOARD_WATCHDOG_KEY, JSON.stringify(p.watchdog)).pipe(withDb);
-          watchdog = p.watchdog;
+          globalBoard = { ...globalBoard, watchdog: p.watchdog };
         }
+      });
+
+    const setProjectBoardSettings: KanbanEngineShape["setProjectBoardSettings"] = (projectId, patch, reset) =>
+      Effect.gen(function* () {
+        const invalid = boardSettingsInvalid({ agentRunDepth: patch.agentRunDepth, autoRounds: patch.autoRounds });
+        if (invalid !== null) return yield* Effect.fail(new CardInvalid({ reason: invalid }));
+        if (watchdogInvalid(patch.watchdog)) return yield* Effect.fail(new CardInvalid({ reason: "watchdog" }));
+        // Under the project lock: two writes for one board never build on the same old overrides.
+        yield* withProject(
+          projectId,
+          Effect.gen(function* () {
+            const next = yield* writeProjectOverrides(projectId, projectOverrides.get(projectId), patch, reset).pipe(withDb);
+            if (overriddenFields(next).length === 0) projectOverrides.delete(projectId);
+            else projectOverrides.set(projectId, next);
+          }),
+        );
+        // As the global setters: each applies from the next read (a run's start, a verdict, a tick).
+        yield* changed(projectId);
+      });
+
+    /**
+     * P7b: under the project lock, so no move lands a card by the old columns meanwhile. A run
+     * already going keeps the prompt and agent it started with; the next turn reads the new ones.
+     */
+    const setBoardColumns: KanbanEngineShape["setBoardColumns"] = (projectId, columns) =>
+      Effect.gen(function* () {
+        const saved = yield* withProject(projectId, writeBoardColumns(projectId, columns).pipe(withDb));
+        if (saved.custom) columnsByProject.set(projectId, saved.columns);
+        else columnsByProject.delete(projectId);
+        yield* changed(projectId);
+        yield* Effect.suspend(() => requestDispatch());
+        return saved;
       });
 
     const setMaxRunning: KanbanEngineShape["setMaxRunning"] = (n) =>
@@ -7968,7 +8145,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const reason = activity.outcome === "interrupted" ? activity.interruptReason : undefined;
         const watchdogReason = WATCHDOG_REASONS.find((r) => r === reason);
         if (watchdogReason === undefined) return activity as RunEnd;
-        const limits = watchdogLimits();
+        const limits = watchdogLimits(run.projectId);
         const recent = yield* CardRuns.listForCard(run.cardId, run.retryCount + 2).pipe(
           withDb,
           Effect.catchCause((cause) =>
@@ -8065,6 +8242,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       endedAt: string,
     ) =>
       Effect.gen(function* () {
+        const { autoPipeline, autoRounds } = cfg(run.projectId);
         const mayTouchCard =
           Option.isSome(current) &&
           current.value.column === "review" &&
@@ -8222,6 +8400,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     const endSteps = (run: LiveRun, activity: RunEnd, retry: boolean) =>
       Effect.gen(function* () {
+        const { autoPipeline } = cfg(run.projectId);
         const endedAt = now();
         const current = yield* Cards.get(run.cardId);
         if (run.kind === "setup") {
@@ -8353,6 +8532,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             (r) => r.threadId === activity.threadId && (r.phase === "running" || r.phase === "starting"),
           );
         const projectId = stopping.get(activity.turnId) ?? tracked?.projectId;
+        const { autoPipeline } = projectId === undefined ? globalBoard : cfg(projectId);
         // Spec decision 2: a review that finished its turn is checked against the worktree it
         // found. Git runs here, before the lock; a failed read counts as changed (fail closed).
         if (tracked?.kind === "review" && tracked.review !== null && activity.outcome === "completed") {
@@ -8546,10 +8726,23 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // A review turn's restrictions come before any read that can fail (fail closed): a
         // failed preset read still hands it its disallowed tools.
         // A board run's turn sees the watchdog's limit for its kind (an owner's reply has none).
-        const limitMs = run === undefined ? null : totalMs(run.kind, watchdogLimits());
+        const limitMs = run === undefined ? null : totalMs(run.kind, watchdogLimits(run.projectId));
         const timed = limitMs === null ? {} : { timeLimitMs: limitMs };
+        // P7b: a board run's turn gets its card's column (action and prompt) after the board's
+        // instructions. A failed card read adds nothing and never costs a review its restrictions.
+        const withColumn = <T extends { readonly systemPromptAppend: string }>(options: T) =>
+          Effect.gen(function* () {
+            if (run === undefined || run.kind === "setup") return options;
+            const card = yield* Cards.get(run.cardId).pipe(
+              withDb,
+              Effect.map(Option.getOrNull),
+              Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(null))),
+            );
+            const extra = card === null ? null : columnTurnAppend(columnOfCard(card), card);
+            return extra === null ? options : { ...options, systemPromptAppend: `${options.systemPromptAppend}\n\n${extra}` };
+          });
         if (run?.kind === "review") {
-          return { ...(yield* presetTurnOptions("review", true, readPresets(projectId).pipe(withDb))), ...timed };
+          return { ...(yield* withColumn(yield* presetTurnOptions("review", true, readPresets(projectId).pipe(withDb)))), ...timed };
         }
         const threadCard = run !== undefined ? Option.none() : yield* Cards.byThread(threadId).pipe(withDb);
         // Goals 3: a goal's chat is its planning run's: the planner's own prompt, never a column preset.
@@ -8557,7 +8750,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const cardThread = run !== undefined || Option.isSome(threadCard);
         const kind = presetKindFor(run?.kind ?? null, cardThread);
         if (kind === null) return timed;
-        return { ...(yield* presetTurnOptions(kind, false, readPresets(projectId).pipe(withDb))), ...timed };
+        return { ...(yield* withColumn(yield* presetTurnOptions(kind, false, readPresets(projectId).pipe(withDb)))), ...timed };
       }),
     );
 
@@ -8742,9 +8935,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         yield* log(`watchdog: ${Math.round(gap / 1000)} s gap (sleep); turn clocks shifted`);
         return;
       }
-      const limits = watchdogLimits();
       for (const run of [...runs.values()]) {
         if (run.phase !== "running" || run.threadId === null || run.turnId === null) continue;
+        const limits = watchdogLimits(run.projectId);
         const turn = chat.turnActivity(run.threadId);
         if (turn === null || turn.turnId !== run.turnId) continue;
         const due = watchdogDue({
@@ -8780,6 +8973,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         const turn = run.threadId === null ? null : chat.turnActivity(run.threadId);
         const turnLive = run.phase === "running" && run.turnId !== null && turn !== null && turn.turnId === run.turnId;
+        const limits = watchdogLimits(run.projectId);
         const due = testRunOverdue({
           kind: run.kind,
           phase: run.phase,
@@ -9001,7 +9195,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       cancelWaitingTest,
       hideCardThreads: cardThreads.hideCard,
       setMaxRunning,
-      agentSettings: () => ({ agentsManageCards, agentRunDepth, autoPipeline, updateFromMain, autoRounds, watchdog }),
+      agentSettings: (projectId) => (projectId === undefined ? globalBoard : cfg(projectId)),
+      projectOverridden: (projectId) => overriddenFields(projectOverrides.get(projectId)),
+      setProjectBoardSettings,
+      boardColumns: (projectId) => {
+        const stored = columnsByProject.get(projectId);
+        return { projectId, columns: stored ?? defaultBoardColumns(), custom: stored !== undefined };
+      },
+      setBoardColumns,
       agentStarts: (projectIds) =>
         Stream.unwrap(
           Effect.gen(function* () {

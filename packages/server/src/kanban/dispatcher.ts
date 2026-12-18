@@ -95,6 +95,8 @@ export interface StartCheck {
   readonly hasLiveRun: boolean;
   readonly slotFree: boolean;
   readonly autoPull: boolean;
+  /** P7b: the project's first Started column has room (its WIP limit); absent: no limit. */
+  readonly wipFree?: boolean;
   /** `Reachability.satisfied`: the last refresh's answer. */
   readonly satisfied: (cardId: string, depId: string) => boolean;
 }
@@ -111,7 +113,7 @@ const sameList = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
 export const startStillAllowed = (c: StartCheck): boolean => {
   const card = c.card;
   if (card === null || card.projectId !== c.projectId || !autoPullable(card) || card.attention !== null) return false;
-  if (c.held || c.hasLiveRun || !c.slotFree || !c.autoPull) return false;
+  if (c.held || c.hasLiveRun || !c.slotFree || !c.autoPull || c.wipFree === false) return false;
   if (!sameList(card.dependsOn, c.pickedDependsOn)) return false;
   return card.dependsOn.every((dep) => c.satisfied(card.id, dep));
 };
@@ -182,6 +184,11 @@ export const pickPriority = (todo: Pick<DispatchTodo, "priority" | "waitingSince
 export interface DispatchProject {
   readonly id: string;
   readonly autoPull: boolean;
+  /**
+   * P7b: at most this many starts for the project this pass (its first Started column's WIP limit
+   * less the cards there, `dispatchCapacity`); absent: no limit.
+   */
+  readonly capacity?: number | undefined;
   /** Epoch ms of this project's last dispatched start; null = never (counts as longest idle). */
   readonly lastDispatchedAt: number | null;
   /** The project's Todo cards, in rank order. */
@@ -241,6 +248,7 @@ export const pickNext = (input: DispatchInput): DispatchPick => {
     readonly lastDispatchedAt: number | null;
     readonly ready: Array<{ readonly id: string; readonly priority: number }>;
     taken: number;
+    readonly capacity: number;
   }> = [];
 
   input.projects.forEach((project, order) => {
@@ -258,7 +266,9 @@ export const pickNext = (input: DispatchInput): DispatchPick => {
     });
     // Priority, then rank (the input order). `sort` is stable, but the rank says it outright.
     ready.sort((a, b) => a.priority - b.priority || a.rank - b.rank);
-    if (ready.length > 0) queues.push({ order, lastDispatchedAt: project.lastDispatchedAt, ready, taken: 0 });
+    if (ready.length > 0) {
+      queues.push({ order, lastDispatchedAt: project.lastDispatchedAt, ready, taken: 0, capacity: project.capacity ?? Infinity });
+    }
   });
 
   queues.sort((a, b) => {
@@ -273,7 +283,7 @@ export const pickNext = (input: DispatchInput): DispatchPick => {
     let best: (typeof queues)[number] | null = null;
     for (const queue of queues) {
       const head = queue.ready[queue.taken];
-      if (head === undefined) continue;
+      if (head === undefined || queue.taken >= queue.capacity) continue;
       if (best === null) {
         best = queue;
         continue;

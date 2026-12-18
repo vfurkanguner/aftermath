@@ -76,6 +76,13 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       // Remote final wave M1: the run records who started it (its asks are that person's to answer).
       accountId: actor?.accountId,
     }));
+    /** `BoardSettings`: the global values, or (P7a) a board's, with the fields it overrides. */
+    const boardSettingsOf = (projectId: string | undefined) => ({
+      maxRunning: engine.maxRunning(),
+      maxTestRuns: engine.maxTestRuns(),
+      ...engine.agentSettings(projectId),
+      ...(projectId === undefined ? {} : { projectId, overridden: [...engine.projectOverridden(projectId)] }),
+    });
     const requireProject = (projectId: string) =>
       Projects.get(projectId).pipe(
         Effect.provideContext(db),
@@ -168,13 +175,21 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           ),
           dbBoundary("UpdateCard"),
         ),
-      MoveCard: ({ cardId, toColumn, toIndex, confirmInterrupt }) =>
+      MoveCard: ({ cardId, toColumn, toIndex, confirmInterrupt, columnId }) =>
         currentActor
           .pipe(
             Effect.flatMap((actor) =>
               // Task 5b fix round 3: whether the mover is the owner (the run it starts inherits it).
               Effect.flatMap(currentRemote, (caller) =>
-                engine.move({ cardId, toColumn, toIndex, confirmInterrupt: confirmInterrupt === true, actor, actorIsOwner: caller?.isOwner === true }),
+                engine.move({
+                  cardId,
+                  toColumn,
+                  toIndex,
+                  confirmInterrupt: confirmInterrupt === true,
+                  actor,
+                  actorIsOwner: caller?.isOwner === true,
+                  ...(columnId === undefined ? {} : { columnId }),
+                }),
               ),
             ),
           )
@@ -337,7 +352,15 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           ),
           dbBoundary("RemoveOrphanWorktree"),
         ),
-      GetBoardSettings: () => Effect.sync(() => ({ maxRunning: engine.maxRunning(), maxTestRuns: engine.maxTestRuns(), ...engine.agentSettings() })),
+      GetBoardSettings: ({ projectId }) =>
+        (projectId === undefined ? Effect.void : requireProject(projectId)).pipe(
+          Effect.andThen(Effect.sync(() => boardSettingsOf(projectId))),
+          dbBoundary("GetBoardSettings"),
+        ),
+      GetBoardColumns: ({ projectId }) =>
+        requireProject(projectId).pipe(Effect.andThen(Effect.sync(() => engine.boardColumns(projectId))), dbBoundary("GetBoardColumns")),
+      SetBoardColumns: ({ projectId, columns }) =>
+        requireProject(projectId).pipe(Effect.andThen(engine.setBoardColumns(projectId, columns)), dbBoundary("SetBoardColumns")),
       GetBoardAutoPull: ({ projectId }) =>
         requireProject(projectId).pipe(
           Effect.andThen(engine.autoPullOf(projectId)),
@@ -450,14 +473,31 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           }
           return yield* boardSetupOf(projectId, false);
         }).pipe(dbBoundary("ApplyBoardSetup")),
-      SetBoardSettings: ({ maxRunning, maxTestRuns, agentsManageCards, agentRunDepth, autoPipeline, updateFromMain, autoRounds, watchdog }) =>
+      SetBoardSettings: ({ maxRunning, maxTestRuns, agentsManageCards, agentRunDepth, autoPipeline, updateFromMain, autoRounds, watchdog, projectId, reset }) =>
         Effect.gen(function* () {
           // Every field is checked before any is written: one bad field writes nothing.
           const invalid = boardSettingsInvalid({ maxRunning, maxTestRuns, agentRunDepth, autoRounds });
           if (invalid !== null) return yield* Effect.fail(new CardInvalid({ reason: invalid }));
           if (watchdogInvalid(watchdog)) return yield* Effect.fail(new CardInvalid({ reason: "watchdog" }));
+          if (projectId !== undefined) yield* requireProject(projectId);
           if (maxRunning !== undefined) yield* engine.setMaxRunning(maxRunning);
           if (maxTestRuns !== undefined) yield* engine.setMaxTestRuns(maxTestRuns);
+          if (projectId !== undefined) {
+            // P7a: the board's own values; the slot pools above stay machine-wide.
+            yield* engine.setProjectBoardSettings(
+              projectId,
+              {
+                ...(agentsManageCards === undefined ? {} : { agentsManageCards }),
+                ...(agentRunDepth === undefined ? {} : { agentRunDepth }),
+                ...(autoPipeline === undefined ? {} : { autoPipeline }),
+                ...(updateFromMain === undefined ? {} : { updateFromMain }),
+                ...(autoRounds === undefined ? {} : { autoRounds }),
+                ...(watchdog === undefined ? {} : { watchdog }),
+              },
+              reset ?? [],
+            );
+            return boardSettingsOf(projectId);
+          }
           yield* engine.setAgentSettings({
             ...(agentsManageCards === undefined ? {} : { agentsManageCards }),
             ...(agentRunDepth === undefined ? {} : { agentRunDepth }),
@@ -468,7 +508,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
             ...(autoRounds === undefined ? {} : { autoRounds }),
             ...(watchdog === undefined ? {} : { watchdog }),
           });
-          return { maxRunning: engine.maxRunning(), maxTestRuns: engine.maxTestRuns(), ...engine.agentSettings() };
+          return boardSettingsOf(undefined);
         }).pipe(dbBoundary("SetBoardSettings")),
       GetTestSettings: ({ projectId }) => board.testSettings(projectId).pipe(dbBoundary("GetTestSettings")),
       // Task 5b fix round 5 (owner ruling): what a suite runs (`e2eCommand`, `appStartCommand`) and
