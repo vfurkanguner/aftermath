@@ -12,6 +12,19 @@ extension View {
         modifier(RiseIn(index: index))
     }
 
+    /// Marks a lazy list: only the rows it shows when it arrives rise in. A row a lazy stack makes
+    /// later (scrolled into view, or made again after it was dropped off screen) shows at once;
+    /// rising it in left the rows coming into view blank for over half a second while scrolling.
+    func riseInScope() -> some View {
+        modifier(RiseInScope())
+    }
+
+    /// Like `riseInScope()`, with the moment the list arrived given by the caller (nil: not yet,
+    /// every row rises in). Set it in the same update that brings new rows (a lane switch).
+    func riseInScope(since start: Date?) -> some View {
+        environment(\.riseInDeadline, start.map { $0.addingTimeInterval(RiseIn.window) })
+    }
+
     /// Pops once (0.4 → 1.08 → 1) whenever `value` changes, as the tab bar's count badge does.
     /// Still under Reduce Motion.
     func popOnChange<V: Equatable>(of value: V) -> some View {
@@ -19,18 +32,51 @@ extension View {
     }
 }
 
-private struct RiseIn: ViewModifier {
-    let index: Int
-    @State private var shown = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+private struct RiseInScope: ViewModifier {
+    /// When the list was made (its rows are made in the same update, just after).
+    @State private var start = Date()
 
     func body(content: Content) -> some View {
-        let visible = shown || reduceMotion
+        content.riseInScope(since: start)
+    }
+}
+
+private struct RiseInDeadlineKey: EnvironmentKey {
+    static let defaultValue: Date? = nil
+}
+
+extension EnvironmentValues {
+    /// Rows made after this moment show at once instead of rising in (nil: all rise in).
+    var riseInDeadline: Date? {
+        get { self[RiseInDeadlineKey.self] }
+        set { self[RiseInDeadlineKey.self] = newValue }
+    }
+}
+
+private struct RiseIn: ViewModifier {
+    /// How long after its list arrived a row still rises in.
+    static let window: TimeInterval = 0.5
+
+    let index: Int
+    @State private var shown = false
+    /// When this row was made (a lazy stack makes rows as they scroll into view).
+    @State private var born = Date()
+    @Environment(\.riseInDeadline) private var deadline
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var late: Bool { deadline.map { born > $0 } ?? false }
+
+    func body(content: Content) -> some View {
+        let visible = shown || reduceMotion || late
         content
             .opacity(visible ? 1 : 0)
             .offset(y: visible ? 0 : Theme.Motion.riseOffset)
             .onAppear {
                 guard !shown, !reduceMotion else { return }
+                if late {
+                    shown = true
+                    return
+                }
                 // Header 0 s; items .06, .10, .14, .18, then .22 for the rest.
                 let step = min(max(index, 0), Theme.Motion.riseSteps)
                 let delay = step == 0 ? 0 : Theme.Motion.riseDelay + Double(step - 1) * Theme.Motion.riseStagger

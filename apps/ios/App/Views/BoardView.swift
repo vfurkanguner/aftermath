@@ -12,6 +12,8 @@ struct BoardView: View {
     @State private var model: BoardModel?
     @State private var column: BoardColumn?
     @State private var addingCard = false
+    /// When the shown cards arrived (the board loaded, a lane picked): only those rise in.
+    @State private var riseStart: Date?
 
     /// `place`: where this Mac's board was left, so switching tabs and back keeps it.
     init(host: HostModel, place: BoardPlace? = nil) {
@@ -43,7 +45,10 @@ struct BoardView: View {
                         Section {
                             CardList(host: host, cards: board.cards(in: shown), column: shown)
                         } header: {
-                            ColumnPicker(board: board, selected: shown) { column = $0 }
+                            ColumnPicker(board: board, selected: shown) {
+                                riseStart = Date()
+                                column = $0
+                            }
                                 .padding(.horizontal, Theme.Layout.screenEdge)
                                 .padding(.top, Theme.Space.s1)
                                 .padding(.bottom, Theme.Space.s3)
@@ -66,6 +71,7 @@ struct BoardView: View {
                 }
             }
         }
+        .riseInScope(since: riseStart)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .themedScreen()
         .sheet(isPresented: $addingCard) {
@@ -84,6 +90,8 @@ struct BoardView: View {
             remember()
         }
         .onChange(of: column) { remember() }
+        // The board's first cards rise in; set after they are made, so later rows show at once.
+        .onChange(of: model?.board != nil) { _, loaded in riseStart = loaded ? Date() : nil }
         .onDisappear {
             model?.stop()
             model = nil
@@ -242,28 +250,28 @@ struct CardList: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, Theme.Space.s8)
         } else {
-            LazyVStack(spacing: Theme.Layout.cardGap) {
-                ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
-                    Group {
-                        if let threadId = card.threadId {
-                            NavigationLink {
-                                ThreadScreen(host: host, threadId: threadId, cardKey: card.key)
-                                    .hidesTabBar()
-                            } label: {
-                                CardRow(card: card)
-                            }
-                            .buttonStyle(.plain)
-                        } else {
+            // The rows go straight into the board's lazy stack: a lazy stack nested in it was one
+            // row to the outer stack, so it was laid out and dropped as a whole while scrolling.
+            ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
+                Group {
+                    if let threadId = card.threadId {
+                        NavigationLink {
+                            ThreadScreen(host: host, threadId: threadId, cardKey: card.key)
+                                .hidesTabBar()
+                        } label: {
                             CardRow(card: card)
                         }
+                        .buttonStyle(.plain)
+                    } else {
+                        CardRow(card: card)
                     }
-                    .accessibilityIdentifier("card-\(card.id)")
-                    .riseIn(index)
                 }
+                .accessibilityIdentifier("card-\(card.id)")
+                .riseIn(index)
+                .padding(.horizontal, Theme.Layout.screenEdge)
+                .padding(.top, index == 0 ? Theme.Space.s5 : Theme.Layout.cardGap)
+                .padding(.bottom, index == cards.count - 1 ? Theme.Space.s4 : 0)
             }
-            .padding(.horizontal, Theme.Layout.screenEdge)
-            .padding(.top, Theme.Space.s5)
-            .padding(.bottom, Theme.Space.s4)
         }
     }
 }

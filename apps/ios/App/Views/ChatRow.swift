@@ -99,8 +99,12 @@ struct ChatRow: View {
         return f
     }()
 
+    /// Without fractional seconds. Made once: a formatter per call (for every row, on every
+    /// workspace update and in the list's sort) cost the main thread while scrolling.
+    static let isoPlain = ISO8601DateFormatter()
+
     static func date(_ text: String) -> Date? {
-        iso.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+        iso.date(from: text) ?? isoPlain.date(from: text)
     }
 
     /// "now", "2 min", "3 hr", "Yesterday", then the day.

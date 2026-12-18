@@ -17,6 +17,9 @@ struct ThreadScreen: View {
     /// Voice mode covers the screen (a full-screen cover fires onDisappear): the thread stays
     /// followed meanwhile, or its answer would never arrive to be spoken.
     @State private var voiceOpen = false
+    /// The transcript is scrolled to (near) its end, so new events keep it there. Scrolled up to
+    /// read, it stays put instead of being pulled back down on every streamed event.
+    @State private var atBottom = true
 
     init(host: HostModel, threadId: String, cardKey: String? = nil, unsent: String? = nil, unsentError: String? = nil) {
         self.host = host
@@ -37,7 +40,10 @@ struct ThreadScreen: View {
                         EmptyState(icon: .chat, title: "No messages yet")
                     }
                     ForEach(model.view.turns) { turn in
+                        // Equatable: a streamed event redraws only the turn it changed, not every
+                        // turn's markdown.
                         TurnSection(turn: turn, last: turn.id == model.view.turns.last?.id, queueStopped: summary?.queuePaused != nil && summary?.queue.isEmpty == false)
+                            .equatable()
                     }
                     if let error = model.error {
                         InlineNotice(text: error)
@@ -48,7 +54,12 @@ struct ThreadScreen: View {
                 .padding(.vertical, Theme.Space.s4)
             }
             .defaultScrollAnchor(.bottom)
+            .modifier(TracksBottom(atBottom: $atBottom))
             .onChange(of: model.view.lastSeq) {
+                if atBottom { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+            // A new turn (a message sent) shows wherever the transcript was.
+            .onChange(of: model.view.turns.count) {
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
             // On the transcript only: set on the whole screen, it also replaced the composer's own
@@ -109,7 +120,24 @@ struct ThreadScreen: View {
     }
 }
 
-struct TurnSection: View {
+/// Whether a scroll view shows (near) the end of its content (iOS 18; earlier, always true, as before).
+private struct TracksBottom: ViewModifier {
+    @Binding var atBottom: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: Bool.self) { g in
+                g.visibleRect.maxY >= g.contentSize.height - Theme.Space.s10 * 2
+            } action: { _, near in
+                atBottom = near
+            }
+        } else {
+            content
+        }
+    }
+}
+
+struct TurnSection: View, Equatable {
     let turn: AftermathKit.TurnView
     /// The thread's last turn: its finished answer gets the message actions.
     var last = false

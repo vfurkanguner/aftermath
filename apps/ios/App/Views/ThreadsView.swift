@@ -154,6 +154,7 @@ struct ThreadsView: View {
                         .riseIn(i)
                     }
                 }
+                .riseInScope()
                 .padding(.bottom, Theme.Space.s4)
             }
         }
@@ -230,13 +231,13 @@ struct ChatItem: Identifiable {
     /// Every project's visible chats in one list: needs-you first, then newest.
     static func items(_ sections: [ThreadSection]) -> [ChatItem] {
         let flat = sections.flatMap { s in s.threads.map { ChatItem(thread: $0, project: s.project) } }
-        return flat.enumerated().sorted { a, b in
-            let wa = a.element.thread.status == .awaitingApproval, wb = b.element.thread.status == .awaitingApproval
-            if wa != wb { return wa }
-            let da = ChatRow.date(a.element.thread.updatedAt), db = ChatRow.date(b.element.thread.updatedAt)
-            if let da, let db, da != db { return da > db }
+        // Each date parsed once, not on every comparison (this runs on every workspace update).
+        let keyed = flat.enumerated().map { (offset: $0.offset, item: $0.element, waits: $0.element.thread.status == .awaitingApproval, date: ChatRow.date($0.element.thread.updatedAt)) }
+        return keyed.sorted { a, b in
+            if a.waits != b.waits { return a.waits }
+            if let da = a.date, let db = b.date, da != db { return da > db }
             return a.offset < b.offset
-        }.map(\.element)
+        }.map(\.item)
     }
 
     func matches(_ query: String) -> Bool {
