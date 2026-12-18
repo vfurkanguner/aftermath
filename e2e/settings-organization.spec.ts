@@ -352,3 +352,174 @@ test("settings-org-logo-and-invite-link-join", async () => {
   const token = url.split("/join/")[1]!;
   expect((await teams.api(stranger.sub, `/cloud/invites/link/${token}/accept`, "POST")).status).toBe(410);
 });
+
+// UI v3 P8e: Create an organization makes it in the cloud, and `aftermath://join/<token>` joins
+// only after the person sees what joining gives and clicks Join.
+//
+// How this can fail (written before the test):
+// - the dialog makes the organization on this Mac only (no cloud team, so no invite link);
+// - the workspace is not linked to the cloud id (Settings › Organization does not find it);
+// - the logo, the invite link (make, copy, turn off) or the email invites never reach the cloud;
+// - a deep link joins without the person's Join, or before they signed in;
+// - the sheet does not say the organization, its logo, the role or the expiry;
+// - another `aftermath://` link, a mis-shaped join link or a turned-off link does anything but say so;
+// - a link that comes through the second-instance path (Windows, Linux) is not handled.
+test("settings-org-create-in-cloud-then-deep-link-join", async () => {
+  test.setTimeout(300_000);
+  mkdirSync(SHOTS, { recursive: true });
+  issuer = await startFakeIssuer({ teams: true });
+  browser = await captureBrowser();
+  const auth: PairingAuth = { issuer, browser };
+  const teams = issuer.teams!;
+  const owner = FAKE_ACCOUNTS.owner;
+  const ayse = FAKE_ACCOUNTS.ayse;
+  const env = accountEnv(issuer);
+  const o = await launchInstance("B", { env });
+  instances.push(o);
+  const c = await launchInstance("C", { env });
+  instances.push(c);
+  await signInAccount(auth, o, "owner");
+  const board = ((await streamValues(o.page, "WatchWorkspace", {}, { until: (v) => v.length > 0, ms: UI_MS }))[0] as WorkspaceView).projects[0]!.project.id;
+
+  // 1 · Name, with a logo: Continue makes the organization in the cloud, owned by this account.
+  await o.page.getByTestId("rail").getByTestId("rail-create-organization").click();
+  const dialog = o.page.getByTestId("create-org-dialog");
+  await dialog.getByTestId("create-org-name").fill("Initech");
+  await dialog.getByTestId("create-org-logo-file").setInputFiles({ name: "logo.png", mimeType: "image/png", buffer: LOGO_PNG });
+  await expect(dialog.getByTestId("create-org-tile")).toHaveAttribute("data-logo", "true", { timeout: UI_MS });
+  await dialog.getByTestId("create-org-next").click();
+  await expect(dialog.getByTestId("create-org-step")).toHaveAttribute("data-step", "2", { timeout: UI_MS });
+  const team = teams.sqlite.prepare("SELECT id, name, logo_type FROM teams WHERE name = 'Initech'").get() as { id: string; name: string; logo_type: string | null };
+  expect(team.logo_type).toMatch(/^image\//);
+  expect(teams.sqlite.prepare("SELECT COUNT(*) AS n FROM team_members WHERE team_id = ? AND account_id = ?").get(team.id, owner.sub)).toEqual({ n: 1 });
+  // This Mac's workspace is the cloud organization's, by id.
+  await expect(o.page.getByTestId("rail").locator(`[data-testid="rail-workspace"][data-workspace-id="${team.id}"]`)).toHaveCount(1, { timeout: UI_MS });
+  // Made: there is no going back to rename it.
+  await expect(dialog.getByTestId("create-org-back")).toHaveCount(0);
+
+  // 2 · Invite: the invite link (Settings' own controls) is made, turned off and made again; an email invite goes out.
+  const linkRow = dialog.getByTestId("org-invite-link");
+  await expect(linkRow).toHaveAttribute("data-state", "none", { timeout: UI_MS });
+  await linkRow.getByTestId("org-invite-link-create").click();
+  await expect(linkRow).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+  const first = (await linkRow.getByTestId("org-invite-link-copy").getAttribute("data-url"))!;
+  await linkRow.getByTestId("org-invite-link-revoke").click();
+  await expect(linkRow).toHaveAttribute("data-state", "none", { timeout: UI_MS });
+  await linkRow.getByTestId("org-invite-link-create").click();
+  await expect(linkRow).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+  await expect(linkRow.getByTestId("org-invite-link-line")).toHaveText("Joins as a Member · expires in 7 days");
+  const url = (await linkRow.getByTestId("org-invite-link-copy").getAttribute("data-url"))!;
+  expect(url).not.toBe(first);
+  const token = url.split("/join/")[1]!;
+  await dialog.getByTestId("create-org-invite-input").fill("mert@initech.dev");
+  await dialog.getByTestId("create-org-invite-add").click();
+  await o.page.screenshot({ path: join(SHOTS, "create-org-invite-step.png") });
+  await dialog.getByTestId("create-org-next").click();
+  await expect(dialog.getByTestId("create-org-step")).toHaveAttribute("data-step", "3", { timeout: UI_MS });
+  expect(teams.mail.filter((m) => m.to === "mert@initech.dev")).toHaveLength(1);
+  expect(teams.sqlite.prepare("SELECT status FROM team_invites WHERE team_id = ? AND email = 'mert@initech.dev'").get(team.id)).toEqual({ status: "pending" });
+  await dialog.getByTestId("create-org-skip").click();
+
+  // 4 · The board moves in and Initech is current.
+  await expect(dialog.getByTestId("create-org-summary")).toContainText("1 person invited", { timeout: UI_MS });
+  await expect(dialog.locator(`[data-testid="create-org-board"][data-board-id="${board}"]`)).toHaveAttribute("aria-checked", "true");
+  await dialog.getByTestId("create-org-open").click();
+  await expect(dialog).toBeHidden({ timeout: UI_MS });
+  const tile = o.page.getByTestId("rail").locator(`[data-testid="rail-workspace"][data-workspace-id="${team.id}"]`);
+  await expect(tile).toHaveAttribute("data-current", "true", { timeout: UI_MS });
+  await expect(tile.getByTestId("rail-workspace-logo")).toBeVisible();
+  const stored = await o.page.evaluate(() => JSON.parse(window.localStorage.getItem("aftermath.workspaces") ?? "{}") as { boards: Record<string, string> });
+  expect(stored.boards[board]).toBe(team.id);
+  const panel = await openSettings(o.page, "org");
+  await expect(panel.getByTestId("settings-org").getByTestId("org-name")).toHaveText("Initech", { timeout: UI_MS });
+  await expect(panel.getByTestId("org-switch")).toHaveText(/Switch to Personal/);
+  await closeSettings(o.page);
+
+  // Ayşe's Mac, signed out: links arrive the way macOS hands them over (`open-url`).
+  const openUrl = (url: string) => c.app.evaluate(({ app }, link) => void app.emit("open-url", { preventDefault: () => undefined }, link), url);
+  // Another path, and a join link that is not one: a notice each, nothing else.
+  await openUrl("aftermath://pair?v=2&h=x");
+  await expect(c.page.getByTestId("board-notice").filter({ hasText: "Aftermath can't open that link" })).toBeVisible({ timeout: UI_MS });
+  await openUrl("aftermath://join/not-a-token");
+  await expect(c.page.getByTestId("board-notice").filter({ hasText: "That invite link isn't valid" })).toBeVisible({ timeout: UI_MS });
+  await expect(c.page.getByTestId("app-link-join")).toHaveCount(0);
+
+  // The real link: signed out, the sheet asks for a sign-in first; Sign in opens Settings › Accounts.
+  await openUrl(`aftermath://join/${token}`);
+  const sheet = c.page.getByTestId("app-link-join");
+  await expect(sheet).toHaveAttribute("data-phase", "sign-in", { timeout: UI_MS });
+  await sheet.getByTestId("app-link-join-sign-in").click();
+  await expect(c.page.locator('[data-testid="settings-panel"][data-state="ready"]')).toHaveAttribute("data-tab", "accounts", { timeout: UI_MS });
+  await closeSettings(c.page);
+  await expect(sheet).toHaveCount(0);
+  await signInAccount(auth, c, "ayse");
+
+  // Signed in, it carries on: the organization, its logo, the role and the expiry. Nothing joined yet.
+  await expect(sheet).toHaveAttribute("data-phase", "preview", { timeout: UI_MS });
+  await expect(sheet.getByTestId("app-link-join-name")).toHaveText("Join Initech?");
+  await expect(sheet.getByTestId("app-link-join-logo")).toHaveAttribute("data-logo", "true");
+  await expect(sheet.getByTestId("app-link-join-line")).toHaveText("You join as a Member · expires in 7 days");
+  await expect(sheet.getByTestId("app-link-join-allows")).not.toBeEmpty();
+  expect(teams.sqlite.prepare("SELECT COUNT(*) AS n FROM team_members WHERE account_id = ?").get(ayse.sub)).toEqual({ n: 0 });
+  await c.page.screenshot({ path: join(SHOTS, "deep-link-join-sheet.png") });
+  // Cancel joins nobody.
+  await sheet.getByTestId("app-link-join-cancel").click();
+  await expect(sheet).toHaveCount(0);
+  expect(teams.sqlite.prepare("SELECT COUNT(*) AS n FROM team_members WHERE account_id = ?").get(ayse.sub)).toEqual({ n: 0 });
+
+  // Windows and Linux hand a running app the link through the second instance's argv.
+  await c.app.evaluate(({ app }, link) => void app.emit("second-instance", {}, ["/Applications/Aftermath", link], "/"), `aftermath://join/${token}`);
+  await expect(sheet).toHaveAttribute("data-phase", "preview", { timeout: UI_MS });
+  await sheet.getByTestId("app-link-join-confirm").click();
+  await expect(sheet).toHaveCount(0, { timeout: UI_MS });
+  expect(teams.sqlite.prepare("SELECT permissions FROM team_members WHERE team_id = ? AND account_id = ?").get(team.id, ayse.sub)).toEqual({ permissions: "project.read project.write" });
+  await expect(c.page.getByTestId("board-notice").filter({ hasText: "You joined Initech." })).toBeVisible({ timeout: UI_MS });
+  await expect(c.page.getByTestId("rail").locator(`[data-testid="rail-workspace"][data-workspace-id="${team.id}"]`)).toHaveAttribute("data-current", "true", { timeout: UI_MS });
+
+  // The owner turns the link off: opening it again says it can't be used. The link comes while no
+  // app page listens (as on a cold launch): it waits, and the page takes it when it loads.
+  await teams.api(owner.sub, `/cloud/teams/${team.id}/invite-link`, "DELETE");
+  await c.app.evaluate(async ({ app, BrowserWindow }, link) => {
+    const w = BrowserWindow.getAllWindows()[0]!;
+    const appPage = w.webContents.getURL();
+    await w.loadURL("about:blank");
+    app.emit("open-url", { preventDefault: () => undefined }, link);
+    await w.loadURL(appPage);
+  }, `aftermath://join/${token}`);
+  await expect(sheet).toHaveAttribute("data-phase", "error", { timeout: UI_MS });
+  await expect(sheet.getByTestId("app-link-join-error")).toHaveAttribute("data-invalid", "true");
+  await sheet.getByTestId("app-link-join-close").click();
+  await expect(sheet).toHaveCount(0);
+});
+
+// P8e: an organization made on this Mac before organizations lived in the cloud moves there from
+// Settings › Organization, boards and all, and then takes invites.
+test("settings-org-move-local-organization-to-cloud", async () => {
+  test.setTimeout(180_000);
+  issuer = await startFakeIssuer({ teams: true });
+  browser = await captureBrowser();
+  const auth: PairingAuth = { issuer, browser };
+  const teams = issuer.teams!;
+  const o = await launchInstance("B", { env: accountEnv(issuer) });
+  instances.push(o);
+  await signInAccount(auth, o, "owner");
+  const board = ((await streamValues(o.page, "WatchWorkspace", {}, { until: (v) => v.length > 0, ms: UI_MS }))[0] as WorkspaceView).projects[0]!.project.id;
+  await o.page.evaluate((b) => {
+    window.localStorage.setItem("aftermath.workspaces", JSON.stringify({ organizations: [{ id: "local-globex", name: "Globex", members: 1 }], current: "local-globex", boards: { [b]: "local-globex" } }));
+  }, board);
+  await o.page.reload();
+  const panel = await openSettings(o.page, "org");
+  const org = panel.getByTestId("settings-org");
+  const local = org.getByTestId("org-local-only").locator('[data-testid="org-local"][data-workspace-id="local-globex"]');
+  await expect(local).toBeVisible({ timeout: UI_MS });
+  await local.getByTestId("org-move-to-cloud").click();
+  await expect(org.getByTestId("org-name")).toHaveText("Globex", { timeout: UI_MS });
+  await expect(org.getByTestId("org-local-only")).toHaveCount(0);
+  const team = teams.sqlite.prepare("SELECT id FROM teams WHERE name = 'Globex'").get() as { id: string };
+  const stored = await o.page.evaluate(() => JSON.parse(window.localStorage.getItem("aftermath.workspaces") ?? "{}") as { current: string; boards: Record<string, string> });
+  expect(stored.current).toBe(team.id);
+  expect(stored.boards[board]).toBe(team.id);
+  // Now the invite link can be made for it.
+  await org.getByTestId("org-invite-link").getByTestId("org-invite-link-create").click();
+  await expect(org.getByTestId("org-invite-link")).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+});

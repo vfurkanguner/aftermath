@@ -24,7 +24,6 @@ import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSettingsTab } from "@/settings/settings-store";
 import { useSignIn } from "@/settings/sign-in-section";
 import { CreateOrgDialog } from "@/org/create-org-dialog";
-import { createOrganization } from "@/org/create-org";
 import type { OrgBoard } from "@/org/create-org-plan";
 import { planName } from "@/usage/plan-left";
 import { useFiveHourWindow } from "@/usage/five-hour";
@@ -315,10 +314,6 @@ function WorkspaceHeaderView({
         onOpenChange={setCreating}
         me={personalName === null ? undefined : { name: personalName, ...(email === null ? {} : { email }) }}
         boards={localBoards}
-        onCreate={(plan) => {
-          const org = createOrganization(plan);
-          selectWorkspace(org.id);
-        }}
       />
     </div>
   );

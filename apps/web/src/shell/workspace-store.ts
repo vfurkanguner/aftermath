@@ -213,6 +213,23 @@ export const setOrganizationLogo = (id: string, logo: string | null): void => {
   write({ ...state, organizations: state.organizations.map((o) => (o.id === id ? next : o)) });
 };
 
+/**
+ * UI v3 (P8e), Settings' "Move to the cloud": an organization made on this Mac only takes its cloud
+ * organization's id. Its boards and, when it is current, the current pick follow it. Unknown `from`,
+ * or a `to` already taken, changes nothing.
+ */
+export const relinkOrganization = (from: string, to: string): void => {
+  if (from === to || to === "" || to === PERSONAL_WORKSPACE.id) return;
+  if (!state.organizations.some((o) => o.id === from) || state.organizations.some((o) => o.id === to)) return;
+  const boards: Record<string, string> = {};
+  for (const [project, ws] of Object.entries(state.boards)) boards[project] = ws === from ? to : ws;
+  write({
+    organizations: state.organizations.map((o) => (o.id === from ? { ...o, id: to } : o)),
+    current: state.current === from ? to : state.current,
+    boards,
+  });
+};
+
 /** Moves a board into a workspace (sharing it into an organization, or back to Personal). */
 export const moveBoardToWorkspace = (projectId: string, workspaceId: string): void => {
   const boards = { ...state.boards };

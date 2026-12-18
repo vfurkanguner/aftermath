@@ -1,4 +1,4 @@
-import { INVITE_LINK_DAYS, INVITE_LINK_ROLES, ROLE_LABELS, type Team, type TeamInviteLinkPreview, type TeamRequestFailed } from "@aftermath/contracts";
+import { INVITE_LINK_DAYS, INVITE_LINK_ROLES, ROLE_LABELS, type TeamInviteLink, type TeamInviteLinkPreview, type TeamRequestFailed } from "@aftermath/contracts";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { SettingRow } from "@/components/ui/field";
@@ -23,9 +23,11 @@ type LinkRole = (typeof INVITE_LINK_ROLES)[number];
 type LinkDays = (typeof INVITE_LINK_DAYS)[number];
 const DAYS_LABEL: Readonly<Record<LinkDays, string>> = { 1: "1 day", 7: "7 days", 30: "30 days" };
 
-/** The invite link row (member managers only), inside the Members section. */
-export function InviteLinkRow({ team, onChanged }: { readonly team: Team; readonly onChanged: () => void }) {
-  const link = team.inviteLink;
+/**
+ * The invite link row (member managers only), inside the Members section and on Create an
+ * organization's invite step (P8e). `onChanged` reloads the organization, which brings the new `link`.
+ */
+export function InviteLinkRow({ teamId, link, onChanged }: { readonly teamId: string; readonly link: TeamInviteLink | undefined; readonly onChanged: () => void }) {
   const [role, setRole] = useState<LinkRole>("member");
   const [days, setDays] = useState<LinkDays>(7);
   const [busy, setBusy] = useState(false);
@@ -87,7 +89,7 @@ export function InviteLinkRow({ team, onChanged }: { readonly team: Team; readon
                 data-testid="org-invite-link-create"
                 disabled={busy}
                 onClick={() =>
-                  run(call((c) => c.CreateTeamInviteLink({ teamId: team.teamId, role, days })), () => setCopied(false))
+                  run(call((c) => c.CreateTeamInviteLink({ teamId, role, days })), () => setCopied(false))
                 }
               >
                 <Icon name="link" size="sm" />
@@ -102,7 +104,7 @@ export function InviteLinkRow({ team, onChanged }: { readonly team: Team; readon
           hint={<span data-testid="org-invite-link-line">{inviteLinkLine(link, Date.now())}</span>}
           aside={
             <>
-              <Button type="button" size="sm" variant="ghost" data-testid="org-invite-link-revoke" disabled={busy} onClick={() => run(call((c) => c.RevokeTeamInviteLink({ teamId: team.teamId })), () => setCopied(false))}>
+              <Button type="button" size="sm" variant="ghost" data-testid="org-invite-link-revoke" disabled={busy} onClick={() => run(call((c) => c.RevokeTeamInviteLink({ teamId })), () => setCopied(false))}>
                 Turn off
               </Button>
               <Button type="button" size="sm" variant="secondary" data-testid="org-invite-link-copy" data-url={link.url} onClick={() => copy(link.url)}>

@@ -11,10 +11,10 @@
 //    says so and leads back to Personal.
 //  - workspaces-add-project-goes-to-personal: Add project in the rail while Acme is current adds a
 //    local board, so the rail switches to Personal and the new project shows there.
-//  - workspaces-create-organization: the rail's "+" (Create an organization) walks its four steps
-//    (design V2CreateOrgName/Invite/Connect/Done): name and address, invites, tools (not
-//    connectable yet), the local boards to move in; closing the last step (Escape) makes it, as
-//    "Open" does, and it is current with the board moved.
+//  - workspaces-create-organization: the rail's "+" (Create an organization) opens its first step
+//    (design V2CreateOrgName): name and address. UI v3 P8e: Continue makes the organization in the
+//    cloud, so signed out it asks for a sign-in (to Settings › Accounts) and makes nothing. The
+//    signed-in walk is in settings-organization.spec.ts.
 //  - workspaces-themes: the picker tiles in every theme.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent.
@@ -197,10 +197,8 @@ test("workspaces-add-project-goes-to-personal", async () => {
 
 test("workspaces-create-organization", async () => {
   test.setTimeout(120_000);
-  const { page, seed } = await setup();
+  const { page } = await setup();
   const rail = page.getByTestId("rail");
-  const comet = seed.projectIds.comet!;
-  const local = Object.values(seed.projectIds).filter((id) => id !== comet);
 
   await rail.getByTestId("rail-create-organization").click();
   const dialog = page.getByTestId("create-org-dialog");
@@ -216,64 +214,26 @@ test("workspaces-create-organization", async () => {
   // Signed out: no work email, so joining by domain is off.
   await expect(dialog.getByTestId("create-org-join-by-domain")).toBeDisabled();
   await screenshot(page, "workspaces-create-organization", "name");
+
+  // P8e: the organization is made in the cloud, so signed out it asks for a sign-in and makes nothing.
   await dialog.getByTestId("create-org-next").click();
-
-  // 2 · Invite: addresses become rows with a role; a bad one is named.
-  await expect(dialog.getByTestId("create-org-step")).toHaveAttribute("data-step", "2");
-  await dialog.getByTestId("create-org-invite-input").fill("ayse@initech.dev, mert@initech.dev, nope");
-  await dialog.getByTestId("create-org-invite-add").click();
-  await expect(dialog.getByTestId("create-org-invitee")).toHaveCount(2);
-  await expect(dialog.getByTestId("create-org-invite-note")).toContainText("Not an email: nope");
-  await screenshot(page, "workspaces-create-organization", "invite");
-  await dialog.getByTestId("create-org-next").click();
-
-  // 3 · Connect: GitHub, Jira, Linear, not connectable yet.
-  await expect(dialog.getByTestId("create-org-step")).toHaveAttribute("data-step", "3");
-  await expect(dialog.getByTestId("create-org-connect-github")).toBeDisabled();
-  await expect(dialog.getByTestId("create-org-tool-jira")).toBeVisible();
-  await expect(dialog.getByTestId("create-org-tool-linear")).toBeVisible();
-  // UI v2 audit: each tool shows its real logo from the shared logo set.
-  for (const tool of ["github", "jira", "linear"]) {
-    await expect(dialog.getByTestId(`create-org-tool-${tool}`).locator(`[data-brand-logo="${tool}"]`)).toBeVisible();
-  }
-  await screenshot(page, "workspaces-create-organization", "connect");
-  await dialog.getByTestId("create-org-skip").click();
-
-  // 4 · Move boards in: the local boards, all ticked; untick all but the first.
-  await expect(dialog.getByTestId("create-org-step")).toHaveAttribute("data-step", "4");
-  await expect(dialog.getByTestId("create-org-summary")).toContainText("2 people to invite");
-  const boards = dialog.getByTestId("create-org-board");
-  await expect(boards).toHaveCount(local.length);
-  await expect(dialog.locator(`[data-testid="create-org-board"][data-board-id="${comet}"]`)).toHaveCount(0);
-  await expect(dialog.locator('[data-testid="create-org-board"][aria-checked="true"]')).toHaveCount(local.length);
-  for (let i = 1; i < local.length; i++) {
-    await boards.nth(i).click();
-    await expect(boards.nth(i)).toHaveAttribute("aria-checked", "false");
-  }
-  const ticked = dialog.locator('[data-testid="create-org-board"][aria-checked="true"]');
-  await expect(ticked).toHaveCount(1);
-  const moved = await ticked.getAttribute("data-board-id");
-  await screenshot(page, "workspaces-create-organization", "done");
-  await expect(dialog.getByTestId("create-org-open")).toBeVisible();
-  // Step 4 says "Initech Labs is ready": closing it with Escape is the same as Open (nothing dropped).
-  await page.keyboard.press("Escape");
-
-  // Initech Labs is the current workspace and holds the one board moved in.
+  const problem = dialog.getByTestId("create-org-cloud-error");
+  await expect(problem).toHaveAttribute("data-sign-in", "true", { timeout: UI_MS });
+  await expect(problem).toContainText("Sign in to Aftermath first");
+  await expect(dialog.getByTestId("create-org-step")).toHaveAttribute("data-step", "1");
+  await expect(rail.getByTestId("rail-workspace")).toHaveCount(3);
+  await screenshot(page, "workspaces-create-organization", "sign-in-first");
+  // Sign in takes the person to Settings › Accounts; the dialog closes, still with nothing made.
+  await dialog.getByTestId("create-org-sign-in").click();
   await expect(dialog).toBeHidden({ timeout: UI_MS });
-  // A tile of its own, after the other organizations and before Personal, current.
-  const tiles = rail.getByTestId("rail-workspace");
-  await expect(tiles).toHaveCount(4, { timeout: UI_MS });
-  const initech = tiles.nth(2);
-  await expect(initech).toHaveAttribute("data-organization", "true");
-  await expect(initech).toHaveAttribute("aria-label", "Initech Labs");
-  await expect(initech).toHaveText("I");
-  await expect(initech).toHaveAttribute("data-current", "true");
-  await expect(tiles.nth(3)).toHaveAttribute("data-workspace-id", "personal");
-  await expect(page.getByTestId("sidebar-project")).toHaveCount(1, { timeout: UI_MS });
-  await expect(page.getByTestId("sidebar-project")).toHaveAttribute("data-project-id", moved!);
-  await initech.hover();
-  await expect(page.getByRole("tooltip")).toContainText("1 member · 1 shared board", { timeout: UI_MS });
-  evidence("workspaces-create-organization", { localBoards: local.length, moved: 1, invites: 2 });
+  await expect(page.locator('[data-testid="settings-panel"][data-state="ready"]')).toHaveAttribute("data-tab", "accounts", { timeout: UI_MS });
+  await page.keyboard.press("Escape");
+  await expect(rail.getByTestId("rail-workspace")).toHaveCount(3);
+  const stored = await page.evaluate(() => JSON.parse(window.localStorage.getItem("aftermath.workspaces") ?? "{}") as { organizations: { name: string }[] });
+  expect(stored.organizations.map((o) => o.name)).toEqual(["Acme", "Globex"]);
+  // The signed-in walk (cloud organization, invite link, invites, boards moved in) is
+  // settings-organization's settings-org-create-in-cloud-then-deep-link-join.
+  evidence("workspaces-create-organization", { signedOut: true, made: 0 });
 });
 
 test("workspaces-themes", async () => {

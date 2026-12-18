@@ -10,7 +10,7 @@ import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
 import { announceWindowState, installNotifier } from "./notify.js";
 import { e2eHidden, isAppPage, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
-import { OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_MAIL_APP_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL } from "./ipc.js";
+import { APP_LINK_READY_CHANNEL, APP_LINK_TAKE_CHANNEL, OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_MAIL_APP_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL } from "./ipc.js";
 import { LOCAL_NETWORK_SETTINGS_URL, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { resolveAuthUrl } from "./auth-url.js";
 import { initKeychain, launchSecrets, writeAccountToken, writeMcpSecrets } from "./keychain.js";
@@ -21,7 +21,7 @@ import { installBrowserIpc } from "./browser/install.js";
 import type { BrowserPanes } from "./browser/panes.js";
 import { BROWSER_COPY } from "./browser/panes.js";
 import { installRenderGuard } from "./browser/render-guard.js";
-import { installAppLinks } from "./app-link.js";
+import { APP_SCHEME, AppLinkInbox, handleAppLink, installAppLinks, linkInArgv, type AppLinkHandlers } from "./app-link.js";
 import { installChromeImportIpc } from "./browser/chrome-import/install.js";
 
 // E2E hidden mode: no native alert, dialog or OS hand-off may reach the screen, even on a failure
@@ -185,6 +185,22 @@ const installMailAppIpc = (win: BrowserWindow): void => {
   });
 };
 
+/**
+ * `aftermath://` links (UI v3 P8e): the newest one the page has not taken. The page takes it over
+ * IPC when it starts and whenever it is told one is waiting, so a link that came before the window
+ * (a cold launch) or before the page listened is not lost.
+ */
+const appLinks = new AppLinkInbox();
+
+/** This Mac's own window: the page takes the waiting link (its own top frame only). */
+const installAppLinkIpc = (win: BrowserWindow): void => {
+  win.webContents.ipc.handle(APP_LINK_TAKE_CHANNEL, (event) => {
+    const frame = event.senderFrame;
+    if (frame === null || frame.parent !== null || !isAppPage(frame.url)) return null;
+    return appLinks.take();
+  });
+};
+
 /** The browser pane (spec 2026-12-07): the views of this Mac's own window (never a host's window). */
 let browserPanes: BrowserPanes | undefined;
 
@@ -220,6 +236,10 @@ const installWindow = (opened: BrowserWindow): void => {
   installRemoteWindowIpc(opened);
   installLocalNetworkSettingsIpc(opened);
   installMailAppIpc(opened);
+  installAppLinkIpc(opened);
+  // A link that came before this window (a cold launch, or a reopen): the page asked before the
+  // handler above existed, so it is told again now.
+  opened.webContents.send(APP_LINK_READY_CHANNEL);
   installDictationIpc(opened);
   installSpeechOutIpc(opened);
   browserPanes = installBrowserIpc(opened);
@@ -240,13 +260,50 @@ const onServerStopped = (lastError: string): void => {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on("second-instance", () => {
+  // `aftermath://` links: what each one does is `app-link.ts`'s; here, how the window comes up.
+  const linkHandlers: AppLinkHandlers = {
+    focus: () => {
+      // A hidden E2E window is never shown or focused; before the server is up the window opens anyway.
+      if (e2eHidden() || server === undefined) return;
+      if (window !== undefined && !window.isDestroyed()) {
+        if (window.isMinimized()) window.restore();
+        window.show();
+        window.focus();
+        app.focus({ steal: true });
+        return;
+      }
+      void openWindow(server.endpoint).then(installWindow);
+    },
+    deliver: (event) => {
+      appLinks.put(event);
+      // The open page takes it now; a window still opening takes it when its page starts.
+      if (window !== undefined && !window.isDestroyed()) window.webContents.send(APP_LINK_READY_CHANNEL);
+    },
+  };
+
+  app.on("second-instance", (_event, argv) => {
     console.error("[desktop] second-instance: focusing window");
+    // Windows and Linux: a link opened while the app runs starts a second instance with it in argv.
+    const link = linkInArgv(argv);
+    if (link !== null) {
+      handleAppLink(link, linkHandlers);
+      return;
+    }
     // A hidden E2E window is never restored or focused.
     if (!window || e2eHidden()) return;
     if (window.isMinimized()) window.restore();
     window.focus();
   });
+
+  // The app answers `aftermath://`. A packaged Mac app declares it in its Info.plist; this makes it the
+  // default handler (and registers it on Windows and Linux). Never from a dev or test run: that
+  // would take the scheme from the installed app.
+  if (app.isPackaged && !e2eHidden()) app.setAsDefaultProtocolClient(APP_SCHEME);
+  // Windows and Linux: a cold launch's link is in this instance's own argv.
+  if (process.platform !== "darwin") {
+    const first = linkInArgv(process.argv);
+    if (first !== null) handleAppLink(first, linkHandlers);
+  }
 
   // Quit waits (bounded) for the server's graceful close to finish: Electron would otherwise tear
   // the utility process down while it is still ending PTYs, flushing records and closing the DB.
@@ -265,20 +322,11 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => {
     if (!stayInDock()) app.quit();
   });
-  // `aftermath://` links (the Info.plist's CFBundleURLTypes): the auth Worker's /done page opens
-  // `aftermath://signed-in` after a sign-in. That one link brings the window to the front; every
-  // other link does nothing (`app-link.ts`). Before ready (a cold launch) the window opens anyway.
-  installAppLinks(app, () => {
-    if (e2eHidden() || server === undefined) return;
-    if (window !== undefined && !window.isDestroyed()) {
-      if (window.isMinimized()) window.restore();
-      window.show();
-      window.focus();
-      app.focus({ steal: true });
-      return;
-    }
-    void openWindow(server.endpoint).then(installWindow);
-  });
+  // macOS `aftermath://` links (the Info.plist's CFBundleURLTypes): `aftermath://signed-in` after a
+  // sign-in brings the window to the front; `aftermath://join/<token>` also hands the page the token,
+  // which asks before joining (`app-link.ts`). Installed before ready: a cold launch's link waits
+  // in the inbox until the page takes it.
+  installAppLinks(app, linkHandlers);
   app.on("activate", () => {
     if (!stayInDock() || server === undefined) return;
     if (window !== undefined && !window.isDestroyed()) {

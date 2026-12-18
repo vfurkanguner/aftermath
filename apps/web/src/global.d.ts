@@ -33,8 +33,19 @@ declare global {
       browser?: BrowserBridge;
       /** Chrome session import (this Mac's own window only): names and counts, never a cookie value. */
       chromeImport?: ChromeImportBridge;
+      /**
+       * `aftermath://` links (UI v3 P8e, this Mac's own window only): each link the main hands this
+       * window, the one waiting now included; returns the remover. Never a URL: a token or a kind.
+       */
+      onAppLink?: (listener: (event: AppLinkEvent) => void) => () => void;
     };
   }
+
+  /** Mirrors `apps/desktop/src/ipc.ts` (`AppLinkEvent`). */
+  type AppLinkEvent =
+    | { readonly kind: "join"; readonly token: string }
+    | { readonly kind: "invalid-join" }
+    | { readonly kind: "unsupported" };
 
   /** Mirrors `apps/desktop/src/ipc.ts` (`DictationReadiness`, `DictationEvent`). */
   type DictationReadiness =

@@ -62,8 +62,10 @@ export const SPEECH_RECOGNITION_USAGE = "Aftermath transcribes your dictation on
 
 /**
  * The app's URL scheme (CFBundleURLTypes), the iPhone app's name: the auth Worker's /done page
- * opens `aftermath://signed-in` to bring the app to the front after a sign-in (`src/app-link.ts`
- * acts on that one link only). package.mjs checks the built Info.plist against this.
+ * opens `aftermath://signed-in` to bring the app to the front after a sign-in, and its /join page's
+ * "Open in Aftermath" opens `aftermath://join/<token>` (UI v3 P8e), which the app shows before it
+ * joins (`src/app-link.ts` acts on those two links only). package.mjs checks the built Info.plist
+ * against this.
  */
 export const URL_SCHEMES = ["aftermath"];
 

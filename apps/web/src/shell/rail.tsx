@@ -16,7 +16,6 @@ import { RunIcon } from "@/components/run-lamp";
 import { cn } from "@/lib/utils";
 import { needsYouChats, shortAgo } from "./sidebar-details";
 import { CreateOrgDialog } from "@/org/create-org-dialog";
-import { createOrganization } from "@/org/create-org";
 import type { OrgBoard } from "@/org/create-org-plan";
 import {
   type Workspace,
@@ -213,10 +212,6 @@ function WorkspacePicker({
       onOpenChange={setCreating}
       me={personalName === null ? undefined : { name: personalName, ...(email === null ? {} : { email }) }}
       boards={localBoards}
-      onCreate={(plan) => {
-        const org = createOrganization(plan);
-        switchWorkspace(org.id);
-      }}
     />
     </>
   );
