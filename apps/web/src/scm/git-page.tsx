@@ -730,7 +730,7 @@ export function GitPage({
           onOpenCount={setPrCount}
           thisBranch={
             project ? (
-              <div className="shrink-0 px-5 pt-4 pb-4">
+              <div className="shrink-0 px-5 pt-4 pb-4 empty:hidden">
                 <PrCard projectId={projectId} visible={visible} nonce={prNonce} readOnly={readOnly} />
               </div>
             ) : null
