@@ -6,7 +6,7 @@ import { Icon, type IconName } from "./icon";
  * A global page of the content panel (UI v3, design `ScheduledSlack`, `SkillsSlack`, `UsageSlack`):
  *  - `PageHeader`: the 52 px head (`.s3-head`): a muted glyph and the 16 px bold title on the left,
  *    the page's controls on the right, a hairline under it.
- *  - `PageBody`: the scrolling column under it, centred at 760 px (or `wide`, 980 px).
+ *  - `PageBody`: the scrolling column under it, centred at 760 px.
  *  - `PageEmpty`: nothing here yet, centred in the page: the neutral drawing (a soft ring, two faint
  *    cards and the page's duotone glyph on a raised tile), one title and one button.
  */
@@ -36,10 +36,11 @@ function PageHeader({
   );
 }
 
-function PageBody({ wide = false, className, children, ...props }: React.ComponentProps<"div"> & { readonly wide?: boolean }) {
+/** `className` styles the centred column (a wider page passes its own `max-w-*`). */
+function PageBody({ className, children, ...props }: React.ComponentProps<"div">) {
   return (
     <div data-slot="page-body" className="min-h-0 flex-1 overflow-y-auto" {...props}>
-      <div className={cn("mx-auto flex w-full flex-col gap-5.5 px-6 pt-5.5 pb-6", wide ? "max-w-245" : "max-w-190", className)}>{children}</div>
+      <div className={cn("mx-auto flex w-full max-w-190 flex-col gap-5.5 px-6 pt-5.5 pb-6", className)}>{children}</div>
     </div>
   );
 }

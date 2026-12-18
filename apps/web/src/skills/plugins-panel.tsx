@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { type PluginItem, type PluginsList, pluginPartLabels } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
+import { PageBody, PageHeader } from "@/components/ui/page";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -12,10 +12,10 @@ import { DISCOVER_PREVIEW, filterPlugins, pluginTitle } from "./skills-view";
 import { SearchBox, rpcErrorText } from "./shared";
 
 /*
- * UI v2 Plugins (its component Plugins.dc.html): the plugins the agent's CLI has installed,
+ * Plugins (UI v3, design `PluginsSlack`): the plugins the agent's CLI has installed,
  * each with what it adds and a switch (`enabledPlugins` in `~/.claude/settings.json`, as `/plugin`
  * does), and the ones its marketplaces offer (Discover). Installing runs in a chat: Install copies
- * the `/plugin install` command for one.
+ * the `/plugin install` command for one. The page head holds the Installed / Discover switch.
  */
 
 type View = "installed" | "discover";
@@ -64,30 +64,26 @@ export function PluginsPanel() {
   const discover = useMemo(() => filterPlugins(list?.discover ?? [], query), [list, query]);
 
   return (
-    <div data-testid="plugins-panel" data-view={view} className="flex h-full min-h-0 flex-col overflow-auto bg-bg">
-      <div className="mx-auto flex w-full max-w-220 flex-col gap-6 px-8 pt-8 pb-12">
-        <header className="flex items-center gap-2">
-          <div className="mr-auto flex min-w-0 flex-col gap-1">
-            <h2 className="screen-title font-semibold text-text">Plugins</h2>
-            <span className="text-ui-sm text-text-muted">Skills, commands and MCP servers, added in one install</span>
-          </div>
-          <SegmentedControl aria-label="Which plugins" value={view} onValueChange={(v) => setView(v as View)}>
-            <SegmentedControlItem value="installed" data-testid="plugins-view-installed">
-              {list === null ? "Installed" : `Installed · ${installed.length}`}
-            </SegmentedControlItem>
-            <SegmentedControlItem value="discover" data-testid="plugins-view-discover">
-              Discover
-            </SegmentedControlItem>
-          </SegmentedControl>
-        </header>
+    <div data-testid="plugins-panel" data-view={view} className="flex h-full min-h-0 flex-col bg-bg">
+      <PageHeader icon="plugins" title="Plugins">
+        <SegmentedControl size="sm" aria-label="Which plugins" value={view} onValueChange={(v) => setView(v as View)}>
+          <SegmentedControlItem value="installed" data-testid="plugins-view-installed">
+            {list === null ? "Installed" : `Installed · ${installed.length}`}
+          </SegmentedControlItem>
+          <SegmentedControlItem value="discover" data-testid="plugins-view-discover">
+            Discover
+          </SegmentedControlItem>
+        </SegmentedControl>
+      </PageHeader>
 
+      <PageBody className="max-w-220">
         {error !== null ? (
           <p data-testid="plugins-error" role="alert" className="text-ui-sm text-status-danger">
             {error}
           </p>
         ) : null}
         {copied !== null ? (
-          <p data-testid="plugins-copied" role="status" className="text-ui-sm text-text-muted">
+          <p data-testid="plugins-copied" role="status" className="text-ui-sm text-s3-muted">
             Copied <span className="font-mono text-text">/plugin install {copied}</span>: paste it in a chat to install the plugin.
           </p>
         ) : null}
@@ -108,7 +104,9 @@ export function PluginsPanel() {
                   ))}
                 </Grid>
               ) : (
-                <EmptyState data-testid="plugins-empty" icon="plugins" title="No plugins yet" description="Plugins you install with /plugin show here." />
+                <p data-testid="plugins-empty" className="text-ui-sm text-s3-muted">
+                  No plugins yet. Plugins you install with /plugin show here.
+                </p>
               )}
             </Section>
             {list.discover.length > 0 ? (
@@ -131,16 +129,13 @@ export function PluginsPanel() {
                 ))}
               </Grid>
             ) : (
-              <EmptyState
-                data-testid="plugins-discover-empty"
-                icon="plugins"
-                title={query.trim() !== "" ? "No plugins match" : "Nothing to discover"}
-                description={query.trim() !== "" ? "Try another word." : "Add a marketplace with /plugin marketplace add, and its plugins show here."}
-              />
+              <p data-testid="plugins-discover-empty" className="py-6 text-center text-ui-sm text-s3-muted">
+                {query.trim() !== "" ? "No plugins match." : "Nothing to discover. Add a marketplace with /plugin marketplace add."}
+              </p>
             )}
           </>
         )}
-      </div>
+      </PageBody>
     </div>
   );
 }
@@ -148,7 +143,7 @@ export function PluginsPanel() {
 function Section({ title, children }: { readonly title: string; readonly children: React.ReactNode }) {
   return (
     <section aria-label={title} className="flex flex-col gap-2.5">
-      <h3 className="text-ui-base font-semibold text-text">{title}</h3>
+      <h3 className="ml-0.5 text-ui-base font-bold text-text">{title}</h3>
       {children}
     </section>
   );
@@ -162,10 +157,10 @@ function Grid({ testId, children }: { readonly testId: string; readonly children
   );
 }
 
-/** A plugin's mark (its own icon, else its brand's logo, else the neutral fallback), on a 36 px tile. */
+/** A plugin's mark (its own icon, else its brand's logo, else the neutral fallback), on a 36 px soft tile. */
 function PluginMarkTile({ name, icon }: { readonly name: string; readonly icon?: string | undefined }) {
   return (
-    <span className="flex size-9 shrink-0 items-center justify-center rounded-card border border-sidebar-line bg-surface-2 text-text">
+    <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-s3-fill text-text">
       <PluginLogo name={name} icon={icon} />
     </span>
   );
@@ -188,23 +183,23 @@ function PluginCard({
       data-testid="plugins-card"
       data-key={plugin.key}
       data-installed={plugin.installed}
-      className="flex flex-col gap-3 rounded-2xl border border-sidebar-line bg-surface p-4"
+      className="flex flex-col gap-2.5 rounded-panel border border-sidebar-line bg-surface px-4 py-3.5"
     >
       <div className="flex items-center gap-3">
         <PluginMarkTile name={plugin.name} icon={plugin.icon} />
-        <span data-testid="plugins-card-names" className="flex min-w-0 flex-1 flex-col gap-0.75">
-          <span className="truncate text-ui-md font-medium text-text">{title}</span>
-          <span className="truncate text-ui-sm text-text-muted">{plugin.author}</span>
+        <span data-testid="plugins-card-names" className="flex min-w-0 flex-1 flex-col gap-px">
+          <span className="truncate text-ui-base font-semibold text-text">{title}</span>
+          <span className="truncate text-ui-sm text-s3-muted">{plugin.author}</span>
         </span>
         {onToggle !== undefined ? (
           <Switch data-testid="plugins-switch" checked={plugin.enabled} onCheckedChange={onToggle} aria-label={`${title} enabled`} />
         ) : onInstall !== undefined ? (
-          // Plugins.dc.html: 28 high, padded 10, the icon 6 from its label (Button xs is 24).
+          // PluginsSlack: an outline button 28 high, padded 10, the icon 6 from its label.
           <Button
             data-testid="plugins-install"
             variant="outline"
             size="xs"
-            className="h-7 gap-1.5 px-2.5 has-[>svg]:px-2.5"
+            className="h-7 gap-1.5 px-2.5 font-semibold has-[>svg]:px-2.5"
             onClick={onInstall}
             title={`Copy /plugin install ${plugin.key}`}
           >
@@ -213,11 +208,11 @@ function PluginCard({
           </Button>
         ) : null}
       </div>
-      <p className="line-clamp-2 text-ui-base text-text-muted">{plugin.description || "No description"}</p>
+      <p className="line-clamp-2 text-ui-base text-s3-muted">{plugin.description || "No description"}</p>
       {chips.length > 0 ? (
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap gap-1">
           {chips.map((c) => (
-            <span key={c} data-testid="plugins-chip" className="inline-flex h-5 items-center rounded-sm bg-sidebar-hover px-1.75 text-ui-xs whitespace-nowrap text-text-muted">
+            <span key={c} data-testid="plugins-chip" className="inline-flex h-5 items-center rounded-sm bg-s3-fill px-1.75 text-ui-xs font-medium whitespace-nowrap text-s3-muted">
               {c}
             </span>
           ))}
