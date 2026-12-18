@@ -1,4 +1,4 @@
-import { type Account, BOARD_COLUMNS, type Project, type Thread, accountLabel } from "@aftermath/contracts";
+import { type Account, BOARD_COLUMNS, type Project, type Thread, accountLabel, isBoardIcon } from "@aftermath/contracts";
 import { type ReactNode, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { SourceFan, SourceLogo } from "@/components/source-logos";
+import { SourceFan } from "@/components/source-logos";
 import { selectAccount, useAccounts } from "@/data/accounts";
 import { useBoard, useBoardSelect } from "@/data/board";
 import { useProjectGit } from "@/data/project-git";
@@ -31,6 +31,8 @@ import { useFiveHourWindow } from "@/usage/five-hour";
 import { selectedClaudeAccount } from "@/usage/selected-account";
 import { sidebarGitView } from "./project-git-words";
 import { openNewBoardSheet } from "@/board/board-sheets";
+import { BoardMark } from "@/board/board-mark";
+import { setBoardArchived } from "@/data/board-admin";
 import {
   PERSONAL_WORKSPACE,
   type Workspace,
@@ -467,13 +469,23 @@ const BOARD_CARD_PART =
  * in the dock. The caret part, past a hairline, opens the Boards menu: one row per project board
  * with its card counts, the selected one ticked, then New board. Each part lights on its own.
  */
-export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArray<BoardChoice>; readonly selectedId: string }) {
+export function BoardCard({
+  boards,
+  selectedId,
+  archived = [],
+}: {
+  readonly boards: ReadonlyArray<BoardChoice>;
+  readonly selectedId: string;
+  /** UI v3 P8a: the archived boards, listed under "Archived" with Restore. */
+  readonly archived?: ReadonlyArray<BoardChoice>;
+}) {
   const selected = boards.find(({ project }) => project.id === selectedId) ?? boards[0];
   const rows = boardMenuRows(
     boards.map(({ project }) => ({ id: project.id, name: project.name })),
     selected?.project.id ?? null,
   );
   const threadsOf = new Map(boards.map(({ project, threads }) => [project.id, threads]));
+  const iconOf = new Map(boards.map(({ project }) => [project.id, project.icon]));
   if (selected === undefined) return null;
   const name = selected.project.name;
   const names = boardCardNames(name);
@@ -497,7 +509,7 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
             className={cn(BOARD_CARD_PART, "min-w-0 flex-1 cursor-pointer flex-col gap-1 py-2.5 pr-2.5 pl-3 text-left")}
           >
             <span className="flex w-full min-w-0 items-center gap-2">
-              <SourceFan />
+              {isBoardIcon(selected.project.icon) ? <BoardMark icon={selected.project.icon} testId="sidebar-board-mark" /> : <SourceFan />}
               <span data-testid="sidebar-board-name" title={name} className="min-w-0 flex-1 truncate text-ui-base font-medium">
                 {name}
               </span>
@@ -544,7 +556,7 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
               onSelect={() => openBoard(row.projectId)}
               className="items-start gap-2.5 rounded-lg px-2 py-1.5 text-text"
             >
-              <SourceLogo source="aftermath" />
+              <BoardMark icon={iconOf.get(row.projectId)} testId="sidebar-board-option-mark" />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span title={row.name} className="truncate text-ui-base">
                   {row.name}
@@ -554,6 +566,29 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
               <Icon name="check" size="auto" className={cn("mt-1 size-3 shrink-0 text-text", !row.checked && "opacity-0")} />
             </DropdownMenuItem>
           ))}
+          {archived.length === 0 ? null : (
+            <>
+              <DropdownMenuSeparator className="mx-1.5 my-1 bg-sidebar-line" />
+              <DropdownMenuLabel data-testid="sidebar-boards-archived" className="px-2 py-1 text-ui-sm font-normal text-text-muted">
+                Archived
+              </DropdownMenuLabel>
+              {archived.map(({ project }) => (
+                <DropdownMenuItem
+                  key={project.id}
+                  data-testid="sidebar-board-archived"
+                  data-project-id={project.id}
+                  onSelect={() => void setBoardArchived(project.id, false)}
+                  className="h-8 gap-2.5 rounded-lg px-2 py-0 text-text-muted"
+                >
+                  <BoardMark icon={project.icon} />
+                  <span title={project.name} className="min-w-0 flex-1 truncate text-ui-base">
+                    {project.name}
+                  </span>
+                  <span className="text-ui-sm">Restore</span>
+                </DropdownMenuItem>
+              ))}
+            </>
+          )}
           <DropdownMenuSeparator className="mx-1.5 my-1 bg-sidebar-line" />
           <DropdownMenuItem data-testid="sidebar-board-new" onSelect={openNewBoardSheet} className="h-8 gap-2 rounded-lg px-2 py-0 text-text">
             <RowIcon name="add" />

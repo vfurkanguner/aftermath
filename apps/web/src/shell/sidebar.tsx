@@ -90,6 +90,7 @@ import {
   reviewsWaiting,
   runningChats,
   selectedBoardId,
+  splitArchivedBoards,
   splitPinned,
 } from "./sidebar-panel-words";
 import { useScheduledLists } from "./global-lists";
@@ -1298,8 +1299,10 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const current = projects.find(({ project }) => project.id === activeId) ?? projects[0];
   // The Board card's board: the active panel's project, else the panel's own (Sidebar.dc.html).
   // A board revealed from its dock tab names the card until another panel comes to the front.
+  // UI v3 P8a: archived boards leave the board lists (their chats stay in the panel).
+  const { active: boardProjects, archived: archivedBoards } = splitArchivedBoards(projects);
   const boardId = selectedBoardId(
-    projects.map(({ project }) => project.id),
+    boardProjects.map(({ project }) => project.id),
     activeId,
     current?.project.id,
     revealedBoard !== null && revealedBoard.activeAt === activeId ? revealedBoard.projectId : null,
@@ -1308,7 +1311,10 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   // Pinned chats (with their card chats) get their own list above the tabs (SidebarSlack.dc.html).
   const { pinned, recent } = useMemo(() => splitPinned(recentChats(projects)), [projects]);
   const projectNames = useMemo(() => new Map(projects.map(({ project }) => [project.id, project.name])), [projects]);
-  const orgBoards = useMemo(() => projects.map(({ project }) => ({ id: project.id, name: project.name, path: project.path })), [projects]);
+  const orgBoards = useMemo(
+    () => projects.filter(({ project }) => project.archivedAt === undefined).map(({ project }) => ({ id: project.id, name: project.name, path: project.path })),
+    [projects],
+  );
   // Scheduled's count: the tasks with a next run (the host owner's only: its RPC is owner-only).
   const scheduledLists = useScheduledLists(
     projects.map(({ project }) => project.id),
@@ -1348,7 +1354,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
         <WorkspaceHeader owner={hostOwner && !isRemoteWindow()} projects={projects.length} running={runningCount} boards={orgBoards} />
         <div className="flex flex-col gap-px px-2 pt-2.5">
           {/* The Board card: the way to every board of the workspace. */}
-          {boardId === null ? null : <BoardCard boards={projects} selectedId={boardId} />}
+          {boardId === null ? null : <BoardCard boards={boardProjects} selectedId={boardId} archived={archivedBoards} />}
           <NewChatButton
             onClick={() => newChat(false)}
             shortcut={formatShortcut("new-tab")}

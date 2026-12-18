@@ -1,16 +1,17 @@
 import { MAX_RUNNING_MAX, MAX_RUNNING_MIN } from "@aftermath/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SourceLogo } from "@/components/source-logos";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { setMaxRunning } from "@/data/board";
 import { useProject } from "@/data/store";
 import { cn } from "@/lib/utils";
+import { BoardMark } from "../board-mark";
 import { ConfirmDialog } from "../confirm-dialog";
 import { EnvironmentSettings } from "../environment-settings";
 import { type OpenSignal, useOpenSignal } from "../open-signal";
 import { ShareBoardButton } from "../share/share-board-button";
 import { AdvancedPane } from "./advanced";
+import { AutomationsPane } from "./automations";
 import { AllowedFolders, OrphanWorktrees } from "./folder-dialogs";
 import { GeneralPane, SourcesPane } from "./general";
 import { SettingsSheetContext, type SettingsSheetApi } from "./rows";
@@ -18,9 +19,9 @@ import { WorkflowPane } from "./workflow";
 
 /*
  * The board settings sheet (UI v3 BoardSettingsSheetSlack): a left nav (General, Workflow,
- * Sources, Advanced) and the chosen pane. Every pane stays mounted while the sheet is open, so an
- * edit is never lost by moving between them; each group saves on its own. Automations is not
- * offered: the server has no automation rules yet.
+ * Automations, Sources, Advanced) and the chosen pane. Every pane stays mounted while the sheet is
+ * open, so an edit is never lost by moving between them; each group saves on its own. Automations
+ * holds the board's rules (P7f), each saved as it changes.
  *
  * It opens from the toolbar's gear (General) and from the board's `…` menu, whose items still go
  * straight to their group (Test settings…, Pipeline…, Merge settings…). Share, Environment,
@@ -32,10 +33,11 @@ import { WorkflowPane } from "./workflow";
 export type BoardDialog = "settings" | "share" | "tests" | "agents" | "environment" | "pipeline" | "merge" | "cardKey" | "folders" | "orphans";
 export type BoardDialogSignals = Readonly<Partial<Record<BoardDialog, number>>>;
 
-type Pane = "general" | "workflow" | "sources" | "advanced";
+type Pane = "general" | "workflow" | "automations" | "sources" | "advanced";
 const PANES: ReadonlyArray<{ readonly id: Pane; readonly label: string; readonly icon: IconName }> = [
   { id: "general", label: "General", icon: "settings" },
   { id: "workflow", label: "Workflow", icon: "board" },
+  { id: "automations", label: "Automations", icon: "auto" },
   { id: "sources", label: "Sources", icon: "external" },
   { id: "advanced", label: "Advanced", icon: "tool" },
 ];
@@ -178,7 +180,7 @@ function BoardSettingsSheet({
         <div className="flex min-h-0 flex-1">
           <nav aria-label="Board settings" className="flex w-55 shrink-0 flex-col gap-1 border-r border-sidebar-line bg-s3-side p-2.5">
             <div className="mb-2 flex items-center gap-2.5 px-2 py-2">
-              <SourceLogo source="aftermath" className="size-8 rounded-lg" />
+              <BoardMark icon={project?.icon} className="size-8 rounded-lg" testId="board-settings-mark" />
               <span className="flex min-w-0 flex-col">
                 <span className="truncate text-ui-base font-semibold text-text">{project?.name ?? ""}</span>
                 <span className="text-ui-sm text-text-muted">Board</span>
@@ -208,6 +210,9 @@ function BoardSettingsSheet({
               </div>
               <div hidden={pane !== "workflow"} className="min-h-full">
                 <WorkflowPane projectId={projectId} />
+              </div>
+              <div hidden={pane !== "automations"} className="min-h-full">
+                <AutomationsPane projectId={projectId} openWorkflow={() => onPane("workflow")} />
               </div>
               <div hidden={pane !== "sources"}>
                 <SourcesPane projectId={projectId} />

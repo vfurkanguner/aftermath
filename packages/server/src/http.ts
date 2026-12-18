@@ -1334,7 +1334,9 @@ export const startServer = (
       // Agent import: the SDK's session readers, one worker per call (spec 2026-12-06-agent-import).
       outsideSessionsHandlersLayer.pipe(Layer.provide(Layer.succeedContext(outsideSessions))),
       sessionSearchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(sessionSearch))),
-      boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban))),
+      // The chat service too (P8a): a board's archive, icon or key change re-sends the workspace,
+      // and the dry run's checks take the harness sandbox from it.
+      boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban)), Layer.provide(Layer.succeedContext(engine))),
       scheduledHandlersLayer.pipe(Layer.provide(Layer.succeed(Scheduler, scheduler))),
       threadMoveHandlersLayer.pipe(Layer.provide(Layer.succeedContext(threadMove))),
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),

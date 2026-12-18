@@ -1,4 +1,4 @@
-import type { BoardSetup } from "@aftermath/contracts";
+import type { BoardSetup, DryRunStep } from "@aftermath/contracts";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -10,12 +10,14 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { actionErrorCopy } from "@/data/board";
+import { applyDryRunEvent, runDryRun } from "@/data/board-admin";
 import { setBoardColumns, useBoardColumns, useBoardColumnsLoaded } from "@/data/board-columns";
 import { call } from "@/data/connection";
 import { addProject, useWorkspace } from "@/data/store";
 import { openBoard } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { remoteHost } from "@/remote/remote-config";
+import { DRY_RUN_COPY, DryRunPanel, type DryRunView } from "./dry-run-panel";
 import {
   BOARD_TEMPLATES,
   type BoardTemplateId,
@@ -76,11 +78,13 @@ const COPY = {
  * it lives on); 2 What we found (`DetectBoardSetup`: package manager, workspaces, scripts, the E2E
  * command, the worktree setup, the merge checks, with Rescan), the writable ones editable in place;
  * 3 the workflow template. Create board writes the edits (`ApplyBoardSetup`) and the template's
- * columns (`SetBoardColumns`), then opens the board. The server has no dry run: no Dry run button.
+ * columns (`SetBoardColumns`), then opens the board. P8a: Dry run tries the setup with the screen's
+ * edits (`DryRunBoardSetup`: a temp worktree, the setup, the merge checks), nothing written.
  */
 export function BoardSetupSheet({ projectId: initialProject, template }: { readonly projectId: string; readonly template?: string }) {
   const workspace = useWorkspace();
-  const projects = workspace?.projects.map((e) => e.project) ?? [];
+  // UI v3 P8a: archived boards are not offered (the one being set up stays).
+  const projects = (workspace?.projects.map((e) => e.project) ?? []).filter((p) => p.archivedAt === undefined || p.id === initialProject);
   const [projectId, setProjectId] = useState(initialProject);
   const [setup, setSetup] = useState<BoardSetup | null>(null);
   const [draft, setDraft] = useState<SetupDraft | null>(null);
@@ -103,6 +107,16 @@ export function BoardSetupSheet({ projectId: initialProject, template }: { reado
     setChosen(next);
     setPickedHere(true);
   };
+  const [dry, setDry] = useState<DryRunView>({ kind: "idle" });
+  const dryAbort = useRef<AbortController | null>(null);
+  // Closing the sheet or picking another project stops a dry run (the server removes its worktree).
+  useEffect(() => {
+    setDry({ kind: "idle" });
+    return () => {
+      dryAbort.current?.abort();
+      dryAbort.current = null;
+    };
+  }, [projectId]);
   const latest = useRef(initialProject);
   latest.current = projectId;
 
@@ -167,6 +181,36 @@ export function BoardSetupSheet({ projectId: initialProject, template }: { reado
     setBusy(false);
     closeBoardSheet();
     openBoard(projectId);
+  };
+
+  const dryRun = async (): Promise<void> => {
+    if (dry.kind === "running") {
+      dryAbort.current?.abort();
+      return;
+    }
+    if (setup === null || draft === null) return;
+    const fields = applyFields(setup, draft);
+    const abort = new AbortController();
+    dryAbort.current = abort;
+    let steps: ReadonlyArray<DryRunStep> = [];
+    let ended: boolean | null = null;
+    setDry({ kind: "running", steps });
+    const error = await runDryRun(
+      projectId,
+      (e) => {
+        if (e.kind === "done") ended = e.ok;
+        steps = applyDryRunEvent(steps, e);
+        if (!abort.signal.aborted) setDry({ kind: "running", steps });
+      },
+      abort.signal,
+      { worktreeSetup: fields.worktreeSetup, mergeChecks: fields.mergeChecks },
+    );
+    // A run another one (or another project) replaced leaves the view to its successor.
+    if (dryAbort.current !== abort) return;
+    dryAbort.current = null;
+    if (error !== null) setDry({ kind: "error", steps, message: error });
+    else if (ended === null) setDry({ kind: "error", steps, message: DRY_RUN_COPY.stopped });
+    else setDry({ kind: "done", steps, ok: ended });
   };
 
   const pickProject = async (value: string): Promise<void> => {
@@ -309,10 +353,27 @@ export function BoardSetupSheet({ projectId: initialProject, template }: { reado
           </div>
         </div>
 
+        {dry.kind === "idle" ? null : (
+          <div className="max-h-72 shrink-0 overflow-y-auto px-6 pb-3">
+            <DryRunPanel view={dry} />
+          </div>
+        )}
         <footer className="flex shrink-0 items-center gap-2 border-t border-sidebar-line px-6 py-3.5">
           <span data-testid="board-setup-error" role="status" className="min-w-0 flex-1 truncate text-ui-sm text-danger-text">
-            {error}
+            {error ?? <span className="text-s3-muted">{DRY_RUN_COPY.hint}</span>}
           </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="board-setup-dry-run-button"
+            className="rounded-md px-3.5"
+            disabled={setup === null || busy || scanning}
+            onClick={() => void dryRun()}
+          >
+            {dry.kind === "running" ? <Spinner className="size-3.5" /> : null}
+            {dry.kind === "running" ? DRY_RUN_COPY.stop : DRY_RUN_COPY.run}
+          </Button>
           <Button type="button" variant="outline" size="sm" className="rounded-md px-3.5" onClick={closeBoardSheet}>
             {COPY.cancel}
           </Button>

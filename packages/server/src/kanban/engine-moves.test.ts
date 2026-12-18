@@ -404,3 +404,36 @@ describe("P7b moves into custom columns", () => {
     );
   });
 });
+
+describe("P8a Undo keeps the card's column", () => {
+  test("a start undone puts the card back in the board column it left, not only its stage", async () => {
+    await withEngine("todo", (engine, projectId) =>
+      Effect.gen(function* () {
+        yield* engine.setBoardColumns(projectId, columns());
+        yield* engine.move({ cardId: "card-1", toColumn: "todo", toIndex: 0, confirmInterrupt: false, columnId: "triage" });
+        expect((yield* card()).columnDefId).toBe("triage");
+        const start = yield* engine.move({ cardId: "card-1", toColumn: "in_progress", toIndex: 0, confirmInterrupt: false });
+        expect((yield* card()).column).toBe("in_progress");
+        expect(start).not.toBeNull();
+        yield* engine.undo("card-1", start!.runId);
+        expect(yield* card()).toMatchObject({ column: "todo", columnDefId: "triage" });
+      }),
+    );
+  });
+});
+
+describe("P8a reloadBoardSettings", () => {
+  test("columns and overrides written straight to the store are read again", async () => {
+    await withEngine("backlog", (engine, projectId) =>
+      Effect.gen(function* () {
+        const Settings = yield* Effect.promise(() => import("../db/settings.js"));
+        yield* Settings.set(`board.columns.${projectId}`, JSON.stringify(columns()));
+        yield* Settings.set(`board.autoRounds.${projectId}`, "6");
+        expect(engine.boardColumns(projectId).custom).toBe(false);
+        yield* engine.reloadBoardSettings(projectId);
+        expect(engine.boardColumns(projectId).custom).toBe(true);
+        expect(engine.projectOverridden(projectId)).toContain("autoRounds");
+      }),
+    );
+  });
+});

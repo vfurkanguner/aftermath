@@ -6,6 +6,7 @@ import {
   boardCountsText,
   boardSummaryText,
   boardMenuRows,
+  splitArchivedBoards,
   chatActivity,
   fiveHourText,
   headerGitText,
@@ -287,4 +288,11 @@ test("reviewsWaiting counts the cards in Review across projects, once each", () 
     ]),
   ).toBe(2);
   expect(reviewsWaiting([])).toBe(0);
+});
+
+test("P8a: archived boards leave the board list for the Archived section, order kept", () => {
+  const b = (id: string, archivedAt?: string) => ({ project: archivedAt === undefined ? { id } : { id, archivedAt } });
+  const { active, archived } = splitArchivedBoards([b("a"), b("x", "2026-12-18T00:00:00Z"), b("p"), b("y", "2026-12-17T00:00:00Z")]);
+  expect(active.map((e) => e.project.id)).toEqual(["a", "p"]);
+  expect(archived.map((e) => e.project.id)).toEqual(["x", "y"]);
 });

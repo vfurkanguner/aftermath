@@ -310,7 +310,7 @@ function NeedsYouBell({ waiting }: { readonly waiting: ReadonlyArray<WaitingChat
 export function Rail() {
   const workspace = useWorkspace();
   const projects = useMemo(() => workspace?.projects ?? [], [workspace]);
-  const boards = useMemo(() => projects.map(({ project }) => ({ id: project.id, name: project.name, path: project.path })), [projects]);
+  const boards = useMemo(() => projects.filter(({ project }) => project.archivedAt === undefined).map(({ project }) => ({ id: project.id, name: project.name, path: project.path })), [projects]);
   // Skills and Plugins are the owner's; Machines is this Mac's window only.
   const hostOwner = useIsHostOwner();
   const waiting = useMemo(

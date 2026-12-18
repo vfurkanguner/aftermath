@@ -1432,6 +1432,17 @@ const chatDetailsMigration = Effect.gen(function* () {
 });
 
 /**
+ * 0088 board archive and icon (UI v3 P8a): `projects.archived_at` (ISO; NULL: not archived) and
+ * `projects.icon` (a `BOARD_ICONS` name; NULL: the Aftermath mark). Idempotent.
+ */
+const projectArchiveIconMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('projects')`;
+  if (!columns.some((c) => c.name === "archived_at")) yield* sql`ALTER TABLE projects ADD COLUMN archived_at TEXT`;
+  if (!columns.some((c) => c.name === "icon")) yield* sql`ALTER TABLE projects ADD COLUMN icon TEXT`;
+});
+
+/**
  * 0055 goal cards (owner decision 2026-12-11): `cards.kind` may be `goal`, and `cards.parent_id`
  * points a child card at its goal (NULL: no goal). Exactly two levels, checked by the server
  * (`kanban/goals.ts`). No foreign key (a column with one cannot be dropped again): a deleted goal
@@ -1584,4 +1595,5 @@ export const migrations = {
   "0085_card_column_def": cardColumnDefMigration,
   "0086_chat_details": chatDetailsMigration,
   "0087_skill_uses": skillUsesMigration,
+  "0088_project_archive_icon": projectArchiveIconMigration,
 };

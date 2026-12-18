@@ -94,6 +94,8 @@ import {
   columnTurnAppend,
   columnWaits,
   dispatchCapacity,
+  columnBackTo,
+  inStageNext,
   landingColumnDefId,
   readAllBoardColumns,
   readBoardColumns,
@@ -951,6 +953,8 @@ export interface LiveRun {
   accountId: string;
   /** The card's attention the drop cleared; Undo puts it back. */
   readonly clearedAttention: { readonly attention: CardAttention; readonly lastError: string | null } | null;
+  /** UI v3 P8a: the board column the card left with this run's move (Undo puts it back there). */
+  readonly fromColumnDefId?: string | null;
   /**
    * AFT-565: the question this implement or fix run asked the owner (`board_ask_owner`, or a `task`
    * problem report); at its end the card waits in In progress with `needs-decision` instead of
@@ -1497,6 +1501,11 @@ export interface KanbanEngineShape {
   /** P7b: replaces the board's columns (`writeBoardColumns`); invalid ones fail `CardInvalid("board-columns")`. */
   readonly setBoardColumns: (projectId: string, columns: ReadonlyArray<BoardColumnDef>) => Effect.Effect<BoardColumns, CardInvalid>;
   /**
+   * UI v3 P8a: reads the board's stored overrides and columns again (after `DuplicateBoard`
+   * wrote a new board's settings straight into the store).
+   */
+  readonly reloadBoardSettings: (projectId: string) => Effect.Effect<void>;
+  /**
    * C1 dispatcher: starts Todo cards of auto-pull projects while slots are free (rank order, their
    * dependencies' code reachable; see `dispatcher.ts`). Idempotent; its own semaphore, so overlapping
    * calls never pick the same card; never called from inside `promote` (it runs after it returns).
@@ -1692,6 +1701,10 @@ export const mergeColumnInUse = (projectId: string, queueRuns: boolean) =>
   queueRuns
     ? Settings.get(projectKey(MERGE_AUTO_KEY_PREFIX, projectId)).pipe(Effect.map(parseMergeAuto))
     : Effect.succeed(false);
+
+/** UI v3 P8a: the activity line of a within-stage step (the column name is the owner's, not a card's). */
+export const inStageLine = (verdict: "approve" | "changes", column: string): string =>
+  verdict === "approve" ? `Approved: on to ${column}` : `Changes requested: back to ${column}`;
 
 /** 2026-12-07: where a move lands (`@aftermath/contracts`; the web client previews the same). */
 export { landingColumn };
@@ -5564,8 +5577,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       // A card whose chat a thread move holds waits: its run would fail ThreadBusy (and requeue)
       // until the move ends, and a committed move deletes the card under it.
       const moveFrozen = yield* ThreadMoves.frozenThreadIds().pipe(withDb);
+      // UI v3 P8a: an archived board's cards are never pulled (its auto-pull reads as off).
+      const archived = yield* Projects.archivedIds.pipe(withDb);
       for (const project of projects) {
-        const autoPull = yield* autoPullOf(project.id);
+        const autoPull = !archived.has(project.id) && (yield* autoPullOf(project.id));
         const cards = yield* Cards.listByProject(project.id).pipe(withDb);
         // 2026-12-08: a follow-up card is never auto-pulled (the weekly batch collects it), even
         // when the owner moved it into To do; the weekly card (`follow-up-batch`) is.
@@ -5898,6 +5913,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           turnId: null,
           accountId: card.accountId,
           clearedAttention: card.attention === null ? null : { attention: card.attention, lastError: card.lastError },
+          fromColumnDefId: opts.fromColumn === null ? null : (card.columnDefId ?? null),
           depth,
           byAgent: opts.agent?.label ?? null,
           caller: opts.caller,
@@ -6882,7 +6898,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     Effect.catchTag("RankTaken", () => Effect.succeed(false)),
                     Effect.orDie,
                   );
-            if (!back) yield* placeCard(card, fromColumn, 0).pipe(withDb);
+            // UI v3 P8a: back in the board column it left (when that column still counts as the stage).
+            const fromDef = columnBackTo(columnsOf(card.projectId), fromColumn, run.fromColumnDefId ?? null);
+            if (!back) yield* placeCard(card, fromColumn, 0, fromDef).pipe(withDb);
+            else if (fromDef !== null) yield* Cards.setColumnDef(card.id, fromDef).pipe(withDb);
             // C3 §1: back into Merge joins the merge queue again (approval checked: not an owner move).
             if (fromColumn === "merge") yield* enqueueOnMerge(card, "pipeline").pipe(withDb);
             return run.byAgent !== null;
@@ -8334,6 +8353,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             current.value.cardType === "bug" &&
             parseStoredBugProof(current.value.bugProof) === null &&
             mainRedOf({ projectId: current.value.projectId, cardId: current.value.id }) === "first";
+          // UI v3 P8a within-stage chaining: the verdict's next step in this Review column names
+          // another Review column: the card moves there (and that column's review runs, unless it
+          // waits for a person) before the engine takes it out of Review. A send-back spends a
+          // round as a fix would, so a loop of reviews ends with the rounds.
+          const chained = inStageNext(columnsOf(run.projectId), "review", current.value.columnDefId ?? null, decision.kind);
+          if (chained !== null) {
+            const round = decision.kind === "changes" ? nextRound(current.value.autoRounds, autoRounds) : null;
+            if (round === null || round.kind === "fix") {
+              if (round !== null) yield* Cards.setAutoRounds(run.cardId, round.round);
+              yield* Cards.setColumnDef(run.cardId, chained.id);
+              yield* CardActivity.add(run.cardId, inStageLine(decision.kind, chained.name));
+              yield* logRun(run.id, `chain:${decision.kind}`);
+              const step: PipelineStep = { kind: "review" };
+              return columnWaits(chained) ? null : step;
+            }
+          }
           if (decision.kind === "approve") {
             if (run.review?.lightDone !== true || proofFromTest) return approveStep;
             if (light && !run.review.noE2e) return lightDoneStep;
@@ -9216,6 +9251,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return { projectId, columns: stored ?? defaultBoardColumns(), custom: stored !== undefined };
       },
       setBoardColumns,
+      reloadBoardSettings: (projectId) =>
+        Effect.gen(function* () {
+          const overrides = (yield* readAllOverrides.pipe(withDb)).get(projectId);
+          if (overrides === undefined || overriddenFields(overrides).length === 0) projectOverrides.delete(projectId);
+          else projectOverrides.set(projectId, overrides);
+          const columns = (yield* readAllBoardColumns.pipe(withDb)).get(projectId);
+          if (columns === undefined) columnsByProject.delete(projectId);
+          else columnsByProject.set(projectId, columns);
+          yield* changed(projectId);
+        }),
       agentStarts: (projectIds) =>
         Stream.unwrap(
           Effect.gen(function* () {
