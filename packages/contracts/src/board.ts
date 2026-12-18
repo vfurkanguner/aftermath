@@ -993,6 +993,28 @@ export const REVIEW_AGENT_HINT_COPY =
 /** A project's extra env names for its sandboxed agents (`agentEnvAllow.<projectId>`), parsed. */
 export const AgentEnvAllow = Schema.Struct({ names: Schema.Array(Schema.String) });
 export type AgentEnvAllow = typeof AgentEnvAllow.Type;
+/**
+ * AFT-612: what a project's board runs load, for Settings. `allowed`: the plugin keys the owner
+ * let through (`boardPlugins.<projectId>`). `installed`: the owner's installed plugins, each with
+ * whether it brings hooks and whether owner chats have it on. `userHookEvents`: the hook events of
+ * the owner's user settings, which board runs never get.
+ */
+export const BoardRunPlugin = Schema.Struct({
+  key: Schema.String,
+  name: Schema.String,
+  hooks: Schema.Boolean,
+  enabledForChats: Schema.Boolean,
+});
+export type BoardRunPlugin = typeof BoardRunPlugin.Type;
+export const BoardRunSetup = Schema.Struct({
+  allowed: Schema.Array(Schema.String),
+  installed: Schema.Array(BoardRunPlugin),
+  userHookEvents: Schema.Array(Schema.String),
+});
+export type BoardRunSetup = typeof BoardRunSetup.Type;
+/** The most plugin keys one `SetBoardRunPlugins` takes. */
+export const BOARD_PLUGINS_INPUT_MAX = 256;
+
 /** The longest `SetAgentEnvAllow` value, in UTF-16 units. */
 export const AGENT_ENV_ALLOW_INPUT_MAX = 4_096;
 
@@ -2445,6 +2467,7 @@ export const BOARD_DUPLICATE_KEY_PREFIXES: ReadonlyArray<string> = [
   "project.profile",
   "goals.autoApprove",
   "agentEnvAllow",
+  "boardPlugins",
 ];
 
 /** `DryRunBoardSetup`'s steps, in order: the temp worktree, its dependencies, the setup, each check. */
@@ -2621,6 +2644,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "preset",
     /** `SetAgentEnvAllow`: a name that is not an env name, or more than `AGENT_ENV_ALLOW_MAX`. */
     "agent-env-allow",
+    /** `SetBoardRunPlugins`: a key that is not `name@marketplace`, or more than `BOARD_PLUGINS_MAX`. */
+    "board-plugins",
     /** `SetMergeSettings`: more than `MERGE_CHECKS_MAX` checks, or one too long. */
     "merge-checks",
     /** C0 §3: a move into Test (e2e) or Done refused: the card's changes add a secret. */
@@ -3724,6 +3749,28 @@ export const BoardRpcs = RpcGroup.make(
   Rpc.make("SetAgentEnvAllow", {
     payload: { projectId: Schema.String, value: Schema.String.check(Schema.isMaxLength(AGENT_ENV_ALLOW_INPUT_MAX)) },
     success: AgentEnvAllow,
+    error: Schema.Union([NotFound, CardInvalid, DbError]),
+  }),
+  /**
+   * AFT-612: what the project's board runs load (`BoardRunSetup`): the plugins the owner let
+   * through, and the owner's installed plugins and user hooks they never get unless listed.
+   */
+  Rpc.make("GetBoardRunSetup", {
+    payload: { projectId: Schema.String },
+    success: BoardRunSetup,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * Replaces the plugins the project's board runs load (empty: none). A key that is not
+   * `name@marketplace`, or more than `BOARD_PLUGINS_MAX`, fails `CardInvalid("board-plugins")` and
+   * writes nothing. Read afresh when a board run's session starts.
+   */
+  Rpc.make("SetBoardRunPlugins", {
+    payload: {
+      projectId: Schema.String,
+      keys: Schema.Array(Schema.String.check(Schema.isMaxLength(260))).check(Schema.isMaxLength(BOARD_PLUGINS_INPUT_MAX)),
+    },
+    success: BoardRunSetup,
     error: Schema.Union([NotFound, CardInvalid, DbError]),
   }),
   /** Codex as a second agent: the project's default card agent and who reviews (`BoardAgentSettings`). */

@@ -8,6 +8,7 @@ import {
   AUTO_PIPELINE_COPY,
   type BoardAgentSettings,
   type BoardPresets,
+  type BoardRunSetup,
   DEFAULT_AGENT_COPY,
   E2E_SCRIPTS_FOUND_COPY,
   FLAKY_REPEAT_DEFAULT,
@@ -754,6 +755,74 @@ const AGENT_COPY = {
   loadFailed: "Could not load the agent settings.",
 } as const;
 
+const BOARD_RUN_COPY = {
+  title: "What board runs load",
+  hint: "Card runs (implement, fix, review, test) load this project's settings, CLAUDE.md and skills, and only the plugins ticked here. Your chats keep your whole setup.",
+  none: "No plugins installed.",
+  hooks: "has hooks",
+  inChats: "on in your chats",
+  userHooks: (events: ReadonlyArray<string>) => `Your own hooks (${events.join(", ")}) never run in board runs.`,
+  loadFailed: "Could not load the plugins.",
+} as const;
+
+/** AFT-612: which of the owner's installed plugins this project's board runs load (default none). */
+function BoardRunPluginsList({ projectId }: { projectId: string }) {
+  const [setup, setSetup] = useState<BoardRunSetup | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    void call((c) => c.GetBoardRunSetup({ projectId })).then((r) => {
+      if (!live) return;
+      if (r.ok) setSetup(r.value);
+      else setError(BOARD_RUN_COPY.loadFailed);
+    });
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
+  const toggle = async (key: string, on: boolean) => {
+    if (setup === null) return;
+    const keys = on ? [...setup.allowed, key] : setup.allowed.filter((k) => k !== key);
+    setSetup({ ...setup, allowed: keys });
+    const r = await call((c) => c.SetBoardRunPlugins({ projectId, keys }));
+    if (r.ok) {
+      setSetup(r.value);
+      setError(null);
+    } else {
+      setSetup(setup);
+      setError(actionErrorCopy(r.error));
+    }
+  };
+  return (
+    <div data-slot="setting-row" data-testid="board-run-plugins" className="flex flex-col gap-1.5 px-3.5 py-2.5">
+      <span className="text-ui-base text-text">{BOARD_RUN_COPY.title}</span>
+      <span className="text-ui-sm text-text-muted">{BOARD_RUN_COPY.hint}</span>
+      {setup !== null && setup.installed.length === 0 ? <span className="text-ui-sm text-text-muted">{BOARD_RUN_COPY.none}</span> : null}
+      {setup?.installed.map((p) => (
+        <label key={p.key} className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            data-testid={`board-run-plugin-${p.key}`}
+            className="size-4 shrink-0 accent-text"
+            checked={setup.allowed.includes(p.key)}
+            onChange={(e) => void toggle(p.key, e.target.checked)}
+          />
+          <span className="text-ui-sm text-text">{p.name}</span>
+          <span className="text-ui-sm text-text-muted">
+            {[p.key.slice(p.key.lastIndexOf("@") + 1), ...(p.hooks ? [BOARD_RUN_COPY.hooks] : []), ...(p.enabledForChats ? [BOARD_RUN_COPY.inChats] : [])].join(" · ")}
+          </span>
+        </label>
+      ))}
+      {setup !== null && setup.userHookEvents.length > 0 ? (
+        <span data-testid="board-run-user-hooks" className="text-ui-sm text-text-muted">
+          {BOARD_RUN_COPY.userHooks(setup.userHookEvents)}
+        </span>
+      ) : null}
+      <FieldError error={error} />
+    </div>
+  );
+}
+
 const envInvalidName = (name: string): string => `"${name}" is not an environment variable name (letters, digits and _, not starting with a digit).`;
 
 /** C1 §4: the watchdog's limits, in the order shown. */
@@ -944,6 +1013,7 @@ function AgentsGroup({ projectId }: { projectId: string }) {
           <PresetField key={kind} kind={kind} presets={presets} commit={(text) => savePreset(kind, text)} onReset={() => void savePreset(kind, presets?.defaults[kind] ?? "")} />
         ))}
         <AllowedFoldersList projectId={projectId} />
+        <BoardRunPluginsList projectId={projectId} />
         <CommittedField
           label={AGENT_COPY.env}
           hint={AGENT_COPY.envHint}

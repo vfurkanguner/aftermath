@@ -1059,3 +1059,32 @@ test("AFT-571: a background shell keeps the idle child, is reported to the liste
   adapter.closeThread?.(THREAD);
   expect(heard.filter((h) => !h.endsWith("running"))).toEqual([`ended ${THREAD}`, "subagent ta1 failed"]);
 });
+
+// AFT-612: a board run starts with a known, minimal setup; an owner chat keeps the full one.
+test("a card run loads the project's settings and only its allowed plugins, never the owner's user config", async () => {
+  const cli = makeFakeCli((child, msg) => child.emit(result([msg.uuid as string], "ok")));
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  await collect(adapter.startTurn(ctxFor({ cardTurn: true, boardRunPlugins: ["/plugins/allowed"] })));
+  const card = cli.options[0];
+  // No "user" source: the owner's enabledPlugins (superpowers, context-mode, …), user hooks,
+  // skills and CLAUDE.md are not read; only the allowed plugin folder is loaded.
+  expect(card?.settingSources).toEqual(["project", "local"]);
+  expect(card?.plugins).toEqual([{ type: "local", path: "/plugins/allowed" }]);
+  adapter.closeThread?.(THREAD);
+
+  // Nothing allowed (the default): no plugin at all.
+  const none = makeFakeCli((child, msg) => child.emit(result([msg.uuid as string], "ok")));
+  const bare = makeClaudeAdapter({ query: none.query });
+  await collect(bare.startTurn(ctxFor({ cardTurn: true, boardRunPlugins: [] })));
+  expect(none.options[0]?.settingSources).toEqual(["project", "local"]);
+  expect(none.options[0]?.plugins).toEqual([]);
+  bare.closeThread?.(THREAD);
+
+  // An owner chat: the whole user setup, as before.
+  const chat = makeFakeCli((child, msg) => child.emit(result([msg.uuid as string], "ok")));
+  const owner = makeClaudeAdapter({ query: chat.query });
+  await collect(owner.startTurn(ctxFor()));
+  expect(chat.options[0]?.settingSources).toEqual(["user", "project", "local"]);
+  expect(chat.options[0]?.plugins).toBeUndefined();
+  owner.closeThread?.(THREAD);
+});

@@ -447,6 +447,43 @@ export const createSkill = async (skillsDir: string, name: string, description: 
   return path;
 };
 
+/**
+ * AFT-612: the install folders of the plugins `keys` names, in the config's installed plugins
+ * (a key not installed there is left out). A board run loads exactly these.
+ */
+export const installedPluginDirs = async (configDir: string, keys: ReadonlyArray<string>): Promise<string[]> => {
+  if (keys.length === 0) return [];
+  const wanted = new Set(keys);
+  return (await installedPlugins(configDir)).filter((p) => wanted.has(p.key)).map((p) => p.installPath);
+};
+
+/**
+ * AFT-612: what Settings shows of board runs' setup: each installed plugin (whether it brings
+ * hooks, whether owner chats have it on), and the hook events of the owner's user settings.
+ */
+export const boardRunCatalog = async (
+  configDir: string,
+): Promise<{
+  installed: Array<{ key: string; name: string; hooks: boolean; enabledForChats: boolean }>;
+  userHookEvents: string[];
+}> => {
+  const settings = await readSettings(configDir);
+  const on = enabledPlugins(settings);
+  const installed: Array<{ key: string; name: string; hooks: boolean; enabledForChats: boolean }> = [];
+  for (const p of await installedPlugins(configDir)) {
+    const manifest = await readJson(join(p.installPath, ".claude-plugin", "plugin.json"));
+    const m = isRecord(manifest) ? manifest : {};
+    installed.push({
+      key: p.key,
+      name: str(m["name"]) || p.name,
+      hooks: m["hooks"] !== undefined || (await exists(join(p.installPath, "hooks", "hooks.json"))),
+      enabledForChats: on[p.key] === true,
+    });
+  }
+  const hooks = settings?.["hooks"];
+  return { installed, userHookEvents: isRecord(hooks) ? Object.keys(hooks).sort() : [] };
+};
+
 /** Whether `key` is an installed plugin. */
 export const isInstalledPlugin = async (configDir: string, key: string): Promise<boolean> =>
   (await installedPlugins(configDir)).some((p) => p.key === key);

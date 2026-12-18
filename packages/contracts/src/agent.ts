@@ -258,6 +258,14 @@ export interface TurnContext {
    */
   readonly cardTurn?: boolean;
   /**
+   * AFT-612: a board run's own setup (a card's implement, fix, review or test turn). Present: the
+   * agent loads the project's settings, CLAUDE.md and skills and these plugin folders only (the
+   * project's `boardPlugins` allowlist, resolved to absolute install paths; empty: none), never
+   * the plugins, hooks, skills or CLAUDE.md of the owner's user config. Absent: an owner chat, with
+   * the full setup.
+   */
+  readonly boardRunPlugins?: ReadonlyArray<string>;
+  /**
    * Scheduled tasks: the most agent turns (model round-trips) this turn may take; an unattended
    * scheduled chat's task setting. Absent: no cap.
    */
