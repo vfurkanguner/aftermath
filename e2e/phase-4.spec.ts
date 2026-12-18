@@ -383,19 +383,28 @@ test("dock-empty-shell", async () => {
       const el = document.querySelector(sel);
       return el === null ? null : getComputedStyle(el).backgroundColor;
     };
-    // UI v2 (DockTabs.dc.html): the strip sits on the shell chrome, as the browser computes the token.
-    const probe = document.createElement("span");
-    probe.style.backgroundColor = "var(--shell-chrome)";
-    document.body.append(probe);
-    const chrome = getComputedStyle(probe).backgroundColor;
-    probe.remove();
-    return { groupView: bg(".dv-groupview"), tabStrip: bg(".dv-tabs-and-actions-container"), chrome };
+    // Each token as the browser computes it.
+    const token = (name: string) => {
+      const probe = document.createElement("span");
+      probe.style.backgroundColor = `var(${name})`;
+      document.body.append(probe);
+      const value = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return value;
+    };
+    return {
+      groupView: bg(".dv-groupview"),
+      tabStrip: bg(".dv-tabs-and-actions-container"),
+      panel: token("--bg"),
+      chrome: token("--shell-chrome"),
+    };
   });
-  // The window frame: a group lies on the chrome; its panels sit in the content card below the strip.
-  expect(colours.groupView).toBe(colours.chrome);
-  expect(colours.tabStrip).toBe(colours.chrome);
-  // Darker than the page on the default (dark) theme.
-  expect(colours.tabStrip).not.toBe(PALETTE.bg);
+  // UI v3 (dock.css `.dock-panel`): the whole dock is one content panel on the chrome; a group and
+  // its strip lie flat in the panel's own fill, not on the chrome around it.
+  expect(colours.groupView).toBe(colours.panel);
+  expect(colours.tabStrip).toBe(colours.panel);
+  expect(colours.tabStrip).toBe(PALETTE.bg);
+  expect(colours.tabStrip).not.toBe(colours.chrome);
   await screenshot(page, "dock-empty-shell", "draft-open");
   evidence("dock-empty-shell", {
     groupsWhenEmpty: 0,
