@@ -787,7 +787,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
               data-turn-key={turn.turnId}
               data-index={index}
               ref={virtualizer.measureElement}
-              className={cn("w-full", index < turns.length - 1 && "pb-8")}
+              className={cn("w-full", index < turns.length - 1 && "pb-10")}
             >
               <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, index === turns.length - 1)} labels={turnLabels(turns, index)} />
             </div>
@@ -819,8 +819,8 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
                 // The log itself is not live here, or turns mounted by scrolling up would be read out
                 // as new. Only the last turn, where new and streaming text lands, is announced.
                 aria-live={item.index === count - 1 ? "polite" : undefined}
-                // The list's 32 px gap between turns, inside each measured item.
-                className={cn("absolute top-0 left-0 w-full", item.index < count - 1 && "pb-8")}
+                // The list's 40 px gap between turns, inside each measured item.
+                className={cn("absolute top-0 left-0 w-full", item.index < count - 1 && "pb-10")}
                 style={{ transform: `translateY(${item.start}px)` }}
               >
                 <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, item.index === count - 1)} labels={turnLabels(turns, item.index)} />

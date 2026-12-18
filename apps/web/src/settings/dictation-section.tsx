@@ -250,7 +250,7 @@ export function DictationSection() {
       </Section>
       <Section title="Voice commands" description="Say one on its own. Anything else is added to the composer as text; nothing is guessed.">
         <details data-testid="dictation-commands" className="group">
-          <summary className="flex min-h-12 cursor-pointer items-center px-4 py-2.5 text-ui-base text-text outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50">
+          <summary className="flex min-h-13 cursor-pointer items-center px-4 py-3 text-ui-base text-text outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50">
             Show the commands and what to say
           </summary>
           <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 border-t border-border px-4 py-3 text-ui-sm">
