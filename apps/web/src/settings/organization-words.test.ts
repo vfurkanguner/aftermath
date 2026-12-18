@@ -1,6 +1,6 @@
 import { expandRole, type Team } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { canManageMembers, memberName, offerableProjects, policyRows, projectsLine, roleChoices, teamLine, teamProjectsOf } from "./organization-words";
+import { canManageMembers, inviteLinkLine, linkExpiresIn, memberName, offerableProjects, policyRows, projectsLine, roleChoices, teamLine, teamProjectsOf } from "./organization-words";
 
 const web = { hostId: "c-1", projectId: "web", name: "Web app" };
 const api = { hostId: "c-1", projectId: "api", name: "API" };
@@ -66,5 +66,20 @@ describe("organization words", () => {
     const renamed = { ...web, name: "Web" };
     expect(offerableProjects([renamed], [web, api])).toEqual([api, renamed]);
     expect(offerableProjects([], [])).toEqual([]);
+  });
+});
+
+describe("invite link words (P8c)", () => {
+  const now = Date.UTC(2026, 11, 18, 12, 0, 0);
+  const at = (ms: number) => Math.floor((now + ms) / 1000);
+  it("says how long the link lives", () => {
+    expect(linkExpiresIn(at(7 * 86_400_000), now)).toBe("expires in 7 days");
+    expect(linkExpiresIn(at(5 * 3_600_000 + 10), now)).toBe("expires in 5 hours");
+    expect(linkExpiresIn(at(20 * 60_000), now)).toBe("expires in under an hour");
+    expect(linkExpiresIn(at(-1000), now)).toBe("expired");
+  });
+  it("names the role, the expiry and how often it was used", () => {
+    expect(inviteLinkLine({ role: "member", expiresAt: at(7 * 86_400_000), uses: 0 }, now)).toBe("Joins as a Member · expires in 7 days");
+    expect(inviteLinkLine({ role: "viewer", expiresAt: at(86_400_000), uses: 2 }, now)).toBe("Joins as a Viewer · expires in 24 hours · used twice");
   });
 });

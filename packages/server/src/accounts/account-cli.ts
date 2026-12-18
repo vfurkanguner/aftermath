@@ -87,6 +87,18 @@ const homeIsScratch = (): boolean => {
  * - with no switch but a scratch `HOME` (a dev launch made by a test harness), nothing: a scratch
  *   home does not isolate the Keychain, so the real CLI would read the owner's login.
  */
+export type AgentCliConfig = CliConfig;
+
+/**
+ * P8c (Plugins' "Add from a repo"): the Claude CLI that may run for the owner's own `~/.claude`, by
+ * the same rules as an account's auth actions (`cliFile`): the stand-in under a test switch (only
+ * while `HOME` is a scratch home), nothing for a dev launch on a scratch home, else the CLI.
+ */
+export const claudeCliFile = (config: CliConfig): string | null => cliFile("claude", config);
+
+/** The owner's shell env for a CLI the app runs itself: no `AFTERMATH_*`/`ELECTRON_*`, no credential key. */
+export const cliEnv = (): NodeJS.ProcessEnv => withoutCredentials(shellEnv(process.env));
+
 const cliFile = (kind: AccountKind, config: CliConfig): string | null => {
   if (config.profile === "dev") {
     const scratch = homeIsScratch();

@@ -19,6 +19,7 @@ import {
   type RolePreset,
 } from "../../../../packages/contracts/src/team-permissions.js";
 import { allows, badRequest, forbidden, isFullOwner, permissionsIn, readBody, roleOf, validName } from "./access.js";
+import { inviteLinkView, logoView } from "./team-extras.js";
 
 /*
  * Teams (Cloud 3, grown in Cloud 4: spec "UX decisions" 4). Create one (its creator holds every
@@ -181,7 +182,7 @@ const requestedProjects = async (
 };
 
 /** The caller as a member manager of the team: their permissions, or a response. */
-const manager = async (ctx: Ctx, teamId: string): Promise<{ sub: string; mine: Permission[] } | Response> => {
+export const manager = async (ctx: Ctx, teamId: string): Promise<{ sub: string; mine: Permission[] } | Response> => {
   const who = await bearer(ctx);
   if (who === null) return unauthorized();
   const mine = await permissionsIn(ctx.env.DB, who.sub, { kind: "team", id: teamId });
@@ -281,9 +282,9 @@ export const listTeams = async (ctx: Ctx): Promise<Response> => {
   if (who === null) return unauthorized();
   const db = ctx.env.DB;
   const { results } = await db
-    .prepare("SELECT t.id, t.name, m.permissions FROM teams t JOIN team_members m ON m.team_id = t.id WHERE m.account_id = ? ORDER BY t.created_at")
+    .prepare("SELECT t.id, t.name, t.logo_type, t.logo_data, m.permissions FROM teams t JOIN team_members m ON m.team_id = t.id WHERE m.account_id = ? ORDER BY t.created_at")
     .bind(who.sub)
-    .all<{ id: string; name: string; permissions: string }>();
+    .all<{ id: string; name: string; logo_type: string | null; logo_data: string | null; permissions: string }>();
   const teams = await Promise.all(
     results.map(async (t) => {
       const mine = decodePermissions(t.permissions);
@@ -298,9 +299,14 @@ export const listTeams = async (ctx: Ctx): Promise<Response> => {
       const sent = allows(mine, "members")
         ? (await db.prepare("SELECT * FROM team_invites WHERE team_id = ? AND status != 'withdrawn' ORDER BY created_at").bind(t.id).all<InviteRow>()).results
         : [];
+      const logo = logoView(t);
+      // The invite link (P8c): member managers only, like the invites the team sent.
+      const inviteLink = allows(mine, "members") ? await inviteLinkView(ctx, db, t.id) : null;
       return {
         teamId: t.id,
         name: t.name,
+        ...(logo === null ? {} : { logo }),
+        ...(inviteLink === null ? {} : { inviteLink }),
         role: roleOf(mine),
         permissions: mine,
         members: members.results.map((m) => {

@@ -67,6 +67,8 @@ export const ICON_NAMES = [
   "rename",
   "delete",
   "copy",
+  // An invite link (UI v3 org: Copy link, `ph-link`).
+  "link",
   "duplicate",
   "search",
   "send",

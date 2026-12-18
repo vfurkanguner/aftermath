@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { buildDocTree, docPaths, readMinutes, searchPages, splitTitle, titleFromName, trailTo } from "./docs-tree";
+import { buildDocTree, docMetaParts, docPaths, readMinutes, searchPages, splitTitle, titleFromName, trailTo } from "./docs-tree";
 
 const PATHS = [
   "README.md",
@@ -91,5 +91,19 @@ describe("titles and reading time", () => {
   it("counts at least a minute", () => {
     expect(readMinutes("")).toBe(1);
     expect(readMinutes(Array.from({ length: 660 }, () => "word").join(" "))).toBe(3);
+  });
+});
+
+describe("docMetaParts", () => {
+  const ago = () => "2 h ago";
+  it("names the last commit's author and counts the linked cards", () => {
+    expect(docMetaParts({ editedBy: { name: "Claude", at: 0, uncommitted: false }, linkedCards: [1, 2, 3] }, ago)).toEqual([
+      "Edited by Claude · 2 h ago",
+      "Linked to 3 cards",
+    ]);
+  });
+  it("says a page with changes not committed was edited here, and leaves out what is unknown", () => {
+    expect(docMetaParts({ editedBy: { name: null, at: 0, uncommitted: true }, linkedCards: [1] }, ago)).toEqual(["Edited here · 2 h ago", "Linked to 1 card"]);
+    expect(docMetaParts({ editedBy: null, linkedCards: [] }, ago)).toEqual([]);
   });
 });

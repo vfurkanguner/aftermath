@@ -1479,6 +1479,34 @@ const goalPlansMigration = Effect.gen(function* () {
   yield* sql`CREATE INDEX IF NOT EXISTS goal_plans_project ON goal_plans (project_id)`;
 });
 
+/**
+ * 0087 skill uses (UI v3 P8c, Skills' "N uses"): one row per `Skill` tool call an agent made, kept
+ * by a trigger on `messages` (a `tool-call` event whose tool is `Skill`; the skill's name is its
+ * input's `skill`, or `command` as older CLIs sent it), so Skills counts the last 30 days with one
+ * index range instead of scanning every chat. Existing chats are back-filled once. Rows are not tied
+ * to their thread: a deleted chat's uses still count. Idempotent.
+ */
+const SKILL_USE_AT_MS = (at: string) => `CAST((julianday(${at}) - 2440587.5) * 86400000 AS INTEGER)`;
+const SKILL_USE_NAME = (body: string) => `COALESCE(json_extract(${body}, '$.input.skill'), json_extract(${body}, '$.input.command'))`;
+export const skillUsesMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const existed = (yield* sql<{ n: number }>`SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'skill_uses'`)[0]?.n ?? 0;
+  yield* sql`CREATE TABLE IF NOT EXISTS skill_uses (skill TEXT NOT NULL, at_ms INTEGER NOT NULL)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS skill_uses_at ON skill_uses (at_ms, skill)`;
+  yield* sql.unsafe(`CREATE TRIGGER IF NOT EXISTS messages_skill_use_ai AFTER INSERT ON messages
+    WHEN NEW.type = 'tool-call' AND json_valid(NEW.body) AND json_extract(NEW.body, '$.name') = 'Skill'
+      AND typeof(${SKILL_USE_NAME("NEW.body")}) = 'text' AND julianday(NEW.at) IS NOT NULL
+    BEGIN
+      INSERT INTO skill_uses (skill, at_ms) VALUES (substr(${SKILL_USE_NAME("NEW.body")}, 1, 200), ${SKILL_USE_AT_MS("NEW.at")});
+    END`);
+  if (Number(existed) === 0) {
+    yield* sql.unsafe(`INSERT INTO skill_uses (skill, at_ms)
+      SELECT substr(${SKILL_USE_NAME("body")}, 1, 200), ${SKILL_USE_AT_MS("at")} FROM messages
+      WHERE type = 'tool-call' AND json_valid(body) AND json_extract(body, '$.name') = 'Skill'
+        AND typeof(${SKILL_USE_NAME("body")}) = 'text' AND julianday(at) IS NOT NULL`);
+  }
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -1566,5 +1594,6 @@ export const migrations = {
   "0084_card_needs_decision": cardNeedsDecisionMigration,
   "0085_card_column_def": cardColumnDefMigration,
   "0086_chat_details": chatDetailsMigration,
+  "0087_skill_uses": skillUsesMigration,
   "0088_project_archive_icon": projectArchiveIconMigration,
 };

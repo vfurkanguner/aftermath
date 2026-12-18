@@ -132,9 +132,10 @@ function Body({
     // UI v3: models grouped by provider (the agent), the biggest provider first; each keeps its order.
     const providerOrder = [...new Set(summary.byModel.map((m) => m.agent))];
     const models = [...summary.byModel].sort((a, b) => providerOrder.indexOf(a.agent) - providerOrder.indexOf(b.agent));
-    /** The models each provider's turns used, by label: an account card's "models used". */
-    const modelsByAgent = new Map<string, string[]>();
-    for (const m of models) modelsByAgent.set(m.agent, [...(modelsByAgent.get(m.agent) ?? []), modelLabel(m.agent, m.model)]);
+    /** The models each account's own turns used, by label: an account card's "models used" (P8c). */
+    const modelsByAccount = new Map<string, string[]>(
+      summary.byAccount.map((a) => [a.accountId, (a.models ?? []).map((m) => modelLabel(m.agent, m.model))]),
+    );
     const byProject: BreakdownRow[] = summary.byProject.map((p) => ({
       key: p.projectId,
       label: p.name,
@@ -159,7 +160,7 @@ function Body({
     // An account's provider (its logo), plan and the models its provider's turns used.
     const byAccount: BreakdownRow[] = summary.byAccount.map((a) => {
       const plan = planName(accounts?.find((x) => x.id === a.accountId)?.identity?.plan) ?? ACCOUNT_KIND_INFO[a.kind].label;
-      const used = modelsByAgent.get(a.kind) ?? [];
+      const used = modelsByAccount.get(a.accountId) ?? [];
       return {
         key: a.accountId,
         label: accountLabel(a),
@@ -171,7 +172,7 @@ function Body({
     });
     const accountNames = new Map(summary.byAccount.map((a) => [a.accountId, accountLabel(a)]));
     const accountKinds = new Map(summary.byAccount.map((a) => [a.accountId, a.kind]));
-    return { byProject, byModel, threads, byAccount, accountNames, accountKinds, modelsByAgent };
+    return { byProject, byModel, threads, byAccount, accountNames, accountKinds, modelsByAccount };
   }, [summary, agents, accounts]);
 
   const empty = summary.tiles.last30.turns === 0;
@@ -214,7 +215,7 @@ function Body({
             visible={visible}
             accountNames={lists.accountNames}
             accountKinds={lists.accountKinds}
-            modelsByAgent={lists.modelsByAgent}
+            modelsByAccount={lists.modelsByAccount}
           />
           <section role="region" aria-label="Totals" className={cn(CARD, "gap-2.5")}>
             {/* The ranges the spend card is not showing, so every range's total stays in view. */}

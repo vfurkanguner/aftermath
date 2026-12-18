@@ -438,6 +438,32 @@ export function AgentsStep() {
   );
 }
 
+/** P8c: Terms, Privacy and Help under the sign-in screens (getaftermath.co pages, in the browser). */
+export const LEGAL_LINKS = [
+  { label: "Terms", href: "https://getaftermath.co/terms" },
+  { label: "Privacy", href: "https://getaftermath.co/privacy" },
+  { label: "Help", href: "https://getaftermath.co/help" },
+] as const;
+
+function LegalLinks() {
+  return (
+    <nav data-testid="onboarding-legal" aria-label="Terms, privacy and help" className="flex justify-center gap-4.5 text-ui-xs text-s3-muted">
+      {LEGAL_LINKS.map((l) => (
+        <a
+          key={l.label}
+          data-testid="onboarding-legal-link"
+          href={l.href}
+          target="_blank"
+          rel="noreferrer noopener"
+          className="rounded-sm outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          {l.label}
+        </a>
+      ))}
+    </nav>
+  );
+}
+
 /**
  * Sign in with the Aftermath account (only shown when this build has an auth Worker): the sign-in
  * screens (Apple, Google, an email link); the frame's "Skip for now" leaves it.
@@ -446,6 +472,7 @@ export function SignInStep({ options }: { readonly options: SignInOptions }) {
   return (
     <div data-testid="onboarding-step-sign-in" className="flex flex-col gap-6">
       <SignInScreens options={options} />
+      <LegalLinks />
     </div>
   );
 }

@@ -336,6 +336,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   CreateSkill: HOST_ONLY,
   ListPlugins: HOST_ONLY,
   SetPluginEnabled: HOST_ONLY,
+  AddPluginRepo: HOST_ONLY,
   // dock: layouts live on the client
   GetLayout: HOST_ONLY,
   SaveLayout: HOST_ONLY,
@@ -568,6 +569,11 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   AnswerTeamInvite: HOST_ONLY,
   SetTeamMemberRole: HOST_ONLY,
   RemoveTeamMember: HOST_ONLY,
+  SetTeamLogo: HOST_ONLY,
+  CreateTeamInviteLink: HOST_ONLY,
+  RevokeTeamInviteLink: HOST_ONLY,
+  PreviewTeamInviteLink: HOST_ONLY,
+  JoinTeamByLink: HOST_ONLY,
   // the caller's own account, the host directory picker
   WatchRemoteSelf: OPEN,
   ListHostDirectory: OWNER_REMOTE,
@@ -634,6 +640,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   EditorGitStatus: OWNER_REMOTE,
   EditorListFiles: OWNER_REMOTE,
   EditorReadFile: OWNER_REMOTE,
+  EditorDocInfo: OWNER_REMOTE,
   EditorWriteFile: OWNER_REMOTE,
   EditorCreate: OWNER_REMOTE,
   EditorRename: OWNER_REMOTE,

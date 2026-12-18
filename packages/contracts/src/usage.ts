@@ -137,6 +137,8 @@ export const UsageSummary = Schema.Struct({
       kind: AccountKind,
       removed: Schema.Boolean,
       totals: UsageTotals,
+      /** P8c: the models this account's turns used in `range` (account × model), sorted as the lists. */
+      models: Schema.optionalKey(Schema.Array(Schema.Struct({ agent: AgentId, model: BoundedName, totals: UsageTotals }))),
     }),
   ),
   queryMs: Schema.Number,

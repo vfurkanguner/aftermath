@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Skill",
+      "input": { "skill": "code-review" },
+      "output": "Launching skill: code-review"
+    },
+    { "type": "text", "text": "Reviewed with the skill." }
+  ]
+}
