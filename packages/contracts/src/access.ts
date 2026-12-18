@@ -411,6 +411,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetMergeQueuePaused: OWNER_REMOTE,
   GetMergeSettings: OWNER_REMOTE,
   SetMergeSettings: OWNER_REMOTE,
+  // UI v3 board setup: the merge checks and what runs in a worktree are the owner's.
+  DetectBoardSetup: OWNER_REMOTE,
+  ApplyBoardSetup: OWNER_REMOTE,
   GetTestSettings: project("project"),
   SetUpE2e: project("card"),
   OpenTestReport: project("card"),
@@ -590,6 +593,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ScmDraftMessage: OWNER_REMOTE,
   ScmPrStatus: OWNER_REMOTE,
   ScmPrList: OWNER_REMOTE,
+  ScmIssueList: OWNER_REMOTE,
+  ScmWorktreeList: OWNER_REMOTE,
   ScmPrDraft: OWNER_REMOTE,
   ScmPrCreate: OWNER_REMOTE,
   ScmLog: OWNER_REMOTE,

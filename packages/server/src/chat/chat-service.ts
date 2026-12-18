@@ -134,6 +134,20 @@ const PROJECT_BYOK_ENV = "ANTHROPIC_API_KEY";
  * other agents never use a Claude subscription) and only without the project's own BYOK key in the
  * env it gets (a grantee's turn gets no secrets, so it has none).
  */
+/**
+ * A turn's `turn-started`: the thread's agent, model and permission mode, and (UI v3) the account
+ * the turn runs on, for the chat's "account changed" line.
+ */
+export const turnStartedBody = (
+  thread: Pick<ThreadRow, "agent" | "model" | "permissionMode" | "accountId">,
+): Extract<EventBody, { type: "turn-started" }> => ({
+  type: "turn-started",
+  agent: thread.agent,
+  model: thread.model,
+  permissionMode: thread.permissionMode,
+  ...(thread.accountId === "" ? {} : { accountId: thread.accountId }),
+});
+
 export const credentialHoldApplies = (turn: {
   readonly agent: string;
   readonly accountConfigDir: string | null;
@@ -1983,12 +1997,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           }));
           yield* gate.beginTurn(threadId, turn.turnId);
           yield* hub.setStatus(threadId, "running");
-          const started: EventBody = {
-            type: "turn-started",
-            agent: thread.agent,
-            model: thread.model,
-            permissionMode: thread.permissionMode,
-          };
+          // UI v3: `thread` is read after a card chat followed its card's account: the account
+          // `runTurn` runs on.
+          const started = turnStartedBody(thread);
           // One transaction: a user message never exists without its turn. An unprompted turn has
           // none: a notice says why the agent speaks.
           yield* hub.appendAll(

@@ -699,9 +699,18 @@ type ListedWorktree = {
   readonly locked: string | null;
 };
 
-type RawWorktree = { path: string; branch: string | null; prunable: boolean; locked: string | null };
+/** One entry of `worktree list --porcelain -z` as git prints it (`head`: its HEAD sha, "" for none). */
+export type RawWorktree = {
+  path: string;
+  branch: string | null;
+  prunable: boolean;
+  locked: string | null;
+  head: string;
+  detached: boolean;
+  bare: boolean;
+};
 
-const parseWorktreeList = (out: string): RawWorktree[] => {
+export const parseWorktreeList = (out: string): RawWorktree[] => {
   const raw: RawWorktree[] = [];
   let cur: RawWorktree | null = null;
   for (const field of out.split("\0")) {
@@ -710,11 +719,17 @@ const parseWorktreeList = (out: string): RawWorktree[] => {
       cur = null;
     } else if (field.startsWith("worktree ")) {
       if (cur !== null) raw.push(cur);
-      cur = { path: field.slice("worktree ".length), branch: null, prunable: false, locked: null };
+      cur = { path: field.slice("worktree ".length), branch: null, prunable: false, locked: null, head: "", detached: false, bare: false };
     } else if (cur !== null) {
       if (field.startsWith("branch ")) {
         const ref = field.slice("branch ".length);
         cur.branch = ref.startsWith(BRANCH_REF_PREFIX) ? ref.slice(BRANCH_REF_PREFIX.length) : ref;
+      } else if (field.startsWith("HEAD ")) {
+        cur.head = field.slice("HEAD ".length);
+      } else if (field === "detached") {
+        cur.detached = true;
+      } else if (field === "bare") {
+        cur.bare = true;
       } else if (field === "prunable" || field.startsWith("prunable ")) {
         cur.prunable = true;
       } else if (field === "locked" || field.startsWith("locked ")) {

@@ -1849,6 +1849,19 @@ export const ProjectProfile = Schema.Struct({
 export type ProjectProfile = typeof ProjectProfile.Type;
 
 /**
+ * AFT-576: the package manager and version the board runs for a project's installs, from its root
+ * package.json (`packageManager`, else `devEngines.packageManager`), and how: `corepack`, `path`
+ * (no corepack, the PATH's is that version) or `unavailable` (installs fail, named).
+ */
+export const PinnedPackageManager = Schema.Struct({
+  name: Schema.String,
+  version: Schema.String,
+  source: Schema.Literals(["packageManager", "devEngines"]),
+  runner: Schema.Literals(["corepack", "path", "unavailable"]),
+});
+export type PinnedPackageManager = typeof PinnedPackageManager.Type;
+
+/**
  * C3 `GetMergeSettings` / `SetMergeSettings`: the project's merge queue settings. `checks` is what
  * runs (the default when none is stored); `defaultChecks` is the default, for "Reset to default"
  * (AFT-562: derived from `profile`). `profile` is the one in use (the owner's edit, else the
@@ -1870,18 +1883,86 @@ export const MergeSettings = Schema.Struct({
    * `path` (no corepack, the PATH's is that version) or `unavailable` (installs fail, named). Null:
    * no pin (the profile's manager from PATH). Absent from an older server.
    */
-  pinnedPackageManager: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Struct({
-        name: Schema.String,
-        version: Schema.String,
-        source: Schema.Literals(["packageManager", "devEngines"]),
-        runner: Schema.Literals(["corepack", "path", "unavailable"]),
-      }),
-    ),
-  ),
+  pinnedPackageManager: Schema.optionalKey(Schema.NullOr(PinnedPackageManager)),
 });
 export type MergeSettings = typeof MergeSettings.Type;
+
+/** UI v3 board setup: one merge check as the setup screen lists it, a human label and its command. */
+export const BoardSetupCheck = Schema.Struct({ label: Schema.String, command: Schema.String });
+export type BoardSetupCheck = typeof BoardSetupCheck.Type;
+
+/** UI v3 board setup: one workspace package, its folder (relative to the root) and its name (null: none). */
+export const BoardSetupPackage = Schema.Struct({ name: Schema.NullOr(Schema.String), path: Schema.String });
+export type BoardSetupPackage = typeof BoardSetupPackage.Type;
+
+/** What a board setup scan found that the owner may want to fix before the board runs. */
+export const BOARD_SETUP_WARNINGS = [
+  "project-missing",
+  "no-package-json",
+  "no-lockfile",
+  "pin-unavailable",
+  "no-default-checks",
+  "no-e2e",
+  "no-ci",
+] as const;
+export const BoardSetupWarning = Schema.Struct({ code: Schema.Literals(BOARD_SETUP_WARNINGS), message: Schema.String });
+export type BoardSetupWarning = typeof BoardSetupWarning.Type;
+
+/**
+ * UI v3 `DetectBoardSetup`: what a new board would run, detected from the project's checkout (the
+ * same detection the Merge and Test settings show: `ProjectProfile`, the e2e config and scripts,
+ * the suggested worktree setup, the pinned package manager), with what is stored now beside it.
+ * `scannedAt` (ISO) is when the checkout was read; a scan is kept until `rescan`.
+ */
+export const BoardSetup = Schema.Struct({
+  projectId: Schema.String,
+  packageManager: Schema.Struct({
+    name: Schema.Literals(PROJECT_PACKAGE_MANAGERS),
+    /** The lockfile that named it (null: none, npm by default). */
+    lockfile: Schema.NullOr(Schema.String),
+    /** The root package.json's pin and how the board runs it (null: no pin). */
+    pinned: Schema.NullOr(PinnedPackageManager),
+    /** The pin runs through corepack. */
+    corepack: Schema.Boolean,
+  }),
+  workspaces: Schema.Struct({
+    enabled: Schema.Boolean,
+    packages: Schema.Array(BoardSetupPackage),
+    taskRunner: Schema.Literals(PROJECT_TASK_RUNNERS),
+  }),
+  /** The profile scripts (typecheck, test, lint, build, e2e*) of the root and of the workspace packages. */
+  scripts: Schema.Array(Schema.String),
+  workspaceScripts: Schema.Array(Schema.String),
+  /** The detected profile is overridden by the owner's edit (Merge settings). */
+  profileEdited: Schema.Boolean,
+  e2e: Schema.Struct({
+    /** The e2e config file at the project root, or null. */
+    configFile: Schema.NullOr(Schema.String),
+    /** The command a suite runs while no E2E command is stored (the project's `e2e run`). */
+    defaultCommand: Schema.String,
+    /** The command to offer: the config's default, else the root's first e2e script; null: none found. */
+    suggestedCommand: Schema.NullOr(Schema.String),
+    /** The stored E2E command ("" none). */
+    command: Schema.String,
+    scripts: Schema.Array(E2eScript),
+  }),
+  worktreeSetup: Schema.Struct({
+    /** The setup the project's files suggest ("" none). */
+    suggested: Schema.String,
+    /** The stored setup ("" none). */
+    current: Schema.String,
+  }),
+  mergeChecks: Schema.Struct({
+    /** The project's default checks (from its profile), labelled. */
+    defaults: Schema.Array(BoardSetupCheck),
+    /** The checks that run now, labelled. */
+    current: Schema.Array(BoardSetupCheck),
+    autoMerge: Schema.Boolean,
+  }),
+  scannedAt: Schema.String,
+  warnings: Schema.Array(BoardSetupWarning),
+});
+export type BoardSetup = typeof BoardSetup.Type;
 
 export class CardBusy extends Schema.TaggedError<CardBusy>()("CardBusy", {
   /** `moving`: the card's chat is moving to (or arriving from) another machine (thread move). */
@@ -2772,6 +2853,32 @@ export const BoardRpcs = RpcGroup.make(
       profile: Schema.optionalKey(Schema.NullOr(ProjectProfile)),
     },
     success: MergeSettings,
+    error: Schema.Union([NotFound, CardInvalid, DbError]),
+  }),
+  /**
+   * UI v3 (owner only): what a new board would run, detected from the project's checkout. The
+   * scan is kept per project until `rescan` (the stored settings beside it are read every time).
+   */
+  Rpc.make("DetectBoardSetup", {
+    payload: { projectId: Schema.String, rescan: Schema.optionalKey(Schema.Boolean) },
+    success: BoardSetup,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * UI v3 (owner only): writes the setup screen's choices in one go, into the settings the Merge
+   * and Test settings edit (`merge.checks`, `merge.auto`, the E2E command, the worktree setup).
+   * Every field is checked before any is written: a bad one fails `CardInvalid("merge-checks")` or
+   * `CardInvalid("test-settings")` and writes nothing.
+   */
+  Rpc.make("ApplyBoardSetup", {
+    payload: {
+      projectId: Schema.String,
+      mergeChecks: Schema.optionalKey(Schema.Array(Schema.String)),
+      autoMerge: Schema.optionalKey(Schema.Boolean),
+      e2eCommand: Schema.optionalKey(Schema.String),
+      worktreeSetup: Schema.optionalKey(Schema.String),
+    },
+    success: BoardSetup,
     error: Schema.Union([NotFound, CardInvalid, DbError]),
   }),
   /**

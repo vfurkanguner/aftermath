@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
-import { NonNegativeInt } from "./domain.js";
+import { NonNegativeInt, WORKTREE_ORIGINS } from "./domain.js";
 import { DbError, NotFound } from "./errors.js";
 import { DiffFile } from "./review.js";
 
@@ -238,6 +238,64 @@ export const ScmPrList = Schema.Struct({
 });
 export type ScmPrList = typeof ScmPrList.Type;
 
+/** UI v3 Issues: which of a repository's issues the screen lists. */
+export const ScmIssueListState = Schema.Literals(["open", "closed"]);
+export type ScmIssueListState = typeof ScmIssueListState.Type;
+/** At most this many issues per project and state. */
+export const SCM_ISSUE_LIST_LIMIT = 50;
+
+/** One issue of a project's repository (everyone's, not only the owner's), from `gh issue list`. */
+export const ScmIssueListItem = Schema.Struct({
+  projectId: Schema.String,
+  projectName: Schema.String,
+  number: NonNegativeInt,
+  url: Schema.String,
+  title: Schema.String,
+  /** OPEN, CLOSED. */
+  issueState: Schema.String,
+  /** The author's login ("" when gh gives none). */
+  author: Schema.String,
+  assignees: Schema.Array(Schema.String),
+  labels: Schema.Array(Schema.String),
+  /** ISO time of the last update. */
+  updatedAt: Schema.String,
+  /** ISO time it was opened. */
+  createdAt: Schema.String,
+});
+export type ScmIssueListItem = typeof ScmIssueListItem.Type;
+
+export const ScmIssueList = Schema.Struct({
+  items: Schema.Array(ScmIssueListItem),
+  /** Projects whose issues could not be read (no `gh`, signed out, not on GitHub), with why. */
+  unavailable: Schema.Array(Schema.Struct({ projectId: Schema.String, projectName: Schema.String, hint: Schema.String })),
+});
+export type ScmIssueList = typeof ScmIssueList.Type;
+
+/**
+ * UI v3 Worktrees: one git worktree of a project's repository (`git worktree list`), and the
+ * card or chat it belongs to when Aftermath made it.
+ */
+export const ScmWorktree = Schema.Struct({
+  path: Schema.String,
+  /** The checked-out branch (null: detached, or a bare repository). */
+  branch: Schema.NullOr(Schema.String),
+  /** Its HEAD commit ("" for none). */
+  head: Schema.String,
+  detached: Schema.Boolean,
+  /** The repository's main worktree (the first git lists). */
+  isMain: Schema.Boolean,
+  locked: Schema.Boolean,
+  /** git would prune it: its folder is gone. */
+  prunable: Schema.Boolean,
+  /** Uncommitted changes (tracked or untracked); only when asked for (`dirty: true`), and absent when unreadable. */
+  dirty: Schema.optionalKey(Schema.Boolean),
+  /** Aftermath's worktree of a card or a worktree chat (null: not one of Aftermath's). */
+  origin: Schema.NullOr(Schema.Literals(WORKTREE_ORIGINS)),
+  cardId: Schema.NullOr(Schema.String),
+  threadId: Schema.NullOr(Schema.String),
+});
+export type ScmWorktree = typeof ScmWorktree.Type;
+
 export const ScmLaneSegment = Schema.Struct({ from: NonNegativeInt, to: NonNegativeInt, color: NonNegativeInt });
 export type ScmLaneSegment = typeof ScmLaneSegment.Type;
 export const ScmLogRow = Schema.Struct({
@@ -353,6 +411,18 @@ export const ScmRpcs = RpcGroup.make(
   Rpc.make("ScmPrStatus", { payload: { projectId: Schema.String }, success: ScmPr, error: Errors }),
   /** UI v2 Pull requests: the owner's pull requests in every project, newest first. */
   Rpc.make("ScmPrList", { payload: { state: ScmPrListState }, success: ScmPrList, error: Errors }),
+  /** UI v3 Issues: every project's (or `projectId`'s) issues in `state`, everyone's, newest first. */
+  Rpc.make("ScmIssueList", {
+    payload: { state: ScmIssueListState, projectId: Schema.optionalKey(Schema.String) },
+    success: ScmIssueList,
+    error: Errors,
+  }),
+  /** UI v3 Worktrees: every git worktree of the project's repository; `dirty` also reads each one's status. */
+  Rpc.make("ScmWorktreeList", {
+    payload: { projectId: Schema.String, dirty: Schema.optionalKey(Schema.Boolean) },
+    success: Schema.Array(ScmWorktree),
+    error: Errors,
+  }),
   Rpc.make("ScmPrDraft", {
     payload: { projectId: Schema.String },
     success: Schema.Struct({ title: Schema.String, body: Schema.String, base: Schema.String }),

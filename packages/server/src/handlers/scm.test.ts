@@ -336,3 +336,72 @@ test("UI v2 Pull requests: every git project's pull requests, newest first; a ca
     [1, "p", false],
   ]);
 });
+
+test("UI v3 Issues: everyone's issues per git project, newest first; no gh is the project's hint", async () => {
+  const [listed, one, missing] = await run("review", (f, h) =>
+    Effect.gen(function* () {
+      const plain = join(f.dir, "plain");
+      mkdirSync(plain);
+      yield* Projects.insertOrGet({ name: "plain", path: plain });
+      const issues = [
+        {
+          number: 7,
+          title: "Old",
+          state: "OPEN",
+          author: { login: "ana" },
+          assignees: [{ login: "bo" }],
+          labels: [{ name: "bug" }],
+          updatedAt: "2026-12-01T00:00:00Z",
+          createdAt: "2026-11-01T00:00:00Z",
+        },
+        { number: 9, title: "New", state: "OPEN", author: null, updatedAt: "2026-12-13T00:00:00Z" },
+      ];
+      const bin = join(f.dir, "gh");
+      writeFileSync(bin, `#!/bin/sh\necho "$@" > ${join(f.dir, "gh-args")}\necho '${JSON.stringify(issues)}'\n`, { mode: 0o755 });
+      process.env.AFTERMATH_TEST_GH_BIN = bin;
+      const listed = yield* h.ScmIssueList({ state: "open" });
+      const args = readFileSync(join(f.dir, "gh-args"), "utf8");
+      expect(args).toContain("issue list --state open");
+      expect(args).not.toContain("@me");
+      const one = yield* h.ScmIssueList({ state: "open", projectId: f.projectId });
+      const unknown = yield* Effect.exit(h.ScmIssueList({ state: "open", projectId: "nope" }));
+      expect(Exit.isFailure(unknown)).toBe(true);
+      process.env.AFTERMATH_TEST_GH_BIN = join(f.dir, "no-such-gh");
+      const missing = yield* h.ScmIssueList({ state: "closed" });
+      return [listed, one, missing] as const;
+    }),
+  );
+  expect(listed.unavailable).toEqual([]);
+  expect(listed.items.map((i) => [i.number, i.projectName, i.author, i.assignees, i.labels])).toEqual([
+    [9, "p", "", [], []],
+    [7, "p", "ana", ["bo"], ["bug"]],
+  ]);
+  expect(one.items.map((i) => i.number)).toEqual([9, 7]);
+  expect(missing.items).toEqual([]);
+  expect(missing.unavailable.map((u) => [u.projectName, u.hint])).toEqual([["p", "Install the GitHub CLI (gh) to see and open pull requests"]]);
+});
+
+test("UI v3 Worktrees: every git worktree, linked to its card; dirty only when asked", async () => {
+  await run("review", (f, h) =>
+    Effect.gen(function* () {
+      // A worktree Aftermath did not make, detached.
+      const loose = join(f.dir, "loose");
+      git(f.repo, "worktree", "add", "-q", "--detach", loose);
+      writeFileSync(join(f.worktree, "new.txt"), "n\n");
+      const plain = yield* h.ScmWorktreeList({ projectId: f.projectId });
+      expect(plain.map((w) => [w.path, w.branch, w.isMain, w.detached, w.cardId, w.origin])).toEqual([
+        [f.repo, "main", true, false, null, null],
+        [loose, null, false, true, null, null],
+        [f.worktree, "aftermath/t", false, false, "card-1", "card"],
+      ]);
+      expect(plain.every((w) => w.head === out(f.repo, "rev-parse", "HEAD"))).toBe(true);
+      expect(plain.some((w) => "dirty" in w)).toBe(false);
+      const dirty = yield* h.ScmWorktreeList({ projectId: f.projectId, dirty: true });
+      expect(dirty.map((w) => [w.path, w.dirty])).toEqual([
+        [f.repo, false],
+        [loose, false],
+        [f.worktree, true],
+      ]);
+    }),
+  );
+});
