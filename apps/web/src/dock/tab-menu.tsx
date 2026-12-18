@@ -15,7 +15,7 @@ import { Icon, type IconName } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { useAccounts } from "@/data/accounts";
-import { getThreadMeta, rename, setThreadAccount, useFirstProjectId, useThreadMeta } from "@/data/store";
+import { getProjectMeta, getThreadMeta, rename, setThreadAccount, useFirstProjectId, useThreadMeta } from "@/data/store";
 import { revealInSidebar } from "@/shell/sidebar-reveal";
 import { useTerminalExited, useTerminalFailed } from "@/terminal/terminal-client";
 import { getDockApi, newChatInGroup, panelParams } from "./dock-store";
@@ -100,7 +100,7 @@ const tabName = (p: DockPanelParams | null): string => {
     case "terminal":
       return p.title ?? "Terminal";
     case "board":
-      return "Board";
+      return getProjectMeta(p.projectId)?.name ?? "Board";
     case "scm":
       return "Git";
     case "usage":

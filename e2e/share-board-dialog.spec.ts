@@ -37,8 +37,8 @@ test(TITLE, async () => {
   const page = e.page;
   const dialog = page.getByTestId("share-board-dialog");
 
-  await page.getByTestId("board-menu").click();
-  await page.getByTestId("board-share-open").click();
+  // The toolbar's Share (the board's `…` menu is gone, 2026-12-19).
+  await page.getByTestId("board-share").click();
   await expect(dialog).toBeVisible({ timeout: UI_MS });
 
   // Step 1: Personal is picked (signed out: no organization), it is only you: one step; the last
@@ -135,8 +135,8 @@ test(TITLE, async () => {
   // Closing and reopening starts over.
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0, { timeout: UI_MS });
-  await page.getByTestId("board-menu").click();
-  await page.getByTestId("board-share-open").click();
+  // The toolbar's Share (the board's `…` menu is gone, 2026-12-19).
+  await page.getByTestId("board-share").click();
   await expect(dialog.locator('[data-step="where"]')).toHaveCount(1, { timeout: UI_MS });
   await expect(dialog.getByTestId("share-where-personal")).toHaveAttribute("aria-checked", "true");
   await expect(dialog.getByTestId("share-new-org-name")).toHaveCount(0);

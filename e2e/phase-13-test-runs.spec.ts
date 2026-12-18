@@ -17,6 +17,7 @@
 // Each test runs the app on a fresh scratch home and data dir, the window hidden. Evidence holds
 // ids, states, counts, pids and env flags only.
 import { expect, test } from "@playwright/test";
+import { closeBoardSettings, openBoardSettings } from "./helpers/board-settings";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -1282,29 +1283,26 @@ test("test-run-settings-rows", async () => {
   };
   const before = await read();
   expect(before).toMatchObject({ e2eCommand: "", appStartCommand: "", appUrl: "", timeoutMin: 15, detected: "e2e.config.ts" });
-  // The board settings' rows write the same settings.
-  // UI 7: the board's settings are in the toolbar's `…` menu.
-  await e.page.getByTestId("board-menu").click();
-  await e.page.getByTestId("board-test-settings-open").click();
+  // The board settings' rows write the same settings: each field on blur, each switch at once.
+  // Board settings › Advanced › Tests (the board's `…` menu is gone, 2026-12-19).
+  await openBoardSettings(e.page, "advanced");
   await e.page.getByTestId("test-settings-e2e-command").fill("pnpm exec e2e run --tag smoke");
   await e.page.getByTestId("test-settings-timeout").fill("20");
+  await e.page.getByTestId("test-settings-timeout").blur();
   // "Run the test suite outside the sandbox" (2026-12-05): off by default, saved with the rest.
   expect(before.suiteUnsandboxed).toBe(false);
   const unsandboxed = e.page.getByTestId("test-settings-unsandboxed");
   await expect(unsandboxed).not.toBeChecked();
   await unsandboxed.check();
-  await e.page.getByTestId("test-settings-save").click();
   await expect.poll(async () => (await read()).timeoutMin, { timeout: UI_MS }).toBe(20);
   expect((await read()).e2eCommand).toBe("pnpm exec e2e run --tag smoke");
-  expect((await read()).suiteUnsandboxed).toBe(true);
+  await expect.poll(async () => (await read()).suiteUnsandboxed, { timeout: UI_MS }).toBe(true);
   // Reopened: the toggle reads back on, and turning it off saves off.
-  // UI 7: the board's settings are in the toolbar's `…` menu.
-  await e.page.getByTestId("board-menu").click();
-  await e.page.getByTestId("board-test-settings-open").click();
+  await closeBoardSettings(e.page);
+  await openBoardSettings(e.page, "advanced");
   await expect(unsandboxed).toBeChecked({ timeout: UI_MS });
   await screenshot(e.page, "test-run-settings-rows", "settings");
   await unsandboxed.uncheck();
-  await e.page.getByTestId("test-settings-save").click();
   await expect.poll(async () => (await read()).suiteUnsandboxed, { timeout: UI_MS }).toBe(false);
   // Review M8: checked together. One app field without the other, a non-http URL, a folder that
   // leaves the worktree and an out-of-range timeout are all refused; nothing is written.
@@ -1350,9 +1348,8 @@ test("test-run-suite-only-setting", async () => {
   const e = await setupP13E2e(tr);
   await setWindowSize(e, WINDOW_WIDE);
   // Board › Tests: the suite outside the sandbox (a skipped turn needs it), then "Run the suite only".
-  // UI 7: the board's settings are in the toolbar's `…` menu.
-  await e.page.getByTestId("board-menu").click();
-  await e.page.getByTestId("board-test-settings-open").click();
+  // Board settings › Advanced › Tests › More (the board's `…` menu is gone, 2026-12-19).
+  await openBoardSettings(e.page, "advanced", { more: "test-settings-more" });
   const dialog = e.page.getByTestId("board-test-settings");
   await expect(dialog.getByTestId("test-settings-test-turn-auto")).toBeChecked({ timeout: UI_MS });
   await expect(dialog.getByTestId("test-settings-test-turn")).toContainText("Run the suite only (no test-writing turn)");
@@ -1368,7 +1365,7 @@ test("test-run-suite-only-setting", async () => {
   await dialog.getByTestId("test-settings-test-turn-never").check();
   await expect(dialog.getByTestId("test-settings-test-turn-never")).toBeChecked();
   await screenshot(e.page, "test-run-suite-only-setting", "settings");
-  await dialog.getByTestId("test-settings-save").click();
+  await closeBoardSettings(e.page);
   await expect(dialog).toBeHidden({ timeout: UI_MS });
   const stored = await rawRpc(e.page, "GetTestSettings", { projectId: e.projectId });
   expect(stored.ok).toBe(true);
