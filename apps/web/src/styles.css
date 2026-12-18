@@ -17,8 +17,8 @@
   --sidebar-width: 260px;
   /* The sidebar's Board card (and its Boards menu): the panel less its 12 px sides. */
   --board-card-width: calc(var(--sidebar-width) - 1.5rem);
-  /* The rail left of the sidebar (Sidebar rail v2): logo, workspace, projects, global entries. */
-  --rail-width: 56px;
+  /* The rail on the window's chrome, left of the panel (UI v3 RailSlack): 72 px, its 56 px column centred. */
+  --rail-width: 72px;
   /* The height of the dock's tab strip and of the side panel's header (one value, two surfaces). */
   --tabs-strip-height: 36px;
   --side-overlay-shadow: -8px 0 24px -8px rgb(0 0 0 / 0.5);
@@ -140,25 +140,29 @@
   --board-menu-shadow: 0 18px 44px rgb(0 0 0 / 0.45);
   --shell-chrome: color-mix(in srgb, var(--bg) 30%, #000);
   /*
-   * The window frame (README "The window layout", HomeV2/Board.dc.html with `merged`): on the
-   * chrome, the sidebar (rail and panel in one) and the content surface are two cards, 22 px
-   * corners, 8 px from the window's edges and from each other, each with a faint ring and a soft
-   * shadow. The status bar's row runs under both (`--status-bar-height`).
+   * The window frame (UI v3, ChatSlack/HomeSlack.dc.html): on the chrome, a 32 px top bar (the
+   * traffic lights, the sidebar toggle, the side-panel toggle and help), then the rail on the
+   * chrome and ONE rounded panel (the sidebar and the content, a hairline between) 8 px from the
+   * window's right edge and from the status bar's row. The status bar sits on the chrome under the
+   * panel, aligned to its edges.
    */
   --shell-card-radius: 22px;
   --shell-card-gap: var(--space-2);
   --shell-card-ring: color-mix(in srgb, var(--text) 7%, transparent);
   --shell-sidebar-shadow: 0 0 0 1px var(--shell-card-ring), 0 18px 48px rgb(0 0 0 / 0.3);
   --shell-content-shadow: 0 0 0 1px var(--shell-card-ring), 0 18px 48px rgb(0 0 0 / 0.35);
-  --status-bar-height: 30px;
+  --status-bar-height: 32px;
+  /* The status bar keeps Inter (UI v3 brief), the system UI font where Inter is not installed. */
+  --status-font: Inter, "Inter Variable", var(--font-ui);
   /*
-   * The sidebar card's top row (owner 2026-12-15): the macOS traffic lights sit inside the card,
-   * their dots `--traffic-lights-inset` from its top and left edges (the desktop places them:
-   * apps/desktop/src/traffic-lights.ts), centred in a row that inset, a 12 px dot and the inset
-   * tall. The sidebar toggle sits at the row's right end; the rail's logo and the panel start below.
+   * The top bar (UI v3): 32 px on the chrome; the macOS traffic lights at its left, the first dot
+   * `--traffic-lights-left` from the window's left edge and centred in the bar (the desktop places
+   * them: apps/desktop/src/traffic-lights.ts); the sidebar toggle 14 px right of the lights.
    */
-  --traffic-lights-inset: 18px;
-  --sidebar-top-row: 48px;
+  --top-bar-height: 32px;
+  --traffic-lights-left: 16px;
+  /* The sidebar's own top row: none since UI v3 (the lights stand in the window's top bar). */
+  --sidebar-top-row: 0px;
   /* The three dots and their two gaps, as drawn. */
   --traffic-lights-width: 52px;
   /* The content surface's top light: a touch of the text at its top, gone by 320 px (the content card, dock.css). */
@@ -667,10 +671,10 @@
   --color-menu-bg: var(--menu-bg);
   --color-menu-border: var(--menu-border);
   --shadow-primary-lit: var(--primary-lit-shadow);
-  /* The rail's workspace picker tile: current (a sidebar gap, then a muted ring) or not (a hairline). */
-  --shadow-workspace-on: inset 0 0 0 1px var(--workspace-tile-inner), 0 0 0 2px var(--sidebar), 0 0 0 4px var(--text-muted);
-  --shadow-workspace-off: inset 0 0 0 1px var(--workspace-tile-inner), 0 0 0 1px var(--sidebar-line);
+  /* The rail's workspace picker tile (UI v3 RailSlack): a faint inner hairline; the current one has the bar. */
+  --shadow-workspace-tile: inset 0 0 0 1px var(--workspace-tile-inner);
   --font-mono: var(--font-code, Menlo, monospace);
+  --font-status: var(--status-font);
   --font-sans: var(--font-ui, -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);

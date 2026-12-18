@@ -1,13 +1,12 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vite-plus/test";
-import type { ReleaseUpdateView } from "@aftermath/contracts";
 import { updateTile } from "./rail-update";
 
 /*
- * Sidebar rail v2, design sync 2026-12-14: the bottom group
- * is Machines, Search, Skills, Plugins, Scheduled, the bell, Settings, then the update tile, which
- * is active (lit, with a dot, clickable) only while a newer release is available.
+ * The rail (UI v3, RailSlack.dc.html): the bottom group is Machines, Search, Skills, Plugins, the
+ * bell and Settings. Scheduled moved to the sidebar and the update to the status bar, whose pill
+ * shows only while a newer release is available (`updateTile`).
  */
 
 const state = vi.hoisted(() => ({ settings: null as unknown, call: () => Promise.resolve({ ok: true }) }));
@@ -17,11 +16,8 @@ const project = (id: string, name: string) => ({ project: { id, name, path: `/sr
 vi.mock("@/data/store", () => ({ useWorkspace: () => ({ projects: [project("a", "aftermath"), project("p", "posely-backend")] }) }));
 vi.mock("@/remote/remote-config", () => ({ isRemoteWindow: () => false, useIsHostOwner: () => true }));
 vi.mock("@/settings/sign-in-section", () => ({ useSignIn: () => ({ state: { signedIn: false } }) }));
-vi.mock("./global-lists", () => ({ useScheduledLists: () => [], useOutsideLists: () => [] }));
-vi.mock("./global-list-words", () => ({ scheduledCount: () => 0, outsideCount: () => 3 }));
 vi.mock("@/dock/dock-store", () => ({
   openPlugins: () => {},
-  openScheduled: () => {},
   openSettings: () => {},
   openSkills: () => {},
   openThread: () => {},
@@ -57,22 +53,12 @@ const render = (): string =>
 
 const testIds = (html: string): string[] => [...html.matchAll(/data-testid="([^"]+)"/g)].map((m) => m[1]!);
 
-const withRelease = (releaseUpdate?: ReleaseUpdateView): unknown => (releaseUpdate === undefined ? {} : { releaseUpdate });
-
-test("the rail's bottom group: Machines first, the update tile under Settings", () => {
+test("the rail's bottom group: Machines first, Settings last; no Scheduled and no update tile", () => {
   const ids = testIds(render());
-  const bottom = [
-    "open-machines",
-    "open-spotlight",
-    "rail-skills",
-    "rail-plugins",
-    "open-scheduled",
-    "rail-needs-you",
-    "open-settings",
-    "rail-update",
-  ];
+  const bottom = ["open-machines", "open-spotlight", "rail-skills", "rail-plugins", "rail-needs-you", "open-settings"];
   expect(ids.filter((id) => bottom.includes(id))).toEqual(bottom);
-  expect(ids.at(-1)).toBe("rail-update");
+  expect(ids.at(-1)).toBe("open-settings");
+  for (const gone of ["open-scheduled", "scheduled-count", "rail-update", "rail-update-dot"]) expect(ids).not.toContain(gone);
 });
 
 test("top to bottom: the logo, the workspace pickers and Create an organization; no project tiles, All, Add project or From terminal", () => {
@@ -89,27 +75,6 @@ test("top to bottom: the logo, the workspace pickers and Create an organization;
 });
 
 const NOW = Date.parse("2026-12-15T12:00:00Z");
-
-test("inactive without an update: dimmed, no dot, not clickable, \"Up to date\"", () => {
-  for (const view of [undefined, { state: "idle" as const }, { state: "idle" as const, checkedAt: NOW }]) {
-    state.settings = withRelease(view);
-    const html = render();
-    expect(html).toContain('data-update="false"');
-    expect(html).not.toContain("rail-update-dot");
-    expect(html).toContain('aria-disabled="true"');
-    expect(html).toContain("opacity-50");
-    expect(html).toContain('aria-label="Up to date"');
-  }
-});
-
-test("active with a newer release: lit, a dot, clickable, \"Restart to update\"", () => {
-  state.settings = withRelease({ state: "available", version: "0.2.0", checkedAt: NOW });
-  const html = render();
-  expect(html).toContain('data-update="true"');
-  expect(html).toContain('data-testid="rail-update-dot"');
-  expect(html).not.toContain('aria-disabled="true"');
-  expect(html).toContain('aria-label="Restart to update to Aftermath 0.2.0"');
-});
 
 describe("updateTile", () => {
   test("no release state (a dev run, an older host) or idle: inactive, up to date", () => {

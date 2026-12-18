@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { type CSSProperties, useEffect } from "react";
 import { cn } from "@/lib/utils";
 import { startStore } from "@/data/store";
 import { OverlayRootProvider, OverlayRootSlot } from "@/components/ui/overlay-root";
@@ -32,8 +32,16 @@ import { dismissLaunchScreen } from "@/launch/launch-screen";
 /** The overlaid column's inset, read from the root's CSS variable (never React state). */
 const DOCK_INSET_STYLE = { paddingRight: `var(${DOCK_INSET_VAR}, 0px)` } as const;
 
-/** The title strip with the sidebar hidden: down to the sidebar card's top row's foot. */
-const TITLE_STRIP_HIDDEN_STYLE = { height: "calc(var(--shell-card-gap) + var(--sidebar-top-row))" } as const;
+/*
+ * Inside the one rounded panel the dock's content is no card of its own (dock.css draws one from
+ * these): no inset, no corners, no ring or shadow; the panel's hairline and corners frame it.
+ */
+const PANEL_STYLE = {
+  "--shell-card-gap": "0px",
+  "--shell-card-radius": "0px",
+  "--shell-card-ring": "transparent",
+  "--shell-content-shadow": "none",
+} as CSSProperties;
 
 export function App() {
   const app = useAppInfo();
@@ -69,34 +77,29 @@ export function App() {
       <OverlayRootProvider>
       <TooltipProvider delayDuration={150}>
         {/*
-          The window frame (README "The window layout"): the chrome holds two cards, the sidebar
-          (rail and panel in one) and the content surface; the status bar runs full width under both.
+          The window frame (UI v3, ChatSlack.dc.html): on the chrome, the 32 px top bar (the traffic
+          lights, the toggles and help: SideToggles), then the rail and ONE rounded panel (the
+          sidebar and the content, a hairline between), then the status bar under the panel.
         */}
         <div data-testid="window-frame" className="relative flex h-full w-full flex-col bg-shell-chrome text-text">
+          {/* The top bar drags the window; on a host, its "{n} connected: {names}" chip (remote access). */}
+          <div data-testid="title-strip" className="drag-region flex h-(--top-bar-height) shrink-0 items-center justify-end pr-24">
+            <RemoteChip />
+          </div>
           <div className="flex min-h-0 flex-1">
+          <Rail />
+          <div
+            data-testid="shell-panel"
+            style={PANEL_STYLE}
+            className="mr-2 mb-1 flex min-w-0 flex-1 overflow-hidden rounded-panel bg-bg ring-1 ring-sidebar-line"
+          >
           <div
             data-testid="sidebar-card"
-            className="my-(--shell-card-gap) ml-(--shell-card-gap) flex shrink-0 overflow-hidden rounded-shell-card bg-sidebar shadow-shell-sidebar"
+            className={cn("flex shrink-0 bg-sidebar", leftOpen && "border-r border-sidebar-line")}
           >
-            <Rail />
             <Sidebar app={app} />
           </div>
-          {/* The content: the title strip and the dock's tabs on the chrome, the panels in the content card (dock.css). */}
           <main className="relative flex min-w-0 flex-1 flex-col">
-            {/*
-              The title bar; on a host, its "{n} connected: {names}" chip (remote access). With the
-              sidebar hidden it is as tall as the sidebar card's top row, down to its foot: the
-              traffic lights and the sidebar toggle stand in it, above the dock's tabs.
-            */}
-            <div
-              data-testid="title-strip"
-              style={leftOpen ? undefined : TITLE_STRIP_HIDDEN_STYLE}
-              className="drag-region flex h-7 shrink-0 items-start justify-end pr-3 transition-[height] duration-(--motion-base) ease-(--motion-easing)"
-            >
-              <div className="flex h-7 items-center">
-                <RemoteChip />
-              </div>
-            </div>
             {/* A paired host's window: its chip, link overlay and `Access to {project} was removed` (remote access). */}
             <RemoteChrome />
             {/* The one level-one heading: the page names itself for assistive tech (audit G06). */}
@@ -118,7 +121,8 @@ export function App() {
             <OverlayRootSlot />
           </main>
           </div>
-          {/* The status bar: full width on the chrome under both cards (its 30 px is --status-bar-height). */}
+          </div>
+          {/* The status bar: on the chrome under the panel, aligned to its edges (--status-bar-height). */}
           <StatusBar />
           <SideToggles />
           <ToastMount />

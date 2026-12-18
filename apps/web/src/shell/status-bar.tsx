@@ -1,13 +1,14 @@
 import type { Machine, McpServersList } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { AgentLogoMark } from "@/components/agent-logo";
 import { Icon, type IconName } from "@/components/ui/icon";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useAppSettings } from "@/data/accounts";
+import { useAccounts, useAppSettings } from "@/data/accounts";
 import { call, onConnected } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
-import { checkPlanUsage } from "@/data/usage";
+import { checkPlanUsage, usePlanLimits } from "@/data/usage";
 import { openUsage } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { isRemoteWindow } from "@/remote/remote-config";
@@ -15,14 +16,17 @@ import { KEEP_AWAKE_MODE_LABEL } from "@/settings/power-section";
 import { openSettingsTab } from "@/settings/settings-store";
 import { SPOTLIGHT_PREFIXES } from "@/spotlight/constants";
 import { openSpotlight } from "@/spotlight/spotlight-host";
-import { useFiveHourWindow } from "@/usage/five-hour";
+import { nextReset } from "@/usage/plan-math";
+import { selectedClaudeAccount } from "@/usage/selected-account";
 import { updateTile } from "./rail-update";
+import { shortAgo } from "./sidebar-details";
 import { ResourcesItem } from "./resources/resources-item";
 import { StatusPorts } from "./status-ports";
 import {
   REFRESH_HINT,
   SHORTCUTS_HINT,
-  USAGE_HINT,
+  type UsageAccount,
+  type UsageChipItem,
   busyMachines,
   connectedMcpServers,
   keepAwakeHint,
@@ -31,28 +35,33 @@ import {
   sandboxHint,
   sandboxWarnings,
   terminalsHint,
-  usedPercent,
+  usageAccounts,
+  usageChipItems,
+  usageHint,
+  usageUpdatedAt,
 } from "./status-bar-words";
 
 /*
- * The status bar (UI v2, Goal 1 item 6). 30 px, muted 12 px text,
- * the full window width under the sidebar and the content. Left: "Used", the Claude mark and the
- * 5-hour window's share (Usage), the sandbox's warnings, refresh. Right: keep this Mac awake
- * (Settings › General › Power), keyboard shortcuts (the Spotlight's commands, each with its
- * shortcut), Resources (memory and CPU of the app, agents, terminals and tests), terminal sessions,
- * the ports listening in the workspaces (`status-ports.tsx`, with its popover), connected MCP
- * servers, busy machines, and the update chip (the
- * rail's update tile: same state, same action). Every item reads a source the app already has
+ * The status bar (UI v3, StatusBarSlack.dc.html): 32 px of muted 12 px Inter on the window's
+ * chrome, under the rounded panel and aligned to its edges. Left: the "Used" chip (each agent's
+ * logo and its 5-hour share used), which opens the usage popover (every account's 5-hour and
+ * weekly windows, then Usage), the sandbox's warnings, refresh. Right, evenly spaced quiet icons:
+ * keep this Mac awake (Settings › General › Power), keyboard shortcuts (the Spotlight's commands),
+ * Resources (memory and CPU), terminal sessions, the ports listening in the workspaces
+ * (`status-ports.tsx`), connected MCP servers, busy machines; then, only while a newer release is
+ * available, the update pill ("Restart to update"). Every item reads a source the app already has
  * and does what its own screen does; nothing here is stored or decided anew.
  */
 
 /** How often the counts without a live stream (terminals, MCP servers) are asked again. */
 const POLL_MS = 30_000;
+/** setTimeout's longest wait; a later reset is looked at again after it. */
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 const FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
-/** Every item: 24 px high (the hit-target floor) in the 30 px bar, the design's 6 px sides. */
-const ITEM = "inline-flex h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-md px-1.5";
-const BUTTON = cn(ITEM, "cursor-pointer text-text-muted hover:bg-surface hover:text-text disabled:cursor-default", FOCUS);
+/** Every item: 24 px high (the hit-target floor) in the 32 px bar, the design's 7 px sides. */
+const ITEM = "inline-flex h-6 min-w-6 shrink-0 items-center justify-center gap-1.25 rounded-md px-1.75";
+const BUTTON = cn(ITEM, "cursor-pointer text-text-muted hover:bg-sidebar-hover hover:text-text disabled:cursor-default", FOCUS);
 const COUNT = "font-mono text-ui-xs tabular-nums";
 
 function Hint({ text, children }: { readonly text: string; readonly children: ReactNode }) {
@@ -153,10 +162,180 @@ function useMachines(): ReadonlyArray<Machine> | null {
   return machines;
 }
 
+/** One window's meter in the usage popover: its name, when it resets, the share used and a 3 px bar. */
+function UsageMeterRow({ meter }: { readonly meter: UsageAccount["meters"][number] }) {
+  return (
+    <div data-testid="status-usage-meter" data-window={meter.window} className="flex flex-col gap-1.25">
+      <div className="flex items-baseline gap-2 text-ui-sm">
+        <span className="text-text-muted">{meter.label}</span>
+        <span className="min-w-0 flex-1 truncate text-ui-xs text-text-muted">{meter.reset === null ? "" : `· ${meter.reset}`}</span>
+        <span className={cn(COUNT, meter.low ? "text-warn" : "text-text")}>{meter.used === null ? "—" : `${meter.used}%`}</span>
+      </div>
+      <div className="h-0.75 rounded-full bg-sidebar-line">
+        {meter.used === null ? null : (
+          <div className={cn("h-full rounded-full", meter.low ? "bg-warn" : "bg-text")} style={{ width: `${meter.used}%` }} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The usage popover (StatusBarSlack `.sb-used-pop`): every account's meters, then Settings and Usage. */
+function UsagePopover({
+  accounts,
+  updatedAt,
+  now,
+  close,
+}: {
+  readonly accounts: ReadonlyArray<UsageAccount>;
+  readonly updatedAt: string | null;
+  readonly now: number;
+  readonly close: () => void;
+}) {
+  const ago = updatedAt === null ? "" : shortAgo(updatedAt, now);
+  return (
+    <>
+      <div className="flex h-8 items-center px-3 text-ui-sm">
+        <span className="flex-1 font-medium text-text">Usage</span>
+        {ago === "" ? null : <span className="text-ui-xs text-text-muted">{ago === "now" ? "Updated just now" : `Updated ${ago} ago`}</span>}
+      </div>
+      {accounts.length === 0 ? (
+        <div data-testid="status-usage-empty" className="px-3 pt-1 pb-3 text-ui-sm text-text-muted">
+          No plan usage reported yet.
+        </div>
+      ) : (
+        accounts.map((a, i) => (
+          <div
+            key={a.accountId}
+            data-testid="status-usage-account"
+            data-account-id={a.accountId}
+            className={cn("flex flex-col gap-2 px-3 py-2.5", i > 0 && "border-t border-sidebar-line")}
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-surface-2">
+                <AgentLogoMark agent={a.kind} size="sm" />
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="truncate text-ui-base font-medium text-text">{a.name}</span>
+                <span className="truncate text-ui-xs text-text-muted">{a.detail}</span>
+              </span>
+            </div>
+            {a.meters.map((m) => (
+              <UsageMeterRow key={m.window} meter={m} />
+            ))}
+          </div>
+        ))
+      )}
+      <div className="flex h-9 items-center gap-2 border-t border-sidebar-line px-1.5 text-ui-sm">
+        <button
+          type="button"
+          data-testid="status-usage-accounts"
+          onClick={() => {
+            close();
+            openSettingsTab("accounts");
+          }}
+          className={cn("flex-1 rounded-md px-1.5 py-1 text-left text-text-muted hover:text-text", FOCUS)}
+        >
+          Switch accounts in Settings
+        </button>
+        <button
+          type="button"
+          data-testid="status-usage-open"
+          onClick={() => {
+            close();
+            openUsage();
+          }}
+          className={cn("inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-text hover:bg-sidebar-hover", FOCUS)}
+        >
+          Open usage
+          <Icon name="arrowRight" size="sm" />
+        </button>
+      </div>
+    </>
+  );
+}
+
+/**
+ * The "Used" chip (StatusBarSlack `.sb-used`): "Used", then each agent's logo and its 5-hour share
+ * used; a click opens the usage popover above it. Reads the plan windows live (`WatchPlanLimits`)
+ * and re-renders when a shown window resets. Absent without an account.
+ */
+function UsageChip({ items, accounts, updatedAt, now }: {
+  readonly items: ReadonlyArray<UsageChipItem>;
+  readonly accounts: ReadonlyArray<UsageAccount>;
+  readonly updatedAt: string | null;
+  readonly now: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const first = items[0]!;
+  const hint = usageHint(first.kind);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <Hint text={hint}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            data-testid="status-usage"
+            data-open={open ? "true" : "false"}
+            aria-label={`${hint}: ${first.percent} used`}
+            className={cn(
+              "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-s3-fill px-2.5 text-text-muted hover:bg-sidebar-hover hover:text-text",
+              open && "bg-sidebar-hover text-text",
+              FOCUS,
+            )}
+          >
+            <span>Used</span>
+            {items.map((item, i) => (
+              <span key={item.accountId} className={cn("inline-flex items-center gap-1.5", i > 0 && "ml-1")}>
+                <span data-testid="status-usage-logo" data-kind={item.kind} className="inline-flex">
+                  <AgentLogoMark agent={item.kind} size="sm" />
+                </span>
+                <span data-testid={i === 0 ? "status-usage-percent" : `status-usage-percent-${item.kind}`} className={cn(COUNT, "text-text")}>
+                  {item.percent}
+                </span>
+              </span>
+            ))}
+            <Icon name="chevronUp" size="sm" className="opacity-60" />
+          </button>
+        </PopoverTrigger>
+      </Hint>
+      <PopoverContent
+        side="top"
+        align="start"
+        sideOffset={8}
+        data-testid="status-usage-popover"
+        aria-label="Usage by account"
+        className="flex w-85 flex-col rounded-xl p-1"
+      >
+        <UsagePopover accounts={accounts} updatedAt={updatedAt} now={now} close={() => setOpen(false)} />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** The plan windows and accounts the chip and its popover read, with a re-render at the next reset. */
+function useUsage(): { readonly accountId: string | undefined; readonly items: UsageChipItem[]; readonly accounts: UsageAccount[]; readonly updatedAt: string | null; readonly now: number } {
+  const limits = usePlanLimits();
+  const accountList = useAccounts();
+  const rateLimits = useMemo(() => limits?.rateLimits ?? [], [limits]);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => setNow(Date.now()), [rateLimits]);
+  const next = nextReset(rateLimits, now);
+  useEffect(() => {
+    if (next === null) return;
+    const id = setTimeout(() => setNow(Date.now()), Math.min(MAX_TIMEOUT_MS, Math.max(0, next - Date.now()) + 1000));
+    return () => clearTimeout(id);
+  }, [next]);
+  const items = usageChipItems(accountList, rateLimits, now);
+  const accounts = usageAccounts(accountList, rateLimits, now);
+  return { accountId: selectedClaudeAccount(accountList)?.id, items, accounts, updatedAt: usageUpdatedAt(rateLimits, accounts), now };
+}
+
 export function StatusBar() {
   const remote = isRemoteWindow();
   const settings = useAppSettings();
-  const { accountId, view } = useFiveHourWindow();
+  const usage = useUsage();
+  const { accountId } = usage;
   // `connectedAt` re-asks the lists after every (re)connect; `tick` after a refresh.
   const [connectedAt, setConnectedAt] = useState(0);
   useEffect(() => onConnected(() => Effect.sync(() => setConnectedAt(Date.now()))), []);
@@ -185,25 +364,9 @@ export function StatusBar() {
     <footer
       data-testid="status-bar"
       aria-label="Status"
-      className="flex h-7.5 w-full shrink-0 items-center gap-0.5 pr-2.5 pl-3.5 text-ui-sm text-text-muted"
+      className="mr-2 mb-0.5 ml-(--rail-width) flex h-(--status-bar-height) shrink-0 items-center gap-1 px-0.5 font-status text-ui-sm text-text-muted"
     >
-      {accountId === undefined ? null : (
-        <Hint text={USAGE_HINT}>
-          <button
-            type="button"
-            data-testid="status-usage"
-            aria-label={`${USAGE_HINT}: ${usedPercent(view?.left)} used`}
-            onClick={openUsage}
-            className={BUTTON}
-          >
-            <span>Used</span>
-            <AgentLogoMark agent="claude" size="sm" />
-            <span data-testid="status-usage-percent" className={cn(COUNT, "text-text")}>
-              {usedPercent(view?.left)}
-            </span>
-          </button>
-        </Hint>
-      )}
+      {usage.items.length === 0 ? null : <UsageChip items={usage.items} accounts={usage.accounts} updatedAt={usage.updatedAt} now={usage.now} />}
       {warnings === 0 ? null : (
         <BarButton
           testId="status-sandbox"
@@ -264,22 +427,28 @@ export function StatusBar() {
         <BarButton testId="status-machines" icon="server" hint={machinesHint(busy)} count={busy} onClick={() => openSettingsTab("machines")} />
       )}
       {update?.active === true ? (
-        <Hint text={update.hint}>
-          {/* The rail's update tile's action: "Restart to update". */}
-          <button
-            type="button"
-            data-testid="status-update"
-            aria-label={update.label}
-            aria-disabled={update.clickable ? undefined : true}
-            onClick={update.clickable ? () => void call((c) => c.InstallReleaseUpdate({})) : undefined}
-            className={cn(ITEM, update.clickable ? "cursor-pointer" : "cursor-default", "bg-signal-soft px-1.75 text-tint", FOCUS)}
-          >
-            <Icon name="download" size="sm" />
-            <span className={COUNT}>1</span>
-          </button>
-        </Hint>
+        <>
+          <span aria-hidden="true" className="mx-1.5 h-4 w-px shrink-0 bg-sidebar-line" />
+          <Hint text={update.hint}>
+            {/* The owner's "Restart to update" (the rail's update tile until UI v3). */}
+            <button
+              type="button"
+              data-testid="status-update"
+              aria-label={update.label}
+              aria-disabled={update.clickable ? undefined : true}
+              onClick={update.clickable ? () => void call((c) => c.InstallReleaseUpdate({})) : undefined}
+              className={cn(
+                "inline-flex h-5.5 shrink-0 items-center gap-1.25 rounded-full bg-s3-fill-2 px-2.5 text-text",
+                update.clickable ? "cursor-pointer hover:bg-sidebar-current" : "cursor-default",
+                FOCUS,
+              )}
+            >
+              <Icon name="download" size="sm" />
+              <span className={COUNT}>1</span>
+            </button>
+          </Hint>
+        </>
       ) : null}
     </footer>
   );
 }
-

@@ -1,42 +1,38 @@
 import { expect, type ElectronApplication, type Page } from "@playwright/test";
 
 /**
- * The window frame as the browser lays it out (README "The window layout"): the sidebar card
- * (rail and panel in one) and the content card on the shell chrome, and the status bar's row
- * under both. Distances are in CSS px, rounded.
+ * The window frame as the browser lays it out (UI v3, ChatSlack.dc.html): on the shell chrome,
+ * the 32 px top bar, then the rail (on the chrome, no fill) and ONE rounded panel holding the
+ * sidebar and the content (a hairline between), then the status bar under the panel, aligned to
+ * its edges. Distances are in CSS px, rounded.
  */
 export type WindowFrame = {
   /** The frame's fill and the chrome token, as the browser computes them. */
   frameBg: string;
   chrome: string;
-  sidebar: {
+  rail: { bg: string; left: number; width: number };
+  panel: {
     radius: string;
-    bg: string;
-    sidebarToken: string;
+    /** A 1 px hairline ring round it. */
     ring: boolean;
     left: number;
     top: number;
-    /** From the card's foot to the status bar's row. */
+    /** From the window's right edge. */
+    right: number;
+    /** From the panel's foot to the status bar's row. */
     bottomGap: number;
-    /** The rail and the panel paint no fill of their own, and the panel has no box. */
-    railBg: string;
+  };
+  sidebar: {
+    bg: string;
+    sidebarToken: string;
+    /** The panel inside the sidebar paints no fill or box of its own. */
     panelBg: string;
     panelRadius: string;
     panelShadow: string;
   };
-  /** The first dock group's content card; null on an empty dock. */
-  content: {
-    radius: string;
-    shadow: boolean;
-    /** From the sidebar card's right edge. */
-    gapFromSidebar: number;
-    /** From the window's right edge (the side panel closed). */
-    right: number;
-    /** The side panel is open beside the dock (then `right` includes its width). */
-    sidePanelOpen: boolean;
-    bottomGap: number;
-  } | null;
-  statusRow: { height: number; bottom: number };
+  /** The first dock group's content: no card of its own inside the panel; null on an empty dock. */
+  content: { radius: string; shadow: boolean } | null;
+  statusRow: { height: number; left: number; right: number; bottom: number };
 };
 
 export const measureWindowFrame = (page: Page): Promise<WindowFrame> =>
@@ -51,68 +47,103 @@ export const measureWindowFrame = (page: Page): Promise<WindowFrame> =>
     };
     const q = (sel: string) => document.querySelector<HTMLElement>(sel)!;
     const frame = q('[data-testid="window-frame"]');
+    const shell = q('[data-testid="shell-panel"]');
     const card = q('[data-testid="sidebar-card"]');
     const rail = q('[data-testid="rail"]');
     const panel = q('[data-testid="sidebar-panel"]');
-    // The status bar (shell/status-bar.tsx): full width under both cards.
-    const slot = q('[data-testid="status-bar"]');
-    const cardBox = card.getBoundingClientRect();
-    const slotBox = slot.getBoundingClientRect();
-    const cs = getComputedStyle(card);
+    const bar = q('[data-testid="status-bar"]');
+    const shellBox = shell.getBoundingClientRect();
+    const railBox = rail.getBoundingClientRect();
+    const barBox = bar.getBoundingClientRect();
+    const cs = getComputedStyle(shell);
     const contentEl = document.querySelector<HTMLElement>(".dv-groupview > .dv-content-container");
     const content =
       contentEl === null
         ? null
         : (() => {
-            const box = contentEl.getBoundingClientRect();
             const st = getComputedStyle(contentEl);
-            return {
-              radius: st.borderTopLeftRadius,
-              shadow: st.boxShadow !== "none",
-              gapFromSidebar: Math.round(box.left - cardBox.right),
-              right: Math.round(window.innerWidth - box.right),
-              sidePanelOpen: document.querySelector('[data-testid="side-panel"]')?.getAttribute("data-open") === "true",
-              bottomGap: Math.round(slotBox.top - box.bottom),
-            };
+            return { radius: st.borderTopLeftRadius, shadow: st.boxShadow !== "none" };
           })();
     return {
       frameBg: getComputedStyle(frame).backgroundColor,
       chrome: probe("var(--shell-chrome)"),
-      sidebar: {
+      rail: { bg: getComputedStyle(rail).backgroundColor, left: Math.round(railBox.left), width: Math.round(railBox.width) },
+      panel: {
         radius: cs.borderTopLeftRadius,
-        bg: cs.backgroundColor,
-        sidebarToken: probe("var(--sidebar)"),
         ring: cs.boxShadow.includes("0px 0px 0px 1px"),
-        left: Math.round(cardBox.left),
-        top: Math.round(cardBox.top),
-        bottomGap: Math.round(slotBox.top - cardBox.bottom),
-        railBg: getComputedStyle(rail).backgroundColor,
+        left: Math.round(shellBox.left),
+        top: Math.round(shellBox.top),
+        right: Math.round(window.innerWidth - shellBox.right),
+        bottomGap: Math.round(barBox.top - shellBox.bottom),
+      },
+      sidebar: {
+        bg: getComputedStyle(card).backgroundColor,
+        sidebarToken: probe("var(--sidebar)"),
         panelBg: getComputedStyle(panel).backgroundColor,
         panelRadius: getComputedStyle(panel).borderTopLeftRadius,
         panelShadow: getComputedStyle(panel).boxShadow,
       },
       content,
-      statusRow: { height: Math.round(slotBox.height), bottom: Math.round(window.innerHeight - slotBox.bottom) },
+      statusRow: {
+        height: Math.round(barBox.height),
+        left: Math.round(barBox.left),
+        right: Math.round(window.innerWidth - barBox.right),
+        bottom: Math.round(window.innerHeight - barBox.bottom),
+      },
     };
   });
 
-/** What every theme and size must measure (HomeV2/Board.dc.html with `merged`). */
-export const FRAME_GAP = 8;
-export const FRAME_RADIUS = "22px";
-export const STATUS_ROW_HEIGHT = 30;
+/** What every theme and size must measure (ChatSlack.dc.html). */
+export const TOP_BAR_HEIGHT = 32;
+export const RAIL_WIDTH = 72;
+/** The panel's corners and its inset from the window's right edge. */
+export const PANEL_RADIUS = "14px";
+export const PANEL_RIGHT = 8;
+/** From the panel's foot to the status bar's row. */
+export const PANEL_STATUS_GAP = 4;
+export const STATUS_ROW_HEIGHT = 32;
+/** The status bar's row: aligned to the panel's edges, 2 px above the window's foot. */
+export const STATUS_ROW_BOTTOM = 2;
+
+/** The frame every theme and size must show. */
+export const expectWindowFrame = (f: WindowFrame, at: string): void => {
+  expect(f.frameBg, `${at}: the chrome`).toBe(f.chrome);
+  expect({ railBg: f.rail.bg, railLeft: f.rail.left, railWidth: f.rail.width }, `${at}: the rail on the chrome`).toEqual({
+    railBg: "rgba(0, 0, 0, 0)",
+    railLeft: 0,
+    railWidth: RAIL_WIDTH,
+  });
+  expect(f.panel, `${at}: the one rounded panel`).toEqual({
+    radius: PANEL_RADIUS,
+    ring: true,
+    left: RAIL_WIDTH,
+    top: TOP_BAR_HEIGHT,
+    right: PANEL_RIGHT,
+    bottomGap: PANEL_STATUS_GAP,
+  });
+  expect(
+    { bg: f.sidebar.bg, panelBg: f.sidebar.panelBg, panelRadius: f.sidebar.panelRadius, panelShadow: f.sidebar.panelShadow },
+    `${at}: the sidebar column`,
+  ).toEqual({ bg: f.sidebar.sidebarToken, panelBg: "rgba(0, 0, 0, 0)", panelRadius: "0px", panelShadow: "none" });
+  expect(f.statusRow, `${at}: the status bar's row`).toEqual({
+    height: STATUS_ROW_HEIGHT,
+    left: RAIL_WIDTH,
+    right: PANEL_RIGHT,
+    bottom: STATUS_ROW_BOTTOM,
+  });
+  if (f.content !== null) expect(f.content, `${at}: the content is no card of its own`).toEqual({ radius: "0px", shadow: false });
+};
 
 /*
- * The sidebar card's top row (owner 2026-12-15, apps/desktop/src/traffic-lights.ts): the macOS
- * traffic lights inside the card's top-left corner, the same inset from its top and left edges,
- * centred in the row; the sidebar toggle at the row's right end. With the sidebar hidden the
- * lights stay at the window's top-left and the toggle stands just right of them, both above the
- * dock's tabs.
+ * The top bar (UI v3, apps/desktop/src/traffic-lights.ts): the macOS traffic lights 16 px from the
+ * window's left edge, centred in the 32 px bar; the sidebar toggle 14 px right of them, level
+ * with them, whether the sidebar is open or hidden; both above the panel.
  */
 
-/** The dots' inset from the card's top and left edges (`--traffic-lights-inset`). */
-export const LIGHTS_INSET = 18;
-/** The sidebar card's top row (`--sidebar-top-row`). */
-export const TOP_ROW_HEIGHT = 48;
+/** The first dot's distance from the window's left edge (`--traffic-lights-left`). */
+export const LIGHTS_LEFT = 16;
+/** The sidebar toggle's distance right of the lights' three dots. */
+export const TOGGLE_GAP = 14;
 /** The three 12 px dots and their two 8 px gaps, as AppKit draws them. */
 const DOTS = { width: 52, height: 12 } as const;
 /** AppKit's window button frame, the dot centred in it (`trafficLightPosition` places its top-left). */
@@ -125,7 +156,7 @@ export type TopRow = {
   lightsPosition: { x: number; y: number } | null;
   /** The dots' area in the page's CSS px (null when the position is the default). */
   lights: Box | null;
-  card: Box;
+  panel: Box;
   toggle: Box;
   /** The dock's first tab strip (null on an empty dock). */
   tabs: Box | null;
@@ -143,7 +174,7 @@ export const measureTopRow = async (app: ElectronApplication, page: Page): Promi
     };
     const tabs = document.querySelector(".dv-tabs-and-actions-container");
     return {
-      card: box(document.querySelector('[data-testid="sidebar-card"]')!),
+      panel: box(document.querySelector('[data-testid="shell-panel"]')!),
       toggle: box(document.querySelector('[data-testid="toggle-sidebar"]')!),
       tabs: tabs === null ? null : box(tabs),
     };
@@ -161,48 +192,27 @@ export const measureTopRow = async (app: ElectronApplication, page: Page): Promi
 
 const centreY = (b: Box): number => (b.top + b.bottom) / 2;
 
-/** The top row as the owner asked for it, with the sidebar open or hidden. */
+/** The top bar as the design draws it; the same with the sidebar open or hidden. */
 export const expectTopRow = (row: TopRow, sidebarOpen: boolean, at: string): void => {
   expect(row.lights, `${at}: the traffic lights are placed (not AppKit's default)`).not.toBeNull();
   const lights = row.lights!;
-  // Inside the sidebar card's top-left corner, the same inset from its top and left edges.
-  expect(
-    { left: lights.left - row.card.left, top: lights.top - row.card.top },
-    `${at}: the lights' inset from the sidebar card`,
-  ).toEqual({ left: LIGHTS_INSET, top: LIGHTS_INSET });
-  // Centred in the card's top row.
-  expect(centreY(lights) - row.card.top, `${at}: the lights centred in the top row`).toBe(TOP_ROW_HEIGHT / 2);
-  // The toggle level with the lights.
+  expect(lights.left, `${at}: the lights 16 px from the window's left edge`).toBe(LIGHTS_LEFT);
+  expect(centreY(lights), `${at}: the lights centred in the top bar`).toBe(TOP_BAR_HEIGHT / 2);
   expect(Math.abs(centreY(row.toggle) - centreY(lights)), `${at}: the toggle level with the lights`).toBeLessThanOrEqual(1);
-  if (sidebarOpen) {
-    // Clear of the card's rounded top-left corner: the first dot lies inside the corner's arc.
-    const radius = 22;
-    const dot = { x: lights.left + DOTS.height / 2 - row.card.left, y: lights.top + DOTS.height / 2 - row.card.top };
-    expect(Math.hypot(radius - dot.x, radius - dot.y) + DOTS.height / 2, `${at}: the red dot inside the rounded corner`).toBeLessThan(radius);
-    // Wholly inside the card: the lights at its left end, the toggle at its right end.
-    expect(lights.right, `${at}: the lights inside the card`).toBeLessThanOrEqual(row.card.right - LIGHTS_INSET);
-    expect(lights.bottom, `${at}: the lights inside the top row`).toBeLessThanOrEqual(row.card.top + TOP_ROW_HEIGHT);
-    expect(row.toggle.top, `${at}: the toggle inside the top row`).toBeGreaterThanOrEqual(row.card.top);
-    expect(row.toggle.bottom, `${at}: the toggle inside the top row`).toBeLessThanOrEqual(row.card.top + TOP_ROW_HEIGHT);
-    // Its 16 px icon the lights' inset from the card's right edge (the 24 px button pads it by 4).
-    expect(row.card.right - row.toggle.right, `${at}: the toggle at the card's top-right`).toBe(LIGHTS_INSET - 4);
-    expect(row.toggle.left, `${at}: the toggle right of the lights`).toBeGreaterThan(lights.right);
-  } else {
-    // Just right of the lights, in the content's top strip, both above the dock's tabs.
-    expect(row.toggle.left - lights.right, `${at}: the toggle just right of the lights`).toBeGreaterThanOrEqual(4);
-    expect(row.toggle.left - lights.right, `${at}: the toggle just right of the lights`).toBeLessThanOrEqual(16);
-    expect(row.toggle.left, `${at}: the toggle beside the sidebar card`).toBeGreaterThan(row.card.right);
-    if (row.tabs !== null) {
-      expect(row.toggle.bottom, `${at}: the toggle above the dock's tabs`).toBeLessThanOrEqual(row.tabs.top);
-      expect(lights.bottom, `${at}: the lights above the dock's tabs`).toBeLessThanOrEqual(row.tabs.top);
-    }
-  }
+  expect(row.toggle.left - lights.right, `${at}: the toggle 14 px right of the lights`).toBe(TOGGLE_GAP);
+  // Both in the top bar, above the panel (and so above the dock's tabs).
+  expect(lights.bottom, `${at}: the lights above the panel`).toBeLessThanOrEqual(row.panel.top);
+  expect(row.toggle.bottom, `${at}: the toggle above the panel`).toBeLessThanOrEqual(row.panel.top);
+  expect(row.panel.top, `${at}: the panel under the top bar`).toBe(TOP_BAR_HEIGHT);
+  if (row.tabs !== null) expect(row.tabs.top, `${at}: the dock's tabs inside the panel`).toBeGreaterThanOrEqual(row.panel.top);
+  // `sidebarOpen` changes nothing in the bar: the toggle does not move.
+  void sidebarOpen;
 };
 
 /**
  * Page screenshots hold no native window buttons: this paints three outlined rings where the
  * lights were placed (the set position and AppKit's button frame), so a screenshot shows them
- * against the sidebar card's corner. Removed with `clearLightsOverlay`.
+ * against the top bar. Removed with `clearLightsOverlay`.
  */
 export const showLightsOverlay = (page: Page, row: TopRow): Promise<void> =>
   page.evaluate((lights) => {
