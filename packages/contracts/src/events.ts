@@ -26,6 +26,11 @@ export const TurnStarted = Schema.Struct({
   agent: AgentId,
   model: Schema.String,
   permissionMode: PermissionMode,
+  /**
+   * UI v3: the account the turn ran with (the thread's when it started), for the chat's "account
+   * changed" line. Absent on turns written before it existed and on imported ones.
+   */
+  accountId: Schema.optionalKey(Schema.String),
 });
 export const SessionEvent = Schema.Struct({
   type: Schema.Literal("session"),
