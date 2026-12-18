@@ -13,7 +13,8 @@ import { type Run, type RunResult, verifyRelease } from "./verify.js";
 
 /*
  * Release updates (owner decision 2026-12-15): the app's one update path. A packaged app checks the
- * public GitHub Releases shortly after boot and every 6 hours. A newer published release makes the
+ * public GitHub Releases shortly after boot and every 15 minutes (owner 2026-12-19; GitHub's unauthenticated
+ * limit is 60 requests an hour per address). A newer published release makes the
  * rail's update tile active (`releaseUpdate.state` "available"); nothing happens without the
  * owner's "Restart to update" (`install`). Then the updater:
  *
@@ -28,7 +29,7 @@ import { type Run, type RunResult, verifyRelease } from "./verify.js";
  * for it. A version that rolled back is listed in `bad-versions` and never offered again.
  */
 
-export const CHECK_INTERVAL_MS = 6 * 60 * 60_000;
+export const CHECK_INTERVAL_MS = 15 * 60_000;
 const FIRST_CHECK_MS = 60_000;
 const IDLE_POLL_MS = 15_000;
 /** The swap script quits the app well within this; a server still alive after it releases the hold. */
