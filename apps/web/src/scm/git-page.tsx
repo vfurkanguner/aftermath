@@ -13,23 +13,14 @@ import {
   type ScmUndoEntry,
   type ScmWorktree,
 } from "@aftermath/contracts";
-import { type KeyboardEvent, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, lazy, type ReactElement, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "@/board/confirm-dialog";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { Combobox } from "@/components/ui/combobox";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { ListItem } from "@/components/ui/list-item";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { CollapsibleSection } from "@/components/ui/section";
 import { SegmentedControl, SegmentedControlItem, Tabs, TabsList, TabsTrigger } from "@/components/ui/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
@@ -621,13 +612,22 @@ export function GitPage({
             readOnly={readOnly}
             branchOpen={branchesOpen}
             undoLabel={newestOpen?.label ?? null}
-            onBranch={openBranches}
             onFetch={() => void fetchNow()}
             onPull={() => void pull()}
             onPush={() => void push()}
             onUndo={() => newestOpen !== null && void undoEntry(newestOpen.id)}
             fetched={project && boardGit !== null ? fetchedText(boardGit, now) : null}
-            branchMenu={<ScmBranchMenu branches={branches ?? []} busy={busy !== null} onSwitch={requestSwitch} className="border-0 bg-transparent shadow-none" />}
+            branchMenu={(trigger) => (
+              <ScmBranchMenu
+                trigger={trigger}
+                open={branchesOpen}
+                onOpenChange={openBranches}
+                branches={branches ?? []}
+                loading={branches === null}
+                busy={busy !== null}
+                onSwitch={requestSwitch}
+              />
+            )}
           />
         ) : null}
       </header>
@@ -968,50 +968,49 @@ function RepoPicker({
     }
   };
   return (
-    <DropdownMenu>
-      <SplitChip
-        picker={
-          <DropdownMenuTrigger asChild>
+    <SplitChip
+      picker={
+        <Combobox
+          aria-label="Repositories"
+          align="end"
+          contentClassName="w-72"
+          searchPlaceholder="Find a project or card…"
+          emptyText="No repositories match"
+          value={value}
+          onValueChange={pick}
+          trigger={
             <Button type="button" variant="ghost" size="icon-compact" data-testid="scm-target" aria-label="Pick a repository" className="h-7 w-6.5 rounded-md text-s3-muted">
               <Icon name="chevronUpDown" size="sm" />
             </Button>
-          </DropdownMenuTrigger>
-        }
-      >
-        <span data-testid="git-repo" className="flex h-7 min-w-0 items-center gap-1.5 px-2.5 text-ui-sm text-text">
-          <Icon name={target.kind === "project" ? "folder" : "worktree"} size="sm" className="text-s3-muted" />
-          <span className="max-w-40 truncate">{projectName}</span>
-          {cardTitle !== null ? <span className="max-w-40 truncate text-s3-muted">· {cardTitle}</span> : null}
-        </span>
-      </SplitChip>
-      <DropdownMenuContent align="end" className="min-w-56">
-        <DropdownMenuRadioGroup value={value} onValueChange={pick}>
-          {projects.map((p) => (
-            <DropdownMenuRadioItem key={p.id} value={`project:${p.id}`} data-testid="git-repo-item" data-project-id={p.id}>
-              {p.name}
-            </DropdownMenuRadioItem>
-          ))}
-          {targets.length > 0 ? (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel className="text-ui-xs font-normal text-text-muted">Card worktrees</DropdownMenuLabel>
-              {targets.map((t) => (
-                <DropdownMenuRadioItem key={t.cardId} value={`card:${t.cardId}`} data-testid="git-repo-card" data-card-id={t.cardId}>
-                  <span className="min-w-0 truncate">
-                    {t.title}
-                    <span className="text-text-muted">
-                      {" "}
-                      · {t.column}
-                      {t.running ? " · running" : ""}
-                    </span>
-                  </span>
-                </DropdownMenuRadioItem>
-              ))}
-            </>
-          ) : null}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
+          }
+          options={[
+            ...projects.map((p) => ({
+              value: `project:${p.id}`,
+              label: p.name,
+              icon: "folder" as const,
+              group: targets.length > 0 ? "Projects" : undefined,
+              testId: "git-repo-item",
+              data: { "data-project-id": p.id },
+            })),
+            ...targets.map((t) => ({
+              value: `card:${t.cardId}`,
+              label: t.title,
+              icon: "worktree" as const,
+              description: `${t.column}${t.running ? " · running" : ""}`,
+              group: "Card worktrees",
+              testId: "git-repo-card",
+              data: { "data-card-id": t.cardId },
+            })),
+          ]}
+        />
+      }
+    >
+      <span data-testid="git-repo" className="flex h-7 min-w-0 items-center gap-1.5 px-2.5 text-ui-sm text-text">
+        <Icon name={target.kind === "project" ? "folder" : "worktree"} size="sm" className="text-s3-muted" />
+        <span className="max-w-40 truncate">{projectName}</span>
+        {cardTitle !== null ? <span className="max-w-40 truncate text-s3-muted">· {cardTitle}</span> : null}
+      </span>
+    </SplitChip>
   );
 }
 
@@ -1041,7 +1040,6 @@ function HeaderActions({
   readOnly,
   branchOpen,
   undoLabel,
-  onBranch,
   onFetch,
   onPull,
   onPush,
@@ -1056,12 +1054,12 @@ function HeaderActions({
   readonly readOnly: boolean;
   readonly branchOpen: boolean;
   readonly undoLabel: string | null;
-  readonly onBranch: (open: boolean) => void;
   readonly onFetch: () => void;
   readonly onPull: () => void;
   readonly onPush: () => void;
   readonly onUndo: () => void;
-  readonly branchMenu: ReactNode;
+  /** The branch picker around the chip's caret button. */
+  readonly branchMenu: (trigger: ReactElement) => ReactNode;
   /** "fetched 2 min ago" (the Fetch button's tooltip). */
   readonly fetched: string | null;
 }) {
@@ -1075,35 +1073,27 @@ function HeaderActions({
         {headerText(header)}
       </span>
       {project ? (
-        <Popover open={branchOpen} onOpenChange={onBranch}>
-          <SplitChip
-            picker={
-              <PopoverTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-compact"
-                  data-testid="scm-branch-button"
-                  data-state={branchOpen ? "on" : "off"}
-                  aria-label="Switch or create a branch"
-                  aria-expanded={branchOpen}
-                  disabled={busy !== null}
-                  className="h-7 w-6.5 rounded-md text-s3-muted"
-                >
-                  <Icon name="chevronUpDown" size="sm" />
-                </Button>
-              </PopoverTrigger>
-            }
-          >
-            <span className="flex h-7 min-w-0 items-center gap-1.5 px-2.5 text-ui-sm text-text">
-              <Icon name="branch" size="sm" className="text-s3-muted" />
-              <span className="max-w-48 truncate font-mono">{branch}</span>
-            </span>
-          </SplitChip>
-          <PopoverContent align="end" className="w-80 p-0">
-            {branchMenu}
-          </PopoverContent>
-        </Popover>
+        <SplitChip
+          picker={branchMenu(
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-compact"
+              data-testid="scm-branch-button"
+              data-state={branchOpen ? "on" : "off"}
+              aria-label="Switch or create a branch"
+              disabled={busy !== null}
+              className="h-7 w-6.5 rounded-md text-s3-muted"
+            >
+              <Icon name="chevronUpDown" size="sm" />
+            </Button>,
+          )}
+        >
+          <span className="flex h-7 min-w-0 items-center gap-1.5 px-2.5 text-ui-sm text-text">
+            <Icon name="branch" size="sm" className="text-s3-muted" />
+            <span className="max-w-48 truncate font-mono">{branch}</span>
+          </span>
+        </SplitChip>
       ) : (
         <span className="flex h-7 min-w-0 items-center gap-1.5 rounded-md bg-s3-fill px-2.5 text-ui-sm text-text">
           <Icon name="branch" size="sm" className="text-s3-muted" />

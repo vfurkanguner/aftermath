@@ -33,6 +33,7 @@ export const DS_PRIMITIVES = [
   "ds-status",
   "ds-list",
   "ds-context-trigger",
+  "ds-menus",
   "ds-empty",
   "ds-stepper",
   "ds-color",
