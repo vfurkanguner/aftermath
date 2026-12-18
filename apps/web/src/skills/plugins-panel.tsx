@@ -66,11 +66,11 @@ export function PluginsPanel() {
   return (
     <div data-testid="plugins-panel" data-view={view} className="flex h-full min-h-0 flex-col bg-bg">
       <PageHeader icon="plugins" title="Plugins">
-        <SegmentedControl size="sm" aria-label="Which plugins" value={view} onValueChange={(v) => setView(v as View)}>
-          <SegmentedControlItem value="installed" data-testid="plugins-view-installed">
+        <SegmentedControl size="sm" className="h-7.5" aria-label="Which plugins" value={view} onValueChange={(v) => setView(v as View)}>
+          <SegmentedControlItem value="installed" data-testid="plugins-view-installed" className="h-6.5 flex-none px-2.5">
             {list === null ? "Installed" : `Installed · ${installed.length}`}
           </SegmentedControlItem>
-          <SegmentedControlItem value="discover" data-testid="plugins-view-discover">
+          <SegmentedControlItem value="discover" data-testid="plugins-view-discover" className="h-6.5 flex-none px-2.5">
             Discover
           </SegmentedControlItem>
         </SegmentedControl>

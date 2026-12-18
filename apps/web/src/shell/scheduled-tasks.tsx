@@ -412,9 +412,9 @@ function Segmented<T extends string>({
   readonly label: string;
 }) {
   return (
-    <SegmentedControl size="sm" aria-label={label} data-testid={testId} value={value} onValueChange={(v) => onChange(v as T)} className="self-start">
+    <SegmentedControl size="sm" aria-label={label} data-testid={testId} value={value} onValueChange={(v) => onChange(v as T)} className="h-7.5 self-start">
       {options.map((o) => (
-        <SegmentedControlItem key={o.id} value={o.id}>
+        <SegmentedControlItem key={o.id} value={o.id} className="h-6.5 flex-none px-2.5">
           {o.label}
         </SegmentedControlItem>
       ))}

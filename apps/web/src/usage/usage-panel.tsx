@@ -65,10 +65,10 @@ function Segmented<T extends string>({
         const next = options.find((o) => o.value === v);
         if (next !== undefined) onChange(next.value);
       }}
-      className="shrink-0 tabular-nums"
+      className="h-7.5 shrink-0 tabular-nums"
     >
       {options.map((o) => (
-        <SegmentedControlItem key={o.value} value={o.value}>
+        <SegmentedControlItem key={o.value} value={o.value} className="h-6.5 flex-none px-2.5">
           {o.label}
         </SegmentedControlItem>
       ))}
@@ -183,7 +183,7 @@ function Body({
           data-metric={metric}
           role="region"
           aria-label={`Spend, ${RANGE_WORDS[range]}`}
-          className={cn(CARD, "min-w-0 gap-3 @3xl/usage:col-span-5")}
+          className={cn(CARD, "min-w-0 gap-3 @3xl/usage:col-span-5 @3xl/usage:self-start")}
         >
           <div className="flex items-start gap-3">
             <div data-testid="usage-tile" data-range={range} className="flex min-w-0 flex-1 flex-col gap-0.5">

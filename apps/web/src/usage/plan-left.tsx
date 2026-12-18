@@ -38,9 +38,13 @@ export const CODEX_NOT_A_PLAN = "Codex reports plan limits for ChatGPT sign-ins 
 /** Antigravity's allowances come from `agy usage` for a Google sign-in; a key or Vertex AI has none. */
 export const ANTIGRAVITY_NO_DATA_REASON = "Check now reads what `agy usage` reports (Antigravity 1.5.22 or later). Not available with an API key or Vertex AI.";
 export const ANTIGRAVITY_NOT_A_PLAN = "Antigravity reports plan allowances for Google sign-ins only; with an API key or Vertex AI they are not available.";
+/** Muse reports no plan windows at all. */
+export const MUSE_NO_PLAN = "Muse does not report plan limits.";
 /** The empty and no-plan copy of an account's kind. */
 export const planCopy = (kind: AccountKind | undefined): { readonly noData: string; readonly notAPlan: string } =>
-  kind === "codex"
+  kind === "muse"
+    ? { noData: MUSE_NO_PLAN, notAPlan: MUSE_NO_PLAN }
+    : kind === "codex"
     ? { noData: CODEX_NO_DATA_REASON, notAPlan: CODEX_NOT_A_PLAN }
     : kind === "antigravity"
       ? { noData: ANTIGRAVITY_NO_DATA_REASON, notAPlan: ANTIGRAVITY_NOT_A_PLAN }
@@ -237,15 +241,17 @@ function AccountCard({
             >
               {plan ?? agentLabel}
             </span>
+          </div>
+          <div className="flex min-w-0 items-center gap-2">
+            <span data-testid="usage-plan-models" className="min-w-0 truncate text-ui-sm text-s3-muted" title={models.join(", ")}>
+              {models.length === 0 ? agentLabel : `${agentLabel} · ${models.join(", ")}`}
+            </span>
             {current ? (
-              <StatusBadge data-testid="usage-current-badge" tone="info">
+              <StatusBadge data-testid="usage-current-badge" tone="info" className="shrink-0">
                 Current
               </StatusBadge>
             ) : null}
           </div>
-          <span data-testid="usage-plan-models" className="truncate text-ui-sm text-s3-muted" title={models.join(", ")}>
-            {models.length === 0 ? agentLabel : `${agentLabel} · ${models.join(", ")}`}
-          </span>
         </div>
         {canCheck && data ? <CheckNow accountId={view.accountId} state={check} onCheck={run} quiet /> : null}
       </div>

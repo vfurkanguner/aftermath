@@ -78,9 +78,9 @@ export function SkillsPanel() {
   return (
     <div data-testid="skills-panel" className="flex h-full min-h-0 flex-col bg-bg">
       <PageHeader icon="skills" title="Skills">
-        <SegmentedControl size="sm" aria-label="Which skills" value={filter} onValueChange={(v) => setFilter(v as SkillFilter)}>
+        <SegmentedControl size="sm" className="h-7.5" aria-label="Which skills" value={filter} onValueChange={(v) => setFilter(v as SkillFilter)}>
           {SKILL_FILTERS.map((f) => (
-            <SegmentedControlItem key={f.value} value={f.value} data-testid={`skills-filter-${f.value}`}>
+            <SegmentedControlItem key={f.value} value={f.value} data-testid={`skills-filter-${f.value}`} className="h-6.5 flex-none px-2.5">
               {f.label}
             </SegmentedControlItem>
           ))}
