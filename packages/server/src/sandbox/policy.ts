@@ -35,6 +35,14 @@ export const tempWriteDirsFor = (platform: NodeJS.Platform, osTemp: string): Rea
 /** Temp roots every shell command may write. */
 export const TEMP_WRITE_DIRS: ReadonlyArray<string> = tempWriteDirsFor(process.platform, tmpdir());
 
+/**
+ * The temp dir the Claude CLI points a sandboxed Bash command's `TMPDIR` at (measured on a card
+ * run: `TMPDIR=/tmp/claude-501`), by its real path on macOS; null elsewhere (Linux's seccomp
+ * cannot filter unix sockets by path, so no socket dir is offered there).
+ */
+export const cliSandboxTempDirFor = (platform: NodeJS.Platform, uid: number): string | null =>
+  platform === "darwin" ? `/private/tmp/claude-${uid}` : null;
+
 /** The CLI's default config home and its global state file, under the home dir. */
 const CLAUDE_DIR = ".claude";
 const CLAUDE_STATE_FILE = ".claude.json";
@@ -566,7 +574,7 @@ export interface SandboxPolicyInput {
 
 /** Which policy entry failed its turn-time check (R9-3), and why. */
 export interface SandboxPolicyIssue {
-  readonly list: "allowWrite" | "denyWrite" | "denyRead" | "allowRead";
+  readonly list: "allowWrite" | "denyWrite" | "denyRead" | "allowRead" | "allowUnixSockets";
   readonly index: number;
   readonly issue: SandboxPathIssue;
 }
@@ -708,5 +716,52 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
       if (shape !== null) return { ok: false, issue: { list, index, issue: shape } };
     }
   }
-  return { ok: true, policy: { allowWrite, denyWrite, denyRead, allowRead } };
+  const allowUnixSockets = unixSocketDirsFor(process.platform, input.cwd, allowWrite);
+  for (const [index, path] of allowUnixSockets.entries()) {
+    const shape = sandboxPathShapeIssue(path);
+    if (shape !== null) return { ok: false, issue: { list: "allowUnixSockets", index, issue: shape } };
+  }
+  return {
+    ok: true,
+    policy: { allowWrite, denyWrite, denyRead, allowRead, ...(allowUnixSockets.length === 0 ? {} : { allowUnixSockets }) },
+  };
+};
+
+/**
+ * AFT-597: the dirs a sandboxed card command may bind and connect unix sockets under. Without any,
+ * a project's own test tooling could not start: tsx's IPC pipe (`$TMPDIR/tsx-<uid>/<pid>.pipe`)
+ * failed with EPERM, so a Rovenue card reached Review with a test never run.
+ *
+ * Security reasoning (a unix socket is a door to whatever process listens on it, and that process
+ * runs outside the sandbox):
+ * - Only the worktree (`cwd`) and the Claude CLI's own sandbox temp dir, the `TMPDIR` of every
+ *   sandboxed Bash command. A socket there is one a sandboxed command made (or the project's own
+ *   tooling, inside the card's own worktree), so connecting reaches nothing the sandbox did not
+ *   start. The CLI's temp dir is shared by every sandboxed session of this OS user: a card can
+ *   reach another sandboxed run's socket there, which is no more than that run's sandbox.
+ * - Not the temp roots whole: `/private/tmp` holds launchd's ssh-agent socket
+ *   (`com.apple.launchd.*\/Listeners`: signing with the owner's keys) and tmux's server socket
+ *   (`tmux-<uid>/default`: a shell outside the sandbox); the OS temp dir (`/var/folders/…/T`) holds
+ *   other apps' IPC sockets (editors, language servers).
+ * - Never `docker.sock` (`/var/run`, `~/.docker/run`): the Docker daemon starts containers that can
+ *   mount the owner's home, a full way out. Docker work runs in the Test stage instead.
+ * - A symlink planted in an allowed dir does not widen this: XNU checks a unix-socket bind/connect
+ *   on the socket's vnode, so the rule matches the socket's real path. A hardlink cannot be
+ *   planted either: the sandbox refuses `link` from a file outside its write roots (measured on a
+ *   card run: `ln ~/.docker/run/docker.sock $TMPDIR/x` is EPERM).
+ * - Each entry sits inside an `allowWrite` entry (the CLI's dir under `/private/tmp`), so this
+ *   never opens a dir the sandbox could not already write; an entry outside them is left out.
+ * - macOS only: on Linux the sandbox cannot filter sockets by path, so none is offered there.
+ */
+export const unixSocketDirsFor = (
+  platform: NodeJS.Platform,
+  cwd: string,
+  allowWrite: ReadonlyArray<string>,
+  uid: number = userInfo().uid,
+): string[] => {
+  const cliTemp = cliSandboxTempDirFor(platform, uid);
+  if (cliTemp === null) return [];
+  return dedupe([...withRealpaths([cwd]), cliTemp]).filter((dir) =>
+    allowWrite.some((root) => atOrUnder(dir, root) || withRealpaths([root]).some((r) => atOrUnder(dir, r))),
+  );
 };

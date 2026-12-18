@@ -3,7 +3,7 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { physicalPath } from "../fs/physical-path.js";
-import { READ_DENIED_HOME_PATHS, cliProjectFolderName, isRuleFile, sandboxPolicyFor, setComputerUseBundle, setSecretsRoot, tempRootIsRootLike, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
+import { READ_DENIED_HOME_PATHS, cliProjectFolderName, isRuleFile, sandboxPolicyFor, setComputerUseBundle, setSecretsRoot, tempRootIsRootLike, unixSocketDirsFor, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
 
 /**
  * Follow-up A1: an owner extra write path that is, or lies inside, a `.claude` directory or a
@@ -376,4 +376,37 @@ test("computer use (review round 4): a sandboxed command may not read, so not ru
   } finally {
     setComputerUseBundle(null);
   }
+});
+
+/*
+ * AFT-597: a sandboxed card's own test tooling could not open a unix socket (tsx's IPC pipe under
+ * the sandbox's `TMPDIR`: EPERM), so its tests never ran. The policy now names the dirs sockets may
+ * open under: the worktree and the CLI's sandbox temp dir, never a temp root whole (ssh-agent,
+ * tmux) or docker's socket.
+ */
+test.runIf(process.platform === "darwin")("macOS: unix sockets may open under the worktree and the CLI's sandbox temp dir only", () => {
+  const result = policyFor([]);
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(result.policy.allowUnixSockets).toEqual([p("repo/src"), `/private/tmp/claude-${userInfo().uid}`]);
+  // The OS temp dir (`/var/folders/…/T` for the server); inside a card's own sandbox it is the
+  // CLI's dir itself, which is then rightly in the list.
+  const osTemp = physicalPath(tmpdir());
+  const wides = ["/private/tmp", "/var/run", join(home, ".docker/run"), ...(osTemp.startsWith("/private/tmp/claude-") ? [] : [osTemp])];
+  for (const wide of wides) {
+    expect(result.policy.allowUnixSockets).not.toContain(wide);
+  }
+});
+
+test("unixSocketDirsFor: none on Linux (its sandbox cannot filter sockets by path)", () => {
+  expect(unixSocketDirsFor("linux", "/work/repo", ["/work/repo", "/tmp"], 501)).toEqual([]);
+});
+
+test("unixSocketDirsFor: the worktree and the CLI's temp dir, each only inside a write root", () => {
+  expect(unixSocketDirsFor("darwin", "/work/repo", ["/work/repo", "/private/tmp"], 501)).toEqual([
+    "/work/repo",
+    "/private/tmp/claude-501",
+  ]);
+  // No `/private/tmp` write root: the CLI's dir is left out, never opened on its own.
+  expect(unixSocketDirsFor("darwin", "/work/repo", ["/work/repo"], 501)).toEqual(["/work/repo"]);
 });
