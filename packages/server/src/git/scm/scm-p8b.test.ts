@@ -18,9 +18,9 @@ test("parseTrack: ahead, behind, both, gone, none", () => {
 test("parseBranchRefs: local and remote, symrefs dropped, card branches marked, subject kept whole", () => {
   const line = (...f: string[]) => f.join("\0");
   const out = [
-    line("refs/heads/main", "origin/main", "behind 2", "1700000000", "*", "Ana", "", "Merge it"),
-    line("refs/heads/aftermath/lane", "", "", "1700000100", " ", "Claude", "", "Lane drags"),
-    line("refs/heads/feat", "origin/feat", "gone", "1700000200", " ", "Bo", "", "x"),
+    line("refs/heads/main", "origin/main", "behind 2", "1700000000", "*", "Ana", "", "/r/main", "Merge it"),
+    line("refs/heads/aftermath/lane", "", "", "1700000100", " ", "Claude", "", "", "Lane drags"),
+    line("refs/heads/feat", "origin/feat", "gone", "1700000200", " ", "Bo", "", "", "x"),
     line(
       "refs/remotes/origin/HEAD",
       "",
@@ -29,6 +29,7 @@ test("parseBranchRefs: local and remote, symrefs dropped, card branches marked, 
       " ",
       "Ana",
       "refs/remotes/origin/main",
+      "",
       "Merge it",
     ),
     line(
@@ -39,9 +40,10 @@ test("parseBranchRefs: local and remote, symrefs dropped, card branches marked, 
       " ",
       "Claude",
       "",
+      "",
       "Lane drags",
     ),
-    line("refs/tags/v1", "", "", "1", " ", "", "", ""),
+    line("refs/tags/v1", "", "", "1", " ", "", "", "", ""),
     "",
   ].join("\n");
   const refs = parseBranchRefs(out);
@@ -67,7 +69,9 @@ test("parseBranchRefs: local and remote, symrefs dropped, card branches marked, 
     author: "Ana",
     subject: "Merge it",
     committedAt: 1_700_000_000_000,
+    worktreePath: "/r/main",
   });
+  expect(refs[1]?.worktreePath).toBeUndefined();
 });
 
 test("parseDu: kilobytes to bytes; anything else unreadable", () => {

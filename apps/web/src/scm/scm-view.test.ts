@@ -4,6 +4,7 @@ import {
   agoText,
   avatarIndex,
   errorText,
+  fileRowsOf,
   groupsOf,
   headerText,
   initialOf,
@@ -122,4 +123,15 @@ test("UI 2: the history's avatar: one initial and a stable colour", () => {
   expect(avatarIndex("Owner")).toBe(avatarIndex("Owner"));
   expect(avatarIndex("Owner")).toBeGreaterThanOrEqual(1);
   expect(avatarIndex("Owner")).toBeLessThanOrEqual(7);
+});
+
+test("UI v3 Changes: one row per file, ticked when the whole file is staged", () => {
+  const rows = fileRowsOf([e("b.ts", "M", "M"), e("a.ts", "M", "."), e("c.ts", ".", "D"), e("new.md", "?", "?", "untracked"), e("z.ts", "U", "U", "unmerged")]);
+  expect(rows.map((r) => [r.entry.path, r.staged, r.side, r.change, r.groups.join(" ")])).toEqual([
+    ["z.ts", "none", "unstaged", "conflicted", "conflicts"],
+    ["a.ts", "all", "staged", "modified", "staged"],
+    ["b.ts", "some", "unstaged", "modified", "staged changes"],
+    ["c.ts", "none", "unstaged", "deleted", "changes"],
+    ["new.md", "none", "unstaged", "untracked", "untracked"],
+  ]);
 });

@@ -50,22 +50,24 @@ export const linkWorktrees = (
  * Whether `git status --porcelain -z` lists a change (pure). The app's own `.aftermath/` (card
  * worktrees inside an older checkout) is not one, as the Source Control panel never lists it.
  */
-export const hasChanges = (porcelainZ: string): boolean => {
+export const changedCount = (porcelainZ: string): number => {
   const fields = porcelainZ.split("\0");
+  let n = 0;
   for (let i = 0; i < fields.length; i += 1) {
     const record = fields[i]!;
     if (record.length < 4) continue;
     // A rename or copy is followed by its source path.
     if (/[RC]/.test(record.slice(0, 2))) i += 1;
-    if (!isAppPath(record.slice(3))) return true;
+    if (!isAppPath(record.slice(3))) n += 1;
   }
-  return false;
+  return n;
 };
+export const hasChanges = (porcelainZ: string): boolean => changedCount(porcelainZ) > 0;
 
-/** Whether the worktree at `path` has uncommitted changes (tracked or untracked); none when unreadable. */
+/** How many uncommitted changes (tracked or untracked) the worktree at `path` has; none when unreadable. */
 const dirtyAt = (projectId: string, path: string) =>
   scmRead({ projectId, dir: path, isProject: false }, ["status", "--porcelain", "-z", "--untracked-files=normal"]).pipe(
-    Effect.map(hasChanges),
+    Effect.map(changedCount),
     Effect.option,
   );
 
@@ -148,7 +150,7 @@ export const worktreeList = (repo: ScmRepo, rows: ReadonlyArray<WorktreeRow>, op
           ? Effect.succeed(w)
           : Effect.gen(function* () {
               const d = yield* dirtyAt(repo.projectId, w.path);
-              const withDirty: ScmWorktree = Option.isSome(d) ? { ...w, dirty: d.value } : w;
+              const withDirty: ScmWorktree = Option.isSome(d) ? { ...w, dirty: d.value > 0, changed: d.value } : w;
               if (w.isMain) return withDirty;
               const used = yield* lastUsedAt(repo.projectId, w.path);
               const withUsed: ScmWorktree = Option.isSome(used) ? { ...withDirty, lastUsedAt: used.value } : withDirty;

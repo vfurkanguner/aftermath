@@ -15,7 +15,6 @@ import {
 } from "@aftermath/contracts";
 import { type KeyboardEvent, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "@/board/confirm-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -46,23 +45,23 @@ import { cn } from "@/lib/utils";
 import type { DiffStyle } from "@/review/file-diff";
 import { GitBranches } from "./git-branches";
 import { GitEmptyArt } from "./git-empty";
-import { ChangeBadge, FileIcon, FilePath } from "./git-file";
+import { FileIcon, FilePath } from "./git-file";
 import { GitIssues } from "./git-issues";
 import { GitPullRequests } from "./git-pull-requests";
-import { commitLabel } from "./git-view";
-import { changeOfDiffStatus } from "./git-status";
+import { joinMessage, messageParts } from "./git-view";
 import { GitWorktrees } from "./git-worktrees";
 import { PrCard } from "./pr-card";
 import { ScmBranchMenu } from "./scm-branch-menu";
 import { ScmDiffView, type SelectionAction } from "./scm-diff-view";
-import { ScmGroupSection } from "./scm-file-row";
+import { ScmChangeList } from "./scm-change-list";
 import { ScmHistory } from "./scm-history";
 import { conflictCardText, landDraft } from "./scm-part2-view";
 import { onScmReveal, type ScmReveal, takeScmReveal } from "./scm-reveal";
 import { ScmSyncLine } from "./scm-sync-line";
 import { SCM_KEYS, scmKeyAction } from "./scm-keys";
 import { diffOfSelected, type ScmSelected } from "./selected-diff";
-import { agoText, cleanText, discardConfirmText, errorText, groupsOf, headerText, pushLabel, stagedCount, switchConfirmText } from "./scm-view";
+import { agoText, cleanText, type ScmFileRow, discardConfirmText, errorText, fileRowsOf, groupsOf, headerText, pushLabel, stagedCount, switchConfirmText } from "./scm-view";
+import { fetchedText } from "@/board/git-line";
 
 /*
  * UI v3 Git page (GitSlack.dc.html), one project's git in tabs: Changes · History · Branches ·
@@ -86,13 +85,13 @@ type Notice = { readonly kind: "ok" | "error"; readonly text: string };
 
 /** The page's tabs; `pr` keeps the Source Control panel's id for its PR view (`scm-tab-pr`). */
 export type GitTab = "changes" | "history" | "branches" | "worktrees" | "pr" | "issues";
-export const GIT_TABS: ReadonlyArray<{ readonly value: GitTab; readonly label: string }> = [
-  { value: "changes", label: "Changes" },
-  { value: "history", label: "History" },
-  { value: "branches", label: "Branches" },
-  { value: "worktrees", label: "Worktrees" },
-  { value: "pr", label: "Pull requests" },
-  { value: "issues", label: "Issues" },
+export const GIT_TABS: ReadonlyArray<{ readonly value: GitTab; readonly label: string; readonly icon: IconName }> = [
+  { value: "changes", label: "Changes", icon: "diff" },
+  { value: "history", label: "History", icon: "history" },
+  { value: "branches", label: "Branches", icon: "branch" },
+  { value: "worktrees", label: "Worktrees", icon: "worktrees" },
+  { value: "pr", label: "Pull requests", icon: "pullRequest" },
+  { value: "issues", label: "Issues", icon: "issue" },
 ];
 
 const targetValue = (t: ScmTarget): string => (t.kind === "project" ? "project" : `card:${t.cardId}`);
@@ -138,6 +137,7 @@ export function GitPage({
   const [branches, setBranches] = useState<ReadonlyArray<ScmBranch> | null>(null);
   const [worktrees, setWorktrees] = useState<ReadonlyArray<ScmWorktree> | null>(null);
   const [worktreeError, setWorktreeError] = useState<string | null>(null);
+  const [branchCount, setBranchCount] = useState<number | null>(null);
   const [prCount, setPrCount] = useState<number | null>(null);
   const [issueCount, setIssueCount] = useState<number | null>(null);
   const [switching, setSwitching] = useState<{ branch: string; create: boolean } | null>(null);
@@ -253,6 +253,10 @@ export function GitPage({
     let alive = true;
     void loadBranches();
     void loadWorktrees(false);
+    // The tab counts the local branches the tab lists (card branches included).
+    void call((c) => c.ScmBranchDetails({ projectId })).then((r) => {
+      if (alive && r.ok) setBranchCount(r.value.branches.filter((b) => !b.remote).length);
+    });
     void call((c) => c.ScmPrList({ state: "open", projectId, author: "anyone" })).then((r) => {
       if (alive && r.ok && r.value.unavailable.length === 0) setPrCount(r.value.items.length);
     });
@@ -269,8 +273,10 @@ export function GitPage({
     if (tab === "worktrees") void loadWorktrees(true);
   }, [tab, visible, loadBranches, loadWorktrees]);
 
+  const onBranchCounts = useCallback((c: { readonly local: number }) => setBranchCount(c.local), []);
   const ok = status?.state === "ok" ? status : null;
   const groups = useMemo(() => (ok === null ? [] : groupsOf(ok.entries)), [ok]);
+  const fileRows = useMemo(() => (ok === null ? [] : fileRowsOf(ok.entries)), [ok]);
 
   // A reveal asked before this page mounted, and every one asked while it is.
   useEffect(() => {
@@ -354,9 +360,9 @@ export function GitPage({
       setSelected({ path: moved.entry.path, side: moved.side });
       return;
     }
-    const first = groups.filter((g) => g.id !== "conflicts").flatMap((g) => g.rows)[0];
+    const first = fileRows.find((r) => r.change !== "conflicted");
     setSelected(first === undefined ? null : { path: first.entry.path, side: first.side });
-  }, [groups, selected, selectedStillListed, reveal, conflictSides]);
+  }, [groups, fileRows, selected, selectedStillListed, reveal, conflictSides]);
 
   /** Runs one write, then refreshes; a refusal shows as the server said it. */
   const act = useCallback(
@@ -519,8 +525,8 @@ export function GitPage({
     void doSwitch(branch, create);
   };
 
-  const onMessageKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !readOnly && staged > 0 && message.trim() !== "") {
+  const onMessageKey = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !readOnly && staged > 0 && messageParts(message).summary.trim() !== "") {
       e.preventDefault();
       void commit();
     }
@@ -539,8 +545,8 @@ export function GitPage({
     if (action === "push" && !readOnly && ok.header.branch !== null && ok.header.oid !== null) void push();
   };
 
-  const selectRow = (row: (typeof groups)[number]["rows"][number]) => {
-    if (row.group === "conflicts") {
+  const selectRow = (row: ScmFileRow) => {
+    if (row.change === "conflicted") {
       void openConflict(row.entry.path);
       return;
     }
@@ -553,13 +559,14 @@ export function GitPage({
     setTarget((cur) => (targetValue(cur) === targetValue(t) ? cur : t));
     setTab("changes");
   };
+  const selectedRow = selected === null ? undefined : fileRows.find((r) => r.entry.path === selected.path);
   const cardTarget = target.kind === "card" ? targets.find((t) => t.cardId === target.cardId) : undefined;
   const clean = ok !== null && groups.length === 0 && (conflicts === null || conflicts.files.length === 0);
 
   const counts: Readonly<Record<GitTab, number | null>> = {
     changes: ok === null ? null : ok.entries.length,
     history: null,
-    branches: branches?.length ?? null,
+    branches: branchCount,
     worktrees: worktrees?.length ?? null,
     pr: prCount,
     issues: issueCount,
@@ -619,6 +626,7 @@ export function GitPage({
             onPull={() => void pull()}
             onPush={() => void push()}
             onUndo={() => newestOpen !== null && void undoEntry(newestOpen.id)}
+            fetched={project && boardGit !== null ? fetchedText(boardGit, now) : null}
             branchMenu={<ScmBranchMenu branches={branches ?? []} busy={busy !== null} onSwitch={requestSwitch} className="border-0 bg-transparent shadow-none" />}
           />
         ) : null}
@@ -632,6 +640,7 @@ export function GitPage({
                 // No TabsContent: each tab's body renders below on its own, so no aria-controls
                 // naming a panel that is not in the DOM (axe aria-valid-attr-value).
                 <TabsTrigger key={t.value} value={t.value} variant="underline" aria-controls={undefined} data-testid={`scm-tab-${t.value}`}>
+                  <Icon name={t.icon} size="md" data-tab-icon={t.icon} />
                   {t.label}
                   {counts[t.value] !== null && counts[t.value] !== 0 ? <span className="text-ui-sm font-normal text-s3-muted tabular-nums">{counts[t.value]}</span> : null}
                 </TabsTrigger>
@@ -697,6 +706,7 @@ export function GitPage({
           onSwitch={requestSwitch}
           onPull={() => void pull()}
           onPush={() => void push()}
+          onCounts={onBranchCounts}
         />
       ) : null}
       {ok !== null && tab === "worktrees" ? (
@@ -762,26 +772,17 @@ export function GitPage({
                 {conflicts !== null && conflicts.files.length > 0 ? (
                   <ConflictBanner conflicts={conflicts} busy={busy !== null} onResolve={(p) => void openConflict(p)} onAskAgent={askAgent} />
                 ) : null}
-                <div className="flex h-7 shrink-0 items-center gap-2.5 px-2">
-                  <span className="text-ui-base font-semibold">
-                    {ok.entries.length} changed {ok.entries.length === 1 ? "file" : "files"}
-                  </span>
-                  {staged > 0 ? <span className="text-ui-sm text-s3-muted">{staged} staged</span> : null}
-                </div>
-                <div className="flex flex-col gap-3 @2xl:min-h-0 @2xl:flex-1 @2xl:overflow-auto">
-                  {ok.truncated ? <p className="px-2 text-ui-sm text-status-warning">Too many changes: only the first ones are listed.</p> : null}
-                  {groups.map((g) => (
-                    <ScmGroupSection
-                      key={g.id}
-                      group={g}
-                      readOnly={readOnly}
-                      selected={selected}
-                      onSelect={selectRow}
-                      onStage={(paths) => void stage(paths)}
-                      onUnstage={(paths) => void unstage(paths)}
-                      onDiscard={(paths) => setDiscarding(paths)}
-                    />
-                  ))}
+                {ok.truncated ? <p className="px-2 text-ui-sm text-status-warning">Too many changes: only the first ones are listed.</p> : null}
+                <div className="flex flex-col gap-3 @2xl:min-h-0 @2xl:flex-1">
+                  <ScmChangeList
+                    rows={fileRows}
+                    readOnly={readOnly}
+                    selected={selected}
+                    onSelect={selectRow}
+                    onStage={(paths) => void stage(paths)}
+                    onUnstage={(paths) => void unstage(paths)}
+                    onDiscard={(paths) => setDiscarding(paths)}
+                  />
                   {recent}
                 </div>
                 <CommitBox
@@ -825,7 +826,6 @@ export function GitPage({
                   className="@container/diff flex min-w-0 flex-col overflow-hidden rounded-card bg-surface shadow-hairline @2xl:min-h-0 @2xl:flex-1"
                 >
                   <div className="flex h-10 shrink-0 items-center gap-2.5 border-b border-sidebar-line pr-2.5 pl-3.5 text-ui-sm">
-                    <FileIcon path={diff.file.path} size="sm" />
                     <span className="min-w-0 flex-1 truncate font-mono text-text" title={diff.file.path}>
                       {diff.file.path}
                     </span>
@@ -834,12 +834,22 @@ export function GitPage({
                         +{diff.file.additions} −{diff.file.deletions ?? 0}
                       </span>
                     ) : null}
-                    <span data-testid="scm-diff-side" className="flex shrink-0 items-center gap-1.5 text-s3-muted">
-                      <Icon name={selected.side === "staged" ? "check" : "fileEdit"} size="sm" />
-                      {/* A narrow diff: the icon alone (the word stays for screen readers), so the row never clips. */}
-                      <span className="sr-only @md/diff:not-sr-only">{selected.side === "staged" ? "Staged" : "Working tree"}</span>
+                    {/* Which side shows: said for screen readers; a file staged in part switches between its two halves. */}
+                    <span data-testid="scm-diff-side" className="sr-only">
+                      {selected.side === "staged" ? "Staged" : "Working tree"}
                     </span>
-                    <ChangeBadge change={changeOfDiffStatus(diff.file.status)} />
+                    {selectedRow?.staged === "some" ? (
+                      <SegmentedControl
+                        size="sm"
+                        aria-label="Which changes"
+                        data-testid="scm-diff-sides"
+                        value={selected.side}
+                        onValueChange={(v) => setSelected({ path: selected.path, side: v as Selected["side"] })}
+                      >
+                        <SegmentedControlItem value="unstaged">Not staged</SegmentedControlItem>
+                        <SegmentedControlItem value="staged">Staged</SegmentedControlItem>
+                      </SegmentedControl>
+                    ) : null}
                     <SegmentedControl size="sm" aria-label="Diff layout" value={diffStyle} onValueChange={(v) => setDiffStyle(v as DiffStyle)}>
                       <SegmentedControlItem value="unified">Unified</SegmentedControlItem>
                       <SegmentedControlItem value="split">Split</SegmentedControlItem>
@@ -1037,6 +1047,7 @@ function HeaderActions({
   onPush,
   onUndo,
   branchMenu,
+  fetched,
 }: {
   readonly header: ScmBranchHeader;
   /** The project checkout (branches, fetch, pull and push are its own; a card worktree only commits). */
@@ -1051,6 +1062,8 @@ function HeaderActions({
   readonly onPush: () => void;
   readonly onUndo: () => void;
   readonly branchMenu: ReactNode;
+  /** "fetched 2 min ago" (the Fetch button's tooltip). */
+  readonly fetched: string | null;
 }) {
   const branch = header.branch ?? (header.oid === null ? "detached" : `detached ${header.oid.slice(0, 7)}`);
   const unpublished = header.branch !== null && header.oid !== null && (header.upstream === null || header.upstreamGone);
@@ -1110,9 +1123,9 @@ function HeaderActions({
               {icon("pull", busy === "pull")}
               Pull
               {header.behind > 0 && !unpublished ? (
-                <Badge data-testid="scm-behind" hue="amber" aria-label={`${header.behind} to pull`} className="h-4.5 px-1.25 text-ui-xs tabular-nums transition-none">
+                <span data-testid="scm-behind" aria-label={`${header.behind} to pull`} className="tabular-nums">
                   {header.behind}
-                </Badge>
+                </span>
               ) : null}
             </Button>
           </Tip>
@@ -1129,20 +1142,21 @@ function HeaderActions({
               {icon(publish ? "publish" : "push", busy === "push")}
               {publish ? "Publish" : "Push"}
               {header.ahead > 0 && !unpublished ? (
-                <Badge data-testid="scm-ahead" hue="blue" aria-label={`${header.ahead} to push`} className="h-4.5 px-1.25 text-ui-xs tabular-nums transition-none">
+                <span data-testid="scm-ahead" aria-label={`${header.ahead} to push`} className="tabular-nums">
                   {header.ahead}
-                </Badge>
+                </span>
               ) : null}
             </Button>
           </Tip>
-          <Tip label="Fetch" keys={SCM_KEYS.fetch}>
+          <Tip label={fetched === null ? "Fetch" : `Fetch · ${fetched}`} keys={SCM_KEYS.fetch}>
             <Button type="button" variant="quiet" size="icon-compact" data-testid="scm-fetch" data-busy={busy === "fetch" || undefined} aria-label="Fetch" disabled={busy !== null} onClick={onFetch}>
-              {busy === "fetch" ? <Spinner /> : <Icon name="refresh" />}
+              {busy === "fetch" ? <Spinner /> : <Icon name="refresh" className="text-s3-muted" />}
             </Button>
           </Tip>
         </>
       ) : null}
-      <Tip label={undoLabel === null ? "Nothing to undo" : `Undo: ${undoLabel}`}>
+      {undoLabel === null ? null : (
+      <Tip label={`Undo: ${undoLabel}`}>
         <Button
           type="button"
           variant="quiet"
@@ -1153,14 +1167,18 @@ function HeaderActions({
           disabled={readOnly || undoLabel === null}
           onClick={onUndo}
         >
-          {busy === "undo" ? <Spinner /> : <Icon name="discard" />}
+          {busy === "undo" ? <Spinner /> : <Icon name="discard" className="text-s3-muted" />}
         </Button>
       </Tip>
+      )}
     </>
   );
 }
 
-/** The commit box under the files: the message, ✨ Draft, and "Commit 3 files to main". */
+/**
+ * The commit box under the files (GitSlack.dc.html): the summary line in weight, the description
+ * muted under it, ✨ Draft at the summary's end, and "Commit 3 files to `main`".
+ */
 function CommitBox({
   message,
   staged,
@@ -1184,40 +1202,83 @@ function CommitBox({
   readonly busy: string | null;
   readonly drafting: boolean;
   readonly onMessage: (m: string) => void;
-  readonly onKey: (e: KeyboardEvent<HTMLTextAreaElement>) => void;
+  readonly onKey: (e: KeyboardEvent<HTMLElement>) => void;
   readonly onDraft: () => void;
   readonly onCommit: () => void;
 }) {
+  const { summary, body } = messageParts(message);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const files = staged === 0 ? "Commit" : `Commit ${staged} ${staged === 1 ? "file" : "files"}`;
   return (
     <div data-testid="scm-commit-card" className="flex shrink-0 flex-col gap-2 rounded-xl bg-surface p-3 shadow-hairline">
-      <Textarea
-        data-testid="scm-message"
-        aria-label="Commit message"
-        placeholder={staged > 0 ? `Message for ${staged} staged file${staged === 1 ? "" : "s"}` : "Message"}
-        value={message}
-        disabled={blocked}
-        onChange={(e) => onMessage(e.target.value)}
-        onKeyDown={onKey}
-        rows={3}
-        className="max-h-48 min-h-18 resize-none bg-bg text-ui-base"
-      />
       <div className="flex items-center gap-2">
+        <input
+          data-testid="scm-message"
+          aria-label="Commit summary"
+          placeholder={staged > 0 ? `Summary of ${staged} staged file${staged === 1 ? "" : "s"}` : "Summary"}
+          value={summary}
+          disabled={blocked}
+          onChange={(e) => onMessage(joinMessage(e.target.value.replace(/\n/g, " "), body))}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              bodyRef.current?.focus();
+              return;
+            }
+            onKey(e);
+          }}
+          className="h-6 min-w-0 flex-1 bg-transparent text-ui-md font-semibold text-text outline-none placeholder:font-normal placeholder:text-s3-muted"
+        />
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button type="button" variant="quiet" size="compact" data-testid="scm-draft" disabled={blocked || staged === 0 || drafting || busy !== null} onClick={onDraft}>
+            <Button
+              type="button"
+              variant="quiet"
+              size="icon-xs"
+              data-testid="scm-draft"
+              aria-label={drafting ? "Drafting…" : "Draft a message"}
+              disabled={blocked || staged === 0 || drafting || busy !== null}
+              onClick={onDraft}
+              className="size-6 text-s3-muted"
+            >
               {drafting ? <Spinner className="size-icon-sm" /> : <Icon name="ai" size="sm" />}
-              {drafting ? "Drafting…" : "Draft"}
             </Button>
           </TooltipTrigger>
           <TooltipContent>{staged === 0 ? "Stage some changes first" : "Draft a message from the staged changes"}</TooltipContent>
         </Tooltip>
-        {hooksOff ? <span className="min-w-0 truncate text-ui-sm text-s3-muted">Git hooks don't run in card worktrees.</span> : null}
       </div>
+      <Textarea
+        ref={bodyRef}
+        data-testid="scm-message-body"
+        aria-label="Commit description"
+        placeholder="Description"
+        value={body}
+        disabled={blocked}
+        onChange={(e) => onMessage(joinMessage(summary, e.target.value))}
+        onKeyDown={onKey}
+        rows={3}
+        className="max-h-40 min-h-14 resize-none border-0 bg-transparent p-0 text-ui-sm leading-relaxed text-s3-muted shadow-none focus-visible:ring-0 dark:bg-transparent"
+      />
+      {hooksOff ? <span className="text-ui-sm text-s3-muted">Git hooks don't run in card worktrees.</span> : null}
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button type="button" data-testid="scm-commit" className="h-8.5 w-full" disabled={readOnly || staged === 0 || message.trim() === ""} onClick={onCommit}>
-            {busy === "commit" ? <Spinner className="size-icon-sm" /> : <Icon name="commit" size="sm" />}
-            <span className="min-w-0 truncate">{busy === "commit" ? "Committing…" : commitLabel(staged, branch)}</span>
+          <Button type="button" data-testid="scm-commit" className="h-8.5 w-full rounded-lg text-ui-sm font-semibold" disabled={readOnly || staged === 0 || summary.trim() === ""} onClick={onCommit}>
+            {busy === "commit" ? <Spinner className="size-icon-sm" /> : null}
+            <span className="min-w-0 truncate">
+              {busy === "commit" ? (
+                "Committing…"
+              ) : (
+                <>
+                  {files}
+                  {branch === null ? null : (
+                    <>
+                      {" to "}
+                      <span className="font-mono font-medium">{branch}</span>
+                    </>
+                  )}
+                </>
+              )}
+            </span>
           </Button>
         </TooltipTrigger>
         <TooltipContent className="flex items-center gap-2">

@@ -164,7 +164,28 @@ export const parseChecks = (text: string): ScmPrCheck[] => {
 };
 
 export const PR_LIST_FIELDS =
-  "number,url,title,state,isDraft,reviewDecision,mergeable,headRefName,baseRefName,additions,deletions,updatedAt,createdAt,statusCheckRollup,author";
+  "number,url,title,state,isDraft,reviewDecision,mergeable,headRefName,baseRefName,additions,deletions,updatedAt,createdAt,statusCheckRollup,author,comments,reviewRequests,latestReviews";
+/**
+ * Git page: gh's `comments` is every comment in full and `latestReviews` every review's body; only
+ * the comment count and the reviewers' logins are kept (and read).
+ */
+export const PR_LIST_JQ =
+  'map(.comments |= (if type == "array" then length else . end) | .latestReviews |= (if type == "array" then map({author: {login: (.author.login // "")}}) else . end))';
+
+/** A comment count: a number, or a list of comments (pure); absent when gh gives neither. */
+const commentCount = (v: unknown): number | undefined =>
+  Array.isArray(v) ? v.length : typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : undefined;
+
+/** Who was asked for a review and who reviewed (pure): logins in order, once each; teams by name. */
+const reviewersOf = (requests: unknown, reviews: unknown): string[] => {
+  const out: string[] = [];
+  const add = (l: string) => {
+    if (l !== "" && !out.includes(l)) out.push(l);
+  };
+  if (Array.isArray(reviews)) for (const r of reviews as Array<Record<string, unknown> | null>) add(str((r?.author as Record<string, unknown> | null | undefined)?.login));
+  if (Array.isArray(requests)) for (const r of requests as Array<Record<string, unknown> | null>) add(str(r?.login) || str(r?.name) || str(r?.slug));
+  return out;
+};
 
 const count = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0);
 
@@ -198,7 +219,11 @@ export const parsePrList = (
   if (!Array.isArray(j)) return [];
   return (j as Array<Record<string, unknown>>).map((p) => {
     const head = str(p.headRefName);
+    const comments = commentCount(p.comments);
+    const reviewers = p.reviewRequests === undefined && p.latestReviews === undefined ? undefined : reviewersOf(p.reviewRequests, p.latestReviews);
     return {
+      ...(comments === undefined ? {} : { comments }),
+      ...(reviewers === undefined ? {} : { reviewers }),
       projectId: project.id,
       projectName: project.name,
       number: count(p.number),
@@ -224,10 +249,6 @@ export const parsePrList = (
 export const ISSUE_LIST_FIELDS = "number,url,title,state,author,assignees,labels,updatedAt,createdAt,comments";
 /** P8b: gh's `comments` is every comment in full; only their count is kept (and read). */
 export const ISSUE_LIST_JQ = "map(.comments |= (if type == \"array\" then length else . end))";
-
-/** A comment count: a number, or a list of comments (pure); absent when gh gives neither. */
-const commentCount = (v: unknown): number | undefined =>
-  Array.isArray(v) ? v.length : typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : undefined;
 
 const logins = (v: unknown): string[] =>
   Array.isArray(v) ? v.map((x) => str((x as Record<string, unknown> | null)?.login)).filter((l) => l !== "") : [];

@@ -1,13 +1,18 @@
-import type { ScmBranchHeader, ScmIssueListItem, ScmPrListItem } from "@aftermath/contracts";
+import type { ScmBranchDetail, ScmBranchHeader, ScmIssueListItem, ScmPrListItem } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
 import { CHANGE_LOOK, FILE_CHANGES } from "./git-status";
 import {
   aheadBehindText,
+  branchOrder,
+  branchTrack,
   commitLabel,
   diskSize,
   gitProjectOf,
   idleDays,
   idleWorktrees,
+  isBaseBranch,
+  joinMessage,
+  messageParts,
   inPrScope,
   labelsOf,
   matchesCommit,
@@ -45,6 +50,16 @@ test("the commit button names the files and the branch", () => {
   expect(commitLabel(1, "main")).toBe("Commit 1 file to main");
   expect(commitLabel(6, "lane-drag-filter")).toBe("Commit 6 files to lane-drag-filter");
   expect(commitLabel(2, null)).toBe("Commit 2 files");
+});
+
+test("the commit box splits a message into its summary and description, and joins them back", () => {
+  expect(messageParts("Fix lanes")).toEqual({ summary: "Fix lanes", body: "" });
+  expect(messageParts("Fix lanes\n\nKeep the filter.\nCo-authored-by: A <a@b>")).toEqual({ summary: "Fix lanes", body: "Keep the filter.\nCo-authored-by: A <a@b>" });
+  expect(joinMessage("Fix lanes", "")).toBe("Fix lanes");
+  expect(joinMessage("Fix lanes", "Keep the filter.")).toBe("Fix lanes\n\nKeep the filter.");
+  const m = "Fix lanes\n\nKeep the filter.";
+  const p = messageParts(m);
+  expect(joinMessage(p.summary, p.body)).toBe(m);
 });
 
 test("every change has its own icon on the badge, not a letter", () => {
@@ -106,6 +121,8 @@ test("a worktree under the main checkout is shown relative to it", () => {
   expect(worktreeLabel("/r/app", "/r/app")).toBe("/r/app");
   expect(worktreeLabel("/r/app/.claude/worktrees/x", "/r/app")).toBe(".claude/worktrees/x");
   expect(worktreeLabel("/elsewhere/x", "/r/app")).toBe("/elsewhere/x");
+  expect(worktreeLabel("/Users/ana/Development/app", "/Users/ana/Development/app")).toBe("~/Development/app");
+  expect(worktreeLabel("/home/ana/wt", "/r/app")).toBe("~/wt");
   expect(worktreeLabel("/r/application", "/r/app")).toBe("/r/application");
 });
 
@@ -125,6 +142,32 @@ test("P8b: disk sizes, ahead/behind, idle days", () => {
   expect(aheadBehindText(null, 2)).toBeNull();
   expect(idleDays(0, 2.5 * 86_400_000)).toBe(2);
   expect(idleDays(10, 0)).toBe(0);
+});
+
+test("P8b Branches: the base first, then the current one; one ahead/behind, the upstream's before the base's", () => {
+  const b = (name: string, over: Partial<ScmBranchDetail> = {}): ScmBranchDetail => ({
+    name,
+    remote: false,
+    current: false,
+    upstream: null,
+    upstreamGone: false,
+    ahead: null,
+    behind: null,
+    aheadBase: null,
+    behindBase: null,
+    author: "",
+    subject: "",
+    committedAt: 0,
+    card: false,
+    ...over,
+  });
+  const list = [b("old", { committedAt: 1 }), b("new", { committedAt: 3 }), b("cur", { current: true }), b("main"), b("origin/main", { remote: true })];
+  expect(branchOrder(list, "origin/main").map((x) => x.name)).toEqual(["main", "origin/main", "cur", "new", "old"]);
+  expect(isBaseBranch(b("main"), "main")).toBe(true);
+  expect(isBaseBranch(b("origin/main", { remote: true }), "main")).toBe(false);
+  expect(branchTrack(b("x", { upstream: "origin/x", ahead: 1, behind: 0, aheadBase: 2, behindBase: 0 }))).toEqual({ text: "1↑ 0↓", against: "upstream" });
+  expect(branchTrack(b("x", { aheadBase: 5, behindBase: 2 }))).toEqual({ text: "5↑ 2↓", against: "base" });
+  expect(branchTrack(b("main"))).toBeNull();
 });
 
 test("P8b: a branch's PR, an open one over a merged one; a remote branch by its name on the remote", () => {

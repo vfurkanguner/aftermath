@@ -700,8 +700,8 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       }
     },
   },
-  // UI v2 Pull requests: Refresh beside the tabs, Filter and Sort on the summary row (design sync
-  // 2026-12-14), in every theme: the default theme ("pull-requests") at every viewport, the others at
+  // UI v2 Pull requests, UI v3 Git page: Filter (the sort in its menu) beside the state tabs, in
+  // every theme: the default theme ("pull-requests") at every viewport, the others at
   // the default one. The theme in force before is put back on leave, and nothing stays open or
   // focused for the next screen (usage opens with ⌘U).
   ...DS_THEMES.map(
@@ -720,9 +720,7 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
         if ((await prTab.getAttribute("data-state")) !== "active") await prTab.click();
         const screen = page.getByTestId("pull-requests");
         await expect(screen).toBeVisible({ timeout: UI_MS });
-        await expect(screen.getByTestId("pull-requests-refresh")).toBeVisible({ timeout: UI_MS });
         await expect(screen.getByTestId("pull-requests-filter")).toBeVisible({ timeout: UI_MS });
-        await expect(screen.getByTestId("pull-requests-sort")).toBeVisible({ timeout: UI_MS });
       },
       leave: async ({ page }) => {
         await resetScreen(page);

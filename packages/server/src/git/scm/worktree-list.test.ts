@@ -2,7 +2,7 @@ import { expect, test } from "vite-plus/test";
 import type { WorktreeRow } from "../../db/worktrees.js";
 import { parseIssueList } from "../gh.js";
 import { parseWorktreeList } from "../worktree.js";
-import { hasChanges, linkWorktrees } from "./worktree-list.js";
+import { changedCount, hasChanges, linkWorktrees } from "./worktree-list.js";
 
 /** UI v3 Issues and Worktrees: the pure parts. */
 
@@ -48,6 +48,7 @@ test("hasChanges: any entry but the app's own .aftermath/; a rename's source pat
   expect(hasChanges("?? .aftermath/\0 M a.txt\0")).toBe(true);
   expect(hasChanges("R  .aftermath/x\0a.txt\0")).toBe(false);
   expect(hasChanges("R  b.txt\0.aftermath/x\0")).toBe(true);
+  expect(changedCount(" M a.txt\0?? b.txt\0?? .aftermath/\0R  c.txt\0d.txt\0")).toBe(3);
 });
 
 test("parseWorktreeList reads HEAD, detached and bare", () => {

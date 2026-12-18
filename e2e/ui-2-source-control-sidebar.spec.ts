@@ -102,7 +102,7 @@ test("ui2-sidebar-git-line-opens-source-control-and-follows-it", async () => {
   const panel = await openScmFromSidebar(page, e.projectId, UI_MS);
   await expect(page.locator(`[data-testid="dock-tab"][data-kind="scm"][data-project-id="${e.projectId}"]`)).toBeVisible();
   for (const view of ["changes", "history", "pr"]) await expect(panel.getByTestId(`scm-tab-${view}`)).toBeVisible();
-  const row = panel.locator('[data-testid="scm-row"][data-group="untracked"][data-path="notes.md"]');
+  const row = panel.locator('[data-testid="scm-row"][data-group~="untracked"][data-path="notes.md"]');
   await expect(row).toBeVisible({ timeout: UI_MS });
   // UI v3: the change's mark is an icon; its kind is on the badge.
   await expect(row.getByTestId("scm-row-status")).toHaveAttribute("data-change", "untracked");
@@ -110,7 +110,7 @@ test("ui2-sidebar-git-line-opens-source-control-and-follows-it", async () => {
 
   // Stage and commit in the panel: the sidebar says ↑1 at once (no poll to wait for).
   await row.getByTestId("scm-row-stage").click();
-  await expect(panel.locator('[data-testid="scm-row"][data-group="staged"][data-path="notes.md"]')).toBeVisible({ timeout: UI_MS });
+  await expect(panel.locator('[data-testid="scm-row"][data-group~="staged"][data-path="notes.md"]')).toBeVisible({ timeout: UI_MS });
   await panel.getByTestId("scm-message").fill("Add notes");
   await panel.getByTestId("scm-message").press("Meta+Enter");
   await expect(panel.getByTestId("scm-notice")).toContainText("Committed", { timeout: UI_MS });

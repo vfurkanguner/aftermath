@@ -57,6 +57,38 @@ export const rowChange = (row: ScmRow): FileChange => {
   return changeOfLetter(row.letter);
 };
 
+/**
+ * UI v3 Changes (GitSlack.dc.html): one row per file, its box ticked when the whole file is staged
+ * (`some`: staged, then edited again). `groups` names every group the file is in, `side` the diff
+ * the row opens (the working tree while it has unstaged changes, else the staged one).
+ */
+export type ScmFileRow = {
+  readonly entry: ScmEntry;
+  readonly groups: ReadonlyArray<GroupId>;
+  readonly change: FileChange;
+  readonly staged: "all" | "some" | "none";
+  readonly side: "staged" | "unstaged";
+};
+
+/** Every changed file once, sorted by path (conflicts first: they need the owner before a commit). */
+export const fileRowsOf = (entries: ReadonlyArray<ScmEntry>): ReadonlyArray<ScmFileRow> =>
+  entries
+    .map((entry): ScmFileRow => {
+      if (entry.kind === "unmerged") return { entry, groups: ["conflicts"], change: "conflicted", staged: "none", side: "unstaged" };
+      if (entry.kind === "untracked") return { entry, groups: ["untracked"], change: "untracked", staged: "none", side: "unstaged" };
+      const x = entry.x !== ".";
+      const y = entry.y !== ".";
+      const groups: GroupId[] = [...(x ? (["staged"] as const) : []), ...(y ? (["changes"] as const) : [])];
+      return {
+        entry,
+        groups,
+        change: changeOfLetter(y ? entry.y : entry.x),
+        staged: x && y ? "some" : x ? "all" : "none",
+        side: y ? "unstaged" : "staged",
+      };
+    })
+    .sort((a, b) => Number(b.change === "conflicted") - Number(a.change === "conflicted") || a.entry.path.localeCompare(b.entry.path));
+
 /** A path split for display: the folder (dimmed, with its trailing slash) and the file's name. */
 export const splitPath = (path: string): { readonly dir: string; readonly name: string } => {
   const i = path.lastIndexOf("/", path.endsWith("/") ? path.length - 2 : path.length);

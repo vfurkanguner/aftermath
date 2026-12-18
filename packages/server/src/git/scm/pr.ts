@@ -26,6 +26,7 @@ import {
   PR_CHECK_FIELDS,
   PR_CREATE_TIMEOUT_MS,
   PR_LIST_FIELDS,
+  PR_LIST_JQ,
   PR_VIEW_FIELDS,
   runGh,
   unavailable,
@@ -125,13 +126,31 @@ export const prList = (
 ): Effect.Effect<{ readonly items: readonly ScmPrListItem[] } | { readonly hint: string }> =>
   Effect.gen(function* () {
     const whose = author === "me" ? ["--author", "@me"] : [];
-    const r = yield* runGh(repo.dir, ["pr", "list", ...whose, "--state", state, "--limit", String(SCM_PR_LIST_LIMIT), "--json", PR_LIST_FIELDS]);
+    const r = yield* runGh(repo.dir, ["pr", "list", ...whose, "--state", state, "--limit", String(SCM_PR_LIST_LIMIT), "--json", PR_LIST_FIELDS, "--jq", PR_LIST_JQ]);
     if (!r.ok) return { hint: unavailable(r).hint };
-    return yield* Effect.try({ try: () => parsePrList(r.stdout, project, agentBranches), catch: () => null }).pipe(
+    const listed = yield* Effect.try({ try: () => parsePrList(r.stdout, project, agentBranches), catch: () => null }).pipe(
       // `gh pr list --state closed` answers CLOSED and MERGED alike; merged ones have their own tab.
       Effect.map((items) => ({ items: state === "closed" ? items.filter((i) => i.prState === "CLOSED") : items })),
       Effect.catch(() => Effect.succeed({ hint: "gh answered something unreadable" })),
     );
+    if (!("items" in listed) || state !== "open" || listed.items.length === 0) return listed;
+    // "Needs your review" against "Review requested": the open ones whose review is asked of the owner.
+    const asked = yield* askedOfMe(repo);
+    return asked === null ? listed : { items: listed.items.map((i) => ({ ...i, reviewRequested: asked.has(i.number) })) };
+  });
+
+/** The open pull requests whose review is asked of the owner (`review-requested:@me`); null when gh cannot say. */
+const askedOfMe = (repo: ScmRepo): Effect.Effect<ReadonlySet<number> | null> =>
+  Effect.gen(function* () {
+    const r = yield* runGh(repo.dir, ["pr", "list", "--search", "review-requested:@me", "--state", "open", "--limit", String(SCM_PR_LIST_LIMIT), "--json", "number"]);
+    if (!r.ok) return null;
+    try {
+      const j = JSON.parse(r.stdout) as unknown;
+      if (!Array.isArray(j)) return null;
+      return new Set(j.map((p) => (p as { number?: unknown } | null)?.number).filter((n): n is number => typeof n === "number"));
+    } catch {
+      return null;
+    }
   });
 
 /**

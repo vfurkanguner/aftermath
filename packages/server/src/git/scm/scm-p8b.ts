@@ -66,10 +66,11 @@ export const BRANCH_DETAIL_FORMAT = [
   "%(HEAD)",
   "%(authorname)",
   "%(symref)",
+  "%(worktreepath)",
   "%(subject)",
 ].join(F);
 
-type ParsedRef = Omit<ScmBranchDetail, "aheadBase" | "behindBase"> & { readonly ref: string };
+type ParsedRef = Omit<ScmBranchDetail, "aheadBase" | "behindBase" | "mainCheckout"> & { readonly ref: string };
 
 /** `for-each-ref --format=BRANCH_DETAIL_FORMAT refs/heads refs/remotes` (pure), symrefs (`origin/HEAD`) left out. */
 export const parseBranchRefs = (out: string): ParsedRef[] =>
@@ -85,6 +86,7 @@ export const parseBranchRefs = (out: string): ParsedRef[] =>
         head = "",
         author = "",
         symref = "",
+        worktree = "",
         ...subject
       ] = l.split("\0");
       if (symref !== "") return [];
@@ -108,6 +110,7 @@ export const parseBranchRefs = (out: string): ParsedRef[] =>
           subject: subject.join("\0"),
           committedAt: Number(at) * 1000 || 0,
           card: leaf.startsWith(CARD_BRANCH),
+          ...(!remote && worktree !== "" ? { worktreePath: worktree } : {}),
         },
       ];
     });
@@ -150,6 +153,13 @@ export const branchDetails = (repo: ScmRepo): Effect.Effect<ScmBranchDetails, Sc
     ).pipe(Effect.mapError(scmToRefused(repo, "git could not list branches")));
     const all = parseBranchRefs(out);
     const base = yield* baseRef(repo);
+    // The repository's main worktree: the first `git worktree list` names.
+    const mainPath = yield* scmReadValue(repo, ["worktree", "list", "--porcelain"]).pipe(
+      Effect.map((s) => /^worktree (.+)$/m.exec(s)?.[1] ?? null),
+      Effect.catch(() => Effect.succeed(null)),
+    );
+    const mainOf = (b: ParsedRef) =>
+      b.worktreePath !== undefined && mainPath !== null ? { mainCheckout: b.worktreePath === mainPath } : {};
     // The current branch and the base are always listed, whatever the cap leaves out.
     const pinned = all.filter((b) => b.current || b.ref === base);
     const refs = [...pinned, ...all.filter((b) => !pinned.includes(b)).slice(0, Math.max(0, SCM_BRANCH_DETAIL_MAX - pinned.length))];
@@ -157,7 +167,7 @@ export const branchDetails = (repo: ScmRepo): Effect.Effect<ScmBranchDetails, Sc
       refs,
       ({ ref, ...b }) =>
         base === null || ref === base
-          ? Effect.succeed<ScmBranchDetail>({ ...b, aheadBase: null, behindBase: null })
+          ? Effect.succeed<ScmBranchDetail>({ ...b, ...mainOf({ ref, ...b }), aheadBase: null, behindBase: null })
           : scmReadValue(repo, [
               "rev-list",
               "--left-right",
@@ -169,12 +179,13 @@ export const branchDetails = (repo: ScmRepo): Effect.Effect<ScmBranchDetails, Sc
                 const m = /^(\d+)\s+(\d+)$/.exec(s);
                 return {
                   ...b,
+                  ...mainOf({ ref, ...b }),
                   aheadBase: m === null ? null : Number(m[2]),
                   behindBase: m === null ? null : Number(m[1]),
                 };
               }),
               Effect.catch(() =>
-                Effect.succeed<ScmBranchDetail>({ ...b, aheadBase: null, behindBase: null }),
+                Effect.succeed<ScmBranchDetail>({ ...b, ...mainOf({ ref, ...b }), aheadBase: null, behindBase: null }),
               ),
             ),
       { concurrency: AB_CONCURRENCY },

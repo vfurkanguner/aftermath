@@ -36,6 +36,8 @@ export const reviewLine = (pr: ScmPrListItem): { readonly text: string; readonly
   if (pr.isDraft) return { text: "Draft", loud: false };
   if (pr.reviewDecision === "APPROVED") return { text: "Approved", loud: false };
   if (pr.reviewDecision === "CHANGES_REQUESTED") return { text: "Changes requested", loud: false };
+  // Asked of others only (the server knows whose review is asked); unknown reads as asking the owner.
+  if (pr.reviewRequested === false) return { text: "Review requested", loud: false };
   return { text: "Needs your review", loud: true };
 };
 
