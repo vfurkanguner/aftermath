@@ -62,8 +62,8 @@ describe("tokens", () => {
     return Number(/^(\d+)px$/.exec(value!)?.[1]);
   };
 
-  test("a dialog sheet is 18 px (--radius-dialog), not --radius-xl's 14", () => {
-    expect(px("--radius-dialog")).toBe(18);
+  test("a dialog sheet is 16 px (--radius-dialog, UI v3), not --radius-xl's 14", () => {
+    expect(px("--radius-dialog")).toBe(16);
     const rule = /\[data-slot="dialog-content"\]:not\(\.border-0\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
     expect(rule).toContain("border-radius: var(--radius-dialog)");
     expect(rule).not.toContain("--radius-xl");

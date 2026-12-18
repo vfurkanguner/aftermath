@@ -60,12 +60,15 @@ function SectionHeader({
   );
 }
 
-/** Rows of a section in one surface, a hairline between each. */
+/**
+ * Rows of a section in one surface (UI v3 `.s3-group`): a 12 px card face with a quiet hairline,
+ * and a hairline between rows that starts at their inset (styles.css, `section-group`).
+ */
 function SectionGroup({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="section-group"
-      className={cn("flex flex-col divide-y divide-border rounded-card border border-border bg-surface", className)}
+      className={cn("flex flex-col rounded-card border border-sidebar-line bg-surface", className)}
       {...props}
     />
   );

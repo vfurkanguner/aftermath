@@ -2,10 +2,10 @@
 // spacing tokens, measured with computed styles on the real app, in every theme of DS_THEMES.
 //  - ui-v2-spacing-usage-every-theme: Usage's range control is the design's `.seg.sm` (a 28 px
 //    track, 24 px segments, 12 px words); the chosen segment stands apart from the track (its fill
-//    or its raised shadow differs) and its words read at 4.5:1; the page title is 20 px.
+//    differs: UI v3's flat wash, or a shadow) and its words read at 4.5:1; the page title is 20 px.
 //  - ui-v2-spacing-settings-every-theme: Settings' grouped rows are a card face (12 px corners), the
 //    close button is 32 px, and the section text reads at 4.5:1 on the group.
-//  - ui-v2-dialogs-create-org-every-theme: Create org is an 18 px sheet (--radius-dialog), 560 px
+//  - ui-v2-dialogs-create-org-every-theme: Create org is a 16 px sheet (--radius-dialog, UI v3), 560 px
 //    wide, 16 px title, 12 px labels, 34 px inputs (the Share dialog is measured in
 //    share-board-dialog.spec.ts, which has a board to share).
 //
@@ -176,7 +176,7 @@ test("ui-v2-dialogs-create-org-every-theme", async ({ shared }) => {
     });
     const { sheet, title, label, input, tile, next } = m;
     expect(sheet && title && label && input && tile && next, `${theme.id}: the dialog is drawn`).toBeTruthy();
-    expect(sheet!.radius, `${theme.id}: an 18 px sheet`).toBe("18px");
+    expect(sheet!.radius, `${theme.id}: a 16 px sheet`).toBe("16px");
     expect(sheet!.width, `${theme.id}: 560 px wide (window ${viewport})`).toBe(width);
     expect(title!.font, `${theme.id}: a 16 px title`).toBe("16px");
     expect(label!.font, `${theme.id}: 12 px labels`).toBe("12px");

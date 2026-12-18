@@ -171,17 +171,18 @@ describe("ds-color in every theme (was e2e ui-8-color-foundation › ds-color-ev
 
 describe("the UI v2 polish in every theme (was e2e ui-v2-polish-every-theme › ui-v2-polish-every-theme)", () => {
   for (const theme of THEMES) {
-    test(`${theme.id}: lit primary, selected row, the content surface's top light, running wears the signal`, () => {
+    test(`${theme.id}: flat primary, selected row, the content surface's top light, running wears the signal`, () => {
       const vars = varsOf(theme);
       const surface = resolveColor("--surface", vars);
-      // The lit primary: white on a dark scheme, near-black on a light one, lit from the top, words 4.5:1.
+      // The primary (UI v3): a flat inverse fill, the theme's text (off-white on a dark scheme,
+      // near-black on a light one), its words in the background colour at 4.5:1. No gradient.
       const lit = byTestId(gallery, "ds-primary-lit");
       const litBg = over(colourOf(lit, "bg", vars), surface);
       const litFg = over(colourOf(lit, "text", vars), litBg);
-      if (theme.scheme === "dark") expect(rgbKey(litBg), `${theme.id}: the lit primary is white`).toBe("255,255,255");
-      else expect(Math.max(litBg[0], litBg[1], litBg[2]), `${theme.id}: the lit primary is near-black`).toBeLessThan(50);
-      expect(classes(lit), `${theme.id}: the lit primary wears its fill`).toContain("primary-lit-fill");
-      expect(substitute(utility("primary-lit-fill").get("background-image")!, vars), `${theme.id}: lit from the top`).toContain("linear-gradient");
+      expect(rgbKey(litBg), `${theme.id}: the primary is the text colour`).toBe(rgbKey(resolveColor("--text", vars)));
+      if (theme.scheme === "dark") expect(Math.min(litBg[0], litBg[1], litBg[2]), `${theme.id}: the primary is off-white`).toBeGreaterThan(200);
+      else expect(Math.max(litBg[0], litBg[1], litBg[2]), `${theme.id}: the primary is near-black`).toBeLessThan(50);
+      expect(classes(lit).some((c) => c.includes("gradient") || c.includes("-fill")), `${theme.id}: the primary is flat`).toBe(false);
       expect(contrast(litFg, litBg), `${theme.id}: the primary's words read`).toBeGreaterThanOrEqual(4.5);
 
       // The selected row draws the gradient and its hairline.
@@ -214,7 +215,7 @@ describe("the UI v2 polish in every theme (was e2e ui-v2-polish-every-theme › 
 describe("the polish tokens are set in every theme (was e2e ui-v2-polish-every-theme › ui-v2-no-undefined-token)", () => {
   // The rest of that test (no token a stylesheet reads is undefined) is token-check.test.ts'
   // "every token a source reads, and every token's value, resolves", per theme.
-  const POLISH = ["--danger", "--selected-row", "--content-top-light", "--primary-lit-fill", "--primary-lit", "--primary-lit-foreground", "--status-running-fg"];
+  const POLISH = ["--danger", "--selected-row", "--content-top-light", "--primary-lit", "--primary-lit-foreground", "--status-running-fg"];
   for (const theme of THEMES) {
     test(`${theme.id}: ${POLISH.join(", ")}`, () => {
       const vars = varsOf(theme);
