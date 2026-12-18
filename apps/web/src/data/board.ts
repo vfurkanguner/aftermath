@@ -1445,9 +1445,9 @@ export const setBoardPresets = async (
   return r.ok ? { ok: true, presets: r.value } : { ok: false, error: actionErrorCopy(r.error) };
 };
 
-/** `GetBoardSettings` (across every project), or null when it could not be read. */
-export const getBoardSettings = async (): Promise<BoardSettings | null> => {
-  const r = await call((c) => c.GetBoardSettings({}));
+/** `GetBoardSettings` (with `projectId`: that board's values), or null when it could not be read. */
+export const getBoardSettings = async (projectId?: string): Promise<BoardSettings | null> => {
+  const r = await call((c) => c.GetBoardSettings(projectId === undefined ? {} : { projectId }));
   return r.ok ? r.value : null;
 };
 

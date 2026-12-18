@@ -43,7 +43,7 @@ const COPY = {
   rounds: "Automatic rounds",
   roundsHint: (max: number) => `The agent fixes findings and asks for review again, up to ${max} round${max === 1 ? "" : "s"}`,
   /** The switch is "Run the pipeline automatically": the row says it reaches every project. */
-  roundsScope: "Turns the automatic pipeline (reviews, tests, fixes) on or off for every project, not only this card.",
+  roundsScope: "Turns the automatic pipeline (reviews, tests, fixes) on or off for this board, not only this card.",
   roundsFailed: "Couldn't change automatic rounds.",
   round: (n: number, max: number) => `Round ${n} of ${max}`,
   reviewedBy: (who: string) => `reviewed by ${who}`,
@@ -212,16 +212,16 @@ function PreviousCheck({ row }: { row: PreviousRow }) {
 }
 
 /**
- * "Automatic rounds" (UI v2): the pipeline's switch, "Run the pipeline automatically" (one setting
- * across every project), read when the tab mounts; off while it is being read or saved.
+ * "Automatic rounds" (UI v2): the pipeline's switch, "Run the pipeline automatically" (the board's own setting),
+ * read when the tab mounts; off while it is being read or saved.
  */
-function AutoRoundsRow({ max }: { max: number }) {
+function AutoRoundsRow({ max, projectId }: { max: number; projectId: string }) {
   const [on, setOn] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    void getBoardSettings().then((s) => {
+    void getBoardSettings(projectId).then((s) => {
       if (live && s !== null) setOn(s.autoPipeline);
     });
     return () => {
@@ -232,7 +232,7 @@ function AutoRoundsRow({ max }: { max: number }) {
     setBusy(true);
     setError(null);
     setOn(next);
-    void setPipelineSettings({ autoPipeline: next }).then((r) => {
+    void setPipelineSettings({ autoPipeline: next }, projectId).then((r) => {
       setBusy(false);
       if (r.ok) setOn(r.settings.autoPipeline);
       else {
@@ -392,7 +392,7 @@ export function CardReview({
         </DrawerSection>
       ) : null}
 
-      {rounds !== null ? <AutoRoundsRow max={rounds.max} /> : null}
+      {rounds !== null ? <AutoRoundsRow max={rounds.max} projectId={projectId} /> : null}
     </section>
   );
 }
