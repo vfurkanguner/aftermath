@@ -1,6 +1,7 @@
 import { accountLabel, MOVE_COPY, PINNED_FILES_MAX, type Thread, validPinnedFile } from "@aftermath/contracts";
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { AgentMark } from "@/components/agent-mark";
+import { Combobox } from "@/components/ui/combobox";
 import { Icon } from "@/components/ui/icon";
 import { useAccounts } from "@/data/accounts";
 import { useProjectHead } from "@/data/project-head";
@@ -223,21 +224,20 @@ function Actions({ thread }: { thread: Thread }) {
   return (
     <Section title="Actions" testId="chat-details-actions">
       <div className="flex gap-1.5">
-        <select
+        <Combobox
           data-testid="chat-details-move-project"
           aria-label="Move to project"
-          value={target}
+          size="sm"
+          className="min-w-0 flex-1"
+          placeholder={others.length === 0 ? "No other project" : "Move to project…"}
+          searchPlaceholder="Search projects…"
+          emptyText="No projects match"
+          icon="folder"
           disabled={others.length === 0 || busy}
-          onChange={(e) => setTarget(e.target.value)}
-          className={cn(INPUT_CLASS, "cursor-default")}
-        >
-          <option value="">{others.length === 0 ? "No other project" : "Move to project…"}</option>
-          {others.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+          options={others.map((p) => ({ value: p.id, label: p.name, description: p.path, keywords: [p.path], icon: "folder" as const, testId: "chat-details-move-option", data: { "data-project-id": p.id } }))}
+          value={target === "" ? null : target}
+          onValueChange={setTarget}
+        />
         <button type="button" data-testid="chat-details-move" disabled={target === "" || busy} className={ACTION_CLASS} onClick={() => void move()}>
           <Icon name="move" size="sm" aria-hidden="true" />
           Move

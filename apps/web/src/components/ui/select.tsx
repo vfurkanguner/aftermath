@@ -4,7 +4,8 @@ import * as React from "react";
 import { cn } from "@/lib/utils";
 import { Select as SelectPrimitive } from "radix-ui";
 import { useOverlayRoot } from "./overlay-root";
-import { Icon } from "./icon";
+import { Icon, type IconName } from "./icon";
+import { MENU_LABEL, MENU_ROW, MenuRowIcon } from "./menu-row";
 
 function Select({ ...props }: React.ComponentProps<typeof SelectPrimitive.Root>) {
   return <SelectPrimitive.Root data-slot="select" {...props} />;
@@ -18,28 +19,41 @@ function SelectValue({ ...props }: React.ComponentProps<typeof SelectPrimitive.V
   return <SelectPrimitive.Value data-slot="select-value" {...props} />;
 }
 
+/** The field-like trigger's classes, shared with the combobox trigger so both read as one control. */
+export const FIELD_TRIGGER =
+  "flex w-fit min-w-0 items-center gap-2 rounded-lg border border-sidebar-line bg-transparent px-3 text-ui-base whitespace-nowrap text-text transition-[color,background-color,box-shadow] outline-none hover:bg-s3-fill focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 data-[placeholder]:text-text-muted data-[state=open]:bg-s3-fill data-[size=default]:h-9 data-[size=sm]:h-8 data-[size=xs]:h-7.5 data-[size=xs]:px-2.5 data-[size=xs]:text-ui-sm dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-icon-md [&_svg:not([class*='text-'])]:text-text-muted";
+
+/**
+ * A field-like button: an optional leading `icon` (an agent logo, a folder, a branch), the value
+ * (or the placeholder, muted), and the up-down caret at the right end.
+ */
 function SelectTrigger({
   className,
   size = "default",
+  icon,
   children,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Trigger> & {
   /** `xs`: the 30 px, 12 px toolbar select of the v2 design (Usage account, Appearance fonts). */
   size?: "xs" | "sm" | "default";
+  /** A leading icon: a semantic name or any node. */
+  icon?: IconName | React.ReactElement;
 }) {
   return (
     <SelectPrimitive.Trigger
       data-slot="select-trigger"
       data-size={size}
       className={cn(
-        "flex w-fit items-center justify-between gap-2 rounded-md border border-sidebar-line bg-transparent px-3 py-2 text-sm whitespace-nowrap transition-[color,box-shadow] outline-none hover:bg-s3-fill focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 data-[placeholder]:text-muted-foreground data-[size=default]:h-9 data-[size=sm]:h-8 data-[size=xs]:h-7.5 data-[size=xs]:px-2.5 data-[size=xs]:py-0 data-[size=xs]:text-ui-sm *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
+        FIELD_TRIGGER,
+        "justify-between *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1 *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 *:data-[slot=select-value]:text-left",
         className,
       )}
       {...props}
     >
+      {icon !== undefined && icon !== null ? <MenuRowIcon icon={icon} className="size-4" /> : null}
       {children}
       <SelectPrimitive.Icon asChild>
-        <Icon name="chevronDown" className="opacity-50" />
+        <Icon name="chevronUpDown" size="sm" className="ml-auto text-text-muted" />
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   );
@@ -58,7 +72,7 @@ function SelectContent({
       <SelectPrimitive.Content
         data-slot="select-content"
         className={cn(
-          "relative z-50 max-h-(--radix-select-content-available-height) min-w-[8rem] origin-(--radix-select-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-md border bg-popover text-popover-foreground shadow-md",
+          "relative z-50 max-h-(--radix-select-content-available-height) min-w-44 origin-(--radix-select-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-xl border border-menu-border bg-menu-bg text-text shadow-menu",
           position === "popper" &&
             "data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1",
           className,
@@ -70,7 +84,7 @@ function SelectContent({
         <SelectScrollUpButton />
         <SelectPrimitive.Viewport
           className={cn(
-            "p-1",
+            "p-1.5",
             position === "popper" &&
               "h-[var(--radix-select-trigger-height)] w-full min-w-[var(--radix-select-trigger-width)] scroll-my-1",
           )}
@@ -87,35 +101,63 @@ function SelectLabel({ className, ...props }: React.ComponentProps<typeof Select
   return (
     <SelectPrimitive.Label
       data-slot="select-label"
-      className={cn("px-2 py-1.5 text-xs text-muted-foreground", className)}
+      className={cn(MENU_LABEL, className)}
       {...props}
     />
   );
 }
 
+/**
+ * One option. `icon` and the label are its text (the trigger shows both once it is chosen);
+ * `description` is a muted line under it in the list only. The chosen option carries a check.
+ */
 function SelectItem({
   className,
   children,
+  icon,
+  description,
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.Item>) {
+}: React.ComponentProps<typeof SelectPrimitive.Item> & {
+  icon?: IconName | React.ReactElement;
+  description?: React.ReactNode;
+}) {
   return (
     <SelectPrimitive.Item
       data-slot="select-item"
       className={cn(
-        "relative flex w-full cursor-default items-center gap-2 rounded-sm py-1.5 pr-8 pl-2 text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground focus:ring-1 focus:ring-inset focus:ring-ring data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
+        MENU_ROW,
+        "pr-8 [&_svg:not([class*='text-'])]:text-text-muted *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
+        description !== undefined && "*:[span]:last:flex-col *:[span]:last:items-start *:[span]:last:gap-px",
         className,
       )}
       {...props}
     >
       <span
         data-slot="select-item-indicator"
-        className="absolute right-2 flex size-3.5 items-center justify-center"
+        className="absolute right-2 flex size-4 items-center justify-center"
       >
         <SelectPrimitive.ItemIndicator>
-          <Icon name="check" />
+          <Icon name="check" size="sm" className="text-text" />
         </SelectPrimitive.ItemIndicator>
       </span>
-      <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
+      {description === undefined ? (
+        <SelectPrimitive.ItemText>
+          {icon !== undefined && icon !== null ? <MenuRowIcon icon={icon} className="size-4" /> : null}
+          {children}
+        </SelectPrimitive.ItemText>
+      ) : (
+        <span className="min-w-0">
+          <span className="flex items-center gap-2">
+            <SelectPrimitive.ItemText>
+              {icon !== undefined && icon !== null ? <MenuRowIcon icon={icon} className="size-4" /> : null}
+              {children}
+            </SelectPrimitive.ItemText>
+          </span>
+          <span data-slot="menu-row-description" className="truncate text-ui-xs text-text-muted">
+            {description}
+          </span>
+        </span>
+      )}
     </SelectPrimitive.Item>
   );
 }
@@ -127,7 +169,7 @@ function SelectSeparator({
   return (
     <SelectPrimitive.Separator
       data-slot="select-separator"
-      className={cn("pointer-events-none -mx-1 my-1 h-px bg-border", className)}
+      className={cn("pointer-events-none mx-1.5 my-1 h-px bg-sidebar-line", className)}
       {...props}
     />
   );
