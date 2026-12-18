@@ -21,6 +21,8 @@ const COMMON_CSP = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: http://127.0.0.1:*",
   "media-src 'self' blob: http://127.0.0.1:*",
+  // The bundled Inter and JetBrains Mono (public/fonts), from the app itself only.
+  "font-src 'self'",
   "object-src 'none'",
   "base-uri 'none'",
   // HTML renders only (spec 2026-12-07): the server's `/frame/<cap>/…` route, sandboxed and opaque.

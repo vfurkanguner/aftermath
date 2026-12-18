@@ -107,6 +107,7 @@ import { makeMcpSecretStore } from "./mcp-servers/secrets.js";
 import { mcpServersLayer, McpServersService } from "./mcp-servers/service.js";
 import { agentToolsLayer } from "./kanban/agent-tools.js";
 import { goalPlannerLayer } from "./kanban/goal-planner.js";
+import { boardSetupAgentLayer } from "./kanban/board-setup-agent-service.js";
 import { BoardService, boardServiceLayer } from "./kanban/board-service.js";
 import { resolveAccountFor } from "./accounts/resolve.js";
 import { scheduledHandlersLayer } from "./handlers/scheduled.js";
@@ -598,6 +599,8 @@ export const startServer = (
       agentToolsLayer.pipe(
         // Goals 3: the planning run (its tools register with the turns above).
         Layer.provideMerge(goalPlannerLayer),
+        // Board setup by an agent: its setup chats get their own tool, never the board's.
+        Layer.provideMerge(boardSetupAgentLayer),
         Layer.provideMerge(boardServiceLayer({ removeTimeoutMs: opts.removeTimeoutMs, removeHoldMs: opts.removeHoldMs })),
         Layer.provideMerge(kanbanEngineLayer({
           suiteTimeoutMs: opts.testSuiteTimeoutMs,

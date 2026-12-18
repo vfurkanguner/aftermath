@@ -279,7 +279,7 @@ function AdvancedRows({ host }: { readonly host: RemoteHostState }) {
         data-testid="remote-advanced-toggle"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="flex min-h-12 w-full items-center gap-2 px-4 py-2.5 text-left text-ui-base text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
+        className="flex min-h-13 w-full items-center gap-2 px-4 py-3 text-left text-ui-base text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
       >
         <Icon name="chevronRight" size="sm" className={cn("text-text-muted transition-transform duration-(--motion-fast) ease-(--motion-easing)", open && "rotate-90")} />
         {open ? "Hide the network options" : "Show the network options"}
@@ -363,7 +363,7 @@ export function RemoteAccessSection() {
 
   const on = host?.on === true;
   return (
-    <div data-testid="settings-remote" className="flex flex-col gap-6">
+    <div data-testid="settings-remote" className="flex flex-col gap-8">
       <Section
         title={REMOTE_COPY.sectionTitle}
         description={REMOTE_COPY.sectionNote}

@@ -35,6 +35,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
+import { closeBoardSettings, commitField, openBoardSettings } from "./helpers/board-settings";
 import { boardSnapshot, card, dragCard, rpcCard, rpcDetailed, rpcMove, setResumeAfterRestart, threadsOf, workspace } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { createThread, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
@@ -1393,57 +1394,61 @@ test("pipeline-settings-dialog", async () => {
   test.setTimeout(PIPELINE_TURN_MS * 2);
   const e = await setupP13(tr, PIPELINE_ENV);
   const defaults = (await getPresets(e.page, e.projectId)).defaults;
-  const dialog = e.page.getByTestId("board-pipeline-settings");
+  // Board settings (2026-12-19): the old Pipeline group is split. The rounds stay in Workflow; the
+  // switch and the default prompts are in Advanced › Agents (the prompts under its More). Each
+  // saves on its own: a switch or stepper at once, a prompt when it loses focus.
+  const sheet = e.page.getByTestId("board-settings-sheet");
   const open = async () => {
-    // UI 7: the board's settings are in the toolbar's `…` menu.
-    await e.page.getByTestId("board-menu").click();
-    await e.page.getByTestId("board-pipeline-open").click();
-    await expect(dialog).toBeVisible({ timeout: UI_MS });
+    await openBoardSettings(e.page, "advanced", { more: "agent-settings-more" });
   };
   await setWindowSize(e, WINDOW_MIN);
   await open();
-  await expect(dialog.getByTestId("pipeline-auto")).toHaveAttribute("aria-checked", "true", { timeout: UI_MS });
-  await expect(dialog.getByTestId("pipeline-rounds")).toHaveText("3");
+  await expect(sheet.getByTestId("pipeline-auto")).toHaveAttribute("aria-checked", "true", { timeout: UI_MS });
   for (const kind of ["implement", "review", "test"] as const) {
-    await expect(dialog.getByTestId(`pipeline-preset-${kind}`)).toHaveValue(defaults[kind]);
+    await expect(sheet.getByTestId(`pipeline-preset-${kind}`)).toHaveValue(defaults[kind]);
     expect(defaults[kind]).toMatch(PIPELINE_DEFAULT_TEXT);
+    // At its default: no Reset.
+    await expect(sheet.getByTestId(`pipeline-preset-reset-${kind}`)).toHaveCount(0);
   }
   await screenshot(e.page, "pipeline-settings-dialog", "min");
   await setWindowSize(e, WINDOW_WIDE);
   await screenshot(e.page, "pipeline-settings-dialog", "wide");
 
-  // An edited preset is stored; the others stay unset.
-  await dialog.getByTestId("pipeline-preset-review").fill("PRESET-REVIEW-9");
-  await dialog.getByTestId("pipeline-save").click();
-  await expect(dialog).toBeHidden({ timeout: UI_MS });
+  // An edited preset is stored when the box loses focus; the others stay unset.
+  await sheet.getByTestId("pipeline-preset-review").fill("PRESET-REVIEW-9");
+  await commitField(sheet.getByTestId("pipeline-preset-review"));
+  await expect.poll(async () => (await getPresets(e.page, e.projectId)).review, { timeout: UI_MS }).toBe("PRESET-REVIEW-9");
   let read = await getPresets(e.page, e.projectId);
-  expect(read.review).toBe("PRESET-REVIEW-9");
   expect(read.implement).toBe("");
   expect(read.test).toBe("");
 
-  // Reset to default clears the stored value; the box shows the default again.
+  // Reopened: kept. Reset clears the stored value; the box shows the default again.
+  await closeBoardSettings(e.page);
   await open();
-  await expect(dialog.getByTestId("pipeline-preset-review")).toHaveValue("PRESET-REVIEW-9");
-  await dialog.getByTestId("pipeline-preset-reset-review").click();
-  await expect(dialog.getByTestId("pipeline-preset-review")).toHaveValue(defaults.review);
-  await dialog.getByTestId("pipeline-save").click();
-  await expect(dialog).toBeHidden({ timeout: UI_MS });
-  read = await getPresets(e.page, e.projectId);
-  expect(read.review).toBe("");
+  await expect(sheet.getByTestId("pipeline-preset-review")).toHaveValue("PRESET-REVIEW-9");
+  await sheet.getByTestId("pipeline-preset-reset-review").click();
+  await expect(sheet.getByTestId("pipeline-preset-review")).toHaveValue(defaults.review, { timeout: UI_MS });
+  await expect.poll(async () => (await getPresets(e.page, e.projectId)).review, { timeout: UI_MS }).toBe("");
+  await expect(sheet.getByTestId("pipeline-preset-reset-review")).toHaveCount(0);
 
-  // The switch and the rounds are saved with it.
-  await open();
-  await expect(dialog.getByTestId("pipeline-preset-review")).toHaveValue(defaults.review);
-  await dialog.getByTestId("pipeline-auto").click();
-  await dialog.getByTestId("pipeline-rounds-dec").click();
-  await expect(dialog.getByTestId("pipeline-rounds")).toHaveText("2");
-  await dialog.getByTestId("pipeline-save").click();
-  await expect(dialog).toBeHidden({ timeout: UI_MS });
+  // The switch (Advanced) and the rounds (Workflow), each saved at once.
+  await sheet.getByTestId("pipeline-auto").click();
+  await expect
+    .poll(async () => (await rpcOk<{ autoPipeline: boolean }>(e, "GetBoardSettings", { projectId: e.projectId })).autoPipeline, { timeout: UI_MS })
+    .toBe(false);
+  await openBoardSettings(e.page, "workflow");
+  await expect(sheet.getByTestId("pipeline-rounds")).toHaveText("3", { timeout: UI_MS });
+  await sheet.getByTestId("pipeline-rounds-dec").click();
+  await expect(sheet.getByTestId("pipeline-rounds")).toHaveText("2", { timeout: UI_MS });
+  // The board's own value now: a Reset is offered beside it.
+  await expect(sheet.getByTestId("pipeline-rounds-reset")).toBeVisible({ timeout: UI_MS });
+  await closeBoardSettings(e.page);
   // P7a: the sheet saves this board's own values (the global ones are untouched).
   const settings = await rpcOk<{ autoPipeline: boolean; autoRounds: number }>(e, "GetBoardSettings", { projectId: e.projectId });
   expect(settings.autoPipeline).toBe(false);
   expect(settings.autoRounds).toBe(2);
-  expect((await getPresets(e.page, e.projectId)).review).toBe("");
+  read = await getPresets(e.page, e.projectId);
+  expect(read.review).toBe("");
   evidence("pipeline-settings-dialog", { savedPreset: true, reset: true, autoPipeline: false, autoRounds: 2 });
 });
 
@@ -1626,54 +1631,44 @@ const agentEnvAllowRow = (dataDir: string, projectId: string): string | null => 
   }
 };
 const AGENT_ENV_ALLOW_MAX = 64;
-const AGENT_ENV_SUGGESTED = ["SHELL", "TERM", "XDG_*", "DEVELOPER_DIR", "SDKROOT", "VOLTA_HOME", "NVM_DIR", "PNPM_HOME", "MISE_*", "COREPACK_HOME"];
 
 test("agent-env-allow-setting", async () => {
   test.setTimeout(PIPELINE_TURN_MS * 2);
   const e = await setupP13(tr, PIPELINE_ENV);
   await setWindowSize(e, WINDOW_WIDE);
+  // Board settings › Advanced › Agents › More (2026-12-19): the field saves on blur or Enter.
   const dialog = e.page.getByTestId("board-agent-settings");
   const field = dialog.getByTestId("agent-settings-env");
-  const save = dialog.getByTestId("agent-settings-env-save");
-  const note = dialog.getByTestId("agent-settings-env-note");
+  const error = dialog.getByTestId("agent-settings-env-error");
+  const saved = dialog.getByTestId("agent-settings-saved");
   const open = async () => {
-    // UI 7: the board's settings are in the toolbar's `…` menu.
-    await e.page.getByTestId("board-menu").click();
-    await e.page.getByTestId("board-agent-settings-open").click();
-    await expect(dialog).toBeVisible({ timeout: UI_MS });
+    await openBoardSettings(e.page, "advanced", { more: "agent-settings-more" });
     await expect(field).toBeEnabled({ timeout: UI_MS });
   };
 
-  // Nothing stored: an empty field, Save off until it changes; the help names what tools may need.
+  // Nothing stored: an empty field; its line says what it is.
   await open();
   await expect(field).toHaveValue("");
-  await expect(save).toBeDisabled();
-  await expect(dialog).toContainText("Extra environment for sandboxed agents (this project)");
-  for (const name of AGENT_ENV_SUGGESTED) await expect(dialog).toContainText(name);
-  await expect(dialog).toContainText("no wildcards");
+  await expect(dialog).toContainText("Extra environment variables");
+  await expect(dialog).toContainText("API keys never pass");
 
-  // A wildcard is not an env name: refused in the dialog, nothing stored.
+  // A wildcard is not an env name: refused under the field, nothing stored.
   await field.fill("SHELL, XDG_*");
-  await expect(save).toBeEnabled();
-  await save.click();
-  await expect(note).toHaveAttribute("role", "alert");
-  await expect(note).toContainText('"XDG_*" is not an environment variable name');
+  await field.press("Enter");
+  await expect(error).toHaveAttribute("role", "alert", { timeout: UI_MS });
+  await expect(error).toContainText('"XDG_*" is not an environment variable name');
   expect(agentEnvAllowRow(e.dataDir, e.projectId)).toBeNull();
 
   // Mixed separators and a duplicate: stored and shown in canonical form.
   await field.fill(" SHELL TERM,SHELL ,NVM_DIR ");
-  await expect(note).toHaveCount(0);
-  await save.click();
-  await expect(note).toHaveText("Saved.", { timeout: UI_MS });
-  await expect(note).toHaveAttribute("role", "status");
-  await expect(field).toHaveValue("SHELL, TERM, NVM_DIR");
-  await expect(save).toBeDisabled();
+  await expect(error).toHaveCount(0);
+  await commitField(field, saved);
+  await expect(field).toHaveValue("SHELL, TERM, NVM_DIR", { timeout: UI_MS });
   expect(agentEnvAllowRow(e.dataDir, e.projectId)).toBe("SHELL, TERM, NVM_DIR");
   await screenshot(e.page, "agent-env-allow-setting", "saved");
 
   // Reopened: the stored list loads again.
-  await e.page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden({ timeout: UI_MS });
+  await closeBoardSettings(e.page);
   await open();
   await expect(field).toHaveValue("SHELL, TERM, NVM_DIR");
 
@@ -1695,16 +1690,14 @@ test("agent-env-allow-setting", async () => {
   const unknown = await rpcDetailed(e.page, "GetAgentEnvAllow", { projectId: "no-such-project" });
   expect(unknown.ok).toBe(false);
 
-  // Emptied in the dialog: the row is deleted (none again).
-  await e.page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden({ timeout: UI_MS });
+  // Emptied in the sheet: the row is deleted (none again).
+  await closeBoardSettings(e.page);
   await open();
   await expect(field).toHaveValue(atCap.join(", "));
   await field.fill("");
-  await save.click();
-  await expect(note).toHaveText("Saved.", { timeout: UI_MS });
+  await commitField(field, saved);
   await expect(field).toHaveValue("");
-  expect(agentEnvAllowRow(e.dataDir, e.projectId)).toBeNull();
+  await expect.poll(() => agentEnvAllowRow(e.dataDir, e.projectId), { timeout: UI_MS }).toBeNull();
 
   evidence("agent-env-allow-setting", {
     invalidRefusedInDialog: true,

@@ -1170,7 +1170,7 @@ export function Composer({
   return (
     <div
       className={cn(
-        "relative w-full max-w-190 px-5 @max-[480px]/panel:px-3",
+        "relative w-full max-w-190 px-6 @max-[480px]/panel:px-3",
         // Folded, only the queue and pending approvals (if any) stay in the column.
         hidden ? "pb-3" : "pb-6 @max-[480px]/panel:pb-3",
         className,
@@ -1289,8 +1289,8 @@ export function Composer({
               disabled={blockedHint !== undefined}
               // Above the tag highlight; a stable gutter so the mirror wraps at the same width. With
               // the hide button in its top right, text keeps clear of it (the mirror copies padding).
-              // UI v3 (ComposerSlack): 14 14 8, 44 on the right beside the hide button; three lines (84) tall.
-              className={cn("relative z-[1] min-h-21 pt-3.5 pr-3.5 pb-2 pl-3.5 [scrollbar-gutter:stable]", fold !== undefined && "pr-11")}
+              // UI v3 (ComposerSlack), roomier: 16 16 8, 44 on the right beside the hide button; three lines (84) tall.
+              className={cn("relative z-[1] min-h-21 pt-4 pr-4 pb-2 pl-4 [scrollbar-gutter:stable]", fold !== undefined && "pr-11")}
               style={{ anchorName: inputAnchor } as CSSProperties}
               placeholder={ghost === null ? PLACEHOLDER : ""}
               // AFT-530: the ghost text is a description, never the field's value or name.
@@ -1353,13 +1353,13 @@ export function Composer({
               <div
                 aria-hidden="true"
                 data-testid="composer-suggestion"
-                className="pointer-events-none absolute z-[2] flex min-w-0 items-center gap-2 pt-3.5 pl-3.5 text-sm text-text-muted"
+                className="pointer-events-none absolute z-[2] flex min-w-0 items-center gap-2 pt-4 pl-4 text-sm text-text-muted"
                 style={
                   {
                     positionAnchor: inputAnchor,
                     top: "anchor(top)",
                     left: "anchor(left)",
-                    right: `calc(anchor(right) + ${fold !== undefined ? 44 : 14}px)`,
+                    right: `calc(anchor(right) + ${fold !== undefined ? 44 : 16}px)`,
                   } as CSSProperties
                 }
               >
@@ -1406,7 +1406,7 @@ export function Composer({
             * Worktree on a draft), then the microphone and send. The controls wrap on a narrow
             * panel rather than clip, and the row wraps under them when even one chip cannot fit.
             */}
-          <PromptInputFooter className="flex-wrap justify-start gap-1 px-2 pt-1 pb-2">
+          <PromptInputFooter className="flex-wrap justify-start gap-1 px-3 pt-1 pb-3">
             <input
               ref={fileInput}
               type="file"
