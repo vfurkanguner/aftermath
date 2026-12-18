@@ -519,6 +519,7 @@ export const THREAD_ACTION_REFUSED: Readonly<Record<string, string>> = {
   worktree: "This chat works in its project's worktree, so it stays in that project.",
   "has-sub-chats": "Chats hang under this one; they would stay behind.",
   "same-project": "The chat is already in that project.",
+  scheduled: "A scheduled task's chat stays in the task's project.",
   InvalidPinnedFiles: "That isn't a file path in this chat's folder.",
 };
 

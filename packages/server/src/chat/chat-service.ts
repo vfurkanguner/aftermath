@@ -2352,6 +2352,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         if (refusal !== null) return yield* refuse(refusal);
         // A worktree is its project's (its folder and branch live there): the chat stays with it.
         if (thread.worktree !== undefined) return yield* refuse("worktree");
+        if (thread.scheduledTask !== undefined) return yield* refuse("scheduled");
         if (yield* Threads.hasChildren(threadId).pipe(withDb)) return yield* refuse("has-sub-chats");
         yield* claimIdle(threadId);
         yield* Effect.gen(function* () {

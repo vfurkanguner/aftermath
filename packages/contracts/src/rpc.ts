@@ -67,9 +67,9 @@ export class ThreadOnActiveCard extends Schema.TaggedError<ThreadOnActiveCard>()
  * UI v3 P8d: archive or move-to-project refused for what the thread is. `card`: a card's chat (the
  * board owns it); `sub-chat`: it hangs under another chat; `worktree`: it works in its own
  * worktree, which belongs to its project; `has-sub-chats`: chats hang under it (they would stay
- * behind); `same-project`: it is already there.
+ * behind); `same-project`: it is already there; `scheduled`: a scheduled task's chat (the task is its project's).
  */
-export const THREAD_ACTION_REFUSALS = ["card", "sub-chat", "worktree", "has-sub-chats", "same-project"] as const;
+export const THREAD_ACTION_REFUSALS = ["card", "sub-chat", "worktree", "has-sub-chats", "same-project", "scheduled"] as const;
 export class ThreadActionRefused extends Schema.TaggedError<ThreadActionRefused>()("ThreadActionRefused", {
   threadId: Schema.String,
   reason: Schema.Literals(THREAD_ACTION_REFUSALS),
@@ -204,7 +204,7 @@ export const ChatRpcs = RpcGroup.make(
    * project's folder; a Claude session's transcript is copied to the CLI's folder for the new
    * path, else the next turn starts a fresh session with a notice. Refused while a turn runs or a
    * thread move holds it (`ThreadBusy`), for a card chat, a sub-chat, a worktree chat or a chat with
-   * sub-chats, or to its own project (`ThreadActionRefused`); `NotFound` for an unknown project. A
+   * sub-chats, a scheduled task's chat, or to its own project (`ThreadActionRefused`); `NotFound` for an unknown project. A
    * remote non-owner may not (`OwnerOnlySetting`).
    */
   Rpc.make("MoveThreadToProject", {

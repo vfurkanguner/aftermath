@@ -359,8 +359,9 @@ export const startDictation = async (
   const readiness = await api.prepare().catch(() => ({ ok: false as const, reason: "helper-failed" as const }));
   if (session !== s || s.cancelled) return;
   if (!readiness.ok) {
-    end(s);
+    // The error first: whoever hears the end (voice mode) finds it in the view.
     showError(panelId, messageFor(readiness.reason), purpose);
+    end(s);
     return;
   }
   // Let go before anything was ready (a quick tap of a held key during the first prompt): nothing to do.
@@ -385,9 +386,9 @@ export const startDictation = async (
     s.recorder = readiness.fakeMicrophone === true ? startFakeRecorder(onChunk, onLevel) : await startRecorder(onChunk, onLevel);
   } catch (error) {
     api.cancel(s.id);
-    end(s);
     const kind = error instanceof MicrophoneError ? error.kind : "failed";
     showError(panelId, DICTATION_MESSAGES[kind === "denied" ? "mic-denied" : kind === "missing" ? "mic-missing" : "mic-failed"], purpose);
+    end(s);
     return;
   }
   if (session !== s || s.cancelled) {
