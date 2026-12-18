@@ -2,7 +2,7 @@ import { CARD_TITLE_MAX, type BoardColumn } from "@aftermath/contracts";
 import type { ReactNode, RefObject } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
-import { StatusBadge } from "@/components/ui/status";
+import { StatusDot } from "@/components/ui/status";
 import { cn } from "@/lib/utils";
 import { pushNoticeToast } from "../toast-store";
 import type { DrawerStatus } from "./drawer-status";
@@ -92,14 +92,14 @@ export function DrawerHeader({
             title={COPY_KEY}
             aria-label={`${cardKey}, ${COPY_KEY.toLowerCase()}`}
             onClick={() => copyCardKey(cardKey)}
-            className="shrink-0 rounded-md px-1 font-mono text-ui-sm text-text-muted outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="shrink-0 rounded-md px-1 font-mono text-ui-sm text-text-muted outline-none hover:bg-s3-fill hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
           >
             {cardKey}
           </button>
         ) : null}
         {goal}
         {place !== null ? (
-          <span data-testid="drawer-place" className="min-w-0 truncate font-mono text-ui-sm text-text-muted">
+          <span data-testid="drawer-place" className="min-w-0 truncate text-ui-sm text-text-muted">
             {place}
           </span>
         ) : null}
@@ -131,31 +131,32 @@ export function DrawerHeader({
         maxLength={CARD_TITLE_MAX}
         onChange={(e) => onTitleChange(e.target.value)}
         onBlur={onTitleBlur}
-        className="-mx-1.5 min-w-0 rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-ui-page font-semibold text-text outline-none hover:border-border focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+        className="-mx-1.5 min-w-0 rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-ui-page font-bold text-text outline-none hover:border-border focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
       />
       {status !== null && column !== null ? (
-        <div data-testid="drawer-status" data-tone={status.tone} className="flex min-h-8 flex-wrap items-center gap-x-2.5 gap-y-1.5">
+        <div data-testid="drawer-status" data-tone={status.tone} className="flex min-h-8 flex-wrap items-center gap-x-2.5 gap-y-1.5 text-ui-base">
           <span className="inline-flex items-center gap-1.5 text-ui-base text-text">
             <Icon name={COLUMN_ICON[column]} size="sm" className="text-text-muted" aria-hidden="true" />
             <span data-testid="drawer-meta-column" data-state={column}>
               {status.column}
             </span>
           </span>
-          <StatusBadge
-            tone={status.tone}
-            dot
+          <span
+            data-slot="status-badge"
+            data-tone={status.tone}
             title={status.state}
-            className="h-6 max-w-full min-w-0 rounded-md px-2 text-ui-sm"
+            className="inline-flex h-5 max-w-full min-w-0 items-center gap-1.5 rounded-md bg-s3-fill px-2 text-ui-xs font-medium whitespace-nowrap text-text"
           >
+            <StatusDot tone={status.tone} className="size-1.5" />
             <span data-testid="drawer-meta-status" className="min-w-0 truncate">
               {status.state}
             </span>
             {status.extra !== null ? (
-              <span data-testid="drawer-status-extra" className="font-normal tabular-nums">
+              <span data-testid="drawer-status-extra" className="font-normal text-text-muted tabular-nums">
                 {`· ${status.extra}`}
               </span>
             ) : null}
-          </StatusBadge>
+          </span>
           {agent}
           {primary !== null ? <div className="ml-auto">{primary}</div> : null}
         </div>

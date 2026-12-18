@@ -13,7 +13,6 @@ import {
 } from "@aftermath/contracts";
 import { memo, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { StatusBadge } from "@/components/ui/status";
 import { openCardThread, openTestReport, setUpE2e } from "@/data/board";
@@ -138,10 +137,10 @@ function FailureDetail({ cardId, threadId, projectId, failure }: { cardId: strin
   const long = messageIsLong(failure.message);
   const refs = threadId === null ? [] : pathLinesIn(failure.message);
   return (
-    <div className="flex min-w-0 flex-col gap-2 pr-3.5 pb-3.5 pl-9.5">
+    <div className="flex min-w-0 flex-col gap-2 pb-3 pl-6">
       <pre
         data-testid="drawer-test-message"
-        className="max-h-96 overflow-auto rounded-lg border border-border bg-bg px-3 py-2.5 font-mono text-ui-xs leading-relaxed break-words whitespace-pre-wrap text-text-muted"
+        className="max-h-96 overflow-auto rounded-card bg-surface px-3.5 py-3 font-mono text-ui-xs leading-relaxed break-words whitespace-pre-wrap text-text shadow-hairline"
       >
         {all ? failure.message : clippedMessage(failure.message)}
       </pre>
@@ -171,7 +170,7 @@ function FailureDetail({ cardId, threadId, projectId, failure }: { cardId: strin
                 openCardThread(threadId, projectId);
                 openInEditorLater({ threadId, path: r.path, line: r.line });
               }}
-              className="min-h-6 w-fit max-w-full rounded-md border border-border bg-surface-2 px-2 py-0.5 text-left font-mono text-ui-sm break-all text-text hover:bg-control-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+              className="min-h-6 w-fit max-w-full rounded-md bg-s3-fill px-2 py-0.5 text-left font-mono text-ui-sm break-all text-text hover:bg-control-hover focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
             >
               {`${r.path}:${r.line}`}
             </button>
@@ -199,9 +198,9 @@ function TestRow({ card, row }: { card: BoardCard; row: SpecRow }) {
   const view = ROW_VIEW[kind];
   const note = row.status === "flaky" && row.failure !== undefined ? firstLine(row.failure.message) : row.status === "skipped" ? row.reason : undefined;
   return (
-    <li data-testid={view.testId} data-status={kind} className="border-t border-border first:border-t-0">
-      <div className="flex min-h-9.5 items-center gap-2.5 px-3.5 py-2">
-        <Icon name={view.icon} size="sm" weight="fill" className={cn("shrink-0", view.text)} aria-hidden="true" />
+    <li data-testid={view.testId} data-status={kind}>
+      <div className="flex min-h-9 items-center gap-2.5 py-1.5">
+        <Icon name={view.icon} size="sm" className={cn("shrink-0", view.text)} aria-hidden="true" />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span data-testid="drawer-test-name" className="truncate text-ui-base text-text" title={row.title}>
             {row.title}
@@ -224,16 +223,16 @@ function TestRow({ card, row }: { card: BoardCard; row: SpecRow }) {
   );
 }
 
-/** The rows of one list, in a bordered card with hairlines between them. */
+/** The rows of one list, unboxed (UI v3): an icon, the name and the time on each line. */
 function RowList({ card, rows, testId }: { card: BoardCard; rows: ReadonlyArray<SpecRow>; testId?: string }) {
   return (
-    <Card data-testid={testId} className="overflow-hidden">
+    <div data-testid={testId}>
       <ul className="flex flex-col">
         {rows.map((row, i) => (
           <TestRow key={i} card={card} row={row} />
         ))}
       </ul>
-    </Card>
+    </div>
   );
 }
 
@@ -343,7 +342,7 @@ export function CardTests({
         </div>
       ) : null}
       {shown !== null && counts !== null ? (
-        <Card data-testid="drawer-tests-summary" className="gap-2.5 px-4 py-3.5">
+        <div data-testid="drawer-tests-summary" className="flex flex-col gap-2.5">
           <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
             <span data-testid="drawer-tests-counts" className="text-ui-moment font-semibold text-text tabular-nums">
               {counts.passed}
@@ -374,7 +373,7 @@ export function CardTests({
               {COPY.openReport}
             </Button>
           ) : null}
-        </Card>
+        </div>
       ) : null}
       {hasPreExisting ? (
         <p data-testid="drawer-test-preexisting-group" className="max-w-[72ch] text-ui-sm text-text-muted">

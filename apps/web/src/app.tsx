@@ -17,6 +17,7 @@ import { OnboardingHost } from "@/onboarding/onboarding";
 import { PairingPrompt } from "@/settings/pairing-prompt";
 import { ChromeImportHost } from "@/side/browser/chrome-import-dialogs";
 import { SettingsDialog } from "@/settings/settings-dialog";
+import { BoardSheets } from "@/board/board-sheets-host";
 import { RemoteChrome } from "@/remote/link-overlay";
 import { RemoteChip } from "@/shell/remote-chip";
 import { SidePanel } from "@/side/side-panel";
@@ -130,6 +131,7 @@ export function App() {
           <PairingPrompt />
           <ChromeImportHost />
           <SettingsDialog />
+          <BoardSheets />
           {/* First launch: the setup steps (or, for an existing user, their one-time offer). */}
           <OnboardingHost />
           {/* Diagnostics runs only: the design-system gallery the UI audit checks in every theme. */}

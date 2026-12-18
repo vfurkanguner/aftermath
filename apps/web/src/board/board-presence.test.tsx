@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vite-plus/test";
 import {
   AVATARS_MAX,
-  BoardPresence,
+  BoardMembers, BoardPresence,
   type BoardSharing,
   presenceLabel,
   presenceOf,
@@ -35,7 +35,7 @@ test("a local board: 'Local board · only you', no avatars", () => {
 });
 
 test("a shared board: the badge, the members' avatars and the count", () => {
-  const html = renderToStaticMarkup(<BoardPresence sharing={team} />);
+  const html = renderToStaticMarkup(<><BoardPresence sharing={team} /><BoardMembers sharing={team} /></>);
   expect(html).toContain('data-scope="shared"');
   expect(html).toContain("Shared board");
   expect(html).toContain("4 people · 5 agents");
@@ -45,7 +45,7 @@ test("a shared board: the badge, the members' avatars and the count", () => {
 });
 
 test("a big team stacks at most AVATARS_MAX avatars; the count says them all", () => {
-  const html = renderToStaticMarkup(<BoardPresence sharing={{ people: people(9), agents: 12 }} />);
+  const html = renderToStaticMarkup(<><BoardPresence sharing={{ people: people(9), agents: 12 }} /><BoardMembers sharing={{ people: people(9), agents: 12 }} /></>);
   expect(html.match(/data-slot="avatar"/g)).toHaveLength(AVATARS_MAX);
   expect(html).toContain("9 people · 12 agents");
 });
@@ -61,7 +61,7 @@ test("a shared board: its organization's members, every one counted; no agents c
   expect(s?.people.map((p) => p.name)).toEqual(board.members);
   expect(presenceText(s!)).toBe("6 people");
   expect(presenceLabel(s!)).toBe("6 people on this board");
-  const html = renderToStaticMarkup(<BoardPresence sharing={s} />);
+  const html = renderToStaticMarkup(<><BoardPresence sharing={s} /><BoardMembers sharing={s} /></>);
   expect(html).toContain('data-scope="shared"');
   expect(html.match(/data-slot="avatar"/g)).toHaveLength(4);
 });

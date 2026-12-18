@@ -38,7 +38,7 @@ const MenuButton = forwardRef<HTMLButtonElement, ComponentProps<"button"> & { ti
         aria-label={`Actions for “${title}”`}
         aria-haspopup="menu"
         onPointerDown={stop}
-        className="flex size-6 shrink-0 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text"
+        className="flex size-6 shrink-0 items-center justify-center rounded text-text-muted hover:bg-s3-fill hover:text-text"
         {...props}
       >
         <Icon name="more" aria-hidden="true" />

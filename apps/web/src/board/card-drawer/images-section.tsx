@@ -40,7 +40,7 @@ export const Thumbnail = memo(function Thumbnail({ image, onRemove, disabled }: 
         />
       ) : (
         <div
-          className={`${TILE} flex items-center justify-center border-border bg-surface-2 text-ui-xs text-text-muted`}
+          className={`${TILE} flex items-center justify-center border-border bg-s3-fill text-ui-xs text-text-muted`}
         >
           {grant.state === "loading" ? "" : "Unavailable"}
         </div>

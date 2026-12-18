@@ -1439,7 +1439,8 @@ test("pipeline-settings-dialog", async () => {
   await expect(dialog.getByTestId("pipeline-rounds")).toHaveText("2");
   await dialog.getByTestId("pipeline-save").click();
   await expect(dialog).toBeHidden({ timeout: UI_MS });
-  const settings = await rpcOk<{ autoPipeline: boolean; autoRounds: number }>(e, "GetBoardSettings", {});
+  // P7a: the sheet saves this board's own values (the global ones are untouched).
+  const settings = await rpcOk<{ autoPipeline: boolean; autoRounds: number }>(e, "GetBoardSettings", { projectId: e.projectId });
   expect(settings.autoPipeline).toBe(false);
   expect(settings.autoRounds).toBe(2);
   expect((await getPresets(e.page, e.projectId)).review).toBe("");

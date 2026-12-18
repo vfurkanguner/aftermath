@@ -27,7 +27,7 @@ const ArchivedRow = memo(function ArchivedRow({ projectId, cardId }: { projectId
           setBusy(true);
           void setCardArchived(cardId, false).finally(() => setBusy(false));
         }}
-        className="h-6 shrink-0 rounded border border-border px-2 text-[11px] text-text hover:bg-surface-2 disabled:opacity-50"
+        className="h-6 shrink-0 rounded-md px-2 text-ui-xs text-text shadow-outline hover:bg-s3-fill disabled:opacity-50"
       >
         {RESTORE_LABEL}
       </button>

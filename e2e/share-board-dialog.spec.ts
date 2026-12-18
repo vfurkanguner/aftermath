@@ -93,7 +93,7 @@ test(TITLE, async () => {
   await expect(dialog.getByTestId("share-merge-approvers")).toHaveAttribute("data-value", "anyone");
   await expect(dialog.getByTestId("share-sign-in-note")).toBeVisible();
   await expect(dialog.getByTestId("share-sign-in")).toHaveText("Sign in");
-  // UI v2 sizes (ShareBoardDialog.dc.html), measured with computed styles in every theme: an 18 px
+  // UI v2 sizes (ShareBoardDialog.dc.html; UI v3: 16 px modal radius), measured in every theme: a 16 px
   // sheet 560 px wide, a 16 px title, 34 px invite field / role picker / Invite button, 28 px
   // people avatars, footer buttons r 8 with 14 / 16 px padding.
   for (const theme of DS_THEMES) {
@@ -119,7 +119,7 @@ test(TITLE, async () => {
       };
     });
     const at = theme.id;
-    expect([m.sheet?.radius, m.sheet?.w], `${at}: an 18 px sheet, 560 px wide`).toEqual(["18px", 560]);
+    expect([m.sheet?.radius, m.sheet?.w], `${at}: a 16 px sheet (UI v3 modals), 560 px wide`).toEqual(["16px", 560]);
     expect(m.title?.font, `${at}: a 16 px title`).toBe("16px");
     expect([m.field?.h, m.role?.h, m.invite?.h], `${at}: 34 px invite row`).toEqual([34, 34, 34]);
     expect([m.avatar?.w, m.avatar?.h], `${at}: 28 px avatars`).toEqual([28, 28]);

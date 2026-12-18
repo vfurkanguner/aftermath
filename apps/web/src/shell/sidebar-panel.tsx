@@ -30,7 +30,7 @@ import { planName } from "@/usage/plan-left";
 import { useFiveHourWindow } from "@/usage/five-hour";
 import { selectedClaudeAccount } from "@/usage/selected-account";
 import { sidebarGitView } from "./project-git-words";
-import { addLocalProject } from "./add-local-project";
+import { openNewBoardSheet } from "@/board/board-sheets";
 import {
   PERSONAL_WORKSPACE,
   type Workspace,
@@ -551,7 +551,7 @@ export function BoardCard({ boards, selectedId }: { readonly boards: ReadonlyArr
             </DropdownMenuItem>
           ))}
           <DropdownMenuSeparator className="mx-1.5 my-1 bg-sidebar-line" />
-          <DropdownMenuItem data-testid="sidebar-board-new" onSelect={() => addLocalProject()} className="h-8 gap-2 rounded-lg px-2 py-0 text-text">
+          <DropdownMenuItem data-testid="sidebar-board-new" onSelect={openNewBoardSheet} className="h-8 gap-2 rounded-lg px-2 py-0 text-text">
             <RowIcon name="add" />
             New board
           </DropdownMenuItem>

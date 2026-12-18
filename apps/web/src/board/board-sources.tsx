@@ -1,5 +1,5 @@
 import { TRACKER_SOURCES, type TrackerSource } from "@aftermath/contracts";
-import { useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { BOARD_SOURCE_NAME, SourceLogo } from "@/components/source-logos";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
@@ -120,19 +120,29 @@ function WhoseToggle({ projectId, whose }: { projectId: string; whose: Whose }) 
   );
 }
 
-export function BoardSources({ projectId, sharing }: { projectId: string; sharing: BoardSharing | null }) {
+export function BoardSources({
+  projectId,
+  sharing,
+  end,
+}: {
+  projectId: string;
+  sharing: BoardSharing | null;
+  /** UI v3 (`.s3-bookmarks`): what the row holds at its far end (the toolbar's "N cards need you"). */
+  end?: ReactNode;
+}) {
   const facets = useCardFacets(projectId);
   // As the text filter: a board that goes away leaves no Mine / My agents behind for the next time it opens.
   useEffect(() => () => clearCardFacets(projectId), [projectId]);
   return (
-    <div data-testid="board-sources" className="flex flex-wrap items-center gap-1.5 px-4 pb-3">
-      <ImportButton projectId={projectId} />
+    <div data-testid="board-sources" className="flex h-9 min-w-0 items-center gap-1.5 border-b border-sidebar-line px-3.5">
       {sharing !== null ? (
         <>
-          <span aria-hidden="true" className="mx-1.5 h-4 w-px bg-sidebar-line" />
           <WhoseToggle projectId={projectId} whose={facets.whose} />
+          <span aria-hidden="true" className="mx-1.5 h-4 w-px bg-sidebar-line" />
         </>
       ) : null}
+      <ImportButton projectId={projectId} />
+      {end === undefined ? null : <div className="ml-auto flex min-w-0 items-center">{end}</div>}
     </div>
   );
 }

@@ -73,7 +73,7 @@ const GoalChip = memo(function GoalChip({ projectId, goalId, active }: { project
       data-goal-id={goalId}
       data-active={active ? "true" : undefined}
       className={cn(
-        "flex h-7 max-w-64 min-w-0 items-center rounded-full border border-border bg-surface text-ui-sm",
+        "flex h-7 max-w-64 min-w-0 items-center rounded-full border border-sidebar-line bg-surface text-ui-sm",
         active && "border-text-muted bg-surface-2",
       )}
     >
@@ -83,7 +83,7 @@ const GoalChip = memo(function GoalChip({ projectId, goalId, active }: { project
         aria-pressed={active}
         title={COPY.filterOn(goal.title)}
         onClick={() => toggleGoalFilter(projectId, goalId)}
-        className="flex h-full min-w-0 items-center gap-2 rounded-full pr-2 pl-2.5 outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
+        className="flex h-full min-w-0 items-center gap-2 rounded-full pr-2 pl-2.5 outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50"
       >
         <Icon name="goal" size="sm" weight={active ? "fill" : "regular"} data-hue={goalHue(goalId)} className={cn("shrink-0", HUE_TEXT[goalHue(goalId)])} aria-hidden="true" />
         <span data-testid="goal-chip-title" className="min-w-0 truncate text-text">
@@ -118,7 +118,7 @@ function DoneGoals({ projectId, ids }: { projectId: string; ids: readonly string
       <PopoverTrigger
         data-testid="goals-done-toggle"
         data-count={ids.length}
-        className="flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-ui-sm text-text-muted outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
+        className="flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-ui-sm text-text-muted outline-none hover:bg-s3-fill hover:text-text focus-visible:ring-3 focus-visible:ring-ring/50"
       >
         <Icon name="done" size="sm" aria-hidden="true" />
         {doneGoalsText(ids.length)}
@@ -153,7 +153,7 @@ function DoneGoalRow({ projectId, goalId, onOpen }: { projectId: string; goalId:
         data-testid="goals-done-row"
         data-goal-id={goalId}
         onClick={onOpen}
-        className="flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-ui-sm outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50"
+        className="flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-ui-sm outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50"
       >
         <Icon name="goal" size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-text">{goal.title}</span>
@@ -214,7 +214,7 @@ function NewGoalInput({ projectId, onDone }: { projectId: string; onDone: () => 
         onBlur={() => {
           if (!busy && title.trim() === "") onDone();
         }}
-        className="h-7 w-56 rounded-full border border-border bg-surface-2 px-3 text-ui-sm text-text outline-none placeholder:text-text-muted focus:border-text-muted"
+        className="h-7 w-56 rounded-full border border-sidebar-line bg-surface-2 px-3 text-ui-sm text-text outline-none placeholder:text-text-muted focus:border-text-muted"
       />
       {error !== null ? (
         <span data-testid="new-goal-error" role="alert" className="mt-1 text-ui-xs text-status-danger">
@@ -260,7 +260,7 @@ export function GoalsStrip({ projectId }: { projectId: string }) {
       data-testid="goals-strip"
       data-count={ids.length}
       aria-label={COPY.strip}
-      className="flex min-w-0 flex-wrap items-center gap-2 px-4 pb-2"
+      className="flex min-w-0 flex-wrap items-center gap-2 border-b border-sidebar-line px-4 py-2"
     >
       {active.map((id) => (
         <GoalChip key={id} projectId={projectId} goalId={id} active={filter === id} />

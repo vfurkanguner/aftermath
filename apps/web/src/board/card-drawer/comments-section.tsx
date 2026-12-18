@@ -57,7 +57,7 @@ function AuthorMark({ agent, person }: { readonly agent: AgentId | null; readonl
   return (
     <span className="relative inline-flex size-7 shrink-0">
       <AgentMark kind={agent} className="size-7" />
-      <Avatar name={person} size="xs" className="absolute -right-1 -bottom-1 size-4 ring-2 ring-surface" />
+      <Avatar name={person} size="xs" className="absolute -right-1 -bottom-1 size-4 ring-2 ring-bg" />
     </span>
   );
 }
@@ -67,7 +67,7 @@ function CommentBody({ body }: { readonly body: string }) {
     <p className="m-0 text-ui-base break-words whitespace-pre-wrap text-text">
       {bodyParts(body).map((p, i) =>
         p.mention ? (
-          <span key={i} data-testid="comment-mention" className="rounded-sm bg-tint/15 px-0.5 text-tint">
+          <span key={i} data-testid="comment-mention" className="font-semibold text-text">
             {p.text}
           </span>
         ) : (
@@ -95,11 +95,11 @@ function CommentRow({
       <AuthorMark agent={who.agent} person={who.person} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-ui-base font-medium text-text">{who.name}</span>
+          <span className="text-ui-base font-semibold text-text">{who.name}</span>
           {who.tags.length > 0 ? (
             <span data-testid="comment-role" className="inline-flex gap-1">
               {who.tags.map((t) => (
-                <span key={t} className="inline-flex h-4.5 items-center rounded-sm bg-surface-2 px-1.5 text-ui-xs text-text-muted">
+                <span key={t} className="inline-flex h-4.5 items-center rounded-sm bg-s3-fill px-1.5 text-ui-xs text-text-muted">
                   {t}
                 </span>
               ))}
@@ -114,7 +114,7 @@ function CommentRow({
           <span
             data-testid="comment-commit"
             title={comment.commit.sha}
-            className="inline-flex h-6 max-w-full items-center gap-1.5 self-start rounded-md bg-surface-2 px-2 text-ui-sm text-text-muted"
+            className="inline-flex h-6 max-w-full items-center gap-1.5 self-start rounded-md bg-s3-fill px-2 text-ui-sm text-text-muted"
           >
             <Icon name="branch" size="sm" aria-hidden="true" />
             <span className="sr-only">{COPY.commit}</span>
@@ -193,7 +193,7 @@ function MentionMenu({
           data-kind={m.kind}
           className={cn(
             "flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-ui-base",
-            i === active ? "bg-surface-2 text-text" : "text-text-muted",
+            i === active ? "bg-s3-fill text-text" : "text-text-muted",
           )}
           onMouseEnter={() => onHover(i)}
           onMouseDown={(e) => {
@@ -356,7 +356,7 @@ export function CommentsSection({ post, agent, comments, ownerName, viewerName, 
         ) : (
           <section className="flex flex-col gap-3.5">
             <div className="flex items-center gap-2">
-              <h3 className="m-0 flex-1 text-ui-sm font-semibold text-text-muted">{COPY.heading}</h3>
+              <h3 className="m-0 ml-0.5 flex-1 text-ui-base font-bold text-text">{COPY.heading}</h3>
               <span data-testid="comments-summary" className="text-ui-sm text-text-muted">
                 {commentsSummary(comments)}
               </span>
@@ -371,7 +371,7 @@ export function CommentsSection({ post, agent, comments, ownerName, viewerName, 
         <div ref={endRef} />
       </div>
 
-      <div data-testid="comment-composer" className="sticky bottom-0 flex flex-col gap-2 border-t border-border bg-surface px-6 pt-3 pb-4">
+      <div data-testid="comment-composer" className="sticky bottom-0 flex flex-col gap-2 border-t border-sidebar-line bg-bg px-6 pt-3 pb-4">
         {replyTo !== null ? (
           <div data-testid="comment-replying" className="flex items-center gap-2 pl-10 text-ui-sm text-text-muted">
             <Icon name="reply" size="sm" aria-hidden="true" />
@@ -385,7 +385,7 @@ export function CommentsSection({ post, agent, comments, ownerName, viewerName, 
         ) : null}
         <div className="flex items-start gap-3">
           <Avatar name={viewerName} size="md" className="size-7" />
-          <div className="relative flex min-w-0 flex-1 flex-col gap-2 rounded-card bg-bg px-3 py-2.5 ring-1 ring-border ring-inset focus-within:ring-ring">
+          <div className="relative flex min-w-0 flex-1 flex-col gap-2 rounded-card bg-surface px-3 py-2.5 ring-1 ring-sidebar-line ring-inset focus-within:ring-ring">
             {menuOpen && mention !== null ? (
               <MentionMenu id={menuId} items={matches} active={mention.active} onChoose={choose} onHover={(i) => setMention({ ...mention, active: i })} />
             ) : null}
@@ -430,7 +430,7 @@ export function CommentsSection({ post, agent, comments, ownerName, viewerName, 
                 title={COPY.sendTitle}
                 disabled={!canSend}
                 onClick={send}
-                className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-tint-fill text-tint-foreground outline-none hover:bg-tint-fill/90 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-text text-bg outline-none hover:opacity-90 focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
               >
                 <Icon name="arrowUp" size="sm" />
               </button>

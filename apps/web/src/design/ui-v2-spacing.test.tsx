@@ -81,13 +81,13 @@ describe("screens", () => {
 
   // [file, what the design draws, the class the file must carry, the class it must no longer carry]
   const rows: [string, string, string, string][] = [
-    ["board/card-drawer/drawer-header.tsx", "card and goal drawer title 20/26", "text-ui-page font-semibold", "py-0.5 text-ui-title"],
-    ["board/card-drawer/description-section.tsx", "description card 12 px", "rounded-card border border-border", "rounded-xl"],
-    ["board/card-drawer/history-sections.tsx", "progress note and runs 12 px", "rounded-card border", "rounded-xl"],
-    ["board/card-drawer/comments-section.tsx", "comment composer 12 px", "rounded-card bg-bg", "rounded-xl"],
-    ["board/card-review.tsx", "verdict and findings 12 px", "rounded-card border", "rounded-xl"],
-    ["board/goal-drawer.tsx", "goal cards list 12 px", "rounded-card border", "rounded-xl"],
-    ["board/goal-plan-section.tsx", "plan box 12 px", "rounded-card border", "rounded-xl"],
+    ["board/card-drawer/drawer-header.tsx", "card and goal drawer title 20/26", "text-ui-page font-bold", "py-0.5 text-ui-title"],
+    ["board/card-drawer/description-section.tsx", "description card 12 px", "rounded-card bg-surface shadow-hairline", "rounded-xl"],
+    ["board/card-drawer/history-sections.tsx", "progress note 12 px", "rounded-card bg-surface shadow-hairline", "rounded-xl"],
+    ["board/card-drawer/comments-section.tsx", "comment composer 12 px", "rounded-card bg-surface", "rounded-xl"],
+    ["board/card-review.tsx", "verdict and findings 12 px", "rounded-card bg-surface", "rounded-xl"],
+    ["board/goal-drawer.tsx", "goal cards list 12 px", "rounded-card bg-surface shadow-hairline", "rounded-xl"],
+    ["board/goal-plan-section.tsx", "plan box 12 px", "rounded-card bg-surface shadow-hairline", "rounded-xl"],
     ["board/share/share-board-dialog.tsx", "where-it-lives option 12 px", "gap-3 rounded-card border", "gap-3 rounded-xl border"],
     ["shell/home-screen.tsx", "See all 6 px", "h-6 rounded-sm px-1.5", "h-6 rounded-md px-1.5"],
     ["chat/approval-card.tsx", "command block 8 px", "gap-2 rounded-md bg-bg", "gap-2 rounded-lg bg-bg"],

@@ -60,13 +60,13 @@ function BoardPanelShell({ projectId, visible }: { projectId: string; visible: b
       className="relative flex h-full min-h-0 flex-col bg-bg"
     >
       {failed ? (
-        <div role="alert" className="flex h-full flex-col items-center justify-center gap-2 text-[13px] text-text-muted">
+        <div role="alert" className="flex h-full flex-col items-center justify-center gap-2 text-ui-base text-text-muted">
           <span>Could not load the board</span>
           <button
             type="button"
             data-testid="board-load-retry"
             onClick={retry}
-            className="h-7 rounded-md bg-surface-2 px-3 text-[12px] text-text hover:bg-surface"
+            className="h-7 rounded-md px-3 text-ui-sm text-text shadow-outline hover:bg-s3-fill"
           >
             Retry
           </button>

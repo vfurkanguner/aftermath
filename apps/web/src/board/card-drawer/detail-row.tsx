@@ -20,7 +20,7 @@ import { Icon, type IconName } from "@/components/ui/icon";
  * so `max-w-full` is exact and a genuinely long value still truncates.
  */
 export const DETAIL_TRIGGER =
-  "-my-1.25 h-7 w-auto max-w-full min-w-0 gap-2 border-transparent bg-transparent px-2 text-ui-base text-text shadow-none hover:bg-surface-2 data-[size=sm]:h-7 dark:bg-transparent dark:hover:bg-surface-2 disabled:cursor-default disabled:opacity-100 disabled:hover:bg-transparent disabled:[&>svg:last-child]:hidden";
+  "-my-1.25 h-7 w-auto max-w-full min-w-0 gap-2 border-transparent bg-transparent px-2 text-ui-base text-text shadow-none hover:bg-s3-fill data-[size=sm]:h-7 dark:bg-transparent dark:hover:bg-s3-fill disabled:cursor-default disabled:opacity-100 disabled:hover:bg-transparent disabled:[&>svg:last-child]:hidden";
 
 /** Around a `DETAIL_TRIGGER`: the 8 px overhang, so the trigger's text lines up with plain values. */
 export const DETAIL_TRIGGER_BOX = "-ml-2 flex min-w-0";

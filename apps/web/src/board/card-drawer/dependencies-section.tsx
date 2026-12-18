@@ -43,7 +43,7 @@ function DependencyChip({
       data-testid="drawer-dependency"
       data-card-id={id}
       title={dep !== undefined ? `${title} (${BOARD_COLUMN_LABELS[dep.column]})` : title}
-      className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border border-border bg-surface-2 pr-0.5 pl-2.5 text-ui-sm text-text"
+      className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-full border border-border bg-s3-fill pr-0.5 pl-2.5 text-ui-sm text-text"
     >
       {columnIcon !== null ? (
         <Icon name={columnIcon} size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />

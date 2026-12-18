@@ -18,7 +18,7 @@ export function BoardPanelBody({ projectId, visible }: { projectId: string; visi
       className="relative flex h-full min-h-0 flex-col bg-bg"
     >
       {state === "missing" ? (
-        <div className="flex h-full items-center justify-center text-[13px] text-text-muted">
+        <div className="flex h-full items-center justify-center text-ui-base text-text-muted">
           This project no longer exists.
         </div>
       ) : (

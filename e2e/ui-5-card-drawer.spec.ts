@@ -210,8 +210,8 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
   // screen reader, as the switch's description).
   const scope = auto.getByTestId("drawer-review-auto-scope");
   await expect(scope).toBeVisible();
-  await expect(scope).toHaveText("Turns the automatic pipeline (reviews, tests, fixes) on or off for every project, not only this card.");
-  await expect(autoSwitch).toHaveAccessibleDescription(/for every project, not only this card/);
+  await expect(scope).toHaveText("Turns the automatic pipeline (reviews, tests, fixes) on or off for this board, not only this card.");
+  await expect(autoSwitch).toHaveAccessibleDescription(/for this board, not only this card/);
   await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "review");
 
   // Activity: a timeline, newest first (UI v2); the long line wraps inside the drawer.

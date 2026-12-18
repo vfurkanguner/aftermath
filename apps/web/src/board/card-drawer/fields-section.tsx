@@ -145,9 +145,9 @@ export function BugTestRow({ card }: { card: BoardCard }) {
               <span className="break-words text-text-muted">{proof.testName}</span>
               <span className="break-words font-mono text-text-muted">{proof.command}</span>
               <span className="text-text-muted">{FIELDS_COPY.failedBefore}</span>
-              <pre className="max-h-32 overflow-auto rounded bg-surface-2 p-1.5 font-mono text-ui-xs whitespace-pre-wrap">{proof.failedBefore}</pre>
+              <pre className="max-h-32 overflow-auto rounded bg-s3-fill p-1.5 font-mono text-ui-xs whitespace-pre-wrap">{proof.failedBefore}</pre>
               <span className="text-text-muted">{FIELDS_COPY.passedAfter}</span>
-              <pre className="max-h-32 overflow-auto rounded bg-surface-2 p-1.5 font-mono text-ui-xs whitespace-pre-wrap">{proof.passedAfter}</pre>
+              <pre className="max-h-32 overflow-auto rounded bg-s3-fill p-1.5 font-mono text-ui-xs whitespace-pre-wrap">{proof.passedAfter}</pre>
             </div>
           </details>
         </div>
