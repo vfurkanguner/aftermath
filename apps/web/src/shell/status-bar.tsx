@@ -8,7 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useAccounts, useAppSettings } from "@/data/accounts";
 import { call, onConnected } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
-import { checkPlanUsage, usePlanLimits } from "@/data/usage";
+import { checkPlanUsage, useMinuteNow, usePlanLimits } from "@/data/usage";
 import { openUsage } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { isRemoteWindow } from "@/remote/remote-config";
@@ -197,7 +197,11 @@ function UsagePopover({
     <>
       <div className="flex h-8 items-center px-3 text-ui-sm">
         <span className="flex-1 font-medium text-text">Usage</span>
-        {ago === "" ? null : <span className="text-ui-xs text-text-muted">{ago === "now" ? "Updated just now" : `Updated ${ago} ago`}</span>}
+        {ago === "" ? null : (
+          <span className="text-ui-xs text-text-muted">
+            {ago === "now" ? "Updated just now" : /^\d+[mhdw]$/.test(ago) ? `Updated ${ago} ago` : `Updated ${ago}`}
+          </span>
+        )}
       </div>
       {accounts.length === 0 ? (
         <div data-testid="status-usage-empty" className="px-3 pt-1 pb-3 text-ui-sm text-text-muted">
@@ -267,6 +271,8 @@ function UsageChip({ items, accounts, updatedAt, now }: {
   readonly now: number;
 }) {
   const [open, setOpen] = useState(false);
+  // "Updated … ago" stays current while the popover is open.
+  const tick = useMinuteNow(open);
   const first = items[0]!;
   const hint = usageHint(first.kind);
   return (
@@ -307,7 +313,7 @@ function UsageChip({ items, accounts, updatedAt, now }: {
         aria-label="Usage by account"
         className="flex w-85 flex-col rounded-xl p-1"
       >
-        <UsagePopover accounts={accounts} updatedAt={updatedAt} now={now} close={() => setOpen(false)} />
+        <UsagePopover accounts={accounts} updatedAt={updatedAt} now={Math.max(now, tick)} close={() => setOpen(false)} />
       </PopoverContent>
     </Popover>
   );
