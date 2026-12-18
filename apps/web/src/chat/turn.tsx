@@ -484,7 +484,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const tags = useMemo(() => sentTags(turn.userAttachments), [turn.userAttachments]);
   const userSegments = useMemo(() => splitTags(turn.userText, tags), [turn.userText, tags]);
   return (
-    <div className="flex flex-col gap-4" data-turn-state={turn.state}>
+    <div className="flex flex-col gap-5" data-turn-state={turn.state}>
       <div className="group/user flex flex-col items-end gap-1">
       {showAccount && turn.accountId !== null ? <AccountLine accountId={turn.accountId} /> : null}
       {/* UI v3 (ChatSlack `.cm-bubble`): a soft fill, 18 px round, at most 72 % of the column. */}
@@ -547,9 +547,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
           </MessageContent>
         </Message>
       </ReaderJumpContext.Provider>
-      {/* Pulled up from the gap-4 stack so it reads as part of the message (gap-2 = 8px). */}
+      {/* Pulled up from the gap-5 stack so it reads as part of the message (8 px). */}
       {running || (copyText === "" && turn.usage === null) ? null : (
-        <div data-testid="message-actions" className="-mt-2 flex items-start gap-1.5">
+        <div data-testid="message-actions" className="-mt-3 flex items-start gap-1.5">
           {copyText === "" ? null : <CopyAction text={copyText} label="Copy response" className="-my-1 -ml-1" />}
           {turn.usage === null ? null : <TurnUsage usage={turn.usage} />}
         </div>

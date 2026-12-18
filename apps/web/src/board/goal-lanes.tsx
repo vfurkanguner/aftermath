@@ -95,7 +95,7 @@ const LaneCell = memo(function LaneCell({
       data-column={column}
       data-drop-id={laneCellId(column, laneId)}
       data-drop-target={lineAt !== null ? "true" : undefined}
-      className="board-lane-cell flex min-h-12 flex-1 basis-0 flex-col gap-2 rounded-card bg-s3-fill p-2"
+      className="board-lane-cell flex min-h-12 flex-1 basis-0 flex-col gap-3 rounded-card bg-s3-fill p-2"
     >
       {ids.map((id) => (
         <Fragment key={id}>

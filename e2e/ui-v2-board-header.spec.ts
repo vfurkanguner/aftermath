@@ -45,7 +45,7 @@ test(TITLE, async () => {
   const row = toolbar.locator('[data-slot="toolbar"]');
   const rowBox = (await row.boundingBox())!;
   expect(rowBox.height, "one toolbar row").toBeLessThanOrEqual(49);
-  for (const id of ["board-title", "board-presence", "board-share", "board-new-card", "board-menu"]) {
+  for (const id of ["board-title", "board-presence", "board-share", "board-new-card", "board-settings-open"]) {
     const b = (await toolbar.getByTestId(id).boundingBox())!;
     const mid = b.y + b.height / 2;
     expect(mid, `${id} sits in the toolbar row`).toBeGreaterThan(rowBox.y);

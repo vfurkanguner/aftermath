@@ -343,7 +343,7 @@ export function SignInSection() {
     );
   }
   return (
-    <div data-testid="settings-sign-in" className="flex flex-col gap-6">
+    <div data-testid="settings-sign-in" className="flex flex-col gap-8">
       <Section title={TITLE} description={DESCRIPTION}>
         <AccountRows />
         <SettingRow
