@@ -102,7 +102,7 @@ describe("screens", () => {
     ["shell/scheduled-tasks.tsx", "UI v3: the 52 px page head, no 20 px screen title", '<PageHeader icon="scheduled" title="Scheduled">', "screen-title"],
     ["docs/docs-panel.tsx", "UI v3: Edit 28 px (`.s3-btn`)", 'size="row"', 'size="compact"'],
     ["machines/machines-section.tsx", "Add a machine 30 px; state chip 6 px", 'variant="primary" size="compact"', 'data-testid="machines-add" variant="primary" size="sm"'],
-    ["settings/settings-dialog.tsx", "close button 32 px", "inline-flex size-8 items-center", "inline-flex size-7 items-center"],
+    ["settings/settings-dialog.tsx", "UI v3: close button 30 px (`.s3-icon`)", "inline-flex size-7.5 items-center", "inline-flex size-7 items-center"],
     ["settings/organization-section.tsx", "org tile letter: design 18 px, the nearest ui step (17, text-ui-title), not the off-scale text-lg", "text-ui-title font-semibold text-tint-foreground", "text-lg font-semibold"],
   ];
   test.each(rows)("%s: %s", (file, _what, has, hasNot) => {

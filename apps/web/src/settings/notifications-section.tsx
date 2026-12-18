@@ -34,7 +34,6 @@ const WHEN_LABEL: Readonly<Record<NotifyWhen, string>> = {
   background: "When Aftermath is in the background",
   "background-or-hidden": "In the background, or when the chat isn't visible",
 };
-const FOCUS_NOTE = "macOS Focus modes apply to these too";
 const UPDATE_FAILED = "Could not save the change. Try again.";
 const TEST_FAILED = "Could not send the test notification.";
 const TEST_SENT = "Test notification sent.";
@@ -71,7 +70,7 @@ export function NotificationsSection({ notify }: { readonly notify: NotifySettin
   };
 
   return (
-    <Section data-testid="settings-notifications" title="Notifications" description={FOCUS_NOTE}>
+    <Section data-testid="settings-notifications" title="Notifications">
       {KIND_ROWS.map(({ key, label, hint }) => {
         const checked = notify[key] ?? true;
         return (
