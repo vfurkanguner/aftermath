@@ -1420,7 +1420,7 @@ const cardColumnDefMigration = Effect.gen(function* () {
 });
 
 /**
- * 0086 board archive and icon (UI v3 P8a): `projects.archived_at` (ISO; NULL: not archived) and
+ * 0087 board archive and icon (UI v3 P8a): `projects.archived_at` (ISO; NULL: not archived) and
  * `projects.icon` (a `BOARD_ICONS` name; NULL: the Aftermath mark). Idempotent.
  */
 const projectArchiveIconMigration = Effect.gen(function* () {
@@ -1553,5 +1553,5 @@ export const migrations = {
   "0083_background_jobs": backgroundJobsMigration,
   "0084_card_needs_decision": cardNeedsDecisionMigration,
   "0085_card_column_def": cardColumnDefMigration,
-  "0086_project_archive_icon": projectArchiveIconMigration,
+  "0087_project_archive_icon": projectArchiveIconMigration,
 };
