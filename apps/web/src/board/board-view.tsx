@@ -268,6 +268,9 @@ const computeDrop = (
   const target = event.operation.target;
   const targetId = target === null ? "" : String(target.id);
   if (targetId.startsWith(LANE_DROP_PREFIX)) return { ...at0, columnId: targetId.slice(LANE_DROP_PREFIX.length) };
+  // A built-in column's body (its droppable id is its stage): that column, not the card's old one.
+  const own = lanes.find((c) => c.id === targetId && c.countsAs === at0.column);
+  if (own !== undefined) return { ...at0, columnId: own.id };
   const over = getBoardCard(projectId, targetId);
   const lane = over === undefined ? undefined : resolveCardColumn(lanes, over.column, over.columnId);
   return lane === undefined || lane.countsAs !== at0.column ? at0 : { ...at0, columnId: lane.id };

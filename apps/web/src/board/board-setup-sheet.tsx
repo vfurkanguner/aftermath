@@ -10,7 +10,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { actionErrorCopy } from "@/data/board";
-import { setBoardColumns, useBoardColumns } from "@/data/board-columns";
+import { setBoardColumns, useBoardColumns, useBoardColumnsLoaded } from "@/data/board-columns";
 import { call } from "@/data/connection";
 import { addProject, useWorkspace } from "@/data/store";
 import { openBoard } from "@/dock/dock-store";
@@ -91,6 +91,8 @@ export function BoardSetupSheet({ projectId: initialProject, template }: { reado
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const board = useBoardColumns(projectId);
+  // Create waits for the real columns: the placeholder fixed set must never overwrite custom ones.
+  const columnsLoaded = useBoardColumnsLoaded(projectId);
   /** undefined: the board's own columns (or New board's pick). */
   const [chosen, setChosen] = useState<BoardTemplateId | undefined>(templateById(template)?.id);
   /** Picked here (not only carried over from New board, whose Ship code is its default). */
@@ -319,7 +321,7 @@ export function BoardSetupSheet({ projectId: initialProject, template }: { reado
             size="sm"
             data-testid="board-setup-create"
             className="rounded-md px-4"
-            disabled={setup === null || busy || scanning}
+            disabled={setup === null || !columnsLoaded || busy || scanning}
             onClick={() => void create()}
           >
             {busy ? <Spinner className="size-3.5" /> : null}

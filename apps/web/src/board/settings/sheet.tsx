@@ -6,6 +6,7 @@ import { Icon, type IconName } from "@/components/ui/icon";
 import { setMaxRunning } from "@/data/board";
 import { useProject } from "@/data/store";
 import { cn } from "@/lib/utils";
+import { ConfirmDialog } from "../confirm-dialog";
 import { EnvironmentSettings } from "../environment-settings";
 import { type OpenSignal, useOpenSignal } from "../open-signal";
 import { ShareBoardButton } from "../share/share-board-button";
@@ -143,9 +144,28 @@ function BoardSettingsSheet({
     return () => cancelAnimationFrame(id);
   }, [open, pane, group]);
 
+  // Closing with unsaved edits (Esc, the overlay, the X) asks first: nothing is lost silently.
+  const [confirmClose, setConfirmClose] = useState(false);
+  const requestClose = () => (dirty.current.size > 0 ? setConfirmClose(true) : onClose());
+
   const title = PANES.find((p) => p.id === pane)?.label ?? "";
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
+    <>
+    <ConfirmDialog
+      open={confirmClose}
+      title="Discard unsaved changes?"
+      description="Your edits in these settings are not saved."
+      confirmLabel="Discard"
+      danger
+      testId="board-settings-discard"
+      onConfirm={() => {
+        dirty.current.clear();
+        setConfirmClose(false);
+        onClose();
+      }}
+      onCancel={() => setConfirmClose(false)}
+    />
+    <Dialog open={open} onOpenChange={(next) => (next ? undefined : requestClose())}>
       <DialogContent
         data-testid="board-settings-sheet"
         data-pane={pane}
@@ -200,5 +220,6 @@ function BoardSettingsSheet({
         </div>
       </DialogContent>
     </Dialog>
+    </>
   );
 }

@@ -200,7 +200,12 @@ export const BoardColumn = memo(function BoardColumn({
   // column keeps its goals above its cards, in rank order (Board.dc.html). One string, as above.
   const doneKey = useBoardSelect(projectId, (lists, card) =>
     column === "done"
-      ? doneColumnOrder(lists.done, parents, card)
+      ? doneColumnOrder(
+          // A Done stage split into several columns: each shows only its own cards.
+          custom ? lists.done.filter((id) => resolveCardColumn(lanes, "done", card(id)?.columnId)?.id === lane.id) : lists.done,
+          parents,
+          card,
+        )
           .map((e) => `${e.goal ? GOAL_MARK : CARD_MARK}${e.id}`)
           .join("\n")
       : "",

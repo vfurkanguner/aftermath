@@ -49,6 +49,9 @@ export const useBoardColumns = (projectId: string): BoardColumns => {
   return useSyncExternalStore(subscribe, () => cache.get(projectId) ?? fixedFor(projectId));
 };
 
+/** Whether this project's columns came from the server (not the fixed-set placeholder). */
+export const useBoardColumnsLoaded = (projectId: string): boolean => useSyncExternalStore(subscribe, () => cache.has(projectId));
+
 // One stable fallback object per project (useSyncExternalStore needs a stable snapshot).
 const fixed = new Map<string, BoardColumns>();
 const fixedFor = (projectId: string): BoardColumns => {

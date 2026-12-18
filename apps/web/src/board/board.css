@@ -186,10 +186,6 @@
 .board-parent-head {
   background-color: var(--surface);
 }
-/* The goal drawer's head: the goal's tint fading into the drawer. */
-.goal-drawer-head {
-  background-image: linear-gradient(180deg, var(--goal-bg), var(--surface));
-}
 /* A plan step's number: in the hue once its card is done, quiet before. */
 .goal-plan-step-num {
   background: var(--surface-2);
