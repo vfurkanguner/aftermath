@@ -511,8 +511,9 @@ test("mermaid-redraws-on-theme-change", async () => {
 /*
  * UI v2 audit follow-up (2026-12-14, §3 Chat, Composer.dc.html): the composer's spacing, read from
  * the computed styles of the draft's composer (it carries the hide button).
- *  - the input pads 12 44 4 16 (44 on the right keeps text clear of the hide button), 56 tall at least;
- *  - the footer (the controls row) pads 4 8 8;
+ *  - the input pads 16 44 8 16 (44 on the right keeps text clear of the hide button; roomier
+ *    2026-12-19), 84 tall at least;
+ *  - the footer (the controls row) pads 4 12 12;
  *  - the hide button sits 6 px in from the input's top and right edges.
  */
 test("composer-spacing-ui-v2", async () => {
@@ -528,12 +529,12 @@ test("composer-spacing-ui-v2", async () => {
     const s = getComputedStyle(el);
     return [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft].join(" ");
   };
-  // UI v3 (ComposerSlack): 14 14 8 (44 beside the hide button), three lines (84 px) tall.
-  expect(await input.evaluate(pads)).toBe("14px 44px 8px 14px");
+  // UI v3 (ComposerSlack), roomier (2026-12-19): 16 16 8 (44 beside the hide button), three lines (84 px) tall.
+  expect(await input.evaluate(pads)).toBe("16px 44px 8px 16px");
   expect(await input.evaluate((el) => getComputedStyle(el).minHeight)).toBe("84px");
   const footer = composer.locator('[data-slot="input-group-addon"][data-align="block-end"]').first();
   await expect(footer).toBeVisible();
-  expect(await footer.evaluate(pads)).toBe("4px 8px 8px 8px");
+  expect(await footer.evaluate(pads)).toBe("4px 12px 12px 12px");
   // The hide button: 6 px from the input's top right corner (1 px slack for subpixel rounding).
   const box = await input.boundingBox();
   const at = await hide.boundingBox();
@@ -544,5 +545,5 @@ test("composer-spacing-ui-v2", async () => {
   expect(Math.abs(top - 6)).toBeLessThanOrEqual(1);
   expect(Math.abs(right - 6)).toBeLessThanOrEqual(1);
   await screenshot(page, t, "draft");
-  evidence(t, { inputPadding: "12 44 4 16", minHeight: 56, footerPadding: "4 8 8", hideOffset: { top, right } });
+  evidence(t, { inputPadding: "16 44 8 16", minHeight: 84, footerPadding: "4 12 12", hideOffset: { top, right } });
 });

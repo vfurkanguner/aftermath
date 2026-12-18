@@ -228,7 +228,7 @@ function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
         aria-labelledby={tabDomId(tab)}
         className="col-start-2 row-start-2 min-h-0 overflow-y-auto"
       >
-        <div className="flex flex-col gap-7 px-7.5 pt-6 pb-10">
+        <div className="flex flex-col gap-8 px-8 pt-7 pb-12">
           <TeamPolicyProvider policy={settings?.policy}>{content[tab]()}</TeamPolicyProvider>
         </div>
       </div>

@@ -321,7 +321,7 @@ export const CardStatusRow = memo(function CardStatusRow({ card, maxRounds }: { 
   const meta = hasMeta(card, maxRounds, lockShown) || viewers.length > 0;
   if (segments.length === 0 && !meta) return null;
   return (
-    <div data-testid="card-status-row" className="mt-2 flex h-5 min-w-0 items-center gap-1.5 text-ui-sm text-s3-muted">
+    <div data-testid="card-status-row" className="mt-3 flex h-5 min-w-0 items-center gap-1.5 text-ui-sm text-s3-muted">
       {segments.length > 0 ? (
         <div data-testid="card-status" title={segments.map((s) => s.text).join(" · ")} className="min-w-0 flex-1 truncate">
           {segments.map((s, n) => (
@@ -376,7 +376,7 @@ export function CardChips({ card, hideGoal = false }: { card: BoardCard; hideGoa
   const goal = card.parentId !== undefined && !hideGoal;
   if (!goal && card.type === undefined) return null;
   return (
-    <div data-testid="card-chips" className="mt-2 flex min-w-0 flex-wrap gap-1">
+    <div data-testid="card-chips" className="mt-3 flex min-w-0 flex-wrap gap-1">
       {goal ? <CardGoalChip projectId={card.projectId} goalId={card.parentId!} /> : null}
       {card.type !== undefined ? (
         <span

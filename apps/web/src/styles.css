@@ -1472,14 +1472,14 @@
 
 /*
  * Grouped rows (`SectionGroup`, UI v3 `.s3-group` / `.s3-grow`): the hairline between two rows
- * starts at the rows' 14 px inset, as in a macOS grouped list. Drawn as a 1 px image along the
+ * starts at the rows' 16 px inset, as in a macOS grouped list. Drawn as a 1 px image along the
  * row's top so a row's own hover fill (a background colour) keeps it. In the components layer,
  * so a row's own background utility still wins over it.
  */
 @layer components {
   [data-slot="section-group"] > * + * {
     background-image: linear-gradient(var(--sidebar-line), var(--sidebar-line));
-    background-size: calc(100% - var(--space-3) - var(--space-0_5)) 1px;
+    background-size: calc(100% - var(--space-4)) 1px;
     background-position: right top;
     background-repeat: no-repeat;
   }
