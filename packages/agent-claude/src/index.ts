@@ -50,6 +50,7 @@ import {
   withoutPrivateEnv,
   type TestApi,
 } from "./account-env.js";
+import { commandsFromSdk, projectCommandIn } from "./commands.js";
 import { LOGIN_REQUIRED_MESSAGE, makeMapState, mapSdkMessage, type MapOutput, type MapState } from "./map-messages.js";
 import { type AppQuery, type AppTracker, makeAppTracker } from "./mcp-apps.js";
 import { planUsageFromSdk } from "./plan-usage.js";
@@ -684,6 +685,9 @@ interface AttachedTurn {
  */
 export const HOLD_SETTLE_MS = 10 * 60_000;
 
+/** AFT-587: how long a turn waits for the session's command list before going on without it. */
+const COMMANDS_WAIT_MS = 3_000;
+
 /**
  * One thread's long-lived `claude` child (streaming input mode): turns are user messages pushed
  * into the open session, so a background subagent outlives the turn that started it and its
@@ -1200,6 +1204,23 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         ),
         Stream.flatMap((msg) => {
           const out = mapSdkMessage(msg, state);
+          // AFT-587: the init frame names the session's commands; the SDK then gives each its
+          // description and argument hint (the composer's "/" menu). A query without it (a
+          // replay) keeps the names.
+          if (msg.type === "system" && msg.subtype === "init" && typeof s.query.supportedCommands === "function") {
+            const full = Stream.fromEffect(
+              Effect.promise(() =>
+                Promise.race([
+                  s.query.supportedCommands(),
+                  new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), COMMANDS_WAIT_MS).unref()),
+                ]).then(
+                  (list) => [commandsFromSdk(list, state.skills, state.isProjectCommand)] as MapOutput[],
+                  () => [] as MapOutput[],
+                ),
+              ),
+            ).pipe(Stream.flatMap((x) => Stream.fromIterable(x)));
+            return Stream.concat(Stream.fromIterable<MapOutput>(out), full);
+          }
           // MCP Apps: a tool's view is read while it runs, and its result handed to the view.
           if (s.apps.concerns(out as ReadonlyArray<{ readonly type: string }>)) {
             const events = out.filter((e): e is AgentEvent => e.type !== "credential-source");
@@ -1424,7 +1445,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       child,
       // The SDK's usage totals are cumulative per session: each result is differenced against
       // the one before it, the first against the snapshot the resumed session last stored.
-      state: makeMapState({ usageBaseline: ctx.usageBaseline, resumed: ctx.resumeSessionId !== null }),
+      state: { ...makeMapState({ usageBaseline: ctx.usageBaseline, resumed: ctx.resumeSessionId !== null }), isProjectCommand: projectCommandIn(ctx.cwd) },
       apps: makeAppTracker(() => q as unknown as AppQuery),
       ctx,
       turn: undefined,

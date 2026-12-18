@@ -1,0 +1,179 @@
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+import { DbError, NotFound } from "./errors.js";
+
+/*
+ * AFT-587: the composer's "/" menu. A chat's command catalog is what the chat's agent offers, as
+ * its own CLI does: Claude's slash commands and skills (the SDK's init frame and
+ * `supportedCommands()`), Codex's custom prompts (`~/.codex/prompts`), and an ACP agent's
+ * `available_commands_update` (Antigravity, Muse); plus Aftermath's fill-ins where the agent has
+ * none. An agent command is sent as the prompt text (`/name args`): that is how each of these
+ * agents runs its own commands (an ACP agent's commands are prompts starting with `/`).
+ */
+
+export const COMMAND_SOURCES = ["builtin", "project", "personal", "plugin", "skill", "fill-in"] as const;
+export const CommandSource = Schema.Literals(COMMAND_SOURCES);
+export type CommandSource = typeof CommandSource.Type;
+
+/** The menu's group headings, in `COMMAND_SOURCES` order. */
+export const COMMAND_SOURCE_LABELS: Readonly<Record<CommandSource, string>> = {
+  builtin: "Built-in",
+  project: "Project",
+  personal: "Personal",
+  plugin: "Plugin",
+  skill: "Skills",
+  "fill-in": "Aftermath",
+};
+
+export const ComposerCommand = Schema.Struct({
+  /** Without the leading slash (`review`, `plugin:skill`). */
+  name: Schema.String,
+  description: Schema.String,
+  /** What goes after it (`<file>`); "" when it takes nothing. */
+  argumentHint: Schema.String,
+  source: CommandSource,
+});
+export type ComposerCommand = typeof ComposerCommand.Type;
+
+export const CommandCatalog = Schema.Struct({ commands: Schema.Array(ComposerCommand) });
+export type CommandCatalog = typeof CommandCatalog.Type;
+
+/**
+ * The agent's commands as it announced them for a session. NOT an `EventBody`: the server keeps
+ * the latest per thread (the composer's catalog) and drops it from the thread. Each signal
+ * replaces the previous list, except a `partial` one (names only, from an init frame), which never
+ * drops the descriptions a fuller list already gave.
+ */
+export interface CommandsSignal {
+  readonly type: "commands";
+  readonly commands: ReadonlyArray<ComposerCommand>;
+  readonly partial?: boolean;
+}
+
+/**
+ * Aftermath's fill-ins (owner decision 2026-12-19): a command an agent does not have, with Claude
+ * Code's name, syntax and behaviour. Offered only when the chat's agent has no command of that
+ * name; where it has one, its own runs. Aftermath runs a fill-in itself (never an agent turn).
+ */
+export const FILL_IN_COMMANDS: ReadonlyArray<ComposerCommand> = [
+  {
+    name: "loop",
+    description: "Run a prompt or slash command on a recurring interval in this chat",
+    argumentHint: "[interval] <prompt>",
+    source: "fill-in",
+  },
+];
+
+/**
+ * Agent built-ins whose UI is the CLI's own terminal: never offered (each agent announces some
+ * of these under the same names). Nothing else is hidden or renamed.
+ */
+export const TERMINAL_ONLY_COMMANDS: ReadonlySet<string> = new Set([
+  "config", "settings", "login", "logout", "exit", "quit", "statusline", "terminal-setup", "vim", "theme",
+  "ide", "doctor", "bug", "feedback", "upgrade", "permissions", "allowed-tools", "hooks", "mcp", "agents",
+  "plugin", "plugins", "resume", "rewind", "privacy-settings", "release-notes", "install-github-app",
+  "migrate-installer", "output-style", "keybindings", "add-dir", "approvals", "remote-control", "desktop",
+  "mobile", "extra-usage", "rate-limit-options", "status", "help", "export", "fast", "copy", "tasks",
+]);
+
+/**
+ * The catalog the composer shows: the agent's own commands unchanged, without the terminal-only
+ * built-ins (`terminalOnly`: the agent's own list of those, Claude's `terminal_slash_commands`),
+ * then each fill-in the agent has no command of that name for. Grouped in `COMMAND_SOURCES`
+ * order, by name within a group.
+ */
+export const buildCatalog = (
+  agentCommands: ReadonlyArray<ComposerCommand>,
+  terminalOnly: ReadonlyArray<string> = [],
+): ReadonlyArray<ComposerCommand> => {
+  const hidden = new Set(terminalOnly);
+  const seen = new Set<string>();
+  const out: ComposerCommand[] = [];
+  for (const c of agentCommands) {
+    const name = c.name.replace(/^\//, "");
+    if (name === "" || seen.has(name) || hidden.has(name)) continue;
+    if (c.source === "builtin" && TERMINAL_ONLY_COMMANDS.has(name)) continue;
+    seen.add(name);
+    out.push({ ...c, name });
+  }
+  for (const f of FILL_IN_COMMANDS) if (!seen.has(f.name)) out.push(f);
+  const order = (s: CommandSource) => COMMAND_SOURCES.indexOf(s);
+  return out.sort((a, b) => order(a.source) - order(b.source) || a.name.localeCompare(b.name));
+};
+
+/** True when `name` runs as Aftermath's fill-in in this catalog (the agent has none of its own). */
+export const isFillIn = (catalog: ReadonlyArray<ComposerCommand>, name: string): boolean =>
+  catalog.some((c) => c.name === name && c.source === "fill-in");
+
+/**
+ * Merges a newly announced list into the one kept: a full list replaces it; a `partial` one (names
+ * only) keeps the descriptions and sources of the names both have and adds the rest.
+ */
+export const mergeAnnounced = (
+  kept: ReadonlyArray<ComposerCommand>,
+  signal: CommandsSignal,
+): ReadonlyArray<ComposerCommand> => {
+  if (signal.partial !== true) return signal.commands;
+  const byName = new Map(kept.map((c) => [c.name, c] as const));
+  return signal.commands.map((c) => {
+    const old = byName.get(c.name);
+    return old === undefined ? c : { ...c, description: old.description || c.description, argumentHint: old.argumentHint || c.argumentHint, source: old.source };
+  });
+};
+
+// ---------------------------------------------------------------- the composer's text
+
+/**
+ * The command query while the owner types one: the text after "/" at the very start of the
+ * message, up to the first space; null when the menu should not open (no "/" first, or the name
+ * is already followed by a space, so arguments are being typed).
+ */
+export const commandQuery = (text: string): string | null => {
+  const m = /^\/([^\s/]*)$/.exec(text);
+  return m === null ? null : m[1]!;
+};
+
+/** Ranks `commands` for a query: a name starting with it first, then a name containing it, then a description containing it. */
+export const filterCommands = (
+  commands: ReadonlyArray<ComposerCommand>,
+  query: string,
+): ReadonlyArray<ComposerCommand> => {
+  const q = query.toLowerCase();
+  if (q === "") return commands;
+  const rank = (c: ComposerCommand): number => {
+    const name = c.name.toLowerCase();
+    if (name.startsWith(q)) return 0;
+    // A plugin's `plugin:skill` also matches on the part after the colon.
+    if (name.includes(`:${q}`)) return 1;
+    if (name.includes(q)) return 2;
+    if (c.description.toLowerCase().includes(q)) return 3;
+    return -1;
+  };
+  return commands
+    .map((c, i) => ({ c, r: rank(c), i }))
+    .filter((x) => x.r >= 0)
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((x) => x.c);
+};
+
+/** The composer's text once a command is picked: `/name ` (the caret goes after the space). */
+export const completeCommand = (command: ComposerCommand): string => `/${command.name} `;
+
+/** A sent message's command: its name and arguments, or null when the message is not one. */
+export const parseCommand = (text: string): { readonly name: string; readonly args: string } | null => {
+  const m = /^\/([A-Za-z0-9][\w.:-]*)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (m === null) return null;
+  return { name: m[1]!, args: (m[2] ?? "").trim() };
+};
+
+export const CommandsRpcs = RpcGroup.make(
+  /**
+   * The chat's catalog: its agent's own commands (as its session last announced them, else read
+   * from disk), then the fill-ins it has no command of that name for.
+   */
+  Rpc.make("ListComposerCommands", {
+    payload: { threadId: Schema.String },
+    success: CommandCatalog,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+);

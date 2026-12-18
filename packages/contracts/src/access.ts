@@ -332,6 +332,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ShareMcpServer: HOST_ONLY,
   // Skills and Plugins (UI v2): the owner's ~/.claude and its settings.json; the owner's own window only.
   ListSkills: HOST_ONLY,
+  // AFT-587: a chat's "/" menu (the iPhone composer reads it too).
+  ListComposerCommands: project("thread"),
   SetSkillEnabled: HOST_ONLY,
   CreateSkill: HOST_ONLY,
   ListPlugins: HOST_ONLY,

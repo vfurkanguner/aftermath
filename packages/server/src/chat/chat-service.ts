@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { makeCommandsRegistry } from "./composer-commands.js";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -49,6 +50,8 @@ import {
   type HeartbeatSignal,
   type McpConnection,
   type McpStatusSignal,
+  type CommandsSignal,
+  type ComposerCommand,
   type RateLimitSignal,
   type SubagentSignal,
   newChatSandbox,
@@ -704,6 +707,8 @@ export interface ChatServiceShape {
   readonly stopBackgroundJob: (threadId: string, jobId: string) => Effect.Effect<boolean>;
   /** AFT-571: stops every board job of the thread, silently (its card is done). */
   readonly stopThreadJobs: (threadId: string) => Effect.Effect<void>;
+  /** AFT-587: the commands the thread's agent last announced (the composer's "/" menu); null: none yet. */
+  readonly announcedCommands: (threadId: string) => ReadonlyArray<ComposerCommand> | null;
   /**
    * Internal (MCP servers, Settings per project): the project's enabled Aftermath-managed servers
    * an owner chat's turn gets (`TurnContext.projectMcpServers`, asked on each attempt), and where
@@ -850,6 +855,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const hub = yield* ThreadHub;
     const gate = yield* ApprovalGate;
     const registry = yield* AgentRegistry;
+    const commandsRegistry = makeCommandsRegistry();
     const attachments = yield* AttachmentStore;
     const usage = yield* UsageService;
     const accounts = yield* AccountService;
@@ -1687,7 +1693,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             const write = (event: AgentEvent) =>
               Effect.suspend(() => {
                 // Type narrowing only: heartbeat, rate-limit and subagent signals never reach a group (filtered above).
-                if (event.type === "heartbeat" || event.type === "rate-limit" || event.type === "subagent" || event.type === "mcp-status") return Effect.void;
+                if (event.type === "heartbeat" || event.type === "rate-limit" || event.type === "subagent" || event.type === "mcp-status" || event.type === "commands") return Effect.void;
                 // After a terminal event nothing more from the adapter counts; after Stop's group,
                 // only the usage the interrupt's own result reports (C1 §8).
                 if (!storesAfter(event, { stopped, terminal: captured !== undefined })) return Effect.void;
@@ -1773,6 +1779,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               Stream.filter(
                 (event): event is Exclude<AgentEvent, HeartbeatSignal | RateLimitSignal | SubagentSignal | McpStatusSignal> =>
                   event.type !== "mcp-status",
+              ),
+              // AFT-587: the agent's commands, kept per thread for the composer, never stored.
+              Stream.tap((event) => (event.type === "commands" ? Effect.sync(() => commandsRegistry.note(threadId, event)) : Effect.void)),
+              Stream.filter(
+                (event): event is Exclude<AgentEvent, HeartbeatSignal | RateLimitSignal | SubagentSignal | McpStatusSignal | CommandsSignal> =>
+                  event.type !== "commands",
               ),
               Stream.tap(() => Effect.sync(barrier.enter)),
               // One row and one published event per window and part, not per adapter chunk.
@@ -2678,6 +2690,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       boardJobs,
       stopBackgroundJob: (threadId, jobId) => boardJobs.stop(threadId, jobId),
       stopThreadJobs: (threadId) => boardJobs.stopThread(threadId).pipe(Effect.asVoid),
+      announcedCommands: (threadId) => commandsRegistry.get(threadId),
       setJobCutNotice: (notice) => {
         jobCutNotice = notice;
       },

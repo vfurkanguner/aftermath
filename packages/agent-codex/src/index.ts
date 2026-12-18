@@ -14,6 +14,7 @@
  * (`codexPolicy`). Codex's own sandbox confines what it runs to the turn's sandbox policy, as a
  * per-thread permission profile (write roots, read denies).
  */
+import { codexCommandsSignal, codexPromptsDir, expandCodexPrompt } from "./prompts.js";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -69,6 +70,7 @@ export * from "./map.js";
 export * from "./protocol.js";
 export { RpcClient, RpcError, type Transport } from "./rpc.js";
 export * from "./history.js";
+export * from "./prompts.js";
 // The loopback MCP bridge and Aftermath's proxied servers, shared with the ACP client.
 export { type BridgeGate, startToolBridge, type ToolBridge } from "./tool-bridge.js";
 export { aftermathUpstreams, type BridgeUpstream, type FetchLike, type StdioSpawner, type UpstreamChildHooks } from "./mcp-proxy.js";
@@ -339,12 +341,14 @@ const decisionOf = (outcome: ApproveOutcome): ApprovalDecision => (outcome === "
 const RESUME_NOT_FOUND = /not found|no (such )?(thread|rollout|conversation)/i;
 
 /** The user message as Codex input: the text, each image by path, other files named by path. */
-export const turnInput = (ctx: Pick<TurnContext, "input">): ReadonlyArray<UserInput> => {
+export const turnInput = (ctx: Pick<TurnContext, "input">, promptsDir?: string): ReadonlyArray<UserInput> => {
   const files = ctx.input.attachments.filter((a) => a.kind !== "image");
   const note =
     files.length === 0 ? "" : `\n\nAttached files:\n${files.map((a) => `- ${a.name}: ${a.path}`).join("\n")}`;
+  // AFT-587: a `/prompts:<name>` is expanded from the account's prompts, as Codex's own TUI does.
+  const text = promptsDir === undefined ? ctx.input.text : expandCodexPrompt(ctx.input.text, promptsDir);
   return [
-    { type: "text", text: `${ctx.input.text}${note}` },
+    { type: "text", text: `${text}${note}` },
     ...ctx.input.attachments.filter((a) => a.kind === "image").map((a) => ({ type: "localImage" as const, path: a.path })),
   ];
 };
@@ -791,6 +795,9 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       };
       s.turn = turn;
       starting.delete(ctx.threadId);
+      // AFT-587: the account's custom prompts (the composer's "/" menu), read again each turn.
+      const promptsDir = codexPromptsDir(ctx.account.configDir);
+      feed.push(codexCommandsSignal(promptsDir));
       // Stopped while the turn was starting: nothing is sent, the stream ends as a stopped turn's.
       if (stopped.delete(ctx.threadId)) {
         turn.end();
@@ -798,7 +805,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
       }
       const request: TurnStartParams = {
         threadId: codexThreadId,
-        input: turnInput(ctx),
+        input: turnInput(ctx, promptsDir),
         cwd: ctx.cwd,
         approvalPolicy: codexPolicy(ctx).approvalPolicy,
         ...(codexPolicy(ctx).legacy === undefined ? {} : { sandboxPolicy: codexPolicy(ctx).legacy!.sandboxPolicy }),
