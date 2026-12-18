@@ -33,7 +33,7 @@ function EmptyState({
     <div
       data-slot="empty-state"
       data-illustration={illustration}
-      className={cn("flex flex-col items-center justify-center gap-3 px-6 py-10 text-center", className)}
+      className={cn("flex flex-col items-center justify-center gap-4 px-8 py-12 text-center", className)}
       {...props}
     >
       {illustration !== undefined ? (

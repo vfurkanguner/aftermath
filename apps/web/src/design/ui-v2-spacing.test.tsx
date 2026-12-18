@@ -103,6 +103,15 @@ describe("screens", () => {
     ["machines/machines-section.tsx", "Add a machine 30 px; state chip 6 px", 'variant="primary" size="compact"', 'data-testid="machines-add" variant="primary" size="sm"'],
     ["settings/settings-dialog.tsx", "UI v3: close button 30 px (`.s3-icon`)", "inline-flex size-7.5 items-center", "inline-flex size-7 items-center"],
     ["settings/organization-section.tsx", "org tile letter: design 18 px, the nearest ui step (17, text-ui-title), not the off-scale text-lg", "text-ui-title font-semibold text-tint-foreground", "text-lg font-semibold"],
+    // Roomier (owner, 2026-12-19): navigation stays densest, content and settings get the most room.
+    ["shell/sidebar.tsx", "roomier: sidebar rows 40 px", '"flex h-10 w-full min-w-0 items-center gap-2.5 rounded-md px-3', '"flex h-9 w-full min-w-0 items-center gap-2.5 rounded-md px-3'],
+    ["components/ui/field.tsx", "roomier: setting rows 52 px, 16 px sides", "flex min-h-13 items-center justify-between gap-4 px-4 py-3", "min-h-12 items-center justify-between gap-3 px-3.5"],
+    ["components/ui/section.tsx", "roomier: 12 px from a section's header to its group", '"flex flex-col gap-3", className)} {...props}>\n      <SectionHeader', '"flex flex-col gap-2.5"'],
+    ["settings/settings-dialog.tsx", "roomier: 32 px between sections, 32 px sides", "flex flex-col gap-8 px-8 pt-7 pb-12", "gap-7 px-7.5 pt-6 pb-10"],
+    ["components/ui/page.tsx", "roomier: a 56 px page head, a 32 px column inset", "flex h-14 shrink-0 items-center gap-3 border-b border-sidebar-line pr-4 pl-6", "h-13 shrink-0"],
+    ["scm/git-ui.tsx", "roomier: Git rows 52 px, 24 px sides", "flex min-h-13 items-center gap-3 border-b border-sidebar-line px-6", "min-h-12 items-center gap-3"],
+    ["chat/chat-area.tsx", "roomier: the chat column 24 px in from its sides", "mx-auto w-full max-w-190 gap-8 px-6", "max-w-190 gap-8 px-5"],
+    ["board/board-card.tsx", "roomier: a card's 16 px inset", 'HANDLE_CLASS = "block cursor-grab rounded-card p-4 outline-none"', "rounded-card p-3 outline-none"],
   ];
   test.each(rows)("%s: %s", (file, _what, has, hasNot) => {
     const text = source(file);

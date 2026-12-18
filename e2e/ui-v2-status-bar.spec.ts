@@ -68,8 +68,12 @@ test("status-bar-layout", async () => {
     const b = (await l.boundingBox())!;
     expect(Math.round(b.y + b.height)).toBeLessThanOrEqual(Math.round(box.y));
   }
-  // Inter, the system UI font where Inter is not installed.
+  // Inter (bundled with the app), whatever the interface font is.
   expect(await bar.evaluate((el) => getComputedStyle(el).fontFamily)).toMatch(/^Inter,/);
+  // The bundled face has loaded (the CSP lets the app's own font files through).
+  await expect
+    .poll(() => page.evaluate(() => [...document.fonts].some((f) => f.family.replace(/"/g, "") === "Inter" && f.style === "normal" && f.status === "loaded")))
+    .toBe(true);
 
   // "Used": always there (the only way into Usage now the sidebar has no 5-hour bar); it leads
   // with the selected Claude account's 5-hour share, a bare percent or "—".

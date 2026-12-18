@@ -137,7 +137,7 @@ function observeNear(el: Element, onChange: (near: boolean) => void): () => void
 /** UI v3 (`.s3-card`): the surface with a quiet hairline that firms up under the pointer. */
 export const CARD_CLASS =
   "board-card group/card relative rounded-card border border-sidebar-line bg-surface text-left select-none hover:border-text/16";
-export const HANDLE_CLASS = "block cursor-grab rounded-card p-3 outline-none";
+export const HANDLE_CLASS = "block cursor-grab rounded-card p-4 outline-none";
 
 /**
  * One card. Its props are ids only: it reads its card and its index through per-key selectors,
@@ -266,7 +266,7 @@ export const BoardCard = memo(function BoardCard({
       leavable ||
       (card.merge !== null && canRevert(card.merge)) ||
       (card.undoRunId !== null && card.undoRemainingMs !== null && card.undoRemainingMs > 0) ? (
-        <div data-testid="card-actions" className="flex flex-wrap gap-2 px-3 pb-3">
+        <div data-testid="card-actions" className="flex flex-wrap gap-2 px-4 pb-4">
           {resumable(card.column, card.badge) ? <CardResume cardId={id} test={card.column === "test"} /> : null}
           {readyWhileAutoPullOff(card.column, card.todoWaiting) ? <CardStartReady cardId={id} /> : null}
           {mergeable ? <CardMergeButton cardId={id} /> : null}
