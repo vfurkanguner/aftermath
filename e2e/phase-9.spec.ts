@@ -1495,6 +1495,9 @@ test("sandbox-git-shape-refusals", async () => {
   outcomes.commondir = "linked-checkout copy";
   await openThread(e.page, "Git shape chat");
   await expect(e.page.getByTestId("turn-error").last()).toContainText(GIT_LINKED_CHECKOUT_TEXT, { timeout: UI_MS });
+  // AFT-601: the owner sees which check failed and the command that fixes it.
+  await expect(e.page.getByTestId("turn-error").last()).toContainText(`${join(gitDir, "commondir")} exists`, { timeout: UI_MS });
+  await expect(e.page.getByTestId("turn-error").last()).toContainText("Fix: rm ", { timeout: UI_MS });
   await shot(e.page, t, "linked-checkout-copy");
 
   // Root: an include into a temp root (sandbox-writable) that sets a program.
@@ -1514,6 +1517,9 @@ test("sandbox-git-shape-refusals", async () => {
   await expect.poll(() => e.launched.output().includes("sandbox refused (git config-redirect)"), { timeout: UI_MS }).toBe(true);
   outcomes.tempInclude = "config copy";
   await expect(e.page.getByTestId("turn-error").last()).toContainText(GIT_CONFIG_REDIRECT_TEXT, { timeout: UI_MS });
+  // AFT-601: the include setting, its file and the command that removes it are shown.
+  await expect(e.page.getByTestId("turn-error").last()).toContainText("include.path = ", { timeout: UI_MS });
+  await expect(e.page.getByTestId("turn-error").last()).toContainText(`Fix: git config --file '${configFile}' --fixed-value --unset 'include.path'`, { timeout: UI_MS });
   await shot(e.page, t, "config-copy");
   // Control: the include removed, the root thread runs again.
   expect((await echoTurn(e.page, e.dataDir, thread.id)).sandbox.enabled).toBe(true);
@@ -1598,6 +1604,9 @@ test("sandbox-git-include-writable-refused", async () => {
   await expect.poll(() => e.launched.output().split("sandbox refused (git config-redirect)").length - 1, { timeout: UI_MS }).toBeGreaterThanOrEqual(Object.keys(cases).length);
   await openThread(e.page, "Writable include chat");
   await expect(e.page.getByTestId("turn-error").last()).toContainText(GIT_CONFIG_REDIRECT_TEXT, { timeout: UI_MS });
+  // AFT-601: the include setting, its file and the command that removes it are shown.
+  await expect(e.page.getByTestId("turn-error").last()).toContainText("include.path = ", { timeout: UI_MS });
+  await expect(e.page.getByTestId("turn-error").last()).toContainText(`Fix: git config --file '${configFile}' --fixed-value --unset 'include.path'`, { timeout: UI_MS });
   await shot(e.page, t, "refused");
   // Control: the same data-only include inside the working tree is scanned and allowed.
   const inTree = join(real(e.repo), "data.gitconfig");

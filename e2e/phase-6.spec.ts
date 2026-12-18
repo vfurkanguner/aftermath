@@ -1247,6 +1247,7 @@ test("worktree-edge-cases", async () => {
   const ng = await startRpc(page, nogitId, "echo nogit", failed);
   expect(ng.lastError?.startsWith(`${UNSAFE_REPO_COPY} `)).toBe(true);
   expect(ng.lastError).toMatch(/Fix: git -C '[^']+' init$/);
+  expect(ng.lastError).toContain("/.git does not exist, so git has no repository here.");
   expect(ng.lastError).not.toContain("is not a git repository");
   expect(ng.card.threadId).toBeNull();
   expect(ng.worktree).toBeNull();
