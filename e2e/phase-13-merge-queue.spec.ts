@@ -196,8 +196,11 @@ function seedQueuedCard(
   slug: string,
   files: Record<string, string>,
   checks: ReadonlyArray<string> = [],
-  /** 2026-12-07: `review` leaves the card in Code Review, not queued (the owner moves it on). */
-  at: "merge" | "review" = "merge",
+  /**
+   * 2026-12-07: `review` leaves the card in Code Review, not queued (the owner moves it on).
+   * AFT-605: `in_progress` or `test` leaves it there (a card hand-merged before review or test).
+   */
+  at: "merge" | "review" | "in_progress" | "test" = "merge",
 ): Seeded {
   const repo = realpathSync(e.repo);
   const target = git(repo, "symbolic-ref", "--short", "HEAD");
@@ -228,7 +231,7 @@ function seedQueuedCard(
            merge_queued_by = 'owner' WHERE id = ?`,
       ).run(Date.now(), cardId);
     } else {
-      db.prepare("UPDATE cards SET column_id = 'review' WHERE id = ?").run(cardId);
+      db.prepare("UPDATE cards SET column_id = ? WHERE id = ?").run(at, cardId);
     }
     db.prepare(
       "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -1591,6 +1594,59 @@ test("review-card-dragged-to-done-after-a-fast-forward-hand-merge-closes-as-merg
   await expectAlreadyMergedLine(e.page, "fast forwarded review card", alreadyMergedActivity(s.target, s.head));
   await screenshot(e.page, "review-card-dragged-to-done-after-a-fast-forward-hand-merge-closes-as-merged", "in-done");
   evidence("review-card-dragged-to-done-after-a-fast-forward-hand-merge-closes-as-merged", { column: "done", holder: s.head.slice(0, 9) });
+});
+
+// AFT-605 (broworks BRO-6, BRO-15): cards merged by hand while in In progress or Test could not be
+// closed: Done was refused for want of an approved review, and the card's menu offered "Mark merged
+// and close" only in Code Review and Test. Now the In progress card's menu offers it, and the owner's
+// drag of the Test card to Done closes it as merged: both into Done with the Merge column's own
+// "Already on main" line, no review or test run, no merge by the queue.
+test("in-progress-and-test-cards-merged-by-hand-close-as-merged", async () => {
+  test.setTimeout(180_000);
+  let e = await setupP13(tr, QUEUE_ON);
+  const progressCard = await rpcCard(e.page, e.projectId, "hand merged progress card", { column: "backlog" });
+  const testCard = await rpcCard(e.page, e.projectId, "hand merged test card", { column: "backlog" });
+  await closeP13(tr, e);
+  const progress = seedQueuedCard(e, progressCard.id, "hand-merged-progress", { "src/progress.ts": "export const progress = 1;\n" }, [], "in_progress");
+  const tested = seedQueuedCard(e, testCard.id, "hand-merged-test", { "src/tested.ts": "export const tested = 1;\n" }, [], "test");
+  e = await relaunchP13(tr, e);
+  const repo = realpathSync(e.repo);
+  await waitColumn(e.page, "hand merged progress card", "in_progress", UI_MS);
+  await waitColumn(e.page, "hand merged test card", "test", UI_MS);
+
+  // In progress, not in the base yet: the menu offers it, and refuses, saying why.
+  await markMergedFromMenu(e.page, "hand merged progress card");
+  await expect(e.page.getByTestId("toast-host")).toContainText(`Couldn't close it as merged: its work is not in ${progress.target} yet`, {
+    timeout: UI_MS,
+  });
+  await waitColumn(e.page, "hand merged progress card", "in_progress", UI_MS);
+  await screenshot(e.page, "in-progress-and-test-cards-merged-by-hand-close-as-merged", "progress-refused");
+
+  // Merged by hand: the In progress card closes from its menu.
+  const progressMerge = mergeByHand(repo, progress.branch);
+  await markMergedFromMenu(e.page, "hand merged progress card");
+  await waitColumn(e.page, "hand merged progress card", "done", MERGE_MS);
+  expect((await mergeOf(e.page, e.projectId)).get("hand merged progress card") ?? null).toBeNull();
+  await expectAlreadyMergedLine(e.page, "hand merged progress card", alreadyMergedActivity(progress.target, progressMerge));
+  await screenshot(e.page, "in-progress-and-test-cards-merged-by-hand-close-as-merged", "progress-in-done");
+
+  // The Test card, merged by hand, dragged to Done by the owner: closed, never queued.
+  const testMerge = mergeByHand(repo, tested.branch);
+  await dragCard(e.page, "hand merged test card", "done", 0);
+  await waitColumn(e.page, "hand merged test card", "done", MERGE_MS);
+  await expect(column(e.page, "merge").getByText("hand merged test card", { exact: true })).toHaveCount(0);
+  expect((await mergeOf(e.page, e.projectId)).get("hand merged test card") ?? null).toBeNull();
+  await expectAlreadyMergedLine(e.page, "hand merged test card", alreadyMergedActivity(tested.target, testMerge));
+  // Neither closed through the queue: main is the second hand merge, no ref move by a merge.
+  expect(git(repo, "rev-parse", "HEAD")).toBe(testMerge);
+  expect(refMoves(e.dataDir, e.projectId)).toEqual([]);
+  await screenshot(e.page, "in-progress-and-test-cards-merged-by-hand-close-as-merged", "both-in-done");
+  evidence("in-progress-and-test-cards-merged-by-hand-close-as-merged", {
+    progress: "done",
+    progressHolder: progressMerge.slice(0, 9),
+    test: "done",
+    testHolder: testMerge.slice(0, 9),
+  });
 });
 
 test("merge-queue-saving-merge-settings-retries-a-waiting-card", async () => {
