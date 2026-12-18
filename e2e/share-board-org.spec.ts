@@ -56,8 +56,8 @@ const ensureBoard = async (inst: Instance, projectId: string): Promise<void> => 
 };
 const projectIdOf = async (inst: Instance): Promise<string> => (await workspace(inst.page)).projects[0]!.project.id;
 const openShare = async (page: Page) => {
-  await page.getByTestId("board-menu").click();
-  await page.getByTestId("board-share-open").click();
+  // The toolbar's Share (the board's `…` menu is gone, 2026-12-19).
+  await page.getByTestId("board-share").click();
   const dialog = page.getByTestId("share-board-dialog");
   await expect(dialog).toBeVisible({ timeout: UI_MS });
   return dialog;
