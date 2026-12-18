@@ -110,7 +110,13 @@ export function BoardSetupSheet({ projectId: initialProject, template }: { reado
   const [dry, setDry] = useState<DryRunView>({ kind: "idle" });
   const dryAbort = useRef<AbortController | null>(null);
   // Closing the sheet or picking another project stops a dry run (the server removes its worktree).
-  useEffect(() => () => dryAbort.current?.abort(), [projectId]);
+  useEffect(() => {
+    setDry({ kind: "idle" });
+    return () => {
+      dryAbort.current?.abort();
+      dryAbort.current = null;
+    };
+  }, [projectId]);
   const latest = useRef(initialProject);
   latest.current = projectId;
 
@@ -199,7 +205,9 @@ export function BoardSetupSheet({ projectId: initialProject, template }: { reado
       abort.signal,
       { worktreeSetup: fields.worktreeSetup, mergeChecks: fields.mergeChecks },
     );
-    if (dryAbort.current === abort) dryAbort.current = null;
+    // A run another one (or another project) replaced leaves the view to its successor.
+    if (dryAbort.current !== abort) return;
+    dryAbort.current = null;
     if (error !== null) setDry({ kind: "error", steps, message: error });
     else if (ended === null) setDry({ kind: "error", steps, message: DRY_RUN_COPY.stopped });
     else setDry({ kind: "done", steps, ok: ended });

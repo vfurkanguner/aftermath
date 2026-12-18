@@ -84,4 +84,14 @@ describe("dryRunBoardSetup", () => {
     await Effect.runPromise(Fiber.interrupt(fiber));
     expect(removed).toHaveLength(1);
   });
+
+  test("interrupted while git makes the worktree: it is still removed once made", async () => {
+    const { spec, removed } = base({
+      addWorktree: (slug) => Effect.sleep(100).pipe(Effect.as({ path: `/wt/${slug}`, branch: `aftermath/${slug}` })),
+    });
+    const fiber = Effect.runFork(Stream.runCollect(dryRunBoardSetup(spec)));
+    await new Promise((r) => setTimeout(r, 20));
+    await Effect.runPromise(Fiber.interrupt(fiber));
+    expect(removed).toHaveLength(1);
+  });
 });
