@@ -613,7 +613,7 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
           if (view === "boards") {
             await page.getByTestId("sidebar-board-switch").first().dispatchEvent("pointerdown", { button: 0, pointerType: "mouse" });
             await expect(page.getByTestId("sidebar-board-option").first()).toBeVisible({ timeout: UI_MS });
-            await expect(page.getByTestId("sidebar-board-connect")).toBeVisible();
+            await expect(page.getByTestId("sidebar-board-new")).toBeVisible();
           }
         },
         leave: async ({ page }) => {

@@ -16,7 +16,7 @@
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   --sidebar-width: 260px;
   /* The sidebar's Board card (and its Boards menu): the panel less its 12 px sides. */
-  --board-card-width: calc(var(--sidebar-width) - 1.5rem);
+  --board-card-width: calc(var(--sidebar-width) - 1rem);
   /* The rail on the window's chrome, left of the panel (UI v3 RailSlack): 72 px, its 56 px column centred. */
   --rail-width: 72px;
   /* The height of the dock's tab strip and of the side panel's header (one value, two surfaces). */

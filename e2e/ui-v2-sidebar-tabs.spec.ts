@@ -1,9 +1,9 @@
 // Sidebar tabs (owner request 2026-12-15, "Sidebar'i böyle tabli yapıya çevir", with a screenshot):
 // the panel's session list is two tabs, Recents and Projects. On the real built app with the demo
 // workspace (scripted agent).
-//  - sidebar-tabs-recents-and-projects: the segmented control (Recents with a clock, Projects with a
-//    folder) shows Recents first; Recents holds Pinned (with its count) above Recents, every row two
-//    lines (the title, its project muted below) with the pin and the relative time on the right,
+//  - sidebar-tabs-recents-and-projects: UI v3 (SidebarSlack.dc.html): underlined tabs, Chats and
+//    Projects, show Chats first; Pinned (a folding heading) sits above the tabs under both, every
+//    row one line with the pin and the relative time on the right (its project on the hover line),
 //    every project's chats mixed and newest activity first; a
 //    chat whose last turn failed shows the ⊗ glyph. Projects holds the project accordions. The tab
 //    chosen survives a relaunch. Screenshots of both tabs in the dark theme (Graphite, the one the
@@ -84,47 +84,51 @@ test("sidebar-tabs-recents-and-projects", async () => {
   const recentsTab = page.getByTestId("sidebar-tab-recents");
   const projectsTab = page.getByTestId("sidebar-tab-projects");
 
-  // Recents first: the raised segment, a clock and a folder beside the words.
+  // Chats first (UI v3, SidebarSlack.dc.html): underlined tabs, words only.
   await expect(tabs).toHaveAttribute("data-tab", "recents", { timeout: UI_MS });
   await expect(recentsTab).toHaveAttribute("aria-selected", "true");
   await expect(projectsTab).toHaveAttribute("aria-selected", "false");
-  await expect(recentsTab).toHaveText("Recents");
+  await expect(recentsTab).toHaveText("Chats");
   await expect(projectsTab).toHaveText("Projects");
-  await expect(recentsTab.locator("svg")).toHaveCount(1);
-  await expect(projectsTab.locator("svg")).toHaveCount(1);
+  await expect(recentsTab.locator("svg")).toHaveCount(0);
   await expect(page.getByTestId("sidebar-projects")).toBeHidden();
-  // The two segments share the track's width, the active one raised (its own fill), the other muted.
-  const [recentsBox, projectsBox] = [await recentsTab.boundingBox(), await projectsTab.boundingBox()];
-  expect(Math.abs(recentsBox!.width - projectsBox!.width)).toBeLessThanOrEqual(1);
-  const fill = (tab: typeof recentsTab) => tab.evaluate((el) => getComputedStyle(el).backgroundColor);
+  // The chosen tab in the text colour with a 2 px underline; the other muted, with none.
+  const underline = (tab: typeof recentsTab) => tab.evaluate((el) => [getComputedStyle(el).borderBottomWidth, getComputedStyle(el).borderBottomColor]);
   const color = (tab: typeof recentsTab) => tab.evaluate((el) => getComputedStyle(el).color);
-  expect(await fill(recentsTab)).not.toBe(await fill(projectsTab));
   expect(await color(recentsTab)).not.toBe(await color(projectsTab));
+  const [chosenWidth, chosenColor] = await underline(recentsTab);
+  expect(chosenWidth).toBe("2px");
+  expect(chosenColor).toBe(await color(recentsTab));
+  expect((await underline(projectsTab))[1]).toBe("rgba(0, 0, 0, 0)");
 
-  // Pinned with its count, then Recents; the pinned row: its project below, the pin and the time.
-  await expect(page.getByTestId("sidebar-pinned-header")).toHaveText(/^Pinned\s*1$/, { timeout: UI_MS });
+  // Pinned (a folding heading), then the tabs; the pinned row: one line, the pin and the time, its
+  // project on the hover line.
+  await expect(page.getByTestId("sidebar-pinned-header")).toHaveText(/^Pinned$/, { timeout: UI_MS });
   const pinnedRow = page.getByTestId("sidebar-pinned").locator(`[data-testid="thread-row"][data-thread-id="${pinned}"]`);
   await expect(pinnedRow).toBeVisible();
   await expect(pinnedRow.getByTestId("thread-pinned-icon")).toHaveCount(1);
-  await expect(pinnedRow.getByTestId("thread-row-project")).not.toHaveText("");
+  await expect(pinnedRow).toHaveAttribute("title", /\n.+$/);
   await expect(pinnedRow.getByTestId("thread-time")).toHaveAttribute("data-time", /^(now|\d+[mhdw])$/);
-  // The title on one line, cut with an ellipsis; the project below it, muted (another colour).
+  // The title on one line, cut with an ellipsis.
   const title = pinnedRow.getByTestId("thread-row-title");
   expect(await title.evaluate((el) => getComputedStyle(el).textOverflow)).toBe("ellipsis");
   expect(await title.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("nowrap");
-  const project = pinnedRow.getByTestId("thread-row-project");
-  expect((await project.boundingBox())!.y).toBeGreaterThan((await title.boundingBox())!.y);
-  expect(await project.evaluate((el) => getComputedStyle(el).color)).not.toBe(await title.evaluate((el) => getComputedStyle(el).color));
   expect((await page.getByTestId("sidebar-pinned").boundingBox())!.y).toBeLessThan((await page.getByTestId("sidebar-recent").boundingBox())!.y);
+  // The heading folds Pinned away and opens it again.
+  await page.getByTestId("sidebar-pinned-header").click();
+  await expect(pinnedRow).toBeHidden();
+  await expect(page.getByTestId("sidebar-pinned-header")).toHaveAttribute("aria-expanded", "false");
+  await page.getByTestId("sidebar-pinned-header").click();
+  await expect(pinnedRow).toBeVisible();
 
   // The chat whose last turn failed: ⊗.
   await expect(row(page, failed).locator('[data-status-glyph="failed"]')).toHaveCount(1, { timeout: UI_MS });
   await expect(row(page, failed)).toHaveAttribute("data-pinned", "false");
 
-  // Recents mixes every project's chats: the rows' projects are more than one.
+  // Recents mixes every project's chats: the rows' projects (their hover lines' last) are more than one.
   const projectNames = await page
-    .locator('[data-testid="thread-tree"][aria-label="Recent"] [data-testid="thread-row"][aria-level="1"] [data-testid="thread-row-project"]')
-    .allTextContents();
+    .locator('[data-testid="thread-tree"][aria-label="Recent"] [data-testid="thread-row"][aria-level="1"]')
+    .evaluateAll((els) => els.map((el) => el.getAttribute("title")?.split("\n").at(-1) ?? ""));
   expect(new Set(projectNames).size).toBeGreaterThan(1);
   // Newest activity first across the projects (checked against the stored times).
   await expectRecentsNewestFirst(page, h.dataDir, UI_MS);
@@ -136,7 +140,8 @@ test("sidebar-tabs-recents-and-projects", async () => {
   await expect(projectsTab).toHaveAttribute("aria-selected", "true");
   await expect(page.getByTestId("sidebar-projects")).toBeVisible();
   await expect(page.getByTestId("sidebar-project")).toHaveCount(Object.keys(seed.projectIds).length);
-  await expect(page.getByTestId("sidebar-pinned")).toBeHidden();
+  // Pinned stays above the tabs (UI v3); the Chats rows hide.
+  await expect(page.getByTestId("sidebar-pinned")).toBeVisible();
   await expect(row(page, failed)).toBeHidden();
   await screenshot(page, "sidebar-tabs-recents-and-projects", "projects");
 

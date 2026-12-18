@@ -2,7 +2,8 @@
 // On the real built app with the demo workspace.
 // Organizations are seeded the way the "Create an organization" and "Share board" flows store them
 // (localStorage "aftermath.workspaces"): Acme (5 members) holds the comet board, Globex holds none.
-// Design sync 2026-12-14: one picker tile per workspace in the rail, then "+"; no workspace menu.
+// Design sync 2026-12-14: one picker tile per workspace in the rail, then "+". UI v3: the panel's
+// header ("Acme ⌄") opens a workspace menu that switches too.
 //  - workspaces-switch: the rail has a tile for Acme, Globex, then Personal (its letter "P": signed
 //    out), Personal current (pressed, its bar shown), then "+"; no menu opens from a tile. Personal
 //    shows every local board but comet; a click on Acme makes it current (ring and bar move) and
@@ -127,6 +128,23 @@ test("workspaces-switch", async () => {
   await page.mouse.move(400, 400);
   await screenshot(page, "workspaces-switch", "acme");
 
+  // UI v3: the panel's header names the workspace; its menu lists them all (Acme ticked), with
+  // Invite people and Organization settings in an organization, and switches like the tiles.
+  await expect(page.getByTestId("sidebar-all-name")).toHaveText("Acme");
+  await page.getByTestId("sidebar-workspace-menu").click();
+  const menu = page.getByTestId("sidebar-workspaces-menu");
+  await expect(menu.getByTestId("sidebar-workspace-option")).toHaveCount(3, { timeout: UI_MS });
+  await expect(menu.locator('[data-testid="sidebar-workspace-option"][data-workspace-id="acme"]')).toHaveAttribute("aria-checked", "true");
+  await expect(menu.getByTestId("sidebar-workspace-invite")).toBeVisible();
+  await expect(menu.getByTestId("sidebar-workspace-settings")).toBeVisible();
+  await expect(menu.getByTestId("sidebar-create-organization")).toBeVisible();
+  await screenshot(page, "workspaces-switch", "workspace-menu");
+  await menu.locator('[data-testid="sidebar-workspace-option"][data-workspace-id="personal"]').click();
+  await expectCurrent(page, "personal");
+  await expect(allCount(page)).toHaveText(new RegExp(`^${local} projects?( ·|$)`), { timeout: UI_MS });
+  await tileOf(page, "acme").click();
+  await expectCurrent(page, "acme");
+
   // Kept across a reload.
   await page.reload();
   await expectCurrent(page, "acme");
@@ -156,14 +174,14 @@ test("workspaces-add-project-goes-to-personal", async () => {
   await expectCurrent(page, "acme");
   await expect(page.getByTestId("sidebar-project")).toHaveCount(1, { timeout: UI_MS });
 
-  // Add project is the "+" on the panel's Projects header (the rail has no Add-project tile): a new
+  // Add a project is the last row under Projects (the rail has no Add-project tile): a new
   // project is a local board, so it lands in Personal and the picker follows.
   await expect(page.getByTestId("rail").getByTestId("rail-add-project")).toHaveCount(0);
   const repo = repoOf(tr);
   await stubFolderDialog(app, repo);
   await showSidebarTab(page, "projects");
   const plus = page.getByTestId("sidebar-projects").getByTestId("add-project");
-  await expect(plus).toHaveAccessibleName("Add project");
+  await expect(plus).toHaveAccessibleName("Add a project");
   await plus.click();
   await expectCurrent(page, "personal");
   const added = page.locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`);

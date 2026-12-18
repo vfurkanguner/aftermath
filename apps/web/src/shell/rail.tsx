@@ -41,7 +41,7 @@ import { useSignIn } from "@/settings/sign-in-section";
  *
  * Not in the rail: project tiles, All, Add project and From terminal (owner 2026-12-15: projects
  * are the panel's Projects accordions, From terminal opens from Home and ⌘K); Scheduled, which
- * moves to the sidebar (`ScheduledEntry`, scheduled-entry.tsx); the update tile, which is the
+ * is a sidebar row (sidebar-panel.tsx); the update tile, which is the
  * status bar's update pill now.
  */
 
