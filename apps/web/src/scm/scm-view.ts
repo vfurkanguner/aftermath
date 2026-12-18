@@ -92,6 +92,16 @@ export const headerText = (h: ScmBranchHeader): string => {
   return counts.length === 0 ? `${h.branch} → ${h.upstream}` : `${h.branch} → ${h.upstream} ${counts.join(" ")}`;
 };
 
+/** UI v3 "Nothing to commit": where the clean branch stands against its upstream. */
+export const cleanText = (h: ScmBranchHeader): string => {
+  if (h.branch === null) return "The working tree matches HEAD";
+  if (h.upstream === null || h.upstreamGone) return `${h.branch} is not published`;
+  const remote = h.upstream.split("/")[0] ?? h.upstream;
+  if (h.ahead === 0 && h.behind === 0) return `${h.branch} is up to date with ${remote}`;
+  const parts = [h.ahead > 0 ? `${h.ahead} to push` : null, h.behind > 0 ? `${h.behind} to pull` : null].filter((x) => x !== null);
+  return `${h.branch}: ${parts.join(", ")}`;
+};
+
 /** The push button's label: Publish a branch with no upstream. */
 export const pushLabel = (h: ScmBranchHeader): string => (h.upstream === null || h.upstreamGone ? "Publish" : "Push");
 

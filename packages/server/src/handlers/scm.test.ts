@@ -327,6 +327,11 @@ test("UI v2 Pull requests: every git project's pull requests, newest first; a ca
       process.env.AFTERMATH_TEST_GH_BIN = bin;
       const result = yield* h.ScmPrList({ state: "open" });
       expect(readFileSync(join(f.dir, "gh-args"), "utf8")).toContain("pr list --author @me --state open");
+      // UI v3: one project's, everyone's.
+      const one = yield* h.ScmPrList({ state: "open", projectId: f.projectId, author: "anyone" });
+      expect(readFileSync(join(f.dir, "gh-args"), "utf8")).toContain("pr list --state open");
+      expect(one.items.map((p) => p.number)).toEqual([2, 1]);
+      expect(Exit.isFailure(yield* Effect.exit(h.ScmPrList({ state: "open", projectId: "nope" })))).toBe(true);
       return result;
     }),
   );
@@ -364,6 +369,11 @@ test("UI v3 Issues: everyone's issues per git project, newest first; no gh is th
       expect(args).toContain("issue list --state open");
       expect(args).not.toContain("@me");
       const one = yield* h.ScmIssueList({ state: "open", projectId: f.projectId });
+      // UI v3: the owner's own, by assignment or authorship.
+      yield* h.ScmIssueList({ state: "open", projectId: f.projectId, filter: "assigned" });
+      expect(readFileSync(join(f.dir, "gh-args"), "utf8")).toContain("issue list --assignee @me --state open");
+      yield* h.ScmIssueList({ state: "open", projectId: f.projectId, filter: "created" });
+      expect(readFileSync(join(f.dir, "gh-args"), "utf8")).toContain("issue list --author @me --state open");
       const unknown = yield* Effect.exit(h.ScmIssueList({ state: "open", projectId: "nope" }));
       expect(Exit.isFailure(unknown)).toBe(true);
       process.env.AFTERMATH_TEST_GH_BIN = join(f.dir, "no-such-gh");

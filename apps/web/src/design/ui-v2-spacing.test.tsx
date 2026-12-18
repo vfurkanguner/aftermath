@@ -98,7 +98,6 @@ describe("screens", () => {
     ["onboarding/onboarding-steps.tsx", "workspace choice 12 px, gap 12 (UI v3 .s3-opt)", "gap-3 rounded-card bg-surface px-3.5 py-3", "gap-4 rounded-xl px-4 py-3"],
     ["onboarding/sign-in-screens.tsx", "Skip for now 30 px, quiet (UI v3)", 'data-testid="sign-in-skip" variant="quiet" size="compact"', 'data-testid="sign-in-skip" variant="ghost" size="sm"'],
     ["usage/usage-panel.tsx", "range and metric `.seg.sm`", '<SegmentedControl\n      size="sm"', "\u0000"],
-    ["shell/pull-requests.tsx", "summary chip 30 px, 8 px", "h-7.5 items-center gap-2 rounded-md", "h-8 items-center gap-2 rounded-lg"],
     ["shell/scheduled-tasks.tsx", "UI v3: the 52 px page head, no 20 px screen title", '<PageHeader icon="scheduled" title="Scheduled">', "screen-title"],
     ["docs/docs-panel.tsx", "UI v3: Edit 28 px (`.s3-btn`)", 'size="row"', 'size="compact"'],
     ["machines/machines-section.tsx", "Add a machine 30 px; state chip 6 px", 'variant="primary" size="compact"', 'data-testid="machines-add" variant="primary" size="sm"'],

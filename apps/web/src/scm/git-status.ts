@@ -3,7 +3,7 @@ import type { Hue } from "@/components/ui/hue";
 import type { IconName } from "@/components/ui/icon";
 
 /*
- * UI 11 (pure): one look for a file's change in every Git view (Source Control, the side panel's
+ * UI 11 (pure), UI v3 (icons, not letters): one look for a file's change in every Git view (Source Control, the side panel's
  * Changes tab, a commit's files). Each change has its letter, the word a screen reader hears, and
  * a hue of the UI 8 palette: green added, amber modified, red deleted, blue renamed, violet
  * copied, pink type changed, orange conflicted, teal untracked. The letter and the word always
@@ -13,17 +13,18 @@ import type { IconName } from "@/components/ui/icon";
 export const FILE_CHANGES = ["added", "modified", "deleted", "renamed", "copied", "typeChanged", "conflicted", "untracked"] as const;
 export type FileChange = (typeof FILE_CHANGES)[number];
 
-export type ChangeLook = { readonly letter: string; readonly label: string; readonly hue: Hue };
+/** UI v3: `icon` is what the badge draws (GitHub Desktop's marks: + added, • modified, − deleted, → renamed). */
+export type ChangeLook = { readonly letter: string; readonly icon: IconName; readonly label: string; readonly hue: Hue };
 
 export const CHANGE_LOOK: Readonly<Record<FileChange, ChangeLook>> = {
-  added: { letter: "A", label: "Added", hue: "green" },
-  modified: { letter: "M", label: "Modified", hue: "amber" },
-  deleted: { letter: "D", label: "Deleted", hue: "red" },
-  renamed: { letter: "R", label: "Renamed", hue: "blue" },
-  copied: { letter: "C", label: "Copied", hue: "violet" },
-  typeChanged: { letter: "T", label: "Type changed", hue: "pink" },
-  conflicted: { letter: "!", label: "Conflict", hue: "orange" },
-  untracked: { letter: "U", label: "Untracked", hue: "teal" },
+  added: { letter: "A", icon: "add", label: "Added", hue: "green" },
+  modified: { letter: "M", icon: "dot", label: "Modified", hue: "amber" },
+  deleted: { letter: "D", icon: "minus", label: "Deleted", hue: "red" },
+  renamed: { letter: "R", icon: "arrowRight", label: "Renamed", hue: "blue" },
+  copied: { letter: "C", icon: "copy", label: "Copied", hue: "violet" },
+  typeChanged: { letter: "T", icon: "edit", label: "Type changed", hue: "pink" },
+  conflicted: { letter: "!", icon: "warning", label: "Conflict", hue: "orange" },
+  untracked: { letter: "U", icon: "fileAdd", label: "Untracked", hue: "teal" },
 };
 
 /** Git's porcelain letter (`M A D R C T`) as a change; anything else reads as modified. */

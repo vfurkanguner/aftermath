@@ -1,27 +1,29 @@
 import { type ScmCommitDetail, type ScmLogRow, type ScmTarget } from "@aftermath/contracts";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { type Hue, HUES } from "@/components/ui/hue";
-import { Icon } from "@/components/ui/icon";
+import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { call } from "@/data/connection";
 import { useNow } from "@/lib/use-now";
-import { FileDiffBody } from "@/review/file-diff";
-import { ChangeBadge, FileIcon } from "./git-file";
+import { type DiffStyle, FileDiffBody } from "@/review/file-diff";
+import { ChangeBadge } from "./git-file";
 import { changeOfDiffStatus } from "./git-status";
+import { GitSearch } from "./git-ui";
+import { matchesCommit } from "./git-view";
 import { agoText, errorText } from "./scm-view";
-import { LANE_W, LogPager, nodeX, ROW_H, refChips, segmentPaths } from "./scm-part2-view";
+import { HISTORY_ROW_H, LANE_W, LogPager, nodeX, refChips, segmentPaths } from "./scm-part2-view";
 
 /*
  * Git panel part 2 §S7: the history with its graph. Pages of 100 commits (lanes laid out on the
- * server), one SVG per row in a virtual list; the next page loads as the list nears its end. A
- * click opens the commit: its message and its files' diffs against the first parent. UI 2: even
- * 32 px rows, the author's initial, the relative time and branch/tag chips. UI 11: lanes in the
- * palette's hues, the author as the shared `Avatar`, chips tinted by kind of ref, a commit's
- * files with their type's icon and their change's badge.
+ * server), one SVG per row in a virtual list; the next page loads as the list nears its end.
+ * UI 11: lanes in the palette's hues, the author as the shared `Avatar`, chips tinted by kind of
+ * ref. UI v3 (VSlackGitHistory, GitHub Desktop's layout): the list on the left, 48 px rows with
+ * the subject over the author and time; the open commit on the right, its message, then its files
+ * beside the chosen file's diff. The newest commit opens by itself. A filter narrows the loaded
+ * commits by subject, author or sha (the graph hides while it does: its lanes need every row).
  */
 
 const PAGE = 100;
@@ -36,7 +38,14 @@ export function ScmHistory({ projectId, target, nonce }: { projectId: string; ta
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<ScmCommitDetail | null>(null);
+  const [filter, setFilter] = useState("");
+  const [file, setFile] = useState<string | null>(null);
+  const [diffStyle, setDiffStyle] = useState<DiffStyle>("unified");
   const scroller = useRef<HTMLDivElement>(null);
+  /** The owner picked a commit: the newest one no longer opens by itself. */
+  const picked = useRef(false);
+  /** The newest read asked for: an older answer (the newest commit's, after a click) is dropped. */
+  const asked = useRef(0);
   // What the next request asks for; the pager drops answers to requests made before a reset.
   const source = useRef({ projectId, target });
   source.current = { projectId, target };
@@ -62,115 +71,181 @@ export function ScmHistory({ projectId, target, nonce }: { projectId: string; ta
 
   useEffect(() => {
     setOpen(null);
+    // The old rows go too: the newest commit opens from the new list, not the old one.
+    setRows([]);
+    setHasMore(false);
+    picked.current = false;
+    asked.current += 1;
     void pager.reset();
   }, [pager, projectId, target, nonce]);
 
+  const shown = useMemo(() => (filter.trim() === "" ? rows : rows.filter((r) => matchesCommit(r, filter))), [rows, filter]);
+  const graph = filter.trim() === "";
+
   const virtualizer = useVirtualizer({
-    count: rows.length,
+    count: shown.length,
     getScrollElement: () => scroller.current,
-    estimateSize: () => ROW_H,
+    estimateSize: () => HISTORY_ROW_H,
     overscan: 12,
   });
   const items = virtualizer.getVirtualItems();
   const last = items.at(-1)?.index ?? 0;
   useEffect(() => {
-    if (hasMore && last >= rows.length - 20) void pager.more();
-  }, [hasMore, last, rows.length, pager]);
+    if (hasMore && last >= shown.length - 20) void pager.more();
+  }, [hasMore, last, shown.length, pager]);
 
-  const show = async (sha: string) => {
+  const show = async (sha: string, byOwner: boolean) => {
+    if (byOwner) picked.current = true;
+    const seq = ++asked.current;
     const r = await call((c) => c.ScmCommitDetail({ projectId, target, sha }));
-    if (r.ok) setOpen(r.value);
-    else setError(errorText(r.error));
+    if (seq !== asked.current) return;
+    if (r.ok) {
+      setOpen(r.value);
+      setFile(r.value.files[0]?.path ?? null);
+    } else setError(errorText(r.error));
   };
+  // The newest commit opens by itself, until the owner picks one.
+  const newest = rows[0]?.sha ?? null;
+  const nothingOpen = open === null;
+  useEffect(() => {
+    if (newest !== null && nothingOpen && !picked.current) void show(newest, false);
+    // `show` reads the current project and target; it runs again when the newest commit changes or the list resets.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [newest, nothingOpen]);
 
   const width = Math.max(1, ...rows.map((r) => r.width)) * LANE_W;
   // Ticks, so "2 min ago" stays true while the list sits idle.
   const now = useNow();
+  const openFile = open?.files.find((f) => f.path === file) ?? open?.files[0] ?? null;
+  const [subject, ...body] = (open?.message ?? "").split("\n");
+  const additions = open?.files.reduce((n, f) => n + (f.additions ?? 0), 0) ?? 0;
+  const deletions = open?.files.reduce((n, f) => n + (f.deletions ?? 0), 0) ?? 0;
 
   return (
-    <div data-testid="scm-history" className="flex min-h-0 flex-1 flex-col">
-      {error !== null ? (
-        <p role="alert" className="px-3 py-2 text-ui-sm text-status-danger">
-          {error}
-        </p>
-      ) : null}
-      {rows.length === 0 && error === null ? (
-        <EmptyState illustration="noChanges" title="No commits yet" description="Commits show here once the branch has one." />
-      ) : null}
-      <div ref={scroller} className={`min-h-0 overflow-auto ${open === null ? "flex-1" : "h-2/5 shrink-0"}`}>
-        <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
-          {items.map((v) => {
-            const row = rows[v.index];
-            if (row === undefined) return null;
-            return (
-              <button
-                key={row.sha}
-                type="button"
-                data-testid="scm-log-row"
-                data-sha={row.sha}
-                data-lane={row.lane}
-                aria-current={open?.sha === row.sha || undefined}
-                onClick={() => void show(row.sha)}
-                className="absolute left-0 flex w-full items-center gap-2 px-3 text-left text-ui-base outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 aria-[current=true]:bg-selected-row"
-                style={{ top: v.start, height: ROW_H }}
-              >
-                <svg width={width} height={ROW_H} className="shrink-0" aria-hidden>
-                  {segmentPaths(row.top, row.bottom).map((p, i) => (
-                    <path key={i} d={p.d} style={{ stroke: color(p.color) }} strokeWidth={1.5} fill="none" />
-                  ))}
-                  <circle cx={nodeX(row.lane)} cy={ROW_H / 2} r={row.parents.length > 1 ? 3 : 3.5} style={{ fill: color(row.color) }} stroke="var(--bg)" strokeWidth={1} />
-                </svg>
-                <Avatar name={row.author} size="xs" title={row.author} />
-                <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                  {refChips(row.refs).map((c) => (
-                    <Badge key={c.name} data-testid="scm-log-ref" data-head={c.head || undefined} hue={refHue(c)} className="h-5 font-mono text-ui-xs">
-                      <Icon name={c.tag ? "tag" : c.remote ? "cloud" : "branch"} />
-                      {c.name}
-                    </Badge>
-                  ))}
-                  <span className="min-w-0 truncate">{row.subject}</span>
-                </span>
-                <time dateTime={new Date(row.at).toISOString()} title={new Date(row.at).toLocaleString()} className="shrink-0 text-ui-sm text-text-muted tabular-nums">
-                  {agoText(row.at, now)}
-                </time>
-              </button>
-            );
-          })}
+    <div data-testid="scm-history" className="flex min-h-0 flex-1 gap-3 px-4 pt-3.5 pb-4">
+      <div className="flex min-h-0 w-82.5 shrink-0 flex-col gap-1.5">
+        <GitSearch data-testid="scm-history-filter" value={filter} onChange={setFilter} placeholder="Filter commits" />
+        {error !== null ? (
+          <p role="alert" className="px-2 py-2 text-ui-sm text-status-danger">
+            {error}
+          </p>
+        ) : null}
+        {rows.length === 0 && error === null ? (
+          <EmptyState illustration="noChanges" title="No commits yet" description="Commits show here once the branch has one." />
+        ) : null}
+        <div ref={scroller} className="min-h-0 flex-1 overflow-auto">
+          <div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
+            {items.map((v) => {
+              const row = shown[v.index];
+              if (row === undefined) return null;
+              return (
+                <button
+                  key={row.sha}
+                  type="button"
+                  data-testid="scm-log-row"
+                  data-sha={row.sha}
+                  data-lane={row.lane}
+                  aria-current={open?.sha === row.sha || undefined}
+                  onClick={() => void show(row.sha, true)}
+                  className="absolute left-0 flex w-full items-center gap-2.5 rounded-lg px-2 text-left outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50 aria-[current=true]:bg-s3-fill-2"
+                  style={{ top: v.start, height: HISTORY_ROW_H }}
+                >
+                  {graph ? (
+                    <svg width={width} height={HISTORY_ROW_H} className="shrink-0" aria-hidden>
+                      {segmentPaths(row.top, row.bottom, HISTORY_ROW_H).map((p, i) => (
+                        <path key={i} d={p.d} style={{ stroke: color(p.color) }} strokeWidth={1.5} fill="none" />
+                      ))}
+                      <circle cx={nodeX(row.lane)} cy={HISTORY_ROW_H / 2} r={row.parents.length > 1 ? 3 : 3.5} style={{ fill: color(row.color) }} stroke="var(--bg)" strokeWidth={1} />
+                    </svg>
+                  ) : null}
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate text-ui-base text-text">{row.subject}</span>
+                    <span className="flex min-w-0 items-center gap-1.25 text-ui-sm text-s3-muted">
+                      <Avatar name={row.author} size="xs" title={row.author} />
+                      <span className="truncate">{row.author}</span>
+                      <time dateTime={new Date(row.at).toISOString()} title={new Date(row.at).toLocaleString()} className="shrink-0 tabular-nums">
+                        · {agoText(row.at, now)}
+                      </time>
+                    </span>
+                  </span>
+                  {refChips(row.refs)
+                    .slice(0, 2)
+                    .map((c) => (
+                      <Badge key={c.name} data-testid="scm-log-ref" data-head={c.head || undefined} hue={refHue(c)} className="h-5 max-w-28 font-mono text-ui-xs">
+                        <span className="truncate">{c.name}</span>
+                      </Badge>
+                    ))}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
       {open !== null ? (
-        <div data-testid="scm-commit-detail" data-sha={open.sha} className="min-h-0 flex-1 overflow-auto border-t border-border">
-          <div className="sticky top-0 z-10 flex flex-col gap-2 border-b border-border bg-bg px-3 py-2">
-            <div className="flex items-center gap-2">
+        <div data-testid="scm-commit-detail" data-sha={open.sha} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+          <div className="flex shrink-0 flex-col gap-1.5 rounded-xl bg-surface px-4 py-3.5 shadow-hairline">
+            <span className="text-ui-lg font-bold text-text">{subject}</span>
+            {body.join("\n").trim() === "" ? null : (
+              <pre className="max-h-32 overflow-auto font-sans text-ui-sm break-words whitespace-pre-wrap text-s3-muted">{body.join("\n").trim()}</pre>
+            )}
+            <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-sm text-s3-muted">
               <Avatar name={open.author} size="xs" />
-              <span className="min-w-0 truncate text-ui-base font-medium text-text">{open.author}</span>
-              <span className="shrink-0 text-ui-sm text-text-muted">{new Date(open.at).toLocaleString()}</span>
-              <span className="shrink-0 font-mono text-ui-sm text-text-muted">{open.sha.slice(0, 10)}</span>
-              <Button type="button" variant="ghost" size="icon-xs" aria-label="Close the commit" className="ml-auto" onClick={() => setOpen(null)}>
-                <Icon name="close" size="sm" />
-              </Button>
-            </div>
-            <pre className="whitespace-pre-wrap break-words font-sans text-ui-base text-text">{open.message}</pre>
+              <span>{open.author}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono" title={open.sha}>
+                {open.sha.slice(0, 7)}
+              </span>
+              <span aria-hidden="true">·</span>
+              <time dateTime={new Date(open.at).toISOString()}>{new Date(open.at).toLocaleString()}</time>
+              <span aria-hidden="true">·</span>
+              <span>
+                {open.files.length} {open.files.length === 1 ? "file" : "files"}
+              </span>
+              <span className="font-mono tabular-nums">
+                +{additions} −{deletions}
+              </span>
+            </span>
           </div>
-          {open.files.map((f) => (
-            <div key={f.path} data-testid="scm-commit-file" data-path={f.path} className="border-b border-border">
-              <div className="flex h-9 items-center gap-2 px-3 text-ui-sm">
-                <FileIcon path={f.path} size="sm" />
-                <span className="min-w-0 flex-1 truncate font-mono text-text">
-                  {f.oldPath !== undefined ? `${f.oldPath} → ` : ""}
-                  {f.path}
-                </span>
-                {f.additions !== null ? (
-                  <span className="shrink-0 font-mono tabular-nums">
-                    <span className="text-status-success">+{f.additions}</span> <span className="text-status-danger">−{f.deletions ?? 0}</span>
+          <div className="flex min-h-0 flex-1 gap-3">
+            <ul className="flex min-h-0 w-45 shrink-0 flex-col gap-px overflow-auto">
+              {open.files.map((f) => (
+                <li key={f.path} data-testid="scm-commit-file" data-path={f.path}>
+                  <button
+                    type="button"
+                    aria-current={openFile?.path === f.path || undefined}
+                    title={f.oldPath === undefined ? f.path : `${f.oldPath} → ${f.path}`}
+                    onClick={() => setFile(f.path)}
+                    className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-ui-sm text-text outline-none hover:bg-s3-fill focus-visible:ring-3 focus-visible:ring-ring/50 aria-[current=true]:bg-s3-fill-2"
+                  >
+                    <span className="min-w-0 flex-1 truncate">{f.path.split("/").at(-1)}</span>
+                    <ChangeBadge change={changeOfDiffStatus(f.status)} />
+                  </button>
+                </li>
+              ))}
+              {open.truncated ? <li className="px-2 py-2 text-ui-sm text-status-warning">More files changed than can be listed.</li> : null}
+            </ul>
+            {openFile !== null ? (
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-card bg-surface shadow-hairline">
+                <div className="flex h-10 shrink-0 items-center gap-2.5 border-b border-sidebar-line pr-2.5 pl-3.5">
+                  <span className="min-w-0 flex-1 truncate font-mono text-ui-sm text-text" title={openFile.path}>
+                    {openFile.path}
                   </span>
-                ) : null}
-                <ChangeBadge change={changeOfDiffStatus(f.status)} />
+                  {openFile.additions !== null ? (
+                    <span className="shrink-0 font-mono text-ui-sm text-s3-muted tabular-nums">
+                      +{openFile.additions} −{openFile.deletions ?? 0}
+                    </span>
+                  ) : null}
+                  <SegmentedControl size="sm" aria-label="Diff layout" value={diffStyle} onValueChange={(v) => setDiffStyle(v as DiffStyle)}>
+                    <SegmentedControlItem value="unified">Unified</SegmentedControlItem>
+                    <SegmentedControlItem value="split">Split</SegmentedControlItem>
+                  </SegmentedControl>
+                </div>
+                <div className="min-h-0 flex-1 overflow-auto">
+                  <FileDiffBody file={openFile} diffStyle={diffStyle} />
+                </div>
               </div>
-              <FileDiffBody file={f} diffStyle="unified" />
-            </div>
-          ))}
-          {open.truncated ? <p className="px-3 py-2 text-ui-sm text-status-warning">More files changed than can be listed.</p> : null}
+            ) : null}
+          </div>
         </div>
       ) : null}
     </div>

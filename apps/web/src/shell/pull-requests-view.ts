@@ -121,7 +121,7 @@ export const PR_CHECKS: ReadonlyArray<{ readonly value: PrChecks; readonly label
 export const PR_OPENERS: ReadonlyArray<{ readonly value: PrOpener; readonly label: string }> = [
   { value: "anyone", label: "Anyone" },
   { value: "agent", label: "An agent" },
-  { value: "you", label: "You" },
+  { value: "you", label: "A person" },
 ];
 
 export const PR_SORTS: ReadonlyArray<{ readonly value: PrSort; readonly label: string }> = [

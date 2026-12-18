@@ -104,7 +104,8 @@ test("ui2-sidebar-git-line-opens-source-control-and-follows-it", async () => {
   for (const view of ["changes", "history", "pr"]) await expect(panel.getByTestId(`scm-tab-${view}`)).toBeVisible();
   const row = panel.locator('[data-testid="scm-row"][data-group="untracked"][data-path="notes.md"]');
   await expect(row).toBeVisible({ timeout: UI_MS });
-  await expect(row.getByTestId("scm-row-status")).toHaveText("U");
+  // UI v3: the change's mark is an icon; its kind is on the badge.
+  await expect(row.getByTestId("scm-row-status")).toHaveAttribute("data-change", "untracked");
   await screenshot(page, "ui2-sidebar-git-line-opens-source-control-and-follows-it", "panel");
 
   // Stage and commit in the panel: the sidebar says ↑1 at once (no poll to wait for).
@@ -119,7 +120,8 @@ test("ui2-sidebar-git-line-opens-source-control-and-follows-it", async () => {
   await expect(panel.getByTestId("scm-clean")).toBeVisible({ timeout: UI_MS });
 
   // ⌥⌘↑ pushes while focus is in the panel: the remote has the commit, the line is in sync again.
-  await panel.getByTestId("scm-message").focus();
+  // UI v3: a clean tree shows "Nothing to commit" (no message box), so focus the page's Fetch.
+  await panel.getByTestId("scm-fetch").focus();
   await page.keyboard.press("Alt+Meta+ArrowUp");
   await expect(panel.getByTestId("scm-notice")).toContainText("origin", { timeout: UI_MS });
   expect(git(bare, "rev-parse", "main")).toBe(git(e.repo, "rev-parse", "HEAD"));
@@ -149,8 +151,8 @@ test("ui2-project-context-menu-opens-source-control", async () => {
   await scm.click();
   const panel = page.locator(`[data-testid="scm-panel"][data-project-id="${e.projectId}"]`);
   await expect(panel).toHaveAttribute("data-state", "ok", { timeout: UI_MS });
-  // A clean checkout: the empty state, not an empty list.
-  await expect(panel.getByTestId("scm-clean")).toContainText("No changes");
+  // A clean checkout: the empty state, not an empty list (UI v3: "Nothing to commit").
+  await expect(panel.getByTestId("scm-clean")).toContainText("Nothing to commit");
   await expect(panel.getByTestId("scm-row")).toHaveCount(0);
 
   // From the keyboard: Shift+F10 on the header's focused git line opens the same menu.

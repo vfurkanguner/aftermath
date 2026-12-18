@@ -198,6 +198,12 @@ export type ScmPr = typeof ScmPr.Type;
 /** UI v2 Pull requests: which of the owner's pull requests the screen lists. */
 export const ScmPrListState = Schema.Literals(["open", "merged", "closed"]);
 export type ScmPrListState = typeof ScmPrListState.Type;
+/** UI v3 Git page: whose pull requests (`me`, the default: the owner's; `anyone`: everyone's). */
+export const ScmPrAuthor = Schema.Literals(["me", "anyone"]);
+export type ScmPrAuthor = typeof ScmPrAuthor.Type;
+/** UI v3 Git page: whose issues (absent: everyone's; `assigned`: assigned to the owner; `created`: opened by the owner). */
+export const ScmIssueFilter = Schema.Literals(["assigned", "created"]);
+export type ScmIssueFilter = typeof ScmIssueFilter.Type;
 /** At most this many pull requests per project and state. */
 export const SCM_PR_LIST_LIMIT = 50;
 
@@ -228,6 +234,8 @@ export const ScmPrListItem = Schema.Struct({
   createdAt: Schema.optionalKey(Schema.String),
   /** Its head branch is one of the project's card branches: an agent opened it. */
   byAgent: Schema.Boolean,
+  /** UI v3: the author's login ("" when gh gives none; absent from a server that does not read it). */
+  author: Schema.optionalKey(Schema.String),
 });
 export type ScmPrListItem = typeof ScmPrListItem.Type;
 
@@ -409,11 +417,18 @@ export const ScmRpcs = RpcGroup.make(
   Rpc.make("ScmDraftMessage", { payload: Base, success: Schema.Struct({ message: Schema.String }), error: Errors }),
   /** S5: the current branch's pull request through `gh` (project checkout only). */
   Rpc.make("ScmPrStatus", { payload: { projectId: Schema.String }, success: ScmPr, error: Errors }),
-  /** UI v2 Pull requests: the owner's pull requests in every project, newest first. */
-  Rpc.make("ScmPrList", { payload: { state: ScmPrListState }, success: ScmPrList, error: Errors }),
-  /** UI v3 Issues: every project's (or `projectId`'s) issues in `state`, everyone's, newest first. */
+  /**
+   * UI v2 Pull requests: the owner's pull requests in every project, newest first. UI v3: one
+   * project's (`projectId`), and everyone's (`author: "anyone"`).
+   */
+  Rpc.make("ScmPrList", {
+    payload: { state: ScmPrListState, projectId: Schema.optionalKey(Schema.String), author: Schema.optionalKey(ScmPrAuthor) },
+    success: ScmPrList,
+    error: Errors,
+  }),
+  /** UI v3 Issues: every project's (or `projectId`'s) issues in `state`, everyone's (or the owner's: `filter`), newest first. */
   Rpc.make("ScmIssueList", {
-    payload: { state: ScmIssueListState, projectId: Schema.optionalKey(Schema.String) },
+    payload: { state: ScmIssueListState, projectId: Schema.optionalKey(Schema.String), filter: Schema.optionalKey(ScmIssueFilter) },
     success: ScmIssueList,
     error: Errors,
   }),

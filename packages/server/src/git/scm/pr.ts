@@ -2,9 +2,11 @@ import {
   SCM_ISSUE_LIST_LIMIT,
   SCM_MESSAGE_MAX,
   SCM_PR_LIST_LIMIT,
+  type ScmIssueFilter,
   type ScmIssueListItem,
   type ScmIssueListState,
   type ScmPr,
+  type ScmPrAuthor,
   type ScmPrListItem,
   type ScmPrListState,
   ScmRefused,
@@ -108,16 +110,19 @@ export const prStatus = (repo: ScmRepo): Effect.Effect<ScmPr, ScmRefused> =>
 
 /**
  * UI v2 Pull requests: the owner's pull requests of one project in `state` (`gh pr list --author
- * @me`). Never fails: a `gh` that cannot answer is the project's hint.
+ * @me`); UI v3: everyone's with `author: "anyone"`. Never fails: a `gh` that cannot answer is the
+ * project's hint.
  */
 export const prList = (
   repo: ScmRepo,
   project: { readonly id: string; readonly name: string },
   state: ScmPrListState,
   agentBranches: ReadonlySet<string>,
+  author: ScmPrAuthor = "me",
 ): Effect.Effect<{ readonly items: readonly ScmPrListItem[] } | { readonly hint: string }> =>
   Effect.gen(function* () {
-    const r = yield* runGh(repo.dir, ["pr", "list", "--author", "@me", "--state", state, "--limit", String(SCM_PR_LIST_LIMIT), "--json", PR_LIST_FIELDS]);
+    const whose = author === "me" ? ["--author", "@me"] : [];
+    const r = yield* runGh(repo.dir, ["pr", "list", ...whose, "--state", state, "--limit", String(SCM_PR_LIST_LIMIT), "--json", PR_LIST_FIELDS]);
     if (!r.ok) return { hint: unavailable(r).hint };
     return yield* Effect.try({ try: () => parsePrList(r.stdout, project, agentBranches), catch: () => null }).pipe(
       // `gh pr list --state closed` answers CLOSED and MERGED alike; merged ones have their own tab.
@@ -134,9 +139,11 @@ export const issueList = (
   repo: ScmRepo,
   project: { readonly id: string; readonly name: string },
   state: ScmIssueListState,
+  filter?: ScmIssueFilter,
 ): Effect.Effect<{ readonly items: readonly ScmIssueListItem[] } | { readonly hint: string }> =>
   Effect.gen(function* () {
-    const r = yield* runGh(repo.dir, ["issue", "list", "--state", state, "--limit", String(SCM_ISSUE_LIST_LIMIT), "--json", ISSUE_LIST_FIELDS]);
+    const whose = filter === "assigned" ? ["--assignee", "@me"] : filter === "created" ? ["--author", "@me"] : [];
+    const r = yield* runGh(repo.dir, ["issue", "list", ...whose, "--state", state, "--limit", String(SCM_ISSUE_LIST_LIMIT), "--json", ISSUE_LIST_FIELDS]);
     if (!r.ok) return { hint: unavailable(r).hint };
     return yield* Effect.try({ try: () => ({ items: parseIssueList(r.stdout, project) }), catch: () => null }).pipe(
       Effect.catch(() => Effect.succeed({ hint: "gh answered something unreadable" })),
