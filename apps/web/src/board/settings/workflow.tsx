@@ -1,5 +1,4 @@
 import {
-  AUTO_PIPELINE_COPY,
   AUTO_ROUNDS_MAX,
   AUTO_ROUNDS_MIN,
   type AgentInfo,
@@ -14,39 +13,28 @@ import {
   type BoardColumn,
   type BoardColumnAction,
   type BoardColumnDef,
-  type BoardPresets,
-  type BoardSettings as BoardSettingsData,
   boardColumnsInvalid,
   columnActionOf,
-  PRESET_KINDS,
   PRESET_MAX_CHARS,
-  type PresetKind,
-  RESET_TO_DEFAULT_COPY,
-  UPDATE_FROM_MAIN_COPY,
-  UPDATE_FROM_MAIN_DEFAULT,
-  WATCHDOG_MIN_MAX,
-  WATCHDOG_MIN_MIN,
-  type WatchdogLimits,
 } from "@aftermath/contracts";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
-import { Section } from "@/components/ui/section";
-import { Switch } from "@/components/ui/switch";
+import { Section, SectionGroup } from "@/components/ui/section";
 import { Textarea } from "@/components/ui/textarea";
-import { getBoardPresets, setBoardPresets, setPipelineSettings } from "@/data/board";
 import { setBoardColumns, useBoardColumns } from "@/data/board-columns";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import { ACTION_COPY, COLUMNS_INVALID_COPY, moveColumn, newColumnId } from "./columns-view";
-import { BlockRow, HINT, NATIVE_SELECT, Row, SaveRow, Stepper, useDirty, useSettingsSheet } from "./rows";
+import { useBoardSettingsData } from "./board-settings-data";
+import { HINT, NATIVE_SELECT, ResetLink, Row, SavedMark, Stepper, useDirty, useSavedFlash } from "./rows";
 
 /*
  * Workflow (UI v3 BoardSettingsSheetSlack, P7b): the board's columns, top to bottom, each opening
  * its page (name, what it counts as, max cards, what happens when a card arrives, the agent and
- * prompt, the next steps); a new column; then the pipeline (auto review, rounds, watchdog and the
- * default prompts), saved together as the Pipeline dialog was (`board-pipeline-settings`).
+ * prompt, the next steps); a new column; and "Ask a person after N rounds". Nothing else: the old
+ * Pipeline group's other rows are in Advanced.
  */
 
 type Page = { readonly kind: "list" } | { readonly kind: "column"; readonly id: string } | { readonly kind: "new" };
@@ -68,7 +56,7 @@ export function WorkflowPane({ projectId }: { projectId: string }) {
       )}
       <div hidden={page.kind !== "list"} className="flex flex-col gap-7">
         <ColumnList projectId={projectId} columns={board.columns} custom={board.custom} onOpen={(id) => setPage({ kind: "column", id })} onAdd={() => setPage({ kind: "new" })} />
-        <PipelineGroup projectId={projectId} />
+        <RoundsGroup projectId={projectId} />
       </div>
     </>
   );
@@ -91,7 +79,7 @@ const NO_TURN: ReadonlySet<BoardColumnAction> = new Set(["none", "ask", "merge"]
 
 const COLUMNS_COPY = {
   title: "Columns",
-  hint: "Cards move top to bottom. Open a column to set what happens there; drag one to reorder it within its stage.",
+  hint: "Cards move top to bottom. Open a column to set what the agent does there.",
   add: "Add column",
   reset: "Use the fixed columns",
   customPrompt: "Custom prompt",
@@ -625,251 +613,48 @@ function NextStep({
   );
 }
 
-// ---------------------------------------------------------------- the pipeline
+// ---------------------------------------------------------------- the rounds
 
-const PIPELINE_COPY = {
-  title: "Pipeline",
-  rounds: "Ask a person after",
-  roundsHint: "Automatic returns to In progress per card.",
-  roundsUnit: "rounds",
+const ROUNDS_COPY = {
+  label: "Ask a person after",
+  unit: "rounds",
   fewer: "Fewer automatic rounds",
   more: "More automatic rounds",
-  watchdog: "Stop a stuck turn (minutes)",
-  watchdogHint: "A card turn past these limits is stopped and retried once.",
-  presets: "Default prompts",
-  presetsHint: "Added to every run of that kind on this board.",
-  loadFailed: "Could not load the pipeline settings.",
-  useDefault: "Use the default",
 } as const;
 
-const PRESET_LABEL: Readonly<Record<PresetKind, string>> = {
-  implement: "Implement",
-  review: "Review",
-  test: "Test",
-};
-
-/** C1 §4: the watchdog's limits, in the order shown. */
-const WATCHDOG_FIELDS: ReadonlyArray<{ readonly key: keyof WatchdogLimits; readonly label: string }> = [
-  { key: "idleMin", label: "No progress for" },
-  { key: "implementMin", label: "Implement or fix turn" },
-  { key: "reviewMin", label: "Review turn" },
-  { key: "testMin", label: "Test-writing turn" },
-  { key: "suiteIdleMin", label: "Test runner silent for" },
-];
-const sameLimits = (a: WatchdogLimits, b: WatchdogLimits): boolean => WATCHDOG_FIELDS.every(({ key }) => a[key] === b[key]);
-const PIPELINE_FIELDS = ["autoPipeline", "updateFromMain", "autoRounds", "watchdog"] as const;
-
-interface PipelineForm {
-  readonly auto: boolean;
-  readonly updateFromMain: boolean;
-  readonly rounds: number;
-  readonly watchdog: WatchdogLimits;
-  readonly presets: Readonly<Record<PresetKind, string>>;
-}
-
-/** The text a preset's box starts with: what is stored, else the default (stored empty = default). */
-const shownPreset = (presets: BoardPresets, kind: PresetKind): string => (presets[kind] === "" ? presets.defaults[kind] : presets[kind]);
-
-const pipelineFormOf = (s: BoardSettingsData, presets: BoardPresets): PipelineForm => ({
-  auto: s.autoPipeline,
-  updateFromMain: s.updateFromMain ?? UPDATE_FROM_MAIN_DEFAULT,
-  rounds: s.autoRounds,
-  watchdog: s.watchdog,
-  presets: { implement: shownPreset(presets, "implement"), review: shownPreset(presets, "review"), test: shownPreset(presets, "test") },
-});
-
 /**
- * "Run the pipeline automatically", "Update from main", the rounds, the watchdog (this board's,
- * P7a) and the three default prompts, saved together with Save. A prompt box holds the default text
- * when nothing is stored; a box saved with the default's text stores nothing.
+ * "Ask a person after N rounds" (this board's `autoRounds`, P7a): how many times a card goes back
+ * to In progress by itself before it waits for someone. Saved at once; Reset when it is the board's
+ * own. The rest of the old Pipeline group lives in Advanced (Agents, Worktrees).
  */
-function PipelineGroup({ projectId }: { projectId: string }) {
-  const sheet = useSettingsSheet();
-  const [loaded, setLoaded] = useState<{ settings: BoardSettingsData; presets: BoardPresets } | null>(null);
-  const [form, setForm] = useState<PipelineForm | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    let live = true;
-    void Promise.all([call((c) => c.GetBoardSettings({ projectId })), getBoardPresets(projectId)]).then(([s, presets]) => {
-      if (!live) return;
-      if (!s.ok || presets === null) {
-        setError(PIPELINE_COPY.loadFailed);
-        return;
-      }
-      setError(null);
-      setLoaded({ settings: s.value, presets });
-      setForm(pipelineFormOf(s.value, presets));
-    });
-    return () => {
-      live = false;
-    };
-  }, [projectId]);
-
-  const dirty = form !== null && loaded !== null && JSON.stringify(form) !== JSON.stringify(pipelineFormOf(loaded.settings, loaded.presets));
-  useDirty("pipeline", dirty);
-
-  const save = async (): Promise<void> => {
-    if (form === null || loaded === null) return;
-    setBusy(true);
-    setError(null);
-    const settingsPatch: { autoPipeline?: boolean; updateFromMain?: boolean; autoRounds?: number; watchdog?: WatchdogLimits } = {};
-    if (form.auto !== loaded.settings.autoPipeline) settingsPatch.autoPipeline = form.auto;
-    if (form.updateFromMain !== (loaded.settings.updateFromMain ?? UPDATE_FROM_MAIN_DEFAULT)) settingsPatch.updateFromMain = form.updateFromMain;
-    if (form.rounds !== loaded.settings.autoRounds) settingsPatch.autoRounds = form.rounds;
-    if (!sameLimits(form.watchdog, loaded.settings.watchdog)) settingsPatch.watchdog = form.watchdog;
-    let settings = loaded.settings;
-    if (Object.keys(settingsPatch).length > 0) {
-      const r = await setPipelineSettings(settingsPatch, projectId);
-      if (!r.ok) {
-        setBusy(false);
-        setError(r.error);
-        return;
-      }
-      // Saved: a retry after a failed presets patch does not send these again.
-      settings = r.settings;
-      setLoaded({ ...loaded, settings });
-    }
-    const presetPatch: { implement?: string; review?: string; test?: string } = {};
-    for (const kind of PRESET_KINDS) {
-      const draft = form.presets[kind].trim();
-      if (draft === shownPreset(loaded.presets, kind).trim()) continue;
-      presetPatch[kind] = draft === loaded.presets.defaults[kind].trim() ? "" : draft;
-    }
-    let presets = loaded.presets;
-    if (Object.keys(presetPatch).length > 0) {
-      const r = await setBoardPresets(projectId, presetPatch);
-      if (!r.ok) {
-        setBusy(false);
-        setError(r.error);
-        return;
-      }
-      presets = r.presets;
-    }
-    setBusy(false);
-    setLoaded({ settings, presets });
-    setForm(pipelineFormOf(settings, presets));
-    sheet.saved("pipeline");
+function RoundsGroup({ projectId }: { projectId: string }) {
+  const data = useBoardSettingsData(projectId);
+  const saved = useSavedFlash();
+  const save = async (patch: Parameters<typeof data.save>[0]): Promise<void> => {
+    if ((await data.save(patch)) === null) saved.flash();
   };
-
-  /** P7a: drop this board's pipeline overrides; the form shows the global values again. */
-  const overridden = PIPELINE_FIELDS.filter((f) => loaded?.settings.overridden?.includes(f) === true);
-  const useDefault = async (): Promise<void> => {
-    if (loaded === null) return;
-    setBusy(true);
-    const r = await setPipelineSettings({ reset: overridden }, projectId);
-    setBusy(false);
-    if (!r.ok) {
-      setError(r.error);
-      return;
-    }
-    setLoaded({ ...loaded, settings: r.settings });
-    setForm((f) => (f === null ? f : { ...pipelineFormOf(r.settings, loaded.presets), presets: f.presets }));
-  };
-
-  const setPreset = (kind: PresetKind, text: string): void => setForm((f) => (f === null ? f : { ...f, presets: { ...f.presets, [kind]: text } }));
-  const off = form === null || busy;
   return (
-    <Section
-      title={PIPELINE_COPY.title}
-      data-testid="board-pipeline-settings"
-      data-settings-group="pipeline"
-      actions={
-        overridden.length === 0 ? undefined : (
-          <button type="button" data-testid="pipeline-use-default" disabled={busy} onClick={() => void useDefault()} className="text-ui-sm text-text-muted hover:text-text disabled:opacity-50">
-            {PIPELINE_COPY.useDefault}
-          </button>
-        )
-      }
-    >
-      <Row label={AUTO_PIPELINE_COPY} labelId="pipeline-auto-label">
-        <Switch data-testid="pipeline-auto" aria-labelledby="pipeline-auto-label" checked={form?.auto ?? false} disabled={off} onCheckedChange={(auto) => setForm((f) => (f === null ? f : { ...f, auto }))} />
-      </Row>
-      <Row label={UPDATE_FROM_MAIN_COPY} labelId="pipeline-update-from-main-label">
-        <Switch
-          data-testid="pipeline-update-from-main"
-          aria-labelledby="pipeline-update-from-main-label"
-          checked={form?.updateFromMain ?? false}
-          disabled={off}
-          onCheckedChange={(updateFromMain) => setForm((f) => (f === null ? f : { ...f, updateFromMain }))}
-        />
-      </Row>
-      <Row label={PIPELINE_COPY.rounds} hint={PIPELINE_COPY.roundsHint}>
+    <SectionGroup data-testid="board-pipeline-settings" data-settings-group="pipeline">
+      <Row label={ROUNDS_COPY.label}>
+        <SavedMark shown={saved.shown} testId="pipeline-saved" />
+        {data.overridden("autoRounds") ? <ResetLink testId="pipeline-rounds-reset" disabled={data.busy} onReset={() => void save({ reset: ["autoRounds"] })} /> : null}
         <Stepper
           testId="pipeline-rounds"
-          value={form?.rounds ?? null}
+          value={data.settings?.autoRounds ?? null}
           min={AUTO_ROUNDS_MIN}
           max={AUTO_ROUNDS_MAX}
-          unit={PIPELINE_COPY.roundsUnit}
-          disabled={busy}
-          fewer={PIPELINE_COPY.fewer}
-          more={PIPELINE_COPY.more}
-          onChange={(rounds) => setForm((f) => (f === null ? f : { ...f, rounds }))}
+          unit={ROUNDS_COPY.unit}
+          disabled={data.busy}
+          fewer={ROUNDS_COPY.fewer}
+          more={ROUNDS_COPY.more}
+          onChange={(autoRounds) => void save({ autoRounds })}
         />
       </Row>
-      <div role="group" aria-label={PIPELINE_COPY.watchdog} data-slot="setting-row" className="flex flex-col gap-1.5 px-3.5 py-2.5">
-        <span className="text-ui-base text-text">{PIPELINE_COPY.watchdog}</span>
-        {WATCHDOG_FIELDS.map(({ key, label }) => (
-          <div key={key} className="flex items-center gap-2">
-            <label htmlFor={`pipeline-watchdog-${key}`} className="flex-1 text-ui-sm text-text-muted">
-              {label}
-            </label>
-            <Input
-              id={`pipeline-watchdog-${key}`}
-              data-testid={`pipeline-watchdog-${key}`}
-              type="number"
-              inputMode="numeric"
-              min={WATCHDOG_MIN_MIN}
-              max={WATCHDOG_MIN_MAX}
-              step={1}
-              className="h-7 w-20 text-right text-ui-sm tabular-nums md:text-ui-sm"
-              value={form?.watchdog[key] ?? ""}
-              disabled={off}
-              onChange={(e) => {
-                const n = Number.parseInt(e.target.value, 10);
-                if (!Number.isInteger(n)) return;
-                setForm((f) => (f === null ? f : { ...f, watchdog: { ...f.watchdog, [key]: n } }));
-              }}
-            />
-          </div>
-        ))}
-        <span className={HINT}>{PIPELINE_COPY.watchdogHint}</span>
-      </div>
-      {PRESET_KINDS.map((kind) => {
-        const isDefault = loaded !== null && form !== null && form.presets[kind].trim() === loaded.presets.defaults[kind].trim();
-        return (
-          <BlockRow
-            key={kind}
-            label={`${PIPELINE_COPY.presets}: ${PRESET_LABEL[kind]}`}
-            htmlFor={`pipeline-preset-${kind}`}
-            aside={
-              <button
-                type="button"
-                data-testid={`pipeline-preset-reset-${kind}`}
-                disabled={off || isDefault}
-                onClick={() => loaded !== null && setPreset(kind, loaded.presets.defaults[kind])}
-                className="text-ui-sm text-text-muted hover:text-text disabled:pointer-events-none disabled:opacity-40"
-              >
-                {RESET_TO_DEFAULT_COPY}
-              </button>
-            }
-          >
-            <Textarea
-              id={`pipeline-preset-${kind}`}
-              data-testid={`pipeline-preset-${kind}`}
-              className="max-h-48 min-h-20 overflow-auto font-mono text-ui-sm md:text-ui-sm"
-              value={form?.presets[kind] ?? ""}
-              placeholder={loaded?.presets.defaults[kind]}
-              maxLength={PRESET_MAX_CHARS}
-              disabled={off}
-              onChange={(e) => setPreset(kind, e.target.value)}
-            />
-          </BlockRow>
-        );
-      })}
-      <p className={`${HINT} px-3.5 pb-1`}>{PIPELINE_COPY.presetsHint}</p>
-      <SaveRow error={error} testId="pipeline-save" disabled={off} onSave={() => void save()} />
-    </Section>
+      {data.error === null ? null : (
+        <p role="alert" className="px-3.5 py-2.5 text-ui-sm text-danger">
+          {data.error}
+        </p>
+      )}
+    </SectionGroup>
   );
 }

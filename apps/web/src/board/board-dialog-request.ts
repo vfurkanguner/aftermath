@@ -2,7 +2,8 @@ import { useCallback, useSyncExternalStore } from "react";
 
 /*
  * "Open this board dialog" requests (2026-12-15): the status bar's Resources › "Clean up
- * workspaces" opens a project's board and asks it for its "Orphaned worktrees" dialog. The board
+ * workspaces" opens a project's board and asks it for Board settings › Advanced › Worktrees (its
+ * orphaned worktrees list). The board
  * loads lazily, so the request waits here until that project's toolbar mounts and takes it. The
  * `card-drawer-request.ts` pattern; imports nothing heavy.
  */

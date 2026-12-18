@@ -16,6 +16,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpat
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openBoardSettings } from "./helpers/board-settings";
 import { PERF_TAG } from "./helpers/report";
 import { axeViolations } from "./helpers/audit";
 import { branches, makeBoardRepo, rpcCard, worktrees } from "./helpers/board";
@@ -2478,9 +2479,9 @@ test("worktree-chat-not-orphan", async () => {
   await e.page.keyboard.press("Meta+KeyB");
   const board = e.page.locator('[data-testid="board-panel"][data-state="ready"]');
   await expect(board).toBeVisible({ timeout: UI_MS });
-  // UI 7: Orphaned worktrees is in the board toolbar's `…` menu.
-  await board.getByTestId("board-menu").click();
-  await e.page.getByTestId("board-orphans-open").click();
+  // Board settings › Advanced › Worktrees (the board's `…` menu is gone, 2026-12-19).
+  await openBoardSettings(e.page, "advanced", { scope: board });
+  await expect(e.page.getByTestId("board-orphans")).toBeVisible({ timeout: UI_MS });
   await expect(e.page.getByTestId("board-orphan").filter({ hasText: chatSlug("Live chat not orphan") })).toHaveCount(0);
   await shot(e.page, t, "board-orphans");
   evidence(t, { downgradedTo0011: true, oldRowsCard: true, cardOrphanListed: true, liveChatNotListed: true, removeOrphanRefused: true });

@@ -14,6 +14,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { closeBoardSettings, openBoardSettings } from "./helpers/board-settings";
 import { card, column, rpcCard } from "./helpers/board";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, UI_MS } from "./helpers/phase13";
@@ -58,7 +59,7 @@ test("board-toolbar-is-one-row-with-new-card-filter-and-menu", async () => {
   const row = e.page.getByTestId("board-toolbar").locator('[data-slot="toolbar"]');
   const rowBox = (await row.boundingBox())!;
   expect(rowBox.height, "one toolbar row").toBeLessThanOrEqual(49);
-  for (const id of ["board-title", "board-running", "board-filter", "board-new-card", "board-auto-pull", "board-merge-chip", "board-menu"]) {
+  for (const id of ["board-title", "board-running", "board-filter", "board-new-card", "board-auto-pull", "board-merge-chip", "board-settings-open"]) {
     const b = await box(e.page, id);
     const mid = b.y + b.height / 2;
     expect(mid, `${id} sits in the toolbar row`).toBeGreaterThan(rowBox.y);
@@ -96,9 +97,10 @@ test("board-toolbar-is-one-row-with-new-card-filter-and-menu", async () => {
   }
   await applyTheme(e.page, DS_THEMES[0]);
   await expect(e.page.getByTestId("needs-you-strip")).toHaveCount(0);
-  // Source Control and the git line live in the sidebar (UI 2); the settings in `…`.
+  // Source Control and the git line live in the sidebar (UI 2); the settings in Board settings
+  // (the gear), the old `…` menu gone (2026-12-19).
   const board = e.page.getByTestId("board-panel");
-  for (const id of ["board-git-line", "board-scm-open", "board-test-settings-open", "board-orphans-open", "board-settings", "board-merge-pause"]) {
+  for (const id of ["board-git-line", "board-scm-open", "board-menu", "board-test-settings-open", "board-orphans-open", "board-settings", "board-merge-pause"]) {
     await expect(board.getByTestId(id), id).toHaveCount(0);
   }
   await screenshot(e.page, "board-toolbar-is-one-row-with-new-card-filter-and-menu", "toolbar");
@@ -111,16 +113,17 @@ test("board-toolbar-is-one-row-with-new-card-filter-and-menu", async () => {
   }
   await expect(column(e.page, "in_progress").getByTestId("board-column-empty")).toBeVisible();
 
-  // The menu: agents at once and the settings dialogs.
-  await e.page.getByTestId("board-menu").click();
-  await expect(e.page.getByTestId("board-settings-value")).toBeVisible({ timeout: UI_MS });
-  for (const id of ["board-test-settings-open", "board-agent-settings-open", "board-pipeline-open", "board-merge-settings-open", "board-allowed-folders-open", "board-orphans-open"]) {
-    await expect(e.page.getByTestId(id), id).toBeVisible();
-  }
+  // The gear: Board settings, agents at once in General, each old menu item in its section.
+  const sheet = await openBoardSettings(e.page, "general");
+  await expect(sheet.getByTestId("board-settings-value")).toBeVisible({ timeout: UI_MS });
   await screenshot(e.page, "board-toolbar-is-one-row-with-new-card-filter-and-menu", "menu");
-  await e.page.getByTestId("board-pipeline-open").click();
+  await openBoardSettings(e.page, "advanced");
+  for (const id of ["board-test-settings", "board-agent-settings", "board-merge-settings", "board-orphans", "board-card-key-settings", "board-environment"]) {
+    await expect(sheet.getByTestId(id), id).toHaveCount(1);
+  }
+  await openBoardSettings(e.page, "workflow");
   await expect(e.page.getByTestId("board-pipeline-settings")).toBeVisible({ timeout: UI_MS });
-  await e.page.keyboard.press("Escape");
+  await closeBoardSettings(e.page);
   await expect(e.page.getByTestId("board-pipeline-settings")).toHaveCount(0, { timeout: UI_MS });
 
   // New card: Backlog's form opens, focused; Enter creates the card.

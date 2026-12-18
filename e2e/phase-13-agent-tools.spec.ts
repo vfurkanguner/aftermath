@@ -20,6 +20,7 @@
 // Each test runs the app on a fresh scratch home and data dir, the window hidden. Evidence holds
 // ids, columns, states, depths, counts and fixed copy only.
 import { expect, test } from "@playwright/test";
+import { openBoardSettings } from "./helpers/board-settings";
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -926,9 +927,8 @@ test("agent-tools-off", async () => {
   const lateTurn = await sendRpc(e.page, lateChat.id, "tools-late now");
 
   // The owner turns it off in the board's Agents settings.
-  // UI 7: the board's settings are in the toolbar's `…` menu.
-  await e.page.getByTestId("board-menu").click();
-  await e.page.getByTestId("board-agent-settings-open").click();
+  // Board settings › Advanced › Agents (the board's `…` menu is gone, 2026-12-19).
+  await openBoardSettings(e.page, "advanced");
   const toggle = e.page.getByRole("checkbox", { name: COPY_LET_AGENTS });
   await expect(toggle).toBeChecked();
   await toggle.click();
