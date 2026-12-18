@@ -968,16 +968,24 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           }
         })
         .join("");
+    /**
+     * The turn's one-off note (AFT-571: the cut background jobs of an earlier session, told once),
+     * for a turn that sends the agent a message. AFT-603: it rides on that message, never in the
+     * system prompt: the prompt is part of the adapter's session key, so a note there changes the
+     * key twice (the turn with it, then the turn without) and each change replaced the session,
+     * cutting the background work it ran (so one cut bred the next). An unprompted turn sends no
+     * message: the note waits for the next one.
+     */
+    const turnNoteFor = (threadId: string, unprompted: boolean) =>
+      unprompted ? Effect.succeed(null) : jobs.turnNote(threadId);
     /** The turn's system-prompt append and disallowed tools as `TurnContext` fields (none: no field). */
     const turnPromptFor = (turn: Parameters<TurnPromptProvider>[0]) =>
       Effect.gen(function* () {
         const appends: string[] = [];
         const disallowed: string[] = [];
         let timeLimitMs: number | undefined;
-        // AFT-571: long work goes to board_run_job; the cut background jobs of an earlier session, told once.
+        // AFT-571: long work goes to board_run_job (the same text every turn: the key stays).
         appends.push(RUN_JOB_GUIDANCE);
-        const cutNote = yield* jobs.turnNote(turn.threadId);
-        if (cutNote !== null) appends.push(cutNote);
         for (const provider of turnPromptProviders) {
           const got = yield* Effect.suspend(() => provider(turn)).pipe(
             Effect.catchCause(() => log(`turn ${turn.turnId} turn prompt provider failed`).pipe(Effect.as({} as TurnPromptOptions))),
@@ -1594,6 +1602,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             ownMcpServers = [...Object.keys(turn.turnMcpServers ?? {}), ...(turnTools.turnToolServers ?? []).map((s) => s.name)];
             // Kanban agent pipeline: the card column's preset (and a review's disallowed tools).
             const { timeLimitMs, ...turnPrompt } = yield* turnPromptFor({ threadId, turnId, projectId: thread.projectId });
+            const turnNote = yield* turnNoteFor(threadId, turn.unprompted);
+            const turnInput: TurnInput = turnNote === null ? input : { ...input, text: `${turnNote}\n\n${input.text}` };
             // MCP servers (Settings): the project's managed servers, on the owner's own chats only
             // (never a card's, a scheduled chat's or a remote non-owner's turn).
             const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat;
@@ -1611,7 +1621,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...(thread.permissionMode === "plan" ? { planMode: true } : {}),
               resumeSessionId,
               usageBaseline,
-              input,
+              input: turnInput,
               approve: (ask) =>
                 calls.stored(ask.toolCallId).pipe(
                   Effect.raceFirst(Deferred.await(turn.interruptRequested)),

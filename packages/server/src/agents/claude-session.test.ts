@@ -1059,3 +1059,113 @@ test("AFT-571: a background shell keeps the idle child, is reported to the liste
   adapter.closeThread?.(THREAD);
   expect(heard.filter((h) => !h.endsWith("running"))).toEqual([`ended ${THREAD}`, "subagent ta1 failed"]);
 });
+
+/*
+ * AFT-603: the session is not replaced under running background work by a change that does not
+ * affect what the agent may do (its system-prompt text), and an unprompted turn never closes a
+ * session that still runs other subagents. The server log names the changed key part.
+ */
+const BASE = "Board guidance.";
+const CUT_NOTE = "Aftermath note: background jobs from an earlier session of this chat were cut when that session ended.";
+
+const listenAll = (adapter: ReturnType<typeof makeClaudeAdapter>) => {
+  const heard: string[] = [];
+  adapter.onBackground?.({
+    subagent: (_t, s) => heard.push(`subagent ${s.toolCallId} ${s.state}`),
+    turn: () => heard.push("turn"),
+    sessionEnded: (t) => heard.push(`ended ${t}`),
+  });
+  return heard;
+};
+
+const captureErrors = () => {
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  return { lines, restore: () => (console.error = original) };
+};
+
+test("AFT-603: a one-off prompt note on the next turns never swaps the session under running subagents (note -> swap -> cut)", async () => {
+  const cli = makeFakeCli((child, msg, index) => {
+    if (index === 0) {
+      child.emit(agentCall("ta1", "Research A"));
+      child.emit(taskStarted("task1", "ta1", "Research A"));
+      child.emit(agentCall("ta2", "Research B"));
+      child.emit(taskStarted("task2", "ta2", "Research B"));
+      child.emit(result([msg.uuid as string], "Started two."));
+    } else {
+      child.emit(text(`Reply ${index}.`));
+      child.emit(result([msg.uuid as string], `Reply ${index}.`));
+    }
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const heard = listenAll(adapter);
+  const log = captureErrors();
+  try {
+    await collect(adapter.startTurn(ctxFor({ systemPromptAppend: BASE })));
+    // The turn after a cut carries the note (once); the turn after it has the old prompt back.
+    const noted = await collect(adapter.startTurn(ctxFor({ resumeSessionId: SID, systemPromptAppend: `${BASE}\n\n${CUT_NOTE}` })));
+    expect(noted.at(-1)?.type).toBe("turn-completed");
+    const after = await collect(adapter.startTurn(ctxFor({ resumeSessionId: SID, systemPromptAppend: BASE })));
+    expect(textsOf(after)).toEqual(["Reply 2."]);
+  } finally {
+    log.restore();
+  }
+  // One child all along: nothing was cut, the subagents still run.
+  expect(cli.children).toHaveLength(1);
+  expect(cli.children[0]?.closed()).toBe(false);
+  expect(heard.filter((h) => h.startsWith("ended") || h.endsWith("failed"))).toEqual([]);
+  expect(log.lines.some((l) => l.includes(`thread ${THREAD} session kept (changed: systemPromptAppend; background work running)`))).toBe(true);
+});
+
+test("AFT-603: an unprompted turn whose prompt text changed takes the open session; one whose options changed never cuts its other subagents", async () => {
+  const cli = makeFakeCli((child, msg) => {
+    child.emit(agentCall("ta1", "Research A"));
+    child.emit(taskStarted("task1", "ta1", "Research A"));
+    child.emit(agentCall("ta2", "Research B"));
+    child.emit(taskStarted("task2", "ta2", "Research B"));
+    child.emit(result([msg.uuid as string], "Started two."));
+  });
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const heard = listenAll(adapter);
+  const log = captureErrors();
+  const child = () => cli.children[0] as FakeChild;
+  try {
+    await collect(adapter.startTurn(ctxFor({ systemPromptAppend: BASE })));
+    // One subagent ends; the agent answers it on its own while the other still runs.
+    child().emit(taskNotification("task1", "ta1", "completed"));
+    child().emit(text("A is done."));
+    child().emit(result(undefined, "A is done."));
+    await flush();
+    expect(adapter.pendingTurn?.(THREAD)).toBe(true);
+    // The unprompted turn's prompt text differs (a note, a column's text): it still streams the answer.
+    const answer = await collect(
+      adapter.startTurn(ctxFor({ unprompted: true, resumeSessionId: SID, systemPromptAppend: `${BASE}\n\n${CUT_NOTE}`, input: { text: "", attachments: [] } })),
+    );
+    expect(textsOf(answer)).toEqual(["A is done."]);
+    expect(child().closed()).toBe(false);
+
+    // The sandbox changed meanwhile (a real option): the turn does not run in the old child, but
+    // the child is not closed while B still runs.
+    child().emit(text("Thinking about A again."));
+    await flush();
+    const refused = await collect(
+      adapter.startTurn(
+        ctxFor({ unprompted: true, resumeSessionId: SID, systemPromptAppend: BASE, sandbox: { allowWrite: ["/tmp/project"], denyWrite: [], denyRead: [], allowRead: [] }, input: { text: "", attachments: [] } }),
+      ),
+    );
+    expect(refused).toEqual([{ type: "turn-completed" }]);
+    expect(child().closed()).toBe(false);
+    expect(heard.filter((h) => h.startsWith("ended") || h.endsWith("failed"))).toEqual([]);
+    expect(log.lines.some((l) => l.includes("session kept (unprompted turn not run; changed: sandbox; background work running)"))).toBe(true);
+
+    // A prompted turn with that changed option does replace the session (safety first), and says why.
+    await collect(adapter.startTurn(ctxFor({ resumeSessionId: SID, systemPromptAppend: BASE, sandbox: { allowWrite: ["/tmp/project"], denyWrite: [], denyRead: [], allowRead: [] } })));
+    expect(child().closed()).toBe(true);
+    expect(log.lines.some((l) => l.includes(`thread ${THREAD} session replaced (changed: sandbox; background work cut)`))).toBe(true);
+  } finally {
+    log.restore();
+  }
+});
