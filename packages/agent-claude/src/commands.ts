@@ -74,3 +74,62 @@ export const commandsFromSdk = (
       source: claudeCommandSource(c, skills, isProjectCommand),
     })),
 });
+
+/**
+ * AFT-587: Claude Code's own `/loop` keeps its schedule in the CLI session (its `CronCreate`
+ * tool); closing an idle session would end the loop without a word. The adapter keeps a session
+ * with a live schedule open (at most `LOOP_KEEP_OPEN_MS`, Claude Code's own expiry of a recurring
+ * one), and says so in the chat once.
+ */
+export const LOOP_KEEP_OPEN_MS = 7 * 86_400_000;
+export const LOOP_KEPT_OPEN_NOTICE =
+  "Claude Code's own /loop runs in this chat's session: Aftermath keeps the session open while the loop is scheduled (up to 7 days). Stop it with “cancel the loop”, or by deleting the chat.";
+
+export interface LoopTracker {
+  /** Schedule calls waiting for their result: create or delete. */
+  readonly pending: Map<string, "create" | "delete">;
+  /** Schedules created and not deleted. */
+  live: number;
+  /** When the session may close regardless (ms epoch); 0 with nothing live. */
+  until: number;
+  /** The notice was given for this session. */
+  told: boolean;
+}
+
+export const makeLoopTracker = (): LoopTracker => ({ pending: new Map(), live: 0, until: 0, told: false });
+
+/** True while the tracker holds a live schedule the session must stay open for. */
+export const keepsSessionOpen = (t: LoopTracker, now: number = Date.now()): boolean => t.live > 0 && now < t.until;
+
+/**
+ * Follows a frame's events: a `CronCreate` that succeeded adds a live schedule, a `CronDelete` that
+ * succeeded removes one. Returns the notice to show when the first one starts, else null.
+ */
+export const followLoopTools = (
+  t: LoopTracker,
+  events: ReadonlyArray<{ readonly type: string; readonly name?: string; readonly toolCallId?: string; readonly isError?: boolean }>,
+  now: number = Date.now(),
+): string | null => {
+  let notice: string | null = null;
+  for (const e of events) {
+    if (e.type === "tool-call" && e.toolCallId !== undefined && (e.name === "CronCreate" || e.name === "CronDelete")) {
+      t.pending.set(e.toolCallId, e.name === "CronCreate" ? "create" : "delete");
+    } else if (e.type === "tool-result" && e.toolCallId !== undefined && t.pending.has(e.toolCallId)) {
+      const kind = t.pending.get(e.toolCallId)!;
+      t.pending.delete(e.toolCallId);
+      if (e.isError === true) continue;
+      if (kind === "create") {
+        t.live += 1;
+        t.until = now + LOOP_KEEP_OPEN_MS;
+        if (!t.told) {
+          t.told = true;
+          notice = LOOP_KEPT_OPEN_NOTICE;
+        }
+      } else {
+        t.live = Math.max(0, t.live - 1);
+        if (t.live === 0) t.until = 0;
+      }
+    }
+  }
+  return notice;
+};

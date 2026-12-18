@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
-import { commandsFromInit, commandsFromSdk, projectCommandIn } from "./commands.js";
+import { commandsFromInit, commandsFromSdk, followLoopTools, keepsSessionOpen, LOOP_KEEP_OPEN_MS, LOOP_KEPT_OPEN_NOTICE, makeLoopTracker, projectCommandIn } from "./commands.js";
 import { makeMapState, mapSdkMessage } from "./map-messages.js";
 
 const init = {
@@ -74,5 +74,31 @@ describe("Claude's session commands", () => {
       state,
     );
     expect(changed).toEqual([{ type: "commands", commands: [{ name: "pdf", description: "PDFs", argumentHint: "", source: "skill" }] }]);
+  });
+});
+
+describe("Claude Code's own /loop keeps its session open", () => {
+  it("a created schedule holds the session (told once), a deleted one lets it go; a failed call changes nothing", () => {
+    const t = makeLoopTracker();
+    const now = 1_000;
+    expect(followLoopTools(t, [{ type: "tool-call", name: "CronCreate", toolCallId: "c1" }], now)).toBeNull();
+    expect(keepsSessionOpen(t, now)).toBe(false);
+    expect(followLoopTools(t, [{ type: "tool-result", toolCallId: "c1", isError: false }], now)).toBe(LOOP_KEPT_OPEN_NOTICE);
+    expect(keepsSessionOpen(t, now)).toBe(true);
+    expect(keepsSessionOpen(t, now + LOOP_KEEP_OPEN_MS)).toBe(false);
+    // A second loop: no second notice.
+    expect(followLoopTools(t, [{ type: "tool-call", name: "CronCreate", toolCallId: "c2" }, { type: "tool-result", toolCallId: "c2" }], now)).toBeNull();
+    expect(t.live).toBe(2);
+    followLoopTools(t, [{ type: "tool-call", name: "CronDelete", toolCallId: "d1" }, { type: "tool-result", toolCallId: "d1", isError: true }], now);
+    expect(t.live).toBe(2);
+    followLoopTools(t, [{ type: "tool-call", name: "CronDelete", toolCallId: "d2" }, { type: "tool-result", toolCallId: "d2" }], now);
+    followLoopTools(t, [{ type: "tool-call", name: "CronDelete", toolCallId: "d3" }, { type: "tool-result", toolCallId: "d3" }], now);
+    expect(keepsSessionOpen(t, now)).toBe(false);
+  });
+
+  it("other tools never hold it", () => {
+    const t = makeLoopTracker();
+    followLoopTools(t, [{ type: "tool-call", name: "Bash", toolCallId: "b" }, { type: "tool-result", toolCallId: "b" }]);
+    expect(keepsSessionOpen(t)).toBe(false);
   });
 });

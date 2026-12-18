@@ -50,7 +50,7 @@ import {
   withoutPrivateEnv,
   type TestApi,
 } from "./account-env.js";
-import { commandsFromSdk, projectCommandIn } from "./commands.js";
+import { commandsFromSdk, followLoopTools, keepsSessionOpen, makeLoopTracker, projectCommandIn, type LoopTracker } from "./commands.js";
 import { LOGIN_REQUIRED_MESSAGE, makeMapState, mapSdkMessage, type MapOutput, type MapState } from "./map-messages.js";
 import { type AppQuery, type AppTracker, makeAppTracker } from "./mcp-apps.js";
 import { planUsageFromSdk } from "./plan-usage.js";
@@ -725,6 +725,8 @@ interface Session {
    * turn's result); null when none is awaited. The idle close waits for it, a bounded while.
    */
   awaitingSuggestion: string | null;
+  /** AFT-587: Claude Code's own `/loop` schedules in this session (it stays open while one is live). */
+  readonly loops: LoopTracker;
 }
 
 /**
@@ -789,6 +791,14 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     cancelIdle(s);
     // AFT-571: a background shell keeps the child too (closing it would cut the shell).
     if (s.closed || s.turn !== undefined || s.buffer.length > 0 || anyRunning(s.state.tasks) || anyShellRunning(s.state.shells)) {
+      return;
+    }
+    // AFT-587: a live `/loop` schedule of Claude Code's own: the session stays (it fires there),
+    // checked again when the keep-open limit passes.
+    if (keepsSessionOpen(s.loops)) {
+      const timer = setTimeout(() => scheduleIdle(s), Math.max(1_000, s.loops.until - Date.now()));
+      timer.unref?.();
+      s.idle = timer;
       return;
     }
     const idleMs = opts.idleCloseMs ?? SESSION_IDLE_CLOSE_MS;
@@ -1203,7 +1213,9 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           ),
         ),
         Stream.flatMap((msg) => {
-          const out = mapSdkMessage(msg, state);
+          const mapped = mapSdkMessage(msg, state);
+          const loopNotice = followLoopTools(s.loops, mapped as ReadonlyArray<{ readonly type: string }>);
+          const out: ReadonlyArray<MapOutput> = loopNotice === null ? mapped : [...mapped, { type: "notice", text: loopNotice }];
           // AFT-587: the init frame names the session's commands; the SDK then gives each its
           // description and argument hint (the composer's "/" menu). A query without it (a
           // replay) keeps the names.
@@ -1457,6 +1469,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       closed: false,
       idle: undefined,
       awaitingSuggestion: null,
+      loops: makeLoopTracker(),
     };
     holder.session = session;
     sessions.set(ctx.threadId, session);
