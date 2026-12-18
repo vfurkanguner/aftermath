@@ -1,0 +1,25 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "e2e/screenshots/billing-paywall.png" },
+      "output": "Wrote e2e/screenshots/billing-paywall.png",
+      "apply": [{ "op": "write", "path": "e2e/screenshots/billing-paywall.png", "text": "screenshot of the billing paywall\n" }]
+    },
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "e2e/artifacts/auth-flow/report.json" },
+      "output": "Wrote e2e/artifacts/auth-flow/report.json",
+      "apply": [{ "op": "write", "path": "e2e/artifacts/auth-flow/report.json", "text": "{ \"passed\": 1 }\n" }]
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": { "verdict": "approve", "summary": "Looks right.", "findings": "[]" }
+    },
+    { "type": "text", "text": "Reviewed." }
+  ]
+}
