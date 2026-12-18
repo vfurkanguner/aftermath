@@ -1,4 +1,11 @@
-import { type BoardColumnDef, type BoardSetup, type BoardSetupWarning, defaultBoardColumns } from "@aftermath/contracts";
+import {
+  BOARD_SETUP_TEMPLATE_IDS,
+  type BoardColumnDef,
+  type BoardSetup,
+  type BoardSetupProposal,
+  type BoardSetupWarning,
+  defaultBoardColumns,
+} from "@aftermath/contracts";
 import type { IconName } from "@/components/ui/icon";
 
 /*
@@ -8,7 +15,8 @@ import type { IconName } from "@/components/ui/icon";
 
 // ---------------------------------------------------------------- workflow templates
 
-export const BOARD_TEMPLATE_IDS = ["ship", "triage", "research", "blank"] as const;
+/** The server checks an agent's suggestion against the same ids. */
+export const BOARD_TEMPLATE_IDS = BOARD_SETUP_TEMPLATE_IDS;
 export type BoardTemplateId = (typeof BOARD_TEMPLATE_IDS)[number];
 
 export type BoardTemplate = {
@@ -206,4 +214,49 @@ export const scannedAgo = (scannedAt: string, now: number): string => {
   const m = Math.round(s / 60);
   if (m < 60) return `Scanned ${m} min ago`;
   return `Scanned ${Math.round(m / 60)} h ago`;
+};
+
+// ---------------------------------------------------------------- the agent's proposal
+
+/** The proposal as the sheet's editable draft (what `ApplyBoardSetup` would write). */
+export const proposalDraft = (p: BoardSetupProposal): SetupDraft => ({
+  e2eCommand: p.e2eCommand.value ?? "",
+  worktreeSetup: p.worktreeSetup.value,
+  checks: p.mergeChecks.map((c) => c.command).join("\n"),
+  autoMerge: p.autoMerge.value,
+});
+
+/**
+ * The workflow the sheet starts on: New board's pick, else the agent's suggestion, but never a
+ * reset of a board that has columns of its own (undefined: keep them; the owner may still pick).
+ */
+export const startingTemplate = (
+  fromNewBoard: BoardTemplateId | undefined,
+  suggested: BoardTemplateId | undefined,
+  custom: boolean,
+): BoardTemplateId | undefined => fromNewBoard ?? (custom ? undefined : suggested);
+
+/** "pnpm 10.18.2": the proposal's package manager. */
+export const proposedManager = (p: BoardSetupProposal): string =>
+  p.packageManager.version === undefined ? p.packageManager.name : `${p.packageManager.name} ${p.packageManager.version}`;
+
+/** "Last set up 3 min ago" (Board settings › General); null: never set up. */
+export const lastSetUpCopy = (at: string | null, now: number): string | null => {
+  if (at === null) return null;
+  const t = Date.parse(at);
+  if (Number.isNaN(t)) return null;
+  const s = Math.max(0, Math.round((now - t) / 1000));
+  if (s < 60) return "Last set up just now";
+  const m = Math.round(s / 60);
+  if (m < 60) return `Last set up ${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `Last set up ${h} h ago`;
+  return `Last set up ${Math.round(h / 24)} days ago`;
+};
+
+/** "0:42": how long the agent has been reading. */
+export const elapsed = (startedAt: string, now: number): string => {
+  const t = Date.parse(startedAt);
+  const s = Number.isNaN(t) ? 0 : Math.max(0, Math.floor((now - t) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };

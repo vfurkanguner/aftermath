@@ -141,6 +141,9 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
     );
   }
   if (pr.state === "none") {
+    // On the base branch there is no pull request to show or open: the Pull requests tab's own
+    // list and its empty state say everything, so this card shows nothing (no second empty state).
+    if (form === null && pr.isBase) return errorLine;
     if (form === null) {
       return (
         <div data-testid="scm-pr" data-state={pr.state}>
