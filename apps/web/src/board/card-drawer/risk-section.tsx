@@ -58,7 +58,7 @@ export function RiskRow({ cardId, risk }: { cardId: string; risk: CardRisk | nul
                   data-testid="drawer-risk-raise"
                   aria-label={RISK_COPY.raise}
                   size="sm"
-                  className="h-6 gap-1 border-transparent bg-transparent px-1.5 text-ui-sm text-tint shadow-none hover:bg-surface-2 data-[size=sm]:h-6 dark:bg-transparent dark:hover:bg-surface-2 [&>svg:last-child]:hidden"
+                  className="h-6 gap-1 border-transparent bg-transparent px-1.5 text-ui-sm text-tint shadow-none hover:bg-s3-fill data-[size=sm]:h-6 dark:bg-transparent dark:hover:bg-s3-fill [&>svg:last-child]:hidden"
                 >
                   {RISK_COPY.raiseButton}
                   <span className="sr-only">
