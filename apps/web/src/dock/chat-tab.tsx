@@ -2,11 +2,16 @@ import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contract
 import type { IDockviewPanelHeaderProps } from "dockview-react";
 import { useThreadMeta } from "@/data/store";
 import { StatusGlyph } from "@/components/run-lamp";
+import { agentLogoId } from "@/components/agent-logo";
+import { BrandLogo } from "@/components/brand-logo";
 import { DockTab } from "./dock-tab";
 
 const DRAFT_TITLE = "New chat";
 
-/** A chat's dock tab: the thread's title (or `New chat`) after its status glyph; no kind icon (UI v2). */
+/**
+ * A chat's dock tab: the thread's title (or `New chat`) after its status glyph, or (UI v3) after
+ * its agent's logo while it is idle; a draft shows the title alone.
+ */
 export function ChatTab({ api, params }: IDockviewPanelHeaderProps<DockPanelParams>) {
   const p = decodeDockPanelParams(params);
   const threadId = p?.kind === "thread" ? p.threadId : undefined;
@@ -29,6 +34,8 @@ export function ChatTab({ api, params }: IDockviewPanelHeaderProps<DockPanelPara
             data-status={thread.status}
             state={thread.status === "running" ? "running" : "needs-you"}
           />
+        ) : thread !== undefined ? (
+          <BrandLogo id={agentLogoId(thread.agent)} size="sm" />
         ) : null
       }
     />

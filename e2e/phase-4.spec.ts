@@ -348,16 +348,12 @@ test("dock-empty-shell", async () => {
   await expect(page.getByTestId("empty-thread")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await expect(page.getByTestId("empty-thread").getByTestId("composer")).toBeVisible();
   expect(await groupCount(page)).toBe(0);
-  // The watermark fills the empty dock's content card (the window frame): under the tab strip's
-  // height, 8 px in from the dock's sides and foot, with no letterboxing inside the card.
+  // The watermark fills the empty dock's content panel (UI v3, dock.css `.dock-panel`): the whole
+  // panel, with no tab strip over the home screen and no letterboxing inside it.
   const dockBox = (await page.getByTestId("dock").boundingBox())!;
   const emptyBox = (await page.getByTestId("empty-thread").boundingBox())!;
-  const frame = await page.evaluate(() => {
-    const css = getComputedStyle(document.documentElement);
-    return { gap: parseFloat(css.getPropertyValue("--shell-card-gap")) || 8, strip: parseFloat(css.getPropertyValue("--tabs-strip-height")) };
-  });
-  expect(Math.abs(emptyBox.width - (dockBox.width - 2 * frame.gap))).toBeLessThanOrEqual(SAME_LINE_PX);
-  expect(Math.abs(emptyBox.height - (dockBox.height - frame.strip - frame.gap))).toBeLessThanOrEqual(SAME_LINE_PX);
+  expect(Math.abs(emptyBox.width - dockBox.width)).toBeLessThanOrEqual(SAME_LINE_PX);
+  expect(Math.abs(emptyBox.height - dockBox.height)).toBeLessThanOrEqual(SAME_LINE_PX);
   await screenshot(page, "dock-empty-shell", "watermark");
 
   await page.waitForTimeout(EMPTY_SAVE_WAIT_MS);
