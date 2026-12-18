@@ -118,7 +118,7 @@ export function BrowserSection({ browser }: { readonly browser: BrowserPrefs }) 
       <BrowserSessionsSection browser={browser} />
       <Section title="Advanced">
         <details data-testid="browser-advanced" className="group">
-          <summary className="flex min-h-12 cursor-pointer items-center px-4 py-2.5 text-ui-base text-text outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50">
+          <summary className="flex min-h-13 cursor-pointer items-center px-4 py-3 text-ui-base text-text outline-none select-none focus-visible:ring-3 focus-visible:ring-ring/50">
             {ALLOWLIST_LABEL}
           </summary>
           <div className="flex flex-col gap-3 border-t border-border px-4 py-3">

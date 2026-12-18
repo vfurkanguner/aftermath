@@ -23,6 +23,7 @@ import { type AddressInfo, createServer as createTcpServer } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
+import { closeBoardSettings, commitField, openBoardSettings } from "./helpers/board-settings";
 import { handle } from "../infra/auth-worker/src/app";
 import { hetznerProvider } from "../infra/auth-worker/src/cloud/hetzner";
 import { cloudTick } from "../infra/auth-worker/src/cloud/hosts";
@@ -510,28 +511,27 @@ test("cloud3-app-badges-wake-no-background-wake-create-remove", async () => {
 test("cloud3-app-project-environment", async () => {
   test.setTimeout(180_000);
   const e = await setupP13(p13);
-  await e.page.getByTestId("board-menu").click();
-  await e.page.getByTestId("board-environment-open").click();
+  // Board settings › Advanced › Environment (the board's `…` menu is gone, 2026-12-19).
+  await openBoardSettings(e.page, "advanced", { more: "environment-more" });
   const env = e.page.getByTestId("board-environment");
   await expect(env).toBeVisible({ timeout: UI_MS });
   await expect(env.getByTestId("environment-setup-script")).toBeVisible({ timeout: UI_MS });
   await expect(env.getByTestId("environment-secrets-empty")).toBeVisible();
   await expect(env.getByTestId("environment-last-setup-none")).toBeVisible();
 
-  // The API key is a secret, never a plain variable: refused here with the reason, Save off.
+  // The API key is a secret, never a plain variable: refused here with the reason, nothing saved.
   await env.getByTestId("environment-vars-add").click();
   const vars = env.getByTestId("environment-vars-row");
   await vars.nth(0).getByTestId("environment-vars-name").fill("ANTHROPIC_API_KEY");
   await vars.nth(0).getByTestId("environment-vars-value").fill("sk-not-here");
   await expect(vars.nth(0).getByTestId("environment-vars-hint")).toHaveText("An API key is a secret: add it under Secrets.");
-  await expect(env.getByTestId("environment-save")).toBeDisabled();
 
-  // A variable and a setup script, saved together.
+  // A variable and a setup script, each saved as the focus leaves it.
   await vars.nth(0).getByTestId("environment-vars-name").fill("LOG_LEVEL");
   await vars.nth(0).getByTestId("environment-vars-value").fill("debug");
   await env.getByTestId("environment-setup-script").fill('echo "env-ok $LOG_LEVEL"\necho "key=$ANTHROPIC_API_KEY"');
-  await env.getByTestId("environment-save").click();
-  await expect(env.getByTestId("environment-note")).toHaveText("Saved.", { timeout: UI_MS });
+  await commitField(env.getByTestId("environment-setup-script"));
+  await expect(env.getByTestId("environment-run-setup")).toBeEnabled({ timeout: UI_MS });
 
   // The BYOK key as a secret: set once, then only its name is shown, never its value.
   await env.getByTestId("environment-secret-new-name").fill("ANTHROPIC_API_KEY");
@@ -541,7 +541,7 @@ test("cloud3-app-project-environment", async () => {
   const secret = env.getByTestId("environment-secret");
   await expect(secret).toHaveCount(1, { timeout: UI_MS });
   await expect(secret.getByTestId("environment-secret-name")).toHaveText("ANTHROPIC_API_KEY");
-  await expect(env).toContainText("Stored sealed on this machine.");
+  await expect(env).toContainText("Sealed on this Mac.");
   await expect(env).not.toContainText("sk-e2e-secret-value-0001");
 
   // Run setup: it ran with the variable and the secret, whose value is masked in the output.
@@ -553,10 +553,9 @@ test("cloud3-app-project-environment", async () => {
   await expect(output).not.toContainText("sk-e2e-secret-value-0001");
 
   // Reopened: the same, the secret still only a name.
-  await e.page.keyboard.press("Escape");
+  await closeBoardSettings(e.page);
   await expect(env).toHaveCount(0, { timeout: UI_MS });
-  await e.page.getByTestId("board-menu").click();
-  await e.page.getByTestId("board-environment-open").click();
+  await openBoardSettings(e.page, "advanced", { more: "environment-more" });
   await expect(env.getByTestId("environment-setup-script")).toHaveValue('echo "env-ok $LOG_LEVEL"\necho "key=$ANTHROPIC_API_KEY"', { timeout: UI_MS });
   await expect(env.getByTestId("environment-vars-row").nth(0).getByTestId("environment-vars-value")).toHaveValue("debug");
   await expect(env.getByTestId("environment-secret-name")).toHaveText("ANTHROPIC_API_KEY");

@@ -1,23 +1,21 @@
 import type { AllowedFolder, OrphanWorktree } from "@aftermath/contracts";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { actionErrorCopy } from "@/data/board";
 import { call } from "@/data/connection";
-import { useWorkspace } from "@/data/store";
 import { ConfirmDialog } from "../confirm-dialog";
-import { type OpenSignal, useOpenSignal } from "../open-signal";
+import { HINT } from "./rows";
 
 /*
- * The two lists the board settings open as their own small dialogs (from the sheet's Advanced rows
- * and the board's `…` menu): orphaned worktrees and the folders agents may write.
+ * Two lists in the sheet's Advanced groups (once small dialogs of their own): the orphaned
+ * worktrees (Worktrees) and the folders agents may write (Agents › More). Each is one setting row
+ * holding its list; it loads when the sheet opens.
  */
 
 const ORPHAN_COPY = {
-  location: "Worktrees folder",
   title: "Orphaned worktrees",
-  intro: "Worktrees of deleted cards. Their folders and branches stay until you remove them here; the branch is kept unless you ask.",
-  empty: "No orphaned worktrees.",
+  intro: "Left by deleted cards. The branch is kept unless you ask.",
+  empty: "None.",
   loadFailed: "Could not load the worktrees.",
   removeTitle: "Remove the worktree folder?",
   removeDirty: "The worktree has uncommitted or untracked changes. Removing it deletes them.",
@@ -42,26 +40,12 @@ const basename = (path: string): string => path.split(/[\\/]/).filter((p) => p !
 
 type RemoveStep = { readonly id: string; readonly branch: string; readonly step: "confirm" | "dirty" } | null;
 
-/** AFT-584: where this project's card and chat worktrees are made (`project.worktreesDir`). */
-function WorktreesLocation({ projectId }: { projectId: string }) {
-  const workspace = useWorkspace();
-  const dir = workspace?.projects.find((e) => e.project.id === projectId)?.project.worktreesDir;
-  if (dir === undefined) return null;
-  return (
-    <div className="flex flex-col gap-0.5">
-      <span className="text-ui-sm text-text">{ORPHAN_COPY.location}</span>
-      <code className="text-ui-sm break-all text-text-muted select-text">{dir}</code>
-    </div>
-  );
-}
-
 /**
  * "Orphaned worktrees" (`board-orphans`): worktrees of deleted cards, removed with the same guarded
  * flow as a card's own (no `--force` unless the owner confirms the discard; the branch deleted with
  * `-d` only when ticked).
  */
-export function OrphanWorktrees({ projectId, signal }: { projectId: string; signal: OpenSignal }) {
-  const [open, setOpen] = useState(false);
+export function OrphanWorktreesList({ projectId }: { projectId: string }) {
   const [rows, setRows] = useState<readonly OrphanWorktree[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -81,8 +65,8 @@ export function OrphanWorktrees({ projectId, signal }: { projectId: string; sign
   }, [projectId]);
 
   useEffect(() => {
-    if (open) void load();
-  }, [open, load]);
+    void load();
+  }, [load]);
 
   const run = async (force: boolean): Promise<void> => {
     if (remove === null) return;
@@ -119,36 +103,30 @@ export function OrphanWorktrees({ projectId, signal }: { projectId: string; sign
     await load();
   };
 
-  useOpenSignal(signal, () => {
-    setNote(null);
-    setOpen(true);
-  });
   return (
     <>
-      <Dialog open={open && remove === null} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
-        <DialogContent data-testid="board-orphans" className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{ORPHAN_COPY.title}</DialogTitle>
-            <DialogDescription>{ORPHAN_COPY.intro}</DialogDescription>
-          </DialogHeader>
-          <WorktreesLocation projectId={projectId} />
+      <div data-slot="setting-row" data-testid="board-orphans" data-settings-group="orphans" className="flex flex-col gap-1.5 px-3.5 py-2.5">
+          <span className="flex flex-col gap-0.5">
+            <span className="text-ui-base text-text">{ORPHAN_COPY.title}</span>
+            <span className={HINT}>{ORPHAN_COPY.intro}</span>
+          </span>
           {error !== null ? (
             <p role="alert" className="text-ui-sm text-danger">
               {error}
             </p>
           ) : rows === null ? null : rows.length === 0 ? (
-            <p data-testid="board-orphans-empty" className="text-ui-base text-text-muted">
+            <p data-testid="board-orphans-empty" className={HINT}>
               {ORPHAN_COPY.empty}
             </p>
           ) : (
-            <ul className="flex max-h-72 flex-col gap-2 overflow-y-auto">
+            <ul className="flex max-h-72 flex-col gap-1.5 overflow-y-auto">
               {rows.map((w) => (
                 <li
                   key={w.id}
                   data-testid="board-orphan"
                   data-worktree-id={w.id}
                   data-state={w.state}
-                  className="flex items-center gap-3 rounded-md border border-sidebar-line px-3 py-2"
+                  className="flex items-center gap-3 rounded-md bg-s3-fill px-3 py-1.5"
                 >
                   <div className="min-w-0 flex-1">
                     <div data-testid="board-orphan-branch" className="truncate font-mono text-ui-sm text-text">
@@ -179,8 +157,7 @@ export function OrphanWorktrees({ projectId, signal }: { projectId: string; sign
               {note}
             </p>
           ) : null}
-        </DialogContent>
-      </Dialog>
+      </div>
       <ConfirmDialog
         open={remove?.step === "confirm"}
         title={ORPHAN_COPY.removeTitle}
@@ -212,16 +189,15 @@ export function OrphanWorktrees({ projectId, signal }: { projectId: string; sign
 }
 
 const FOLDERS_COPY = {
-  title: "Allowed folders",
-  intro: "Agents in this project write here without asking. Card worktrees and .aftermath/ always ask.",
-  empty: 'No folders yet. Choose "Always allow this folder" on an approval to add one.',
+  title: "Folders agents can write",
+  intro: "Without asking. Added from an approval's \"Always allow this folder\".",
+  empty: "None yet.",
   remove: "Remove",
   loadFailed: "Could not load the allowed folders.",
 } as const;
 
 /** "Allowed folders" (`board-allowed-folders`): the folders remembered for the project, each removable. */
-export function AllowedFolders({ projectId, signal }: { projectId: string; signal: OpenSignal }) {
-  const [open, setOpen] = useState(false);
+export function AllowedFoldersList({ projectId }: { projectId: string }) {
   const [rows, setRows] = useState<readonly AllowedFolder[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -237,8 +213,8 @@ export function AllowedFolders({ projectId, signal }: { projectId: string; signa
   }, [projectId]);
 
   useEffect(() => {
-    if (open) void load();
-  }, [open, load]);
+    void load();
+  }, [load]);
 
   const remove = async (path: string): Promise<void> => {
     setBusy(true);
@@ -248,31 +224,25 @@ export function AllowedFolders({ projectId, signal }: { projectId: string; signa
     else await load();
   };
 
-  useOpenSignal(signal, () => {
-    setRows(null);
-    setError(null);
-    setOpen(true);
-  });
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
-      <DialogContent data-testid="board-allowed-folders" className="max-w-lg">
-        <DialogHeader>
-          <DialogTitle>{FOLDERS_COPY.title}</DialogTitle>
-          <DialogDescription>{FOLDERS_COPY.intro}</DialogDescription>
-        </DialogHeader>
+    <div data-slot="setting-row" data-testid="board-allowed-folders" data-settings-group="folders" className="flex flex-col gap-1.5 px-3.5 py-2.5">
+        <span className="flex flex-col gap-0.5">
+          <span className="text-ui-base text-text">{FOLDERS_COPY.title}</span>
+          <span className={HINT}>{FOLDERS_COPY.intro}</span>
+        </span>
         {error !== null ? (
           <p role="alert" className="text-ui-sm text-danger">
             {error}
           </p>
         ) : null}
         {rows === null ? null : rows.length === 0 ? (
-          <p data-testid="board-allowed-folders-empty" className="text-ui-base text-text-muted">
+          <p data-testid="board-allowed-folders-empty" className={HINT}>
             {FOLDERS_COPY.empty}
           </p>
         ) : (
-          <ul className="flex max-h-72 flex-col gap-2 overflow-y-auto">
+          <ul className="flex max-h-72 flex-col gap-1.5 overflow-y-auto">
             {rows.map((f) => (
-              <li key={f.path} data-testid="board-allowed-folder" data-path={f.path} className="flex items-center gap-3 rounded-md border border-sidebar-line px-3 py-2">
+              <li key={f.path} data-testid="board-allowed-folder" data-path={f.path} className="flex items-center gap-3 rounded-md bg-s3-fill px-3 py-1.5">
                 <div className="min-w-0 flex-1 truncate font-mono text-ui-sm text-text" title={f.path}>
                   {f.path}
                 </div>
@@ -283,7 +253,6 @@ export function AllowedFolders({ projectId, signal }: { projectId: string; signa
             ))}
           </ul>
         )}
-      </DialogContent>
-    </Dialog>
+    </div>
   );
 }

@@ -4,7 +4,7 @@ import { Icon } from "./icon";
 
 /*
  * A section of a page (Settings, a panel): a header, then its rows in one grouped surface.
- * Sections stack with `gap-7` (28 px) in Settings; a section's header sits `gap-2.5` (10 px) above its group (UI v2).
+ * Sections stack with `gap-8` (32 px) in Settings; a section's header sits `gap-3` (12 px) above its group (roomier, 2026-12-19).
  */
 
 /** A titled region. `title` names it for assistive tech too. */
@@ -30,7 +30,7 @@ function Section({
   readonly level?: 2 | 3;
 }) {
   return (
-    <section data-slot="section" aria-label={title} className={cn("flex flex-col gap-2.5", className)} {...props}>
+    <section data-slot="section" aria-label={title} className={cn("flex flex-col gap-3", className)} {...props}>
       <SectionHeader title={title} icon={icon} description={description} actions={actions} level={level} />
       {grouped ? <SectionGroup>{children}</SectionGroup> : children}
     </section>

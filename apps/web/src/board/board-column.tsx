@@ -275,7 +275,7 @@ export const BoardColumn = memo(function BoardColumn({
       <div
         ref={ref}
         data-testid="board-column-body"
-        className="flex min-h-16 flex-1 flex-col gap-2 overflow-y-auto px-0.5 pb-3"
+        className="flex min-h-16 flex-1 flex-col gap-3 overflow-y-auto px-0.5 pb-3"
       >
         {boardEmpty && indicator === null ? (
           // UI 9 / UI v3: a board with no card at all says so once, in its first column, with the way to start.

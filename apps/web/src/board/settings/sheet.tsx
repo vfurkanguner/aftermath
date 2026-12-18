@@ -1,18 +1,14 @@
-import { MAX_RUNNING_MAX, MAX_RUNNING_MIN } from "@aftermath/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Icon, type IconName } from "@/components/ui/icon";
-import { setMaxRunning } from "@/data/board";
 import { useProject } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { BoardMark } from "../board-mark";
 import { ConfirmDialog } from "../confirm-dialog";
-import { EnvironmentSettings } from "../environment-settings";
 import { type OpenSignal, useOpenSignal } from "../open-signal";
 import { ShareBoardButton } from "../share/share-board-button";
 import { AdvancedPane } from "./advanced";
 import { AutomationsPane } from "./automations";
-import { AllowedFolders, OrphanWorktrees } from "./folder-dialogs";
 import { GeneralPane, SourcesPane } from "./general";
 import { SettingsSheetContext, type SettingsSheetApi } from "./rows";
 import { WorkflowPane } from "./workflow";
@@ -23,13 +19,13 @@ import { WorkflowPane } from "./workflow";
  * open, so an edit is never lost by moving between them; each group saves on its own. Automations
  * holds the board's rules (P7f), each saved as it changes.
  *
- * It opens from the toolbar's gear (General) and from the board's `…` menu, whose items still go
- * straight to their group (Test settings…, Pipeline…, Merge settings…). Share, Environment,
- * Allowed folders and Worktrees stay small dialogs of their own, opened from the menu or over
- * the sheet from their rows.
+ * It opens from the toolbar's gear (General), and at a group from a deep link (the status bar's
+ * "Clean up workspaces" opens Advanced › Worktrees). Only Share stays a dialog of its own (the
+ * toolbar's Share button and General › Sharing open it). The board's old `…` menu is gone: each of
+ * its items is a group here.
  */
 
-/** What the toolbar asks to open (`signals`): the sheet at a group, or one of the small dialogs. */
+/** What the toolbar asks to open (`signals`): the sheet at a group, or the Share dialog. */
 export type BoardDialog = "settings" | "share" | "tests" | "agents" | "environment" | "pipeline" | "merge" | "cardKey" | "folders" | "orphans";
 export type BoardDialogSignals = Readonly<Partial<Record<BoardDialog, number>>>;
 
@@ -43,45 +39,42 @@ const PANES: ReadonlyArray<{ readonly id: Pane; readonly label: string; readonly
 ];
 
 /** Where each sheet signal opens: its pane, and the group scrolled into view. */
-const TARGET: Readonly<Partial<Record<BoardDialog, { readonly pane: Pane; readonly group: string | null }>>> = {
+const TARGET: Readonly<Record<Exclude<BoardDialog, "share">, { readonly pane: Pane; readonly group: string | null }>> = {
   settings: { pane: "general", group: null },
   pipeline: { pane: "workflow", group: "pipeline" },
   merge: { pane: "advanced", group: "merge" },
   tests: { pane: "advanced", group: "tests" },
   agents: { pane: "advanced", group: "agents" },
+  environment: { pane: "advanced", group: "environment" },
+  folders: { pane: "advanced", group: "folders" },
+  orphans: { pane: "advanced", group: "orphans" },
   cardKey: { pane: "advanced", group: "cardKey" },
 };
 
-/** Agents allowed at once across every project. Lowering it never stops anything. */
-export const changeMaxRunning = (projectId: string, next: number): Promise<unknown> | null =>
-  next < MAX_RUNNING_MIN || next > MAX_RUNNING_MAX ? null : setMaxRunning(projectId, next);
-export { MAX_RUNNING_MAX, MAX_RUNNING_MIN };
 
-type SubDialog = "share" | "environment" | "folders" | "orphans";
-
-/** The sheet and the small dialogs, mounted in the toolbar without buttons of their own. */
+/** The sheet and the Share dialog, mounted in the toolbar without buttons of their own. */
 export function BoardSettingsDialogs({ projectId, signals }: { projectId: string; signals: BoardDialogSignals }) {
   const [sheet, setSheet] = useState<{ readonly open: boolean; readonly pane: Pane; readonly group: string | null }>({
     open: false,
     pane: "general",
     group: null,
   });
-  // The sheet's own rows open the small dialogs too: their signal is the menu's plus these.
-  const [sub, setSub] = useState<Readonly<Record<SubDialog, number>>>({ share: 0, environment: 0, folders: 0, orphans: 0 });
-  const openSub = useCallback((key: SubDialog) => setSub((s) => ({ ...s, [key]: s[key] + 1 })), []);
+  // General › Sharing's Manage opens the Share dialog too: its signal is the toolbar's plus these.
+  const [share, setShare] = useState(0);
+  const openShare = useCallback(() => setShare((n) => n + 1), []);
 
-  const opener = (key: BoardDialog) => () => {
-    const target = TARGET[key];
-    if (target !== undefined) setSheet({ open: true, pane: target.pane, group: target.group });
-  };
+  const opener = (key: Exclude<BoardDialog, "share">) => () => setSheet({ open: true, ...TARGET[key] });
   useOpenSignal(signals.settings ?? 0, opener("settings"));
   useOpenSignal(signals.pipeline ?? 0, opener("pipeline"));
   useOpenSignal(signals.merge ?? 0, opener("merge"));
   useOpenSignal(signals.tests ?? 0, opener("tests"));
   useOpenSignal(signals.agents ?? 0, opener("agents"));
+  useOpenSignal(signals.environment ?? 0, opener("environment"));
+  useOpenSignal(signals.folders ?? 0, opener("folders"));
+  useOpenSignal(signals.orphans ?? 0, opener("orphans"));
   useOpenSignal(signals.cardKey ?? 0, opener("cardKey"));
 
-  const signal = (key: SubDialog): OpenSignal => (signals[key] ?? 0) + sub[key];
+  const shareSignal: OpenSignal = (signals.share ?? 0) + share;
   return (
     <>
       <BoardSettingsSheet
@@ -91,12 +84,9 @@ export function BoardSettingsDialogs({ projectId, signals }: { projectId: string
         group={sheet.group}
         onPane={(pane) => setSheet((s) => ({ ...s, pane, group: null }))}
         onClose={() => setSheet((s) => ({ ...s, open: false }))}
-        openSub={openSub}
+        openShare={openShare}
       />
-      <ShareBoardButton projectId={projectId} signal={signal("share")} />
-      <EnvironmentSettings projectId={projectId} signal={signal("environment")} />
-      <AllowedFolders projectId={projectId} signal={signal("folders")} />
-      <OrphanWorktrees projectId={projectId} signal={signal("orphans")} />
+      <ShareBoardButton projectId={projectId} signal={shareSignal} />
     </>
   );
 }
@@ -108,7 +98,7 @@ function BoardSettingsSheet({
   group,
   onPane,
   onClose,
-  openSub,
+  openShare,
 }: {
   projectId: string;
   open: boolean;
@@ -116,7 +106,7 @@ function BoardSettingsSheet({
   group: string | null;
   onPane: (pane: Pane) => void;
   onClose: () => void;
-  openSub: (key: SubDialog) => void;
+  openShare: () => void;
 }) {
   const project = useProject(projectId);
   const dirty = useRef(new Set<string>());
@@ -129,16 +119,13 @@ function BoardSettingsSheet({
         if (is) dirty.current.add(g);
         else dirty.current.delete(g);
       },
-      saved: (g) => {
-        dirty.current.delete(g);
-        if (dirty.current.size === 0) close.current();
-      },
       close: () => close.current(),
+      focus: open ? group : null,
     }),
-    [projectId],
+    [projectId, open, group],
   );
 
-  // Opened at a group (from the `…` menu): scroll it into view once the pane shows.
+  // Opened at a group (a deep link): scroll it into view once the pane shows (and its More opens).
   const body = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open || group === null) return;
@@ -206,7 +193,7 @@ function BoardSettingsSheet({
           <SettingsSheetContext.Provider value={api}>
             <div ref={body} className="min-w-0 flex-1 overflow-y-auto px-8 py-6">
               <div hidden={pane !== "general"}>
-                <GeneralPane projectId={projectId} openShare={() => openSub("share")} />
+                <GeneralPane projectId={projectId} openShare={openShare} />
               </div>
               <div hidden={pane !== "workflow"} className="min-h-full">
                 <WorkflowPane projectId={projectId} />
@@ -218,7 +205,7 @@ function BoardSettingsSheet({
                 <SourcesPane projectId={projectId} />
               </div>
               <div hidden={pane !== "advanced"}>
-                <AdvancedPane projectId={projectId} openDialog={openSub} />
+                <AdvancedPane projectId={projectId} />
               </div>
             </div>
           </SettingsSheetContext.Provider>

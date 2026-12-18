@@ -86,7 +86,7 @@ export function OrganizationSection({ policy }: { readonly policy: TeamPolicyVie
   }
   const team = view.teams.find((t) => t.teamId === picked) ?? view.teams[0];
   return (
-    <div data-testid="settings-org" className="flex flex-col gap-7">
+    <div data-testid="settings-org" className="flex flex-col gap-8">
       {loadError === null ? null : (
         // A reload failed: what shows may be out of date.
         <RowNote data-testid="org-error" tone="danger">

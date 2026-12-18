@@ -15,6 +15,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { commitField, openBoardSettings } from "./helpers/board-settings";
 import { boardSnapshot, card, rpcCard, workspace } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { openSpotlight, spotlightInput } from "./helpers/spotlight";
@@ -147,16 +148,15 @@ test("card-keys-search-opens-the-card-and-a-renamed-project-key-follows", async 
   evidence("card-keys-search", { key, two: two.id, renamed: "ZZ" });
 });
 
-test("card-keys-edit-the-project-key-in-the-board-menu", async () => {
+test("card-keys-edit-the-project-key-in-board-settings", async () => {
   test.setTimeout(180_000);
   const e = await setupP13(tr);
   const key = (await projectKeyOf(e.page, e.projectId))!;
   const made = await rpcCard(e.page, e.projectId, "edit key card", { column: "backlog" });
   await expect(card(e.page, "edit key card").getByTestId("card-key")).toHaveText(`${key}-1`, { timeout: UI_MS });
 
-  // The board's `…` menu › Card key…: the dialog shows the project's key.
-  await e.page.getByTestId("board-menu").click();
-  await e.page.getByTestId("board-card-key-open").click();
+  // Board settings › Advanced › Card key (the board's `…` menu is gone, 2026-12-19).
+  await openBoardSettings(e.page, "advanced");
   const dialog = e.page.getByTestId("board-card-key-settings");
   await expect(dialog).toBeVisible({ timeout: UI_MS });
   const input = dialog.getByTestId("card-key-settings-key");
@@ -164,15 +164,14 @@ test("card-keys-edit-the-project-key-in-the-board-menu", async () => {
 
   // An invalid key is refused with its reason; nothing changes.
   await input.fill("1x");
-  await dialog.getByTestId("card-key-settings-save").click();
+  await input.blur();
   await expect(dialog.getByTestId("card-key-settings-note")).toHaveText("Use 2–10 letters or digits, starting with a letter");
   expect(await projectKeyOf(e.page, e.projectId)).toBe(key);
 
   // A valid one (typed lowercase) is saved uppercase.
   await input.fill("kx");
   await expect(input).toHaveValue("KX");
-  await dialog.getByTestId("card-key-settings-save").click();
-  await expect(dialog.getByTestId("card-key-settings-note")).toHaveText("Saved.", { timeout: UI_MS });
+  await commitField(input, dialog.getByTestId("card-key-settings-saved"));
   await screenshot(e.page, "card-keys", "key-dialog-saved");
   await e.page.keyboard.press("Escape");
   await expect(dialog).toBeHidden({ timeout: UI_MS });
