@@ -303,7 +303,10 @@ gitTest(
 
         // Each run is in the card's activity and its test time in Metrics, marked as a pre-review run.
         const lines = (yield* CardActivity.list("card-1", 50)).map((a) => a.text);
-        expect(lines.filter((l) => l.startsWith("Ran its affected e2e tests before review (asked by Claude)"))).toHaveLength(2);
+        // AFT-595: each says what it was: the round's first unlabelled run is the card's run, the next a rerun.
+        const ran = lines.filter((l) => l.includes("ran its affected e2e tests before review (asked by Claude)"));
+        expect(ran).toHaveLength(2);
+        expect(ran.every((l) => l.startsWith("Card's run: ") || l.startsWith("Rerun: "))).toBe(true);
         const metrics = yield* boardMetrics(card.id, null);
         const testRuns = metrics.cards.find((c) => c.cardId === "card-1")?.testRuns ?? [];
         expect(testRuns.map((r) => [r.scope, r.passed, r.precheck])).toEqual([
@@ -438,6 +441,7 @@ gitTest(
         const held = "every test slot (1) is held: main's whole-suite run m1 (for 0 min)";
         expect(timedOut).toEqual({
           result: {
+            run: expect.any(String),
             result: "timed-out",
             summary: precheckTimedOutCopy(1_000, { kind: "waiting", why: held }),
             waitingFor: held,
@@ -641,7 +645,7 @@ gitTest(
         });
         // The card's activity said who held the slot as soon as it had to wait.
         const lines = (yield* CardActivity.list("card-1", 50)).map((a) => a.text);
-        expect(lines.some((l) => l.startsWith("board_run_e2e (asked by Claude) waits for a test slot") && l.includes("main's whole-suite run m1"))).toBe(true);
+        expect(lines.some((l) => l.includes("board_run_e2e (asked by Claude) waits for a test slot") && l.includes("main's whole-suite run m1"))).toBe(true);
         writeFileSync(join(gate, "m1"), "");
         expect((yield* Fiber.join(m1)).kind).toBe("passed");
         expect(engine.testRunsRunning()).toBe(0);

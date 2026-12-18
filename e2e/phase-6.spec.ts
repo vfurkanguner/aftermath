@@ -94,7 +94,7 @@ const CONTINUE = "Continue the task.";
  * `TYPE_UNSET_ASK`, as phase-13-pipeline.spec.ts), so an untyped card's continue prompt is this.
  */
 const TYPE_UNSET_ASK =
-  "Card type: this card has none yet. From what it asks, set one with board_set_type before you start: bug (something that should work is broken), feature (new or changed behaviour), chore (refactoring, tests, docs or infrastructure: no behaviour change).";
+  "Card type: this card has none yet. From what it asks, set one with board_set_type before you start: bug (something that should work is broken), feature (new or changed behaviour), chore (refactoring, tests, docs or infrastructure: no behaviour change). If it is a bug, it is done only with a regression test that fails without your fix and passes with it: write the test in this change, run it with your fix undone to see it fail and with the fix to see it pass, then record both outputs with board_record_bug_test. The review cannot approve a bug without it.";
 const CONTINUE_UNTYPED = `${CONTINUE}\n\n${TYPE_UNSET_ASK}`;
 const COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "merge", "done"];
 const DESCRIPTION_LIMIT = 65_536;
