@@ -2,7 +2,7 @@ import { Icon } from "@/components/ui/icon";
 
 /* What the Skills and Plugins panels share: the search field and the error line's text. */
 
-/** The panel's search: a 34 px field on the sidebar's hover fill (Skills.dc.html). */
+/** The panel's search (UI v3 `.s3-field` at 36 px): a muted glyph on the card face, a quiet hairline. */
 export function SearchBox({
   testId,
   label,
@@ -15,7 +15,7 @@ export function SearchBox({
   readonly onChange: (value: string) => void;
 }) {
   return (
-    <label className="flex h-8.5 items-center gap-2 rounded-lg border border-sidebar-line bg-sidebar-hover px-2.5 text-ui-base text-text-muted">
+    <label className="flex h-9 shrink-0 items-center gap-2 rounded-field border border-sidebar-line bg-surface px-3 text-ui-base text-s3-muted focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
       <Icon name="search" size="sm" aria-hidden="true" />
       <span className="sr-only">{label}</span>
       <input
@@ -23,7 +23,7 @@ export function SearchBox({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={label}
-        className="min-w-0 flex-1 border-0 bg-transparent text-text outline-none placeholder:text-text-muted"
+        className="min-w-0 flex-1 border-0 bg-transparent text-text outline-none placeholder:text-s3-muted"
       />
     </label>
   );

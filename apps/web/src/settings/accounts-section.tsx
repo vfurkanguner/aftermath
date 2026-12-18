@@ -15,10 +15,8 @@ import { AGENT_PROVIDERS, COMING_SOON } from "./agent-providers";
 export { nextAccountName, useAddAccount } from "./add-account";
 
 const TITLE = "Agent accounts";
-const SECTION_NOTE = "The accounts agents run with; each chat and card picks one";
 const ADD_LABEL = "Add an agent account";
 const AGENTS_TITLE = "Agents";
-const AGENTS_NOTE = "Which agents can run here";
 const LOADING_COPY = "Loading accounts…";
 const EMPTY_TITLE = "No agent accounts yet";
 const EMPTY_NOTE = "Add one to start chats: pick the agent, then sign in with its own login.";
@@ -47,7 +45,6 @@ export function AccountsSection({ accounts }: { readonly accounts: ReadonlyArray
       <Section
         data-testid="settings-accounts"
         title={TITLE}
-        description={SECTION_NOTE}
         actions={canAdd && accounts.length > 0 ? addButton : undefined}
         grouped={false}
       >
@@ -81,7 +78,7 @@ export function AccountsSection({ accounts }: { readonly accounts: ReadonlyArray
           ) : null}
         </div>
       </Section>
-      <Section data-testid="settings-agents" title={AGENTS_TITLE} description={AGENTS_NOTE}>
+      <Section data-testid="settings-agents" title={AGENTS_TITLE}>
         {AGENT_PROVIDERS.map((p) => {
           const count = p.kind === null ? 0 : list.filter((a) => a.kind === p.kind).length;
           return (

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { newSkillProblem, type SkillItem } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
+import { PageBody, PageEmpty, PageHeader } from "@/components/ui/page";
+import { SectionGroup } from "@/components/ui/section";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
@@ -20,10 +20,11 @@ import { SKILL_FILTERS, type SkillFilter, filterSkills, skillSourceLabel } from 
 import { SearchBox, rpcErrorText } from "./shared";
 
 /*
- * UI v2 Skills (its component Skills.dc.html): every skill the agent can load, read from disk
+ * Skills (UI v3, design `SkillsSlack`): every skill the agent can load, read from disk
  * by the server (`ListSkills`): the projects' `.claude/skills`, Personal (`~/.claude/skills`) and
  * the enabled plugins'. All / Project / Personal, a search, and a switch per skill that adds or
  * drops its `Skill(<name>)` deny rule in `~/.claude/settings.json`. New skill writes a SKILL.md.
+ * The page head holds the filter and New skill; with no skill at all, the neutral empty drawing.
  */
 
 const PERSONAL = "personal";
@@ -61,72 +62,63 @@ export function SkillsPanel() {
   };
 
   const shown = useMemo(() => filterSkills(skills ?? [], filter, query), [skills, filter, query]);
+  const newSkill = (big: boolean) => (
+    <Button
+      data-testid="skills-new"
+      variant="primary"
+      size="row"
+      className={cn("font-semibold", big ? "h-8 px-3.5 text-ui-base has-[>svg]:px-3.5" : "px-3 has-[>svg]:px-3")}
+      onClick={() => setCreating(true)}
+    >
+      <Icon name="add" size="auto" className="size-3" />
+      New skill
+    </Button>
+  );
 
   return (
-    <div data-testid="skills-panel" className="flex h-full min-h-0 flex-col overflow-auto bg-bg">
-      <div className="mx-auto flex w-full max-w-220 flex-col gap-6 px-8 pt-8 pb-12">
-        <header className="flex items-center gap-2">
-          <div className="mr-auto flex min-w-0 flex-col gap-1">
-            <h2 className="screen-title font-semibold text-text">Skills</h2>
-            <span className="text-ui-sm text-text-muted">Instructions an agent loads when a task fits them</span>
-          </div>
-          <SegmentedControl aria-label="Which skills" value={filter} onValueChange={(v) => setFilter(v as SkillFilter)}>
-            {SKILL_FILTERS.map((f) => (
-              <SegmentedControlItem key={f.value} value={f.value} data-testid={`skills-filter-${f.value}`}>
-                {f.label}
-              </SegmentedControlItem>
-            ))}
-          </SegmentedControl>
-          {/* Skills.dc.html: 30 high, radius 8, 12 px, padded 12 (Button sm is 32, 13 px). */}
-          <Button
-            data-testid="skills-new"
-            variant="primary"
-            size="sm"
-            className="h-7.5 rounded-md px-3 text-ui-sm has-[>svg]:px-3"
-            onClick={() => setCreating(true)}
-          >
-            <Icon name="add" size="sm" />
-            New skill
-          </Button>
-        </header>
+    <div data-testid="skills-panel" className="flex h-full min-h-0 flex-col bg-bg">
+      <PageHeader icon="skills" title="Skills">
+        <SegmentedControl size="sm" className="h-7.5" aria-label="Which skills" value={filter} onValueChange={(v) => setFilter(v as SkillFilter)}>
+          {SKILL_FILTERS.map((f) => (
+            <SegmentedControlItem key={f.value} value={f.value} data-testid={`skills-filter-${f.value}`} className="h-6.5 flex-none px-2.5">
+              {f.label}
+            </SegmentedControlItem>
+          ))}
+        </SegmentedControl>
+        {newSkill(false)}
+      </PageHeader>
 
-        <SearchBox testId="skills-search" label="Search skills" value={query} onChange={setQuery} />
+      {skills !== null && skills.length === 0 && error === null ? (
+        <PageEmpty data-testid="skills-empty" icon="skills" title="No skills yet" action={newSkill(true)} />
+      ) : (
+        <PageBody className="max-w-205">
+          <SearchBox testId="skills-search" label="Search skills" value={query} onChange={setQuery} />
 
-        {error !== null ? (
-          <p data-testid="skills-error" role="alert" className="text-ui-sm text-status-danger">
-            {error}
-          </p>
-        ) : null}
+          {error !== null ? (
+            <p data-testid="skills-error" role="alert" className="text-ui-sm text-status-danger">
+              {error}
+            </p>
+          ) : null}
 
-        {skills === null ? (
-          error === null ? (
-            <div className="flex justify-center py-12">
-              <Spinner />
-            </div>
-          ) : null
-        ) : shown.length > 0 ? (
-          <Card data-testid="skills-list" aria-label="Skills" className="overflow-hidden rounded-2xl border-sidebar-line">
-            <ul className="divide-y divide-sidebar-line">
+          {skills === null ? (
+            error === null ? (
+              <div className="flex justify-center py-12">
+                <Spinner />
+              </div>
+            ) : null
+          ) : shown.length > 0 ? (
+            <SectionGroup data-testid="skills-list" aria-label="Skills" className="overflow-hidden">
               {shown.map((s) => (
-                <li key={`${s.scope}:${s.projectId ?? ""}:${s.name}`}>
-                  <SkillRow skill={s} onToggle={(on) => void toggle(s, on)} />
-                </li>
+                <SkillRow key={`${s.scope}:${s.projectId ?? ""}:${s.name}`} skill={s} onToggle={(on) => void toggle(s, on)} />
               ))}
-            </ul>
-          </Card>
-        ) : (
-          <EmptyState
-            data-testid="skills-empty"
-            icon="skills"
-            title={query.trim() !== "" ? "No skills match" : "No skills yet"}
-            description={
-              query.trim() !== ""
-                ? "Try another word."
-                : "A skill is a SKILL.md in a project's .claude/skills, in ~/.claude/skills, or in a plugin."
-            }
-          />
-        )}
-      </div>
+            </SectionGroup>
+          ) : (
+            <p data-testid="skills-empty" className="py-6 text-center text-ui-sm text-s3-muted">
+              {query.trim() !== "" ? "No skills match." : "No skills here."}
+            </p>
+          )}
+        </PageBody>
+      )}
       <NewSkillDialog
         open={creating}
         onOpenChange={setCreating}
@@ -139,28 +131,33 @@ export function SkillsPanel() {
   );
 }
 
-/** One skill: its mark, name and where it is from, what it does, More, and its switch. */
+/** One skill (a 60 px row): its tile, mono name and where it is from, what it does, More, its switch. */
 function SkillRow({ skill, onToggle }: { readonly skill: SkillItem; readonly onToggle: (enabled: boolean) => void }) {
   const copy = (text: string) => void navigator.clipboard?.writeText(text).catch(() => undefined);
   return (
-    <div data-testid="skills-row" data-name={skill.name} data-scope={skill.scope} className="flex min-h-18 items-center gap-3.5 px-4 py-3">
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sidebar-hover text-text">
-        <Icon name="skills" />
+    <div
+      data-testid="skills-row"
+      data-name={skill.name}
+      data-scope={skill.scope}
+      className="flex min-h-15 items-center gap-3 px-3.5 py-2.5"
+    >
+      <span className={cn("flex size-8 shrink-0 items-center justify-center rounded-tile bg-s3-fill text-text", !skill.enabled && "opacity-60")}>
+        <Icon name="skills" size="sm" />
       </span>
-      <span data-testid="skills-row-text" className="flex min-w-0 flex-1 flex-col gap-1.25">
+      <span data-testid="skills-row-text" className={cn("flex min-w-0 flex-1 flex-col gap-0.75", !skill.enabled && "opacity-60")}>
         <span className="flex min-w-0 items-center gap-2">
-          <span className={cn("truncate font-mono text-ui-base", skill.enabled ? "text-text" : "text-text-muted")}>{skill.name}</span>
-          <span data-testid="skills-source" className="inline-flex h-5 shrink-0 items-center rounded-sm bg-sidebar-hover px-1.75 text-ui-xs whitespace-nowrap text-text-muted">
+          <span className="truncate font-mono text-ui-sm font-medium text-text">{skill.name}</span>
+          <span data-testid="skills-source" className="inline-flex h-5 shrink-0 items-center rounded-sm bg-s3-fill px-1.75 text-ui-xs font-medium whitespace-nowrap text-s3-muted">
             {skillSourceLabel(skill)}
           </span>
         </span>
-        <span className="truncate text-ui-sm text-text-muted" title={skill.description}>
+        <span className="truncate text-ui-sm text-s3-muted" title={skill.description}>
           {skill.description || "No description"}
         </span>
       </span>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button data-testid="skills-more" variant="ghost" size="icon-xs" aria-label={`More for ${skill.name}`} className="text-text-muted">
+          <Button data-testid="skills-more" variant="quiet" size="icon-xs" aria-label={`More for ${skill.name}`} className="size-6.5">
             <Icon name="more" size="sm" />
           </Button>
         </DropdownMenuTrigger>
@@ -225,10 +222,9 @@ function NewSkillDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-testid="skills-new-dialog">
+      <DialogContent data-testid="skills-new-dialog" aria-describedby={undefined} className="sm:max-w-120">
         <DialogHeader>
-          <DialogTitle>New skill</DialogTitle>
-          <DialogDescription>Makes a SKILL.md the agent loads when a task fits its description.</DialogDescription>
+          <DialogTitle className="text-ui-headline font-bold">New skill</DialogTitle>
         </DialogHeader>
         <form
           className="flex flex-col gap-4"
@@ -237,7 +233,7 @@ function NewSkillDialog({
             void submit();
           }}
         >
-          <Field label="Name" hint="Lower-case letters, digits and dashes">
+          <Field size="sm" label="Name" hint="Lower-case letters, digits and dashes">
             <Input
               data-testid="skills-new-name"
               value={name}
@@ -247,7 +243,7 @@ function NewSkillDialog({
               onChange={(e) => setName(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
             />
           </Field>
-          <Field label="When to use it">
+          <Field size="sm" label="When to use it">
             <Textarea
               data-testid="skills-new-description"
               value={description}
@@ -256,7 +252,7 @@ function NewSkillDialog({
               onChange={(e) => setDescription(e.target.value)}
             />
           </Field>
-          <Field label="Where">
+          <Field size="sm" label="Where">
             <Select value={where} onValueChange={setWhere}>
               <SelectTrigger data-testid="skills-new-where">
                 <SelectValue />
@@ -277,10 +273,10 @@ function NewSkillDialog({
             </p>
           ) : null}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="outline" size="row" className="px-3 font-semibold" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button data-testid="skills-new-create" type="submit" variant="primary" disabled={busy}>
+            <Button data-testid="skills-new-create" type="submit" variant="primary" size="row" className="px-3 font-semibold" disabled={busy}>
               Create skill
             </Button>
           </DialogFooter>

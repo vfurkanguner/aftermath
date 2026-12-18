@@ -12,7 +12,7 @@ import { RichMarkdown } from "@/markdown/rich-markdown";
 import { type DocNode, buildDocTree, readMinutes, searchPages, splitTitle, titleFromName, trailTo } from "./docs-tree";
 
 /*
- * Docs (UI v2, spec Goal 7, card 5): every project's Markdown
+ * Docs (UI v3 `DocsSlack`, spec Goal 7, card 5): every project's Markdown
  * pages in one dock panel. The left column lists each project's pages (its README and `docs/`,
  * docs-tree.ts) with a search over them; the right column shows the chosen page, rendered, with
  * a breadcrumb, its read time and Edit. Pages are files in the project's checkout, read and
@@ -218,16 +218,16 @@ export function DocsPanel() {
 
   return (
     <div data-testid="docs-panel" className="flex h-full min-h-0 bg-bg">
-      <nav aria-label="Pages" className="flex w-62 shrink-0 flex-col gap-px overflow-y-auto border-r border-sidebar-line px-2.5 py-4">
-        <label className="mb-3 flex h-7.5 items-center gap-1.5 rounded-md bg-sidebar-hover px-2 text-ui-sm text-text-muted">
-          <Icon name="search" size="sm" aria-hidden="true" />
+      <nav aria-label="Pages" className="flex w-60 shrink-0 flex-col gap-px overflow-y-auto border-r border-sidebar-line bg-s3-side px-2 py-3">
+        <label className="mb-2 flex h-8 shrink-0 items-center gap-2 rounded-lg border border-sidebar-line bg-surface px-2.5 text-ui-sm text-s3-muted focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
+          <Icon name="search" size="auto" aria-hidden="true" className="size-3" />
           <span className="sr-only">{COPY.search}</span>
           <input
             data-testid="docs-search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={COPY.search}
-            className="min-w-0 flex-1 border-0 bg-transparent text-text outline-none placeholder:text-text-muted"
+            className="min-w-0 flex-1 border-0 bg-transparent text-text outline-none placeholder:text-s3-muted"
           />
         </label>
         {projects.map((p, i) => {
@@ -236,20 +236,17 @@ export function DocsPanel() {
           if (results !== null && results.length === 0) return null;
           return (
             <div key={p.id} data-testid="docs-project" data-project-id={p.id} className="flex flex-col gap-px">
-              <div className={cn("flex h-7 items-center gap-2 px-2 text-ui-sm font-medium text-text", i > 0 && "mt-3")}>
-                <span aria-hidden="true" className="flex size-4.5 shrink-0 items-center justify-center rounded-sm bg-surface-2 text-ui-xs font-semibold uppercase text-text-muted">
-                  {p.name.charAt(0)}
-                </span>
+              <div className={cn("flex h-7 items-center gap-2 pr-1 pl-2 text-ui-base font-medium text-s3-muted", i > 0 && "mt-2")}>
                 <span className="min-w-0 flex-1 truncate">{p.name}</span>
                 <Button
                   data-testid="docs-new-page"
-                  variant="ghost"
+                  variant="quiet"
                   size="icon-xs"
                   aria-label={`${COPY.newPage} in ${p.name}`}
-                  className="text-text-muted"
+                  className="size-5.5"
                   onClick={() => void newPage(p)}
                 >
-                  <Icon name="add" size="sm" />
+                  <Icon name="add" size="auto" className="size-3" />
                 </Button>
               </div>
               {d === undefined || d.tree === null ? (
@@ -290,12 +287,12 @@ export function DocsPanel() {
             )}
           </div>
         ) : (
-          <div data-testid="docs-page" data-path={selected.path} className="mx-auto flex max-w-180 flex-col gap-4.5 px-10 pt-8 pb-16">
-            <div className="flex items-center gap-1.5 text-ui-sm text-text-muted">
+          <div data-testid="docs-page" data-path={selected.path} className="mx-auto flex max-w-180 flex-col gap-4 px-7 pt-5.5 pb-16">
+            <div className="flex items-center gap-1.5 text-ui-sm text-s3-muted">
               <nav aria-label="Breadcrumb" className="flex min-w-0 flex-1 items-center gap-1.5">
                 {[selectedProject?.name ?? "", ...trail].map((t, i, all) => (
                   <span key={`${i}-${t}`} className="flex min-w-0 items-center gap-1.5">
-                    {i > 0 ? <Icon name="chevronRight" size="sm" aria-hidden="true" className="shrink-0" /> : null}
+                    {i > 0 ? <Icon name="chevronRight" size="auto" aria-hidden="true" className="size-3 shrink-0" /> : null}
                     <span className={cn("truncate", i === all.length - 1 && "text-text")}>{t}</span>
                   </span>
                 ))}
@@ -304,19 +301,20 @@ export function DocsPanel() {
                 <Button
                   data-testid="docs-edit"
                   variant="outline"
-                  size="compact"
+                  size="row"
+                  className="px-3 font-semibold has-[>svg]:px-3"
                   disabled={page.state !== "ready"}
                   onClick={() => page.state === "ready" && setEditing({ text: page.content, error: null, saving: false })}
                 >
-                  <Icon name="edit" size="sm" />
+                  <Icon name="edit" size="auto" className="size-3" />
                   {COPY.edit}
                 </Button>
               ) : (
                 <div className="flex items-center gap-2">
-                  <Button data-testid="docs-cancel" variant="ghost" size="sm" disabled={editing.saving} onClick={() => setEditing(null)}>
+                  <Button data-testid="docs-cancel" variant="outline" size="row" className="px-3 font-semibold" disabled={editing.saving} onClick={() => setEditing(null)}>
                     {COPY.cancel}
                   </Button>
-                  <Button data-testid="docs-save" variant="primary" size="sm" disabled={editing.saving} onClick={() => void save()}>
+                  <Button data-testid="docs-save" variant="primary" size="row" className="px-3 font-semibold" disabled={editing.saving} onClick={() => void save()}>
                     {COPY.save}
                   </Button>
                 </div>
@@ -373,10 +371,10 @@ function PageBody({
   const { title, body } = splitTitle(page.content, fallbackTitle);
   return (
     <>
-      <h1 data-testid="docs-title" className="docs-page-title mt-2 font-semibold text-text">
+      <h1 data-testid="docs-title" className="docs-page-title mt-1 font-bold text-text">
         {title}
       </h1>
-      <div className="flex items-center gap-2 text-ui-sm text-text-muted">
+      <div className="flex items-center gap-1.5 text-ui-sm text-s3-muted">
         <span className="truncate font-mono">{path}</span>
         <span aria-hidden="true">·</span>
         <span className="shrink-0">{readMinutes(body)} min read</span>
@@ -421,10 +419,10 @@ function PageRow({
         data-path={node.path ?? undefined}
         data-selected={isSelected ? "true" : undefined}
         className={cn(
-          "group flex h-7 shrink-0 items-center gap-1.5 rounded-sm pr-2 text-ui-base",
-          isSelected ? "bg-selected-row text-text" : "text-text-muted hover:bg-sidebar-hover hover:text-text",
+          "group flex h-7.5 shrink-0 items-center gap-1.5 rounded-md pr-2 text-ui-base text-text",
+          isSelected ? "bg-s3-fill-2" : "hover:bg-s3-fill",
         )}
-        style={{ paddingLeft: 8 + depth * 16 }}
+        style={{ paddingLeft: 8 + depth * 14 }}
       >
         {hasChildren ? (
           <button
@@ -432,9 +430,9 @@ function PageRow({
             aria-label={expanded ? `Collapse ${node.title}` : `Expand ${node.title}`}
             aria-expanded={expanded}
             onClick={() => onToggle(node.key)}
-            className="flex size-3 shrink-0 items-center justify-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="flex size-3 shrink-0 items-center justify-center rounded-sm text-s3-muted outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
-            <Icon name={expanded ? "chevronDown" : "chevronRight"} size="sm" className="size-3" aria-hidden="true" />
+            <Icon name={expanded ? "chevronDown" : "chevronRight"} size="auto" className="size-3" aria-hidden="true" />
           </button>
         ) : (
           <span aria-hidden="true" className="w-3 shrink-0" />
@@ -445,7 +443,7 @@ function PageRow({
           onClick={onClick}
           className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
-          <Icon name={node.path === null ? "folder" : "fileText"} size="sm" aria-hidden="true" className="shrink-0" />
+          <Icon name={node.path === null ? "folder" : "fileText"} size="sm" aria-hidden="true" className="shrink-0 text-s3-muted" />
           <span className="truncate">{node.title}</span>
         </button>
       </div>

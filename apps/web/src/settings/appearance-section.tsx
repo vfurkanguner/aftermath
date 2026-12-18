@@ -104,7 +104,7 @@ export function AppearanceSection() {
   };
   return (
     <div data-testid="settings-appearance" className="flex flex-col gap-7">
-      <Section title="Theme" description="Applies at once, and is kept per profile">
+      <Section title="Theme">
         {/* UI v2: dark then light, each theme a small picture of the app in its colours. */}
         <div role="radiogroup" aria-label="Theme" onKeyDown={onKeyDown} className="flex flex-col gap-3 p-4">
           {SCHEME_GROUPS.map((group) => (

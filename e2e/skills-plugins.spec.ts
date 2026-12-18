@@ -111,8 +111,8 @@ test("skills-panel-list-filter-switch-new", async () => {
   const panel = page.getByTestId("skills-panel");
   await expect(panel).toBeVisible({ timeout: UI_MS });
   await expect(page.locator('[data-kind="skills"]').first()).toBeVisible();
-  // UI v2 audit: the page title is the shared 20 px screen title, as in the design.
-  await expect(panel.getByRole("heading", { level: 2, name: "Skills" })).toHaveCSS("font-size", "20px");
+  // UI v3 (SkillsSlack): the page title is the 16 px page head's title.
+  await expect(panel.getByRole("heading", { level: 2, name: "Skills" })).toHaveCSS("font-size", "16px");
 
   // Project, Personal, then the enabled plugin's skill (named plugin:skill).
   const rows = panel.getByTestId("skills-row");
@@ -121,14 +121,14 @@ test("skills-panel-list-filter-switch-new", async () => {
   await expect(rows.nth(1)).toHaveAttribute("data-name", "release-notes");
   await expect(rows.nth(2)).toHaveAttribute("data-name", "design-kit:design-tokens");
   await expect(rows.nth(2)).toContainText("From design-kit");
-  // UI v2 audit (Skills.dc.html): the row's name/description stack is 5 apart; the source chip is
-  // padded 7 with a 6 radius; New skill is 30 high, radius 8, 12 px, padded 12.
-  await expect(rows.first().getByTestId("skills-row-text")).toHaveCSS("row-gap", "5px");
+  // UI v3 (SkillsSlack): the row's name/description stack is 3 apart; the source chip is
+  // padded 7 with a 6 radius; New skill is 28 high, radius 8, 12 px, padded 12.
+  await expect(rows.first().getByTestId("skills-row-text")).toHaveCSS("row-gap", "3px");
   const source = rows.first().getByTestId("skills-source");
   await expect(source).toHaveCSS("padding-left", "7px");
   await expect(source).toHaveCSS("border-top-left-radius", "6px");
   const newSkill = panel.getByTestId("skills-new");
-  await expect(newSkill).toHaveCSS("height", "30px");
+  await expect(newSkill).toHaveCSS("height", "28px");
   await expect(newSkill).toHaveCSS("border-top-left-radius", "8px");
   await expect(newSkill).toHaveCSS("font-size", "12px");
   await expect(newSkill).toHaveCSS("padding-left", "12px");
@@ -200,13 +200,13 @@ test("plugins-panel-installed-switch-discover", async () => {
   await expect(paletteIcon).toBeVisible();
   await expect(paletteIcon).toHaveAttribute("src", `data:image/svg+xml;base64,${Buffer.from(PALETTE_SVG).toString("base64")}`);
   await expect.poll(() => paletteIcon.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
-  // The page title is the shared 20/26 screen title (design h2), as on Usage and Scheduled.
+  // UI v3 (PluginsSlack): the page head's 16/22 title, as on Usage and Scheduled.
   const title = panel.getByRole("heading", { level: 2, name: "Plugins" });
-  await expect(title).toHaveCSS("font-size", "20px");
-  await expect(title).toHaveCSS("line-height", "26px");
-  // UI v2 audit (Plugins.dc.html): name over author 3 apart; tag chips padded 7 with a 6 radius;
+  await expect(title).toHaveCSS("font-size", "16px");
+  await expect(title).toHaveCSS("line-height", "22px");
+  // UI v3 (PluginsSlack): name over author 1 apart; tag chips padded 7 with a 6 radius;
   // Install 28 high, padded 10, its icon 6 from the label.
-  await expect(kit.getByTestId("plugins-card-names")).toHaveCSS("row-gap", "3px");
+  await expect(kit.getByTestId("plugins-card-names")).toHaveCSS("row-gap", "1px");
   const chip = kit.getByTestId("plugins-chip").first();
   await expect(chip).toHaveCSS("padding-left", "7px");
   await expect(chip).toHaveCSS("border-top-left-radius", "6px");
