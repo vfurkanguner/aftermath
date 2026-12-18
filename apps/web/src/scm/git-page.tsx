@@ -600,7 +600,7 @@ export function GitPage({
       className="@container flex h-full min-h-0 flex-col overflow-hidden bg-bg text-ui-base text-text"
     >
       {/* Header (`.s3-head`): the page, its repository, the branch and the sync actions. */}
-      <header className="flex h-13 shrink-0 items-center gap-2.5 border-b border-sidebar-line pr-3.5 pl-5">
+      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-sidebar-line pr-4 pl-6">
         <h1 className="text-ui-dialog font-bold whitespace-nowrap">Git</h1>
         <span className="flex-1" />
         <RepoPicker
@@ -635,7 +635,7 @@ export function GitPage({
       {ok !== null ? (
         <div className="flex shrink-0 items-end border-b border-sidebar-line pr-3.5">
           <Tabs value={tab} onValueChange={(v) => setTab(v as GitTab)} className="min-w-0 flex-1 gap-0">
-            <TabsList variant="underline" aria-label="Git" className="h-10 border-b-0 px-5">
+            <TabsList variant="underline" aria-label="Git" className="h-10 border-b-0 px-6">
               {GIT_TABS.map((t) => (
                 // No TabsContent: each tab's body renders below on its own, so no aria-controls
                 // naming a panel that is not in the DOM (axe aria-valid-attr-value).
@@ -659,7 +659,7 @@ export function GitPage({
           data-testid="scm-notice"
           data-kind={notice.kind}
           role="status"
-          className={cn("flex shrink-0 items-start gap-2 px-5 pt-2.5 text-ui-sm", notice.kind === "error" ? "text-status-danger" : "text-status-success")}
+          className={cn("flex shrink-0 items-start gap-2 px-6 pt-3 text-ui-sm", notice.kind === "error" ? "text-status-danger" : "text-status-success")}
         >
           <Icon name={notice.kind === "error" ? "failed" : "check"} size="sm" className="mt-0.5" />
           <span className="min-w-0 whitespace-pre-wrap break-words">{notice.text}</span>
@@ -730,7 +730,7 @@ export function GitPage({
           onOpenCount={setPrCount}
           thisBranch={
             project ? (
-              <div className="shrink-0 px-5 pt-4 pb-4">
+              <div className="shrink-0 px-6 pt-4 pb-4 empty:hidden">
                 <PrCard projectId={projectId} visible={visible} nonce={prNonce} readOnly={readOnly} />
               </div>
             ) : null
@@ -767,7 +767,7 @@ export function GitPage({
             </div>
           ) : (
             // Changes: the files and the commit box, the diff beside them (below them when narrow).
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto px-4 pt-3.5 pb-4 @2xl:flex-row @2xl:overflow-hidden">
+            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-5 pt-4 pb-5 @2xl:flex-row @2xl:overflow-hidden">
               <div className="flex shrink-0 flex-col gap-2.5 @2xl:min-h-0 @2xl:w-82.5">
                 {conflicts !== null && conflicts.files.length > 0 ? (
                   <ConflictBanner conflicts={conflicts} busy={busy !== null} onResolve={(p) => void openConflict(p)} onAskAgent={askAgent} />

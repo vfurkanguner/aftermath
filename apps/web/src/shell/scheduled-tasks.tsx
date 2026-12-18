@@ -45,7 +45,7 @@ import { SCHEDULED_KIND_ICON, scheduledTaskKind } from "./scheduled-task-kind";
 /*
  * Scheduled tasks (spec 2026-12-06-scheduled-tasks-design.md §1): a project's saved prompts run
  * on a schedule, once, or by hand. One Scheduled entry (the rail) opens this dock panel, every
- * project's tasks in a collapsible group each. UI v3 (design `ScheduledSlack`): the 52 px page head
+ * project's tasks in a collapsible group each. UI v3 (design `ScheduledSlack`): the 56 px page head
  * (Scheduled, Nightly e2e and New task), a project's rows on one grouped surface, and the neutral
  * empty drawing. The sheet (`ScheduledTaskSheetSlack`) asks for the project ("In"), reads plain words
  * (EN/TR) or cron and shows the next 3 runs as you type, with the same maths the server uses; the
@@ -171,7 +171,7 @@ function TaskRow({ task, now, onEdit }: { readonly task: ScheduledTask; readonly
       data-testid="scheduled-row"
       data-task-id={task.id}
       data-project-id={task.projectId}
-      className={cn("flex min-h-14.5 items-center gap-3 px-3.5 py-2", !task.enabled && "opacity-60")}
+      className={cn("flex min-h-14.5 items-center gap-3 px-4 py-2", !task.enabled && "opacity-60")}
     >
       <TaskKindTile task={task} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -349,7 +349,7 @@ export function ScheduledPanel() {
               }
             >
               {list?.error != null ? (
-                <p data-testid="scheduled-error" className="px-3.5 py-3 text-ui-sm text-status-danger">
+                <p data-testid="scheduled-error" className="px-4 py-3 text-ui-sm text-status-danger">
                   {list.error}
                 </p>
               ) : null}
