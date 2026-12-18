@@ -420,6 +420,31 @@ export function GitPage({
       setHistoryNonce((n) => n + 1);
     });
 
+  /** P8b History: a commit reverted on the shown checkout's branch (confirmed in the history). */
+  const revert = (sha: string) =>
+    act("revert", () => call((c) => c.ScmRevert({ projectId, target, sha })), (r) => `Reverted ${sha.slice(0, 7)} as ${r.sha.slice(0, 7)}`).then((done) => {
+      if (done) setHistoryNonce((n) => n + 1);
+      return done;
+    });
+  /** P8b Worktrees: "Prune idle" (confirmed in the tab) and "New worktree"; the list is read again after. */
+  const pruneWorktrees = (paths: ReadonlyArray<string>) =>
+    act(
+      "prune",
+      () => call((c) => c.ScmWorktreePrune({ projectId, paths: [...paths] })),
+      (r) =>
+        r.kept.length === 0
+          ? `Removed ${r.removed.length} ${r.removed.length === 1 ? "worktree" : "worktrees"}`
+          : `Removed ${r.removed.length}; kept ${r.kept.map((k) => `${k.path.split("/").at(-1) ?? k.path} (${k.reason})`).join(", ")}`,
+    ).then((done) => {
+      void loadWorktrees(true);
+      return done;
+    });
+  const addWorktree = (branch: string) =>
+    act("worktree", () => call((c) => c.ScmWorktreeAdd({ projectId, branch })), (r) => `Made a worktree of ${branch} at ${r.path}`).then((done) => {
+      void loadWorktrees(true);
+      return done;
+    });
+
   /** Part 2 §S4: lines or a hunk of the shown diff; carries the hash of the patch it rendered. */
   const applyLines = (req: LinesRequest) => {
     if (selected === null || diff === null) return Promise.resolve(false);
@@ -651,12 +676,40 @@ export function GitPage({
         />
       ) : null}
 
-      {ok !== null && tab === "history" ? <ScmHistory projectId={projectId} target={target} nonce={historyNonce} /> : null}
+      {ok !== null && tab === "history" ? (
+        <ScmHistory
+          projectId={projectId}
+          target={target}
+          nonce={historyNonce}
+          revertDisabled={ok.writeBlock ?? (busy !== null ? "Busy" : null)}
+          onRevert={revert}
+        />
+      ) : null}
       {ok !== null && tab === "branches" ? (
-        <GitBranches branches={branches ?? []} loaded={branches !== null} busy={busy !== null || !project} onSwitch={requestSwitch} />
+        <GitBranches
+          projectId={projectId}
+          branches={branches ?? []}
+          visible={visible}
+          nonce={historyNonce}
+          busy={busy !== null || !project}
+          onSwitch={requestSwitch}
+          onPull={() => void pull()}
+          onPush={() => void push()}
+        />
       ) : null}
       {ok !== null && tab === "worktrees" ? (
-        <GitWorktrees worktrees={worktrees} error={worktreeError} targets={targets} current={target} onOpen={pickTarget} />
+        <GitWorktrees
+          projectId={projectId}
+          worktrees={worktrees}
+          error={worktreeError}
+          targets={targets}
+          current={target}
+          branches={branches ?? []}
+          busy={busy !== null}
+          onOpen={pickTarget}
+          onPrune={pruneWorktrees}
+          onAdd={addWorktree}
+        />
       ) : null}
       {ok !== null && tab === "pr" ? (
         <GitPullRequests

@@ -1,7 +1,22 @@
 import type { ScmBranchHeader, ScmIssueListItem, ScmPrListItem } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
 import { CHANGE_LOOK, FILE_CHANGES } from "./git-status";
-import { commitLabel, gitProjectOf, inPrScope, labelsOf, matchesCommit, newIssueUrl, worktreeLabel } from "./git-view";
+import {
+  aheadBehindText,
+  commitLabel,
+  diskSize,
+  gitProjectOf,
+  idleDays,
+  idleWorktrees,
+  inPrScope,
+  labelsOf,
+  matchesCommit,
+  newIssueUrl,
+  prHeadOf,
+  prsByBranch,
+  pruneConfirmText,
+  worktreeLabel,
+} from "./git-view";
 import { cleanText } from "./scm-view";
 
 /** UI v3 Git page: its words and cuts (pure). */
@@ -99,4 +114,32 @@ test("the footer's Git keeps the picked project while it exists", () => {
   expect(gitProjectOf(["a", "b"], "gone")).toBe("a");
   expect(gitProjectOf(["a"], null)).toBe("a");
   expect(gitProjectOf([], "a")).toBeNull();
+});
+
+test("P8b: disk sizes, ahead/behind, idle days", () => {
+  expect(diskSize(512)).toBe("512 B");
+  expect(diskSize(640 * 1024 * 1024)).toBe("640 MB");
+  expect(diskSize(2.1 * 1024 ** 3)).toBe("2.1 GB");
+  expect(diskSize(12.4 * 1024 ** 3)).toBe("12 GB");
+  expect(aheadBehindText(3, 0)).toBe("3↑ 0↓");
+  expect(aheadBehindText(null, 2)).toBeNull();
+  expect(idleDays(0, 2.5 * 86_400_000)).toBe(2);
+  expect(idleDays(10, 0)).toBe(0);
+});
+
+test("P8b: a branch's PR, an open one over a merged one; a remote branch by its name on the remote", () => {
+  const pr = (number: number, head: string) => ({ number, head, url: `u${number}` }) as unknown as Parameters<typeof prsByBranch>[0][number];
+  const map = prsByBranch([pr(5, "feat")], [pr(2, "feat"), pr(3, "old"), pr(1, "old")]);
+  expect(map.get("feat")).toEqual({ number: 5, url: "u5", state: "open" });
+  expect(map.get("old")).toEqual({ number: 3, url: "u3", state: "merged" });
+  expect(prHeadOf({ name: "origin/me/x", remote: true })).toBe("me/x");
+  expect(prHeadOf({ name: "me/x", remote: false })).toBe("me/x");
+});
+
+test("P8b: Prune idle takes only what the server flagged idle; its confirmation says what stays", () => {
+  const w = (path: string, idle?: boolean) => ({ path, ...(idle === undefined ? {} : { idle }) }) as unknown as Parameters<typeof idleWorktrees>[0][number];
+  expect(idleWorktrees([w("/a", true), w("/b", false), w("/c")]).map((x) => x.path)).toEqual(["/a"]);
+  expect(pruneConfirmText(["/a"])).toContain("This worktree is clean");
+  expect(pruneConfirmText(["/a", "/b"])).toContain("These 2 worktrees");
+  expect(pruneConfirmText(["/a"])).toContain("their branches and commits stay");
 });

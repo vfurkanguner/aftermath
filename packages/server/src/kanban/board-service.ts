@@ -273,6 +273,11 @@ export interface BoardServiceShape {
     readonly cardType?: CardType | undefined;
     /** Ticket import (`ticket-import.ts`): the imported ticket's tracker, key and link. */
     readonly ticket?: { readonly source: TrackerSource; readonly key: string; readonly url: string | null } | undefined;
+    /**
+     * UI v3 P8b "Add to board": the GitHub issue's link. Under the lock, a card of the project
+     * already made from it is returned instead of a new one.
+     */
+    readonly link?: string | undefined;
   }) => Effect.Effect<BoardCard, NotFound | CardInvalid | AccountNotFound | AccountInvalid | DependencyInvalid>;
   /**
    * Card fields: sets the card's priority and/or type (absent: unchanged; a null type clears it),
@@ -1057,6 +1062,10 @@ export const boardServiceLayer = (
         p.projectId,
         Effect.gen(function* () {
           yield* requireProject(p.projectId);
+          if (p.link !== undefined) {
+            const made = (yield* Cards.byLinks(p.projectId, [p.link]).pipe(withDb)).get(p.link);
+            if (made !== undefined) return made;
+          }
           const title = yield* validTitle(p.title);
           const description = yield* validDescription(p.description ?? "");
           if ((yield* Cards.countByProject(p.projectId).pipe(withDb)) >= BOARD_CARDS_MAX) {
@@ -1123,6 +1132,7 @@ export const boardServiceLayer = (
                   priority: defaultPriority({ asked: p.priority, kind, parentPriority }),
                   ...(p.cardType === undefined ? {} : { cardType: p.cardType }),
                   ...(p.ticket === undefined ? {} : { ticket: p.ticket }),
+                  ...(p.link === undefined ? {} : { link: p.link }),
                   // Cloud 4b: a paired account's card records who made it ("by {name}").
                   ...(p.actor === undefined ? {} : { createdByAccount: { accountId: p.actor.accountId, name: p.actor.name } }),
                 });

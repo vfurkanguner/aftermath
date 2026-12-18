@@ -15,7 +15,7 @@ import {
   WorktreeError,
 } from "@aftermath/contracts";
 import { Effect, Semaphore } from "effect";
-import { candidates } from "../kanban/slug.js";
+import { candidates, slugify } from "../kanban/slug.js";
 import { gitBinary } from "./binary.js";
 import { gitBaseEnv } from "./env.js";
 import { GENERATED_ONLY_PATHSPECS, WITHOUT_GENERATED_PATHSPECS } from "./generated-paths.js";
@@ -29,6 +29,9 @@ import { cardWorktreesDir, legacyCardWorktreesDir, rootOfCardWorktree } from "./
  * - append one `/.aftermath/` line to `<git-common-dir>/info/exclude`;
  * - `git worktree add [-f] <path> aftermath/<slug>` (Recreate, re-entry after a removal);
  * - `git worktree remove [--force] <path>` and `git branch -d aftermath/<slug>`;
+ * - UI v3 P8b "New worktree": `git worktree add <path> <branch>` of the owner's existing local
+ *   branch (never a card's, never one checked out elsewhere), at `<worktrees dir>/branch-<slug>`,
+ *   with the same checks, env and rollback as a card worktree's (`addBranchWorktree`);
  * - in a card worktree on its own `aftermath/<slug>` branch only, before the card enters Done:
  *   `git add -A` and `git commit` of its uncommitted work (C0 §4, `commitWorktreeChanges`);
  * - for a card tree a removal stopped part-way only: write back its own `.git` link file, and
@@ -1138,6 +1141,61 @@ export const createWorktree = <R = never>(
           [path, layout.realRoot, root, commonDir],
         );
         return { path, branch };
+      }),
+    );
+  });
+
+/** An owner branch name `addBranchWorktree` takes: plain ref characters, no card branch. */
+const OWNER_BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[A-Za-z0-9._/-]{1,200}(?<![./])$/;
+
+/**
+ * UI v3 P8b "New worktree": a worktree of the owner's existing local `branch` in the project's
+ * worktrees folder, as `branch-<slug of the branch>` (the first free candidate). Refused for a
+ * card branch, a branch that does not exist, or one already checked out in a worktree. Nothing
+ * is created but the folder and git's admin entry; a failed add is rolled back.
+ */
+export const addBranchWorktree = (root: string, branch: string): Effect.Effect<{ readonly path: string }, WorktreeError> =>
+  Effect.gen(function* () {
+    if (!OWNER_BRANCH.test(branch) || branch.startsWith(BRANCH_PREFIX)) return yield* fail("unsafe-input", "unsafe-branch");
+    const layout = yield* layoutOf(makeResolver(), root);
+    return yield* singleFlight(
+      `root:${layout.realRoot}`,
+      Effect.gen(function* () {
+        const { env, ownerEnv, commonDir } = yield* safeEnv([layout.realRoot]);
+        const formatOk = yield* probe(layout.realRoot, ["check-ref-format", "--branch", branch], env).pipe(Effect.catch(toWorktreeError));
+        if (!formatOk) return yield* fail("unsafe-input", "unsafe-branch");
+        const heads = yield* headsOf(layout.realRoot, env);
+        if (refState(heads, branch) !== "exact") return yield* fail("branch-missing");
+        const sha = (yield* runGit(layout.realRoot, ["rev-parse", "--verify", "-q", `${BRANCH_REF_PREFIX}${branch}^{commit}`], env, {
+          readOnly: true,
+        }).pipe(Effect.catch(toWorktreeError))).trim();
+        if (!FULL_SHA.test(sha)) return yield* fail("branch-missing");
+        const before = yield* listWorktrees(makeResolver(), layout.realRoot, env);
+        if (before.some((w) => w.branch === branch)) return yield* fail("branch-checked-out");
+        yield* checkoutAttributesSafe(layout.realRoot, sha, ownerEnv);
+        yield* io(() => mkdir(layout.dir, { recursive: true }), "mkdir");
+        const paths = makeResolver();
+        const fresh = yield* layoutOf(paths, root);
+        const listed = yield* listWorktrees(paths, fresh.realRoot, env);
+        let path: string | null = null;
+        for (const c of candidates(`branch-${slugify(branch)}`)) {
+          if (!isSafeSlug(c)) continue;
+          const candidate = yield* slugPath(paths, fresh, c);
+          if (yield* exists(candidate)) continue;
+          if (at(listed, candidate) !== undefined) continue;
+          path = candidate;
+          break;
+        }
+        if (path === null) return yield* fail("slug-exhausted");
+        yield* addWithRollback(
+          paths,
+          fresh.realRoot,
+          ["worktree", "add", path, branch],
+          env,
+          { path, branch: null },
+          [path, fresh.realRoot, root, commonDir],
+        );
+        return { path };
       }),
     );
   });

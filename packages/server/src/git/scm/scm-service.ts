@@ -1090,3 +1090,7 @@ export const resolveConflict = (
 export const scmRead = read;
 export const scmReadValue = readValue;
 export const scmToRefused = toRefused;
+/** For the P8b module (`scm-p8b.ts`): a local write, one with the owner's hooks, and the commit timeout. */
+export const scmWrite = write;
+export const scmHookedWrite = hookedWrite;
+export const SCM_COMMIT_TIMEOUT_MS = COMMIT_TIMEOUT_MS;
