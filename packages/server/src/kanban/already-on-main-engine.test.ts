@@ -16,6 +16,7 @@ import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import { gitTest } from "../test-support/git-test.js";
 import { alreadyMergedRefusal, KanbanEngine, kanbanEngineLayer } from "./engine.js";
+import { alreadyMergedLine } from "./merge-queue.js";
 
 /*
  * Harness 2026-12-14 (cards 019998a8, 324a5b2d): a card whose fix reached main through another
@@ -131,7 +132,7 @@ gitTest("a card in Code Review whose fix is already on main closes as already on
       expect(card?.attention).toBeNull();
       expect(card?.mergeState ?? null).toBeNull();
       const lines = (yield* CardActivity.list("card-1", 50)).map((l) => l.text);
-      expect(lines).toContain(`Already on main in ${mainFix.slice(0, 9)}: moved to Done (not merged by this card)`);
+      expect(lines).toContain(`Already on main in ${mainFix.slice(0, 9)}: closed as merged, no merge made`);
       // The review run ended before any turn, and nothing failed.
       const runs = yield* CardRuns.listForCard("card-1", 10);
       expect(runs.filter((r) => r.kind === "review").map((r) => [r.state, r.threadId])).toEqual([["cancelled", null]]);
@@ -248,7 +249,7 @@ const closedAsMerged = (kind: "review" | "test", holder: () => string) => (r: {
 }) => {
   expect(r.card?.column).toBe("done");
   expect(r.card?.attention).toBeNull();
-  expect(r.lines).toContain(`Already on main in ${holder().slice(0, 9)}: moved to Done (not merged by this card)`);
+  expect(r.lines).toContain(`Already on main in ${holder().slice(0, 9)}: closed as merged, no merge made`);
   // The run ended before any turn (no chat), and nothing failed.
   expect(r.runs.filter((x) => x.kind === kind).map((x) => [x.state, x.threadId])).toEqual([["cancelled", null]]);
 };
@@ -325,7 +326,7 @@ gitTest("AFT-581: Mark merged and close closes a card whose branch main fast-for
       Effect.gen(function* () {
         expect(yield* engine.closeAlreadyMerged("card-1")).toEqual({ kind: "closed", base: "main" });
         const lines = (yield* CardActivity.list("card-1", 50)).map((l) => l.text);
-        expect(lines).toContain(`Already on main in ${fix.slice(0, 9)}: moved to Done (not merged by this card)`);
+        expect(lines).toContain(`Already on main in ${fix.slice(0, 9)}: closed as merged, no merge made`);
       }),
   );
 });
@@ -422,6 +423,8 @@ const inReview = async (
   name: string,
   prepare: (r: Repo) => string | void,
   act: (engine: KanbanEngine["Service"], r: Repo) => Effect.Effect<void, unknown, unknown>,
+  /** AFT-605: the column the card sits in (Code Review by default). */
+  column: Cards.CardRow["column"] = "review",
 ) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), `already-merged-${name}-`)));
   dirs.push(root);
@@ -443,7 +446,7 @@ const inReview = async (
       yield* Cards.insert({
         id: "card-1",
         projectId: project.id,
-        column: "review",
+        column,
         rank: "a0",
         title: "fix a",
         description: "",
@@ -475,7 +478,7 @@ const inReview = async (
   );
 };
 
-const ownerChat = (expectFrom: "review" | "test") =>
+const ownerChat = (expectFrom: Cards.CardRow["column"]) =>
   ({ expectFrom, forOwner: true, callerThreadId: "t-owner", callerTurnId: "turn-1", caller: "local", depth: 0, label: "Claude" }) as never;
 
 gitTest("AFT-581: the owner's chat moves a card in Review whose branch was merged by hand to Done (Mark merged and close)", { timeout: 60_000 }, async () => {
@@ -494,7 +497,7 @@ gitTest("AFT-581: the owner's chat moves a card in Review whose branch was merge
         expect(card?.column).toBe("done");
         expect(card?.mergeState ?? null).toBeNull();
         const lines = (yield* CardActivity.list("card-1", 50)).map((l) => l.text);
-        expect(lines).toContain(`Already on main in ${merge.slice(0, 9)}: moved to Done (not merged by this card)`);
+        expect(lines).toContain(`Already on main in ${merge.slice(0, 9)}: closed as merged, no merge made`);
         // No review or test run was started for it.
         expect((yield* CardRuns.listForCard("card-1", 10)).length).toBe(0);
       }),
@@ -514,7 +517,7 @@ gitTest("AFT-581: Mark merged and close closes the locked card (merged by hand, 
         expect(yield* engine.closeAlreadyMerged("card-1")).toEqual({ kind: "closed", base: "main" });
         expect(Option.getOrNull(yield* Cards.get("card-1"))?.column).toBe("done");
         const lines = (yield* CardActivity.list("card-1", 50)).map((l) => l.text);
-        expect(lines).toContain(`Already on main in ${merge.slice(0, 9)}: moved to Done (not merged by this card)`);
+        expect(lines).toContain(`Already on main in ${merge.slice(0, 9)}: closed as merged, no merge made`);
       }),
   );
 });
@@ -534,7 +537,7 @@ gitTest("AFT-581: the owner's drag of a card in Review whose branch was merged b
         yield* engine.move({ cardId: "card-1", toColumn: "done", toIndex: 0, confirmInterrupt: false, actorIsOwner: false });
         expect(Option.getOrNull(yield* Cards.get("card-1"))?.column).toBe("done");
         const lines = (yield* CardActivity.list("card-1", 50)).map((l) => l.text);
-        expect(lines).toContain(`Already on main in ${merge.slice(0, 9)}: moved to Done (not merged by this card)`);
+        expect(lines).toContain(`Already on main in ${merge.slice(0, 9)}: closed as merged, no merge made`);
       }),
   );
 });
@@ -564,5 +567,79 @@ gitTest("AFT-581: Mark merged and close closes a card in Review whose commit was
         expect(yield* engine.closeAlreadyMerged("card-1")).toEqual({ kind: "closed", base: "main" });
         expect(Option.getOrNull(yield* Cards.get("card-1"))?.column).toBe("done");
       }),
+  );
+});
+
+/*
+ * AFT-605 (broworks BRO-6, BRO-15): a card hand-merged while it sat in In progress or Test could not
+ * be closed from the owner's chat (the move was refused for want of an approved review), and only
+ * the card's menu got it out. Now it closes as merged from any column before Merge, with the Merge
+ * column's own "Already on main" line.
+ */
+const handMerged = (r: Repo): string => {
+  cardFix(r);
+  git(r.proj, "merge", "--no-ff", "-q", "-m", "merge the card by hand", "aftermath/t");
+  return git(r.proj, "rev-parse", "HEAD");
+};
+
+gitTest("AFT-605: the owner's chat moves a hand-merged card in In progress to Done (Mark merged and close)", { timeout: 60_000 }, async () => {
+  let merge = "";
+  await inReview(
+    "owner-move-in-progress",
+    (r) => {
+      merge = handMerged(r);
+    },
+    (engine) =>
+      Effect.gen(function* () {
+        yield* engine.move({ cardId: "card-1", toColumn: "done", toIndex: 0, confirmInterrupt: false, agent: ownerChat("in_progress") });
+        const card = Option.getOrNull(yield* Cards.get("card-1"));
+        expect(card?.column).toBe("done");
+        expect(card?.mergeState ?? null).toBeNull();
+        const lines = (yield* CardActivity.list("card-1", 50)).map((l) => l.text);
+        expect(lines).toContain(alreadyMergedLine("main", merge));
+        expect((yield* CardRuns.listForCard("card-1", 10)).length).toBe(0);
+      }),
+    "in_progress",
+  );
+});
+
+gitTest("AFT-605: the owner's chat moves a hand-merged card in Test to Done, with the Merge column's line", { timeout: 60_000 }, async () => {
+  let merge = "";
+  await inReview(
+    "owner-move-test",
+    (r) => {
+      merge = handMerged(r);
+    },
+    (engine) =>
+      Effect.gen(function* () {
+        yield* engine.move({ cardId: "card-1", toColumn: "done", toIndex: 0, confirmInterrupt: false, agent: ownerChat("test") });
+        expect(Option.getOrNull(yield* Cards.get("card-1"))?.column).toBe("done");
+        const lines = (yield* CardActivity.list("card-1", 50)).map((l) => l.text);
+        expect(lines).toContain(alreadyMergedLine("main", merge));
+      }),
+    "test",
+  );
+});
+
+gitTest("AFT-605: Mark merged and close closes a hand-merged card in To do; one not on main stays", { timeout: 60_000 }, async () => {
+  await inReview(
+    "owner-todo",
+    handMerged,
+    (engine) =>
+      Effect.gen(function* () {
+        expect(yield* engine.closeAlreadyMerged("card-1")).toEqual({ kind: "closed", base: "main" });
+        expect(Option.getOrNull(yield* Cards.get("card-1"))?.column).toBe("done");
+      }),
+    "todo",
+  );
+  await inReview(
+    "owner-in-progress-refused",
+    cardFix,
+    (engine) =>
+      Effect.gen(function* () {
+        expect(yield* engine.closeAlreadyMerged("card-1")).toEqual({ kind: "refused", reason: alreadyMergedRefusal("main") });
+        expect(Option.getOrNull(yield* Cards.get("card-1"))?.column).toBe("in_progress");
+      }),
+    "in_progress",
   );
 });

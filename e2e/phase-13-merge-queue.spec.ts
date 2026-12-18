@@ -1491,7 +1491,7 @@ test("review-card-menu-mark-merged-and-close-after-a-hand-merge", async () => {
 
 /** AFT-581: the card's activity line once it closed as already merged, naming the base commit. */
 const alreadyMergedActivity = (target: string, holder: string) =>
-  `Already on ${target} in ${holder.slice(0, 9)}: moved to Done (not merged by this card)`;
+  `Already on ${target} in ${holder.slice(0, 9)}: closed as merged, no merge made`;
 
 /** Opens the card's drawer on its activity and expects the "Already on …" line. */
 async function expectAlreadyMergedLine(page: P13Env["page"], title: string, line: string): Promise<void> {
