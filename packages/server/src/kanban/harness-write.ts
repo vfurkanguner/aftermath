@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { BOARD_CARDS_MAX, type ProblemKind } from "@aftermath/contracts";
+import { BOARD_CARDS_MAX, PROBLEM_KIND_COPY, type ProblemKind } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import * as CardActivity from "../db/card-activity.js";
 import * as ProblemReports from "../db/problem-reports.js";
@@ -7,6 +7,7 @@ import * as Cards from "../db/cards.js";
 import type { CardRow } from "../db/cards.js";
 import {
   harnessCardDescription,
+  harnessCardSubject,
   harnessCardTitle,
   harnessCardWithEvidence,
   harnessErrorCopy,
@@ -15,6 +16,7 @@ import {
   harnessKey,
   type HarnessReason,
   harnessStreak,
+  sameSubjectCard,
 } from "./harness-failures.js";
 import {
   builtBeforeLastFix,
@@ -85,6 +87,7 @@ export const harnessFailureWrite = (card: CardRow, f: HarnessFailure) =>
     });
     const harnessCardId = yield* openHarnessCard(card, {
       title,
+      subject: harnessCardSubject(f.where, f.reason),
       description: harnessCardDescription(f.where, f.reason, evidence),
       evidence,
       openedLine: `Opened by the harness: “${card.title}” stopped on it`,
@@ -102,14 +105,22 @@ export const harnessFailureWrite = (card: CardRow, f: HarnessFailure) =>
  */
 export const openHarnessCard = (
   card: CardRow,
-  p: { readonly title: string; readonly description: string; readonly evidence: string; readonly openedLine: string },
+  p: {
+    readonly title: string;
+    /** What it is about: an open card on the same subject gets the evidence instead (`sameSubjectCard`). */
+    readonly subject: string;
+    readonly description: string;
+    readonly evidence: string;
+    readonly openedLine: string;
+  },
 ) =>
   Effect.gen(function* () {
-    const existing = yield* Cards.openByTitle(card.projectId, p.title);
-    if (Option.isSome(existing)) {
-      const description = harnessCardWithEvidence(existing.value.description, card.id, p.evidence);
-      if (description !== null) yield* Cards.update(existing.value.id, { description });
-      return existing.value.id;
+    // AFT-606: never a second card on a subject an open card (the owner's own included) tracks.
+    const existing = sameSubjectCard(yield* Cards.listByProject(card.projectId), p.title, p.subject);
+    if (existing !== undefined) {
+      const description = harnessCardWithEvidence(existing.description, card.id, p.evidence);
+      if (description !== null) yield* Cards.update(existing.id, { description });
+      return existing.id;
     }
     if ((yield* Cards.countByProject(card.projectId)) >= BOARD_CARDS_MAX) return null;
     const ranks = yield* Cards.neighbours(card.projectId, "todo");
@@ -169,6 +180,7 @@ export const problemReportWrite = (
       problemEvidence({ cardTitle: r.cardTitle, cardId: r.cardId, kind: r.kind, message: r.message, at: r.at });
     const opened = yield* openHarnessCard(card, {
       title,
+      subject: PROBLEM_KIND_COPY[p.kind],
       description: problemHarnessDescription(p.kind, [...latest.values()].map(evidenceOf).join("\n")),
       evidence: evidenceOf(latest.get(card.id)!),
       openedLine: `Opened by the harness: card agents reported “${p.kind}” problems from ${latest.size} cards`,

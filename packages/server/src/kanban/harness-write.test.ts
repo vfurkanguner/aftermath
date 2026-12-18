@@ -9,7 +9,7 @@ import * as Cards from "../db/cards.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import { mergeSendBackWrite } from "./engine.js";
-import { clearHarnessStreak, type HarnessFailure, harnessFailureWrite } from "./harness-write.js";
+import { clearHarnessStreak, type HarnessFailure, harnessFailureWrite, problemReportWrite } from "./harness-write.js";
 
 /**
  * Harness-caused failures (`harnessFailureWrite`): no automatic round spent, `harness-error` with
@@ -206,6 +206,57 @@ test("sandbox skips are stored and read back; none clears them", async () => {
       yield* sql`UPDATE cards SET sandbox_skips = ${"{not json"} WHERE id = ${"card-1"}`;
       expect((yield* card()).sandboxSkipCount).toBe(0);
       expect(yield* Cards.sandboxSkips("card-1")).toBeNull();
+    }),
+  );
+});
+
+/** AFT-606: an open card on the same subject (the owner's own) gets the evidence; no duplicate opens. */
+let ownerRank = 0;
+const ownerCard = (id: string, title: string, column: "todo" | "backlog" | "done" = "todo") =>
+  Cards.insert({
+    id,
+    projectId,
+    column,
+    rank: `b${ownerRank++}`,
+    title,
+    description: "The owner's own card.",
+    agent: "claude",
+    model: "m",
+    permissionMode: "auto",
+    accountId: "claude-default",
+  });
+
+test("AFT-606: a repeated harness failure on a subject an open owner card tracks adds its evidence there, opening no duplicate", async () => {
+  await boot(
+    Effect.gen(function* () {
+      yield* ownerCard("owner-1", "Sandbox denied the check in npx vp test run");
+      yield* harnessFailureWrite(yield* card(), sandboxDenied);
+      const out = yield* harnessFailureWrite(yield* card(), sandboxDenied);
+      expect(out.stopped).toBe(true);
+      expect(out.harnessCardId).toBe("owner-1");
+      expect(yield* harnessCards()).toEqual([]);
+      expect((yield* card("owner-1")).description).toContain("(card-1)");
+    }),
+  );
+});
+
+test("AFT-606: repeated agent reports on a subject an open owner card tracks add to it; Done or unrelated cards do not count", async () => {
+  await boot(
+    Effect.gen(function* () {
+      yield* ownerCard("done-1", "The network failed during installs", "done");
+      yield* ownerCard("other-1", "Make the network page faster");
+      yield* ownerCard("owner-1", "Network failed inside card sandboxes");
+      const report = (cardId: string, id: string) =>
+        Effect.gen(function* () {
+          return yield* problemReportWrite(yield* card(cardId), { id, kind: "network", message: "ENOTFOUND registry", nowMs: Date.now() });
+        });
+      yield* report("card-1", "r1");
+      const title = yield* report("card-2", "r2");
+      expect(title).not.toBeNull();
+      expect(yield* harnessCards()).toEqual([]);
+      const tracked = yield* card("owner-1");
+      expect(tracked.description).toContain("(card-2)");
+      expect((yield* card("other-1")).description).toBe("The owner's own card.");
     }),
   );
 });

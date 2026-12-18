@@ -164,6 +164,49 @@ export const harnessKey = (where: string, reason: HarnessReason): string => `${w
 export const harnessCardTitle = (where: string, reason: HarnessReason): string =>
   clip(`Harness: ${where} — ${HARNESS_REASON_COPY[reason]}`, TITLE_MAX);
 
+/** What a repeated harness failure's card is about (`sameSubjectCard`): where, and why. */
+export const harnessCardSubject = (where: string, reason: HarnessReason): string => `${where} ${HARNESS_REASON_COPY[reason]}`;
+
+/** Words that say nothing about a subject. */
+const FILLER = new Set([
+  "the", "and", "for", "not", "was", "are", "did", "its", "with", "from", "into", "that", "this", "else", "something",
+  "harness", "agent", "agents", "report", "reports", "reported", "card", "cards", "fix", "fixed",
+]);
+
+/** A subject's words: lower case, parentheses dropped, filler and words under 3 letters left out. */
+export const subjectWords = (text: string): ReadonlySet<string> =>
+  new Set(
+    text
+      .toLowerCase()
+      .replace(/^\s*harness\s*:/, " ")
+      .replace(/\([^)]*\)/g, " ")
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3 && !FILLER.has(w)),
+  );
+
+/**
+ * AFT-606: the open card a harness card would duplicate: one titled exactly `title`, else one
+ * whose title holds every word of `subject` (at least two: BRO-23 duplicated the owner's own
+ * BRO-22). Open: not Done, not archived, not a goal. Undefined when there is none.
+ */
+export const sameSubjectCard = <
+  C extends { readonly title: string; readonly column: string; readonly attention: string | null; readonly kind?: string | null },
+>(
+  cards: ReadonlyArray<C>,
+  title: string,
+  subject: string,
+): C | undefined => {
+  const open = cards.filter((c) => c.column !== "done" && !(c.column === "backlog" && c.attention === "cancelled") && c.kind !== "goal");
+  const exact = open.find((c) => c.title === title);
+  if (exact !== undefined) return exact;
+  const words = subjectWords(subject);
+  if (words.size < 2) return undefined;
+  return open.find((c) => {
+    const own = subjectWords(c.title);
+    return [...words].every((w) => own.has(w));
+  });
+};
+
 /** The stuck card's message: the raw reason, and what happens next. */
 export const harnessErrorCopy = (p: {
   readonly where: string;
