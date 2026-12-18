@@ -110,8 +110,9 @@ test("ui-v2-spacing-usage-every-theme", async ({ shared }) => {
     });
     const { track, chosen, other } = m;
     expect(track && chosen && other, `${theme.id}: the range control is drawn`).toBeTruthy();
-    expect(track!.height, `${theme.id}: the track is 28 px`).toBe(28);
-    expect(chosen!.height, `${theme.id}: a segment is 24 px`).toBe(24);
+    // UI v3 (P5, the Usage page): a 30 px track of 26 px segments.
+    expect(track!.height, `${theme.id}: the track is 30 px`).toBe(30);
+    expect(chosen!.height, `${theme.id}: a segment is 26 px`).toBe(26);
     expect(chosen!.font, `${theme.id}: 12 px words`).toBe("12px");
     // Apart from the track by its fill, or by its raised control shadow (graphite's fill is the track's).
     const apart = chosen!.bg.join() !== other!.bg.join() || (chosen!.shadow !== "none" && chosen!.shadow !== other!.shadow);
@@ -136,7 +137,8 @@ test("ui-v2-spacing-settings-every-theme", async ({ shared }) => {
       title: '[data-testid="settings-panel"] [data-slot="section-group"] *',
     });
     expect(group!.radius, `${theme.id}: grouped rows are a card face`).toBe("12px");
-    expect([close!.width, close!.height], `${theme.id}: the close button is 32 px`).toEqual([32, 32]);
+    // UI v3 (P5, the Settings sheet): a 30 px close button.
+    expect([close!.width, close!.height], `${theme.id}: the close button is 30 px`).toEqual([30, 30]);
     expect(contrast(title!.color, title!.bg), `${theme.id}: the group's text reads`).toBeGreaterThanOrEqual(4.5);
     seen[theme.id] = { radius: group!.radius, words: Math.round(contrast(title!.color, title!.bg) * 10) / 10 };
   }

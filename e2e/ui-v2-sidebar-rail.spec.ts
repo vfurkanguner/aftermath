@@ -187,12 +187,15 @@ test("rail-v2-bell", async () => {
   }
 });
 
-/** Waits until the sidebar's width transition (and the toggle's) has finished. */
+/**
+ * Waits until the sidebar's width transition (and the toggle's) has finished. Endless ambient
+ * animations (UI v3 Home's drifting beams, `home-beam-drift`) never finish and are left out.
+ */
 const settledSidebar = async (page: Page, open: boolean): Promise<void> => {
   const sidebar = page.getByTestId("sidebar");
   await expect(sidebar).toHaveAttribute("data-open", open ? "true" : "false");
   await expect
-    .poll(() => page.evaluate(() => document.getAnimations().length), { timeout: UI_MS })
+    .poll(() => page.evaluate(() => document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).length), { timeout: UI_MS })
     .toBe(0);
 };
 

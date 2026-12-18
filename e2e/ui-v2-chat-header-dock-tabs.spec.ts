@@ -166,8 +166,9 @@ test("chat-header-dock-tabs-v2", async () => {
       expect(m.headerHeight, `${theme.id}: header height`).toBe(48);
       expect(m.headerLine, `${theme.id}: header hairline`).toBe("1px");
       expect(m.headerLineColor, `${theme.id}: the hairline is the sidebar line`).toBe(m.sidebarLine);
-      expect(m.headerPad, `${theme.id}: header insets and gap`).toEqual(["20px", "16px", "12px"]);
-      expect(m.titleFont, `${theme.id}: the title is 14/600`).toEqual(["14px", "600"]);
+      // UI v3 (P2, ChatSlack): 20/14 insets, a 10 px gap, the title 16 px bold.
+      expect(m.headerPad, `${theme.id}: header insets and gap`).toEqual(["20px", "14px", "10px"]);
+      expect(m.titleFont, `${theme.id}: the title is 16/700`).toEqual(["16px", "700"]);
       expect(m.stripBg, `${theme.id}: the strip is on the page`).toBe(m.pageBg);
       expect(m.stripBg, `${theme.id}: the strip is the panel's own fill`).toBe(m.panelBg);
       expect(m.stripBorder, `${theme.id}: a hairline under the strip`).toBe("1px");
