@@ -17,6 +17,7 @@ import { OnboardingHost } from "@/onboarding/onboarding";
 import { PairingPrompt } from "@/settings/pairing-prompt";
 import { ChromeImportHost } from "@/side/browser/chrome-import-dialogs";
 import { SettingsDialog } from "@/settings/settings-dialog";
+import { AppLinkHost } from "@/org/join-link-sheet";
 import { BoardSheets } from "@/board/board-sheets-host";
 import { RemoteChrome } from "@/remote/link-overlay";
 import { RemoteChip } from "@/shell/remote-chip";
@@ -131,6 +132,8 @@ export function App() {
           <PairingPrompt />
           <ChromeImportHost />
           <SettingsDialog />
+          {/* `aftermath://join/<token>`: what joining gives, then Join (UI v3 P8e). */}
+          <AppLinkHost />
           <BoardSheets />
           {/* First launch: the setup steps (or, for an existing user, their one-time offer). */}
           <OnboardingHost />

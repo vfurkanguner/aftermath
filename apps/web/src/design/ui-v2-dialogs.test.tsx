@@ -125,7 +125,7 @@ describe("Share", () => {
 });
 
 describe("Create org", () => {
-  const html = renderToStaticMarkup(<CreateOrgDialog open onOpenChange={() => {}} boards={[]} onCreate={() => {}} />);
+  const html = renderToStaticMarkup(<CreateOrgDialog open onOpenChange={() => {}} boards={[]} />);
 
   test("560 px wide, 16 px step title", () => {
     expect(classOf(html, 'data-testid="create-org-dialog"')).toContain("sm:max-w-140");

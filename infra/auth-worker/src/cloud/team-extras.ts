@@ -243,7 +243,14 @@ export const useLinkRoute = async (ctx: Ctx): Promise<Response | null> => {
   return json(200, { member: { teamId: row.team_id, accountId: who.sub, role: roleOf(permissions), permissions, projects: [] } });
 };
 
-/** `GET /join/<token>`: what a link opens in a browser. It reads nothing and names no team. */
+/** The app's own link for a token (`aftermath://join/<token>`): the desktop app asks before it joins. */
+export const appJoinLink = (token: string): string => `aftermath://join/${token}`;
+
+/**
+ * `GET /join/<token>`: what a link opens in a browser. It reads nothing and names no team. A shaped
+ * token gets "Open in Aftermath" (the app's own link: the app shows what joining gives and joins
+ * only when asked), with pasting the address into Settings as the fallback.
+ */
 export const joinPage = (ctx: Ctx): Response | null => {
   const match = JOIN_PAGE_PATH.exec(ctx.url.pathname);
   if (match === null || ctx.request.method !== "GET") return null;
@@ -251,8 +258,15 @@ export const joinPage = (ctx: Ctx): Response | null => {
   return page(shaped ? 200 : 404, {
     title: shaped ? "Join an organization on Aftermath" : "This isn't an invite link",
     lead: shaped
-      ? "Open Aftermath, go to Settings › Organization, choose Join with a link and paste this page's address."
+      ? "Open the link in Aftermath. You see what joining allows before you join."
       : "Check the link you were sent, or ask the organization for a new one.",
+    // The token is only ever the shape LINK_TOKEN allows (letters, digits, `-`, `_`, one `.`); escaped anyway.
+    ...(shaped
+      ? {
+          body: `<a class="btn btn-solid" data-testid="join-open-app" href="${escapeHtml(appJoinLink(match[1]!))}"><span>Open in Aftermath</span></a>`,
+          next: "Nothing opens? In Aftermath, go to Settings › Organization, choose Join with a link and paste this page's address.",
+        }
+      : {}),
     icon: shaped ? "mark" : "alert",
     note: `Don't have Aftermath yet? Get it at <a href="https://getaftermath.co">${escapeHtml("getaftermath.co")}</a>`,
   });

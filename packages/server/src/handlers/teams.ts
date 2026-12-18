@@ -1,4 +1,5 @@
 import {
+  CreatedTeam,
   inviteLinkToken,
   parseOrgLogoDataUrl,
   TEAM_ERROR_WORDS,
@@ -43,6 +44,9 @@ const ok = (answer: Answer, signedIn: boolean): Effect.Effect<{ readonly status:
 const decodeTeams = Schema.decodeUnknownOption(Schema.Struct({ teams: TeamsView.fields.teams, invites: TeamsView.fields.invites }));
 const decodeLink = Schema.decodeUnknownOption(Schema.Struct({ inviteLink: TeamInviteLink }));
 const decodePreview = Schema.decodeUnknownOption(TeamInviteLinkPreview);
+const decodeCreated = Schema.decodeUnknownOption(Schema.Struct({ team: CreatedTeam }));
+/** The Worker's own limit on a name (`validName`). */
+const TEAM_NAME_MAX = 100;
 const decodeJoined = Schema.decodeUnknownOption(Schema.Struct({ member: Schema.Struct({ teamId: Schema.String }) }));
 
 /** A refusal made here, before the Worker is asked. */
@@ -70,6 +74,17 @@ export const teamHandlersLayer = TeamRpcs.toLayer(
           if (decoded._tag === "None") return yield* Effect.fail(unavailable);
           return { email: state.email, ...decoded.value };
         }).pipe(dbBoundary("GetTeams")),
+      // P8e: Create an organization (and Settings' "Move to the cloud") make it in the cloud first.
+      CreateTeam: ({ name }) =>
+        Effect.gen(function* () {
+          const trimmed = name.trim();
+          if (trimmed === "") return yield* Effect.fail(refusedHere("Name the organization."));
+          if (trimmed.length > TEAM_NAME_MAX) return yield* Effect.fail(refusedHere(`Up to ${TEAM_NAME_MAX} characters.`));
+          const answer = yield* request("POST", "/cloud/teams", { name: trimmed });
+          const decoded = decodeCreated(answer.body);
+          if (decoded._tag === "None") return yield* Effect.fail(unavailable);
+          return { teamId: decoded.value.team.teamId, name: decoded.value.team.name };
+        }).pipe(dbBoundary("CreateTeam")),
       ListTeamProjects: ({ teamId }) =>
         Effect.gen(function* () {
           const state = yield* signedIn;

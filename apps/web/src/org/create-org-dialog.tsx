@@ -1,3 +1,4 @@
+import type { TeamInviteLink } from "@aftermath/contracts";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { RoleSelect } from "@/board/share/share-board-dialog";
 import { addInvites, type InviteRole, ORG_NAME_MAX, removeInvite, ROLE_COPY, setInviteRole, type ShareInvite } from "@/board/share/share-plan";
@@ -9,17 +10,19 @@ import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import { workEmailDomain } from "@/onboarding/onboarding-model";
 import { Group, StepBars } from "@/onboarding/onboarding-ui";
+import { InviteLinkRow } from "@/settings/org-invite-link";
+import { openSettingsTab } from "@/settings/settings-store";
+import { appOrgCloud, createCloudOrganization, linkLocalOrganization, type OrgCloud, openOrganization, sendOrgInvites } from "./create-org";
 import {
   ADDRESS_HOST,
   ADDRESS_MAX,
   addressFromName,
   cleanAddress,
-  type CreateOrgPlan,
   doneSummary,
-  finishCreateOrgPlan,
   nameStepProblem,
   type OrgBoard,
   ORG_TOOLS,
@@ -31,9 +34,14 @@ import { OrgLogoPicker } from "./org-logo-picker";
 /*
  * Goal 5, card 5: Create an organization. Four steps
  * in one 560 px dialog: name and address (join by email domain), invite the team, connect tools,
- * move boards in. The dialog only decides: `onCreate` gets the plan and makes the organization.
- * Sending invites and connecting tools need the organization in the cloud; until then those steps
- * say so, and what was typed rides along in the plan.
+ * move boards in.
+ *
+ * UI v3 P8e: step 1's Continue makes the organization in the cloud (`create-org.ts`), as the
+ * signed-in account, then links this Mac's workspace to it; signed out, offline or refused, it
+ * says so and nothing is made. From then on the dialog's end is the organization's: the invite step
+ * makes, copies and turns off its invite link (Settings' own row) and sends the email invites on
+ * Continue; closing the dialog at any later step opens the organization, moving the boards ticked
+ * on the last step (none, before it). Connecting tools is not available yet; that step says so.
  */
 
 export const CREATE_ORG_COPY = {
@@ -62,7 +70,12 @@ export const CREATE_ORG_COPY = {
   roleOf: (email: string) => `Role for ${email}`,
   remove: (email: string) => `Remove ${email}`,
   roles: "Roles",
-  invitesLater: (name: string) => `Invites go out once ${name} syncs to the cloud, which isn't available yet`,
+  invitesOnContinue: "They get their invite email when you continue",
+  invited: "Invited",
+  inviteFailed: (lines: readonly string[]) => `Not sent: ${lines.join(" ")}`,
+  creating: "Creating…",
+  sending: "Sending…",
+  signIn: "Sign in",
   connectTitle: "Connect your tools",
   connectIntro: (name: string) => `Connected once for ${name}. Every shared board can use them, nobody connects again`,
   connect: "Connect",
@@ -95,8 +108,8 @@ export interface CreateOrgDialogProps {
   readonly me?: { readonly name: string; readonly email?: string };
   /** The local boards (Personal) that could move into the organization. */
   readonly boards: readonly OrgBoard[];
-  /** Makes the organization. */
-  readonly onCreate: (plan: CreateOrgPlan) => void;
+  /** The cloud calls (the app's own unless a test stands in). */
+  readonly cloud?: OrgCloud;
 }
 
 export function CreateOrgDialog({ open, onOpenChange, ...props }: CreateOrgDialogProps) {
@@ -152,10 +165,16 @@ function OptionRow({ label, hint, children }: { readonly label: string; readonly
   );
 }
 
+/** The organization as the cloud made it. */
+interface MadeOrg {
+  readonly teamId: string;
+  readonly name: string;
+}
+
 function CreateOrgSteps({
   me,
   boards,
-  onCreate,
+  cloud = appOrgCloud,
   close,
   dismiss,
 }: Omit<CreateOrgDialogProps, "open" | "onOpenChange"> & { readonly close: () => void; readonly dismiss: RefObject<(() => void) | null> }) {
@@ -172,6 +191,13 @@ function CreateOrgSteps({
   // The boards left out: every board starts ticked, whenever the list arrives.
   const [unpicked, setUnpicked] = useState<readonly string[]>([]);
   const [touched, setTouched] = useState(false);
+  // P8e: the cloud organization once step 1 made it, and how the cloud calls went.
+  const [made, setMade] = useState<MadeOrg | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [cloudError, setCloudError] = useState<{ readonly signIn: boolean; readonly message: string } | null>(null);
+  const [logoProblem, setLogoProblem] = useState<string | null>(null);
+  const [link, setLink] = useState<TeamInviteLink | undefined>(undefined);
+  const [sent, setSent] = useState<readonly ShareInvite[]>([]);
 
   // The address follows the name until the person edits it.
   const address = typedAddress ?? addressFromName(name);
@@ -181,21 +207,65 @@ function CreateOrgSteps({
   const addressError = touched && (typedAddress !== null || problem?.name === undefined) ? problem?.address : undefined;
 
   const go = (to: Step): void => setStep(to);
+  /** Step 1: the organization is made in the cloud, then linked here; nothing is made when that fails. */
+  const make = (): void => {
+    if (made !== null) return go("invite");
+    setBusy(true);
+    setCloudError(null);
+    const plan = { address, joinDomain: joinByDomain ? domain : null };
+    void createCloudOrganization({ name, ...(logo === undefined ? {} : { logo }) }, cloud).then((r) => {
+      setBusy(false);
+      if (!r.ok) return setCloudError({ signIn: r.signIn, message: r.message });
+      // Linked at once (even if the dialog closed meanwhile): the cloud organization has its workspace.
+      linkLocalOrganization(r, plan);
+      setMade({ teamId: r.teamId, name: r.name });
+      setLogo(r.logo);
+      setLogoProblem(r.logoProblem ?? null);
+      go("invite");
+    });
+  };
+  /** Step 2: the typed invites go out; the ones that failed stay listed, with why. */
+  const sendInvites = (): void => {
+    if (made === null || invites.length === 0) return go("connect");
+    setBusy(true);
+    setInviteNote(null);
+    void sendOrgInvites(made.teamId, invites, cloud).then(({ sent: out, failed }) => {
+      setBusy(false);
+      setSent((l) => [...l, ...invites.filter((i) => out.includes(i.email))]);
+      setInvites((l) => l.filter((i) => !out.includes(i.email)));
+      if (failed.length > 0) setInviteNote(CREATE_ORG_COPY.inviteFailed(failed.map((f) => `${f.email}: ${f.message}`)));
+      else go("connect");
+    });
+  };
   const next = (): void => {
+    if (busy) return;
     if (step === "name") {
       setTouched(true);
-      if (problem === null) go("invite");
-    } else if (step === "invite") go("connect");
+      if (problem === null) make();
+    } else if (step === "invite") sendInvites();
     else if (step === "connect") go("done");
   };
   // Skipping the invites means inviting no one; skipping the tools changes nothing yet.
   const skip = (): void => {
+    if (busy) return;
     if (step === "invite") {
       setInvites([]);
       setDraft("");
       setInviteNote(null);
+      go("connect");
+      return;
     }
     next();
+  };
+  const reloadLink = (): void => {
+    if (made === null) return;
+    void call((c) => c.GetTeams({})).then((r) => {
+      if (r.ok) setLink(r.value?.teams.find((t) => t.teamId === made.teamId)?.inviteLink);
+    });
+  };
+  const signIn = (): void => {
+    close();
+    openSettingsTab("accounts");
   };
   const back = (): void => go(STEPS[Math.max(0, STEPS.indexOf(step) - 1)] ?? "name");
   const add = (): void => {
@@ -204,23 +274,15 @@ function CreateOrgSteps({
     setDraft(r.invalid.join(", "));
     setInviteNote(r.full ? CREATE_ORG_COPY.full : r.invalid.length > 0 ? CREATE_ORG_COPY.invalid(r.invalid) : null);
   };
-  const create = (): void => {
-    if (problem !== null) return;
-    onCreate(
-      finishCreateOrgPlan({
-        name,
-        address,
-        joinDomain: joinByDomain ? domain : null,
-        ...(logo === undefined ? {} : { logo }),
-        invites,
-        boards: boards.filter((b) => !unpicked.includes(b.id)).map((b) => b.id),
-      }),
-    );
+  // Once made, the dialog's end opens the organization: the boards ticked on the last step move in.
+  const finish = (): void => {
+    if (made !== null) openOrganization(made.teamId, step === "done" ? boards.filter((b) => !unpicked.includes(b.id)).map((b) => b.id) : []);
     close();
   };
 
   useEffect(() => {
-    dismiss.current = step === "done" ? create : null;
+    // While the cloud is asked, the dialog stays: closing then would leave it made without a word.
+    dismiss.current = busy ? () => undefined : made !== null ? finish : null;
     return () => {
       dismiss.current = null;
     };
@@ -233,7 +295,7 @@ function CreateOrgSteps({
         <DialogTitle className="text-ui-dialog font-bold">{title}</DialogTitle>
         <DialogDescription className="sr-only">{intro}</DialogDescription>
       </div>
-      <Button type="button" variant="ghost" size="icon-sm" aria-label={CREATE_ORG_COPY.close} data-testid="create-org-close" onClick={close} className="size-7 text-text-muted">
+      <Button type="button" variant="ghost" size="icon-sm" aria-label={CREATE_ORG_COPY.close} data-testid="create-org-close" disabled={busy} onClick={finish} className="size-7 text-text-muted">
         <Icon name="close" aria-hidden="true" />
       </Button>
     </header>
@@ -249,7 +311,7 @@ function CreateOrgSteps({
           <OrgTile name={name} logo={logo} className="size-16 text-ui-display" />
           <DialogTitle className="text-ui-headline font-bold">{CREATE_ORG_COPY.doneTitle(shown)}</DialogTitle>
           <DialogDescription data-testid="create-org-summary" className="max-w-100 text-ui-sm text-text-muted">
-            {doneSummary(shown, invites.length, boards.length)}
+            {doneSummary(shown, sent.length, boards.length)}
           </DialogDescription>
         </div>
       ) : null}
@@ -315,11 +377,33 @@ function CreateOrgSteps({
                 </label>
               ) : null}
             </Group>
+            {cloudError === null ? null : (
+              <div data-testid="create-org-cloud-error" data-sign-in={cloudError.signIn ? "true" : undefined} className="flex items-center gap-3">
+                <p role="alert" className="min-w-0 flex-1 text-ui-sm text-status-danger">
+                  {cloudError.message}
+                </p>
+                {cloudError.signIn ? (
+                  <Button type="button" size="sm" variant="secondary" data-testid="create-org-sign-in" onClick={signIn}>
+                    {CREATE_ORG_COPY.signIn}
+                  </Button>
+                ) : null}
+              </div>
+            )}
           </>
         ) : null}
 
         {step === "invite" ? (
           <>
+            {made === null ? null : (
+              <Group>
+                <InviteLinkRow teamId={made.teamId} link={link} onChanged={reloadLink} />
+              </Group>
+            )}
+            {logoProblem === null ? null : (
+              <p data-testid="create-org-logo-problem" className="text-ui-sm text-status-danger">
+                {logoProblem}
+              </p>
+            )}
             <div className="flex flex-col gap-1.5">
               <div className="flex gap-2">
                 <Input
@@ -356,6 +440,13 @@ function CreateOrgSteps({
                 </span>
                 <span className="px-2 text-ui-sm text-text-muted">{ROLE_COPY.owner.label}</span>
               </li>
+              {sent.map((i) => (
+                <li key={i.email} data-testid="create-org-invited" data-email={i.email} className="flex min-h-11 items-center gap-2.5">
+                  <Avatar name={i.email} size="row" />
+                  <span className="min-w-0 flex-1 truncate text-ui-base text-text">{i.email}</span>
+                  <span className="px-2 text-ui-sm text-text-muted">{`${CREATE_ORG_COPY.invited} · ${ROLE_COPY[i.role].label}`}</span>
+                </li>
+              ))}
               {invites.map((i) => (
                 <li key={i.email} data-testid="create-org-invitee" data-email={i.email} data-role={i.role} className="flex min-h-11 items-center gap-2.5">
                   <Avatar name={i.email} size="row" />
@@ -369,8 +460,8 @@ function CreateOrgSteps({
               ))}
             </ul>
             {invites.length > 0 ? (
-              <p data-testid="create-org-invites-later" className="text-ui-sm text-text-muted">
-                {CREATE_ORG_COPY.invitesLater(shown)}
+              <p data-testid="create-org-invites-on-continue" className="text-ui-sm text-text-muted">
+                {CREATE_ORG_COPY.invitesOnContinue}
               </p>
             ) : null}
           </>
@@ -444,21 +535,29 @@ function CreateOrgSteps({
           </Button>
         ) : null}
         {step === "name" ? (
-          <Button type="button" variant="secondary" size="sm" data-testid="create-org-cancel" onClick={close} className={dialogFooterButton.secondary}>
+          <Button type="button" variant="secondary" size="sm" data-testid="create-org-cancel" disabled={busy} onClick={close} className={dialogFooterButton.secondary}>
             {CREATE_ORG_COPY.cancel}
           </Button>
-        ) : step === "done" ? null : (
+        ) : step === "done" || step === "invite" ? null : (
           <Button type="button" variant="secondary" size="sm" data-testid="create-org-back" onClick={back} className={dialogFooterButton.secondary}>
             {CREATE_ORG_COPY.back}
           </Button>
         )}
         {step === "done" ? (
-          <Button type="button" size="sm" data-testid="create-org-open" onClick={create} className={dialogFooterButton.primary}>
+          <Button type="button" size="sm" data-testid="create-org-open" onClick={finish} className={dialogFooterButton.primary}>
             {CREATE_ORG_COPY.open(shown)}
           </Button>
         ) : (
-          <Button type="button" size="sm" data-testid="create-org-next" onClick={next} disabled={step === "name" && touched && problem !== null} className={dialogFooterButton.primary}>
-            {CREATE_ORG_COPY.next}
+          <Button
+            type="button"
+            size="sm"
+            data-testid="create-org-next"
+            data-busy={busy ? "true" : undefined}
+            onClick={next}
+            disabled={busy || (step === "name" && touched && problem !== null)}
+            className={dialogFooterButton.primary}
+          >
+            {busy ? (step === "name" ? CREATE_ORG_COPY.creating : CREATE_ORG_COPY.sending) : CREATE_ORG_COPY.next}
           </Button>
         )}
       </footer>

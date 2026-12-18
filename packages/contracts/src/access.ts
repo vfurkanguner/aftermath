@@ -557,6 +557,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ConnectSshHost: HOST_ONLY,
   // Settings › Organization: this Mac's account at the Worker (its teams, invites, members).
   GetTeams: HOST_ONLY,
+  CreateTeam: HOST_ONLY,
   ListTeamProjects: HOST_ONLY,
   InviteToTeam: HOST_ONLY,
   ResendTeamInvite: HOST_ONLY,

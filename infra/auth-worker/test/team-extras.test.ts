@@ -77,7 +77,16 @@ describe("invite link", () => {
     // The page a browser opens names no team.
     const page = await t.w.call(`/join/${token}`);
     expect(page.status).toBe(200);
-    expect(await page.text()).not.toContain("Lab");
+    const html = await page.text();
+    expect(html).not.toContain("Lab");
+    // P8e: "Open in Aftermath" is the app's own link for the same token; pasting stays the fallback.
+    expect(html).toContain(`data-testid="join-open-app" href="aftermath://join/${token}"`);
+    expect(html).toContain("Open in Aftermath");
+    expect(html).toContain("Join with a link");
+    // A path that isn't a token gets no app link.
+    const bad = await t.w.call("/join/not-a-token");
+    expect(bad.status).toBe(404);
+    expect(await bad.text()).not.toContain("aftermath://");
 
     const bob = await t.signIn("g-bob", "bob@example.com");
     const preview = (await (await t.api(bob, `/cloud/invites/link/${token}`)).json()) as { name: string; role: string; member: boolean; consent: { allows: string[] } };

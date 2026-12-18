@@ -146,6 +146,7 @@ export const TEAM_ERROR_WORDS: Readonly<Record<string, string>> = {
   logo_too_large: "A logo is at most 64 KB.",
   link_expired: "This invite link expired or was turned off. Ask the organization for a new one.",
   invite_links_not_set_up: "Invite links are not set up on this server.",
+  too_many_teams: "You own as many organizations as one account can. Leave or hand over one first.",
 };
 
 /**
@@ -159,7 +160,13 @@ export const TeamProjects = Schema.Struct({
 });
 export type TeamProjects = typeof TeamProjects.Type;
 
+/** UI v3 (P8e): an organization made in the cloud (Create an organization, Move to the cloud). */
+export const CreatedTeam = Schema.Struct({ teamId: Schema.String, name: Schema.String });
+export type CreatedTeam = typeof CreatedTeam.Type;
+
 export const TeamRpcs = RpcGroup.make(
+  /** UI v3 (P8e): makes an organization in the cloud; the signed-in account is its owner. */
+  Rpc.make("CreateTeam", { payload: { name: Schema.String }, success: CreatedTeam, error: Schema.Union([TeamRequestFailed, DbError]) }),
   /** The account's teams and the invites waiting for it; null when this Mac is not signed in. */
   Rpc.make("GetTeams", { payload: {}, success: Schema.NullOr(TeamsView), error: Schema.Union([TeamRequestFailed, DbError]) }),
   /** The projects an invite to the team can give (its hosts' projects, read over this Mac's links). */
