@@ -9,12 +9,12 @@ export const CHEAPEST_MODEL_LABEL = "Haiku (latest)";
 export const CHEAPEST_MODEL_ID = "haiku";
 
 /**
- * Draft threads only: opens the agent and model pill (its menu shows the current agent's models
- * beside the agents) and picks the cheapest model.
+ * Draft threads only: opens the agent and model pill (every agent's models, grouped by agent) and
+ * picks the cheapest Claude model.
  */
 export async function pickCheapestModel(page: Page): Promise<void> {
   await page.getByTestId("model-picker").click();
-  await page.getByRole("menuitemradio", { name: CHEAPEST_MODEL_LABEL, exact: true }).click();
+  await page.locator('[data-testid="model-menu"][data-agent="claude"]').getByRole("option", { name: CHEAPEST_MODEL_LABEL, exact: true }).click();
   await expect(page.getByTestId("model-picker")).toContainText(CHEAPEST_MODEL_LABEL);
 }
 

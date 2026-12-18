@@ -1,5 +1,7 @@
 import { accountLabel, CARD_TITLE_MAX } from "@aftermath/contracts";
 import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { AccountAvatar } from "@/components/agent-mark";
+import { Combobox } from "@/components/ui/combobox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { selectAccount, useAccounts } from "@/data/accounts";
 import { createCard, useBoardCard, useGoalIds } from "@/data/board";
@@ -120,34 +122,32 @@ export function NewCard({
         placeholder="Card title"
         onChange={(e) => setTitle(e.target.value)}
         onKeyDown={onKeyDown}
-        onBlur={() => {
+        onBlur={(e) => {
+          // Focus moving to the form's own pickers (the account combobox opens on click, after this blur) keeps it open.
+          const to = e.relatedTarget instanceof Node ? e.relatedTarget : null;
+          if (to !== null && e.currentTarget.parentElement?.contains(to) === true) return;
           if (!busy && !pickerOpen && title.trim() === "") close();
         }}
         className="h-8 w-full rounded-md border border-border bg-surface-2 px-2 text-ui-base text-text outline-none placeholder:text-text-muted focus:border-text-muted"
       />
       {account === undefined ? null : (
         <div className="mt-1">
-          <Select
+          <Combobox
+            data-testid="card-account"
+            aria-label="Account"
+            size="sm"
+            className="w-full"
             value={account.id}
             disabled={busy}
+            options={accounts.map((a) => ({ value: a.id, label: accountLabel(a), icon: <AccountAvatar name={accountLabel(a)} seed={a.id} className="size-4 text-ui-xs" /> }))}
+            searchPlaceholder="Search accounts…"
             onValueChange={(id) => {
               setAccountId(id);
               // The card sheet's pick is the owner's "last selected account" too (the Usage chip, new chats).
-              if (id !== null) selectAccount(id);
+              selectAccount(id);
             }}
             onOpenChange={setPickerOpen}
-          >
-            <SelectTrigger data-testid="card-account" aria-label="Account" size="sm" className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {accounts.map((a) => (
-                <SelectItem key={a.id} value={a.id}>
-                  {accountLabel(a)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          />
         </div>
       )}
       {goals.length > 0 || goal !== null ? (
