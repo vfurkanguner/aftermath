@@ -6,12 +6,12 @@ import {
   createdByCopy,
   type PermissionMode,
 } from "@aftermath/contracts";
-import type { ReactNode } from "react";
+import type { ReactElement } from "react";
 import { MODE_LABEL } from "@/chat/chat-header";
 import { AccountAvatar, AgentMark } from "@/components/agent-mark";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { useThreadMeta } from "@/data/store";
 import { machineText } from "./agent-view";
 import { DETAIL_TRIGGER, DETAIL_TRIGGER_BOX, DetailRow, pickerTitle } from "./detail-row";
@@ -39,6 +39,7 @@ const OWNER = "You";
 const MODES: readonly PermissionMode[] = ["auto", "ask"];
 const MODE_ICON: Readonly<Partial<Record<PermissionMode, IconName>>> = { auto: "auto", ask: "ask" };
 
+/** A searchable detail picker, drawn like the value itself (`DETAIL_TRIGGER`). */
 function Picker({
   title,
   testId,
@@ -47,7 +48,7 @@ function Picker({
   disabled,
   onValueChange,
   lead,
-  children,
+  options,
 }: {
   title: string;
   testId: string;
@@ -55,20 +56,24 @@ function Picker({
   value: string;
   disabled: boolean;
   onValueChange: (v: string) => void;
-  lead: ReactNode;
-  children: ReactNode;
+  lead: ReactElement | null;
+  options: ReadonlyArray<ComboboxOption>;
 }) {
   return (
     <span title={title} className={DETAIL_TRIGGER_BOX}>
-      <Select value={value} disabled={disabled} onValueChange={onValueChange}>
-        <SelectTrigger data-testid={testId} aria-label={label} size="sm" className={DETAIL_TRIGGER}>
-          {lead}
-          <span className="min-w-0 truncate text-left">
-            <SelectValue />
-          </span>
-        </SelectTrigger>
-        <SelectContent>{children}</SelectContent>
-      </Select>
+      <Combobox
+        data-testid={testId}
+        aria-label={label}
+        size="sm"
+        className={DETAIL_TRIGGER}
+        contentClassName="w-64"
+        icon={lead ?? undefined}
+        value={value}
+        disabled={disabled}
+        options={options}
+        searchPlaceholder={`Search ${label.toLowerCase()}s…`}
+        onValueChange={onValueChange}
+      />
     </span>
   );
 }
@@ -149,14 +154,11 @@ export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) 
             onChange({ agent: v as AgentInfo["id"], model: next?.models[0]?.id ?? card.model });
           }}
           lead={<AgentMark kind={card.agent} className="size-4 [&_svg]:size-3" />}
-        >
-          {agents.map((a) => (
-            <SelectItem key={a.id} value={a.id}>
-              {a.label}
-            </SelectItem>
-          ))}
-          {agent === undefined ? <SelectItem value={card.agent}>{card.agent}</SelectItem> : null}
-        </Picker>
+          options={[
+            ...agents.map((a) => ({ value: a.id, label: a.label, icon: <AgentMark kind={a.id} className="size-4 [&_svg]:size-3" /> })),
+            ...(agent === undefined ? [{ value: card.agent, label: card.agent }] : []),
+          ]}
+        />
       </DetailRow>
       <DetailRow
         label="Owner"
@@ -174,14 +176,11 @@ export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) 
           disabled={locked}
           onValueChange={(v) => onChange({ model: v })}
           lead={null}
-        >
-          {models.map((m) => (
-            <SelectItem key={m.id} value={m.id}>
-              {m.label}
-            </SelectItem>
-          ))}
-          {models.some((m) => m.id === card.model) ? null : <SelectItem value={card.model}>{card.model}</SelectItem>}
-        </Picker>
+          options={[
+            ...models.map((m) => ({ value: m.id, label: m.label })),
+            ...(models.some((m) => m.id === card.model) ? [] : [{ value: card.model, label: card.model }]),
+          ]}
+        />
       </DetailRow>
       <DetailRow
         label="Account"
@@ -201,14 +200,16 @@ export function AgentRows({ card, agents, accounts, onChange }: AgentRowsProps) 
           disabled={locked}
           onValueChange={(v) => onChange({ accountId: v })}
           lead={<AccountAvatar name={accountName} seed={card.accountId} className="size-4 text-ui-xs" />}
-        >
-          {ofKind.map((a) => (
-            <SelectItem key={a.id} value={a.id}>
-              {accountLabel(a)}
-            </SelectItem>
-          ))}
-          {account === undefined ? <SelectItem value={card.accountId}>{REMOVED_ACCOUNT}</SelectItem> : null}
-        </Picker>
+          options={[
+            ...ofKind.map((a) => ({
+              value: a.id,
+              label: accountLabel(a),
+              keywords: a.identity?.email != null ? [a.identity.email] : [],
+              description: a.identity?.email != null && a.identity.email !== accountLabel(a) ? a.identity.email : undefined,
+            })),
+            ...(account === undefined ? [{ value: card.accountId, label: REMOVED_ACCOUNT, disabled: true }] : []),
+          ]}
+        />
       </DetailRow>
       <DetailRow label="Machine" data-testid="drawer-meta-machine">
         <Icon name="computer" size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />

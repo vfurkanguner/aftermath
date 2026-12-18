@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Combobox } from "@/components/ui/combobox";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
 import { SectionGroup } from "@/components/ui/section";
-import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { addProject, useWorkspace } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { remoteHost } from "@/remote/remote-config";
@@ -105,23 +105,20 @@ export function NewBoardSheet() {
           <SectionGroup className="mt-2">
             <div className="flex min-h-11 items-center gap-3 py-1.5 pr-2 pl-3.5 text-ui-base">
               <span className="flex-1">{COPY.project}</span>
-              <Select value={projectId ?? undefined} onValueChange={(v) => void pickProject(v)}>
-                <SelectTrigger data-testid="new-board-project" size="sm" className="max-w-60 rounded-lg">
-                  <Icon name="folder" size="sm" />
-                  <SelectValue placeholder={COPY.pickProject} />
-                </SelectTrigger>
-                <SelectContent>
-                  {projects.map((p) => (
-                    <SelectItem key={p.id} value={p.id} data-testid="new-board-project-option">
-                      {p.name}
-                    </SelectItem>
-                  ))}
-                  {projects.length === 0 ? null : <SelectSeparator />}
-                  <SelectItem value={ADD_PROJECT} data-testid="new-board-add-project">
-                    {COPY.addProject}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
+              <Combobox
+                data-testid="new-board-project"
+                aria-label={COPY.project}
+                size="sm"
+                className="max-w-60 rounded-lg"
+                icon="folder"
+                placeholder={COPY.pickProject}
+                searchPlaceholder="Search projects…"
+                emptyText="No projects"
+                value={projectId}
+                options={projects.map((p) => ({ value: p.id, label: p.name, icon: "folder" as const, testId: "new-board-project-option" }))}
+                onValueChange={(v) => void pickProject(v)}
+                actions={[{ id: "add", label: COPY.addProject, icon: "folderAdd", testId: "new-board-add-project", onSelect: () => void pickProject(ADD_PROJECT) }]}
+              />
             </div>
             <div className="flex min-h-11 items-center gap-3 py-1.5 pr-3.5 pl-3.5 text-ui-base">
               <span className="flex-1">{COPY.machine}</span>
