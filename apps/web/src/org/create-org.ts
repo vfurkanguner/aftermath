@@ -11,6 +11,7 @@ export const createOrganization = (plan: CreateOrgPlan): Workspace => {
   const org = addOrganization(plan.name, undefined, {
     address: plan.address,
     members: 1,
+    ...(plan.logo === undefined ? {} : { logo: plan.logo }),
     ...(plan.joinDomain === null ? {} : { joinDomain: plan.joinDomain }),
   });
   for (const board of plan.boards) moveBoardToWorkspace(board, org.id);

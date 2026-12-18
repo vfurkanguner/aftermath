@@ -44,9 +44,51 @@ export const SentTeamInvite = Schema.Struct({
 });
 export type SentTeamInvite = typeof SentTeamInvite.Type;
 
+/** UI v3 (P8c): the team's invite link, as its member managers see it. */
+export const INVITE_LINK_ROLES = ["member", "viewer"] as const;
+export const INVITE_LINK_DAYS = [1, 7, 30] as const;
+export const TeamInviteLink = Schema.Struct({
+  /** `https://<worker>/join/<token>`: whoever opens it while it lives can join. */
+  url: Schema.String,
+  role: TeamRole,
+  createdAt: Schema.Number,
+  /** Unix seconds. */
+  expiresAt: Schema.Number,
+  uses: Schema.Number,
+});
+export type TeamInviteLink = typeof TeamInviteLink.Type;
+
+/** What joining with a link gives, shown before joining (`consent`, as an invite's). */
+export const TeamInviteLinkPreview = Schema.Struct({
+  teamId: Schema.String,
+  name: Schema.String,
+  logo: Schema.optionalKey(Schema.String),
+  role: TeamRole,
+  expiresAt: Schema.Number,
+  /** Already a member: joining changes nothing. */
+  member: Schema.Boolean,
+  consent: Schema.Struct({ allows: Schema.Array(Schema.String), doesNotAllow: Schema.Array(Schema.String) }),
+});
+export type TeamInviteLinkPreview = typeof TeamInviteLinkPreview.Type;
+
+/** An invite link's token: `l-<id>.<mac>`. */
+export const INVITE_LINK_TOKEN_RE = /^l-[A-Za-z0-9_-]{8,64}\.[A-Za-z0-9_-]{16,64}$/;
+
+/** The token in a pasted invite link (its URL, or the token alone), or null. */
+export const inviteLinkToken = (text: string): string | null => {
+  const t = text.trim();
+  if (INVITE_LINK_TOKEN_RE.test(t)) return t;
+  const m = /^https?:\/\/[^/\s]+\/join\/([^/?#\s]+)\/?(?:[?#].*)?$/.exec(t);
+  return m !== null && INVITE_LINK_TOKEN_RE.test(m[1]!) ? m[1]! : null;
+};
+
 export const Team = Schema.Struct({
   teamId: Schema.String,
   name: Schema.String,
+  /** UI v3 (P8c): the organization's logo, a PNG, JPEG or WebP data URL (`org-logo.ts`). */
+  logo: Schema.optionalKey(Schema.String),
+  /** UI v3 (P8c): its live invite link; member managers only. */
+  inviteLink: Schema.optionalKey(TeamInviteLink),
   /** The caller's own role and permissions in it. */
   role: TeamRole,
   permissions: Schema.Array(Schema.String),
@@ -100,6 +142,10 @@ export const TEAM_ERROR_WORDS: Readonly<Record<string, string>> = {
   not_pending: "That invite was already answered or withdrawn.",
   forbidden: "You can't do that in this organization.",
   not_found: "It no longer exists.",
+  logo_invalid: "That image can't be the logo. Use a PNG, JPEG or WebP.",
+  logo_too_large: "A logo is at most 64 KB.",
+  link_expired: "This invite link expired or was turned off. Ask the organization for a new one.",
+  invite_links_not_set_up: "Invite links are not set up on this server.",
 };
 
 /**
@@ -134,4 +180,20 @@ export const TeamRpcs = RpcGroup.make(
     error: Schema.Union([TeamRequestFailed, DbError]),
   }),
   Rpc.make("RemoveTeamMember", { payload: { teamId: Schema.String, accountId: Schema.String }, error: Schema.Union([TeamRequestFailed, DbError]) }),
+  /** UI v3 (P8c): sets the logo (a data URL `org-logo.ts` accepts) or clears it (null). */
+  Rpc.make("SetTeamLogo", {
+    payload: { teamId: Schema.String, logo: Schema.NullOr(Schema.String) },
+    success: Schema.Struct({ logo: Schema.NullOr(Schema.String) }),
+    error: Schema.Union([TeamRequestFailed, DbError]),
+  }),
+  /** Makes the team's invite link (the last one stops working). */
+  Rpc.make("CreateTeamInviteLink", {
+    payload: { teamId: Schema.String, role: Schema.Literals(INVITE_LINK_ROLES), days: Schema.Literals(INVITE_LINK_DAYS) },
+    success: TeamInviteLink,
+    error: Schema.Union([TeamRequestFailed, DbError]),
+  }),
+  Rpc.make("RevokeTeamInviteLink", { payload: { teamId: Schema.String }, error: Schema.Union([TeamRequestFailed, DbError]) }),
+  /** What joining with a pasted link gives (`link`: its URL or token). */
+  Rpc.make("PreviewTeamInviteLink", { payload: { link: Schema.String }, success: TeamInviteLinkPreview, error: Schema.Union([TeamRequestFailed, DbError]) }),
+  Rpc.make("JoinTeamByLink", { payload: { link: Schema.String }, success: Schema.Struct({ teamId: Schema.String }), error: Schema.Union([TeamRequestFailed, DbError]) }),
 );

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { PluginItem, SkillItem } from "@aftermath/contracts";
 import { pluginLogoFor } from "@/components/brand-logo-map";
-import { filterPlugins, filterSkills, pluginTitle, skillSourceLabel } from "./skills-view";
+import { filterPlugins, filterSkills, pluginTitle, skillSourceLabel, skillUsesLabel } from "./skills-view";
 
 const skill = (name: string, scope: SkillItem["scope"], source: string, description = ""): SkillItem => ({
   name,
@@ -70,5 +70,14 @@ describe("plugins", () => {
   it("titles a plugin's name", () => {
     expect(pluginTitle("frontend-design")).toBe("Frontend design");
     expect(pluginTitle("github")).toBe("GitHub");
+  });
+});
+
+describe("skillUsesLabel", () => {
+  it("counts uses, says when there are none, and shows nothing without a count", () => {
+    expect(skillUsesLabel(34)).toBe("34 uses");
+    expect(skillUsesLabel(1)).toBe("1 use");
+    expect(skillUsesLabel(0)).toBe("Not used yet");
+    expect(skillUsesLabel(undefined)).toBeNull();
   });
 });

@@ -26,6 +26,7 @@ import {
   type OrgTool,
   toggleBoard,
 } from "./create-org-plan";
+import { OrgLogoPicker } from "./org-logo-picker";
 
 /*
  * Goal 5, card 5: Create an organization. Four steps
@@ -38,7 +39,7 @@ import {
 export const CREATE_ORG_COPY = {
   nameTitle: "Create an organization",
   nameIntro: "A shared home for boards, people and their agents. Chats and code stay on each machine",
-  logoHint: "The name's first letter is its logo",
+  logoHint: "The name's first letter is its logo until you upload one",
   name: "Name",
   namePlaceholder: "Acme",
   address: "Address",
@@ -118,11 +119,16 @@ export function CreateOrgDialog({ open, onOpenChange, ...props }: CreateOrgDialo
   );
 }
 
-/** The organization's letter tile: a neutral raised tile (UI v3 workspace tiles). */
-function OrgTile({ name, className }: { readonly name: string; readonly className: string }) {
+/** The organization's tile: its logo, else its letter on a neutral raised tile (UI v3 workspace tiles). */
+function OrgTile({ name, logo, className }: { readonly name: string; readonly logo?: string | undefined; readonly className: string }) {
   return (
-    <span aria-hidden="true" data-testid="create-org-tile" className={cn("flex shrink-0 items-center justify-center rounded-xl bg-surface-2 font-semibold text-text ring-1 ring-sidebar-line ring-inset", className)}>
-      {initialsOf(name.trim() === "" ? "?" : name).slice(0, 1)}
+    <span
+      aria-hidden="true"
+      data-testid="create-org-tile"
+      data-logo={logo === undefined ? undefined : "true"}
+      className={cn("flex shrink-0 items-center justify-center overflow-hidden rounded-xl bg-surface-2 font-semibold text-text ring-1 ring-sidebar-line ring-inset", className)}
+    >
+      {logo === undefined ? initialsOf(name.trim() === "" ? "?" : name).slice(0, 1) : <img src={logo} alt="" draggable={false} className="size-full object-cover" />}
     </span>
   );
 }
@@ -155,6 +161,7 @@ function CreateOrgSteps({
 }: Omit<CreateOrgDialogProps, "open" | "onOpenChange"> & { readonly close: () => void; readonly dismiss: RefObject<(() => void) | null> }) {
   const [step, setStep] = useState<Step>("name");
   const [name, setName] = useState("");
+  const [logo, setLogo] = useState<string | undefined>(undefined);
   const [typedAddress, setTypedAddress] = useState<string | null>(null);
   const domain = workEmailDomain(me?.email);
   const [joinByDomain, setJoinByDomain] = useState(domain !== null);
@@ -204,6 +211,7 @@ function CreateOrgSteps({
         name,
         address,
         joinDomain: joinByDomain ? domain : null,
+        ...(logo === undefined ? {} : { logo }),
         invites,
         boards: boards.filter((b) => !unpicked.includes(b.id)).map((b) => b.id),
       }),
@@ -238,7 +246,7 @@ function CreateOrgSteps({
       {step === "connect" ? header(CREATE_ORG_COPY.connectTitle, CREATE_ORG_COPY.connectIntro(shown)) : null}
       {step === "done" ? (
         <div className="flex shrink-0 flex-col items-center gap-3 px-6 pt-8 pb-2 text-center">
-          <OrgTile name={name} className="size-16 text-ui-display" />
+          <OrgTile name={name} logo={logo} className="size-16 text-ui-display" />
           <DialogTitle className="text-ui-headline font-bold">{CREATE_ORG_COPY.doneTitle(shown)}</DialogTitle>
           <DialogDescription data-testid="create-org-summary" className="max-w-100 text-ui-sm text-text-muted">
             {doneSummary(shown, invites.length, boards.length)}
@@ -250,8 +258,9 @@ function CreateOrgSteps({
         {step === "name" ? (
           <>
             <div className="flex items-center gap-3">
-              <OrgTile name={name} className="size-14 text-ui-tile" />
-              <span className="text-ui-sm text-text-muted">{CREATE_ORG_COPY.logoHint}</span>
+              <OrgTile name={name} logo={logo} className="size-14 text-ui-tile" />
+              <OrgLogoPicker testId="create-org-logo" logo={logo} onPicked={(next) => setLogo(next ?? undefined)} />
+              <span className="sr-only">{CREATE_ORG_COPY.logoHint}</span>
             </div>
             <Field size="sm" label={CREATE_ORG_COPY.name} error={touched ? problem?.name : undefined}>
               <Input

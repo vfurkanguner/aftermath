@@ -4,6 +4,7 @@ import { policyRoute } from "./cloud/policy.js";
 import { providerFromEnv } from "./cloud/setup.js";
 import { createBoard, listBoards } from "./cloud/boards.js";
 import { createTeam, joinRoute, listTeams, memberRoute, myInviteRoute, teamInviteRoute } from "./cloud/teams.js";
+import { inviteLinkRoute, joinPage, logoRoute, useLinkRoute } from "./cloud/team-extras.js";
 import { putLimit, usage } from "./cloud/usage.js";
 import type { Ctx } from "./context.js";
 import { deleteMac, listMacs, putMac, MAC_STALE_S } from "./directory.js";
@@ -55,6 +56,7 @@ const route = async (ctx: Ctx): Promise<Response> => {
   if (pathname === "/email/verify" && get) return emailConfirm(ctx);
   if (pathname === "/email/verify" && method === "POST") return emailVerify(ctx);
   if (pathname === DONE_PATH && get) return donePage(ctx);
+  if (pathname.startsWith("/join/")) return joinPage(ctx) ?? notFound();
   if (pathname === "/userinfo" && (get || method === "POST")) return userinfo(ctx);
 
   if ((pathname === "/token" || pathname === "/revoke" || pathname === "/host-token") && method === "POST") {
@@ -75,7 +77,7 @@ const route = async (ctx: Ctx): Promise<Response> => {
     if (pathname === "/cloud/teams" && method === "POST") return createTeam(ctx);
     if (pathname === "/cloud/boards" && get) return listBoards(ctx);
     if (pathname === "/cloud/boards" && method === "POST") return createBoard(ctx);
-    return (await hostRoute(ctx)) ?? (await policyRoute(ctx)) ?? (await memberRoute(ctx)) ?? (await joinRoute(ctx)) ?? (await teamInviteRoute(ctx)) ?? (await myInviteRoute(ctx)) ?? notFound();
+    return (await hostRoute(ctx)) ?? (await policyRoute(ctx)) ?? (await memberRoute(ctx)) ?? (await joinRoute(ctx)) ?? (await teamInviteRoute(ctx)) ?? (await myInviteRoute(ctx)) ?? (await logoRoute(ctx)) ?? (await inviteLinkRoute(ctx)) ?? (await useLinkRoute(ctx)) ?? notFound();
   }
 
   if (pathname.startsWith("/relay/")) return (await relayRoute(ctx)) ?? notFound();

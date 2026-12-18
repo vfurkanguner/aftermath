@@ -138,7 +138,11 @@ function WorkspacePickerTile({
             FOCUS,
           )}
         >
-          {workspaceLetter(workspace, personalName)}
+          {workspace.logo === undefined ? (
+            workspaceLetter(workspace, personalName)
+          ) : (
+            <img data-testid="rail-workspace-logo" src={workspace.logo} alt="" draggable={false} className="size-full rounded-lg object-cover" />
+          )}
           <span
             aria-hidden="true"
             data-testid="rail-workspace-bar"

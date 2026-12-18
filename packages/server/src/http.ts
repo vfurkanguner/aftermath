@@ -100,6 +100,7 @@ import { htmlRendersLayer } from "./frames/html-renders.js";
 import { mcpAppHandlersLayer } from "./handlers/mcp-apps.js";
 import { mcpServerHandlersLayer } from "./handlers/mcp-servers.js";
 import { makeSkillsHandlers } from "./handlers/skills.js";
+import { claudeCliFile } from "./accounts/account-cli.js";
 import { mcpAppsLayer } from "./mcp-apps/service.js";
 import { makeMcpSecretStore } from "./mcp-servers/secrets.js";
 import { mcpServersLayer, McpServersService } from "./mcp-servers/service.js";
@@ -1283,7 +1284,16 @@ export const startServer = (
       mcpAppHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpApps))),
       mcpServerHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpServers))),
       // Skills and Plugins (UI v2): what the CLI loads from ~/.claude and the projects' .claude/skills.
-      makeSkillsHandlers().pipe(Layer.provide(Layer.succeedContext(db))),
+      makeSkillsHandlers({
+        claudeCli: () =>
+          claudeCliFile({
+            profile: opts.profile,
+            scriptedAgentDir: opts.scriptedAgentDir,
+            diagnostics: opts.diagnostics,
+            testClaudeApi: opts.testClaudeApi,
+            testAccountCli: opts.testAccountCli,
+          }),
+      }).pipe(Layer.provide(Layer.succeedContext(db))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(kanban))),
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
       // The status bar's Resources: process sampling and attribution (2026-12-15).

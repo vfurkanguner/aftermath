@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { type PluginItem, type PluginsList, pluginPartLabels } from "@aftermath/contracts";
+import { type PluginItem, type PluginsList, pluginPartLabels, pluginRepoSourceProblem } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Field } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { Icon } from "@/components/ui/icon";
 import { PageBody, PageHeader } from "@/components/ui/page";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
@@ -15,7 +18,9 @@ import { SearchBox, rpcErrorText } from "./shared";
  * Plugins (UI v3, design `PluginsSlack`): the plugins the agent's CLI has installed,
  * each with what it adds and a switch (`enabledPlugins` in `~/.claude/settings.json`, as `/plugin`
  * does), and the ones its marketplaces offer (Discover). Installing runs in a chat: Install copies
- * the `/plugin install` command for one. The page head holds the Installed / Discover switch.
+ * the `/plugin install` command for one. The page head holds the Installed / Discover switch and
+ * "Add from a repo" (P8c), which adds a marketplace from a GitHub repo or git URL through the CLI
+ * (`AddPluginRepo`); its plugins then show under Discover.
  */
 
 type View = "installed" | "discover";
@@ -26,6 +31,9 @@ export function PluginsPanel() {
   const [view, setView] = useState<View>("installed");
   const [query, setQuery] = useState("");
   const [copied, setCopied] = useState<string | null>(null);
+  const [addingRepo, setAddingRepo] = useState(false);
+  /** What the last "Add from a repo" added, shown over the list. */
+  const [added, setAdded] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const r = await call((c) => c.ListPlugins({}));
@@ -74,12 +82,21 @@ export function PluginsPanel() {
             Discover
           </SegmentedControlItem>
         </SegmentedControl>
+        <Button data-testid="plugins-add-repo" variant="outline" size="row" className="px-3 font-semibold has-[>svg]:px-3" onClick={() => setAddingRepo(true)}>
+          <Icon name="add" size="auto" className="size-3" />
+          Add from a repo
+        </Button>
       </PageHeader>
 
       <PageBody className="max-w-220">
         {error !== null ? (
           <p data-testid="plugins-error" role="alert" className="text-ui-sm text-status-danger">
             {error}
+          </p>
+        ) : null}
+        {added !== null ? (
+          <p data-testid="plugins-added" role="status" className="text-ui-sm text-s3-muted">
+            {added}
           </p>
         ) : null}
         {copied !== null ? (
@@ -136,7 +153,103 @@ export function PluginsPanel() {
           </>
         )}
       </PageBody>
+      <AddRepoDialog
+        open={addingRepo}
+        onOpenChange={setAddingRepo}
+        onAdded={(marketplaces, plugins) => {
+          setAdded(
+            marketplaces.length === 0
+              ? "Claude Code already knows that repository. Its plugins are under Discover."
+              : `Added ${marketplaces.join(", ")}: ${plugins} ${plugins === 1 ? "plugin" : "plugins"} under Discover.`,
+          );
+          setView("discover");
+          void load();
+        }}
+      />
     </div>
+  );
+}
+
+/** "Add from a repo": a GitHub owner/repo or git URL, added as a marketplace by the CLI. */
+function AddRepoDialog({
+  open,
+  onOpenChange,
+  onAdded,
+}: {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly onAdded: (marketplaces: ReadonlyArray<string>, plugins: number) => void;
+}) {
+  const [source, setSource] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    setSource("");
+    setError(null);
+  }, [open]);
+  const submit = async () => {
+    const problem = pluginRepoSourceProblem(source);
+    if (problem !== null) {
+      setError(problem);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const r = await call((c) => c.AddPluginRepo({ source: source.trim() }));
+    setBusy(false);
+    if (!r.ok) {
+      setError(rpcErrorText(r.error));
+      return;
+    }
+    onAdded(r.value.marketplaces, r.value.plugins.length);
+    onOpenChange(false);
+  };
+  return (
+    <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
+      <DialogContent data-testid="plugins-add-repo-dialog" className="sm:max-w-120">
+        <DialogHeader>
+          <DialogTitle className="text-ui-headline font-bold">Add from a repo</DialogTitle>
+          <DialogDescription className="text-ui-sm text-s3-muted">
+            Claude Code adds the repository's plugin marketplace, as /plugin marketplace add does. Its plugins show under Discover.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submit();
+          }}
+        >
+          <Field size="sm" label="Repository" hint="owner/repo, an https:// git URL, or git@host:path">
+            <Input
+              data-testid="plugins-add-repo-source"
+              value={source}
+              autoFocus
+              spellCheck={false}
+              placeholder="acme/claude-plugins"
+              className="font-mono"
+              disabled={busy}
+              onChange={(e) => setSource(e.target.value)}
+            />
+          </Field>
+          {error !== null ? (
+            <p data-testid="plugins-add-repo-error" role="alert" className="text-ui-sm text-status-danger">
+              {error}
+            </p>
+          ) : null}
+          <DialogFooter>
+            <Button type="button" variant="outline" size="row" className="px-3 font-semibold" disabled={busy} onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button data-testid="plugins-add-repo-submit" type="submit" variant="primary" size="row" className="px-3 font-semibold" disabled={busy}>
+              {busy ? <Spinner className="size-3" /> : null}
+              {busy ? "Adding…" : "Add"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 

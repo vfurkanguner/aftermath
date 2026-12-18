@@ -296,7 +296,7 @@ export function PlanLeft({
   visible,
   accountNames,
   accountKinds,
-  modelsByAgent,
+  modelsByAccount,
 }: {
   limits: ReadonlyArray<RateLimitStatus>;
   extras: ReadonlyArray<ExtraUsage>;
@@ -307,8 +307,8 @@ export function PlanLeft({
   accountNames: ReadonlyMap<string, string>;
   /** Account id to its provider (removed accounts included). */
   accountKinds: ReadonlyMap<string, AccountKind>;
-  /** Provider (agent) to the labels of the models its turns used. */
-  modelsByAgent: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** Account id to the labels of the models its own turns used (P8c: account × model). */
+  modelsByAccount: ReadonlyMap<string, ReadonlyArray<string>>;
 }) {
   const now = useMinuteNow(visible);
   const accounts = useAccounts();
@@ -340,7 +340,7 @@ export function PlanLeft({
             now={now}
             current={v.accountId === selectedId}
             kind={kindOf(v.accountId)}
-            models={modelsByAgent.get(kindOf(v.accountId)) ?? []}
+            models={modelsByAccount.get(v.accountId) ?? []}
           />
         ))
       )}

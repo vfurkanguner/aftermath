@@ -1,3 +1,4 @@
+import { parseOrgLogoDataUrl } from "@aftermath/contracts";
 import { useCallback, useSyncExternalStore } from "react";
 
 /*
@@ -26,6 +27,11 @@ export interface Workspace {
   readonly address?: string;
   /** "Join by email domain": anyone signing in with an address at this domain joins as a Member. */
   readonly joinDomain?: string;
+  /**
+   * P8c: the organization's logo, a PNG, JPEG or WebP data URL of at most 64 KB (`org-logo.ts`):
+   * picked in Create an organization, or the cloud organization's own (Settings › Organization).
+   */
+  readonly logo?: string;
 }
 
 /** What "Create an organization" adds besides the name. */
@@ -33,6 +39,7 @@ export interface OrganizationDetails {
   readonly address?: string;
   readonly joinDomain?: string;
   readonly members?: number;
+  readonly logo?: string;
 }
 
 export const PERSONAL_WORKSPACE: Workspace = { id: "personal", name: "Personal", organization: false };
@@ -110,14 +117,17 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const nonEmpty = (v: unknown): string | undefined => (typeof v === "string" && v.trim() !== "" ? v.trim() : undefined);
 
 /** An organization's optional details, each kept only when well formed (absent keys stay absent). */
-const detailsOf = (o: { readonly members?: unknown; readonly address?: unknown; readonly joinDomain?: unknown }): OrganizationDetails => {
+const detailsOf = (o: { readonly members?: unknown; readonly address?: unknown; readonly joinDomain?: unknown; readonly logo?: unknown }): OrganizationDetails => {
   const members = typeof o.members === "number" && Number.isInteger(o.members) && o.members > 0 ? o.members : undefined;
   const address = nonEmpty(o.address);
   const joinDomain = nonEmpty(o.joinDomain);
+  // Only a logo the app itself would store (a checked raster data URL): never an arbitrary URL.
+  const logo = typeof o.logo === "string" && parseOrgLogoDataUrl(o.logo) !== null ? o.logo : undefined;
   return {
     ...(members === undefined ? {} : { members }),
     ...(address === undefined ? {} : { address }),
     ...(joinDomain === undefined ? {} : { joinDomain }),
+    ...(logo === undefined ? {} : { logo }),
   };
 };
 
@@ -191,6 +201,16 @@ export const addOrganization = (name: string, id: string = crypto.randomUUID(), 
   const org: Workspace = { id, name: trimmed, organization: true, ...detailsOf(details) };
   write({ ...state, organizations: [...state.organizations, org] });
   return org;
+};
+
+/** Sets (or, with null, clears) an organization's logo; an invalid logo or unknown id is ignored. */
+export const setOrganizationLogo = (id: string, logo: string | null): void => {
+  if (logo !== null && parseOrgLogoDataUrl(logo) === null) return;
+  const org = state.organizations.find((o) => o.id === id);
+  if (org === undefined || (org.logo ?? null) === logo) return;
+  const { logo: _old, ...rest } = org;
+  const next: Workspace = logo === null ? rest : { ...rest, logo };
+  write({ ...state, organizations: state.organizations.map((o) => (o.id === id ? next : o)) });
 };
 
 /** Moves a board into a workspace (sharing it into an organization, or back to Personal). */

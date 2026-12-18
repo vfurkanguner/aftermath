@@ -148,7 +148,7 @@ describe("Create org", () => {
 
   const rows: [string, string, string][] = [
     ["done title 18 px", '<DialogTitle className="text-ui-headline font-bold">', '<DialogTitle className="text-ui-lg font-semibold">'],
-    ["done logo letter 26 px", '<OrgTile name={name} className="size-16 text-ui-display" />', '<OrgTile name={name} className="size-16 text-ui-title" />'],
+    ["done logo letter 26 px", '<OrgTile name={name} logo={logo} className="size-16 text-ui-display" />', '<OrgTile name={name} logo={logo} className="size-16 text-ui-title" />'],
     ["Add button 34 px, 12 px, r 8", 'data-testid="create-org-invite-add" disabled={draft.trim() === ""} onClick={add} className="h-8.5 rounded-md px-3.5 text-ui-sm"', 'className="h-8 px-3.5 text-ui-sm"'],
     ["invite input 34 px", 'className="h-8.5 min-w-0 flex-1 rounded-lg px-2.5 text-ui-base"', 'className="min-w-0 flex-1"'],
     ["people avatars 28 px", '<Avatar name={i.email} size="row" />', '<Avatar name={i.email} size="md" />'],

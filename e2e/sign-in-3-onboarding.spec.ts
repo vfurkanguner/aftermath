@@ -498,6 +498,14 @@ test("onboarding-sign-in-fake-worker", async () => {
   await expect(page.getByTestId("sign-in-apple")).toHaveText("Continue with Apple");
   await expect(page.getByTestId("sign-in-google")).toHaveText("Continue with Google");
   await expect(page.getByTestId("sign-in-email")).toHaveText("Continue with email");
+  // P8c: Terms, Privacy and Help under the sign-in screens, getaftermath.co pages opened in the browser.
+  const legal = page.getByTestId("onboarding-legal").getByTestId("onboarding-legal-link");
+  await expect(legal).toHaveText(["Terms", "Privacy", "Help"]);
+  expect(await legal.evaluateAll((links) => links.map((l) => [(l as HTMLAnchorElement).href, (l as HTMLAnchorElement).target]))).toEqual([
+    ["https://getaftermath.co/terms", "_blank"],
+    ["https://getaftermath.co/privacy", "_blank"],
+    ["https://getaftermath.co/help", "_blank"],
+  ]);
   await shot(page, "sign-in-step");
 
   // Email: the address (checked here first), then "Check your email" for it; back out again.

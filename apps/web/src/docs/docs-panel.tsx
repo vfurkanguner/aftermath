@@ -1,4 +1,4 @@
-import type { EditorFile } from "@aftermath/contracts";
+import { BOARD_COLUMN_LABELS, type BoardColumn, type DocInfo, type EditorFile } from "@aftermath/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -9,7 +9,9 @@ import { call } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { RichMarkdown } from "@/markdown/rich-markdown";
-import { type DocNode, buildDocTree, readMinutes, searchPages, splitTitle, titleFromName, trailTo } from "./docs-tree";
+import { longAgo } from "@/shell/sidebar-details";
+import { openCardTarget } from "@/spotlight/openers";
+import { type DocNode, buildDocTree, docMetaParts, readMinutes, searchPages, splitTitle, titleFromName, trailTo } from "./docs-tree";
 
 /*
  * Docs (UI v3 `DocsSlack`, spec Goal 7, card 5): every project's Markdown
@@ -107,6 +109,8 @@ export function DocsPanel() {
   const [editing, setEditing] = useState<{ readonly text: string; readonly error: string | null; readonly saving: boolean } | null>(null);
   /** The page just made with +: it opens to edit once read. */
   const editOnRead = useRef<string | null>(null);
+  /** P8c: the chosen page's last editor and linked cards; null until read (or when the read failed). */
+  const [info, setInfo] = useState<DocInfo | null>(null);
 
   const loadProject = useCallback(async (id: string, name: string): Promise<ReadonlyArray<DocNode> | null> => {
     const r = await call((c) => c.EditorListFiles({ projectId: id, target: PROJECT_TARGET }));
@@ -153,10 +157,22 @@ export function DocsPanel() {
     editOnRead.current = null;
   }, []);
 
+  /** Bumped per info read, as `readSeq`. */
+  const infoSeq = useRef(0);
+  const readInfo = useCallback(async (s: Selected) => {
+    const seq = ++infoSeq.current;
+    setInfo(null);
+    const r = await call((c) => c.EditorDocInfo({ projectId: s.projectId, target: PROJECT_TARGET, path: s.path }));
+    if (seq === infoSeq.current && r.ok) setInfo(r.value);
+  }, []);
+
   useEffect(() => {
     setEditing(null);
-    if (selected !== null) void readPage(selected);
-  }, [selected, readPage]);
+    if (selected !== null) {
+      void readPage(selected);
+      void readInfo(selected);
+    }
+  }, [selected, readPage, readInfo]);
 
   const select = (projectId: string, path: string): void => {
     if (selected?.projectId === projectId && selected.path === path) return;
@@ -200,6 +216,7 @@ export function DocsPanel() {
     }
     setPage({ state: "ready", content: text, etag: r.value.etag });
     setEditing(null);
+    void readInfo(selected);
   };
 
   const toggle = (key: string): void =>
@@ -320,7 +337,15 @@ export function DocsPanel() {
                 </div>
               )}
             </div>
-            <PageBody page={page} path={selected.path} fallbackTitle={fallbackTitle} editing={editing} onEdit={(text) => editing !== null && setEditing({ ...editing, text })} />
+            <PageBody
+              page={page}
+              path={selected.path}
+              fallbackTitle={fallbackTitle}
+              info={info}
+              onOpenCard={(cardId) => openCardTarget(cardId, selected.projectId)}
+              editing={editing}
+              onEdit={(text) => editing !== null && setEditing({ ...editing, text })}
+            />
           </div>
         )}
       </article>
@@ -332,12 +357,16 @@ function PageBody({
   page,
   path,
   fallbackTitle,
+  info,
+  onOpenCard,
   editing,
   onEdit,
 }: {
   readonly page: Page;
   readonly path: string;
   readonly fallbackTitle: string;
+  readonly info: DocInfo | null;
+  readonly onOpenCard: (cardId: string) => void;
   readonly editing: { readonly text: string; readonly error: string | null } | null;
   readonly onEdit: (text: string) => void;
 }) {
@@ -378,10 +407,40 @@ function PageBody({
         <span className="truncate font-mono">{path}</span>
         <span aria-hidden="true">·</span>
         <span className="shrink-0">{readMinutes(body)} min read</span>
+        {info === null
+          ? null
+          : docMetaParts(info, (iso) => longAgo(iso, Date.now())).map((part) => (
+              <span key={part} data-testid="docs-meta" className="contents">
+                <span aria-hidden="true">·</span>
+                <span className="shrink-0">{part}</span>
+              </span>
+            ))}
       </div>
       <div data-testid="docs-body" className="text-ui-reading">
         <RichMarkdown text={body} scopeId={`doc-${path}`} streaming={false} variant="card" />
       </div>
+      {info === null || info.linkedCards.length === 0 ? null : (
+        <section data-testid="docs-linked-cards" aria-label="Linked cards" className="flex flex-col gap-2 pt-2">
+          <h3 className="text-ui-base font-bold text-text">Linked cards</h3>
+          <div className="flex flex-col overflow-hidden rounded-panel bg-surface ring-1 ring-sidebar-line ring-inset">
+            {info.linkedCards.map((card) => (
+              <button
+                key={card.cardId}
+                type="button"
+                data-testid="docs-linked-card"
+                data-card-id={card.cardId}
+                onClick={() => onOpenCard(card.cardId)}
+                className="flex h-10 items-center gap-2.5 border-b border-sidebar-line px-3.5 text-left text-ui-base text-text outline-none last:border-b-0 hover:bg-s3-fill focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <Icon name="board" size="sm" aria-hidden="true" className="shrink-0 text-s3-muted" />
+                <span className="shrink-0 font-mono text-ui-sm text-s3-muted">{card.key}</span>
+                <span className="min-w-0 flex-1 truncate">{card.title}</span>
+                <span className="shrink-0 text-ui-sm text-s3-muted">{BOARD_COLUMN_LABELS[card.column as BoardColumn] ?? card.column}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
     </>
   );
 }

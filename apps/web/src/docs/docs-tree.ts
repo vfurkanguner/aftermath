@@ -114,3 +114,25 @@ export const readMinutes = (text: string): number => {
   const words = text.split(/\s+/).filter((w) => w !== "").length;
   return Math.max(1, Math.round(words / 220));
 };
+
+/**
+ * P8c: the words after a page's read time, from `EditorDocInfo`: "Edited by Claude · 2 h ago",
+ * "Edited here · 5 min ago" (changes not committed yet), then "Linked to 3 cards". Empty parts are
+ * left out; `ago` turns an ISO time into words ("2 h ago").
+ */
+export const docMetaParts = (
+  info: {
+    readonly editedBy: { readonly name: string | null; readonly at: number; readonly uncommitted: boolean } | null;
+    readonly linkedCards: ReadonlyArray<unknown>;
+  },
+  ago: (iso: string) => string,
+): string[] => {
+  const parts: string[] = [];
+  if (info.editedBy !== null) {
+    const who = info.editedBy.uncommitted || info.editedBy.name === null ? "Edited here" : `Edited by ${info.editedBy.name}`;
+    parts.push(`${who} · ${ago(new Date(info.editedBy.at).toISOString())}`);
+  }
+  const n = info.linkedCards.length;
+  if (n > 0) parts.push(`Linked to ${n} ${n === 1 ? "card" : "cards"}`);
+  return parts;
+};

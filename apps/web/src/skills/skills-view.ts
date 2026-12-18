@@ -41,3 +41,7 @@ export const pluginTitle = (name: string): string => {
   const words = name.replace(/[-_]+/g, " ").trim();
   return words === "" ? name : words.charAt(0).toUpperCase() + words.slice(1);
 };
+
+/** A skill's use count beside its More button (P8c): "34 uses", "1 use", "Not used yet"; null when the server sent none. */
+export const skillUsesLabel = (uses: number | undefined): string | null =>
+  uses === undefined ? null : uses === 0 ? "Not used yet" : `${uses} ${uses === 1 ? "use" : "uses"}`;
