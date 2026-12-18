@@ -466,6 +466,15 @@ import {
   suiteHarnessFailure,
   syncWorktreeModules,
 } from "./worktree-modules.js";
+import {
+  copyWorktreeFiles,
+  parseWorktreeFiles,
+  SERVICE_RECHECK_MS,
+  servicesDown,
+  servicesDownReason,
+  SERVICES_UP_LINE,
+  servicesHeldLine,
+} from "./worktree-env.js";
 import { runWorktreeSetup, worktreeSetupHarnessFailure } from "./worktree-setup.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
 import { autoQuarantineJson, flakyFixTests, mainQuarantineWrite, withoutFixedBy } from "./flaky-quarantine.js";
@@ -998,6 +1007,12 @@ export interface LiveRun {
    * skip it until then; null: no wait.
    */
   notBeforeMs: number | null;
+  /**
+   * AFT-596: a Test run held before its start because a service its tests need does not answer
+   * (`servicesDownReason`); it waits until `notBeforeMs`, then checks again. Undefined: not held.
+   * In memory only (a restart checks again at the next start).
+   */
+  serviceDown?: string;
   /** C1 §5: when a restart-resume made this run (`card_runs.resumed_at`); null for every other run. */
   readonly resumedAtMs: number | null;
   /** C1 §5: a retry's failed run: its class and when it failed (`onPower` reads them); null otherwise. */
@@ -1178,6 +1193,8 @@ export interface KanbanEngineShape {
   readonly waitingForOf: (cardId: string) => BoardCard["waitingFor"];
   /** C1 §2/§3: when the card's queued retry, or its account's rate limit, lets it start (ISO); else null. */
   readonly retryAtOf: (cardId: string) => string | null;
+  /** AFT-596: why the card's queued Test run is held (a service its tests need is down), or null. */
+  readonly serviceDownOf: (cardId: string) => string | null;
   /**
    * Harness 2026-12-15: while its project's main is red, the card's e2e run waiting for a test slot:
    * `first` (the red card's own Test run or `board_run_e2e`), `held` (another card's Test run, held
@@ -2947,6 +2964,38 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         ).pipe(Effect.as(true)),
         ),
       ).pipe(Effect.tap((ended) => (ended ? changed(run.projectId) : Effect.void)));
+
+    /**
+     * AFT-596: a starting Test run whose services do not answer goes back to waiting (its test
+     * slot given back, no round, no failure) until `SERVICE_RECHECK_MS` from now, then starts
+     * again, which checks again. The card says which service is down (`waitingFor: "service"`), and
+     * its activity says so once per hold.
+     */
+    const holdForServices = (run: LiveRun, reason: string) =>
+      Effect.gen(function* () {
+        const held = yield* withProject(
+          run.projectId,
+          Effect.gen(function* () {
+            if (!stillStarting(run)) return false;
+            run.phase = "queued";
+            run.notBeforeMs = Date.now() + SERVICE_RECHECK_MS;
+            releaseTest(run);
+            yield* logRun(run.id, "queued:service");
+            return true;
+          }),
+        );
+        if (!held) return;
+        const first = run.serviceDown !== reason;
+        run.serviceDown = reason;
+        if (first) yield* CardActivity.add(run.cardId, servicesHeldLine(reason)).pipe(withDb, Effect.ignore);
+        yield* changed(run.projectId);
+        yield* Effect.sleep(Duration.millis(SERVICE_RECHECK_MS + TIMER_MARGIN_MS)).pipe(
+          Effect.andThen(changed(run.projectId)),
+          Effect.andThen(promote),
+          Effect.forkIn(scope),
+        );
+        yield* promote;
+      });
 
     /**
      * 2026-12-10: a run whose worktree's `node_modules` could not be brought in step with main's
@@ -4931,15 +4980,24 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             return;
           }
           if (!stillStarting(run)) return;
+          const env = yield* readTestSettings(run.projectId).pipe(
+            withDb,
+            Effect.map((s) => ({ setup: s.worktreeSetup, files: s.worktreeFiles, services: s.services })),
+            Effect.catch(() => Effect.succeed({ setup: "", files: "", services: "" })),
+          );
+          // AFT-596: the gitignored files the project declared, copied from its checkout into the
+          // worktree when it lacks them (never overwritten), before the setup that may read them.
+          const files = parseWorktreeFiles(env.files);
+          if (files.length > 0) {
+            const copied = yield* copyWorktreeFiles({ root: project.value.path, tree: worktree.path, files });
+            if (copied.copied.length > 0) yield* logRun(run.id, `worktree-files:${copied.copied.length}`);
+            if (!stillStarting(run)) return;
+          }
           // AFT-564: the project's worktree setup command, once, in a tree still at its base (an
           // implement, fix or test run; a review reviews what the worktree has). A failure stops the
           // run as a harness error with the command's output: never a turn on a half-built tree.
           if (run.kind !== "review") {
-            const command = (yield* readTestSettings(run.projectId).pipe(
-              withDb,
-              Effect.map((s) => s.worktreeSetup),
-              Effect.catch(() => Effect.succeed("")),
-            )).trim();
+            const command = env.setup.trim();
             if (command !== "") {
               const setup = yield* runWorktreeSetup({ worktree: worktree.path, command, baseSha: worktree.baseSha });
               yield* logRun(run.id, `worktree-setup:${setup.kind}`);
@@ -4994,6 +5052,24 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           anchor = reviewAnchorOf(last, isFollowUpCard(card.value));
         }
         if (run.kind === "test") {
+          // AFT-596: the services the project's tests need, before any turn or suite: one that does
+          // not answer holds the run (an environment problem, never a test failure); it checks
+          // again every `SERVICE_RECHECK_MS` and goes on once every service answers.
+          const servicesText = yield* readTestSettings(run.projectId).pipe(
+            withDb,
+            Effect.map((s) => s.services),
+            Effect.catch(() => Effect.succeed("")),
+          );
+          const down = yield* servicesDown(servicesText);
+          if (down.length > 0) {
+            yield* holdForServices(run, servicesDownReason(down));
+            return;
+          }
+          if (run.serviceDown !== undefined) {
+            delete run.serviceDown;
+            yield* CardActivity.add(run.cardId, SERVICES_UP_LINE).pipe(withDb, Effect.ignore);
+          }
+          if (!stillStarting(run)) return;
           // No e2e setup: `test-error` with the set-up copy, before any agent turn is spent.
           const setup = yield* testSetup(run, worktree.path, worktree.baseSha);
           // Review finding 1: a project that starts its app at one App URL tests one card at a
@@ -9131,6 +9207,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const run = liveRunOf(cardId);
         if (run !== undefined && run.kind === "test" && run.phase === "suite" && wholeSuite.waiting(run)) return "whole-suite";
         if (run === undefined || run.phase !== "queued") return null;
+        if (run.serviceDown !== undefined) return "service";
         if (retryWaiting(run.notBeforeMs, Date.now())) return "retry";
         if (run.kind === "test") {
           return testWaitingFor({
@@ -9143,6 +9220,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         // AFT-527: a queued agent run always says what holds it ("dispatcher": nothing does).
         return queuedWhy(run);
+      },
+      serviceDownOf: (cardId) => {
+        const run = liveRunOf(cardId);
+        return run !== undefined && run.phase === "queued" ? (run.serviceDown ?? null) : null;
       },
       retryAtOf: (cardId) => {
         const run = liveRunOf(cardId);
