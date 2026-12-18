@@ -29,7 +29,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { seedDemoWorkspace, type DemoSeed } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { rawRpc } from "./helpers/observe";
-import { FRAME_GAP, FRAME_RADIUS, measureWindowFrame, STATUS_ROW_HEIGHT, TOP_ROW_HEIGHT } from "./helpers/window-frame";
+import { expectWindowFrame, measureWindowFrame } from "./helpers/window-frame";
 import {
   closeApp,
   createThread,
@@ -364,9 +364,9 @@ test("ui10-sidebar-spacing-ui-v2", async () => {
     const panel = page.getByTestId("sidebar-panel");
     const style = (l: Locator, prop: "borderTopLeftRadius" | "columnGap") => l.evaluate((el, p) => getComputedStyle(el)[p], prop);
     const box = async (l: Locator) => (await l.boundingBox())!;
-    // Top chrome: the strip above the rail's tiles, and above the panel's inset card.
-    expect(await rail.evaluate((el) => Math.round(el.firstElementChild!.getBoundingClientRect().height))).toBe(TOP_ROW_HEIGHT);
-    expect(await panel.evaluate((el) => Math.round(el.getBoundingClientRect().top - el.parentElement!.getBoundingClientRect().top))).toBe(TOP_ROW_HEIGHT);
+    // UI v3: no top chrome in the sidebar (the window's top bar holds the lights): the panel starts at the rounded panel's top.
+    expect(await panel.evaluate((el) => Math.round(el.getBoundingClientRect().top - el.closest('[data-testid="shell-panel"]')!.getBoundingClientRect().top))).toBe(0);
+    await expect(rail).toBeVisible();
     // The Board card: 56 px, 12 px corners, 10 px between the fan and the words (in its main part).
     const board = page.getByTestId("sidebar-board");
     expect(Math.round((await box(board)).height)).toBe(56);
@@ -392,7 +392,7 @@ test("ui10-sidebar-spacing-ui-v2", async () => {
     await expect(badge).toHaveText("1", { timeout: UI_MS });
     expect(Math.round((await box(badge)).height)).toBe(15);
     await screenshot(page, "ui10-sidebar-spacing-ui-v2", "sidebar");
-    evidence("ui10-sidebar-spacing-ui-v2", { chrome: TOP_ROW_HEIGHT, boardRadius: 12, rowRadius: 8, listTop: 20, footerRadius: 9, avatar: 26, badge: 15 });
+    evidence("ui10-sidebar-spacing-ui-v2", { chrome: 0, boardRadius: 12, rowRadius: 8, listTop: 20, footerRadius: 9, avatar: 26, badge: 15 });
   } finally {
     await stop(page, running);
     await stop(page, waiting);
@@ -436,29 +436,9 @@ test("ui10-sidebar-themes", async () => {
           return inner.scrollWidth - inner.clientWidth;
         });
         expect(overflow, `${theme.id} at ${size.name}`).toBeLessThanOrEqual(1);
-        // The window frame: on the chrome, the sidebar is one card (rail and panel merged, one
-        // --sidebar fill, no inner box), 22 px corners, a ring, 8 px in from the left and top and
-        // 8 px above the status bar's 30 px row; the content card 8 px to its right.
-        const f = await measureWindowFrame(page);
-        const at = `${theme.id} at ${size.name}`;
-        expect(f.frameBg, `${at}: the chrome`).toBe(f.chrome);
-        expect(
-          { radius: f.sidebar.radius, bg: f.sidebar.bg, ring: f.sidebar.ring, left: f.sidebar.left, top: f.sidebar.top, bottomGap: f.sidebar.bottomGap },
-          `${at}: the sidebar card`,
-        ).toEqual({ radius: FRAME_RADIUS, bg: f.sidebar.sidebarToken, ring: true, left: FRAME_GAP, top: FRAME_GAP, bottomGap: FRAME_GAP });
-        expect(
-          { railBg: f.sidebar.railBg, panelBg: f.sidebar.panelBg, panelRadius: f.sidebar.panelRadius, panelShadow: f.sidebar.panelShadow },
-          `${at}: rail and panel merged`,
-        ).toEqual({ railBg: "rgba(0, 0, 0, 0)", panelBg: "rgba(0, 0, 0, 0)", panelRadius: "0px", panelShadow: "none" });
-        expect(f.statusRow, `${at}: the status bar's row`).toEqual({ height: STATUS_ROW_HEIGHT, bottom: 0 });
-        if (f.content !== null) {
-          expect(
-            { radius: f.content.radius, shadow: f.content.shadow, gap: f.content.gapFromSidebar, bottomGap: f.content.bottomGap },
-            `${at}: the content card`,
-          ).toEqual({ radius: FRAME_RADIUS, shadow: true, gap: FRAME_GAP, bottomGap: FRAME_GAP });
-          // 8 px from the window's right edge, when no side panel stands beside it.
-          if (!f.content.sidePanelOpen) expect(f.content.right, `${at}: the content card's right inset`).toBe(FRAME_GAP);
-        }
+        // The window frame (UI v3): the rail on the chrome, then one rounded panel holding the
+        // sidebar (its --sidebar fill, no inner box) and the content; the status bar under it.
+        expectWindowFrame(await measureWindowFrame(page), `${theme.id} at ${size.name}`);
         await screenshot(page, "ui10-sidebar-themes", `${theme.id}--${view}--${size.name}`);
         }
       }

@@ -1,12 +1,13 @@
 // Status bar (Goal 1 item 6).
 // On the real built app with the demo workspace.
-//  - status-bar-layout: 30 px, the full window width at its bottom, under the rail, the sidebar
-//    and the content. "Used" shows the same 5-hour share as the sidebar's 5-hour bar; refresh,
+//  - status-bar-layout: 32 px on the chrome under the rounded panel, aligned to its edges (UI v3
+//    StatusBarSlack: from the rail's right edge to 8 px from the window's, 2 px above its foot),
+//    in Inter. "Used" shows the same 5-hour share as the sidebar's 5-hour bar; refresh,
 //    keep awake, shortcuts, terminals, MCP servers and machines are there with their counts; no
 //    update chip without a newer release. Each item names itself in a tooltip.
 //  - status-bar-actions: shortcuts opens the Spotlight's commands; keep awake opens Settings ›
 //    General's Power row; MCP servers opens Settings › MCP servers; machines opens Settings ›
-//    Machines; Used opens Usage.
+//    Machines; Used opens the usage popover (each account's meters), whose "Open usage" opens Usage.
 //  - status-bar-themes: the bar in every theme, in the theme's muted text colour.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent.
@@ -56,15 +57,19 @@ test("status-bar-layout", async () => {
   const bar = page.getByTestId("status-bar");
   const box = (await bar.boundingBox())!;
   const win = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
-  expect(box.height).toBe(30);
-  expect(box.x).toBe(0);
-  expect(box.width).toBe(win.w);
-  expect(Math.round(box.y + box.height)).toBe(win.h);
+  const panel = (await page.getByTestId("shell-panel").boundingBox())!;
+  expect(box.height).toBe(32);
+  // Aligned to the panel's edges, on the chrome under it.
+  expect(Math.round(box.x)).toBe(Math.round(panel.x));
+  expect(Math.round(box.x + box.width)).toBe(Math.round(panel.x + panel.width));
+  expect(Math.round(win.h - (box.y + box.height))).toBe(2);
   // Under the rail, the sidebar and the content (they end where it starts).
-  for (const l of [page.getByTestId("rail"), page.locator("main").first()]) {
+  for (const l of [page.getByTestId("rail"), page.getByTestId("shell-panel"), page.locator("main").first()]) {
     const b = (await l.boundingBox())!;
     expect(Math.round(b.y + b.height)).toBeLessThanOrEqual(Math.round(box.y));
   }
+  // Inter, the system UI font where Inter is not installed.
+  expect(await bar.evaluate((el) => getComputedStyle(el).fontFamily)).toMatch(/^Inter,/);
 
   // "Used": the sidebar's 5-hour share, as a bare percent ("42% used" → "42%", "—" → "—").
   const usage = bar.getByTestId("status-usage");
@@ -72,7 +77,9 @@ test("status-bar-layout", async () => {
     const sidebar = (await page.getByTestId("usage-five-hour-text").textContent())?.trim() ?? "";
     await expect(bar.getByTestId("status-usage-percent")).toHaveText(sidebar.replace(" used", ""));
     await expect(usage).toContainText("Used");
-    await expect(usage.locator("svg")).toHaveCount(1);
+    // The demo has a Claude account only: its logo, then its share.
+    await expect(usage.getByTestId("status-usage-logo")).toHaveCount(1);
+    await expect(usage.getByTestId("status-usage-logo")).toHaveAttribute("data-kind", "claude");
     await expectHint(page, "status-usage", "Claude usage this 5-hour window");
   }
 
@@ -133,6 +140,14 @@ test("status-bar-actions", async () => {
 
   if ((await bar.getByTestId("status-usage").count()) > 0) {
     await bar.getByTestId("status-usage").click();
+    const pop = page.getByTestId("status-usage-popover");
+    await expect(pop).toBeVisible({ timeout: UI_MS });
+    // Above the chip, growing upward from the bar.
+    const popBox = (await pop.boundingBox())!;
+    expect(popBox.y + popBox.height).toBeLessThanOrEqual((await bar.boundingBox())!.y);
+    await screenshot(page, "status-bar-actions", "usage-popover");
+    await pop.getByTestId("status-usage-open").click();
+    await expect(pop).toBeHidden({ timeout: UI_MS });
     await expect(page.getByTestId("usage-panel")).toBeVisible({ timeout: UI_MS });
   }
   evidence("status-bar-actions", { ok: true });

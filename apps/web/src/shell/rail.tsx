@@ -1,7 +1,7 @@
 import type { Thread } from "@aftermath/contracts";
 import { type ReactNode, useMemo, useState } from "react";
 import { useWorkspace } from "@/data/store";
-import { openPlugins, openScheduled, openSettings, openSkills, openThread } from "@/dock/dock-store";
+import { openPlugins, openSettings, openSkills, openThread } from "@/dock/dock-store";
 import { formatShortcut } from "@/dock/shortcuts";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import { SPOTLIGHT_SHORTCUT_ID } from "@/spotlight/constants";
@@ -15,8 +15,6 @@ import { Icon, type IconName } from "@/components/ui/icon";
 import { RunIcon } from "@/components/run-lamp";
 import { cn } from "@/lib/utils";
 import { needsYouChats, shortAgo } from "./sidebar-details";
-import { useScheduledLists } from "./global-lists";
-import { scheduledCount } from "./global-list-words";
 import { CreateOrgDialog } from "@/org/create-org-dialog";
 import { createOrganization } from "@/org/create-org";
 import type { OrgBoard } from "@/org/create-org-plan";
@@ -33,28 +31,23 @@ import {
   workspacesOf,
 } from "./workspace-store";
 import { useSignIn } from "@/settings/sign-in-section";
-import { useAppSettings } from "@/data/accounts";
-import { call } from "@/data/connection";
-import { updateTile } from "./rail-update";
 
 /*
- * Sidebar rail v2 (Goal 1). The 56 px column
- * left of the sidebar panel, top to bottom: the Aftermath mark, a picker tile per workspace and
- * the "+" that creates an organization; at the bottom Machines, Search, Skills, Plugins, then
- * Scheduled, the needs-you bell (its popover grows upward from the bell), Settings and the
- * update tile (design sync 2026-12-14). It stays on screen while the panel is folded away.
+ * The rail (UI v3, RailSlack.dc.html): 72 px on the window's chrome, left of the rounded panel,
+ * its 56 px column centred. Top to bottom: the Aftermath mark, a picker tile per workspace (the
+ * current one with a bar at the rail's edge) and the "+" that creates an organization; at the
+ * bottom Machines, Search (⌘K), Skills, Plugins, the needs-you bell (its popover grows upward
+ * from the bell) and Settings.
  *
- * No project tiles, no All, no Add project and no From terminal (owner 2026-12-15): projects are
- * the panel's Projects accordions (with their own "+"), and From terminal opens from the Home
- * screen's terminal row and ⌘K.
+ * Not in the rail: project tiles, All, Add project and From terminal (owner 2026-12-15: projects
+ * are the panel's Projects accordions, From terminal opens from Home and ⌘K); Scheduled, which
+ * moves to the sidebar (`ScheduledEntry`, scheduled-entry.tsx); the update tile, which is the
+ * status bar's update pill now.
  */
 
 /** Every rail entry: a 36 px square with the same radius, so the column lines up. */
 const TILE = "relative flex size-9 shrink-0 items-center justify-center rounded-lg p-0";
 const FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
-/** The 20 px rule between groups of the rail. */
-const RULE = <span aria-hidden="true" className="my-0.5 h-px w-5 shrink-0 bg-border" />;
-
 /** An icon button of the rail, its name in a tooltip to the right. */
 function RailButton({
   label,
@@ -106,13 +99,12 @@ function RailButton({
 const switchWorkspace = (id: string): void => selectWorkspace(id);
 
 /*
- * A workspace's picker tile (Sidebar.dc.html): its letter on the app icon's black-grey for an
- * organization, on a surface for Personal; a faint inner hairline. The current one has a ring
- * (sidebar gap, then the muted text colour) and a bar at the rail's left edge; the others a hairline.
+ * A workspace's picker tile (RailSlack.dc.html): its letter on the app icon's grey for an
+ * organization, on a surface for Personal, flat, with a faint inner hairline. The current one has
+ * a bar at the rail's left edge.
  */
-const PICKER_TILE = "relative flex size-9 shrink-0 items-center justify-center rounded-lg p-0 text-ui-md font-semibold";
-const PICKER_ON = "shadow-workspace-on";
-const PICKER_OFF = "shadow-workspace-off";
+const PICKER_TILE =
+  "relative flex size-9 shrink-0 items-center justify-center rounded-lg p-0 text-ui-md font-semibold shadow-workspace-tile";
 
 function WorkspacePickerTile({
   workspace,
@@ -142,10 +134,7 @@ function WorkspacePickerTile({
           }}
           className={cn(
             PICKER_TILE,
-            workspace.organization
-              ? "bg-linear-to-b from-workspace-tile-from to-workspace-tile-to text-workspace-tile-fg"
-              : "bg-surface-2 text-text",
-            current ? PICKER_ON : PICKER_OFF,
+            workspace.organization ? "bg-workspace-tile-from text-workspace-tile-fg" : "bg-surface-2 text-text",
             FOCUS,
           )}
         >
@@ -252,14 +241,14 @@ function NeedsYouBell({ waiting }: { readonly waiting: ReadonlyArray<WaitingChat
               data-count={n}
               variant="ghost"
               aria-label={n === 0 ? "Needs you: nothing waiting" : `Needs you, ${n}`}
-              className={cn(TILE, n > 0 ? "text-text" : "text-text-muted hover:text-text", open && "bg-surface-2")}
+              className={cn(TILE, n > 0 ? "text-text" : "text-text-muted hover:text-text", open && "bg-s3-fill-2")}
             >
               <Icon name="notifications" size="lg" />
               {n === 0 ? null : (
                 <span
                   data-testid="rail-needs-you-count"
                   aria-hidden="true"
-                  className="absolute top-1 right-1 flex h-3.75 min-w-3.75 items-center justify-center rounded-full bg-text px-1 text-ui-xs font-semibold text-bg tabular-nums ring-2 ring-sidebar"
+                  className="absolute top-1 right-1 flex h-3.75 min-w-3.75 items-center justify-center rounded-full bg-text px-1 text-ui-xs font-semibold text-bg tabular-nums ring-2 ring-shell-chrome"
                 >
                   {n}
                 </span>
@@ -314,78 +303,11 @@ function NeedsYouBell({ waiting }: { readonly waiting: ReadonlyArray<WaitingChat
   );
 }
 
-/** Scheduled, with how many tasks have a next run (every project's). */
-function ScheduledEntry({ projectIds }: { readonly projectIds: ReadonlyArray<string> }) {
-  const scheduled = scheduledCount(useScheduledLists(projectIds, true));
-  return (
-    <RailButton
-      testId="open-scheduled"
-      label={scheduled > 0 ? `Scheduled, ${scheduled}` : "Scheduled"}
-      hint={scheduled > 0 ? `Scheduled · ${scheduled} with a next run` : "Scheduled"}
-      icon="scheduled"
-      onClick={openScheduled}
-    >
-      {scheduled > 0 ? (
-        <span
-          data-testid="scheduled-count"
-          aria-label={`${scheduled} with a next run`}
-          className="absolute top-1 right-1 flex h-3.75 min-w-3.75 items-center justify-center rounded-full bg-surface-2 px-1 text-ui-xs font-semibold text-text tabular-nums ring-2 ring-sidebar"
-        >
-          {scheduled}
-        </span>
-      ) : null}
-    </RailButton>
-  );
-}
-
-/**
- * The update tile, under Settings: a download icon, lit (the signal's light tile and a dot) only
- * while a newer release is available (`updateTile`). A click is the owner's "Restart to update":
- * the host downloads and verifies the release, then installs and relaunches once no card runs.
- * Without an update it is dimmed and does nothing; its tooltip says "Up to date".
- */
-function UpdateTileButton() {
-  const settings = useAppSettings();
-  const tile = updateTile(settings?.releaseUpdate, Date.now());
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        {/* aria-disabled, not disabled: a disabled button gets no hover, and the tooltip must still show. */}
-        <button
-          type="button"
-          data-testid="rail-update"
-          data-update={tile.active ? "true" : "false"}
-          aria-label={tile.label}
-          aria-disabled={tile.clickable ? undefined : true}
-          onClick={tile.clickable ? () => void call((c) => c.InstallReleaseUpdate({})) : undefined}
-          className={cn(
-            TILE,
-            tile.active ? "bg-signal-soft text-tint" : "cursor-default text-text-muted opacity-50",
-            tile.clickable ? "cursor-pointer" : "cursor-default",
-            FOCUS,
-          )}
-        >
-          <Icon name="download" size="lg" />
-          {tile.active ? (
-            <span
-              data-testid="rail-update-dot"
-              aria-hidden="true"
-              className="absolute top-1.5 right-1.5 size-2 rounded-full bg-tint ring-2 ring-sidebar"
-            />
-          ) : null}
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="right">{tile.hint}</TooltipContent>
-    </Tooltip>
-  );
-}
-
 export function Rail() {
   const workspace = useWorkspace();
   const projects = useMemo(() => workspace?.projects ?? [], [workspace]);
-  const projectIds = useMemo(() => projects.map(({ project }) => project.id), [projects]);
   const boards = useMemo(() => projects.map(({ project }) => ({ id: project.id, name: project.name, path: project.path })), [projects]);
-  // Scheduled is the owner's (its RPC is owner-only); Machines is this Mac's window only.
+  // Skills and Plugins are the owner's; Machines is this Mac's window only.
   const hostOwner = useIsHostOwner();
   const waiting = useMemo(
     () =>
@@ -395,15 +317,9 @@ export function Rail() {
     [projects],
   );
   return (
-    // No fill of its own: the rail and the panel are one card, the sidebar card's (app.tsx).
-    <nav
-      data-testid="rail"
-      aria-label="Projects"
-      className="flex h-full w-(--rail-width) shrink-0 flex-col items-center"
-    >
-      {/* The sidebar card's top row (the traffic lights inside it); the strip drags the window. */}
-      <div className="drag-region h-(--sidebar-top-row) w-full shrink-0" />
-      <div className="no-drag flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto pt-2 pb-3">
+    // On the window's chrome, no fill of its own (app.tsx): the top bar above it drags the window.
+    <nav data-testid="rail" aria-label="Projects" className="flex h-full w-(--rail-width) shrink-0 flex-col items-center">
+      <div className="no-drag flex min-h-0 w-14 flex-1 flex-col items-center gap-2 overflow-y-auto pt-2 pb-3">
         <span
           role="img"
           aria-label="Aftermath"
@@ -418,7 +334,6 @@ export function Rail() {
           <WorkspacePicker projects={boards} personalName={null} />
         )}
         <span className="flex-1" />
-        {/* Machines heads the bottom group (design sync 2026-12-14): above Search. */}
         {isRemoteWindow() ? null : (
           <RailButton testId="open-machines" label="Machines" icon="computer" onClick={() => openSettingsTab("machines")} />
         )}
@@ -436,12 +351,8 @@ export function Rail() {
             <RailButton testId="rail-plugins" label="Plugins" icon="plugins" onClick={openPlugins} />
           </>
         ) : null}
-        {RULE}
-        {hostOwner ? <ScheduledEntry projectIds={projectIds} /> : null}
         <NeedsYouBell waiting={waiting} />
         <RailButton testId="open-settings" label="Settings" hint="Settings ⌘," icon="settings" onClick={openSettings} />
-        {/* This Mac's own app: a host's window does not update the host (as in Settings › General). */}
-        {isRemoteWindow() ? null : <UpdateTileButton />}
       </div>
     </nav>
   );

@@ -1,11 +1,11 @@
 /*
- * The rail's update tile (under Settings) and the status
- * bar's update chip. They read the release update's state the host publishes in the settings
- * (`releaseUpdate`, written by packages/server/src/release-update) and nothing else.
+ * The status bar's update pill (UI v3: the update left the rail for the status bar). It reads the
+ * release update's state the host publishes in the settings (`releaseUpdate`, written by
+ * packages/server/src/release-update) and nothing else.
  *
  * Active only when a newer release is available (owner 2026-12-15: "update varsa active olsun,
- * yoksa olmasın"): then a click is the owner's "Restart to update". Without one the tile is
- * inactive: dimmed, not clickable, its tooltip "Up to date" (with the last check's time).
+ * yoksa olmasın"): then the pill shows and a click is the owner's "Restart to update". Without one
+ * there is no pill (the state is "Up to date", with the last check's time).
  */
 
 import type { ReleaseUpdateView } from "@aftermath/contracts";
@@ -22,7 +22,7 @@ export interface UpdateTile {
 
 export const UP_TO_DATE = "Up to date";
 
-/** The tile's state from the host's `releaseUpdate` (undefined: a dev run or an older host). */
+/** The update's state from the host's `releaseUpdate` (undefined: a dev run or an older host). */
 export const updateTile = (view: ReleaseUpdateView | undefined, now: number): UpdateTile => {
   const version = view?.version;
   if (view === undefined || view.state === "idle" || version === undefined) {

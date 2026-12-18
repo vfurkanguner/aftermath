@@ -197,7 +197,7 @@ export function StatusPorts({
     <Popover open={open} onOpenChange={setOpen}>
       <Hint text={hint}>
         <PopoverTrigger asChild>
-          <button type="button" data-testid="status-ports" aria-label={hint} className={cn(className, open && "bg-surface text-text")}>
+          <button type="button" data-testid="status-ports" aria-label={hint} className={cn(className, open && "bg-sidebar-hover text-text")}>
             <Icon name="ports" size="sm" />
             <span data-testid="status-ports-count" className={countClassName}>
               {counts.workspace}
