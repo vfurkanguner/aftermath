@@ -117,34 +117,38 @@ export function ChatArea({
           }}
         />
       ) : (
-        <ThreadConversation
-          threadId={threadId}
-          visible={visible}
-          agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
-          empty={thread?.lastSeq === 0 ? <ThreadEmpty branch={thread?.worktree?.branch ?? null} /> : null}
-          composerHidden={composerHidden}
-        />
-      )}
-      {threadId === null ? null : thread?.move !== undefined ? (
-        <MoveBanner thread={thread} />
-      ) : (
-        <ThreadComposer
-          threadId={threadId}
-          suggestNext={suggestNext}
-          agents={agents}
-          fold={onComposerHidden === undefined ? undefined : { hidden: composerHidden, set: onComposerHidden }}
-          above={<PendingApprovals threadId={threadId} agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"} />}
-          target={{
-            kind: "thread",
-            threadId,
-            agent: thread?.agent ?? fallbackDraft.agent,
-            model: modelId,
-            mode,
-            running,
-            accountId: thread?.accountId,
-            movable: thread !== undefined && thread.parentThreadId === null,
-          }}
-        />
+        // The details panel sits over the right edge: the conversation and its composer make room
+        // for it instead of running under it (its send button stays in reach).
+        <div className={cn("flex min-h-0 w-full flex-1 flex-col items-center", detailsOpen && "pr-80")}>
+          <ThreadConversation
+            threadId={threadId}
+            visible={visible}
+            agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
+            empty={thread?.lastSeq === 0 ? <ThreadEmpty branch={thread?.worktree?.branch ?? null} /> : null}
+            composerHidden={composerHidden}
+          />
+          {thread?.move !== undefined ? (
+            <MoveBanner thread={thread} />
+          ) : (
+            <ThreadComposer
+              threadId={threadId}
+              suggestNext={suggestNext}
+              agents={agents}
+              fold={onComposerHidden === undefined ? undefined : { hidden: composerHidden, set: onComposerHidden }}
+              above={<PendingApprovals threadId={threadId} agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"} />}
+              target={{
+                kind: "thread",
+                threadId,
+                agent: thread?.agent ?? fallbackDraft.agent,
+                model: modelId,
+                mode,
+                running,
+                accountId: thread?.accountId,
+                movable: thread !== undefined && thread.parentThreadId === null,
+              }}
+            />
+          )}
+        </div>
       )}
     </div>
   );
