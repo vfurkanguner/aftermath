@@ -20,7 +20,7 @@ const PAD_TOP = 8;
 const PAD_BOTTOM = 22;
 /** The part of each day's band a bar covers. */
 const BAR_FILL = 0.7;
-const BAR_RADIUS = 2;
+const BAR_RADIUS = 3;
 /** A zero day still draws a stub this tall, so the day stays visible. */
 const MIN_BAR_PX = 1;
 const GRID_LINES = 3;
@@ -192,7 +192,7 @@ export function DailyChart({
               style={grown ? undefined : { transform: "scaleY(0)" }}
               className={cn(
                 "origin-bottom [transform-box:fill-box] transition-transform duration-150 motion-reduce:transition-none",
-                on ? "fill-chart-bar-active" : "fill-chart-bar",
+                on ? "fill-text" : "fill-s3-fill-2",
               )}
             />
           );
@@ -204,7 +204,7 @@ export function DailyChart({
           y={baseY + TODAY_MARK_GAP_PX}
           width={barW}
           height={TODAY_MARK_PX}
-          className="fill-chart-bar-active"
+          className="fill-text"
         />
         {daily.map((d, i) =>
           showXLabel(i, last) ? (

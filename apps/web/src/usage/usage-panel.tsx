@@ -1,18 +1,21 @@
-import type { DockPanelParams, UsageRange, UsageSummary, UsageTotals } from "@aftermath/contracts";
+import { ACCOUNT_KIND_INFO, type DockPanelParams, type UsageRange, type UsageSummary, type UsageTotals } from "@aftermath/contracts";
 import type { IDockviewPanelProps } from "dockview-react";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
+import { Icon } from "@/components/ui/icon";
+import { PageBody, PageHeader } from "@/components/ui/page";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useAccounts } from "@/data/accounts";
 import { useAgents } from "@/data/store";
 import { currentTimeZone, useUsageSummary } from "@/data/usage";
 import { openThread } from "@/dock/dock-store";
+import { cn } from "@/lib/utils";
 import { type BreakdownRow, BreakdownList, costText, totalTokens } from "./breakdown-list";
 import { type ChartMetric, DailyChart } from "./daily-chart";
 import { formatPct, formatTokens } from "./format";
-import { PlanLeft } from "./plan-left";
+import { PlanLeft, planName } from "./plan-left";
 
 const DEFAULT_RANGE: UsageRange = "30d";
 const RANGES: ReadonlyArray<{ readonly value: UsageRange; readonly label: string }> = [
@@ -30,6 +33,9 @@ const FAILED_COPY = "Could not load usage.";
 
 const ALL_ACCOUNTS = "all";
 const accountLabel = (a: { name: string; removed: boolean }): string => (a.removed ? `${a.name} (removed)` : a.name);
+
+/** A usage card (UI v3): 14 px corners, the card face, a quiet hairline, 16 px in. */
+const CARD = "flex flex-col rounded-panel border border-sidebar-line bg-surface p-4";
 
 const tileTotals = (s: UsageSummary, range: UsageRange): UsageTotals =>
   range === "today" ? s.tiles.today : range === "7d" ? s.tiles.last7 : s.tiles.last30;
@@ -89,12 +95,12 @@ function TotalsRow({
   value: string;
 }) {
   return (
-    <div {...attrs} className="flex items-baseline gap-3 border-t border-border py-3 first:border-t-0">
-      <span className="min-w-0 flex-1 truncate text-ui-sm text-text-muted">{label}</span>
-      <span data-sub title={sub} className="min-w-0 truncate text-ui-sm text-text-muted tabular-nums">
+    <div {...attrs} className="flex items-baseline gap-3">
+      <span className="min-w-0 flex-1 truncate text-ui-base text-text">{label}</span>
+      <span data-sub title={sub} className="min-w-0 truncate text-ui-sm text-s3-muted tabular-nums">
         {sub}
       </span>
-      <span data-value className="min-w-19 shrink-0 text-right font-mono text-ui-md font-medium text-text tabular-nums">
+      <span data-value className="min-w-14 shrink-0 text-right font-mono text-ui-base font-semibold text-text tabular-nums">
         {value}
       </span>
     </div>
@@ -113,23 +119,34 @@ function Body({
   accountId: string | null;
 }) {
   const agents = useAgents();
+  const accounts = useAccounts();
   const [chosenMetric, setMetric] = useState<ChartMetric | null>(null);
   const hasKnownCost = summary.daily.some((d) => d.totals.turns > d.totals.unknownCostTurns);
   const metric = chosenMetric ?? (hasKnownCost ? "cost" : "tokens");
   const spend = tileTotals(summary, range);
 
   const lists = useMemo(() => {
-    const agentLabel = new Map(agents.map((a) => [a.id, a.label]));
+    // A model's own label ("Opus 5.5") where its agent lists it, else its id.
+    const modelLabel = (agent: string, model: string): string =>
+      agents.find((a) => a.id === agent)?.models.find((m) => m.id === model)?.label ?? model;
+    // UI v3: models grouped by provider (the agent), the biggest provider first; each keeps its order.
+    const providerOrder = [...new Set(summary.byModel.map((m) => m.agent))];
+    const models = [...summary.byModel].sort((a, b) => providerOrder.indexOf(a.agent) - providerOrder.indexOf(b.agent));
+    /** The models each provider's turns used, by label: an account card's "models used". */
+    const modelsByAgent = new Map<string, string[]>();
+    for (const m of models) modelsByAgent.set(m.agent, [...(modelsByAgent.get(m.agent) ?? []), modelLabel(m.agent, m.model)]);
     const byProject: BreakdownRow[] = summary.byProject.map((p) => ({
       key: p.projectId,
       label: p.name,
       totals: p.totals,
       attrs: { "data-project-id": p.projectId },
     }));
-    const byModel: BreakdownRow[] = summary.byModel.map((m) => ({
+    const byModel: BreakdownRow[] = models.map((m) => ({
       key: `${m.agent}:${m.model}`,
-      label: `${agentLabel.get(m.agent) ?? m.agent} · ${m.model}`,
+      label: modelLabel(m.agent, m.model),
+      agent: m.agent,
       totals: m.totals,
+      attrs: { "data-agent": m.agent },
     }));
     const threads: BreakdownRow[] = summary.topThreads.map((t) => ({
       key: t.threadId,
@@ -139,35 +156,42 @@ function Body({
       onOpen: () => openThread(t.threadId, t.projectId),
       attrs: { "data-testid": "usage-thread-row", "data-thread-id": t.threadId },
     }));
-    const byAccount: BreakdownRow[] = summary.byAccount.map((a) => ({
-      key: a.accountId,
-      label: accountLabel(a),
-      totals: a.totals,
-      attrs: { "data-account-id": a.accountId },
-    }));
+    // An account's provider (its logo), plan and the models its provider's turns used.
+    const byAccount: BreakdownRow[] = summary.byAccount.map((a) => {
+      const plan = planName(accounts?.find((x) => x.id === a.accountId)?.identity?.plan) ?? ACCOUNT_KIND_INFO[a.kind].label;
+      const used = modelsByAgent.get(a.kind) ?? [];
+      return {
+        key: a.accountId,
+        label: accountLabel(a),
+        sub: used.length === 0 ? plan : `${plan} · ${used.join(", ")}`,
+        agent: a.kind,
+        totals: a.totals,
+        attrs: { "data-account-id": a.accountId },
+      };
+    });
     const accountNames = new Map(summary.byAccount.map((a) => [a.accountId, accountLabel(a)]));
-    return { byProject, byModel, threads, byAccount, accountNames };
-  }, [summary, agents]);
+    return { byProject, byModel, threads, byAccount, accountNames, modelsByAgent };
+  }, [summary, agents, accounts]);
 
   const empty = summary.tiles.last30.turns === 0;
   return (
     <>
-      {/* The design's 1.65 : 1 split, as 5 : 3 of eight columns; one column when narrow. */}
-      <div className="grid grid-cols-1 gap-4 @3xl/usage:grid-cols-8">
-        <Card
+      {/* The design's 1.6 : 1 split, as 5 : 3 of eight columns; one column when narrow. */}
+      <div className="grid grid-cols-1 gap-3 @3xl/usage:grid-cols-8">
+        <section
           data-testid="usage-chart"
           data-metric={metric}
           role="region"
           aria-label={`Spend, ${RANGE_WORDS[range]}`}
-          className="min-w-0 gap-5 rounded-2xl px-5 pt-5 pb-4 @3xl/usage:col-span-5"
+          className={cn(CARD, "min-w-0 gap-3 @3xl/usage:col-span-5")}
         >
           <div className="flex items-start gap-3">
-            <div data-testid="usage-tile" data-range={range} className="flex min-w-0 flex-1 flex-col gap-1.5">
-              <span className="text-ui-sm text-text-muted">{`Spend · ${RANGE_WORDS[range]}`}</span>
-              <span data-value title={costText(spend)} className="usage-figure truncate font-semibold text-text tabular-nums">
+            <div data-testid="usage-tile" data-range={range} className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="text-ui-sm text-s3-muted">{`Spend · ${RANGE_WORDS[range]}`}</span>
+              <span data-value title={costText(spend)} className="usage-figure truncate font-bold text-text tabular-nums">
                 {costText(spend)}
               </span>
-              <span data-sub className="truncate text-ui-sm text-text-muted tabular-nums">
+              <span data-sub className="truncate text-ui-sm text-s3-muted tabular-nums">
                 {subText(spend)}
               </span>
             </div>
@@ -180,16 +204,17 @@ function Body({
           ) : (
             <DailyChart daily={summary.daily} metric={metric} />
           )}
-        </Card>
-        <div className="flex min-w-0 flex-col gap-4 @3xl/usage:col-span-3">
+        </section>
+        <div className="flex min-w-0 flex-col gap-3 @3xl/usage:col-span-3">
           <PlanLeft
             limits={summary.rateLimits}
             extras={summary.extraUsage ?? []}
             accountId={accountId}
             visible={visible}
             accountNames={lists.accountNames}
+            modelsByAgent={lists.modelsByAgent}
           />
-          <Card role="region" aria-label="Totals" className="rounded-2xl px-5 pt-2 pb-1">
+          <section role="region" aria-label="Totals" className={cn(CARD, "gap-2.5")}>
             {/* The ranges the spend card is not showing, so every range's total stays in view. */}
             {RANGES.filter((r) => r.value !== range).map((r) => {
               const t = tileTotals(summary, r.value);
@@ -209,11 +234,11 @@ function Body({
               sub="of input tokens"
               value={formatPct(spend.cacheHitRatio)}
             />
-          </Card>
+          </section>
         </div>
       </div>
       {empty ? null : (
-        <div className="grid grid-cols-1 gap-4 @2xl/usage:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 @2xl/usage:grid-cols-3">
           <BreakdownList testId="usage-by-project" title="Projects" rows={lists.byProject} />
           <BreakdownList testId="usage-by-model" title="Models" rows={lists.byModel} />
           <BreakdownList testId="usage-by-account" title="By account" rows={lists.byAccount} />
@@ -249,39 +274,41 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
   const visible = usePanelVisible(api);
   const timeZone = summary?.timeZone ?? currentTimeZone();
   return (
-    <div data-testid="usage-panel" data-state={state} className="@container/usage h-full min-h-0 overflow-y-auto bg-bg">
-      <div className="mx-auto flex max-w-260 flex-col gap-6 px-8 pt-8 pb-12">
-        <header className="flex flex-wrap items-center gap-3">
-          <div className="mr-auto flex min-w-0 flex-col gap-1">
-            <h2 className="usage-title font-semibold text-text">Usage</h2>
-            <div className="flex flex-wrap gap-x-3 text-ui-sm text-text-muted">
-              <span>{`Times in ${timeZone}`}</span>
-              {summary?.computing === true ? (
-                <span data-testid="usage-computing">computing…</span>
-              ) : summary?.partial === true ? (
-                <span data-testid="usage-partial" className="text-status-warning">
-                  computing failed — partial
-                </span>
-              ) : null}
-            </div>
-          </div>
-          {summary !== null && summary.byAccount.length > 0 ? (
-            <Select value={accountId ?? ALL_ACCOUNTS} onValueChange={(v) => setAccountId(v === ALL_ACCOUNTS ? null : v)}>
-              <SelectTrigger data-testid="usage-account-filter" aria-label="Account" size="xs" className="min-w-0 max-w-48">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL_ACCOUNTS}>All accounts</SelectItem>
-                {summary.byAccount.map((a) => (
-                  <SelectItem key={a.accountId} value={a.accountId}>
-                    {accountLabel(a)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : null}
-          <Segmented testId="usage-range" label="Range" options={RANGES} value={range} onChange={setRange} />
-        </header>
+    <div data-testid="usage-panel" data-state={state} className="@container/usage flex h-full min-h-0 flex-col bg-bg">
+      <PageHeader icon="usage" title="Usage">
+        {summary?.computing === true ? (
+          <span data-testid="usage-computing" title={`Times in ${timeZone}`} className="text-ui-sm text-s3-muted">
+            computing…
+          </span>
+        ) : summary?.partial === true ? (
+          <span data-testid="usage-partial" className="text-ui-sm text-status-warning">
+            computing failed — partial
+          </span>
+        ) : null}
+        {summary !== null && summary.byAccount.length > 0 ? (
+          <Select value={accountId ?? ALL_ACCOUNTS} onValueChange={(v) => setAccountId(v === ALL_ACCOUNTS ? null : v)}>
+            <SelectTrigger
+              data-testid="usage-account-filter"
+              aria-label="Account"
+              size="sm"
+              title={`Times in ${timeZone}`}
+              className="h-7 w-auto max-w-48 min-w-0 gap-1.5 rounded-md border-0 bg-s3-fill px-2.5 text-ui-sm text-text shadow-none hover:bg-s3-fill-2"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_ACCOUNTS}>All accounts</SelectItem>
+              {summary.byAccount.map((a) => (
+                <SelectItem key={a.accountId} value={a.accountId}>
+                  {accountLabel(a)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
+        <Segmented testId="usage-range" label="Range" options={RANGES} value={range} onChange={setRange} />
+      </PageHeader>
+      <PageBody className="max-w-245">
         {summary !== null ? (
           <Body summary={summary} range={summary.range} visible={visible} accountId={accountId} />
         ) : failed ? (
@@ -290,15 +317,16 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
             role="alert"
             title={FAILED_COPY}
             action={
-              <Button data-testid="usage-retry" variant="secondary" size="sm" onClick={retry}>
+              <Button data-testid="usage-retry" variant="outline" size="row" className="px-3 font-semibold" onClick={retry}>
+                <Icon name="refresh" size="auto" className="size-3" />
                 Retry
               </Button>
             }
           />
         ) : (
-          <div className="py-10 text-center text-ui-base text-text-muted">Loading…</div>
+          <div className="py-10 text-center text-ui-base text-s3-muted">Loading…</div>
         )}
-      </div>
+      </PageBody>
     </div>
   );
 }
