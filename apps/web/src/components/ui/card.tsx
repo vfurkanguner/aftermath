@@ -18,7 +18,7 @@ function Card({ className, ...props }: React.ComponentProps<"div">) {
 
 /** Title, description and optional trailing actions (`CardAction`). */
 function CardHeader({ className, ...props }: React.ComponentProps<"div">) {
-  return <div data-slot="card-header" className={cn("flex items-start gap-3 px-4 pt-4", className)} {...props} />;
+  return <div data-slot="card-header" className={cn("flex items-start gap-3 px-5 pt-5", className)} {...props} />;
 }
 
 function CardTitle({ className, ...props }: React.ComponentProps<"h3">) {
@@ -35,7 +35,7 @@ function CardAction({ className, ...props }: React.ComponentProps<"div">) {
 }
 
 function CardBody({ className, ...props }: React.ComponentProps<"div">) {
-  return <div data-slot="card-body" className={cn("flex flex-col gap-3 p-4 text-ui-base", className)} {...props} />;
+  return <div data-slot="card-body" className={cn("flex flex-col gap-3 p-5 text-ui-base", className)} {...props} />;
 }
 
 /** Actions of the card, at the end, above a hairline. */
@@ -43,7 +43,7 @@ function CardFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="card-footer"
-      className={cn("flex items-center justify-end gap-2 border-t border-border px-4 py-3", className)}
+      className={cn("flex items-center justify-end gap-2 border-t border-border px-5 py-4", className)}
       {...props}
     />
   );

@@ -3,7 +3,7 @@
 //    its own page title; Tab leaves the list for the page, Space toggles a Switch, Enter opens a
 //    Select and Escape closes it without closing Settings; the theme cards move with the arrows.
 //  - ui4-settings-primitives: on every tab, each switch is the shared `Switch`, each row is a
-//    `SettingRow` of one height (48 px or more), and no hand-made control is left.
+//    `SettingRow` of one height (52 px or more), and no hand-made control is left.
 //  - ui4-settings-every-theme: General in all ten themes: row labels and hints read (4.5:1) on
 //    their section, and a screenshot per theme.
 //
@@ -136,9 +136,9 @@ test("ui4-settings-primitives", async () => {
     // Every on/off is the shared Switch (`data-slot="switch"`).
     const switches = panel.locator('[role="switch"]');
     await expect(switches).toHaveCount(await panel.locator('[role="switch"][data-slot="switch"]').count());
-    // Every row is a SettingRow at least 48 px tall (min-h-12), so rows line up across tabs.
+    // Every row is a SettingRow at least 52 px tall (min-h-13), so rows line up across tabs.
     const heights = await panel.locator('[data-slot="setting-row"]').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
-    for (const h of heights) expect(h, `${id}: a row under 48 px`).toBeGreaterThanOrEqual(48);
+    for (const h of heights) expect(h, `${id}: a row under 52 px`).toBeGreaterThanOrEqual(52);
     // A section is a titled group (`Section`), never a hand-made box.
     for (const section of await panel.locator('section[data-slot="section"]').all()) {
       await expect(section.locator('[data-slot="section-header"] h3')).toHaveCount(1);

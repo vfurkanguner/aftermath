@@ -5,14 +5,14 @@ import { cn } from "@/lib/utils";
 
 /*
  * UI v3 Git page (GitSlack.dc.html): the pieces its tabs share. A tab's bar of filters under the
- * tabs (`.s3-*` 12/20/8 padding), a full-width list of 48 px rows on hairlines (`.s3-list` /
+ * tabs (`.s3-*` 16/24/12 padding, roomier), a full-width list of 52 px rows on hairlines (`.s3-list` /
  * `.s3-li`), a quiet label (`.s3-lbl`), a search field (`.s3-field`) and who made something:
  * the agent's mark or the person's initial.
  */
 
 /** The filter bar under the tabs. */
 export function GitBar({ className, ...props }: React.ComponentProps<"div">) {
-  return <div className={cn("flex shrink-0 items-center gap-2 px-5 pt-3 pb-2", className)} {...props} />;
+  return <div className={cn("flex shrink-0 items-center gap-2 px-6 pt-4 pb-3", className)} {...props} />;
 }
 
 /** A full-width list on hairlines. */
@@ -20,11 +20,11 @@ export function GitList({ className, ...props }: React.ComponentProps<"ul">) {
   return <ul className={cn("flex flex-col", className)} {...props} />;
 }
 
-/** One 48 px row of a `GitList`. */
+/** One 52 px row of a `GitList`. */
 export function GitRow({ className, ...props }: React.ComponentProps<"li">) {
   return (
     <li
-      className={cn("flex min-h-12 items-center gap-3 border-b border-sidebar-line px-5 py-2 text-ui-base text-text hover:bg-s3-fill", className)}
+      className={cn("flex min-h-13 items-center gap-3 border-b border-sidebar-line px-6 py-3 text-ui-base text-text hover:bg-s3-fill", className)}
       {...props}
     />
   );
