@@ -310,6 +310,21 @@ export const BUG_PROOF_FIELD_MAX = 1_000;
  * plus its name), the command that runs it, and what it printed before the fix (failing) and after
  * (passing).
  */
+/**
+ * AFT-608: the harness's own run of a recorded regression test at the card's base commit (the
+ * card's test file in a checkout of the base): `failed` there is the proof; `passed` means the
+ * test does not show the bug; `unchecked`: it could not run (`detail` says why). `recordedAt`: the
+ * proof's own, so a re-recorded test is run again.
+ */
+export const BugProofAtBase = Schema.Struct({
+  result: Schema.Literals(["failed", "passed", "unchecked"]),
+  sha: Schema.String,
+  detail: Schema.String,
+  checkedAt: Schema.String,
+  recordedAt: Schema.String,
+});
+export type BugProofAtBase = typeof BugProofAtBase.Type;
+
 export const BugProof = Schema.Struct({
   testFile: Schema.String,
   testName: Schema.String,
@@ -317,6 +332,7 @@ export const BugProof = Schema.Struct({
   failedBefore: Schema.String,
   passedAfter: Schema.String,
   recordedAt: Schema.String,
+  atBase: Schema.optional(BugProofAtBase),
 });
 export type BugProof = typeof BugProof.Type;
 
