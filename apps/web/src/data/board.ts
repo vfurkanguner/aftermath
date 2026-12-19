@@ -879,6 +879,7 @@ const MOVE_GATE_COPY: Readonly<Record<string, string>> = {
   "diff-gates": "The card's changes could not be checked for rule files and secrets.",
   uncommitted: "Commit your work before Done: the card's uncommitted changes could not be committed.",
   "uncommitted-review": "Commit your work before Review: the card's worktree has uncommitted changes.",
+  acceptance: "The card has no acceptance tests to approve yet.",
   archived: "The card is archived: restore it to Backlog first.",
   goal: "A goal's column follows its cards: move its cards instead.",
 };
