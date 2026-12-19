@@ -686,7 +686,7 @@ export const localSpecOutside = async (worktree: string, dirs: ReadonlyArray<str
       if (!within(worktree, target)) return `${rel} patches with ${JSON.stringify(patch)}, which leads outside the card's worktree`;
     }
   }
-  return lockfileSpecOutside(worktree);
+  return lockfileSpecOutside(worktree, dirs);
 };
 
 /** A remote location (pnpm fetches it over the network): a URL scheme other than file:, or scp-style `git@host:`. */
@@ -697,13 +697,13 @@ const REMOTE = /^(?:(?:https?|git\+https?|git\+ssh|ssh|git):\/\/|[\w.-]+@[\w.-]+
  * `tarball` that is no remote URL, whose real location (from the lockfile's folder) is outside it;
  * a git `repo` that is no remote URL (a local repository: anywhere on disk).
  */
-const resolutionOutside = async (worktree: string, key: string, value: string): Promise<string | null> => {
-  const named = `pnpm-lock.yaml resolves to ${key} ${JSON.stringify(value)}`;
+const resolutionOutside = async (worktree: string, base: string, rel: string, key: string, value: string): Promise<string | null> => {
+  const named = `${rel} resolves to ${key} ${JSON.stringify(value)}`;
   if (key === "repo") return REMOTE.test(value) ? null : `${named}, a local repository the harness does not install`;
-  if (key === "tarball" && REMOTE.test(value)) return null;
+  if ((key === "tarball" || key === "url") && REMOTE.test(value)) return null;
   const path = value.replace(/^file:(\/\/(localhost)?)?/i, "");
   if (path.startsWith("~")) return `${named}, a home path the harness does not install`;
-  const target = await realOrNearest(resolve(worktree, path));
+  const target = await realOrNearest(resolve(base, path));
   return within(worktree, target) ? null : `${named}, which leads outside the card's worktree`;
 };
 
@@ -711,34 +711,157 @@ const resolutionOutside = async (worktree: string, key: string, value: string): 
  * The lockfile's local specs: under `importers:` relative to their importer's folder, elsewhere
  * (`packages:`, `snapshots:`) relative to the lockfile's.
  */
-const lockfileSpecOutside = async (worktree: string): Promise<string | null> => {
-  const text = await readFile(join(worktree, "pnpm-lock.yaml"), "utf8").catch(() => null);
-  if (text === null) return null;
+export const lockfileSpecOutside = async (worktree: string, dirs: ReadonlyArray<string> = [""]): Promise<string | null> => {
+  // Each package folder's own lockfile too (a config without a shared workspace lockfile).
+  for (const dir of dirs) {
+    const rel = join(dir, "pnpm-lock.yaml");
+    const text = await readFile(join(worktree, rel), "utf8").catch(() => null);
+    if (text === null) continue;
+    const why = await oneLockfileOutside(worktree, join(worktree, dir), rel, text);
+    if (why !== null) return why;
+  }
+  return null;
+};
+
+/** The harness reads only the plain YAML pnpm writes; anything else is refused, never guessed at. */
+export const LOCKFILE_FORM_REASON = "is not in the plain form pnpm writes";
+const lockfileFormReason = (rel: string, line: number, what: string): string =>
+  `${rel} ${LOCKFILE_FORM_REASON} (line ${line}: ${what}); regenerate it with pnpm install`;
+
+/** A plain scalar pnpm writes: no YAML indicator first, no `: ` or ` #` inside, no quote or escape. */
+const PLAIN = /^[^\s&*!|>%@?{}[\],#'"`-]\S*(?: +\S+)*$|^-\S+$/;
+/** A single-quoted scalar with no `''` escape inside. */
+const SINGLE = /^'(?:[^']|'')*'$/;
+/** A block key: plain (colons allowed when no space follows, `secret@file:inside`) or single-quoted. */
+const KEY = /^(?:'[^']*'|[^\s&*!|>%@?{}[\],#'"`-][^\s'"]*?|-[^\s'"]+?)$/;
+
+const unquote = (s: string): string => (s.startsWith("'") ? s.slice(1, -1).replace(/''/g, "'") : s);
+
+/** A scalar's value, or null when it is not one pnpm writes. */
+const scalarOf = (raw: string): string | null => {
+  const s = raw.trim();
+  if (s === "") return null;
+  if (SINGLE.test(s)) return unquote(s);
+  if (!PLAIN.test(s) || s.includes(": ") || s.includes(" #") || s.endsWith(":")) return null;
+  return s;
+};
+
+/**
+ * A block value (after `key: `): a scalar, or a one-level flow mapping or sequence of scalars on
+ * this line, as `[key, value]` pairs (a sequence's items have the key ""); null when not that form.
+ */
+const valuePairs = (raw: string): Array<readonly [string, string]> | null => {
+  const v = raw.trim();
+  if (v.startsWith("{") || v.startsWith("[")) {
+    const map = v.startsWith("{");
+    if (!v.endsWith(map ? "}" : "]")) return null;
+    const inner = v.slice(1, -1).trim();
+    if (/[{}[\]]/.test(inner)) return null; // One level only.
+    if (inner === "") return [];
+    const out: Array<readonly [string, string]> = [];
+    // No quote holds a comma (a single-quoted scalar has no `'` inside, checked below).
+    for (const part of inner.split(",")) {
+      if (!map) {
+        const item = scalarOf(part);
+        if (item === null) return null;
+        out.push(["", item]);
+        continue;
+      }
+      const at = part.indexOf(": ");
+      if (at < 0) return null;
+      const k = part.slice(0, at).trim();
+      const item = scalarOf(part.slice(at + 2));
+      if (!KEY.test(k) || item === null) return null;
+      out.push([unquote(k), item]);
+    }
+    return out;
+  }
+  const item = scalarOf(v);
+  return item === null ? null : [["", item]];
+};
+
+/**
+ * AFT-600 reviews 2 and 3: one lockfile's local specs and resolutions. pnpm reads YAML, and YAML
+ * spells one value many ways (`"\x2e\x2e/secret"`, a quoted key, a folded or block scalar, an
+ * alias, a value with a space), so a scan of its lines could be fooled; this reads the lockfile
+ * only in the plain form pnpm itself writes (one key or `- item` per line, single-quoted or plain
+ * scalars, one-level flow maps and lists; no double quotes, escapes, tags, anchors, aliases, block
+ * or multi-line scalars, directives) and refuses anything else. Within that form every value is
+ * literal, and each one is checked: a `directory`, a non-URL `tarball` or a non-remote `repo`
+ * resolution (from the lockfile's folder), and every `file:`/`link:`/`portal:` value (under
+ * `importers:` from its importer's folder).
+ */
+const oneLockfileOutside = async (worktree: string, base: string, rel: string, text: string): Promise<string | null> => {
   let section = "";
   let importer = "";
-  for (const line of text.split("\n")) {
-    const top = /^([A-Za-z]\w*):\s*$/.exec(line);
-    if (top !== null) {
-      section = top[1] ?? "";
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = (lines[i] ?? "").replace(/\r$/, "").replace(/ +$/, "");
+    const n = i + 1;
+    if (line === "" || line === "---" || /^ *#/.test(line)) continue;
+    if (line.includes("\t")) return lockfileFormReason(rel, n, "a tab");
+    // Inside a single-quoted scalar every character is literal (`''` aside): a deprecation
+    // message may quote a name. Outside one, a double quote starts an escaping scalar.
+    const unquoted = line.replace(/'(?:[^']|'')*'/g, "''");
+    if (unquoted.includes('"') || unquoted.includes("\\")) return lockfileFormReason(rel, n, "a double quote or a backslash");
+    const m = /^( *)(- +)?(.*)$/.exec(line);
+    const indent = m?.[1]?.length ?? 0;
+    const body = m?.[3] ?? "";
+    // `key:` or `key: value` (the key never holds `: `), or a sequence item's bare value.
+    const at = body.search(/:(?: |$)/);
+    let pairs: Array<readonly [string, string]>;
+    let key = "";
+    if (at >= 0 && !body.startsWith("{") && !body.startsWith("[")) {
+      key = body.slice(0, at);
+      if (!KEY.test(key)) return lockfileFormReason(rel, n, "a key pnpm does not write");
+      key = unquote(key);
+      const rest = body.slice(at + 1).trim();
+      if (key === "deprecated" && /^[|>][+-]?$/.test(rest)) {
+        // pnpm writes a multi-line deprecation message as a block scalar: free text, never a
+        // path pnpm reads. Its lines (more indented, or blank) are skipped; nowhere else.
+        const own = indent + (m?.[2]?.length ?? 0);
+        while (i + 1 < lines.length) {
+          const next = (lines[i + 1] ?? "").replace(/\r$/, "");
+          if (next.trim() !== "" && (/^ */.exec(next)?.[0].length ?? 0) <= own) break;
+          i += 1;
+        }
+        continue;
+      }
+      if (rest === "") pairs = [];
+      else {
+        const vp = valuePairs(rest);
+        if (vp === null) return lockfileFormReason(rel, n, "a value pnpm does not write");
+        pairs = vp.map(([k, v]) => [k === "" ? key : k, v] as const);
+      }
+    } else if (m?.[2] !== undefined) {
+      const vp = valuePairs(body);
+      if (vp === null) return lockfileFormReason(rel, n, "a list item pnpm does not write");
+      pairs = vp;
+    } else {
+      // A plain scalar continued from the line above (YAML folds it in): never pnpm's.
+      return lockfileFormReason(rel, n, "a value continued over lines");
+    }
+    if (indent === 0 && m?.[2] === undefined) {
+      section = key;
       importer = "";
-      continue;
+    } else if (section === "importers" && indent === 2 && m?.[2] === undefined && pairs.length === 0) {
+      importer = key === "." ? "" : key;
     }
-    if (section === "importers") {
-      const key = /^ {2}(?! )["']?([^"':]+)["']?:\s*$/.exec(line);
-      if (key !== null) importer = key[1] === "." ? "" : (key[1] ?? "");
+    const from = section === "importers" ? join(base, importer) : base;
+    for (const [k, v] of pairs) {
+      if (/^git\+file:/i.test(v)) return `${rel} names a git+file: repository, a local path the harness does not install`;
+      if (k === "directory" || k === "tarball" || k === "url" || k === "repo") {
+        const why = await resolutionOutside(worktree, base, rel, k, v);
+        if (why !== null) return why;
+      }
+      for (const tok of v.matchAll(/(?<![\w-])(?:file|link|portal):(\S+)/gi)) {
+        const why = await specOutside(worktree, from, `file:${tok[1] ?? ""}`, rel);
+        if (why !== null) return why;
+      }
     }
-    if (/git\+file:/i.test(line)) return "pnpm-lock.yaml names a git+file: repository, a local path the harness does not install";
-    // AFT-600 review 2: the packages' resolutions are what pnpm fetches (a `secret@file:inside`
-    // entry may resolve to `{directory: ../secret}`): read in both YAML forms, from the lockfile's folder.
-    for (const m of line.matchAll(/(?:^|[{,\s])(directory|tarball|repo):\s*['"]?([^,}'"\s]+)/g)) {
-      const key = m[1] ?? "";
-      const value = m[2] ?? "";
-      const why = await resolutionOutside(worktree, key, value);
-      if (why !== null) return why;
-    }
-    const from = section === "importers" ? join(worktree, importer) : worktree;
-    for (const m of line.matchAll(/(?<![\w-])(?:file|link|portal):([^\s'",)(]+)/gi)) {
-      const why = await specOutside(worktree, from, `file:${m[1] ?? ""}`, "pnpm-lock.yaml");
+    // A key holding a spec (`secret@file:../x:` under packages) is checked as written.
+    for (const tok of key.matchAll(/(?<![\w-])(?:file|link|portal):(\S+)/gi)) {
+      const why = await specOutside(worktree, from, `file:${tok[1] ?? ""}`, rel);
       if (why !== null) return why;
     }
   }

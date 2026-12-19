@@ -23,6 +23,7 @@ import {
   CARD_TOOL_INSTALL_COMMAND,
   depsToolAnswer,
   localSpecPath,
+  lockfileSpecOutside,
   markMissingDeps,
   modulesHarnessFailure,
   MODULES_HARNESS_WHERE,
@@ -534,6 +535,53 @@ describe("AFT-600 review: no unsandboxed install of a local spec leading out of 
       const calls: string[] = [];
       expect(await tool(root, wt, calls), resolution).toEqual({ kind: "installed" });
     }
+  });
+
+  test("review 3: YAML spellings of a resolution (escapes, quoted keys, spaces, block scalars, aliases) are refused, never guessed at", async () => {
+    const lockWith = (resolution: string) =>
+      `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    devDependencies:\n      secret:\n        specifier: file:inside\n        version: file:inside\n\npackages:\n\n  secret@file:inside:\n${resolution}\nsnapshots:\n\n  secret@file:inside: {}\n`;
+    const cases = [
+      // The reviewer's three: an escaped double-quoted value, a quoted key, a value with a space.
+      '    resolution: {"directory": "\\x2e\\x2e/secret", type: directory}\n',
+      '    resolution: {"directory": ../secret}\n',
+      "    resolution: {directory: inside x/../../../secret, type: directory}\n",
+      // A single-quoted key, block and folded scalars, a continued plain scalar, anchors and aliases.
+      "    resolution: {'directory': ../secret, type: directory}\n",
+      "    resolution:\n      directory: >-\n        ../secret\n      type: directory\n",
+      "    resolution:\n      directory: |\n        ../secret\n      type: directory\n",
+      "    resolution:\n      directory: inside\n        /../../secret\n      type: directory\n",
+      "    resolution: &r {directory: inside, type: directory}\n  other@1.0.0:\n    resolution: *r\n",
+      "    resolution: !!map {directory: ../secret}\n",
+      "    resolution: {directory: inside,\n      type: directory}\n",
+      // A block deprecation message is skipped only for `deprecated`, and only its own lines.
+      "    deprecated: |-\n      free text \"quoted\" \\x2e\n    resolution: {directory: ../secret, type: directory}\n",
+    ];
+    for (const resolution of cases) {
+      const { root, wt } = setup();
+      write(join(wt, "inside/package.json"), '{"name":"secret"}\n');
+      write(join(wt, "package.json"), JSON.stringify({ name: "r", devDependencies: { secret: "file:inside" } }));
+      write(join(wt, "pnpm-lock.yaml"), lockWith(resolution));
+      const calls: string[] = [];
+      const out = await tool(root, wt, calls);
+      expect(out.kind, resolution).toBe("failed");
+      expect(out.kind === "failed" && out.reason, resolution).toContain("pnpm-lock.yaml");
+      expect(calls, resolution).toEqual([]);
+      expect((await sync(root, wt, recording(calls))).kind, resolution).toBe("failed");
+      expect(calls, resolution).toEqual([]);
+    }
+  });
+
+  test("review 3: pnpm's own lockfiles are read as they are (this repository's, quotes and deprecation messages included)", async () => {
+    const repoRoot = realpathSync(join(import.meta.dirname, "..", "..", "..", ".."));
+    expect(existsSync(join(repoRoot, "pnpm-lock.yaml"))).toBe(true);
+    expect(await lockfileSpecOutside(repoRoot, await workspaceDirs(repoRoot))).toBeNull();
+    // The forms pnpm writes that a strict reader must still take.
+    const { wt } = setup();
+    write(
+      join(wt, "pnpm-lock.yaml"),
+      `${LOCK}\npackages:\n\n  '@a/b@1.0.0':\n    resolution: {integrity: sha512-abc+/==}\n    engines: {node: ^18.0.0 || >=20.0.0}\n    cpu: [x64, arm64]\n    deprecated: 'Use "x" instead: https://x.test/. It''s fine.'\n\n  c@2.0.0:\n    resolution: {integrity: sha512-x}\n    deprecated: Use your platform's native atob()  and btoa() instead\n\n  d@3.0.0:\n    resolution: {integrity: sha512-y}\n    deprecated: |-\n      line one\n      line "two"\n\n  e@4.0.0:\n    resolution: {tarball: https://registry.example.test/e/-/e-4.0.0.tgz}\n`,
+    );
+    expect(await lockfileSpecOutside(wt)).toBeNull();
   });
 
   test("local specs inside the worktree still install: link:, file:, a workspace package's link to another", async () => {
