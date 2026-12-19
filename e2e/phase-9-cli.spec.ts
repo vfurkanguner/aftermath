@@ -601,7 +601,14 @@ test("cli-sandbox-blocks-project-claude-writes", async () => {
     const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, prompt), CLI_TURN_MS);
     expect(end.type, String(end.body.message ?? "")).toBe("turn-completed");
     const results = e.stand.toolResults.slice(from).join("\n");
-    expect(results).toContain("CONTROL:ok");
+    // Diagnostics when the Bash call never came back: how many requests the stand-in saw and what
+    // the turn's stored events were (types only), so a lost tool call names where it went.
+    const why = () =>
+      `${prompt}: ${e.stand.requests()} requests, ${e.stand.toolResults.length - from} new tool results; events: ${storedEvents(e.dataDir, thread.id)
+        .map((ev) => ev.type)
+        .slice(-20)
+        .join(",")}`;
+    expect(results, why()).toContain("CONTROL:ok");
     return results;
   };
 
@@ -822,6 +829,56 @@ test("cli-owner-chat-env-denylist", async () => {
   for (const k of ["GITHUB_TOKEN", "NPM_TOKEN", "E2E_UNLISTED_PROBE"]) expect(probe!.get(k), `${k} in the owner chat's Bash`).toBe(true);
   await shot(e.page, t, "chat");
   evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), presentInChild: ENV_PROBE_KEYS.filter((k) => e.childEnvKeys.has(k)) });
+});
+
+/**
+ * AFT-610: the project environment's own entries (set in the project's Environment, not the server
+ * env). Values are fake and never recorded; only names (and set/unset) are compared.
+ */
+const PROJECT_VAR = "AFT610_PROJECT_VAR";
+const PROJECT_SECRET = "AFT610_PROJECT_API_KEY";
+const PROJECT_SECRET_VALUE = "sk_test_aft610FakeProjectSecret0000";
+const projectEnvProbe = `for k in ${PROJECT_VAR} ${PROJECT_SECRET}; do if printenv "$k" >/dev/null; then echo "SET:$k"; else echo "UNSET:$k"; fi; done`;
+
+test("cli-card-env-project-secrets-absent", async () => {
+  // AFT-610: a project's secrets never enter an agent turn's env, a card's or the owner's own chat:
+  // `printenv` would put them in the transcript. Its plain vars still do.
+  test.setTimeout(TEST_MS);
+  const t = "cli-card-env-project-secrets-absent";
+  const e = await setupCli();
+  const env = await rpcValue<{ vars: Record<string, string>; secrets: Array<{ name: string }> }>(e.page, "SetEnvironment", {
+    projectId: e.projectId,
+    vars: { [PROJECT_VAR]: "on" },
+    secrets: { [PROJECT_SECRET]: PROJECT_SECRET_VALUE },
+  });
+  expect(env.secrets.map((s) => s.name), "premise: the secret is stored").toEqual([PROJECT_SECRET]);
+  const a = await createAccount(e.page, "A", { shareSetup: false });
+
+  // A card's turn.
+  e.stand.enqueue(...bashTurn(projectEnvProbe));
+  const c = await rpcCard(e.page, e.projectId, "project secret probe", { accountId: a.id });
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitCard(e.page, c.id, (x) => x.card.column === "review" && x.card.threadId !== null);
+  const cardProbe = envProbeResult(e.stand.toolResults);
+  expect(cardProbe, "the card's Bash probe ran").not.toBeNull();
+  expect(cardProbe!.get(PROJECT_VAR), "the project var in the card agent's Bash").toBe(true);
+  expect(cardProbe!.get(PROJECT_SECRET), "the project secret in the card agent's Bash").toBe(false);
+  expect(e.childEnvKeys.has(PROJECT_SECRET), "the project secret reached the card's CLI").toBe(false);
+  expect(e.stand.toolResults.join("\n")).not.toContain(PROJECT_SECRET_VALUE);
+
+  // The owner's own chat.
+  const before = e.stand.toolResults.length;
+  const thread = await createThread(e.page, e.projectId, "Owner project env probe", { accountId: a.id });
+  e.stand.enqueue(...bashTurn(projectEnvProbe));
+  const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "probe the project env"), CLI_TURN_MS);
+  expect(end.type, String(end.body.message ?? "")).toBe("turn-completed");
+  const chatProbe = envProbeResult(e.stand.toolResults.slice(before));
+  expect(chatProbe, "the owner chat's Bash probe ran").not.toBeNull();
+  expect(chatProbe!.get(PROJECT_VAR), "the project var in the owner chat's Bash").toBe(true);
+  expect(chatProbe!.get(PROJECT_SECRET), "the project secret in the owner chat's Bash").toBe(false);
+  expect(e.stand.toolResults.join("\n")).not.toContain(PROJECT_SECRET_VALUE);
+  await shot(e.page, t, "probed");
+  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), varInAgentEnv: true, secretInAgentEnv: false });
 });
 
 test("cli-sandbox-worktree-commit", async () => {
