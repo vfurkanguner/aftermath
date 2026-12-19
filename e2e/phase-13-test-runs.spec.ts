@@ -385,6 +385,7 @@ test("test-run-whole-suite-one-at-a-time", async () => {
   // workers. The waiting whole-suite run says so, and its wait never counts against its time: it
   // waits longer than the whole suite timeout and still passes. The fixture suite
   // (`tools/plan-suite.mjs`) speaks the plan handshake: a card whose slug names "whole" plans a whole suite.
+  // Its probe files take the slug without the card key ("whole-one", not "pev-3-whole-one").
   test.setTimeout(TEST_RUN_MS * 4);
   const probeDir = makeProbeDir(tr);
   const e = await setupP13E2e(tr, {
@@ -609,8 +610,9 @@ test("test-run-turn-keeps-slot-while-test-slot-busy", async () => {
   const e = await setupP13E2e(tr, { FIXTURE_PROBE_DIR: probeDir });
   await setWindowSize(e, WINDOW_WIDE);
   expect((await rawRpc(e.page, "SetBoardSettings", { maxRunning: 2, maxTestRuns: 1 })).ok).toBe(true);
-  // A held suite (`tools/plan-suite.mjs`: it holds until the test drops `release-<slug>`); the
-  // tester's own suite is released up front. The tester gets its test-writing turn ("always").
+  // A held suite (`tools/plan-suite.mjs`: it holds until the test drops `release-<slug>`, the slug
+  // without the card key); the tester's own suite is released up front. The tester gets its
+  // test-writing turn ("always").
   await setTestSettings(e, { suiteUnsandboxed: true, testTurn: "always", e2eCommand: "node tools/plan-suite.mjs" });
   const release = (slug: string) => writeFileSync(join(probeDir, `release-${slug}`), "");
   release("e2e-pass-waits-for-turn");
