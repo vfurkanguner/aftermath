@@ -16,6 +16,7 @@ import { expect, test } from "@playwright/test";
 import { openThreadById } from "./helpers/audit";
 import { rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { disposeP13, e2eLaunchEnv, newP13Tracker, setupP13, UI_MS, type P13Env } from "./helpers/phase13";
+import { echoOf } from "./helpers/pipeline";
 import { createReporter } from "./helpers/report";
 
 const { screenshot, record, writeReport } = createReporter("chat-background-jobs");
@@ -69,6 +70,73 @@ test("chat-background-job-cut-notice", async () => {
   await expect(panel.locator('[role="log"]').getByText(CUT_LINE)).toBeVisible({ timeout: UI_MS });
   await expect(row).toHaveCount(0, { timeout: UI_MS });
   await screenshot(e.page, "chat-background-job-cut-notice", "cut");
+});
+
+/** The agent's reply text of one turn (its stored text deltas, joined). */
+const replyOf = (e: P13Env, threadId: string, turnId: string): string =>
+  storedEvents(e.dataDir, threadId)
+    .filter((ev) => ev.turnId === turnId && ev.type === "text-delta")
+    .map((ev) => String(ev.body.text ?? ""))
+    .join("");
+
+// AFT-603: the note about cut background jobs reaches the agent on the owner's next message, never
+// in its system prompt. The prompt is part of the Claude adapter's session key: a note there made
+// the turn after a cut (and the one after that) replace the session, cutting whatever background
+// work it ran, so one cut bred the next. `echo-options` (replayed through the real Claude adapter)
+// echoes the system prompt the adapter got; the fallback `echo` fixture echoes the message it got.
+//
+// How this can fail:
+// - the note is back in the system prompt (the echoed `systemAppend` changes after the cut);
+// - the note is lost (the next message's echo does not start with it) or told twice;
+// - the note shows in the owner's own message (the stored `user-message` text is not theirs).
+test("chat-cut-note-rides-on-the-next-message-not-the-system-prompt", async () => {
+  test.setTimeout(TURN_MS * 6);
+  const e = await setupP13(tr, launchEnv());
+  const thread = await rpcValue<{ id: string }>(e.page, "CreateThread", {
+    projectId: e.projectId,
+    agent: "claude",
+    model: "default",
+    permissionMode: "auto",
+    title: "cut note",
+  });
+  const panel = await openThreadById(e.page, thread.id);
+  const log = panel.locator('[role="log"]');
+
+  // The system prompt before any cut.
+  const first = await sendRpc(e.page, thread.id, "echo-options please");
+  expect((await waitTurnEnd(e.dataDir, thread.id, first, TURN_MS)).type).toBe("turn-completed");
+  const before = echoOf(e, thread.id).systemAppend;
+  expect(before ?? "").not.toContain("Aftermath note");
+
+  // A background build is cut when the owner stops its turn.
+  await sendRpc(e.page, thread.id, PROMPT);
+  await expect(panel.getByTestId("background-job")).toHaveCount(1, { timeout: TURN_MS });
+  await panel.getByTestId("composer-stop").click();
+  await expect.poll(() => notices(e, thread.id), { timeout: TURN_MS }).toContain(CUT_LINE);
+  await expect(log.getByText(CUT_LINE)).toBeVisible({ timeout: UI_MS });
+
+  // The next message carries the note to the agent; the owner's own message stays theirs.
+  const noted = await sendRpc(e.page, thread.id, "after the cut");
+  expect((await waitTurnEnd(e.dataDir, thread.id, noted, TURN_MS)).type).toBe("turn-completed");
+  const reply = replyOf(e, thread.id, noted);
+  expect(reply.startsWith("You said: Aftermath note: background jobs from an earlier session of this chat were cut")).toBe(true);
+  expect(reply).toContain(`\`${COMMAND}\``);
+  expect(reply.endsWith("\n\nafter the cut")).toBe(true);
+  const own = storedEvents(e.dataDir, thread.id).find((ev) => ev.turnId === noted && ev.type === "user-message");
+  expect(own?.body.text).toBe("after the cut");
+  await expect(log.getByText(/You said: Aftermath note: background jobs from an earlier session/)).toBeVisible({ timeout: UI_MS });
+  await screenshot(e.page, "chat-cut-note-rides-on-the-next-message-not-the-system-prompt", "note-on-message");
+
+  // The system prompt (the session key) is the same as before the cut.
+  const again = await sendRpc(e.page, thread.id, "echo-options please");
+  expect((await waitTurnEnd(e.dataDir, thread.id, again, TURN_MS)).type).toBe("turn-completed");
+  expect(echoOf(e, thread.id).systemAppend).toBe(before);
+
+  // Told once: the message after carries no note.
+  const later = await sendRpc(e.page, thread.id, "told once");
+  expect((await waitTurnEnd(e.dataDir, thread.id, later, TURN_MS)).type).toBe("turn-completed");
+  expect(replyOf(e, thread.id, later)).toBe("You said: told once");
+  await expect(log.getByText("You said: told once")).toBeVisible({ timeout: UI_MS });
 });
 
 /** The stored board job of the thread (`background_jobs`, 0083). */
