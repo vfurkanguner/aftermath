@@ -285,6 +285,7 @@ import {
   refreshDue,
   startStillAllowed,
   type TodoWaiting,
+  waitedOnIds,
 } from "./dispatcher.js";
 import { runDispatchPass } from "./dispatch-pass.js";
 import { makeReachability } from "./reachable.js";
@@ -458,7 +459,15 @@ import {
   type SlotState,
 } from "./test-slots.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
-import { GOAL_MOVE_REFUSED, goalMoveRefused, isGoal, openChildrenOf } from "./goals.js";
+import {
+  childrenOf,
+  effectiveDependsOn,
+  GOAL_MOVE_REFUSED,
+  goalMoveRefused,
+  goalStatusOf,
+  isGoal,
+  openChildrenOf,
+} from "./goals.js";
 import { goalContextSection } from "./goal-plan.js";
 import { slugify } from "./slug.js";
 import { type HarnessFailure, harnessFailureWrite } from "./harness-write.js";
@@ -5603,10 +5612,21 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         projectId,
         Effect.gen(function* () {
           const row = yield* Cards.get(cardId).pipe(withDb);
+          // AFT-606: re-read as the picker read it: a goal's card with its goal's list, and
+          // whether an open card waits on it (a loose follow-up is then pulled).
+          const projectCards = yield* Cards.listByProject(projectId).pipe(withDb);
+          const rowById = new Map(projectCards.map((c) => [c.id, c]));
+          const effective = Option.isNone(row)
+            ? null
+            : { ...row.value, dependsOn: effectiveDependsOn(row.value, (id) => rowById.get(id)) };
+          const wanted = waitedOnIds(
+            projectCards.map((c) => ({ ...c, dependsOn: effectiveDependsOn(c, (id) => rowById.get(id)) })),
+          ).has(cardId);
           const allowed = startStillAllowed({
-            card: Option.getOrNull(row),
+            card: effective,
             projectId,
             pickedDependsOn,
+            wanted,
             held: heldFromDispatch.has(cardId) || (Option.isSome(row) && columnAsks(row.value)),
             hasLiveRun: liveRunOf(cardId) !== undefined,
             // Harness 2026-12-13: re-checked as the pick counted it (a test turn that started
@@ -5677,12 +5697,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       const archived = yield* Projects.archivedIds.pipe(withDb);
       for (const project of projects) {
         const autoPull = !archived.has(project.id) && (yield* autoPullOf(project.id));
-        const cards = yield* Cards.listByProject(project.id).pipe(withDb);
+        const listed = yield* Cards.listByProject(project.id).pipe(withDb);
+        // AFT-606: each card's dependencies as the dispatcher reads them: a goal's card waits on
+        // its goal's list too (a phase 2 goal on phase 1).
+        const rowById = new Map(listed.map((c) => [c.id, c]));
+        const cards = listed.map((c) => {
+          const deps = effectiveDependsOn(c, (id) => rowById.get(id));
+          return deps === c.dependsOn ? c : { ...c, dependsOn: deps };
+        });
+        // AFT-606: what an open card waits on: a loose follow-up among it is pulled.
+        const wanted = waitedOnIds(cards);
         // 2026-12-08: a follow-up card is never auto-pulled (the weekly batch collects it), even
-        // when the owner moved it into To do; the weekly card (`follow-up-batch`) is.
+        // when the owner moved it into To do, unless an open card waits on it (AFT-606); the
+        // weekly card (`follow-up-batch`) is.
         const todo = cards.filter(
           (c) =>
-            autoPullable(c) &&
+            autoPullable(c, wanted.has(c.id)) &&
             !heldFromDispatch.has(c.id) &&
             // P7b: a To do column that asks a person is never pulled from.
             !columnAsks(c) &&
@@ -5698,9 +5728,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         for (const c of cards) {
           titles.set(c.id, c.title);
           if (c.column === "done") doneCards.add(c.id);
+          // AFT-606: a goal counts as Done once its cards are (its stored column is Backlog).
+          if (c.kind === "goal" && goalStatusOf(childrenOf(cards, c.id)).column === "done") doneCards.add(c.id);
         }
         if (todo.some((c) => c.dependsOn.length > 0)) {
-          const key = `${autoPull ? "on" : "off"}|${reachabilityKey(todo, cards)}`;
+          // AFT-606: a goal dependency changes with its cards' columns (its own stays Backlog).
+          const keyed = cards.map((c) =>
+            c.kind === "goal" ? { id: c.id, column: childrenOf(cards, c.id).map((k) => k.column).join("+") } : c,
+          );
+          const key = `${autoPull ? "on" : "off"}|${reachabilityKey(todo, keyed)}`;
           const last = lastRefresh.get(project.id);
           if (refreshDue(last, key, nowMs)) {
             // A failed git call is not stamped: the next dispatch retries it.

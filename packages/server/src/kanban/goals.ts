@@ -11,8 +11,11 @@ import type { BoardColumn, CardKind, GoalChildCounts, GoalProgress } from "@afte
  * - Exactly two levels: a goal has no parent; a child's parent is a goal; a child is no goal (so it
  *   never has children). At most `board.goalChildrenMax` children per goal.
  * - Siblings order themselves with `dependsOn` (the dispatcher is unchanged): a child may depend
- *   only on cards of its own goal or on cards with no goal; nothing depends on a goal, and a goal
- *   depends on nothing.
+ *   only on cards of its own goal or on cards with no goal.
+ * - AFT-606: any card may depend on a goal other than its own (met once every card of that goal is
+ *   resolved, `goalDependencyMet`), and a goal may depend on other goals (a "phase 2" goal waits on
+ *   phase 1): each of its cards then waits on them too (`effectiveDependsOn`). A goal depends on
+ *   nothing but goals.
  * - Who may make or edit a goal's cards: the owner (UI, their own chat) and the goal's planning
  *   run (its own turn). A card turn never may.
  */
@@ -98,11 +101,12 @@ export const GOAL_OWNER_ONLY =
   "Only the owner (the board or their own chat) and the goal's planning run make or edit goals and their cards. Ask the owner.";
 export const goalOpenChildrenText = (titles: ReadonlyArray<string>): string =>
   `The goal still has ${titles.length} open card${titles.length === 1 ? "" : "s"} (${titles.map((t) => `“${t}”`).join(", ")}): archive them with it?`;
-export const GOAL_DEPENDS_ON_NOTHING = "A goal waits on nothing: give its cards the dependencies.";
-export const dependsOnGoalText = (title: string): string =>
-  `A card cannot depend on a goal (“${title}”): depend on the goal's cards.`;
+export const goalDependsOnGoalsOnlyText = (title: string): string =>
+  `A goal waits only on other goals (a phase 2 goal on phase 1): “${title}” is not a goal. Give the goal's cards that dependency.`;
+export const dependsOnOwnGoalText = (title: string): string =>
+  `A card cannot depend on its own goal (“${title}”): the goal is done only once this card is.`;
 export const outsideGoalText = (title: string): string =>
-  `A goal's card may depend only on cards of the same goal or on cards with no goal: “${title}” belongs to another goal.`;
+  `A goal's card may depend only on cards of the same goal, on cards with no goal, or on another goal as a whole: “${title}” belongs to another goal (depend on that goal instead).`;
 
 /**
  * Whether a card of `kind` may sit under `parent` (null: no parent), given `children` (the goal's
@@ -122,25 +126,75 @@ export const placementRefusal = (p: {
 };
 
 /**
- * The goal rules of a dependency list (`checkDependsOn` adds them): a goal depends on nothing;
- * nothing depends on a goal; a goal's card depends only on its siblings or on cards with no goal.
- * Null when the list keeps them.
+ * The goal rules of a dependency list (`checkDependsOn` adds them): a goal depends only on other
+ * goals; a card may depend on a goal other than its own; a goal's card depends on single cards only
+ * among its siblings or cards with no goal. Null when the list keeps them.
  */
 export const goalDependsRefusal = (p: {
   readonly self: { readonly kind: CardKind | null; readonly parentId: string | null };
   readonly ids: ReadonlyArray<string>;
   readonly byId: ReadonlyMap<string, { readonly title: string; readonly kind?: CardKind | null; readonly parentId?: string | null }>;
 }): string | null => {
-  if (p.ids.length === 0) return null;
-  if (p.self.kind === "goal") return GOAL_DEPENDS_ON_NOTHING;
   for (const id of p.ids) {
     const dep = p.byId.get(id);
     if (dep === undefined) continue;
-    if (dep.kind === "goal") return dependsOnGoalText(dep.title);
+    if (p.self.kind === "goal") {
+      if (dep.kind !== "goal") return goalDependsOnGoalsOnlyText(dep.title);
+      continue;
+    }
+    if (dep.kind === "goal") {
+      if (p.self.parentId === id) return dependsOnOwnGoalText(dep.title);
+      continue;
+    }
     const depParent = dep.parentId ?? null;
     if (p.self.parentId !== null && depParent !== null && depParent !== p.self.parentId) return outsideGoalText(dep.title);
   }
   return null;
+};
+
+/**
+ * What each card waits on, as edges for loop checks (AFT-606): its own list; a goal also waits on
+ * its own cards (it is met once they are), and a goal's card on its goal's list.
+ */
+export const dependencyEdges = (
+  cards: ReadonlyArray<{ readonly id: string; readonly dependsOn: ReadonlyArray<string>; readonly parentId?: string | null }>,
+): Map<string, ReadonlyArray<string>> => {
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const edges = new Map<string, string[]>(cards.map((c) => [c.id, [...c.dependsOn]]));
+  for (const c of cards) {
+    const parent = c.parentId ?? null;
+    if (parent === null) continue;
+    edges.get(parent)?.push(c.id);
+    edges.get(c.id)?.push(...(byId.get(parent)?.dependsOn ?? []));
+  }
+  return edges;
+};
+
+/**
+ * AFT-606: what a card waits on: its own list, plus (a goal's card) its goal's list, so a phase 2
+ * goal's cards wait on phase 1. Repeats dropped, its own first.
+ */
+export const effectiveDependsOn = (
+  card: { readonly dependsOn: ReadonlyArray<string>; readonly parentId?: string | null },
+  goalOf: (goalId: string) => { readonly dependsOn: ReadonlyArray<string>; readonly kind?: CardKind | null } | undefined,
+): ReadonlyArray<string> => {
+  const parent = card.parentId ?? null;
+  const goal = parent === null ? undefined : goalOf(parent);
+  if (goal === undefined || goal.kind !== "goal" || goal.dependsOn.length === 0) return card.dependsOn;
+  return [...new Set([...card.dependsOn, ...goal.dependsOn])];
+};
+
+/**
+ * AFT-606: whether a dependency on a goal is met: it has cards, none of them open (archived ones
+ * never hold it), and every one that is not archived is met itself (`childMet`: Done, its code
+ * where the dependent starts).
+ */
+export const goalDependencyMet = <C extends { readonly column: BoardColumn; readonly attention: string | null }>(
+  children: ReadonlyArray<C>,
+  childMet: (child: C) => boolean,
+): boolean => {
+  const live = children.filter((c) => !archived(c));
+  return live.length > 0 && live.every(childMet);
 };
 
 /**
