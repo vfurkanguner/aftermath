@@ -14,6 +14,7 @@ import {
   QUESTION_TOOL,
   PLAN_TOOL,
   PRECHECK_TOOL,
+  DEPS_TOOL,
   PROGRESS_TOOL,
   FINDING_OUTCOME_TOOL,
   PROBLEM_TOOL,
@@ -700,6 +701,9 @@ export const decide = (d: DecideInput): Decision => {
   // the test suite outside the sandbox" already let the Test stage run them; the engine checks the
   // rest). A non-owner's turn falls through to its own rules (never allowed outright).
   if (d.cardTurn === true && d.toolName === PRECHECK_TOOL && d.forceAsk !== true) return { kind: "allow" };
+  // AFT-600: so does its dependency install (the harness's own fixed install, the step it already
+  // runs before every run of a card that changed its dependencies). A non-owner's falls through.
+  if (d.cardTurn === true && d.toolName === DEPS_TOOL && d.forceAsk !== true) return { kind: "allow" };
   // A question is the owner's to answer in every mode (Auto included), and never remembered.
   if (d.toolName === QUESTION_TOOL) return { kind: "ask", reason: "ask-mode", allowAlways: false };
   // So is a plan Claude hands over: only the owner can say "go".

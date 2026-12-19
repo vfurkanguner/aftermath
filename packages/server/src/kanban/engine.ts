@@ -472,8 +472,14 @@ import { goalContextSection } from "./goal-plan.js";
 import { slugify } from "./slug.js";
 import { type HarnessFailure, harnessFailureWrite } from "./harness-write.js";
 import {
+  DEPS_BUSY,
+  DEPS_NO_WORKTREE,
+  DEPS_NOT_A_CARD_RUN,
+  DEPS_REVIEW_RUN,
   markMissingDeps,
   missingDependencyFailure,
+  type ModulesSpec,
+  type ModulesSync,
   modulesHarnessFailure,
   suiteHarnessFailure,
   syncWorktreeModules,
@@ -1411,6 +1417,25 @@ export interface KanbanEngineShape {
     /** The turn's time left before its watchdog limit (absent or null: no limit, no deadline). */
     readonly turnLeftMs?: number | null;
   }) => Effect.Effect<{ readonly refused: string } | { readonly result: PrecheckResult }>;
+  /**
+   * AFT-600 (`board_install_dependencies`): the card run whose turn `threadId`/`turnId` is running
+   * (implement, fix or test; never a review) has its worktree's `node_modules` synced now, as
+   * before every run (`syncWorktreeModules`), its lockfile updated to its package.json: a card that
+   * added a dependency gets its own install mid-run; one that did not keeps main's mirror.
+   * `installDependenciesFor`: the same for a card run the caller knows (the engine tests' entry).
+   */
+  readonly installDependencies: (p: {
+    readonly threadId: string;
+    readonly turnId: string;
+  }) => Effect.Effect<{ readonly refused: string } | { readonly sync: ModulesSync }>;
+  readonly installDependenciesFor: (p: {
+    readonly runId: string;
+    readonly cardId: string;
+    readonly projectId: string;
+    readonly kind: CardRunKind;
+    /** TEST seam: the card's own install (`ModulesSpec.install`). */
+    readonly install?: ModulesSpec["install"];
+  }) => Effect.Effect<{ readonly refused: string } | { readonly sync: ModulesSync }>;
   readonly runMainSuite: (p: {
     readonly projectId: string;
     readonly id: string;
@@ -7843,6 +7868,40 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         );
       });
 
+    /** AFT-600: the cards whose `board_install_dependencies` install is running (one at a time per card). */
+    const depsInstalls = new Set<string>();
+
+    const installDependenciesFor: KanbanEngineShape["installDependenciesFor"] = (p) =>
+      Effect.gen(function* () {
+        if (p.kind === "review") return { refused: DEPS_REVIEW_RUN };
+        // Every card run that works on the card's code (first, continue, resume, reply, fix, test
+        // and setup); a review only reads it.
+        if (depsInstalls.has(p.cardId)) return { refused: DEPS_BUSY };
+        depsInstalls.add(p.cardId);
+        return yield* Effect.gen(function* () {
+          const project = Option.getOrNull(yield* Projects.get(p.projectId).pipe(withDb));
+          const w = Option.getOrNull(yield* Worktrees.byCard(p.cardId).pipe(withDb));
+          if (project === null || w === null) return { refused: DEPS_NO_WORKTREE };
+          const sync = yield* syncWorktreeModules({
+            root: project.path,
+            worktree: w.path,
+            baseSha: w.baseSha,
+            mainLock: (read) => Effect.runPromise(withGit(p.projectId, Effect.promise(read))),
+            updateLockfile: true,
+            ...(p.install === undefined ? {} : { install: p.install }),
+          });
+          yield* logRun(p.runId, `deps-tool:${sync.kind}`);
+          return { sync };
+        }).pipe(Effect.ensuring(Effect.sync(() => depsInstalls.delete(p.cardId))));
+      });
+
+    const installDependencies: KanbanEngineShape["installDependencies"] = (p) =>
+      Effect.suspend(() => {
+        const live = runOfTurn(p.threadId, p.turnId);
+        if (live === null) return Effect.succeed({ refused: DEPS_NOT_A_CARD_RUN });
+        return installDependenciesFor({ runId: live.id, cardId: live.cardId, projectId: live.projectId, kind: live.kind });
+      });
+
     /**
      * `runPrecheck` once its card run is known: the round's cap, one at a time per card, the
      * project's settings, the worktree and the diff gates, then the suite on the shared slots.
@@ -9417,6 +9476,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       runMainSuite,
       runPrecheck,
       runPrecheckFor,
+      installDependencies,
+      installDependenciesFor,
       stopForOwner,
       resumeNow,
       resumeForOwner,

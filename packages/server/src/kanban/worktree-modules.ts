@@ -43,6 +43,9 @@ import { childEnv, SUITE_HARNESS_WHERE, type SuiteOutcome } from "./test-run.js"
  *      `INSTALL_COMMAND`: no lifecycle scripts, no pnpmfile), only with main's pnpm config and no
  *      workspace folder leading out of the worktree; otherwise, or when the install fails, a
  *      harness error that says so ("this card adds dependencies; install outside the sandbox").
+ *    AFT-600: the same step mid-run, when the card's agent calls `board_install_dependencies`
+ *    (`pnpm add` in a mirror writes through its links into main's store and fails): the card's
+ *    own install, its lockfile brought to its package.json (`CARD_TOOL_INSTALL_COMMAND`).
  *    A mirror first brings main's install up to main's lockfile (`refreshMainInstall`, AFT-566):
  *    a merge made by hand runs no post-merge install, and a mirror of a stale main lacks what it added.
  *    Cheap: a stamp (`node_modules/.aftermath-modules`) records the hash of main's lockfile and
@@ -74,6 +77,14 @@ export const MODULES_HARNESS_WHERE = "Worktree dependencies";
 export const CARD_DEPS_REASON = "This card adds dependencies; install outside the sandbox";
 export const cardDepsInstallReason = (why: string): string =>
   `${CARD_DEPS_REASON} (run \`pnpm install\` in the card's worktree): ${why}`;
+
+/**
+ * AFT-600: the install `board_install_dependencies` runs for a card mid-run: the harness's own
+ * install (fixed, nothing from the card in it; no scripts, no pnpmfile), but the lockfile follows
+ * the card's package.json (the agent edited it by hand: `pnpm add` cannot run over the mirror).
+ */
+export const CARD_TOOL_INSTALL_COMMAND = INSTALL_COMMAND.replace("--frozen-lockfile", "--no-frozen-lockfile");
+const CARD_TOOL_INSTALL_ARGS = CARD_TOOL_INSTALL_COMMAND.replace(/^pnpm with current /, "");
 
 export type ModulesSync =
   /** No lockfile or no installed `node_modules` in main: nothing to mirror. */
@@ -108,6 +119,11 @@ export interface ModulesSpec {
    * holds up the other cards' merges and starts. Absent: no lock (tests).
    */
   readonly mainLock?: <A>(read: () => Promise<A>) => Promise<A>;
+  /**
+   * AFT-600 (`board_install_dependencies`): the card's own install may update its lockfile to its
+   * package.json (`CARD_TOOL_INSTALL_COMMAND`). Absent: frozen, as before every run.
+   */
+  readonly updateLockfile?: boolean;
 }
 
 // ------------------------------------------------------------------------------------- helpers
@@ -458,8 +474,14 @@ export const pinnedPnpmInstall = async (p: {
 /** pnpm's flags for the harness's own install (`INSTALL_COMMAND` without `pnpm with current`). */
 const PINNED_INSTALL_ARGS = INSTALL_COMMAND.replace(/^pnpm with current /, "");
 
-const defaultInstall = (root: string) => (cwd: string): Effect.Effect<CheckOutcome> =>
-  Effect.promise(() => pinnedPnpmInstall({ root, cwd, unpinned: INSTALL_COMMAND, pinnedArgs: PINNED_INSTALL_ARGS }));
+const defaultInstall = (root: string, updateLockfile = false) => (cwd: string): Effect.Effect<CheckOutcome> =>
+  Effect.promise(() =>
+    pinnedPnpmInstall(
+      updateLockfile
+        ? { root, cwd, unpinned: CARD_TOOL_INSTALL_COMMAND, pinnedArgs: CARD_TOOL_INSTALL_ARGS }
+        : { root, cwd, unpinned: INSTALL_COMMAND, pinnedArgs: PINNED_INSTALL_ARGS },
+    ),
+  );
 
 const failedTail = (outcome: Extract<CheckOutcome, { kind: "failed" }>) => {
   const how = outcome.timedOut ? "timed out" : outcome.exitCode === null ? "failed" : `exit ${outcome.exitCode}`;
@@ -480,11 +502,13 @@ export const syncWorktreeModules = (spec: ModulesSpec): Effect.Effect<ModulesSyn
     // Out of the lock: only the worktree is written. A mirror's links lead into main's store:
     // never installed over (pnpm would write through them).
     for (const dir of step.wtDirs) await clear(join(step.worktree, dir, "node_modules"));
-    const outcome = await Effect.runPromise((spec.install ?? defaultInstall(spec.root))(step.worktree));
+    const outcome = await Effect.runPromise((spec.install ?? defaultInstall(spec.root, spec.updateLockfile === true))(step.worktree));
     if (outcome.kind === "failed") return { kind: "failed", reason: cardDepsInstallReason(failedTail(outcome)) };
     // The repo's postinstall did not run (no lifecycle scripts): its one needed step, done here.
     await fixPrebuiltHelpers(step.worktree);
-    await writeStamp(step.worktree, { mode: "install", key: step.key });
+    // The key of the inputs as installed: an install that updated the lockfile changed them.
+    const key = spec.updateLockfile === true ? inputsHash(await dependencyInputs(step.worktree, step.wtDirs)) : step.key;
+    await writeStamp(step.worktree, { mode: "install", key });
     return { kind: "installed" };
   }).pipe(
     Effect.catchCause(() =>
@@ -706,6 +730,38 @@ export const missingDependencyFailure = (p: {
     }
     return null;
   }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+
+// ------------------------------------------------------------------------------------- tool
+
+/** AFT-600: `board_install_dependencies` refusals. */
+export const DEPS_NOT_A_CARD_RUN = "Only a card's own run (implement, fix or test) installs its dependencies: this turn is none.";
+export const DEPS_REVIEW_RUN = "A review installs nothing: it reviews the change as it is.";
+export const DEPS_NO_WORKTREE = "This card has no worktree yet.";
+export const DEPS_BUSY = "An install for this card is already running: wait for it to answer.";
+
+/** What `board_install_dependencies` answers for a sync the engine ran for the card. */
+export const depsToolAnswer = (sync: ModulesSync): { readonly result: ModulesSync["kind"]; readonly note: string } => {
+  switch (sync.kind) {
+    case "none":
+      return {
+        result: "none",
+        note: "The project's checkout has no pnpm lockfile or no installed node_modules: the harness installs nothing for it. Install as the project's own docs say.",
+      };
+    case "current":
+    case "mirrored":
+      return {
+        result: sync.kind,
+        note: "No dependency change against the card's base, or its install is already current: node_modules matches its package.json files. Edit a package.json (dependencies, devDependencies, …) first, then call this again.",
+      };
+    case "installed":
+      return {
+        result: "installed",
+        note: "The card's dependencies are installed in its worktree (outside the sandbox, no lifecycle scripts) and pnpm-lock.yaml follows its package.json files: run the tests now, and commit package.json and pnpm-lock.yaml with your change. After the card merges, the project's checkout is installed again for the next cards.",
+      };
+    case "failed":
+      return { result: "failed", note: sync.reason };
+  }
+};
 
 // ------------------------------------------------------------------------------------- engine
 

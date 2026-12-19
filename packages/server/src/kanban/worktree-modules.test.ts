@@ -20,6 +20,8 @@ import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import type { CheckOutcome } from "./merge-checks.js";
 import {
   CARD_DEPS_REASON,
+  CARD_TOOL_INSTALL_COMMAND,
+  depsToolAnswer,
   markMissingDeps,
   modulesHarnessFailure,
   MODULES_HARNESS_WHERE,
@@ -356,6 +358,59 @@ describe("syncWorktreeModules: the card's own dependencies", () => {
     const out = await sync(root, wt, passing(calls));
     expect(out.kind === "failed" && out.reason).toContain(".npmrc");
     expect(calls).toEqual([]);
+  });
+});
+
+describe("AFT-600: board_install_dependencies (a card's install mid-run, its lockfile updated)", () => {
+  test("the command is the harness's fixed install with the lockfile unfrozen: still no scripts, no pnpmfile", () => {
+    expect(CARD_TOOL_INSTALL_COMMAND).toContain("--no-frozen-lockfile");
+    expect(CARD_TOOL_INSTALL_COMMAND).not.toMatch(/(^|\s)--frozen-lockfile/);
+    expect(CARD_TOOL_INSTALL_COMMAND).toContain("--ignore-scripts");
+    expect(CARD_TOOL_INSTALL_COMMAND).toContain("--ignore-pnpmfile");
+  });
+
+  test("a package.json edit alone installs; the stamp covers the lockfile the install updated, so the next run's sync is current", async () => {
+    const { root, wt } = setup();
+    await sync(root, wt);
+    write(join(wt, "package.json"), '{"name":"r","devDependencies":{"e2e":"1"}}\n');
+    const calls: string[] = [];
+    const install = (cwd: string) =>
+      Effect.sync(() => {
+        calls.push(cwd);
+        write(join(cwd, "pnpm-lock.yaml"), `${LOCK}# e2e\n`);
+        return { kind: "passed" } as CheckOutcome;
+      });
+    expect(await Effect.runPromise(syncWorktreeModules({ root, worktree: wt, install, updateLockfile: true }))).toEqual({
+      kind: "installed",
+    });
+    expect(calls).toEqual([wt]);
+    // Before the next run: frozen, and nothing to do.
+    expect(await sync(root, wt, install)).toEqual({ kind: "current" });
+    expect(calls).toHaveLength(1);
+  });
+
+  test("a card that changed no dependency keeps the mirror (no install)", async () => {
+    const { root, wt } = setup();
+    const calls: string[] = [];
+    const out = await Effect.runPromise(
+      syncWorktreeModules({
+        root,
+        worktree: wt,
+        updateLockfile: true,
+        install: (cwd) => Effect.sync(() => (calls.push(cwd), { kind: "passed" } as CheckOutcome)),
+      }),
+    );
+    expect(out.kind).toBe("mirrored");
+    expect(calls).toEqual([]);
+    expect(lstatSync(join(wt, "apps/web/node_modules/react")).isSymbolicLink()).toBe(true);
+  });
+
+  test("the tool's answer for each sync: failures stay errors, a no-change call says what to edit", () => {
+    expect(depsToolAnswer({ kind: "installed" }).result).toBe("installed");
+    expect(depsToolAnswer({ kind: "mirrored", added: 1, replaced: 0, removed: 0 }).note).toContain("Edit a package.json");
+    expect(depsToolAnswer({ kind: "current" }).result).toBe("current");
+    expect(depsToolAnswer({ kind: "none" }).result).toBe("none");
+    expect(depsToolAnswer({ kind: "failed", reason: `${CARD_DEPS_REASON}: x` })).toEqual({ result: "failed", note: `${CARD_DEPS_REASON}: x` });
   });
 });
 

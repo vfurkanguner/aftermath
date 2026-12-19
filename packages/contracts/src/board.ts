@@ -197,6 +197,8 @@ export const BOARD_TOOL_NAMES = [
   "board_comment",
   // AFT-565: a card's implement or fix run stops for the owner's decision.
   "board_ask_owner",
+  // AFT-600: a card's run installs the dependencies it added, in its own worktree.
+  "board_install_dependencies",
 ] as const;
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 /**
@@ -259,6 +261,14 @@ export const ASK_OWNER_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${ASK_OWNER_TOOL
 /** Comments on cards (2026-12-13): a card's agent or its reviewer comments on the card. */
 export const COMMENT_TOOL_NAME = "board_comment";
 export const COMMENT_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${COMMENT_TOOL_NAME}`;
+/**
+ * AFT-600: a card's implement, fix or test run installs the dependencies its package.json now
+ * names in its own worktree, outside the sandbox (the harness's install: no scripts, no pnpmfile,
+ * the lockfile updated to match). A worktree's `node_modules` is a mirror of the project
+ * checkout's, which `pnpm add` cannot write through.
+ */
+export const DEPS_TOOL_NAME = "board_install_dependencies";
+export const DEPS_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${DEPS_TOOL_NAME}`;
 /*
  * Card fields (owner decisions 2026-12-11): how urgent a card is (`priority`) and what kind of work
  * it is (`type`). The dispatcher starts ready To do cards by priority, then rank; a card waiting

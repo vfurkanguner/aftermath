@@ -29,6 +29,7 @@ import {
   CARD_TYPE_COPY,
   CARD_TYPES,
   DEFAULT_CARD_PRIORITY,
+  DEPS_TOOL_NAME,
   TYPE_TOOL_NAME,
   type BoardColumn,
   type BoardToolName,
@@ -38,6 +39,7 @@ import {
   ticketPlainText,
 } from "@aftermath/contracts";
 import { PRECHECK_SLOT_WAIT_MS, PRECHECK_SUITE_STOP_MS, PRECHECK_TURN_MARGIN_MS } from "./precheck.js";
+import { depsToolAnswer } from "./worktree-modules.js";
 
 const PRECHECK_TURN_MARGIN_MIN = PRECHECK_TURN_MARGIN_MS / 60_000;
 const PRECHECK_SLOT_WAIT_MIN = PRECHECK_SLOT_WAIT_MS / 60_000;
@@ -1502,6 +1504,15 @@ export const agentToolsLayer = Layer.effectDiscard(
         return "refused" in out ? refused(out.refused) : { text: JSON.stringify(out.result), isError: out.result.result === "error" };
       });
 
+    /** AFT-600: `board_install_dependencies`, the card's own install for the turn's own card run. */
+    const installDeps = (turn: TurnState) =>
+      Effect.gen(function* () {
+        const out = yield* engine.installDependencies({ threadId: turn.threadId, turnId: turn.turnId });
+        if ("refused" in out) return refused(out.refused);
+        const answer = depsToolAnswer(out.sync);
+        return { text: JSON.stringify(answer), isError: answer.result === "failed" };
+      });
+
     /**
      * A handler that never fails: a defect before any change is a tool error, logged by tool name
      * only. The setting is checked on every call (review M3): turning it off reaches turns that
@@ -1617,6 +1628,13 @@ export const agentToolsLayer = Layer.effectDiscard(
           description: `Asks Aftermath to run the e2e tests this card's current changes affect (the same selection the Test stage makes, uncommitted changes included) in this card's worktree, outside the sandbox, where the app and its browser can start. Use it when you changed UI or app behaviour you could not run here and want to see it pass before review, or when the sandbox blocked a check your change needs that the project's E2E command runs beside the tests (in Aftermath's own repo: the iPhone app's simulator build and AftermathKit's swift test for apps/ios changes, the cloud host's Docker smoke for infra/cloud-host, the server CLI or the headless server); skip it for changes no e2e test or check covers. It waits for a free test slot (shared with every card's Test stage; the whole suite runs only when the change touches the e2e harness or the app's boot path) and returns when the run ends, often 5 to 25 minutes: passed or failed, the failing tests with their messages, where the report is (under .aftermath/e2e-precheck in this worktree), and the screenshots the tests saved, passing ones included (at most ${PRECHECK_SCREENSHOTS_KEPT_MAX}, each named with its test and its file there, to Read). It always returns before this turn's time limit: a run not over ${PRECHECK_TURN_MARGIN_MIN} min before that limit (still waiting for a slot or still running) is stopped and answers timed-out (saying whether it was still waiting for a slot or running); a suite still running ${PRECHECK_SUITE_STOP_MIN} min before that limit stops itself and answers incomplete with the tests it ran; and it is refused when too little time is left. It waits at most ${PRECHECK_SLOT_WAIT_MIN} min for a test slot: when none came free by then it answers no-slot at once, naming what holds the slots (main's whole-suite run, another card's Test run, a paused board), and that does not count either. At most ${PRECHECK_RUNS_PER_ROUND} runs per round (a bug card: ${PRECHECK_BUG_RUNS_PER_ROUND}, for its regression test failing without the fix and passing with it), one at a time; a run that timed out, found no slot or was stopped does not count, nor do up to ${PRECHECK_ERRORED_RUNS_PER_ROUND} that errored (after that it is refused for the round). It never moves the card, and the Test stage still runs after review. Needs "Run the test suite outside the sandbox" on for the project.`,
           params: [],
           call: guardedHere(PRECHECK_TOOL_NAME, () => runE2e(turn), true),
+        },
+        {
+          name: DEPS_TOOL_NAME,
+          description:
+            "Installs the dependencies this card's package.json files now name, in its own worktree, outside the sandbox, so its tests can use them. This worktree's node_modules mirrors the project checkout's, so `pnpm add` and `pnpm install` fail here (ERR_PNPM_ENOENT, \"Operation not permitted\"): to add, remove or change a dependency, edit the package.json (dependencies, devDependencies, …) with the version range you want, then call this. The harness runs pnpm install (no lifecycle scripts, no pnpmfile) and updates pnpm-lock.yaml to match: commit both with your change. Refused when the card changes the pnpm config (.npmrc, pnpm-workspace.yaml, .pnpmfile.cjs). A card that changes no dependency keeps the mirror. After the card merges, the project's checkout is installed again so the next cards get the new dependency.",
+          params: [],
+          call: guardedHere(DEPS_TOOL_NAME, () => installDeps(turn), true),
         },
         problemTool,
         askOwnerTool,
