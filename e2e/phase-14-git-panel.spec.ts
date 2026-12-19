@@ -160,7 +160,8 @@ test("git-panel-branch-publish-push", async () => {
   // A new branch from the menu: created and checked out.
   await page.getByTestId("scm-branch-button").click();
   await page.getByTestId("scm-branch-new").fill("feature/panel");
-  await page.getByTestId("scm-branch-create").click();
+  // The picker offers "Create branch …" for a name no branch has.
+  await page.getByTestId("scm-branch-menu").getByTestId("combobox-create").click();
   await expect.poll(() => git(e.repo, "symbolic-ref", "--short", "HEAD"), { timeout: UI_MS }).toBe("feature/panel");
   await expect(page.getByTestId("scm-header")).toHaveText("feature/panel · not published", { timeout: UI_MS });
 

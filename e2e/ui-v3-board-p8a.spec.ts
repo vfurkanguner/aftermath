@@ -19,6 +19,7 @@
 import { execFileSync } from "node:child_process";
 import { expect, test } from "@playwright/test";
 import { boardSnapshot, card, makeBoardRepo, rpcCard, rpcMove, workspace } from "./helpers/board";
+import { comboboxValues, pickComboboxOption } from "./helpers/combobox";
 import { rawRpc } from "./helpers/observe";
 import { addProjectRpc } from "./helpers/phase9";
 import { disposeP13, newP13Tracker, p13, runsOf, setupP13, UI_MS } from "./helpers/phase13";
@@ -114,9 +115,10 @@ test("p8a-duplicate-board-copies-settings-not-cards-and-default-account-is-store
   const sheet = await openSheet(e.page);
   const account = sheet.getByTestId("board-settings-account");
   await expect(account).toBeEnabled({ timeout: UI_MS });
-  const first = await account.locator("option").nth(1).getAttribute("value");
-  expect(first).not.toBeNull();
-  await account.selectOption(first!);
+  // The first account after "Board default".
+  const first = (await comboboxValues(e.page, account))[1];
+  expect(first).toBeDefined();
+  await pickComboboxOption(e.page, account, first!);
   await expect
     .poll(async () => ((await ok<{ defaultAccountId?: string | null }>(rawRpc(e.page, "GetBoardAgents", { projectId: e.projectId }))).defaultAccountId), { timeout: UI_MS })
     .toBe(first);
