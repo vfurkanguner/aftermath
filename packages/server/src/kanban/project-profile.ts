@@ -238,7 +238,7 @@ export const unitTestPackage = (pkg: unknown): UnitTestPackage => {
 };
 
 /** A word for `/bin/sh -c`: as it is when plain, else single-quoted. */
-const shWord = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
+export const shWord = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
 
 /** The script runs vitest in watch mode unless told otherwise: it gets `--run`. */
 const vitestWatches = (script: string) =>

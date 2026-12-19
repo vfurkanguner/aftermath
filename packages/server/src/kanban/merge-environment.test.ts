@@ -188,6 +188,45 @@ describe("AFT-594: a monorepo's whole-suite merge check runs the affected packag
     );
     expect(commands(checks)).toEqual(["pnpm exec turbo run test"]);
   });
+
+  /*
+   * Review: a change outside the packages (a lockfile bump) ran the whole suite as configured, the
+   * infra-bound backend included, though aftermath.merge.json declared it: the card was held "main is
+   * red" again. The whole suite now leaves the skipped packages out, each with a note.
+   */
+  test("review: a lockfile change runs the whole suite without the declared infra-bound package, which is noted", () => {
+    const skips = new Map([["apps/hemen-kpss-backend", "apps/hemen-kpss-backend/.env missing"]]);
+    const paths = ["pnpm-lock.yaml", "packages/backend/src/rovenue.ts"];
+    const whole = (configured: string, profile: ProjectProfile, workspace: ReadonlyArray<string> | null = null) =>
+      resolveChecks([configured], paths, exists, null, source(profile), skips, workspace);
+    const note = (configured: string) =>
+      `Merge check skipped: unit tests: apps/hemen-kpss-backend (whole suite; configured: ${configured}) (environment: apps/hemen-kpss-backend/.env missing)`;
+
+    const turbo = whole("pnpm exec turbo run test", turboPnpm);
+    expect(commands(turbo)).toEqual(["pnpm exec turbo run test --filter='!hemen-kpss-backend'"]);
+    expect(turbo.flatMap((c) => c.skip ?? [])).toEqual([note("pnpm exec turbo run test")]);
+
+    const pnpmWs: ProjectProfile = { ...turboPnpm, taskRunner: "none" };
+    const pnpm = whole("pnpm -r --if-present run test", pnpmWs);
+    expect(commands(pnpm)).toEqual(["pnpm --filter '!./apps/hemen-kpss-backend' -r --if-present run test"]);
+    expect(pnpm.flatMap((c) => c.skip ?? [])).toEqual([note("pnpm -r --if-present run test")]);
+
+    expect(commands(whole("pnpm exec nx run-many -t test", { ...turboPnpm, taskRunner: "nx" }))).toEqual([
+      "pnpm exec nx run-many -t test --exclude=hemen-kpss-backend",
+    ]);
+    expect(commands(whole("yarn workspaces foreach -A run test", { ...turboPnpm, packageManager: "yarn", taskRunner: "none" }))).toEqual([
+      "yarn workspaces foreach -A --exclude hemen-kpss-backend run test",
+    ]);
+
+    // No filter of its own: every other workspace package's own tests.
+    const npmWs: ProjectProfile = { packageManager: "npm", taskRunner: "none", workspaces: true, scripts: ["test"], workspaceScripts: ["test"] };
+    const all = ["apps/hemen-kpss-backend", "apps/posely-web", "packages/backend"];
+    const npm = whole("npm test", npmWs, all);
+    expect(commands(npm)).toEqual(["npm run test -w apps/posely-web", "npm run test -w packages/backend"]);
+    expect(npm.flatMap((c) => c.skip ?? [])).toEqual([note("npm test")]);
+    // The workspace's packages unknown: as configured (never no check).
+    expect(commands(whole("npm test", npmWs))).toEqual(["npm test"]);
+  });
 });
 
 describe("AFT-594: aftermath.merge.json", () => {
