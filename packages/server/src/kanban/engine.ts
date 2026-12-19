@@ -4138,7 +4138,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 if (failure !== null) return { kind: "error", message: failure.detail } as SuiteOutcome;
               }
               const cwd = folder === "" ? tree : join(tree, folder);
-              return yield* runSuite({
+              // AFT-610: main's run gets the project's vars and secrets as the card's suite did
+              // (without them an env-dependent test fails on main and would excuse the card's own
+              // failure); its outcome is masked of them.
+              const runEnv = yield* projectRunEnv(run.projectId);
+              // AFT-605: a run the host slept through tells nothing about main.
+              const asleepFrom = clockMark();
+              const unmasked = yield* runSuite({
                 cwd,
                 command: setup.command,
                 outputRel: `${SUITE_OUTPUT_DIR}/main-${run.id}`,
@@ -4152,9 +4158,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   [E2E_RERUN_ENV]: JSON.stringify({ tests, sinceSha: null } satisfies RerunSpec),
                   ...(yield* quarantineEnv(run.projectId)),
                 },
+                projectEnv: runEnv.env,
                 workers: run.workers,
                 idleMs: watchdogLimits(run.projectId).suiteIdleMs,
               });
+              const outcome = maskSecretsDeep(unmasked, runEnv.secretValues);
+              return withHostSleep(outcome, sleptMs(asleepFrom, clockMark()));
             }),
           (tree) => removeMainTree(git, tree),
         );

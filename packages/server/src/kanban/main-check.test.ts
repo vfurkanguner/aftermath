@@ -99,10 +99,24 @@ test("AFT-592: main's suite runs once per main commit, never for a sandboxed sui
 });
 
 test("AFT-592: main's results: every failure and every pass; an incomplete or empty run tells nothing", () => {
-  expect(mainRunResults(failed(["a"], ["b", "a"]))).toEqual([
+  expect(mainRunResults(failed(["a"], ["b", "a"]), ["a"])).toEqual([
     { name: "a", failed: true },
     { name: "b", failed: false },
   ]);
-  expect(mainRunResults({ kind: "incomplete", report: report({}), message: "stopped" })).toBeNull();
-  expect(mainRunResults({ kind: "passed", report: report({}) })).toBeNull();
+  expect(mainRunResults({ kind: "incomplete", report: report({}), message: "stopped" }, ["a"])).toBeNull();
+  expect(mainRunResults({ kind: "passed", report: report({}) }, ["a"])).toBeNull();
+  // A run narrowed to the card's failed tests that fails them all: main is red, and it counts.
+  expect(mainRunResults(failed(["a"]), ["a"])).toEqual([{ name: "a", failed: true }]);
+});
+
+test("AFT-592 review: a main tree that failed everything tells nothing; the card's failures stand", () => {
+  // Main's setup broke: nothing passed and tests beyond the card's failed too.
+  expect(mainRunResults(failed(["a", "b", "c"]), ["a"])).toBeNull();
+  expect(mainRunResults({ ...failed(["a"]), report: report({ failed: 9, failures: [{ name: "a", message: "x" }], failuresOmitted: 8 }) }, ["a"])).toBeNull();
+  const card = failed(RED);
+  const w = world(card, failed([...RED, "home.spec.ts › loads", "nav.spec.ts › opens"]));
+  const out = judged(card, w);
+  expect(out.kind).toBe("failed");
+  expect(w.store.size).toBe(0);
+  expect(w.notes[0]).toContain("gave no results");
 });

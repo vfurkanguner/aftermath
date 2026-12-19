@@ -49,13 +49,21 @@ export const needsBoardMainCheck = (p: {
 
 /**
  * Main's per-test results from its suite: every test it passed and every failure it named. An
- * incomplete or errored run, or one that names nothing, tells nothing (null).
+ * incomplete or errored run, or one that names nothing, tells nothing (null). Review 2026-12-19:
+ * nor does one that passed nothing and failed more than the card's own failed tests (`asked`): a
+ * main tree whose setup broke fails everything, and recording that would excuse the card's real
+ * failures as red on main. A run narrowed to `asked` that fails them all is main red, and counts.
  */
-export const mainRunResults = (outcome: SuiteOutcome): ReadonlyArray<MainRunResult> | null => {
+export const mainRunResults = (outcome: SuiteOutcome, asked: ReadonlyArray<string>): ReadonlyArray<MainRunResult> | null => {
   if (outcome.kind !== "passed" && outcome.kind !== "failed") return null;
   const failed = new Set(outcome.report.failures.map((f) => f.name));
+  const passed = (outcome.passedAll ?? []).filter((name) => !failed.has(name));
+  if (passed.length === 0) {
+    const mine = new Set(asked);
+    if ((outcome.report.failuresOmitted ?? 0) > 0 || [...failed].some((name) => !mine.has(name))) return null;
+  }
   const rows: Array<MainRunResult> = [...failed].map((name) => ({ name, failed: true }));
-  for (const name of outcome.passedAll ?? []) if (!failed.has(name)) rows.push({ name, failed: false });
+  for (const name of passed) rows.push({ name, failed: false });
   return rows.length === 0 ? null : rows;
 };
 
@@ -94,7 +102,7 @@ export const judgeAgainstMain = (
     if (sha === null) return first;
     if (!needsBoardMainCheck({ ...first, ...p }) || deps.claim(sha)) return first;
     const unknown = first.verdicts.filter((v) => v.kind === "unknown").map((v) => v.name);
-    const results = mainRunResults(yield* deps.runOnMain(sha, unknown));
+    const results = mainRunResults(yield* deps.runOnMain(sha, unknown), unknown);
     yield* deps.note(boardMainCheckLine(sha, results, unknown.length));
     if (results === null) return first;
     yield* deps.record(sha, results);

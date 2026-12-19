@@ -497,7 +497,9 @@ const output = resolve(process.argv[at + 1] ?? ".e2e");
 mkdirSync(output, { recursive: true });
 // The board's main check runs this same command in main's own tree.
 const inMainTree = process.cwd().split("\\\\").join("/").includes("/.aftermath/main-check/");
-const fails = inMainTree ? readFileSync("on-main.txt", "utf8").trim() === "red" : true;
+// Its greeting needs the project's var (AFT-610): main's run without it fails the test there too,
+// which would wrongly excuse the card's own failure in the green-on-main case.
+const fails = inMainTree ? process.env.AFT592_GREETING !== "hello" || readFileSync("on-main.txt", "utf8").trim() === "red" : true;
 const results = [
   { file: "tests/home.e2e.ts", titlePath: ["loads the home"], selected: true, status: "passed", attempts: [{}] },
   fails
@@ -541,6 +543,9 @@ test("own-e2e-command-board-checks-main-red-on-main-moves-on-green-on-main-a-fix
   // The board checks main only for a suite that runs outside the sandbox.
   const set = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, suiteUnsandboxed: true, e2eCommand: "node own-suite.mjs" });
   expect(set.ok, `SetTestSettings ${JSON.stringify(set)}`).toBe(true);
+  // AFT-610: main's run gets the project's vars, as the card's suite does (review 2026-12-19).
+  const envSet = await rawRpc(e.page, "SetEnvironment", { projectId: e.projectId, vars: { AFT592_GREETING: "hello" } });
+  expect(envSet.ok, `SetEnvironment ${JSON.stringify(envSet).slice(0, 300)}`).toBe(true);
   const name = "tests/home.e2e.ts › greets the owner";
   const passing = "tests/home.e2e.ts › loads the home";
   expect(baselineRow(e, name), "the baseline starts empty").toBeNull();
