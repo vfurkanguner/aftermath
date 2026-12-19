@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { MERGE_ENVIRONMENT_FILE } from "@aftermath/contracts";
 import { isAbsolute, join, normalize } from "node:path";
 import { probeService } from "./worktree-env.js";
 
@@ -30,8 +31,8 @@ import { probeService } from "./worktree-env.js";
  * There is no second file list here.
  */
 
-/** The project's declaration, at the root of its checkout. */
-export const MERGE_ENVIRONMENT_FILE = "aftermath.merge.json";
+/** The project's declaration, at the root of its checkout (a rule file: `isRuleFile`, sandbox/policy.ts). */
+export { MERGE_ENVIRONMENT_FILE };
 
 export interface PackageEnvironment {
   /** Never run in the merge tree: why. */

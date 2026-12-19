@@ -1392,6 +1392,11 @@ export const stricterRisk = (a: RiskLevel, b: RiskLevel): RiskLevel =>
   RISK_LEVELS.indexOf(a) >= RISK_LEVELS.indexOf(b) ? a : b;
 /** The policy file's name: at a project's root or in any folder (it covers that folder's tree). */
 export const RISK_POLICY_FILE = ".aftermath-risk.json";
+/**
+ * AFT-594: a project's merge environment, at its root: which packages' tests the merge check skips
+ * (`skip`, or `requires` unmet). A rule file like the risk policy: it decides whether tests run.
+ */
+export const MERGE_ENVIRONMENT_FILE = "aftermath.merge.json";
 
 /**
  * A card's risk level: what its change got from the policy (`computed`, with its reasons, at most

@@ -2,7 +2,7 @@ import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { sandboxPathShapeIssue } from "@aftermath/agent-claude";
-import { RISK_POLICY_FILE, type SandboxPathIssue, type SandboxPolicy, type SandboxPrefs } from "@aftermath/contracts";
+import { MERGE_ENVIRONMENT_FILE, RISK_POLICY_FILE, type SandboxPathIssue, type SandboxPolicy, type SandboxPrefs } from "@aftermath/contracts";
 import { ATTACHMENTS_DIR, attachmentThreadFolder } from "../config.js";
 import { childPathDirs } from "../login-path.js";
 
@@ -78,7 +78,14 @@ export const PROJECT_CLAUDE_DENIED = [".claude", ".mcp.json"] as const;
  * project root (`denyWrite`). Deeper ones (`sub/AGENTS.md`) are left to the approval gate and the
  * diff gates (`isRuleFile`): the sandbox takes fixed paths, not patterns.
  */
-const TOP_LEVEL_RULE_FILES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".github/workflows", RISK_POLICY_FILE] as const;
+const TOP_LEVEL_RULE_FILES = [
+  "CLAUDE.md",
+  "CLAUDE.local.md",
+  "AGENTS.md",
+  ".github/workflows",
+  RISK_POLICY_FILE,
+  MERGE_ENVIRONMENT_FILE,
+] as const;
 
 /** Top-level dirs (`/Users`, `/Volumes`, `/private`, …) are never write roots: depth ≤ 1. */
 const TOP_LEVEL_DEPTH = 1;
@@ -481,14 +488,22 @@ const inProjectClaudeConfig = (path: string): boolean =>
 
 /**
  * C0 §1: rule-file basenames, matched at any depth (case-folded). The risk policy
- * (`RISK_POLICY_FILE`, 2026-12-12) is one: it decides how much review a change gets.
+ * (`RISK_POLICY_FILE`, 2026-12-12) is one: it decides how much review a change gets. AFT-594: the
+ * merge environment (`MERGE_ENVIRONMENT_FILE`) too: it decides which packages' tests the merge
+ * check never runs.
  */
-const RULE_FILE_NAMES: ReadonlySet<string> = new Set(["claude.md", "claude.local.md", "agents.md", fold(RISK_POLICY_FILE)]);
+const RULE_FILE_NAMES: ReadonlySet<string> = new Set([
+  "claude.md",
+  "claude.local.md",
+  "agents.md",
+  fold(RISK_POLICY_FILE),
+  fold(MERGE_ENVIRONMENT_FILE),
+]);
 
 /**
  * C0 §1: a path (relative to a worktree or project root, `/`-separated as git spells it) that is a
  * rule file: inside a `.claude` directory or a `.mcp.json` at any depth, a `CLAUDE.md`,
- * `CLAUDE.local.md`, `AGENTS.md` or `.aftermath-risk.json` at any depth, or under `.github/workflows`. Case-folded, as on
+ * `CLAUDE.local.md`, `AGENTS.md`, `.aftermath-risk.json` or `aftermath.merge.json` at any depth, or under `.github/workflows`. Case-folded, as on
  * a case-insensitive volume `.Claude/x` and `claude.md` are the same files. The one predicate
  * `chat/`, `sandbox/` and `kanban/` share.
  */
