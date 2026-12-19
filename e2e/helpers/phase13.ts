@@ -301,6 +301,7 @@ const E2E_PROJECT_FILES = [
   "tests/home.e2e.ts",
   "tools/fake-report.mjs",
   "tools/plan-suite.mjs",
+  "tools/playwright-shaped.mjs",
 ] as const;
 const INSTALL_LOCK = "/tmp/aftermath-install.lock";
 /** Spec copy (plan Global Constraints). */

@@ -40,11 +40,11 @@ describe("alreadyOnMainOutcome (pure)", () => {
   test("no net diff and commits of its own: closes, naming main's commits", () => {
     expect(alreadyOnMainOutcome(facts({ commits: ["a33f38b4d", "51082cd75"] }), null, { kind: "none" })).toEqual({
       kind: "close",
-      line: "Already on main in a33f38b4d, 51082cd75: moved to Done (not merged by this card)",
+      line: "Already on main in a33f38b4d, 51082cd75: closed as merged, no merge made",
     });
     expect(alreadyOnMainOutcome(facts(), null, { kind: "none" })).toEqual({
       kind: "close",
-      line: "Already on main: moved to Done (not merged by this card)",
+      line: "Already on main: closed as merged, no merge made",
     });
   });
 
@@ -52,6 +52,16 @@ describe("alreadyOnMainOutcome (pure)", () => {
     expect(alreadyOnMainOutcome(facts({ netEmpty: false }), null, { kind: "none" }).kind).toBe("no");
     expect(alreadyOnMainOutcome(facts({ ownCommits: 0 }), null, { kind: "none" }).kind).toBe("no");
     expect(alreadyOnMainOutcome(null, null, { kind: "none" }).kind).toBe("no");
+  });
+
+  test("AFT-605: the reviewer's approve on an empty diff closes a branch that adds nothing to main, own commits seen or not", () => {
+    expect(alreadyOnMainOutcome(facts({ ownCommits: 0 }), null, { kind: "none" }, true)).toEqual({
+      kind: "close",
+      line: "Already on main: closed as merged, no merge made",
+    });
+    // Still never with a net diff, or with git unreadable.
+    expect(alreadyOnMainOutcome(facts({ ownCommits: 0, netEmpty: false }), null, { kind: "none" }, true).kind).toBe("no");
+    expect(alreadyOnMainOutcome(null, null, { kind: "none" }, true).kind).toBe("no");
   });
 
   test("a bug's recorded test: closes only when it passes on main, else the owner is told", () => {
@@ -83,7 +93,7 @@ describe("alreadyOnMainOutcome (pure)", () => {
 
   test("the line names at most five commits", () => {
     expect(alreadyOnMainLine("main", ["a1", "a2", "a3", "a4", "a5", "a6"])).toBe(
-      "Already on main in a1, a2, a3, a4, a5: moved to Done (not merged by this card)",
+      "Already on main in a1, a2, a3, a4, a5: closed as merged, no merge made",
     );
   });
 });
