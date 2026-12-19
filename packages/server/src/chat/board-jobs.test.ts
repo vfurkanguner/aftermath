@@ -7,7 +7,7 @@ import { afterEach, expect, test } from "vite-plus/test";
 import { dbLayer } from "../db/client.js";
 import * as Jobs from "../db/background-jobs.js";
 import { makeBackgroundJobs } from "./background-jobs.js";
-import { JOBS_SERVER_NAME, makeBoardJobs, RUN_JOB_TOOL_NAME } from "./board-jobs.js";
+import { DIED_REASONS, JOBS_SERVER_NAME, makeBoardJobs, RUN_JOB_TOOL_NAME } from "./board-jobs.js";
 
 /*
  * AFT-571: `board_run_job`. The server runs the job in its own process group: the agent's session
@@ -42,15 +42,24 @@ const alive = (pid: number) => {
   }
 };
 
-const withJobs = <A>(dataDir: string, body: (h: ReturnType<typeof harness>) => Effect.Effect<A, unknown, SqlClient.SqlClient>) =>
+interface HarnessOptions {
+  readonly alive?: (pid: number) => boolean;
+  readonly livenessMs?: number;
+}
+
+const withJobs = <A>(
+  dataDir: string,
+  body: (h: ReturnType<typeof harness>) => Effect.Effect<A, unknown, SqlClient.SqlClient>,
+  options: HarnessOptions = {},
+) =>
   Effect.runPromise(
     Effect.gen(function* () {
       const db = yield* Effect.context<SqlClient.SqlClient>();
-      return yield* body(harness(dataDir, db));
+      return yield* body(harness(dataDir, db, options));
     }).pipe(Effect.provide(dbLayer(dataDir)), Effect.scoped, Effect.orDie),
   );
 
-const harness = (dataDir: string, db: import("effect").Context.Context<SqlClient.SqlClient>) => {
+const harness = (dataDir: string, db: import("effect").Context.Context<SqlClient.SqlClient>, options: HarnessOptions = {}) => {
   const lines: string[] = [];
   const reported: string[] = [];
   const withDb = Effect.provideContext(db);
@@ -63,6 +72,7 @@ const harness = (dataDir: string, db: import("effect").Context.Context<SqlClient
     chatLine,
     log: () => Effect.void,
     ended: (threadId, text) => Effect.sync(() => void reported.push(`${threadId}: ${text}`)),
+    ...options,
   });
   return { lines, reported, jobs, board };
 };
@@ -182,5 +192,115 @@ test("closing a chat stops its board jobs' process groups silently", async () =>
       expect(lines).toEqual([]);
       expect(reported).toEqual([]);
     }),
+  );
+});
+
+/*
+ * AFT-602: a job that ends with no exit (killed, its process vanished, the app quit or restarted
+ * under it) is marked died with the reason, posted to its chat and told (never a silent empty log).
+ */
+
+test("a board job killed from outside is marked died, with the signal, and its empty log is said", async () => {
+  const dir = freshDir();
+  await withJobs(dir, ({ lines, reported, jobs, board }) =>
+    Effect.gen(function* () {
+      yield* board.open;
+      const job = yield* board.start({ threadId: "t5", command: "sleep 60", cwd: dir, env: { PATH: process.env.PATH }, logDir: join(dir, "logs") });
+      const pid = (yield* Jobs.get(job.id))!.pid!;
+      process.kill(-pid, "SIGKILL");
+      yield* Effect.promise(() => until(() => lines.length > 0));
+      const row = yield* Jobs.get(job.id);
+      expect(row?.state).toBe("died");
+      expect(row?.reason).toContain("SIGKILL");
+      expect(lines[0]).toMatch(/^t5: Background job 'sleep 60' died after \d+s: it was killed \(SIGKILL/);
+      expect(lines[0]).toContain("Its log is empty.");
+      expect(reported).toEqual([lines[0]]);
+      expect(yield* jobs.turnNote("t5")).toContain("died: it was killed (SIGKILL");
+    }),
+  );
+});
+
+test("a board job whose process vanished with no exit seen is marked died once", async () => {
+  const dir = freshDir();
+  const gone = new Set<number>();
+  await withJobs(
+    dir,
+    ({ lines, reported, board }) =>
+      Effect.gen(function* () {
+        yield* board.open;
+        const job = yield* board.start({ threadId: "t6", command: "sleep 60", cwd: dir, env: { PATH: process.env.PATH }, logDir: join(dir, "logs") });
+        const pid = (yield* Jobs.get(job.id))!.pid!;
+        expect((yield* Jobs.get(job.id))?.state).toBe("running");
+        gone.add(pid);
+        yield* Effect.promise(() => until(() => lines.length > 0));
+        const row = yield* Jobs.get(job.id);
+        expect(row?.state).toBe("died");
+        expect(row?.reason).toBe(DIED_REASONS.vanished);
+        expect(lines[0]).toContain(`died after`);
+        expect(lines[0]).toContain(DIED_REASONS.vanished);
+        // Its real exit, seen late, tells nothing more.
+        process.kill(-pid, "SIGKILL");
+        yield* Effect.promise(() => until(() => !alive(pid)));
+        yield* Effect.sleep("200 millis");
+        expect(lines).toHaveLength(1);
+        expect(reported).toHaveLength(1);
+      }),
+    { alive: (pid) => !gone.has(pid) && alive(pid), livenessMs: 50 },
+  );
+});
+
+test("a board job the app's quit ended is told as died at the next boot, and its chat is woken", async () => {
+  const dir = freshDir();
+  let pid = 0;
+  let id = "";
+  await withJobs(dir, ({ lines, board }) =>
+    Effect.gen(function* () {
+      yield* board.open;
+      const job = yield* board.start({ threadId: "t7", command: "sleep 60", cwd: dir, env: { PATH: process.env.PATH }, logDir: join(dir, "logs") });
+      id = job.id;
+      pid = (yield* Jobs.get(job.id))!.pid!;
+      board.closeAll();
+      yield* Effect.promise(() => until(() => !alive(pid)));
+      yield* Effect.sleep("100 millis");
+      // Quitting writes nothing: the row stays running for the next boot.
+      expect((yield* Jobs.get(job.id))?.state).toBe("running");
+      expect(lines).toEqual([]);
+    }),
+  );
+  await withJobs(dir, ({ lines, reported, board }) =>
+    Effect.gen(function* () {
+      yield* board.open;
+      const row = yield* Jobs.get(id);
+      expect(row?.state).toBe("died");
+      expect(row?.reason).toBe(DIED_REASONS.appQuit);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/^t7: Background job 'sleep 60' died: the app quit or restarted while it ran/);
+      expect(lines[0]).toContain("Its log is empty.");
+      expect(reported).toEqual([lines[0]]);
+      // Told once: another boot says nothing more.
+      yield* board.open;
+      expect(lines).toHaveLength(1);
+    }),
+  );
+});
+
+test("at boot, a job gone without the app's quit, or still running, is told as died with its reason", async () => {
+  const dir = freshDir();
+  await withJobs(
+    dir,
+    ({ lines, reported, board }) =>
+      Effect.gen(function* () {
+        const at = new Date().toISOString();
+        yield* Jobs.insert({ id: "gone", threadId: "t8", kind: "board", toolCallId: null, command: "pnpm typecheck", outputFile: join(dir, "none.log"), pid: 999_001, startedAt: at });
+        yield* Jobs.insert({ id: "still", threadId: "t9", kind: "board", toolCallId: null, command: "pnpm test", outputFile: null, pid: 999_002, startedAt: at });
+        yield* board.open;
+        expect((yield* Jobs.get("gone"))?.reason).toBe(DIED_REASONS.vanishedWhileAway);
+        expect((yield* Jobs.get("still"))?.reason).toBe(DIED_REASONS.sweptAtBoot);
+        expect((yield* Jobs.get("gone"))?.state).toBe("died");
+        expect(lines.find((l) => l.startsWith("t8: "))).toContain("Its log is empty.");
+        expect(lines.find((l) => l.startsWith("t9: "))).toContain("died: it was still running when the app started again");
+        expect(reported).toHaveLength(2);
+      }),
+    { alive: (pid) => pid === 999_002 },
   );
 });
