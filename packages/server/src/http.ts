@@ -797,9 +797,13 @@ export const startServer = (
     chatService.setProjectMcp({ servers: managedMcp.turnServers, noteStatus: managedMcp.noteStatus });
 
     // Project environments (cloud spec UX 2): setup script, runtimes, vars and data-key-sealed
-    // secrets per project; the vars and secrets reach every turn in the project.
+    // secrets per project. AFT-610: the vars reach every turn in the project, the secrets only the
+    // harness's own runs (the Test stage's suite, main's runs, the merge checks), never an agent's
+    // env; vars stored before that which look like secrets are moved to the secrets first.
     const environments = makeEnvironmentsService({ sql: Context.get(db, SqlClient.SqlClient), sealer: opts.secrets?.sealer });
+    yield* environments.migrateSecretVars;
     chatService.setProjectEnv(environments.turnEnv);
+    Context.get(kanban, KanbanEngine).setProjectRunEnv(environments.runEnv);
 
     // Settings › Agent account: the host's API key (data-key-sealed, never leaves the host) or the
     // owner's own Claude subscription signed in to the official CLI here (its own login, in a

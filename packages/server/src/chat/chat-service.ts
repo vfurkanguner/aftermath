@@ -139,6 +139,9 @@ import { classifyFailure, limitResetFromText } from "../kanban/failure-class.js"
 
 /** The project secret that runs a Claude turn on the project's own key (BYOK, `projectEnvFor`). */
 const PROJECT_BYOK_ENV = "ANTHROPIC_API_KEY";
+/** AFT-610: an env without the BYOK key (a job the agent started never gets it). */
+const withoutByokKey = (env: Readonly<Record<string, string>>): Record<string, string> =>
+  Object.fromEntries(Object.entries(env).filter(([key]) => key !== PROJECT_BYOK_ENV));
 
 /**
  * Settings › Agent account: whether a turn is one the host's credential hold (`turnHold`) is asked
@@ -487,7 +490,7 @@ export type SpendListener = (spend: { readonly projectId: string; readonly accou
 /** See `ChatServiceShape.setProjectEnv`. Never fails (empty on any error). */
 export type ProjectEnvProvider = (
   projectId: string,
-  opts: { readonly secrets: boolean },
+  opts: { readonly byok: boolean },
 ) => Effect.Effect<Readonly<Record<string, string>>>;
 
 /** See `ChatServiceShape.setProjectMcp`. `servers` never fails (empty on any error). */
@@ -744,9 +747,9 @@ export interface ChatServiceShape {
    */
   readonly setProjectMcp: (provider: ProjectMcpProvider) => void;
   /**
-   * Internal (project environments, cloud spec UX 2): the project's vars and secrets every turn in
-   * it gets (`TurnContext.projectEnv`, asked on each attempt); a remote non-owner's turn gets the
-   * vars only. Set once by the server; none before.
+   * Internal (project environments, cloud spec UX 2): the project's vars every turn in it gets
+   * (`TurnContext.projectEnv`, asked on each attempt), never its secrets (AFT-610); the BYOK key
+   * too when `byok` (the owner's turns, never a remote non-owner's). Set once by the server.
    */
   readonly setProjectEnv: (provider: ProjectEnvProvider) => void;
   /**
@@ -1585,11 +1588,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // Settings › Agent account: a managed host with Claude sign-in off runs no default-account
             // turn on the CLI's own login (the owner's subscription); it needs the host's API key.
             // Claude turns only: the other agents never sign in with a Claude subscription.
-            // Project environments (cloud spec UX 2): every turn in the project gets its vars; its
-            // secrets too, except a remote non-owner's turn (a grantee never sees the owner's secrets).
+            // Project environments (cloud spec UX 2): every turn in the project gets its vars, never
+            // its secrets (AFT-610: an agent can print its env into the transcript; secrets reach
+            // only the harness's own runs, `EnvironmentsService.runEnv`). The one exception is the
+            // BYOK key, the CLI's own credential (scrubbed from its tools), on the owner's turns only.
             // Read first: a project's own `ANTHROPIC_API_KEY` (BYOK) runs the turn on that key, never
-            // on the owner's subscription, so it is not held (a grantee's turn gets no secrets: held).
-            const projectEnv = projectEnvOf === null ? {} : yield* projectEnvOf(thread.projectId, { secrets: !nonOwnerTurn });
+            // on the owner's subscription, so it is not held (a grantee's turn gets no key: held).
+            const projectEnv = projectEnvOf === null ? {} : yield* projectEnvOf(thread.projectId, { byok: !nonOwnerTurn });
             if (
               agentCredentialHold !== null &&
               credentialHoldApplies({ agent: thread.agent, accountConfigDir: ready.account.configDir, projectEnv })
@@ -1617,7 +1622,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             turnSandboxes.set(threadId, { turnId, policy: ready.sandbox });
             turnJobEnvs.set(threadId, {
               ...childEnvFor({ ...ready.account, configDir: null }, undefined, childEnvOptionsFor(agentEnvAllow)),
-              ...projectEnvFor(projectEnv, undefined),
+              // AFT-610: a job runs the agent's command, so it gets what the agent may read: the
+              // vars, never the BYOK key (the CLI's own credential, scrubbed from its tools too).
+              ...withoutByokKey(projectEnvFor(projectEnv, undefined)),
               ...E2E_TELEMETRY_ENV,
             });
             const turnTools = turnToolsFor({
