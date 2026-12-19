@@ -168,7 +168,8 @@ function tryLock(lock) {
  * `core.hooksPath`, `core.sshCommand`, a filter or a diff driver) runs code: never used.
  */
 const BOOL = /^(true|false)$/;
-const URL_OK = /^(https:\/\/[^\s]+|\/[^\s]+)$/;
+// An absolute path may hold spaces (the data dir is in "Application Support").
+const URL_OK = /^(https:\/\/[^\s]+|\/[^\0]+)$/;
 const ALLOWED_KEYS = [
   [/^core\.repositoryformatversion$/, /^[01]$/],
   [/^core\.(filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|longpaths)$/, BOOL],

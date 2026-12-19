@@ -141,7 +141,7 @@ test("the repo's own Package.resolved pins Phosphor (whose core submodule failed
 
 test("filled once with network, the cache is then used with none: Phosphor and its core submodule included", () => {
   const root = fakeRoot();
-  const cacheRoot = mkdtempSync(join(tmpdir(), "swiftpm-cache-"));
+  const cacheRoot = mkdtempSync(join(tmpdir(), "swiftpm cache with spaces-"));
   try {
     const calls = [];
     const filled = ensureSwiftPackages({ root, cacheRoot, run: fakeXcodebuild({ network: true, calls }), log: quiet });
@@ -164,7 +164,7 @@ test("filled once with network, the cache is then used with none: Phosphor and i
 
 test("a missing cache with no network is a harness error naming the package; nothing half-filled is kept", () => {
   const root = fakeRoot();
-  const cacheRoot = mkdtempSync(join(tmpdir(), "swiftpm-cache-"));
+  const cacheRoot = mkdtempSync(join(tmpdir(), "swiftpm cache with spaces-"));
   try {
     const r = ensureSwiftPackages({ root, cacheRoot, run: fakeXcodebuild({ network: false }), log: quiet });
     assert.equal(r.dir, undefined);
@@ -186,7 +186,7 @@ test("a missing cache with no network is a harness error naming the package; not
 
 test("a run waits for another run's fill, and takes over a dead run's lock", () => {
   const root = fakeRoot();
-  const cacheRoot = mkdtempSync(join(tmpdir(), "swiftpm-cache-"));
+  const cacheRoot = mkdtempSync(join(tmpdir(), "swiftpm cache with spaces-"));
   try {
     const lock = join(cacheRoot, cacheKey(root), "fill.lock");
     mkdirSync(lock, { recursive: true });
@@ -207,7 +207,7 @@ test("a run waits for another run's fill, and takes over a dead run's lock", () 
 test("each build's copy stands on its own: its paths name the copy and this checkout, and git works in it", () => {
   const filler = fakeRoot();
   const other = fakeRoot();
-  const cacheRoot = mkdtempSync(join(tmpdir(), "swiftpm-cache-"));
+  const cacheRoot = mkdtempSync(join(tmpdir(), "swiftpm cache with spaces-"));
   const scratch = mkdtempSync(join(tmpdir(), "swiftpm-scratch-"));
   try {
     const { dir } = ensureSwiftPackages({ root: filler, cacheRoot, run: fakeXcodebuild({ network: true }), log: quiet });
@@ -250,6 +250,8 @@ test("a git config with anything but SwiftPM's keys is refused, read as text (gi
   const mirror = `[core]\n\tbare = true\n[remote "origin"]\n\turl = https://github.com/phosphor-icons/swift\n\ttagOpt = --no-tags\n\tfetch = +refs/*:refs/*\n\tmirror = true\n`;
   assert.deepEqual(configProblems(mirror), []);
   assert.deepEqual(configProblems(`[core]\n\tworktree = ../../../core\n`), []);
+  // The data dir's path has a space (the third e2e run refused its own fresh fill for it).
+  assert.deepEqual(configProblems(swiftpm.replace("/c/SourcePackages", "/Users/u/Library/Application Support/Aftermath/e2e-swiftpm/k/SourcePackages")), []);
   assert.deepEqual(configProblems(`${swiftpm}[core]\n\tfsmonitor = /tmp/evil.sh\n`), ["core.fsmonitor = /tmp/evil.sh"]);
   assert.deepEqual(configProblems(`[core]\n\thooksPath = /tmp/hooks\n`), ["core.hookspath = /tmp/hooks"]);
   assert.deepEqual(configProblems(`[include]\n\tpath = /tmp/more\n`), ["include.path = /tmp/more"]);
@@ -274,7 +276,7 @@ const TAMPERS = {
 test("a filled cache an agent changed is never used: it is filled again (no network: a harness error)", () => {
   for (const [what, tamper] of Object.entries(TAMPERS)) {
     const root = fakeRoot();
-    const cacheRoot = mkdtempSync(join(tmpdir(), "swiftpm-cache-"));
+    const cacheRoot = mkdtempSync(join(tmpdir(), "swiftpm cache with spaces-"));
     try {
       const calls = [];
       const { dir } = ensureSwiftPackages({ root, cacheRoot, run: fakeXcodebuild({ network: true, calls }), log: quiet });
@@ -296,7 +298,7 @@ test("a filled cache an agent changed is never used: it is filled again (no netw
 
 test("a build's copy is checked before the build: a kept copy an agent changed is copied afresh", () => {
   const root = fakeRoot();
-  const cacheRoot = mkdtempSync(join(tmpdir(), "swiftpm-cache-"));
+  const cacheRoot = mkdtempSync(join(tmpdir(), "swiftpm cache with spaces-"));
   const scratch = mkdtempSync(join(tmpdir(), "swiftpm-scratch-"));
   try {
     const opts = { root, cacheRoot, dest: join(scratch, "SourcePackages"), run: fakeXcodebuild({ network: true }), log: quiet };
