@@ -80,6 +80,7 @@ import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
 import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.js";
 import { makeCreatorNotices } from "./creator-notice.js";
 import { turnPromptAndInput } from "./turn-prompt.js";
+import { boardRunTurnContext } from "../kanban/board-plugins.js";
 import { suiteSandboxFor } from "../kanban/test-run.js";
 import { suggestionToStore } from "./suggestions.js";
 import * as Cards from "../db/cards.js";
@@ -1603,6 +1604,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // (its owner pays for them). An account added in Settings › Accounts keeps its own login.
             const agentCredentialEnv =
               agentCredentialEnvOf === null || ready.account.configDir !== null ? {} : yield* agentCredentialEnvOf;
+            // AFT-612: a card's run loads the project's setup and the plugins it allowed, never the
+            // rest of the owner's user config (read on the turn's account, afresh each attempt).
+            const boardRun = yield* boardRunTurnContext(cardThread, thread.projectId, ready.account.configDir).pipe(withDb);
             const ctx: TurnContext = {
               threadId,
               turnId,
@@ -1647,6 +1651,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...(holdsForBackground(turn.origin) ? { holdForBackground: true } : {}),
               // C1 §8: a card turn that fails or is cut takes its whole process tree with it.
               ...(cardTurn ? { cardTurn: true } : {}),
+              ...boardRun,
               // AFT-530: a suggested next message, for a chat the owner types in (never a board run's).
               // Never on a remote non-owner's turn: what the agent suggests is for the owner (review finding).
               ...(!cardTurn && !nonOwnerTurn && turn.origin !== "board" && settings.get().chat.suggestNext ? { suggestNext: true } : {}),

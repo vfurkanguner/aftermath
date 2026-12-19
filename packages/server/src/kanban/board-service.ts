@@ -414,6 +414,12 @@ export interface BoardServiceShape {
   }) => Effect.Effect<TestSettings, NotFound | CardInvalid>;
   /** Codex as a second agent: the project's default card agent and who reviews. */
   readonly boardAgents: (projectId: string) => Effect.Effect<BoardAgentSettings, NotFound>;
+  /**
+   * AFT-612: the Claude config dir the project's board runs read their plugins from: the board's
+   * default account's when it is a live Claude account with its own dir, else `null` (the default
+   * account's, `~/.claude`).
+   */
+  readonly boardRunConfigDir: (projectId: string) => Effect.Effect<string | null, NotFound>;
   /** Writes the fields given; an unregistered agent fails `NotFound("agent")`. */
   readonly setBoardAgents: (p: {
     readonly projectId: string;
@@ -1800,6 +1806,13 @@ export const boardServiceLayer = (
     const registeredAgents = (): ReadonlyArray<AgentId> => registry.list().map((a) => a.id);
     const boardAgents: BoardServiceShape["boardAgents"] = (projectId) =>
       requireProject(projectId).pipe(Effect.andThen(readBoardAgents(projectId, registeredAgents()).pipe(withDb)));
+    const boardRunConfigDir: BoardServiceShape["boardRunConfigDir"] = (projectId) =>
+      Effect.gen(function* () {
+        const { defaultAccountId } = yield* boardAgents(projectId);
+        if (defaultAccountId == null) return null;
+        const account = (yield* accounts.list()).find((a) => a.id === defaultAccountId);
+        return account !== undefined && account.kind === "claude" ? account.configDir : null;
+      });
     const setBoardAgents: BoardServiceShape["setBoardAgents"] = (p) =>
       Effect.gen(function* () {
         yield* requireProject(p.projectId);
@@ -1999,6 +2012,7 @@ export const boardServiceLayer = (
       testSettings,
       setTestSettings,
       boardAgents,
+      boardRunConfigDir,
       setBoardAgents,
       stats: () => ({ watchers, snapshot: snapshotTiming.timing() }),
     });

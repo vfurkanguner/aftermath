@@ -1430,7 +1430,20 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       cwd: ctx.cwd,
       resume: ctx.resumeSessionId ?? undefined,
       ...(ctx.model === DEFAULT_MODEL_ID ? {} : { model: ctx.model }),
-      settingSources: ["user", "project", "local"],
+      // AFT-612: a board run loads the project's settings, CLAUDE.md and skills and only the
+      // plugins the project allowed; never the plugins, hooks, skills or CLAUDE.md of the owner's
+      // user config. An owner chat keeps the full setup.
+      ...(ctx.boardRunPlugins === undefined
+        ? { settingSources: ["user", "project", "local"] satisfies Options["settingSources"] }
+        : {
+            settingSources: ["project", "local"] satisfies Options["settingSources"],
+            plugins: ctx.boardRunPlugins.map((path) => ({ type: "local" as const, path })),
+            // The owner's model, its settings and permission rules still apply (the server picked
+            // them out of the user settings); the SDK merges the sandbox option into them.
+            ...(ctx.boardRunSettings === undefined || Object.keys(ctx.boardRunSettings).length === 0
+              ? {}
+              : { settings: { ...ctx.boardRunSettings } as Options["settings"] }),
+          }),
       // Kanban agent pipeline: a card column's preset is appended to Claude Code's own prompt.
       systemPrompt: {
         type: "preset",
