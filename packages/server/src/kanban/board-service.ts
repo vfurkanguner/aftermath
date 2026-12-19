@@ -130,7 +130,7 @@ import { currentProjectScope } from "../remote/caller.js";
 import { needsRebalance, rankAt } from "./ranks.js";
 import { checkDependsOn, DependencyInvalid, sameIds } from "./dependencies.js";
 import { flakyBadgeExpiresInMs, flakyCount } from "./flaky-tests.js";
-import { todoWaitingFor } from "./dispatcher.js";
+import { todoWaitingFor, waitedOnIds } from "./dispatcher.js";
 import { isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
 import { anchorVerdictOf, priorFindingsOf, reviewAnchorOf } from "./pipeline.js";
 import { goalStatusOf, placementRefusal } from "./goals.js";
@@ -548,6 +548,8 @@ export const boardServiceLayer = (
       baseBehind: ReadonlyMap<string, number> | undefined,
       /** Owner 2026-12-14: per Done card, when it last moved into Done (`Cards.doneSince`). */
       finished: ReadonlyMap<string, string> = new Map(),
+      /** AFT-606: the ids an open card waits on (`waitedOnIds`): a loose follow-up among them is pulled. */
+      waitedOn: ReadonlySet<string> = new Set(),
     ): BoardCard => {
       const live = engine.liveRunOf(card.id);
       const state = cardState(card, live, queuePosition);
@@ -604,7 +606,7 @@ export const boardServiceLayer = (
           ? {}
           : { createdByAccount: { accountId: card.createdByAccountId, name: card.createdByAccountName ?? "", remote: true as const } }),
         dependsOn: card.dependsOn,
-        todoWaiting: todoWaitingFor(card, autoPull, () => engine.todoWaitingOf(card.id)),
+        todoWaiting: todoWaitingFor(card, autoPull, () => engine.todoWaitingOf(card.id), waitedOn.has(card.id)),
         merge:
           card.mergeState === null
             ? null
@@ -750,6 +752,7 @@ export const boardServiceLayer = (
         const plans = cards.some((c) => c.kind === "goal") ? yield* goalPlanSummaries(projectId) : new Map<string, GoalPlanSummary>();
         // Owner 2026-12-14: when each Done card finished (the Done column sorts by it).
         const finished = yield* Cards.doneSince(cards.filter((c) => c.column === "done").map((c) => c.id)).pipe(withDb);
+        const waitedOn = waitedOnIds(cards);
         const board: Board = {
           projectId,
           maxRunning: engine.maxRunning(),
@@ -773,6 +776,7 @@ export const boardServiceLayer = (
               mergePositions,
               git?.baseBehind,
               finished,
+              waitedOn,
             ),
           ), plans),
         };
@@ -925,6 +929,7 @@ export const boardServiceLayer = (
           mergeQueuePositions(cards),
           baseBehind,
           finished,
+          waitedOnIds(cards),
         );
       });
 

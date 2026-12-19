@@ -49,6 +49,8 @@ export const noChangeMessage = (lastMessage: string | null): string => {
 
 /** The card's activity line when it stops for the owner. */
 export const needsDecisionLine = (message: string): string => `Waiting for the owner's decision: ${clip(message, 300)}`;
+/** AFT-604: the card's activity line when a completed run left uncommitted work (kept from Review). */
+export const UNCOMMITTED_KEPT_LINE = "Uncommitted work: kept in In progress, not sent to Review (Resume asks the agent to commit)";
 /** The card's activity line when the owner's reply clears it. */
 export const DECISION_ANSWERED_LINE = "The owner answered: the card's agent runs with the answer";
 
@@ -62,9 +64,18 @@ export const completedRunPlace = (p: {
   readonly asked: string | null;
   readonly noChange: boolean | null;
   readonly lastMessage: string | null;
-}): { readonly kind: "review" } | { readonly kind: "decision"; readonly message: string } => {
+  /**
+   * AFT-604: the refusal of a Review entry with uncommitted work (`reviewCommitRefusal`), or null.
+   * Such a run stays in In progress with the reason: its review would only fail to start.
+   */
+  readonly uncommitted?: string | null;
+}):
+  | { readonly kind: "review" }
+  | { readonly kind: "decision"; readonly message: string }
+  | { readonly kind: "uncommitted"; readonly message: string } => {
   if (!asksOwnerKinds.has(p.kind)) return { kind: "review" };
   if (p.asked !== null) return { kind: "decision", message: p.asked };
+  if (p.uncommitted != null) return { kind: "uncommitted", message: p.uncommitted };
   if (p.noChange === true) return { kind: "decision", message: noChangeMessage(p.lastMessage) };
   return { kind: "review" };
 };

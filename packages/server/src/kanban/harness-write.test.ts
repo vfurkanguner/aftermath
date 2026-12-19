@@ -9,7 +9,7 @@ import * as Cards from "../db/cards.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import { mergeSendBackWrite } from "./engine.js";
-import { clearHarnessStreak, type HarnessFailure, harnessFailureWrite } from "./harness-write.js";
+import { clearHarnessStreak, type HarnessFailure, harnessFailureWrite, problemReportWrite } from "./harness-write.js";
 
 /**
  * Harness-caused failures (`harnessFailureWrite`): no automatic round spent, `harness-error` with
@@ -206,6 +206,97 @@ test("sandbox skips are stored and read back; none clears them", async () => {
       yield* sql`UPDATE cards SET sandbox_skips = ${"{not json"} WHERE id = ${"card-1"}`;
       expect((yield* card()).sandboxSkipCount).toBe(0);
       expect(yield* Cards.sandboxSkips("card-1")).toBeNull();
+    }),
+  );
+});
+
+/** AFT-606: an open card on the same subject (the owner's own) tracks it; no duplicate opens. */
+let ownerRank = 0;
+const ownerCard = (id: string, title: string, column: "todo" | "backlog" | "done" | "in_progress" = "todo") =>
+  Cards.insert({
+    id,
+    projectId,
+    column,
+    rank: `b${ownerRank++}`,
+    title,
+    description: "The owner's own card.",
+    agent: "claude",
+    model: "m",
+    permissionMode: "auto",
+    accountId: "claude-default",
+  });
+const activity = (id: string) => CardActivity.list(id, 100).pipe(Effect.map((rows) => rows.map((r) => r.text)));
+
+test("AFT-606: a repeated harness failure on a subject a waiting owner card tracks goes to that card's activity (its brief untouched), opening no duplicate", async () => {
+  await boot(
+    Effect.gen(function* () {
+      yield* ownerCard("owner-1", "Sandbox denied the check in npx vp test run");
+      yield* harnessFailureWrite(yield* card(), sandboxDenied);
+      const out = yield* harnessFailureWrite(yield* card(), sandboxDenied);
+      expect(out.stopped).toBe(true);
+      expect(out.harnessCardId).toBe("owner-1");
+      // The stuck card names the card that tracks it, not a harness title no card has.
+      expect(out.message).toContain("“Sandbox denied the check in npx vp test run”");
+      expect(yield* harnessCards()).toEqual([]);
+      expect((yield* card("owner-1")).description).toBe("The owner's own card.");
+      const lines = yield* activity("owner-1");
+      expect(lines.filter((l) => l.startsWith("Harness evidence (card-1)"))).toHaveLength(1);
+      expect(lines.some((l) => l.startsWith("Tracks the harness's"))).toBe(true);
+    }),
+  );
+});
+
+test("AFT-606: a card being worked on, or the failing card itself, never absorbs the harness card", async () => {
+  await boot(
+    Effect.gen(function* () {
+      // A product card in progress whose title happens to hold the subject's words.
+      yield* ownerCard("busy-1", "Show the check a sandbox denied in npx vp test run", "in_progress");
+      // The failing card's own title holds them too.
+      yield* Cards.update("card-1", { title: "Fix the sandbox denied check in npx vp test run" });
+      yield* harnessFailureWrite(yield* card(), sandboxDenied);
+      const out = yield* harnessFailureWrite(yield* card(), sandboxDenied);
+      const opened = yield* harnessCards();
+      expect(opened).toHaveLength(1);
+      expect(out.harnessCardId).toBe(opened[0]!.id);
+      expect((yield* card("busy-1")).description).toBe("The owner's own card.");
+      expect((yield* activity("busy-1")).some((l) => l.startsWith("Harness evidence"))).toBe(false);
+    }),
+  );
+});
+
+test("AFT-606: repeated agent reports on a subject a waiting owner card tracks add to it; Done, busy or unrelated cards do not count", async () => {
+  await boot(
+    Effect.gen(function* () {
+      yield* ownerCard("done-1", "The network failed during installs", "done");
+      yield* ownerCard("other-1", "Make the network page faster");
+      yield* ownerCard("owner-1", "Network failed inside card sandboxes");
+      const report = (cardId: string, id: string, builtAt?: string) =>
+        Effect.gen(function* () {
+          return yield* problemReportWrite(yield* card(cardId), {
+            id,
+            kind: "network",
+            message: "ENOTFOUND registry",
+            nowMs: Date.now(),
+            ...(builtAt === undefined ? {} : { builtAt }),
+          });
+        });
+      yield* report("card-1", "r1");
+      const title = yield* report("card-2", "r2");
+      // The agent is told the card that really tracks it.
+      expect(title).toBe("Network failed inside card sandboxes");
+      expect(yield* harnessCards()).toEqual([]);
+      expect((yield* card("owner-1")).description).toBe("The owner's own card.");
+      const lines = yield* activity("owner-1");
+      expect(lines.some((l) => l.startsWith("Harness evidence (card-1)"))).toBe(true);
+      expect(lines.some((l) => l.startsWith("Harness evidence (card-2)"))).toBe(true);
+      expect(yield* activity("other-1")).not.toContainEqual(expect.stringContaining("Harness evidence"));
+
+      // The owner card reaches Done: an app built before that is known to lack the fix, so its
+      // reports open nothing (the fix is found through the tracking card, not the harness title).
+      yield* Cards.move("owner-1", "done", "z9");
+      expect(yield* report("card-1", "r3", "2000-01-01T00:00:00.000Z")).toBeNull();
+      expect(yield* report("card-2", "r4", "2000-01-01T00:00:00.000Z")).toBeNull();
+      expect(yield* harnessCards()).toEqual([]);
     }),
   );
 });

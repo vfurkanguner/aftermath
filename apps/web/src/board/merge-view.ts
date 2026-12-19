@@ -135,9 +135,11 @@ export const canLeaveMergeQueue = (column: BoardCard["column"], merge: CardMerge
  * AFT-581: the card's menu offers "Mark merged and close" in Code Review and Test (a card whose
  * work is already in its base can lock there: no review approves an empty diff). The server
  * closes it only when its work is in the base, else the toast says why. In Merge the card's own
- * buttons offer it (`canLeaveMergeQueue`).
+ * buttons offer it (`canLeaveMergeQueue`). AFT-605: in In progress too (a card merged by hand while
+ * its agent's work waited there).
  */
-export const canMarkMergedFromMenu = (column: BoardCard["column"]): boolean => column === "review" || column === "test";
+export const canMarkMergedFromMenu = (column: BoardCard["column"]): boolean =>
+  column === "in_progress" || column === "review" || column === "test";
 
 export const canRevert = (merge: CardMerge | null): boolean =>
   merge !== null && merge.state === "merged" && merge.reason !== REVERT_NEEDS_CARD;
