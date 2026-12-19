@@ -37,6 +37,7 @@ import {
 import { forgetTestTree, registerTestTree } from "../resources/live-tests.js";
 import { bwrapArgs, sandboxBrowsersFor, sandboxedArgv, type SuiteSandbox } from "../sandbox/suite-sandbox.js";
 import { computerUseBundleDenied } from "../sandbox/policy.js";
+import { projectReportEnv, readProjectReport, runnerErrorLine, runnerPassedCount } from "./project-report.js";
 
 /*
  * The suite runner: Aftermath, not the agent, runs the project's e2e suite in the card's worktree
@@ -84,7 +85,6 @@ const POLL_MS = 100;
 const OUTPUT_TAIL_BYTES = 16 * 1024;
 const MESSAGE_MAX = 2_000;
 const NAME_MAX = 500;
-const ERROR_LINE_MAX = 300;
 /** The shell's "command not found". */
 const EXIT_NOT_FOUND = 127;
 /** e2e's exit codes (`e2e run --help`): 0 pass, 1 a test failed. */
@@ -1320,9 +1320,25 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
   };
 };
 
+/**
+ * The suite's report: e2e's `report-1` (`report.json`), else the project's own (AFT-591: Playwright's
+ * JSON reporter or JUnit XML, `readProjectReport`), written over `report.json` in `report-1`'s shape
+ * so the rest (the kept report, the baseline) reads it the same. None: no readable report.
+ */
 const readReport = async (outputDir: string): Promise<Option.Option<ReportDocument>> => {
   try {
-    return decodeReport(await readFile(join(outputDir, REPORT_FILE), "utf8"));
+    const own = decodeReport(await readFile(join(outputDir, REPORT_FILE), "utf8"));
+    if (Option.isSome(own)) return own;
+  } catch {
+    // No report.json: the project's own report, if any.
+  }
+  try {
+    const project = await readProjectReport(outputDir, [PLAN_FILE, GO_FILE]);
+    if (project === null) return Option.none();
+    const text = JSON.stringify(project);
+    const doc = decodeReport(text);
+    if (Option.isSome(doc)) await writeFile(join(outputDir, REPORT_FILE), text, { mode: 0o600 });
+    return doc;
   } catch {
     return Option.none();
   }
@@ -1344,14 +1360,6 @@ export const reportResultNames = async (
   return { passed: reportPassedAll(doc.value), failed };
 };
 
-/** The first line of the suite's output that names an e2e error code (`CODE: message`, `ERROR …`). */
-const errorLine = (tail: string): string | null => {
-  for (const raw of tail.split("\n")) {
-    const line = raw.trim();
-    if (/^(ERROR\b|[A-Z][A-Z_]{3,}:)/.test(line) || /\bERROR\b/.test(line)) return clip(line, ERROR_LINE_MAX);
-  }
-  return null;
-};
 
 // ---------------------------------------------------------------- run
 
@@ -1509,6 +1517,9 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       // The board's quarantine list (data, like the instructions): a sandboxed suite gets it too.
       ...(quarantineAuto === undefined ? {} : { [E2E_QUARANTINE_AUTO_ENV]: quarantineAuto }),
       ...(spec.keepScreenshots === undefined ? {} : { [E2E_KEEP_SCREENSHOTS_ENV]: spec.keepScreenshots }),
+      // AFT-591: Playwright's JSON and JUnit reporters (when the project's config names them) write
+      // into the output folder, where the board reads them.
+      ...projectReportEnv(outputDir),
     };
     /** Every screenshot the report lists, kept beside it, when the spec asked (a pre-review run). */
     const shotsOf = async (doc: ReportDocument): Promise<{ readonly shots?: KeptScreenshots }> =>
@@ -1553,7 +1564,14 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         if (failing || report.failed > 0) return { kind: "failed", report, ...shots, flakyAll, passedAll, ...checkedOnMain };
         return { kind: "passed", report, ...shots, flakyAll, passedAll, ...checkedOnMain };
       }
-      return { kind: "error", message: exitedCopy(code, errorLine(tail)), tail };
+      // AFT-591: a suite that exited 0 with no report the board reads (a project whose runner writes
+      // none, Playwright's list and HTML reporters, say) passed by its runner's own word.
+      if (Option.isNone(doc) && code === EXIT_PASSED) {
+        const report: TestReport = { passed: runnerPassedCount(tail) ?? 0, failed: 0, durationMs: runMs, failures: [], ...placement, runMs };
+        return { kind: "passed", report };
+      }
+      // The runner's own error, never a line the app under test logged.
+      return { kind: "error", message: exitedCopy(code, runnerErrorLine(tail)), tail };
     };
 
     const startSuite = () => {
