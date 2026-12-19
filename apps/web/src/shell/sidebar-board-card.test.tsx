@@ -71,7 +71,7 @@ describe("Board card", () => {
     const pick = tagOf(html, "sidebar-board-switch");
     expect(pick.startsWith("<button")).toBe(true);
     expect(pick).toContain('aria-label="Switch board"');
-    expect(pick).toContain('aria-haspopup="menu"');
+    expect(pick).toContain('aria-haspopup="listbox"');
     expect(pick).toContain('aria-expanded="false"');
 
     // The board's name and its summary sit in the main part, a hairline before the caret (UI v3).

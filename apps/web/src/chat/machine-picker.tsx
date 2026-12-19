@@ -1,8 +1,8 @@
 import { MACHINES_COPY, MOVE_COPY, type Machine, type MachineConnectFailed } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
-import { type ReactNode, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { call, onConnected } from "@/data/connection";
 import { cn } from "@/lib/utils";
@@ -55,51 +55,10 @@ export const blockedBy = (m: Machine): string | null => {
 /** A paired cloud host that sleeps to save cost: picking it wakes it rather than being refused. */
 export const wakeable = (m: Machine): boolean => m.kind === "cloud" && m.connected && m.problem === null && m.state === "asleep";
 
-function Row({
-  icon,
-  name,
-  hint,
-  current = false,
-  disabled = false,
-  testId,
-  hostId,
-  onSelect,
-}: {
-  icon: IconName;
-  name: string;
-  hint: string;
-  current?: boolean;
-  disabled?: boolean;
-  testId: string;
-  hostId?: string;
-  onSelect?: () => void;
-}) {
-  return (
-    <DropdownMenuItem
-      role="menuitemradio"
-      aria-checked={current}
-      disabled={disabled}
-      data-testid={testId}
-      data-host-id={hostId}
-      data-current={current ? "true" : undefined}
-      className={cn("min-h-10 gap-2.5 rounded-lg", current && "bg-surface-2")}
-      onSelect={(e) => {
-        if (current) return;
-        if (onSelect === undefined) e.preventDefault();
-        else onSelect();
-      }}
-    >
-      <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-surface-2">
-        <Icon name={icon} size="sm" aria-hidden="true" />
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-ui-base text-text">{name}</span>
-        <span className="truncate text-ui-xs text-text-muted">{hint}</span>
-      </span>
-      {current ? <Icon name="check" size="sm" aria-hidden="true" /> : null}
-    </DropdownMenuItem>
-  );
-}
+/** The picker's own row values (a machine's row is its id). */
+const HERE = "\u0000here";
+const CONTINUE_HERE = "\u0000continue-here";
+const CLOUD_SETUP = "\u0000cloud-setup";
 
 /**
  * The picker in the composer's footer, on a root chat. `triggerClassName`: the composer's control
@@ -169,96 +128,57 @@ export function MachinePicker({
       },
     });
 
-  let rows: ReactNode;
+  // Each row's action, by value; a row with none (the current machine) only closes the list.
+  const actions = new Map<string, () => void>();
+  const current: ComboboxOption = { value: HERE, label: here, description: COPY.here, icon: hereIcon, group: COPY.yours, testId: "machine-picker-current", data: { "data-current": "true" } };
+  const options: ComboboxOption[] = [current];
   if (remote) {
-    rows = (
-      <>
-        <DropdownMenuLabel className="text-ui-xs font-normal text-text-muted">{COPY.yours}</DropdownMenuLabel>
-        <Row icon={hereIcon} name={here} hint={COPY.here} current testId="machine-picker-current" />
-        <Row
-          icon="computer"
-          name={COPY.thisMac}
-          hint={COPY.available}
-          testId="thread-move-continue-here"
-          onSelect={() => start(() => localCall((c) => c.ContinueThreadHere({ threadId })))}
-        />
-      </>
-    );
-  } else if (machines === null) {
-    rows = (
-      <>
-        <DropdownMenuLabel className="text-ui-xs font-normal text-text-muted">{COPY.yours}</DropdownMenuLabel>
-        <Row icon={hereIcon} name={here} hint={COPY.here} current testId="machine-picker-current" />
-        {/* The list is on its way: no stand-in rows (an empty list would offer Cloud's setup). */}
-        <p data-testid="machine-picker-loading" role="status" className="px-2 py-2 text-ui-xs text-text-muted">
-          {COPY.loading}
-        </p>
-      </>
-    );
-  } else {
-    rows = (
-      <>
-        <DropdownMenuLabel className="text-ui-xs font-normal text-text-muted">{COPY.yours}</DropdownMenuLabel>
-        <Row icon={hereIcon} name={here} hint={COPY.here} current testId="machine-picker-current" />
-        {own.map((m) => {
-          const blocked = blockedBy(m);
-          return (
-            <Row
-              key={m.id}
-              icon={ICON[m.kind]}
-              name={m.name}
-              hint={blocked ?? COPY.available}
-              disabled={blocked !== null}
-              testId="thread-move-to"
-              hostId={m.id}
-              onSelect={() => moveTo(m)}
-            />
-          );
-        })}
-        <DropdownMenuSeparator />
-        {cloud.length === 0 ? (
-          // No cloud host yet: Settings · Machines makes one (one click there).
-          <Row icon="cloud" name={COPY.cloud} hint={COPY.cloudHint} testId="machine-picker-cloud-setup" onSelect={() => openSettingsTab("machines")} />
-        ) : (
-          cloud.map((m) => {
-            const name = cloud.length === 1 ? COPY.cloud : `${COPY.cloud} · ${m.name}`;
-            if (wakeable(m)) {
-              // Asleep (its usual idle state): the pick wakes it; once awake it takes the chat.
-              return (
-                <Row
-                  key={m.id}
-                  icon="cloud"
-                  name={name}
-                  hint={COPY.wake}
-                  testId="machine-picker-wake"
-                  hostId={m.id}
-                  onSelect={() => wake(m, name)}
-                />
-              );
-            }
-            const blocked = blockedBy(m);
-            return (
-              <Row
-                key={m.id}
-                icon="cloud"
-                name={name}
-                hint={blocked ?? COPY.cloudHint}
-                disabled={blocked !== null}
-                testId="thread-move-to"
-                hostId={m.id}
-                onSelect={() => moveTo(m)}
-              />
-            );
-          })
-        )}
-      </>
-    );
+    options.push({ value: CONTINUE_HERE, label: COPY.thisMac, description: COPY.available, icon: "computer", group: COPY.yours, testId: "thread-move-continue-here" });
+    actions.set(CONTINUE_HERE, () => start(() => localCall((c) => c.ContinueThreadHere({ threadId }))));
+  } else if (machines !== null) {
+    for (const m of own) {
+      const blocked = blockedBy(m);
+      options.push({ value: m.id, label: m.name, description: blocked ?? COPY.available, icon: ICON[m.kind], group: COPY.yours, disabled: blocked !== null, testId: "thread-move-to", data: { "data-host-id": m.id } });
+      actions.set(m.id, () => moveTo(m));
+    }
+    // Cloud hosts after a hairline (ungrouped rows after the first group).
+    if (cloud.length === 0) {
+      // No cloud host yet: Settings · Machines makes one (one click there).
+      options.push({ value: CLOUD_SETUP, label: COPY.cloud, description: COPY.cloudHint, icon: "cloud", testId: "machine-picker-cloud-setup" });
+      actions.set(CLOUD_SETUP, () => openSettingsTab("machines"));
+    }
+    for (const m of cloud) {
+      const name = cloud.length === 1 ? COPY.cloud : `${COPY.cloud} · ${m.name}`;
+      if (wakeable(m)) {
+        // Asleep (its usual idle state): the pick wakes it; once awake it takes the chat.
+        options.push({ value: m.id, label: name, description: COPY.wake, icon: "cloud", testId: "machine-picker-wake", data: { "data-host-id": m.id } });
+        actions.set(m.id, () => wake(m, name));
+        continue;
+      }
+      const blocked = blockedBy(m);
+      options.push({ value: m.id, label: name, description: blocked ?? COPY.cloudHint, icon: "cloud", disabled: blocked !== null, testId: "thread-move-to", data: { "data-host-id": m.id } });
+      actions.set(m.id, () => moveTo(m));
+    }
   }
 
   return (
     <>
-      <DropdownMenu open={open} onOpenChange={onOpenChange}>
-        <DropdownMenuTrigger asChild>
+      <Combobox
+        aria-label={COPY.menu}
+        searchPlaceholder="Search machines…"
+        footer={COPY.note}
+        options={options}
+        value={HERE}
+        onValueChange={(v) => actions.get(v)?.()}
+        open={open}
+        onOpenChange={onOpenChange}
+        // The list is on its way: a spinner, and no stand-in rows (an empty list would offer Cloud's setup).
+        loading={!remote && machines === null}
+        disabled={running || busy || moving}
+        side="top"
+        contentTestId="machine-picker-menu"
+        contentClassName="w-72"
+        trigger={
           <Button
             type="button"
             variant="ghost"
@@ -266,19 +186,14 @@ export function MachinePicker({
             data-testid="machine-picker"
             aria-label={fill(COPY.label, { name: here })}
             title={disabledHint ?? fill(COPY.label, { name: here })}
-            disabled={running || busy || moving}
             className={cn(triggerClassName, "min-w-0 shrink gap-1.5 overflow-hidden")}
           >
             <Icon name={hereIcon} size="sm" className="text-text-muted" aria-hidden="true" />
             <span className={cn("min-w-0 truncate", labelClassName)}>{here}</span>
             <Icon name="chevronDown" size="sm" className={cn("text-text-muted", labelClassName)} aria-hidden="true" />
           </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent side="top" align="start" aria-label={COPY.menu} className="w-72 rounded-xl p-1.5">
-          {rows}
-          <p className="px-2 pt-2 pb-1 text-ui-xs text-text-muted">{COPY.note}</p>
-        </DropdownMenuContent>
-      </DropdownMenu>
+        }
+      />
       {note !== null ? (
         <span
           data-testid="thread-move-note"
