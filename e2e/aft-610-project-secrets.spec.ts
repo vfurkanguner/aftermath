@@ -22,6 +22,7 @@ import {
   closeP13,
   detailOf,
   disposeP13,
+  prompts,
   newP13Tracker,
   p13,
   relaunchP13,
@@ -171,4 +172,52 @@ test("aft-610-merge-check-gets-project-secrets-and-old-secret-vars-migrate", asy
     keptAsVars: [VAR_NAME],
     merge: "merged",
   });
+});
+
+test("aft-610-failed-merge-check-output-is-masked-of-project-secrets", async () => {
+  // Review of AFT-610: a check that gets the secrets may print one when it fails; its output
+  // becomes the card's note and the fix agent's prompt, so the secret's value is masked there.
+  test.setTimeout(240_000);
+  let e = await setupP13(tr, MERGE_ENV);
+  const title = "merge check prints the project secret";
+  const c = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
+  await closeP13(tr, e);
+  const dbUrl = "postgres://app:aft610hunter22@db.internal/app";
+  // The card's tree only (main alone passes, so the card's failure is its own, never "main is red").
+  seedQueuedCard(
+    e,
+    c.id,
+    "aft610-masked",
+    [
+      `if [ -f src/aft610.ts ]; then echo "AssertionError: expected the config to read $AFT610_DATABASE_URL"; echo ' Tests  1 failed | 2 passed (3)'; exit 1; fi; echo ' Tests  3 passed (3)'`,
+    ],
+    { AFT610_DATABASE_URL: dbUrl },
+  );
+  e = await relaunchP13(tr, e);
+
+  // A URL with a password is a secret by its look: migrated, so the check got it (and printed it).
+  const env = await getEnvironment(e);
+  expect(env.secrets.map((s) => s.name)).toEqual(["AFT610_DATABASE_URL"]);
+
+  // The card's own failure: back to In progress, its note naming the failure, never the secret.
+  await waitColumn(e.page, title, "in_progress", MERGE_MS);
+  const d = await detailOf(e, c.id);
+  // Where the note goes: the card's attention (until a fix run takes it), its activity, and the
+  // fix run's prompt. Each is read here; the note must be in one of them, masked.
+  const db = new DatabaseSync(join(e.dataDir, "aftermath.db"), { readOnly: true });
+  let activity = "";
+  try {
+    const rows = db.prepare("SELECT text FROM card_activity WHERE card_id = ?").all(c.id) as Array<{ text: string }>;
+    activity = rows.map((r) => r.text).join("\n");
+  } finally {
+    db.close();
+  }
+  const fixPrompts = d.card.threadId === null ? [] : prompts(e, d.card.threadId);
+  const seen = [d.lastError ?? "", activity, ...fixPrompts].join("\n");
+  expect(JSON.stringify(d)).not.toContain("aft610hunter22");
+  expect(seen).not.toContain("aft610hunter22");
+  expect(seen).toContain("expected the config to read ••••••");
+  await expect(e.page.getByText("aft610hunter22")).toHaveCount(0);
+  await screenshot(e.page, "aft-610-failed-merge-check-output-is-masked-of-project-secrets", "sent-back");
+  evidence("aft-610-failed-merge-check-output-is-masked-of-project-secrets", { column: "in_progress", secretInNote: false, masked: true });
 });
