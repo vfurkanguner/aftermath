@@ -933,7 +933,7 @@ test("test-run-sandbox-doctor-names-no-browser", async () => {
 // ---------------------------------------------------------------- AFT-597: the project's own tooling
 
 /** What the fixture's API-only test saw (`e2e-api`): each socket's round trip or its error. */
-type SocketProbe = { worktree: string; tmp: string; tmpdir: string; watchmanSock: string | null };
+type SocketProbe = { worktree: string; tmp: string; tmpdir: string; watchmanSock: string | null; projectSocket?: string; tmpSocket?: string; cwd?: string };
 const readSocketProbes = (dir: string): SocketProbe[] =>
   readdirSync(dir)
     .filter((f) => f.startsWith("sockets-") && f.endsWith(".json"))
@@ -950,19 +950,25 @@ test("test-run-sandboxed-engineless-pass", async () => {
   await setWindowSize(e, WINDOW_WIDE);
   const c = await rpcCard(e.page, e.projectId, "e2e-api sandboxed");
   await rpcMove(e.page, c.id, "test", 0);
-  await waitColumn(e.page, "e2e-api sandboxed", "done", TEST_RUN_MS);
+  // Until the run ends either way: a failing suite moves the card back to In progress, and its
+  // own failures (each socket's outcome) are then the assertion's message, not a timeout.
+  await expect
+    .poll(async () => (await detailOf(e, c.id)).card.column, { timeout: TEST_RUN_MS - UI_MS, intervals: [1_000] })
+    .not.toBe("test");
   const d = await detailOf(e, c.id);
+  const sockets = readSocketProbes(probeDir);
+  const said = JSON.stringify({ lastError: d.lastError, failures: d.testReport?.failures ?? null, sockets });
+  expect(d.testReport?.failures ?? [], said).toEqual([]);
   expect(threadSandbox(e, d.card.threadId!)).toBe("on");
   expect(d.testReport!.failed).toBe(0);
   expect(d.testReport!.passed).toBeGreaterThanOrEqual(1);
   // The browser check still ran first, inside the sandbox; it named no browser and was accepted.
   expect(readProbes(probeDir).map((p) => p.argv[0])).toEqual(expect.arrayContaining(["doctor", "run"]));
-  const sockets = readSocketProbes(probeDir);
-  expect(sockets.length).toBeGreaterThanOrEqual(1);
-  expect(sockets[0]).toMatchObject({ worktree: "pong", tmp: "pong", watchmanSock: "/dev/null/watchman" });
+  expect(sockets.length, said).toBeGreaterThanOrEqual(1);
+  expect(sockets[0], said).toMatchObject({ worktree: "pong", tmp: "pong", watchmanSock: "/dev/null/watchman" });
   // The suite's TMPDIR is the sandbox's own temp dir, a socket dir, not the server's.
   expect(sockets[0]!.tmpdir).toBe(`/private/tmp/claude-${userInfo().uid}`);
-  await expect(card(e.page, "e2e-api sandboxed")).toBeVisible();
+  await expect(card(e.page, "e2e-api sandboxed")).toHaveAttribute("data-column", "done");
   await screenshot(e.page, "test-run-sandboxed-engineless-pass", "done");
   evidence("test-run-sandboxed-engineless-pass", { sandbox: "on", targets: "engine-less", browsers: [], sockets: sockets[0], passed: d.testReport!.passed });
 });
