@@ -1,5 +1,5 @@
 import { SCM_PR_POLL_MS, type ScmPrAuthor, type ScmPrList, type ScmPrListItem, type ScmPrListState } from "@aftermath/contracts";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -89,13 +89,10 @@ export const usePrList = (projectId: string, state: ScmPrListState, author: ScmP
 export function GitPullRequests({
   projectId,
   visible,
-  thisBranch,
   onOpenCount,
 }: {
   readonly projectId: string;
   readonly visible: boolean;
-  /** The checked-out branch's own pull request card, under the list (none: the design has none). */
-  readonly thisBranch?: ReactNode;
   /** Everyone's open pull requests, for the tab's count. */
   readonly onOpenCount: (n: number) => void;
 }) {
@@ -192,8 +189,6 @@ export function GitPullRequests({
           description={hints.length > 0 ? hints[0] : "Pull requests opened on GitHub show here."}
         />
       ) : null}
-
-      {thisBranch ?? null}
 
       {hints.length > 0 && all.length > 0 ? (
         <ul data-testid="pull-requests-unavailable" className="flex flex-col gap-1 px-5 py-3 text-ui-sm text-s3-muted">

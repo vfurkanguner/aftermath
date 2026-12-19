@@ -6,7 +6,7 @@ import { hunkSelection, parsePatch, type ScmRefused } from "@aftermath/contracts
 import { Effect, Exit } from "effect";
 import { afterAll, beforeAll, expect } from "vite-plus/test";
 import { gitTest as test } from "../../test-support/git-test.js";
-import { checksFrom, GH_HINTS, parseChecks, parsePrList, parsePrView, rollupOf } from "../gh.js";
+import { GH_HINTS, parsePrList, rollupOf } from "../gh.js";
 import { layoutLanes } from "./graph-lanes.js";
 import * as Pr from "./pr.js";
 import * as Scm from "./scm-service.js";
@@ -300,93 +300,13 @@ test("S8: content with markers is refused; edited content resolves", async () =>
   expect(await refusal(Scm.resolveConflict(repo, again.entries, "a.txt", { kind: "ours" }))).toContain("no conflict");
 });
 
-// S5: `gh` stand-in. It answers from files next to it, so each test sets what it says.
+// A `gh` stand-in: each test sets what it says.
 const fakeGh = (script: string) => {
   const bin = join(dir, `gh-${(n += 1)}`);
   writeFileSync(bin, `#!/bin/sh\n${script}\n`);
   chmodSync(bin, 0o755);
   process.env.AFTERMATH_TEST_GH_BIN = bin;
 };
-
-test("S5: gh missing, signed out, no PR, and a PR with checks", async () => {
-  const { path, repo } = project();
-  process.env.AFTERMATH_TEST_GH_BIN = join(dir, "no-such-gh");
-  expect(await run(Pr.prStatus(repo))).toMatchObject({ state: "unavailable", reason: "no-gh" });
-
-  fakeGh(`echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4`);
-  expect(await run(Pr.prStatus(repo))).toMatchObject({ state: "unavailable", reason: "no-auth" });
-
-  fakeGh(`echo 'no pull requests found for branch "main"' >&2; exit 1`);
-  expect(await run(Pr.prStatus(repo))).toMatchObject({ state: "none", branch: "main", isBase: true, pushed: true });
-
-  fakeGh(`case "$2" in
-view) echo '{"number":7,"url":"https://github.com/o/r/pull/7","state":"OPEN","title":"T","isDraft":false,"reviewDecision":"REVIEW_REQUIRED","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","headRefOid":"abc","baseRefName":"main"}' ;;
-checks) echo '[{"name":"ci","state":"IN_PROGRESS","bucket":"pending","link":"https://x","workflow":"CI"}]'; exit 8 ;;
-esac`);
-  const pr = await run(Pr.prStatus(repo));
-  expect(pr).toMatchObject({ state: "pr", number: 7, prState: "OPEN", checks: [{ name: "ci", bucket: "pending" }] });
-
-  // Create: refused on the base, unpublished, or ahead; the body goes on stdin.
-  expect(await refusal(Pr.prCreate(repo, { title: "T", body: "B", draft: false, base: "main" }))).toContain("is the base branch");
-  git(path, "checkout", "-q", "-b", "feat");
-  expect(await refusal(Pr.prCreate(repo, { title: "T", body: "B", draft: false, base: "main" }))).toContain("Publish the branch first");
-  writeFileSync(join(path, "f.txt"), "f\n");
-  git(path, "add", "f.txt");
-  git(path, "commit", "-q", "-m", "Add f");
-  git(path, "push", "-q", "-u", "origin", "feat");
-  const seen = join(dir, "gh-args.txt");
-  fakeGh(`echo "$@" > ${seen}; cat >> ${seen}; echo https://github.com/o/r/pull/9`);
-  const made = await run(Pr.prCreate(repo, { title: "Add f", body: "Body text", draft: true, base: "main" }));
-  expect(made).toEqual({ url: "https://github.com/o/r/pull/9", number: 9 });
-  const args = readFileSync(seen, "utf8");
-  expect(args).toContain("pr create --head feat --base main --title Add f --body-file - --draft");
-  expect(args).toContain("Body text");
-
-  const draft = await run(Pr.prDraft(repo));
-  expect(draft.title).toBe("Add f");
-  expect(draft.base).toBe("main");
-  expect(draft.body).toContain("- Add f");
-
-  // A failing checks fetch (exit 1, not a list) is "unavailable", not "No checks".
-  fakeGh(`case "$2" in
-view) echo '{"number":7,"url":"u","state":"OPEN","title":"T","isDraft":false}' ;;
-checks) echo 'HTTP 502: Bad Gateway' >&2; exit 1 ;;
-esac`);
-  expect(await run(Pr.prStatus(repo))).toMatchObject({ state: "pr", checks: [], checksUnavailable: true });
-  // Four fake-gh rounds: ~2 s alone, past the 5 s default under the full server suite.
-}, 30_000);
-
-test("S5: a branch whose upstream has another name: gh gets the remote branch's name", async () => {
-  const { path, repo } = project();
-  git(path, "checkout", "-q", "-b", "feat");
-  writeFileSync(join(path, "g.txt"), "g\n");
-  git(path, "add", "g.txt");
-  git(path, "commit", "-q", "-m", "Add g");
-  git(path, "push", "-q", "-u", "origin", "feat:feature-x");
-  const seen = join(dir, `gh-args-${n}.txt`);
-  fakeGh(`echo "$@" >> ${seen}; case "$2" in
-view) echo 'no pull requests found for branch "feature-x"' >&2; exit 1 ;;
-create) echo https://github.com/o/r/pull/10 ;;
-esac`);
-  expect(await run(Pr.prStatus(repo))).toMatchObject({ state: "none", branch: "feat", pushed: true });
-  await run(Pr.prCreate(repo, { title: "Add g", body: "", draft: false, base: "main" }));
-  const args = readFileSync(seen, "utf8");
-  expect(args).toContain("pr view feature-x --json");
-  expect(args).toContain("pr create --head feature-x --base main");
-});
-
-test("gh pr checks: exit 1 counts only with a list or gh's 'no checks reported'", () => {
-  const fail = (stdout: string, stderr: string, exitCode: number | null = 1) => ({ ok: false as const, failure: "exit" as const, stdout, stderr, exitCode });
-  expect(checksFrom({ ok: true, stdout: '[{"name":"a","bucket":"pass"}]', exitCode: 8 })).toHaveLength(1);
-  expect(checksFrom({ ok: true, stdout: "", exitCode: 0 })).toEqual([]);
-  expect(checksFrom({ ok: true, stdout: "garbage", exitCode: 0 })).toBeNull();
-  expect(checksFrom(fail('[{"name":"a","bucket":"fail"}]', ""))).toHaveLength(1);
-  expect(checksFrom(fail("", "no checks reported on the 'feat' branch"))).toEqual([]);
-  expect(checksFrom(fail("", "error connecting to api.github.com"))).toBeNull();
-  expect(checksFrom(fail("{}", ""))).toBeNull();
-  expect(checksFrom(fail("", "boom", 2))).toBeNull();
-  expect(checksFrom({ ok: false, failure: "timeout", stdout: "", stderr: "", exitCode: null })).toBeNull();
-});
 
 test("UI v2 Pull requests: gh pr list per project, a hint when gh cannot answer", async () => {
   const { repo } = project();
@@ -452,6 +372,8 @@ test("UI v2 Pull requests: gh pr list per project, a hint when gh cannot answer"
   const closed = await run(Pr.prList(repo, { id: "p1", name: "aftermath" }, "closed", new Set()));
   expect("items" in closed ? closed.items.map((i) => [i.number, i.prState]) : closed).toEqual([[9, "CLOSED"]]);
 
+  process.env.AFTERMATH_TEST_GH_BIN = join(dir, "no-such-gh");
+  expect(await run(Pr.prList(repo, { id: "p1", name: "aftermath" }, "merged", new Set()))).toEqual({ hint: GH_HINTS["no-gh"] });
   fakeGh(`echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4`);
   expect(await run(Pr.prList(repo, { id: "p1", name: "aftermath" }, "merged", new Set()))).toEqual({ hint: GH_HINTS["no-auth"] });
   fakeGh(`echo 'not json'`);
@@ -482,8 +404,3 @@ test("gh pr list: the checks rollup and the agent's branches", () => {
   expect(one).not.toHaveProperty("reviewers");
 });
 
-test("gh output parsers", () => {
-  expect(parsePrView('{"number":1,"state":"MERGED","isDraft":true}')).toMatchObject({ number: 1, prState: "MERGED", isDraft: true, url: "" });
-  expect(parseChecks("")).toEqual([]);
-  expect(parseChecks('[{"name":"a","state":"SUCCESS"}]')).toEqual([{ name: "a", bucket: "success", link: "", workflow: "" }]);
-});

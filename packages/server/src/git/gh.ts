@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { access, constants } from "node:fs/promises";
 import { join } from "node:path";
-import type { ScmIssueListItem, ScmPr, ScmPrCheck, ScmPrListItem } from "@aftermath/contracts";
+import type { ScmIssueListItem, ScmPrListItem } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { childPathDirs } from "../login-path.js";
 import { killGroup } from "./remote.js";
@@ -14,11 +14,9 @@ import { killGroup } from "./remote.js";
  */
 
 const TIMEOUT_MS = 20_000;
-const CREATE_TIMEOUT_MS = 60_000;
 const MAX_OUTPUT = 1024 * 1024;
 const EXTRA_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"];
 const NOT_SIGNED_IN = /gh auth login|not logged in|authentication required|HTTP 401|GH_TOKEN/i;
-const NO_PR = /no (?:pull requests|open pull requests) found|could not find pull request|no pull request found/i;
 
 export const GH_HINTS = {
   "no-gh": "Install the GitHub CLI (gh) to see and open pull requests",
@@ -124,8 +122,10 @@ export const runGh = (
     ),
   );
 
-/** Why a failed `gh` call is not a PR answer, for the owner. */
-export const unavailable = (r: Extract<GhResult, { ok: false }>): Extract<ScmPr, { state: "unavailable" }> =>
+/** Why a failed `gh` call is not an answer, for the owner. */
+export const unavailable = (
+  r: Extract<GhResult, { ok: false }>,
+): { readonly state: "unavailable"; readonly reason: "no-gh" | "no-auth" | "error"; readonly hint: string } =>
   r.failure === "missing"
     ? { state: "unavailable", reason: "no-gh", hint: GH_HINTS["no-gh"] }
     : NOT_SIGNED_IN.test(r.stderr) || r.exitCode === 4
@@ -134,34 +134,7 @@ export const unavailable = (r: Extract<GhResult, { ok: false }>): Extract<ScmPr,
 
 const firstLine = (s: string) => (s.split("\n").find((l) => l.trim() !== "") ?? "").trim().slice(0, 300);
 
-export const isNoPr = (r: GhResult): boolean => !r.ok && r.failure === "exit" && NO_PR.test(r.stderr);
-
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
-
-/** `gh pr view --json …` (pure). */
-export const parsePrView = (text: string) => {
-  const j = JSON.parse(text) as Record<string, unknown>;
-  return {
-    number: typeof j.number === "number" ? j.number : 0,
-    url: str(j.url),
-    title: str(j.title),
-    prState: str(j.state),
-    isDraft: j.isDraft === true,
-    reviewDecision: str(j.reviewDecision),
-    mergeable: str(j.mergeable),
-    mergeStateStatus: str(j.mergeStateStatus),
-    headRefOid: str(j.headRefOid),
-    baseRefName: str(j.baseRefName),
-  };
-};
-
-/** `gh pr checks --json name,state,bucket,link,workflow` (pure); not a list → none. */
-export const parseChecks = (text: string): ScmPrCheck[] => {
-  if (text.trim() === "") return [];
-  const j = JSON.parse(text) as unknown;
-  if (!Array.isArray(j)) return [];
-  return j.map((c: Record<string, unknown>) => ({ name: str(c.name), bucket: str(c.bucket) || str(c.state).toLowerCase(), link: str(c.link), workflow: str(c.workflow) }));
-};
 
 export const PR_LIST_FIELDS =
   "number,url,title,state,isDraft,reviewDecision,mergeable,headRefName,baseRefName,additions,deletions,updatedAt,createdAt,statusCheckRollup,author,comments,reviewRequests,latestReviews";
@@ -288,30 +261,3 @@ export const parseIssueView = (text: string): { number: number; url: string; tit
   if (number === 0 || !/^https?:\/\//.test(url)) return null;
   return { number, url, title: str(i.title), body: str(i.body) };
 };
-
-export const PR_VIEW_FIELDS ="number,url,state,title,isDraft,reviewDecision,mergeable,mergeStateStatus,headRefOid,baseRefName";
-export const PR_CHECK_FIELDS = "name,state,bucket,link,workflow";
-/** `gh pr checks` exits 8 while checks are pending; its JSON is still complete. */
-export const CHECKS_PENDING_EXIT = 8;
-/** `gh pr checks` also exits 1 when the PR has no checks at all (and for real errors). */
-export const CHECKS_NONE_EXIT = 1;
-const NO_CHECKS = /no checks reported/i;
-
-/**
- * `gh pr checks`' answer: its list, or null when the fetch failed. Exit 1 counts only with a JSON
- * list or gh's "no checks reported", since gh also exits 1 for network and rate-limit errors.
- */
-export const checksFrom = (r: GhResult): ScmPrCheck[] | null => {
-  const list = (): ScmPrCheck[] | null => {
-    try {
-      const j = JSON.parse(r.stdout) as unknown;
-      return Array.isArray(j) ? parseChecks(r.stdout) : null;
-    } catch {
-      return null;
-    }
-  };
-  if (r.ok) return r.stdout.trim() === "" ? [] : list();
-  if (r.failure !== "exit" || r.exitCode !== CHECKS_NONE_EXIT) return null;
-  return list() ?? (NO_CHECKS.test(r.stderr) ? [] : null);
-};
-export const PR_CREATE_TIMEOUT_MS = CREATE_TIMEOUT_MS;

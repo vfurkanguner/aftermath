@@ -356,9 +356,6 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             return { message };
           }).pipe(dbBoundary("ScmDraftMessage")),
 
-        ScmPrStatus: ({ projectId }) =>
-          repoFor(projectId, { kind: "project" }).pipe(Effect.flatMap((r) => Pr.prStatus(r.repo)), dbBoundary("ScmPrStatus")),
-
         // UI v3: one project's when `projectId` is given; everyone's with `author: "anyone"`.
         ScmPrList: ({ state, projectId, author }) =>
           Effect.gen(function* () {
@@ -514,16 +511,6 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
               ).pipe(Effect.tap(() => after(r, true))),
             ),
             dbBoundary("ScmRevert"),
-          ),
-
-        ScmPrDraft: ({ projectId }) =>
-          repoFor(projectId, { kind: "project" }).pipe(Effect.flatMap((r) => Pr.prDraft(r.repo)), dbBoundary("ScmPrDraft")),
-
-        ScmPrCreate: ({ projectId, title, body, draft, base }) =>
-          // Not under `withGit`: it moves no ref and writes nothing in the repository.
-          writableFor(projectId, { kind: "project" }).pipe(
-            Effect.flatMap((r) => Pr.prCreate(r.repo, { title, body, draft, base })),
-            dbBoundary("ScmPrCreate"),
           ),
 
         ScmLog: ({ projectId, target, skip, limit, ref }) =>

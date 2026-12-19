@@ -41,7 +41,6 @@ import { GitIssues } from "./git-issues";
 import { GitPullRequests } from "./git-pull-requests";
 import { joinMessage, messageParts } from "./git-view";
 import { GitWorktrees } from "./git-worktrees";
-import { PrCard } from "./pr-card";
 import { ScmBranchMenu } from "./scm-branch-menu";
 import { ScmDiffView, type SelectionAction } from "./scm-diff-view";
 import { ScmChangeList } from "./scm-change-list";
@@ -116,7 +115,6 @@ export function GitPage({
   const [discardLines, setDiscardLines] = useState<LinesRequest | null>(null);
   const [drafting, setDrafting] = useState(false);
   const [pendingDraft, setPendingDraft] = useState<string | null>(null);
-  const [prNonce, setPrNonce] = useState(0);
   const [historyNonce, setHistoryNonce] = useState(0);
   const [conflicts, setConflicts] = useState<ScmConflictState | null>(null);
   const [conflictSides, setConflictSides] = useState<ScmConflictSides | null>(null);
@@ -412,8 +410,6 @@ export function GitPage({
     act("pull", () => call((c) => c.ScmPull({ projectId, target })), (r) => r.message).then(() => setHistoryNonce((n) => n + 1));
   const push = () =>
     act("push", () => call((c) => c.ScmPush({ projectId, target })), (r) => r.message).then(() => {
-      // A push may have made a PR possible, or moved its checks.
-      setPrNonce((n) => n + 1);
       setHistoryNonce((n) => n + 1);
     });
 
@@ -724,18 +720,7 @@ export function GitPage({
         />
       ) : null}
       {ok !== null && tab === "pr" ? (
-        <GitPullRequests
-          projectId={projectId}
-          visible={visible}
-          onOpenCount={setPrCount}
-          thisBranch={
-            project ? (
-              <div className="shrink-0 px-6 pt-4 pb-4 empty:hidden">
-                <PrCard projectId={projectId} visible={visible} nonce={prNonce} readOnly={readOnly} />
-              </div>
-            ) : null
-          }
-        />
+        <GitPullRequests projectId={projectId} visible={visible} onOpenCount={setPrCount} />
       ) : null}
       {ok !== null && tab === "issues" ? <GitIssues projectId={projectId} visible={visible} onOpenCount={setIssueCount} /> : null}
 
