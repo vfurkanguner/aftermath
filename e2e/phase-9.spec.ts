@@ -272,9 +272,9 @@ test("accounts-default-seeded", async () => {
   const launched = await launch(h);
   const { page } = launched;
   const all = await accounts(page);
-  // Beside Claude's default, the seeded default Codex (0074) and Antigravity (0078) accounts; this
-  // test is about Claude's.
-  expect(all.map((a) => a.id).sort()).toEqual(["antigravity-default", DEFAULT_ACCOUNT_ID, "codex-default"]);
+  // Beside Claude's default, the seeded default Codex (0074), Antigravity (0078) and Muse (0082)
+  // accounts; this test is about Claude's.
+  expect(all.map((a) => a.id).sort()).toEqual(["antigravity-default", DEFAULT_ACCOUNT_ID, "codex-default", "muse-default"]);
   const list = all.filter((a) => a.id === DEFAULT_ACCOUNT_ID);
   expect(list[0]!.name).toBe(DEFAULT_ACCOUNT_NAME);
   expect(list[0]!.isDefault).toBe(true);
@@ -283,6 +283,26 @@ test("accounts-default-seeded", async () => {
   expect(defaultSetting.map((r) => r.value)).toEqual([DEFAULT_ACCOUNT_ID]);
   const threadId = seeded.threads.S1!;
   expect(threadRow(h.dataDir, threadId).accountId).toBe(DEFAULT_ACCOUNT_ID);
+  // The downgrade undid every later migration (0082..0088 included) and the boot re-ran them all:
+  // their tables, trigger and columns are back.
+  const objects = dbAll<{ name: string }>(
+    h.dataDir,
+    "SELECT name FROM sqlite_master WHERE name IN ('background_jobs', 'skill_uses', 'messages_skill_use_ai') ORDER BY name",
+  );
+  expect(objects.map((r) => r.name)).toEqual(["background_jobs", "messages_skill_use_ai", "skill_uses"]);
+  const laterColumns = dbAll<{ col: string }>(
+    h.dataDir,
+    `SELECT 'projects.' || name AS col FROM pragma_table_info('projects') WHERE name IN ('archived_at', 'icon')
+     UNION ALL SELECT 'threads.' || name FROM pragma_table_info('threads') WHERE name IN ('archived_at', 'pinned_files')
+     UNION ALL SELECT 'cards.' || name FROM pragma_table_info('cards') WHERE name = 'column_def_id'`,
+  );
+  expect(laterColumns.map((r) => r.col).sort()).toEqual([
+    "cards.column_def_id",
+    "projects.archived_at",
+    "projects.icon",
+    "threads.archived_at",
+    "threads.pinned_files",
+  ]);
   await shot(page, t, "booted");
 
   const settings = await openSettings(page, "accounts");
@@ -966,8 +986,8 @@ test("accounts-remove", async () => {
   expect(refused.ok).toBe(false);
   expect(refused.ok ? null : refused.tag).toBe("AccountInvalid");
   expect(refused.ok ? null : refused.error?.reason).toBe("in-use");
-  // The default Claude account stays, beside the seeded default Codex and Antigravity accounts.
-  expect((await accounts(page)).map((a) => a.id).sort()).toEqual(["antigravity-default", DEFAULT_ACCOUNT_ID, "codex-default"]);
+  // The default Claude account stays, beside the seeded default Codex, Antigravity and Muse accounts.
+  expect((await accounts(page)).map((a) => a.id).sort()).toEqual(["antigravity-default", DEFAULT_ACCOUNT_ID, "codex-default", "muse-default"]);
   evidence(t, { historyRowsKept: before, sendReason: end.body.reason, removeDefault: { refused: true, reason: "in-use" } });
 });
 
@@ -995,6 +1015,8 @@ test("accounts-credential-warning", async () => {
 
 test("accounts-rpc-limits", async () => {
   test.setTimeout(TEST_MS);
+  /** The accounts updates seeded beside Claude's default: Codex (0074), Antigravity (0078), Muse (0082). */
+  const SEEDED_ACCOUNTS = 3;
   const t = "accounts-rpc-limits";
   const { page, projectId } = await setup();
   const outcomes: Record<string, string> = {};
@@ -1007,12 +1029,12 @@ test("accounts-rpc-limits", async () => {
   await expectRefused("name-41", "CreateAccount", { kind: "claude", name: "x".repeat(ACCOUNT_NAME_MAX + 1), shareSetup: false }, "name");
   const first = await createAccount(page, "A1", { shareSetup: false });
   // The config-dir rules each get their own home outside the temp roots: `accounts-config-dir-rules`.
-  // Claude's seeded default counts; the seeded Codex and Antigravity defaults (`codex-default`,
-  // `antigravity-default`, added by updates) do not, so an owner keeps every place they had:
-  // ACCOUNTS_MAX counted, plus them.
+  // Claude's seeded default counts; the seeded Codex, Antigravity and Muse defaults (`codex-default`,
+  // `antigravity-default`, `muse-default`, added by updates) do not, so an owner keeps every place
+  // they had: ACCOUNTS_MAX counted, plus them.
   for (let i = 2; i < ACCOUNTS_MAX - 2; i++) await createAccount(page, `A${i}`, { shareSetup: false });
-  // ACCOUNTS_MAX listed, two of them seeded: Settings still offers Add, with no limit note.
-  expect(await accounts(page)).toHaveLength(ACCOUNTS_MAX);
+  // ACCOUNTS_MAX - 2 counted, the three seeded beside them: Settings still offers Add, with no limit note.
+  expect(await accounts(page)).toHaveLength(ACCOUNTS_MAX - 2 + SEEDED_ACCOUNTS);
   let settings = await openSettings(page, "accounts");
   await expect(settings.getByTestId("account-row-codex-default")).toBeVisible();
   await expect(settings.getByTestId("account-add")).toBeVisible();
@@ -1020,7 +1042,7 @@ test("accounts-rpc-limits", async () => {
   await closeSettings(page);
   await createAccount(page, `A${ACCOUNTS_MAX - 2}`, { shareSetup: false });
   await createAccount(page, `A${ACCOUNTS_MAX - 1}`, { shareSetup: false });
-  expect(await accounts(page)).toHaveLength(ACCOUNTS_MAX + 2);
+  expect(await accounts(page)).toHaveLength(ACCOUNTS_MAX + SEEDED_ACCOUNTS);
   // Now full: the limit note names ACCOUNTS_MAX and Add is gone.
   settings = await openSettings(page, "accounts");
   await expect(settings.getByTestId("account-limit")).toContainText(`(${ACCOUNTS_MAX})`);
