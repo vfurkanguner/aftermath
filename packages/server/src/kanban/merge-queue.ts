@@ -31,6 +31,7 @@ import { baseHolds } from "../git/already-on-main.js";
 import { mergeFastForward, type RefMoveLog, readHeads } from "../git/sync.js";
 import { type ChangedFile, type HarnessGit, harnessGit } from "../git/worktree.js";
 import { type CheckOutcome, checkCacheEnv, runCheck } from "./merge-checks.js";
+import { copyWorktreeFiles, parseWorktreeFiles, type Service, servicesDown, servicesDownReason } from "./worktree-env.js";
 import { DEPS_STEP_LABEL, type DepsOutcome, type DepsSpec, isInstallCheck, prepareDependencies } from "./merge-deps.js";
 import { resolveProjectManager, sandboxedPinnedEnv } from "./package-manager-pin.js";
 import {
@@ -719,6 +720,13 @@ export interface MergeDeps {
   readonly syncBase?: (projectId: string) => Effect.Effect<void>;
   /** AFT-561: a line on the card's activity. Absent (tests): none. */
   readonly activity?: (cardId: string, line: string) => Effect.Effect<void>;
+  /**
+   * AFT-596: the project's Worktree files and Services settings (each one entry per line): the
+   * files copied into the merge tree, the services checked before the checks. Absent: neither.
+   */
+  readonly environment?: (projectId: string) => Effect.Effect<{ readonly files: string; readonly services: string }>;
+  /** TEST seam: the services that do not answer; defaults to `servicesDown` (a TCP connect each). */
+  readonly servicesDown?: (text: string) => Effect.Effect<ReadonlyArray<Service>>;
 }
 
 export type MergeResult =
@@ -1215,8 +1223,20 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
       if (merged === null) return yield* gitFailed("commit-tree");
       const commands = yield* deps.checks(projectId);
       if (commands.length > 0) {
+        // AFT-596: the project's environment. A service its checks need that does not answer: the
+        // card waits (an environment problem, never a failed check, no round), retried by the sync
+        // cycle until it answers.
+        const env = deps.environment === undefined ? null : yield* deps.environment(projectId);
+        if (env !== null) {
+          const down = yield* (deps.servicesDown ?? servicesDown)(env.services);
+          if (down.length > 0) return yield* waiting(servicesDownReason(down));
+        }
         const path = Option.getOrNull(yield* prepareMergeWorktree(git, projectId, merged).pipe(Effect.option));
         if (path === null) return yield* gitFailed("merge worktree");
+        // AFT-596: the gitignored files the project declared, from its checkout (the merge tree is
+        // cleaned of every ignored file each time, so they are copied each time).
+        const files = env === null ? [] : parseWorktreeFiles(env.files);
+        if (files.length > 0) yield* copyWorktreeFiles({ root: git.realRoot, tree: path, files });
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, merged).pipe(Effect.option), () => [] as string[]);
         const profile = deps.profile === undefined ? null : yield* deps.profile(projectId);
         const all = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha, unitTestSourceAt(profile, path));
