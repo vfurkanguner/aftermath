@@ -60,8 +60,6 @@ export const NEVER_LINKED = [".credentials.json", ".claude.json", "projects"] as
 export const FAKE_API_KEY = "aftermath-e2e-fake-key";
 export const CREDENTIAL_ENV_KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"] as const;
 export const SETTING_SOURCES = ["user", "project", "local"] as const;
-/** AFT-612: a card (board) run never reads the owner's user config, only the project's settings. */
-export const CARD_SETTING_SOURCES = ["project", "local"] as const;
 /** `CACHE_WRITE_DIRS` (relative to the server's home) and `TEMP_WRITE_DIRS`. */
 export const CACHE_WRITE_DIRS = [".cache", "Library/Caches", "Library/pnpm", ".local/share/pnpm"] as const;
 export const TEMP_WRITE_DIRS = [tmpdir(), "/private/tmp"] as const;

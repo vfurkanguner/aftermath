@@ -96,7 +96,6 @@ import {
   sendRpc,
   setNotify,
   SETTING_SOURCES,
-  CARD_SETTING_SOURCES,
   SETTINGS_CYCLES,
   SETTINGS_OPEN_MAX_MS,
   SETTINGS_OPEN_ROUNDS,
@@ -1125,6 +1124,9 @@ test("accounts-config-dir-rules", async () => {
 });
 
 // ================================================================ Sandbox
+
+/** AFT-612: a card (board) run never reads the owner's user config, only the project's settings. */
+const CARD_SETTING_SOURCES = ["project", "local"] as const;
 
 /** `sources`: an owner chat reads the whole user setup; a card run (AFT-612) only the project's. */
 function expectSandboxedBlock(o: EchoedOptions, sources: readonly string[] = SETTING_SOURCES): void {
