@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { physicalPath } from "../fs/physical-path.js";
-import { sandboxedChildEnv, sandboxedDoctorVerdict, seatbeltProfile, suiteTempEnv } from "./test-run.js";
+import { sandboxedChildEnv, sandboxedDoctorVerdict, seatbeltProfile, socketDirRegex, suiteTempEnv } from "./test-run.js";
 
 /*
  * AFT-597: a card's sandbox let its project's own test tooling run.
@@ -79,7 +79,8 @@ describe("seatbeltProfile: unix sockets", () => {
     const profile = seatbeltProfile({ ...base, allowUnixSockets: ["/w/repo", "/private/tmp/claude-501"] });
     const deny = profile.indexOf("(deny network-outbound (remote unix-socket))");
     const allow = profile.indexOf(
-      '(allow network-outbound (remote unix-socket (subpath "/w/repo") (subpath "/private/tmp/claude-501")))',
+      '(allow network-outbound (remote unix-socket (subpath "/w/repo") (path-regex #"^/w/repo/") ' +
+        '(subpath "/private/tmp/claude-501") (path-regex #"^(/System/Volumes/Data)?/private/tmp/claude-501/")))',
     );
     expect(deny).toBeGreaterThan(-1);
     expect(allow).toBeGreaterThan(deny);
@@ -97,7 +98,7 @@ test("a symlinked socket dir is allowed in the suite profile by its real path to
     symlinkSync(join(dir), join(dir, "..", `${dir.split("/").pop()}-link`));
     const link = `${dir}-link`;
     const profile = seatbeltProfile({ allowWrite: [link], denyWrite: [], denyRead: [], allowRead: [], allowUnixSockets: [link] });
-    expect(profile).toContain(`(subpath "${link}") (subpath "${dir}")`);
+    expect(profile).toContain(`(subpath "${link}") ${socketDirRegex(link)} (subpath "${dir}") ${socketDirRegex(dir)}`);
     rmSync(link);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -128,5 +129,28 @@ describe("suiteTempEnv", () => {
   test("leaves TMPDIR alone when the policy names no such dir, or off macOS", () => {
     expect(suiteTempEnv(policy(["/w/repo"]), "darwin", 501)).toEqual({});
     expect(suiteTempEnv(policy(["/w/repo", "/private/tmp/claude-501"]), "linux", 501)).toEqual({});
+  });
+});
+
+/*
+ * AFT-597, measured in the Test stage: a `subpath` alone did not re-open a connect to
+ * `/private/tmp/claude-<uid>/x.sock`; each socket dir also gets an anchored `path-regex`.
+ */
+describe("socketDirRegex", () => {
+  const matches = (dir: string, path: string): boolean => {
+    const body = /^\(path-regex #"(.*)"\)$/.exec(socketDirRegex(dir))![1]!;
+    return new RegExp(body.replaceAll('\\"', '"')).test(path);
+  };
+
+  test("matches what is under the dir, in both spellings of the firmlinked /private", () => {
+    expect(matches("/private/tmp/claude-501", "/private/tmp/claude-501/tsx-501/1.pipe")).toBe(true);
+    expect(matches("/private/tmp/claude-501", "/System/Volumes/Data/private/tmp/claude-501/x.sock")).toBe(true);
+  });
+
+  test("never the dir's parent, a sibling sharing its prefix, or another place", () => {
+    expect(matches("/private/tmp/claude-501", "/private/tmp/x.sock")).toBe(false);
+    expect(matches("/private/tmp/claude-501", "/private/tmp/claude-5010/x.sock")).toBe(false);
+    expect(matches("/private/tmp/claude-501", "/Users/u/.docker/run/docker.sock")).toBe(false);
+    expect(matches("/w/repo.x", "/w/repoAx/s.sock")).toBe(false);
   });
 });
