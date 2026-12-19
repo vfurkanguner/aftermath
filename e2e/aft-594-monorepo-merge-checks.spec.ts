@@ -126,6 +126,8 @@ function makeMonorepo(e: P13Env): void {
       "package.json": '{"name":"p594-ws","version":"1.0.0","private":true}\n',
       "pnpm-lock.yaml": LOCKFILE,
       "pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n",
+      // A tracked file the project also lists among its Worktree files (the review case).
+      "config.json": '{"from":"main"}\n',
       "packages/api/package.json": '{"name":"@p594/api","version":"1.0.0","scripts":{"test":"node test.js"}}\n',
       "packages/api/test.js":
         "const fs = require('fs');\n" +
@@ -153,9 +155,10 @@ function makeMonorepo(e: P13Env): void {
   writeFileSync(join(repo, "node_modules", ".pnpm", "lock.yaml"), LOCKFILE);
 }
 
-/** The app running: the project's Worktree files (AFT-596) name the gitignored `.env` the merge tree gets. */
-async function useWorktreeFiles(e: P13Env): Promise<void> {
-  const exit = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, worktreeFiles: "packages/api/.env" });
+/** The app running: the project's Worktree files (AFT-596) name the gitignored `.env` the merge tree gets (and `more`). */
+async function useWorktreeFiles(e: P13Env, more: ReadonlyArray<string> = []): Promise<void> {
+  const worktreeFiles = ["packages/api/.env", ...more].join("\n");
+  const exit = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, worktreeFiles });
   if (!exit.ok) throw new Error(`SetTestSettings failed: ${exit.tag}`);
 }
 
@@ -227,14 +230,19 @@ test("monorepo-whole-suite-for-a-root-change-leaves-the-infra-bound-package-out-
   const title = "monorepo whole suite merge card";
   let e = await setupP13(tr, QUEUE_ON);
   const c = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
-  await useWorktreeFiles(e);
+  // Review: `config.json` is tracked yet listed among the Worktree files; the card changes it.
+  await useWorktreeFiles(e, ["config.json"]);
   await closeP13(tr, e);
   makeMonorepo(e);
   seedQueuedCard(
     e,
     c.id,
     "aft594-whole-suite",
-    { "scripts/release.js": "module.exports = 'release';\n", "packages/api/src/feature.js": "module.exports = 2;\n" },
+    {
+      "scripts/release.js": "module.exports = 'release';\n",
+      "packages/api/src/feature.js": "module.exports = 2;\n",
+      "config.json": '{"from":"card"}\n',
+    },
     ["pnpm -r test"],
   );
   e = await relaunchP13(tr, e);
@@ -248,6 +256,9 @@ test("monorepo-whole-suite-for-a-root-change-leaves-the-infra-bound-package-out-
   // The whole suite ran packages/api (with its copied .env) and never packages/db.
   expect(readFileSync(join(mergeDirOf(e), "packages", "api", "ran-by-merge-check.txt"), "utf8")).toBe("read API_KEY=from-checkout");
   expect(existsSync(join(mergeDirOf(e), "packages", "db", "ran-by-merge-check.txt"))).toBe(false);
+  // The checks ran on the card's commit: its tracked config.json, never the checkout's copy over it.
+  expect(readFileSync(join(mergeDirOf(e), "config.json"), "utf8")).toBe('{"from":"card"}\n');
+  expect(readFileSync(join(repo, "config.json"), "utf8")).toBe('{"from":"card"}\n');
 
   // What the owner sees: the card in Done, its activity naming the package left out and why.
   const skipped =
