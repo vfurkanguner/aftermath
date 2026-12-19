@@ -184,10 +184,21 @@ test("aft-610-merge-check-gets-project-secrets-and-old-secret-vars-migrate", asy
   await expect.poll(async () => (await mergeOf(e, title))?.state ?? null, { timeout: MERGE_MS, ...POLL }).toBe("merged");
   await waitColumn(e.page, title, "done", MERGE_MS);
   await screenshot(e.page, "aft-610-merge-check-gets-project-secrets-and-old-secret-vars-migrate", "merged");
+
+  // The migration runs once: a secret-looking name the owner now keeps as a var on purpose stays
+  // a var across the next restart (it is never sealed behind the owner's back).
+  const KEPT = "AFT610_CACHE_KEY";
+  await setEnvironment(e, { vars: { [VAR_NAME]: VAR_VALUE, [KEPT]: "v2" } });
+  await closeP13(tr, e);
+  e = await relaunchP13(tr, e);
+  const after = await getEnvironment(e);
+  expect(after.vars).toEqual({ [VAR_NAME]: VAR_VALUE, [KEPT]: "v2" });
+  expect(after.secrets.map((s) => s.name)).toEqual([SECRET_NAME]);
   evidence("aft-610-merge-check-gets-project-secrets-and-old-secret-vars-migrate", {
     migratedToSecrets: [SECRET_NAME],
     keptAsVars: [VAR_NAME],
     merge: "merged",
+    ownerVarKeptAfterRestart: KEPT,
   });
 });
 
