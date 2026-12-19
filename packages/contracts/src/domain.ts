@@ -169,9 +169,11 @@ export type SubagentRun = typeof SubagentRun.Type;
  * AFT-571: a background job of a thread. `shell`: a Bash command the agent ran in the background;
  * `subagent`: a background subagent; `board`: a `board_run_job` the server runs itself (it outlives
  * the agent's session). `cut`: still running when the session that owned it ended (its `reason`).
+ * `died` (AFT-602): a board job that ended with no exit code: killed, its process vanished, or the
+ * app quit or restarted under it (its `reason`, in words).
  */
 export const BACKGROUND_JOB_KINDS = ["shell", "subagent", "board"] as const;
-export const BACKGROUND_JOB_STATES = ["running", "done", "failed", "cut", "stopped"] as const;
+export const BACKGROUND_JOB_STATES = ["running", "done", "failed", "cut", "stopped", "died"] as const;
 export type BackgroundJobState = (typeof BACKGROUND_JOB_STATES)[number];
 export const BackgroundJob = Schema.Struct({
   id: Schema.String,
@@ -180,7 +182,7 @@ export const BackgroundJob = Schema.Struct({
   command: Schema.String,
   startedAt: Schema.String,
   state: Schema.Literals(BACKGROUND_JOB_STATES),
-  /** Why it was cut, in words ("the chat was closed"); absent unless `cut`. */
+  /** Why it was cut or died, in words ("the chat was closed"); absent unless `cut` or `died`. */
   reason: Schema.optionalKey(Schema.String),
   /** A finished board job's exit code. */
   exitCode: Schema.optionalKey(Schema.NullOr(Schema.Number)),

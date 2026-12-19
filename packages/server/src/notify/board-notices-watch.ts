@@ -1,6 +1,6 @@
 import type { Board } from "@aftermath/contracts";
 import { Cause, Duration, Effect, PubSub, type Scope, Stream } from "effect";
-import type { BoardNotice, BoardNoticeTracker } from "./board-notices.js";
+import type { BoardNotice } from "./board-notices.js";
 
 /*
  * "Needs you" (2026-12-07): feeds the notifier from the boards. It hears the board engine's change
@@ -10,7 +10,13 @@ import type { BoardNotice, BoardNoticeTracker } from "./board-notices.js";
  * failed read of the projects keeps every change for the next pass.
  */
 
-export interface BoardNoticesDeps {
+/** What the watcher feeds the boards to (`BoardNoticeTracker`, AFT-602 `CreatorNoticeTracker`). */
+export interface NoticeTracker<N> {
+  readonly observe: (board: Board) => ReadonlyArray<N>;
+  readonly forgetExcept: (keep: ReadonlySet<string>) => void;
+}
+
+export interface BoardNoticesDeps<N = BoardNotice> {
   /** A subscription to board signals, taken before the first read. */
   readonly signals: Effect.Effect<Stream.Stream<string>, never, Scope.Scope>;
   /** The marker a signal for every project carries. */
@@ -18,8 +24,8 @@ export interface BoardNoticesDeps {
   /** The projects that have at least one card. */
   readonly projectsWithCards: Effect.Effect<ReadonlyArray<string>, unknown>;
   readonly snapshot: (projectId: string) => Effect.Effect<Board, unknown>;
-  readonly notify: (notice: BoardNotice) => Effect.Effect<void>;
-  readonly tracker: BoardNoticeTracker;
+  readonly notify: (notice: N) => Effect.Effect<void>;
+  readonly tracker: NoticeTracker<N>;
   readonly throttleMs: number;
   readonly log: (line: string) => Effect.Effect<void>;
 }
@@ -27,7 +33,7 @@ export interface BoardNoticesDeps {
 /** The board notices' re-read pace: a burst of moves is read once. */
 export const BOARD_NOTICES_THROTTLE_MS = 1_000;
 
-export const watchBoardNotices = (deps: BoardNoticesDeps): Effect.Effect<void, never, Scope.Scope> =>
+export const watchBoardNotices = <N = BoardNotice>(deps: BoardNoticesDeps<N>): Effect.Effect<void, never, Scope.Scope> =>
   Effect.gen(function* () {
     let all = true;
     const dirty = new Set<string>();
