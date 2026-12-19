@@ -108,6 +108,7 @@ export const startMergeQueue = (
           yield* CardActivity.add(cardId, `Merge refused: ${reason}`);
         }).pipe(withDb),
       sendBack: board.mergeSendBack,
+      projectEnv: board.projectRunEnv,
       harnessFailure: (cardId, failure) =>
         SqlClient.SqlClient.pipe(
           Effect.flatMap((sql) =>

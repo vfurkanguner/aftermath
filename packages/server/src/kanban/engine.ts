@@ -1558,6 +1558,14 @@ export interface KanbanEngineShape {
    */
   readonly setBeforeDispatchStart: (hook: (projectId: string) => Effect.Effect<void>) => void;
   /**
+   * AFT-610: the project environment's vars and secrets (`EnvironmentsService.runEnv`) the
+   * harness's own runs get: the Test stage's suite, main's runs and the merge checks. Agents never
+   * get the secrets in their env. Set once at boot; until then none. Never fails.
+   */
+  readonly setProjectRunEnv: (provider: (projectId: string) => Effect.Effect<Readonly<Record<string, string>>>) => void;
+  /** AFT-610: the env `setProjectRunEnv` gives a project's harness runs (none before boot sets it). */
+  readonly projectRunEnv: (projectId: string) => Effect.Effect<Readonly<Record<string, string>>>;
+  /**
    * AFT-581: the base sync (fetch, then fast-forward; `syncBeforeMerge`) run before a card is read
    * against its base: a Review or Test run's start, and the owner's "Mark merged and close". Set
    * once at boot; until then nothing is synced. Never fails.
@@ -4064,6 +4072,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // workers when others start (at most 4 + 2 + 1 apps with three), and a lone run
               // keeps every worker.
               extraEnv: {
+                // AFT-610: the project's vars and secrets first, so the harness's own keys win.
+                ...(yield* projectRunEnv(run.projectId)),
                 [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites),
                 // Harness 2026-12-13: a catch-up re-runs only the failed tests (scripts/board-e2e).
                 ...(rerun === undefined ? {} : { [E2E_RERUN_ENV]: JSON.stringify(rerun) }),
@@ -5443,6 +5453,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const heldFromDispatch = new Set<string>();
     /** C2 §3: the git sync's pre-start hook (`setBeforeDispatchStart`); none until boot sets it. */
     let beforeDispatchStart: (projectId: string) => Effect.Effect<void> = () => Effect.void;
+    /** AFT-610: the project env's vars and secrets for the harness's runs (`setProjectRunEnv`). */
+    let projectRunEnvOf: (projectId: string) => Effect.Effect<Readonly<Record<string, string>>> = () => Effect.succeed({});
+    const projectRunEnv = (projectId: string): Effect.Effect<Readonly<Record<string, string>>> =>
+      projectRunEnvOf(projectId).pipe(Effect.orElseSucceed((): Readonly<Record<string, string>> => ({})));
     /** AFT-581: the base sync before a card is read against its base (`setSyncBase`); none until boot sets it. */
     let syncBaseHook: (projectId: string) => Effect.Effect<void> = () => Effect.void;
     /** P7f: the rules' watch's baseline on a save (`setRulesBaseline`); none until boot sets it. */
@@ -7519,6 +7533,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           outputRel: `${SUITE_OUTPUT_DIR}/${p.id}`,
           reportDir: reportsRoot === null ? join(p.dir, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, p.id) : join(reportsRoot, `${reportPrefix}${p.id}`),
           extraEnv: {
+            // AFT-610: the project's vars and secrets first, so the harness's own keys win.
+            ...(yield* projectRunEnv(p.projectId)),
             ...(p.probe === undefined
               ? { [E2E_NIGHTLY_ENV]: "1" }
               : { [E2E_BASE_ENV]: p.probe.base, [E2E_TEST_INSTRUCTIONS_ENV]: JSON.stringify({ specs: p.probe.specs, repeatEach: 1 }) }),
@@ -9335,6 +9351,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       setBeforeDispatchStart: (hook) => {
         beforeDispatchStart = hook;
       },
+      setProjectRunEnv: (provider) => {
+        projectRunEnvOf = provider;
+      },
+      projectRunEnv,
       setGitHooks: (hooks) => {
         gitHooks = hooks;
       },

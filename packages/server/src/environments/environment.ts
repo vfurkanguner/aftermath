@@ -104,6 +104,24 @@ export const changeProblem = (
   return null;
 };
 
+/**
+ * AFT-610: a name's word that marks it a secret (`STRIPE_API_KEY`, `GITHUB_TOKEN`, `DB_PASSWORD`,
+ * `SENTRY_DSN`…), matched as a whole `_`-separated word, any case.
+ */
+const SECRET_NAME_WORD =
+  /(^|_)(KEY|APIKEY|TOKEN|SECRET|SECRETS|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL|CREDENTIALS|CREDS|AUTH|PRIVATE|DSN|COOKIE|SESSION|SIGNATURE|SALT|CERT)(_|$)/i;
+/** Names bundled into a client on purpose (`NEXT_PUBLIC_*`, `VITE_*`, `EXPO_PUBLIC_*`): public, never a secret. */
+const PUBLIC_NAME_PREFIX = /^(NEXT_PUBLIC_|VITE_|EXPO_PUBLIC_|PUBLIC_|REACT_APP_PUBLIC_)/i;
+/** A URL that carries a password (`postgres://user:pass@host`). */
+const URL_WITH_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:[^/\s@]+@/i;
+
+/**
+ * AFT-610: whether a project env entry stored as a plain var is a secret by its look: the
+ * migration's default for entries set before vars and secrets were told apart by agents.
+ */
+export const looksSecret = (name: string, value: string): boolean =>
+  !PUBLIC_NAME_PREFIX.test(name) && (SECRET_NAME_WORD.test(name) || URL_WITH_PASSWORD.test(value.trim()));
+
 /** A name as it may appear in an error: a refused name could be anything, so it is cut and cleaned. */
 const safeLabel = (name: string): string => name.replace(/[^A-Za-z0-9_.-]/g, "?").slice(0, 64);
 

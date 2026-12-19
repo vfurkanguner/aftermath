@@ -610,6 +610,11 @@ export interface MergeDeps {
   readonly profile?: (projectId: string) => Effect.Effect<ProjectProfile | null>;
   /** AFT-562: a configured check skipped (its script is missing): the note, on the card. Absent: logged. */
   readonly checkSkipped?: (cardId: string, note: string) => Effect.Effect<void>;
+  /**
+   * AFT-610: the project environment's vars and secrets a check runs with (the harness's command,
+   * never the agent's env). Absent: none.
+   */
+  readonly projectEnv?: (projectId: string) => Effect.Effect<Readonly<Record<string, string>>>;
   /** The suite sandbox policy for a check in `cwd`; undefined: unavailable (the card waits). */
   readonly sandbox: (projectId: string, cwd: string) => Effect.Effect<SandboxPolicy | null | undefined>;
   /** TEST seam: defaults to `runCheck`. */
@@ -1267,7 +1272,9 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
           const cwd = check.dir === "" ? path : join(path, check.dir);
           const policy = yield* deps.sandbox(projectId, path);
           if (policy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
-          const outcome = yield* run({ cwd, command: check.command, sandbox: policy, env: { ...checkCacheEnv(path), ...pinEnv } });
+          // AFT-610: the project's vars and secrets first, so the cache and the pin win.
+          const projectEnv = deps.projectEnv === undefined ? {} : yield* deps.projectEnv(projectId);
+          const outcome = yield* run({ cwd, command: check.command, sandbox: policy, env: { ...projectEnv, ...checkCacheEnv(path), ...pinEnv } });
           if (outcome.kind === "failed") {
             const failure = { label: check.label, exitCode: outcome.exitCode, tail: outcome.tail, timedOut: outcome.timedOut };
             const cls = classifyCheckFailure(failure);

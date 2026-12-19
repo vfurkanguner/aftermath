@@ -337,3 +337,28 @@ describe("AFT-561: Mark merged and close", () => {
     expect(f.moves).toEqual([]);
   });
 });
+
+describe("AFT-610: a merge check gets the project's vars and secrets (the harness's run, not an agent's env)", () => {
+  test("the project env reaches every check, under the harness's own keys", async () => {
+    const f = fixture();
+    const envs: Array<Readonly<Record<string, string>> | undefined> = [];
+    const asked: string[] = [];
+    const deps = depsOf(f, {
+      projectEnv: (projectId) =>
+        Effect.sync(() => {
+          asked.push(projectId);
+          return { STRIPE_API_KEY: "sk-test-secret", LOG_LEVEL: "debug" };
+        }),
+      runCheck: ({ command, env }) =>
+        Effect.sync(() => {
+          f.checkRuns.push(command);
+          envs.push(env);
+          return { kind: "passed" } as const;
+        }),
+    });
+    expect((await Effect.runPromise(mergeOne(deps, f.card.id))).kind).toBe("merged");
+    expect(asked).toEqual([f.card.projectId]);
+    expect(envs).toHaveLength(1);
+    expect(envs[0]).toMatchObject({ STRIPE_API_KEY: "sk-test-secret", LOG_LEVEL: "debug" });
+  });
+});
