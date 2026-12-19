@@ -601,7 +601,14 @@ test("cli-sandbox-blocks-project-claude-writes", async () => {
     const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, prompt), CLI_TURN_MS);
     expect(end.type, String(end.body.message ?? "")).toBe("turn-completed");
     const results = e.stand.toolResults.slice(from).join("\n");
-    expect(results).toContain("CONTROL:ok");
+    // Diagnostics when the Bash call never came back: how many requests the stand-in saw and what
+    // the turn's stored events were (types only), so a lost tool call names where it went.
+    const why = () =>
+      `${prompt}: ${e.stand.requests()} requests, ${e.stand.toolResults.length - from} new tool results; events: ${storedEvents(e.dataDir, thread.id)
+        .map((ev) => ev.type)
+        .slice(-20)
+        .join(",")}`;
+    expect(results, why()).toContain("CONTROL:ok");
     return results;
   };
 
