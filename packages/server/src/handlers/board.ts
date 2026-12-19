@@ -69,10 +69,18 @@ import { dbBoundary, dbBoundaryStream, isRemoteNonOwner } from "./chat.js";
  * engine. Repository defects become a typed `DbError` at this boundary. A worktree chat's
  * removal and Recreate (phase 10 T12) come from `worktree-chats/handlers.ts`.
  */
-/** AFT-612: `BoardRunSetup` for an allowlist, read against the default account's installed plugins. */
-const boardRunSetupOf = (allowed: ReadonlyArray<string>) =>
-  Effect.promise(() => boardRunCatalog(claudeConfigDirOf(null))).pipe(
-    Effect.map((catalog) => ({ allowed: [...allowed], installed: catalog.installed, userHookEvents: catalog.userHookEvents })),
+/**
+ * AFT-612: `BoardRunSetup` for an allowlist, read against the plugins installed where the board's
+ * runs read them (`configDir`: the board's default account's, `null`: `~/.claude`).
+ */
+const boardRunSetupOf = (allowed: ReadonlyArray<string>, configDir: string | null) =>
+  Effect.promise(() => boardRunCatalog(claudeConfigDirOf(configDir))).pipe(
+    Effect.map((catalog) => ({
+      allowed: [...allowed],
+      installed: catalog.installed,
+      notInstalled: allowed.filter((key) => !catalog.installed.some((p) => p.key === key)),
+      userHookEvents: catalog.userHookEvents,
+    })),
   );
 
 export const boardHandlersLayer = BoardRpcs.toLayer(
@@ -679,13 +687,13 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       GetBoardRunSetup: ({ projectId }) =>
         requireProject(projectId).pipe(
           Effect.andThen(readBoardPlugins(projectId).pipe(Effect.provideContext(db))),
-          Effect.flatMap((allowed) => boardRunSetupOf(allowed)),
+          Effect.flatMap((allowed) => Effect.flatMap(board.boardRunConfigDir(projectId), (dir) => boardRunSetupOf(allowed, dir))),
           dbBoundary("GetBoardRunSetup"),
         ),
       SetBoardRunPlugins: ({ projectId, keys }) =>
         requireProject(projectId).pipe(
           Effect.andThen(writeBoardPlugins(projectId, keys).pipe(Effect.provideContext(db))),
-          Effect.flatMap((allowed) => boardRunSetupOf(allowed)),
+          Effect.flatMap((allowed) => Effect.flatMap(board.boardRunConfigDir(projectId), (dir) => boardRunSetupOf(allowed, dir))),
           dbBoundary("SetBoardRunPlugins"),
         ),
       // Codex as a second agent: the project's card agent and reviewer (setting it: the owner's).

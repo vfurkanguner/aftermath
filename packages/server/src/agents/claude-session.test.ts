@@ -1088,3 +1088,16 @@ test("a card run loads the project's settings and only its allowed plugins, neve
   expect(chat.options[0]?.plugins).toBeUndefined();
   owner.closeThread?.(THREAD);
 });
+
+// AFT-612 review: a default-model board run keeps the owner's model and its settings.
+test("a default-model card run keeps the owner's model and permission rules from the kept user settings", async () => {
+  const cli = makeFakeCli((child, msg) => child.emit(result([msg.uuid as string], "ok")));
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const kept = { model: "opus", modelSettings: { opus: { autoCompactWindow: 1_000_000 } }, permissions: { allow: ["Bash(git status)"] } };
+  await collect(adapter.startTurn(ctxFor({ cardTurn: true, boardRunPlugins: [], boardRunSettings: kept })));
+  const opts = cli.options[0];
+  expect(opts?.model).toBeUndefined();
+  expect(opts?.settingSources).toEqual(["project", "local"]);
+  expect(opts?.settings).toEqual(kept);
+  adapter.closeThread?.(THREAD);
+});

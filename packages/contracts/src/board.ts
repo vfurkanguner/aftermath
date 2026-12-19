@@ -1009,6 +1009,8 @@ export type BoardRunPlugin = typeof BoardRunPlugin.Type;
 export const BoardRunSetup = Schema.Struct({
   allowed: Schema.Array(Schema.String),
   installed: Schema.Array(BoardRunPlugin),
+  /** Allowed keys not installed where the board's runs read plugins: a run skips them. */
+  notInstalled: Schema.Array(Schema.String),
   userHookEvents: Schema.Array(Schema.String),
 });
 export type BoardRunSetup = typeof BoardRunSetup.Type;
@@ -3753,7 +3755,8 @@ export const BoardRpcs = RpcGroup.make(
   }),
   /**
    * AFT-612: what the project's board runs load (`BoardRunSetup`): the plugins the owner let
-   * through, and the owner's installed plugins and user hooks they never get unless listed.
+   * through, and the owner's installed plugins and user hooks they never get unless listed. Read on
+   * the board's default account (Board settings › Agents), else the default account.
    */
   Rpc.make("GetBoardRunSetup", {
     payload: { projectId: Schema.String },

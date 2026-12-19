@@ -1351,6 +1351,11 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         : {
             settingSources: ["project", "local"] satisfies Options["settingSources"],
             plugins: ctx.boardRunPlugins.map((path) => ({ type: "local" as const, path })),
+            // The owner's model, its settings and permission rules still apply (the server picked
+            // them out of the user settings); the SDK merges the sandbox option into them.
+            ...(ctx.boardRunSettings === undefined || Object.keys(ctx.boardRunSettings).length === 0
+              ? {}
+              : { settings: { ...ctx.boardRunSettings } as Options["settings"] }),
           }),
       // Kanban agent pipeline: a card column's preset is appended to Claude Code's own prompt.
       systemPrompt: {

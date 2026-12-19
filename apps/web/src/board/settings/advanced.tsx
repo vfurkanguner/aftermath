@@ -757,7 +757,8 @@ const AGENT_COPY = {
 
 const BOARD_RUN_COPY = {
   title: "What board runs load",
-  hint: "Card runs (implement, fix, review, test) load this project's settings, CLAUDE.md and skills, and only the plugins ticked here. Your chats keep your whole setup.",
+  hint: "Card runs (implement, fix, review, test) load this project's settings, CLAUDE.md and skills, and only the plugins ticked here (from the board's default account). From your own settings they keep the model, thinking and permission rules, not your plugins, hooks, skills, CLAUDE.md or env. Your chats keep your whole setup.",
+  notInstalled: "not installed on this account, so not loaded",
   none: "No plugins installed.",
   hooks: "has hooks",
   inChats: "on in your chats",
@@ -811,6 +812,13 @@ function BoardRunPluginsList({ projectId }: { projectId: string }) {
           <span className="text-ui-sm text-text-muted">
             {[p.key.slice(p.key.lastIndexOf("@") + 1), ...(p.hooks ? [BOARD_RUN_COPY.hooks] : []), ...(p.enabledForChats ? [BOARD_RUN_COPY.inChats] : [])].join(" · ")}
           </span>
+        </label>
+      ))}
+      {setup?.notInstalled.map((key) => (
+        <label key={key} className="flex items-center gap-2" data-testid="board-run-plugin-missing">
+          <input type="checkbox" className="size-4 shrink-0 accent-text" checked onChange={() => void toggle(key, false)} />
+          <span className="text-ui-sm text-text">{key}</span>
+          <span className="text-ui-sm text-text-muted">{BOARD_RUN_COPY.notInstalled}</span>
         </label>
       ))}
       {setup !== null && setup.userHookEvents.length > 0 ? (

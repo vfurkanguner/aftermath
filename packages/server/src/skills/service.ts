@@ -457,6 +457,30 @@ export const installedPluginDirs = async (configDir: string, keys: ReadonlyArray
   return (await installedPlugins(configDir)).filter((p) => wanted.has(p.key)).map((p) => p.installPath);
 };
 
+/** AFT-612: the keys of the owner's user settings a board run keeps (model choice, permission rules). */
+export const BOARD_RUN_KEPT_SETTINGS = ["model", "modelSettings", "alwaysThinkingEnabled", "effortLevel", "attribution", "includeCoAuthoredBy"] as const;
+const BOARD_RUN_KEPT_PERMISSIONS = ["allow", "deny", "ask", "additionalDirectories"] as const;
+
+/**
+ * AFT-612: what a board run keeps of the owner's user `settings.json` (it does not load the user
+ * source): the model and its settings, thinking and effort, attribution, and the permission
+ * rules. Never `enabledPlugins`, `hooks`, marketplaces, `env` (a board run's env is an allowlist,
+ * C0 §2), `sandbox` or a status line. `{}` when the file is absent or not an object.
+ */
+export const boardRunUserSettings = async (configDir: string): Promise<Record<string, unknown>> => {
+  const settings = await readSettings(configDir);
+  if (settings === null) return {};
+  const out: Record<string, unknown> = {};
+  for (const key of BOARD_RUN_KEPT_SETTINGS) if (settings[key] !== undefined) out[key] = settings[key];
+  const perms = settings["permissions"];
+  if (isRecord(perms)) {
+    const kept: Record<string, unknown> = {};
+    for (const key of BOARD_RUN_KEPT_PERMISSIONS) if (Array.isArray(perms[key])) kept[key] = perms[key];
+    if (Object.keys(kept).length > 0) out["permissions"] = kept;
+  }
+  return out;
+};
+
 /**
  * AFT-612: what Settings shows of board runs' setup: each installed plugin (whether it brings
  * hooks, whether owner chats have it on), and the hook events of the owner's user settings.

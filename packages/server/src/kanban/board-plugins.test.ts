@@ -7,8 +7,8 @@ import { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
 import { dbLayer } from "../db/client.js";
 import * as Settings from "../db/settings.js";
-import { boardRunCatalog } from "../skills/service.js";
-import { boardPluginsKey, boardRunPluginDirs, claudeConfigDirOf, readBoardPlugins, writeBoardPlugins } from "./board-plugins.js";
+import { boardRunCatalog, boardRunUserSettings } from "../skills/service.js";
+import { boardPluginsKey, boardRunPluginDirs, boardRunTurnContext, claudeConfigDirOf, readBoardPlugins, writeBoardPlugins } from "./board-plugins.js";
 
 /** AFT-612: the plugins a project's board runs load, from the owner's installed ones. */
 
@@ -44,7 +44,15 @@ const ownerConfig = (): { configDir: string; allowedPath: string; otherPath: str
   );
   writeFileSync(
     join(configDir, "settings.json"),
-    JSON.stringify({ enabledPlugins: { "allowed@m": true, "superpowers@m": true }, hooks: { SessionStart: [], PreToolUse: [] } }),
+    JSON.stringify({
+      model: "opus",
+      modelSettings: { opus: { autoCompactWindow: 1_000_000 } },
+      env: { SECRET_TOKEN: "x" },
+      statusLine: { type: "command", command: "x" },
+      permissions: { allow: ["Bash(git status)"], defaultMode: "bypassPermissions" },
+      enabledPlugins: { "allowed@m": true, "superpowers@m": true },
+      hooks: { SessionStart: [], PreToolUse: [] },
+    }),
   );
   return { configDir, allowedPath, otherPath };
 };
@@ -97,4 +105,31 @@ test("Settings sees each installed plugin's hooks and the owner's user hook even
     { key: "superpowers@m", name: "superpowers", hooks: true, enabledForChats: true },
   ]);
   expect(catalog.userHookEvents).toEqual(["PreToolUse", "SessionStart"]);
+});
+
+test("a board run keeps the owner's model, its settings and permission rules, never plugins, hooks or env", async () => {
+  const { configDir } = ownerConfig();
+  expect(await boardRunUserSettings(configDir)).toEqual({
+    model: "opus",
+    modelSettings: { opus: { autoCompactWindow: 1_000_000 } },
+    permissions: { allow: ["Bash(git status)"] },
+  });
+  expect(await boardRunUserSettings(join(configDir, "absent"))).toEqual({});
+});
+
+test("a card thread's turn gets the board-run setup; an owner chat's gets none", async () => {
+  const { configDir, allowedPath } = ownerConfig();
+  const result = await boot(
+    Effect.gen(function* () {
+      yield* writeBoardPlugins("p1", ["allowed@m"]);
+      const card = yield* boardRunTurnContext(true, "p1", configDir);
+      const chat = yield* boardRunTurnContext(false, "p1", configDir);
+      return { card, chat };
+    }),
+  );
+  expect(result.card).toEqual({
+    boardRunPlugins: [allowedPath],
+    boardRunSettings: { model: "opus", modelSettings: { opus: { autoCompactWindow: 1_000_000 } }, permissions: { allow: ["Bash(git status)"] } },
+  });
+  expect(result.chat).toEqual({});
 });

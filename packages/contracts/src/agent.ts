@@ -266,6 +266,12 @@ export interface TurnContext {
    */
   readonly boardRunPlugins?: ReadonlyArray<string>;
   /**
+   * AFT-612: with `boardRunPlugins`, what the board run keeps of the owner's user settings (the
+   * model and its settings, thinking, effort, attribution, permission rules), given to the agent
+   * as flag-level settings since the user source is not loaded. Non-secret: never `env`.
+   */
+  readonly boardRunSettings?: Readonly<Record<string, unknown>>;
+  /**
    * Scheduled tasks: the most agent turns (model round-trips) this turn may take; an unattended
    * scheduled chat's task setting. Absent: no cap.
    */

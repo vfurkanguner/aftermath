@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { BOARD_PLUGINS_KEY_PREFIX, boardPluginsValid, CardInvalid, parseBoardPlugins } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import * as Settings from "../db/settings.js";
-import { installedPluginDirs } from "../skills/service.js";
+import { boardRunUserSettings, installedPluginDirs } from "../skills/service.js";
 import { projectKey } from "./e2e-config.js";
 
 /*
@@ -43,3 +43,18 @@ export const claudeConfigDirOf = (configDir: string | null, home: string = homed
  */
 export const boardRunPluginDirs = (projectId: string, configDir: string) =>
   Effect.flatMap(readBoardPlugins(projectId), (keys) => Effect.promise(() => installedPluginDirs(configDir, keys)));
+
+/**
+ * The part of a turn's context that makes it a board run: on a card's thread, the allowed plugin
+ * folders and the kept user settings (`boardRunUserSettings`); on any other thread (an owner
+ * chat, a scheduled chat), nothing, so it keeps the owner's full setup.
+ */
+export const boardRunTurnContext = (cardThread: boolean, projectId: string, configDir: string | null) =>
+  cardThread
+    ? Effect.gen(function* () {
+        const dir = claudeConfigDirOf(configDir);
+        const boardRunPlugins = yield* boardRunPluginDirs(projectId, dir);
+        const boardRunSettings = yield* Effect.promise(() => boardRunUserSettings(dir));
+        return { boardRunPlugins, boardRunSettings };
+      })
+    : Effect.succeed({});
