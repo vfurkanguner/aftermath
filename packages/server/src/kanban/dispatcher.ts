@@ -16,16 +16,38 @@ import { agedPriority } from "./card-fields.js";
  * no code; it is kept in Backlog, so this only guards against a stray row). Goals 4: a goal's
  * follow-up child (a follow-up card with a goal) is an ordinary child: pulled once its
  * dependencies (the goal's other open cards) are done.
+ *
+ * AFT-606: a loose follow-up in To do that an open card waits on (`wanted`, see `waitedOnIds`) is
+ * pulled like an ordinary card: otherwise the chain behind it stopped with nothing running and no
+ * badge (broworks, 2026-12-19).
  */
-export const autoPullable = (card: {
-  readonly column: string;
-  readonly kind?: CardKind | null | undefined;
-  readonly parentId?: string | null | undefined;
-}): boolean => card.column === "todo" && !looseFollowUp(card) && card.kind !== "goal";
+export const autoPullable = (
+  card: {
+    readonly column: string;
+    readonly kind?: CardKind | null | undefined;
+    readonly parentId?: string | null | undefined;
+  },
+  wanted = false,
+): boolean => card.column === "todo" && (wanted || !looseFollowUp(card)) && card.kind !== "goal";
 
 /** A follow-up card the weekly batch collects: one with no goal. */
 const looseFollowUp = (card: { readonly kind?: CardKind | null | undefined; readonly parentId?: string | null | undefined }): boolean =>
   card.kind === "follow-up" && (card.parentId ?? null) === null;
+
+/**
+ * AFT-606: the ids some open card waits on: named in the `dependsOn` of a card that is neither
+ * Done nor archived. A loose follow-up among them is pulled (`autoPullable`).
+ */
+export const waitedOnIds = (
+  cards: ReadonlyArray<{ readonly column: string; readonly attention: string | null; readonly dependsOn: ReadonlyArray<string> }>,
+): ReadonlySet<string> => {
+  const out = new Set<string>();
+  for (const c of cards) {
+    if (c.column === "done" || (c.column === "backlog" && c.attention === "cancelled")) continue;
+    for (const dep of c.dependsOn) out.add(dep);
+  }
+  return out;
+};
 
 /** `CardRow.nonOwnerAuthor` for a non-owner whose account is not known (never expected): still a non-owner. */
 export const UNKNOWN_NON_OWNER = "remote";
@@ -99,6 +121,8 @@ export interface StartCheck {
   readonly wipFree?: boolean;
   /** `Reachability.satisfied`: the last refresh's answer. */
   readonly satisfied: (cardId: string, depId: string) => boolean;
+  /** AFT-606: an open card waits on this card (`waitedOnIds`): a loose follow-up is pulled. */
+  readonly wanted?: boolean;
 }
 
 const sameList = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
@@ -112,7 +136,7 @@ const sameList = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
  */
 export const startStillAllowed = (c: StartCheck): boolean => {
   const card = c.card;
-  if (card === null || card.projectId !== c.projectId || !autoPullable(card) || card.attention !== null) return false;
+  if (card === null || card.projectId !== c.projectId || !autoPullable(card, c.wanted === true) || card.attention !== null) return false;
   if (c.held || c.hasLiveRun || !c.slotFree || !c.autoPull || c.wipFree === false) return false;
   if (!sameList(card.dependsOn, c.pickedDependsOn)) return false;
   return card.dependsOn.every((dep) => c.satisfied(card.id, dep));
@@ -138,16 +162,18 @@ export type TodoWaiting =
 
 /**
  * A card's `BoardCard.todoWaiting`: null outside To do; a follow-up card (never auto-pulled, the
- * weekly batch collects it) says so, so it never sits in To do with no reason; auto-pull off;
- * else the picker's last answer (`live`).
+ * weekly batch collects it) says so, so it never sits in To do with no reason, unless an open card
+ * waits on it (`wanted`, AFT-606: it is pulled like any card); auto-pull off; else the picker's
+ * last answer (`live`).
  */
 export const todoWaitingFor = (
   card: { readonly column: string; readonly kind?: CardKind | null | undefined; readonly parentId?: string | null | undefined },
   autoPull: boolean,
   live: () => TodoWaiting | null,
+  wanted = false,
 ): TodoWaiting | null => {
   if (card.column !== "todo") return null;
-  if (looseFollowUp(card)) return { kind: "follow-up" };
+  if (looseFollowUp(card) && !wanted) return { kind: "follow-up" };
   if (autoPull) return live();
   // AFT-564: the last pass may have found the card ready (its dependencies met) while auto-pull is off.
   const last = live();

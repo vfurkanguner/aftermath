@@ -22,7 +22,6 @@ import { checkDependsOn } from "./dependencies.js";
 import { autoPullable, startStillAllowed, todoWaitingFor } from "./dispatcher.js";
 import { archiveGoalCardsWrite, KanbanEngine } from "./engine.js";
 import {
-  GOAL_DEPENDS_ON_NOTHING,
   GOAL_HAS_PARENT,
   goalMoveRefused,
   goalStatusOf,
@@ -193,10 +192,39 @@ describe("siblings: a goal's card depends only on its goal's cards or on cards w
     expect(checkDependsOn({ cardId: "b", ids: ["x"], cards })).toContain("“X” belongs to another goal");
     expect(checkDependsOn({ cardId: null, ids: ["x"], cards, self: { kind: null, parentId: "g1" } })).toContain("another goal");
   });
-  test("nothing depends on a goal, and a goal depends on nothing", () => {
-    expect(checkDependsOn({ cardId: "free", ids: ["g1"], cards })).toContain("cannot depend on a goal");
-    expect(checkDependsOn({ cardId: "g1", ids: ["free"], cards })).toBe(GOAL_DEPENDS_ON_NOTHING);
+  test("AFT-606: any card may depend on a goal other than its own; a goal on other goals only", () => {
+    expect(checkDependsOn({ cardId: "free", ids: ["g1"], cards })).toBeNull();
+    expect(checkDependsOn({ cardId: "x", ids: ["g1"], cards })).toBeNull();
+    expect(checkDependsOn({ cardId: "a", ids: ["g1"], cards })).toContain("its own goal");
+    expect(checkDependsOn({ cardId: null, ids: ["g1"], cards, self: { kind: null, parentId: "g1" } })).toContain("its own goal");
+    // A phase 2 goal waits on phase 1.
+    expect(checkDependsOn({ cardId: "g2", ids: ["g1"], cards })).toBeNull();
+    expect(checkDependsOn({ cardId: "g1", ids: ["free"], cards })).toContain("waits only on other goals");
     expect(checkDependsOn({ cardId: "g1", ids: [], cards })).toBeNull();
+  });
+  test("AFT-606: loops through goals are refused", () => {
+    const phased = [
+      { id: "g1", title: "Phase 1", dependsOn: [], kind: "goal" as const, parentId: null },
+      { id: "g2", title: "Phase 2", dependsOn: ["g1"], kind: "goal" as const, parentId: null },
+      { id: "a", title: "A", dependsOn: [], kind: null, parentId: "g1" },
+      { id: "x", title: "X", dependsOn: [], kind: null, parentId: "g2" },
+      { id: "free", title: "Free", dependsOn: ["x"], kind: null, parentId: null },
+    ];
+    // A (phase 1) waiting on Free, which waits on X (phase 2, which waits on phase 1): a loop.
+    expect(checkDependsOn({ cardId: "a", ids: ["free"], cards: phased })).toContain("loop");
+    // Phase 1 waiting on phase 2: a loop.
+    expect(checkDependsOn({ cardId: "g1", ids: ["g2"], cards: phased })).toContain("loop");
+    // A goal's new list closing a loop that runs through its card, not through the goal itself:
+    // X (phase 2) would wait on phase 1, whose A waits on Free, which waits on X.
+    const unphased = [
+      { id: "g1", title: "Phase 1", dependsOn: [], kind: "goal" as const, parentId: null },
+      { id: "g2", title: "Phase 2", dependsOn: [], kind: "goal" as const, parentId: null },
+      { id: "a", title: "A", dependsOn: ["free"], kind: null, parentId: "g1" },
+      { id: "x", title: "X", dependsOn: [], kind: null, parentId: "g2" },
+      { id: "free", title: "Free", dependsOn: ["x"], kind: null, parentId: null },
+    ];
+    expect(checkDependsOn({ cardId: "g2", ids: ["g1"], cards: unphased })).toContain("loop");
+    expect(checkDependsOn({ cardId: "free", ids: ["g2"], cards: phased })).toBeNull();
   });
   test("a card with no goal may still depend on a goal's card (unchanged rules)", () => {
     expect(checkDependsOn({ cardId: "free", ids: ["a"], cards })).toBeNull();
@@ -379,8 +407,16 @@ describe("BoardService: goals and their cards", () => {
         expect(made).toBeInstanceOf(DependencyInvalid);
         const edited = yield* failureOf(board.setDependsOn(b.id, [x.id]));
         expect(edited).toBeInstanceOf(DependencyInvalid);
-        const onGoal = yield* failureOf(board.update({ cardId: a.id, dependsOn: [g2.id] }));
-        expect(onGoal).toBeInstanceOf(DependencyInvalid);
+        // AFT-606: another goal as a whole may be depended on; the card's own goal may not.
+        const onGoal = yield* board.update({ cardId: a.id, dependsOn: [g2.id] });
+        expect(onGoal.card.dependsOn).toEqual([g2.id]);
+        const onOwnGoal = yield* failureOf(board.update({ cardId: b.id, dependsOn: [g1.id] }));
+        expect(onOwnGoal).toBeInstanceOf(DependencyInvalid);
+        // A phase 2 goal waits on phase 1; a loop through the goals' cards is refused.
+        const phase2 = yield* board.create({ projectId, column: "backlog", title: "Phase 2", kind: "goal" });
+        yield* board.setDependsOn(phase2.id, [g1.id]);
+        const loop = yield* failureOf(board.setDependsOn(g2.id, [phase2.id]));
+        expect(loop).toBeInstanceOf(DependencyInvalid);
       }),
     );
   });

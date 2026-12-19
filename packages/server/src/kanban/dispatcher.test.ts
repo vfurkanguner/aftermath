@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 import {
+  autoPullable,
   type DispatchInput,
   dispatchCaller,
   nonOwnerAuthorOf,
@@ -12,6 +13,7 @@ import {
   startStillAllowed,
   todoWaitingFor,
   UNKNOWN_NON_OWNER,
+  waitedOnIds,
 } from "./dispatcher.js";
 
 describe("todoWaitingFor (a Todo card's 'why it waits')", () => {
@@ -518,5 +520,37 @@ describe("P7b WIP limits (the first Started column's `capacity`)", () => {
     expect(startStillAllowed({ ...base, wipFree: false })).toBe(false);
     expect(startStillAllowed({ ...base, wipFree: true })).toBe(true);
     expect(startStillAllowed(base)).toBe(true);
+  });
+});
+
+describe("AFT-606: a loose follow-up an open card waits on is pulled", () => {
+  test("waitedOnIds: what open cards wait on (Done and archived cards wait on nothing)", () => {
+    const ids = waitedOnIds([
+      { column: "todo", attention: null, dependsOn: ["f1"] },
+      { column: "done", attention: null, dependsOn: ["f2"] },
+      { column: "backlog", attention: "cancelled", dependsOn: ["f3"] },
+      { column: "backlog", attention: null, dependsOn: ["f4"] },
+    ]);
+    expect([...ids].sort()).toEqual(["f1", "f4"]);
+  });
+
+  test("a follow-up in To do: pulled and shown as ordinary when waited on, else left for the weekly batch", () => {
+    const followUp = { column: "todo", kind: "follow-up" as const, parentId: null };
+    expect(autoPullable(followUp)).toBe(false);
+    expect(autoPullable(followUp, true)).toBe(true);
+    expect(todoWaitingFor(followUp, true, () => null)).toEqual({ kind: "follow-up" });
+    expect(todoWaitingFor(followUp, true, () => null, true)).toBeNull();
+    const check = {
+      card: { id: "f", projectId: "p", column: "todo", attention: null, dependsOn: [], kind: "follow-up" as const },
+      projectId: "p",
+      pickedDependsOn: [],
+      held: false,
+      hasLiveRun: false,
+      slotFree: true,
+      autoPull: true,
+      satisfied: () => true,
+    };
+    expect(startStillAllowed(check)).toBe(false);
+    expect(startStillAllowed({ ...check, wanted: true })).toBe(true);
   });
 });
