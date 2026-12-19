@@ -83,11 +83,13 @@ test(TITLE, async () => {
   await expect(loud).toHaveCount(1);
   await expect(tidy).not.toBeChecked();
   await expect(loud).not.toBeChecked();
-  const loudRow = section.locator("label").filter({ has: loud });
+  // `has` is matched inside each label: a locator from the page, not one chained from the sheet.
+  const loudRow = section.locator("label").filter({ has: e.page.getByTestId(`board-run-plugin-${NOISY}`) });
   await expect(loudRow).toContainText("loud");
   await expect(loudRow).toContainText("has hooks");
   await expect(loudRow).toContainText("on in your chats");
-  const tidyRow = section.locator("label").filter({ has: tidy });
+  const tidyRow = section.locator("label").filter({ has: e.page.getByTestId(`board-run-plugin-${ALLOWED}`) });
+  await expect(tidyRow).toContainText("tidy");
   await expect(tidyRow).not.toContainText("has hooks");
 
   // The owner's own hooks are named, and never run in board runs.
