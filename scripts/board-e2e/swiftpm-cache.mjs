@@ -7,12 +7,20 @@
 // failing an approved card (AFT-587, AFT-551) for an environment reason.
 //
 // So there is one shared, pre-resolved copy of the packages (checkouts with their submodules), keyed
-// by the project's Package.resolved, under the user's caches (`defaultCacheRoot`). It is filled once
+// by the project's Package.resolved, in Aftermath's data dir (`defaultCacheRoot`). It is filled once
 // per Package.resolved, where there is network (the first run that needs it, or by hand:
 // `node scripts/board-e2e/swiftpm-cache.mjs`). Every e2e build gets its own copy of it (an APFS
 // clone, cheap) and builds with `packagesArgs`, which never resolve beyond Package.resolved or fetch.
 // A cache that is missing and cannot be filled is a harness error naming the packages, never a
 // failure of the card.
+//
+// Review: the builds run outside the card agents' sandbox, so the cache must be nothing an agent can
+// change. It lives in the data dir, which the agents' sandbox can neither read nor write (not
+// ~/Library/Caches, which it can write), and every copy is checked before a build uses it
+// (`verifySwiftPackages`): each git config holds only the keys SwiftPM writes (no fsmonitor command,
+// hooks path, include or filter), no hook but git's samples, each checkout at its pinned revision
+// and clean, its submodules at their recorded commits. A cache that fails is refilled; a copy that
+// fails is a harness error.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -46,9 +54,12 @@ const FILL_MS = 10 * MIN;
 const WAIT_MS = FILL_MS + MIN;
 const TAIL_LINES = 15;
 
-/** Where the shared caches live: `$AFTERMATH_E2E_SWIFTPM_CACHE`, else the user's caches. */
+/**
+ * Where the shared caches live: `$AFTERMATH_E2E_SWIFTPM_CACHE`, else Aftermath's data dir (denied to
+ * the card agents' sandbox, read and write).
+ */
 export const defaultCacheRoot = (env = process.env) =>
-  env[SWIFTPM_CACHE_ENV] || join(homedir(), "Library", "Caches", "Aftermath", "e2e-swiftpm");
+  env[SWIFTPM_CACHE_ENV] || join(homedir(), "Library", "Application Support", "Aftermath", "e2e-swiftpm");
 
 /** The remote packages Package.resolved pins (`location`, `version` or `revision`). */
 export function packagePins(root) {
@@ -151,19 +162,130 @@ function tryLock(lock) {
   }
 }
 
-/** Whether every checkout's git submodules are there (`git submodule status` marks a missing one `-`). */
-function missingSubmodules(dir, run) {
-  const checkouts = join(dir, "checkouts");
-  const missing = [];
-  for (const name of existsSync(checkouts) ? readdirSync(checkouts) : []) {
-    const r = run("git", ["-C", join(checkouts, name), "submodule", "status", "--recursive"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    if (r.status !== 0) missing.push(`${name} (git submodule status failed)`);
-    else for (const line of String(r.stdout).split("\n")) if (line.startsWith("-")) missing.push(`${name}/${line.trim().split(/\s+/)[1]}`);
+/**
+ * The keys SwiftPM's git repositories hold (a checkout, its submodules, the bare mirrors), each
+ * with the values it may have. Anything else (an include, `core.fsmonitor` naming a command,
+ * `core.hooksPath`, `core.sshCommand`, a filter or a diff driver) runs code: never used.
+ */
+const BOOL = /^(true|false)$/;
+const URL_OK = /^(https:\/\/[^\s]+|\/[^\s]+)$/;
+const ALLOWED_KEYS = [
+  [/^core\.repositoryformatversion$/, /^[01]$/],
+  [/^core\.(filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|longpaths)$/, BOOL],
+  [/^core\.fsmonitor$/, /^false$/],
+  [/^core\.worktree$/, /^(\.\.\/)+[^\s]+$/],
+  [/^remote\.origin\.url$/, URL_OK],
+  [/^remote\.origin\.fetch$/, /^\+?refs\/[^\s]*:refs\/[^\s]*$/],
+  [/^remote\.origin\.tagopt$/, /^--no-tags$/],
+  [/^remote\.origin\.mirror$/, BOOL],
+  [/^branch\.[^\s]+\.remote$/, /^origin$/],
+  [/^branch\.[^\s]+\.merge$/, /^refs\/heads\/[^\s]+$/],
+  [/^submodule\.[^\s]+\.active$/, BOOL],
+  [/^submodule\.[^\s]+\.url$/, URL_OK],
+];
+
+/** What in one git config (read as text: git itself would run what it names) is not SwiftPM's. */
+export function configProblems(text) {
+  const problems = [];
+  let section = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#") || line.startsWith(";")) continue;
+    const head = /^\[([A-Za-z0-9.-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\]$/.exec(line);
+    if (head) {
+      section = `${head[1].toLowerCase()}${head[2] === undefined ? "" : `.${head[2]}`}`;
+      continue;
+    }
+    const kv = /^([A-Za-z][A-Za-z0-9-]*)\s*=\s*(.*)$/.exec(line);
+    if (section === null || kv === null) {
+      problems.push(`unexpected line: ${line}`);
+      continue;
+    }
+    const key = `${section}.${kv[1].toLowerCase()}`;
+    const value = kv[2].trim();
+    const rule = ALLOWED_KEYS.find(([k]) => k.test(key));
+    if (rule === undefined || !rule[1].test(value)) problems.push(`${key} = ${value}`);
   }
-  return missing;
+  return problems;
+}
+
+/** Every git dir in a SourcePackages: each checkout's, its submodules', the bare mirrors. */
+function gitDirs(dir) {
+  const out = [];
+  const withModules = (gitDir) => {
+    out.push(gitDir);
+    const walk = (d) => {
+      if (!existsSync(d)) return;
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        if (!e.isDirectory()) continue;
+        const sub = join(d, e.name);
+        if (existsSync(join(sub, "HEAD"))) withModules(sub);
+        else walk(sub);
+      }
+    };
+    walk(join(gitDir, "modules"));
+  };
+  for (const parent of ["checkouts", "repositories"]) {
+    const d = join(dir, parent);
+    for (const name of existsSync(d) ? readdirSync(d) : []) withModules(parent === "checkouts" ? join(d, name, ".git") : join(d, name));
+  }
+  return out;
+}
+
+/** git, with nothing of the repository's that could run code (its config was checked first). */
+const gitIn = (run, cwd, args) =>
+  run("git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", cwd, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" },
+  });
+
+const checkoutName = (location) => String(location).replace(/\/+$/, "").split("/").pop().replace(/\.git$/, "");
+
+/**
+ * What in a SourcePackages (the shared cache or a build's copy of it) is not as SwiftPM resolved it
+ * at `pins`: [] when it may be built. Checked before git runs in it: every git config holds only
+ * SwiftPM's keys, no hook but git's samples. Then: each pin's checkout is there at its revision and
+ * clean (untracked files too), its submodules there at their recorded commits, no other checkout.
+ */
+export function verifySwiftPackages(dir, pins, run = spawnSync) {
+  const problems = [];
+  for (const gitDir of gitDirs(dir)) {
+    const rel = gitDir.slice(dir.length + 1);
+    const config = join(gitDir, "config");
+    if (!existsSync(config)) problems.push(`${rel}: no config`);
+    else for (const p of configProblems(readFileSync(config, "utf8"))) problems.push(`${rel}/config: ${p}`);
+    const hooks = join(gitDir, "hooks");
+    for (const h of existsSync(hooks) ? readdirSync(hooks) : []) if (!h.endsWith(".sample")) problems.push(`${rel}/hooks/${h}`);
+  }
+  if (problems.length > 0) return problems;
+  const checkouts = join(dir, "checkouts");
+  const names = existsSync(checkouts) ? readdirSync(checkouts) : [];
+  for (const name of names) if (!pins.some((p) => checkoutName(p.location) === name)) problems.push(`checkouts/${name}: no pin`);
+  for (const pin of pins) {
+    const name = checkoutName(pin.location);
+    const checkout = join(checkouts, name);
+    if (!existsSync(join(checkout, ".git"))) {
+      problems.push(`checkouts/${name}: missing`);
+      continue;
+    }
+    const head = gitIn(run, checkout, ["rev-parse", "HEAD"]);
+    if (head.status !== 0) problems.push(`checkouts/${name}: git rev-parse failed`);
+    else if (pin.revision !== null && String(head.stdout).trim() !== pin.revision)
+      problems.push(`checkouts/${name}: at ${String(head.stdout).trim()}, pinned ${pin.revision}`);
+    const status = gitIn(run, checkout, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]);
+    if (status.status !== 0) problems.push(`checkouts/${name}: git status failed`);
+    else for (const line of String(status.stdout).split("\n").filter((l) => l !== "")) problems.push(`checkouts/${name}: changed ${line.trim()}`);
+    const subs = gitIn(run, checkout, ["submodule", "status", "--recursive"]);
+    if (subs.status !== 0) problems.push(`checkouts/${name}: git submodule status failed`);
+    else
+      for (const line of String(subs.stdout).split("\n").filter((l) => l !== "")) {
+        const path = line.slice(1).trim().split(/\s+/)[1];
+        if (line.startsWith("-")) problems.push(`submodules missing: ${name}/${path}`);
+        else if (line[0] !== " ") problems.push(`checkouts/${name}/${path}: submodule not at its recorded commit`);
+      }
+  }
+  return problems;
 }
 
 const tailOf = (text) => String(text ?? "").trimEnd().split("\n").slice(-TAIL_LINES).join("\n");
@@ -184,27 +306,35 @@ export function ensureSwiftPackages({
   const pins = packagePins(root);
   const key = cacheKey(root);
   const dir = join(cacheRoot, key, "SourcePackages");
-  if (readMarker(dir)?.key === key) return { dir };
+  /** Filled, and still as it was filled: else it is filled again. */
+  const ready = () => {
+    if (readMarker(dir)?.key !== key) return false;
+    const problems = verifySwiftPackages(dir, pins, run);
+    if (problems.length === 0) return true;
+    log(`board-e2e: the shared Swift package cache ${dir} is not as it was filled (${problems.slice(0, 5).join("; ")}); filling it again`);
+    return false;
+  };
+  if (ready()) return { dir };
   mkdirSync(join(cacheRoot, key), { recursive: true });
   const lock = join(cacheRoot, key, "fill.lock");
   const until = Date.now() + waitMs;
   while (!tryLock(lock)) {
-    if (readMarker(dir)?.key === key) return { dir };
+    if (readMarker(dir)?.key === key && ready()) return { dir };
     if (Date.now() > until)
       return { error: `the shared Swift package cache ${dir} was being filled by another run for over ${Math.round(waitMs / MIN)} min (${pinsText(pins)})` };
     sleep(1000);
   }
   try {
-    if (readMarker(dir)?.key === key) return { dir };
+    if (ready()) return { dir };
     rmSync(dir, { recursive: true, force: true });
     const [command, args] = fillCommand(root, dir);
     log(`board-e2e: filling the shared Swift package cache ${dir} (${pinsText(pins)})\n$ ${command} ${args.join(" ")}`);
     const r = run(command, args, { cwd: root, encoding: "utf8", timeout: fillMs, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
     const output = `${r.stdout ?? ""}${r.stderr ?? ""}${r.error ? String(r.error) : ""}`;
-    const missing = r.status === 0 ? missingSubmodules(dir, run) : [];
+    const missing = r.status === 0 ? verifySwiftPackages(dir, pins, run) : [];
     if (r.status !== 0 || missing.length > 0) {
       rmSync(dir, { recursive: true, force: true });
-      const why = r.status !== 0 ? `xcodebuild -resolvePackageDependencies ${r.error ? "did not finish" : `exited ${r.status}`}` : `submodules missing: ${missing.join(", ")}`;
+      const why = r.status !== 0 ? `xcodebuild -resolvePackageDependencies ${r.error ? "did not finish" : `exited ${r.status}`}` : `not as resolved: ${missing.join(", ")}`;
       return {
         error: `the iPhone app's Swift packages are not in the shared cache and could not be fetched (no network here?): ${pinsText(pins)}, with their git submodules (${why}). Fill it where there is network: node scripts/board-e2e/swiftpm-cache.mjs\n${tailOf(output)}`,
         output,
@@ -278,7 +408,20 @@ export function copySwiftPackages(from, dest, { root }) {
 export function prepareSwiftPackages({ root, dest, ...opts }) {
   const cache = ensureSwiftPackages({ root, ...opts });
   if (cache.error !== undefined) return cache;
-  return { dir: copySwiftPackages(cache.dir, dest, { root }), output: cache.output ?? "" };
+  // The copy lies in the temp dir (a kept DerivedData too), which the agents' sandbox can write:
+  // checked before the build; a kept copy that fails is copied afresh once.
+  let dir = copySwiftPackages(cache.dir, dest, { root });
+  let problems = verifySwiftPackages(dir, packagePins(root), opts.run);
+  if (problems.length > 0) {
+    rmSync(dir, { recursive: true, force: true });
+    dir = copySwiftPackages(cache.dir, dest, { root });
+    problems = verifySwiftPackages(dir, packagePins(root), opts.run);
+  }
+  if (problems.length > 0) {
+    rmSync(dir, { recursive: true, force: true });
+    return { error: `the copy of the shared Swift package cache in ${dir} is not as resolved, so it was not built: ${problems.slice(0, 10).join("; ")}`, output: cache.output ?? "" };
+  }
+  return { dir, output: cache.output ?? "" };
 }
 
 // `node scripts/board-e2e/swiftpm-cache.mjs [root]`: fills the shared cache (where there is network).

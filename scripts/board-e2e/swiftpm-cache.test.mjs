@@ -13,18 +13,21 @@ import {
   MARKER,
   RESOLVED_FILE,
   cacheKey,
+  configProblems,
   copySwiftPackages,
+  defaultCacheRoot,
   ensureSwiftPackages,
   fillCommand,
   packagePins,
   packagesArgs,
   prepareSwiftPackages,
+  verifySwiftPackages,
 } from "./swiftpm-cache.mjs";
 
 const PHOSPHOR = "https://github.com/phosphor-icons/swift";
 
 /** A checkout with the app's Package.resolved (Phosphor 2.1.0, as in the repo). */
-function fakeRoot(version = "2.1.0", revision = "9a9467181782bbe319ad4935d0993c77cd8a5fbc") {
+function fakeRoot(version = "2.1.0", revision = pinned()) {
   const root = mkdtempSync(join(tmpdir(), "swiftpm-root-"));
   mkdirSync(join(root, RESOLVED_FILE, ".."), { recursive: true });
   writeFileSync(
@@ -34,8 +37,10 @@ function fakeRoot(version = "2.1.0", revision = "9a9467181782bbe319ad4935d0993c7
   return root;
 }
 
+// Fixed dates: the fake's commits, and so the pinned revision, are the same every time.
+const GIT_ENV = { ...process.env, GIT_AUTHOR_DATE: "2026-12-19T00:00:00Z", GIT_COMMITTER_DATE: "2026-12-19T00:00:00Z", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 const git = (cwd, ...args) => {
-  const r = spawnSync("git", ["-c", "protocol.file.allow=always", "-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, encoding: "utf8" });
+  const r = spawnSync("git", ["-c", "protocol.file.allow=always", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "init.defaultBranch=main", ...args], { cwd, encoding: "utf8", env: GIT_ENV });
   assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
 };
 
@@ -67,6 +72,10 @@ function fakeXcodebuild({ network, calls = [], submodule = true }) {
     git(dir, "clone", "-q", "--mirror", src, mirror);
     git(dir, "clone", "-q", "--shared", mirror, join(dir, "checkouts", "swift"));
     git(join(dir, "checkouts", "swift"), "submodule", "--quiet", "add", src, "core");
+    // As Phosphor has it (and the same commit every time), then as SwiftPM leaves it: clean.
+    git(join(dir, "checkouts", "swift"), "config", "-f", ".gitmodules", "submodule.core.url", "https://github.com/phosphor-icons/core.git");
+    git(join(dir, "checkouts", "swift"), "add", ".gitmodules");
+    git(join(dir, "checkouts", "swift"), "commit", "-qm", "with core");
     // As a checkout whose submodule was never cloned.
     if (!submodule) git(join(dir, "checkouts", "swift"), "submodule", "--quiet", "deinit", "-f", "core");
     // SwiftPM leaves a checkout's files read-only (AFT-623's first offline run: EACCES on .git/config).
@@ -82,6 +91,20 @@ function fakeXcodebuild({ network, calls = [], submodule = true }) {
 }
 
 const quiet = () => {};
+
+let pinnedRevision = null;
+/** The commit the fake checks Phosphor out at (fixed dates and contents: the same every time). */
+function pinned() {
+  if (pinnedRevision !== null) return pinnedRevision;
+  const dir = mkdtempSync(join(tmpdir(), "swiftpm-pin-"));
+  try {
+    fakeXcodebuild({ network: true })("xcodebuild", ["-project", join(dir, "x.xcodeproj"), "-clonedSourcePackagesDirPath", join(dir, "SP")]);
+    pinnedRevision = spawnSync("git", ["-C", join(dir, "SP/checkouts/swift"), "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+    return pinnedRevision;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 test("the builds never fetch: their packages come from a copy of the cache, at Package.resolved's pins", () => {
   assert.deepEqual(packagesArgs("/s/SourcePackages"), [
@@ -101,7 +124,7 @@ test("the cache is keyed by the pins: a changed Package.resolved is a new cache"
   const a = fakeRoot();
   const b = fakeRoot("2.1.1", "0123456789abcdef0123456789abcdef01234567");
   try {
-    assert.deepEqual(packagePins(a), [{ identity: "swift", location: PHOSPHOR, version: "2.1.0", revision: "9a9467181782bbe319ad4935d0993c77cd8a5fbc" }]);
+    assert.deepEqual(packagePins(a), [{ identity: "swift", location: PHOSPHOR, version: "2.1.0", revision: pinned() }]);
     assert.match(cacheKey(a), /^[0-9a-f]{16}$/);
     assert.equal(cacheKey(a), cacheKey(fakeRoot()));
     assert.notEqual(cacheKey(a), cacheKey(b));
@@ -210,5 +233,82 @@ test("each build's copy stands on its own: its paths name the copy and this chec
     assert.ok(existsSync(join(dest, "kept")));
   } finally {
     for (const d of [filler, other, cacheRoot, scratch]) rmSync(d, { recursive: true, force: true });
+  }
+});
+
+// Review: the builds run outside the card agents' sandbox; the cache must be nothing an agent changed.
+test("the cache lives in the data dir, which the agents' sandbox can neither read nor write (not ~/Library/Caches)", () => {
+  const root = defaultCacheRoot({});
+  assert.match(root, /\/Library\/Application Support\/Aftermath\/e2e-swiftpm$/);
+  assert.doesNotMatch(root, /\/Library\/Caches\//);
+  assert.equal(defaultCacheRoot({ AFTERMATH_E2E_SWIFTPM_CACHE: "/x" }), "/x");
+});
+
+test("a git config with anything but SwiftPM's keys is refused, read as text (git would run what it names)", () => {
+  const swiftpm = `[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n\tignorecase = true\n\tprecomposeunicode = true\n\tsymlinks = true\n\tfsmonitor = false\n\tlongpaths = true\n[remote "origin"]\n\turl = /c/SourcePackages/repositories/swift-d85a4464\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "main"]\n\tremote = origin\n\tmerge = refs/heads/main\n[submodule "core"]\n\tactive = true\n\turl = https://github.com/phosphor-icons/core.git\n`;
+  assert.deepEqual(configProblems(swiftpm), []);
+  const mirror = `[core]\n\tbare = true\n[remote "origin"]\n\turl = https://github.com/phosphor-icons/swift\n\ttagOpt = --no-tags\n\tfetch = +refs/*:refs/*\n\tmirror = true\n`;
+  assert.deepEqual(configProblems(mirror), []);
+  assert.deepEqual(configProblems(`[core]\n\tworktree = ../../../core\n`), []);
+  assert.deepEqual(configProblems(`${swiftpm}[core]\n\tfsmonitor = /tmp/evil.sh\n`), ["core.fsmonitor = /tmp/evil.sh"]);
+  assert.deepEqual(configProblems(`[core]\n\thooksPath = /tmp/hooks\n`), ["core.hookspath = /tmp/hooks"]);
+  assert.deepEqual(configProblems(`[include]\n\tpath = /tmp/more\n`), ["include.path = /tmp/more"]);
+  assert.deepEqual(configProblems(`[filter "x"]\n\tsmudge = sh evil\n`), ["filter.x.smudge = sh evil"]);
+  assert.deepEqual(configProblems(`[remote "origin"]\n\turl = ext::sh -c evil\n`), ["remote.origin.url = ext::sh -c evil"]);
+  assert.deepEqual(configProblems(`\tfsmonitor = x\n`), ["unexpected line: fsmonitor = x"]);
+});
+
+/** Ways an agent could have changed a filled tree. */
+const TAMPERS = {
+  "an fsmonitor command in a checkout's config": (dir) => {
+    const f = join(dir, "checkouts/swift/.git/config");
+    spawnSync("chmod", ["u+w", f]);
+    writeFileSync(f, `${readFileSync(f, "utf8")}[core]\n\tfsmonitor = /tmp/evil.sh\n`);
+  },
+  "a hook in the submodule's git dir": (dir) => writeFileSync(join(dir, "checkouts/swift/.git/modules/core/hooks/post-checkout"), "#!/bin/sh\n"),
+  "a patched package source": (dir) => writeFileSync(join(dir, "checkouts/swift/core/Package.swift"), "// patched\n"),
+  "an added source file": (dir) => writeFileSync(join(dir, "checkouts/swift/Evil.swift"), "// added\n"),
+  "a checkout moved off its pin": (dir) => git(join(dir, "checkouts/swift"), "commit", "-q", "--allow-empty", "-m", "moved"),
+};
+
+test("a filled cache an agent changed is never used: it is filled again (no network: a harness error)", () => {
+  for (const [what, tamper] of Object.entries(TAMPERS)) {
+    const root = fakeRoot();
+    const cacheRoot = mkdtempSync(join(tmpdir(), "swiftpm-cache-"));
+    try {
+      const calls = [];
+      const { dir } = ensureSwiftPackages({ root, cacheRoot, run: fakeXcodebuild({ network: true, calls }), log: quiet });
+      assert.deepEqual(verifySwiftPackages(dir, packagePins(root)), [], what);
+      tamper(dir);
+      assert.notDeepEqual(verifySwiftPackages(dir, packagePins(root)), [], what);
+      const offline = ensureSwiftPackages({ root, cacheRoot, run: fakeXcodebuild({ network: false, calls }), log: quiet });
+      assert.match(offline.error ?? "", /not in the shared cache and could not be fetched/, what);
+      const refilled = ensureSwiftPackages({ root, cacheRoot, run: fakeXcodebuild({ network: true, calls }), log: quiet });
+      assert.equal(refilled.error, undefined, `${what}: ${refilled.error}`);
+      assert.deepEqual(verifySwiftPackages(refilled.dir, packagePins(root)), [], what);
+      assert.equal(calls.length, 3, what);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(cacheRoot, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a build's copy is checked before the build: a kept copy an agent changed is copied afresh", () => {
+  const root = fakeRoot();
+  const cacheRoot = mkdtempSync(join(tmpdir(), "swiftpm-cache-"));
+  const scratch = mkdtempSync(join(tmpdir(), "swiftpm-scratch-"));
+  try {
+    const opts = { root, cacheRoot, dest: join(scratch, "SourcePackages"), run: fakeXcodebuild({ network: true }), log: quiet };
+    const first = prepareSwiftPackages(opts);
+    assert.equal(first.error, undefined, first.error);
+    TAMPERS["an fsmonitor command in a checkout's config"](first.dir);
+    TAMPERS["a patched package source"](first.dir);
+    const again = prepareSwiftPackages(opts);
+    assert.equal(again.error, undefined, again.error);
+    assert.deepEqual(verifySwiftPackages(again.dir, packagePins(root)), []);
+    assert.doesNotMatch(readFileSync(join(again.dir, "checkouts/swift/.git/config"), "utf8"), /evil/);
+  } finally {
+    for (const d of [root, cacheRoot, scratch]) rmSync(d, { recursive: true, force: true });
   }
 });
