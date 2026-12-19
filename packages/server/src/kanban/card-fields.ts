@@ -391,6 +391,7 @@ const TODO_WAITING_COPY: Readonly<Record<NonNullable<BoardCard["todoWaiting"]>["
 const RUN_WAITING_COPY: Readonly<Record<NonNullable<BoardCard["waitingFor"]>, string>> = {
   "account-login": "its run waits for account login",
   "test-run": "its run waits for a test slot",
+  "machine-load": "its run waits for the machine (memory pressure or load)",
   "app-url": "its run waits for the App URL",
   "agent-slot": "its run waits for an agent slot",
   retry: "its run waits to retry",
