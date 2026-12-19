@@ -3,16 +3,16 @@
     {
       "type": "tool",
       "name": "Write",
-      "input": { "file_path": "e2e/screenshots/billing-paywall.png" },
-      "output": "Wrote e2e/screenshots/billing-paywall.png",
-      "apply": [{ "op": "write", "path": "e2e/screenshots/billing-paywall.png", "text": "screenshot of the billing paywall\n" }]
+      "input": { "file_path": "screenshots/billing-paywall.png" },
+      "output": "Wrote screenshots/billing-paywall.png",
+      "apply": [{ "op": "write", "path": "screenshots/billing-paywall.png", "text": "screenshot of the billing paywall\n" }]
     },
     {
       "type": "tool",
       "name": "Write",
-      "input": { "file_path": "e2e/artifacts/auth-flow/report.json" },
-      "output": "Wrote e2e/artifacts/auth-flow/report.json",
-      "apply": [{ "op": "write", "path": "e2e/artifacts/auth-flow/report.json", "text": "{ \"passed\": 1 }\n" }]
+      "input": { "file_path": "playwright-report/auth-flow/report.json" },
+      "output": "Wrote playwright-report/auth-flow/report.json",
+      "apply": [{ "op": "write", "path": "playwright-report/auth-flow/report.json", "text": "{ \"passed\": 1 }\n" }]
     },
     {
       "type": "turnTool",

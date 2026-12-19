@@ -48,7 +48,10 @@ const activityOf = async (e: P13Env, cardId: string): Promise<string[]> =>
 test("risk-tier-ignores-sensitive-named-artifacts", async () => {
   const t = "risk-tier-ignores-sensitive-named-artifacts";
   test.setTimeout(TEST_RUN_MS * 2);
-  // No `.aftermath-risk.json`: the built-in default and its always-strict floor decide.
+  // No `.aftermath-risk.json`: the built-in default and its always-strict floor decide. The
+  // fixture (`pipe-artshot`) writes `screenshots/billing-paywall.png` and
+  // `playwright-report/auth-flow/report.json`, outside the repo-root `e2e/` folder, which the
+  // built-in default would read as tests: only the artifact rule decides these two paths.
   const e = await setupP13(tr, PIPELINE_ENV);
   // The merge queue would take the card on; this test is about the level read at review.
   expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
