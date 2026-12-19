@@ -988,6 +988,8 @@ const SUITE_ENV_ALLOWED = new Set([
   "E2E_TELEMETRY_DISABLED", "PLAYWRIGHT_BROWSERS_PATH", "APP_URL",
   // AFT-597: watchman off (a path that cannot exist), so jest uses its node crawler; no secret.
   "WATCHMAN_SOCK",
+  // AFT-591: where Playwright's JSON and JUnit reporters write (the run's output folder); no secret.
+  "PLAYWRIGHT_JSON_OUTPUT_FILE", "PLAYWRIGHT_JUNIT_OUTPUT_FILE",
   // Set by the processes themselves, never taken from the server: /bin/sh's own, the package
   // manager's `.bin` shim (NODE_PATH), and macOS's CoreFoundation text encoding.
   "PWD", "SHLVL", "_", "OLDPWD", "NODE_PATH", "__CF_USER_TEXT_ENCODING",
