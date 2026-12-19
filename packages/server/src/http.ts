@@ -133,6 +133,7 @@ import { filesRoute } from "./media/files-route.js";
 import { mediaGrantsLayer } from "./media/grants.js";
 import { notifyHandlersLayer } from "./notify/handlers.js";
 import { BoardNoticeTracker } from "./notify/board-notices.js";
+import { CreatorNoticeTracker } from "./notify/creator-notices.js";
 import { BOARD_NOTICES_THROTTLE_MS, watchBoardNotices } from "./notify/board-notices-watch.js";
 import { BOARD_RULES_THROTTLE_MS, BOARD_RULES_TICK_MS, watchBoardRules } from "./kanban/rules-watch.js";
 import { readAllBoardRules } from "./kanban/rules.js";
@@ -1540,6 +1541,18 @@ export const startServer = (
           tracker: new BoardNoticeTracker(transientMergeWait),
           throttleMs: BOARD_NOTICES_THROTTLE_MS,
           log: (line) => Effect.sync(() => console.error(`[server] ${line}`)),
+        }).pipe(Scope.provide(scope), Effect.forkIn(scope));
+        // AFT-602: the chat that created a card hears when it needs the owner, is held, merges, or
+        // its goal is done (once per card per state).
+        yield* watchBoardNotices({
+          signals: Effect.map(board.subscribe, Stream.fromSubscription),
+          all: ALL_PROJECTS,
+          projectsWithCards: Cards.projectIdsWithCards().pipe(Effect.provideContext(db)),
+          snapshot: boardService.noticeSnapshot,
+          notify: (n) => chatService.creatorNotice(n.cardId, n.text),
+          tracker: new CreatorNoticeTracker(transientMergeWait),
+          throttleMs: BOARD_NOTICES_THROTTLE_MS,
+          log: (line) => Effect.sync(() => console.error(`[server] creator ${line}`)),
         }).pipe(Scope.provide(scope), Effect.forkIn(scope));
       }
       // P7f: the boards' automation rules, on the same board signals (background: its first pass

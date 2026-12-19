@@ -33,6 +33,7 @@ import {
 } from "./merge-queue.js";
 import { detectProfile, EMPTY_PROFILE, VP_TYPECHECK, workspacePackages } from "./project-profile.js";
 import { type PinnedManagerView, pinnedManagerView, profileStateFrom } from "./project-profile-store.js";
+import { suggestedServices, suggestedWorktreeFiles, worktreeEnvInvalid } from "./worktree-env.js";
 import { suggestedWorktreeSetup } from "./worktree-setup.js";
 
 /*
@@ -69,6 +70,10 @@ export interface BoardSetupScan {
   readonly defaultCommand: string;
   readonly e2eScripts: ReadonlyArray<E2eScript>;
   readonly suggestedWorktreeSetup: string;
+  /** AFT-596: the gitignored files main has that a worktree would lack ("" none). */
+  readonly suggestedWorktreeFiles: string;
+  /** AFT-596: the services docker-compose and .env files name ("" none). */
+  readonly suggestedServices: string;
   readonly hasCi: boolean;
   readonly scannedAt: string;
 }
@@ -106,6 +111,8 @@ export const scanBoardSetup = (
         defaultCommand: "",
         e2eScripts: [],
         suggestedWorktreeSetup: "",
+        suggestedWorktreeFiles: "",
+        suggestedServices: "",
         hasCi: false,
         scannedAt,
       };
@@ -129,6 +136,8 @@ export const scanBoardSetup = (
       defaultCommand: yield* defaultSuiteCommand(dir),
       e2eScripts: yield* Effect.promise(() => discoverE2eScripts(root).catch(() => [])),
       suggestedWorktreeSetup: yield* suggestedWorktreeSetup(root),
+      suggestedWorktreeFiles: yield* suggestedWorktreeFiles(root),
+      suggestedServices: yield* suggestedServices(root),
       hasCi,
       scannedAt,
     };
@@ -232,6 +241,8 @@ export const detectBoardSetup = (scans: BoardSetupScans, projectId: string, resc
         scripts: [...scan.e2eScripts],
       },
       worktreeSetup: { suggested: scan.suggestedWorktreeSetup, current: stored.worktreeSetup },
+      worktreeFiles: { suggested: scan.suggestedWorktreeFiles ?? "", current: stored.worktreeFiles },
+      services: { suggested: scan.suggestedServices ?? "", current: stored.services },
       mergeChecks: {
         defaults: labelled(profile.defaultChecks),
         current: labelled(current),
@@ -250,10 +261,13 @@ export const applyBoardSetupInvalid = (p: {
   readonly mergeChecks?: ReadonlyArray<string> | undefined;
   readonly e2eCommand?: string | undefined;
   readonly worktreeSetup?: string | undefined;
+  readonly worktreeFiles?: string | undefined;
+  readonly services?: string | undefined;
 }): "merge-checks" | "test-settings" | null => {
   if (p.mergeChecks !== undefined && cleanMergeChecks(p.mergeChecks) === null) return "merge-checks";
-  for (const value of [p.e2eCommand, p.worktreeSetup]) {
+  for (const value of [p.e2eCommand, p.worktreeSetup, p.worktreeFiles, p.services]) {
     if (value !== undefined && value.trim().length > TEST_SETTING_MAX) return "test-settings";
   }
+  if (worktreeEnvInvalid({ worktreeFiles: p.worktreeFiles, services: p.services }) !== null) return "test-settings";
   return null;
 };

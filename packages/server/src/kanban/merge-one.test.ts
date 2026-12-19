@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MergeState, SandboxPolicy, SandboxSkips } from "@aftermath/contracts";
 import { Effect, Scope } from "effect";
-import { afterAll, beforeAll, describe, expect } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, vi } from "vite-plus/test";
 import { gitTest as test } from "../test-support/git-test.js";
 import type { SavedApproval } from "../db/card-runs.js";
 import type { GitRefMoveRow } from "../db/git-ref-moves.js";
@@ -16,6 +16,7 @@ import type { HarnessFailure } from "./harness-write.js";
 import type { CheckOutcome } from "./merge-checks.js";
 import { CONFIG_CHANGED_REASON, DEPS_STEP_LABEL, prepareDependencies } from "./merge-deps.js";
 import { refreshMainInstall } from "./worktree-modules.js";
+import { parseServices } from "./worktree-env.js";
 import { type CheckError, mainHealthOf, startNotice } from "./main-health.js";
 import {
   AFFECTED_E2E_TESTS,
@@ -46,6 +47,10 @@ import {
   type SendBack,
   WORKTREE_GONE_REASON,
 } from "./merge-queue.js";
+
+// AFT-596 (review): these drive real git. Run from the repo root (no server config) the default 5s
+// timeout applied and a slow git failed tests at random; the server config's 30s, whatever runs them.
+vi.setConfig({ testTimeout: 30_000 });
 
 /** C3 §2, §2a, Safety details: `mergeOne` on temp repositories (the spec's Testing section, revert aside). */
 
@@ -231,6 +236,51 @@ test("a clean merge verifies the merge commit, moves main with --ff-only, and lo
   expect(headOf(mergeDir)).toBe(merged);
   // The checkout stays clean (the merge folder is under the excluded `.aftermath/`).
   expect(git(f.root, "status", "--porcelain")).toBe("");
+});
+
+// AFT-596: a service the checks need that does not answer holds the card (waiting, an environment
+// problem: no check runs, nothing sent back, no round), and the next pass merges once it answers.
+test("a service down holds the merge as waiting with the service named; once it answers the card merges", async () => {
+  const f = fixture();
+  await approve(f);
+  let up = false;
+  const deps = depsOf(f, {
+    checks: ["true"],
+    environment: () => Effect.succeed({ files: "", services: "Postgres 127.0.0.1:5437" }),
+    servicesDown: (text) =>
+      Effect.sync(() => (up ? [] : parseServices(text))),
+  });
+  const held = await run(deps, f.card.id);
+  expect(held).toEqual({
+    kind: "waiting",
+    reason: expect.stringMatching(/^Postgres at 127\.0\.0\.1:5437 is not reachable\. Start it/),
+  });
+  expect(f.card.mergeState).toBe("waiting");
+  expect(f.checkRuns).toEqual([]);
+  expect(f.sentBack).toEqual([]);
+  // Never counted toward the retry limit: many passes later it still waits, never failed.
+  for (let i = 0; i < 5; i += 1) expect((await run(deps, f.card.id)).kind).toBe("waiting");
+  up = true;
+  expect((await run(deps, f.card.id)).kind).toBe("merged");
+  expect(f.checkRuns).toEqual(["true"]);
+});
+
+test("the declared gitignored files are copied from the checkout into the merge tree before the checks", async () => {
+  const f = fixture();
+  await approve(f);
+  writeFileSync(join(f.root, ".env"), "SECRET=main\n");
+  appendFileSync(join(f.root, ".git", "info", "exclude"), "/.env\n");
+  const result = await run(
+    depsOf(f, {
+      checks: ["grep -q SECRET=main .env"],
+      check: (command, cwd) => (readFileSync(join(cwd, ".env"), "utf8") === "SECRET=main\n" ? { kind: "passed" } : { kind: "failed", exitCode: 1, tail: command, timedOut: false }),
+      environment: () => Effect.succeed({ files: ".env", services: "" }),
+    }),
+    f.card.id,
+  );
+  expect(result.kind).toBe("merged");
+  // The merged checkout still has no tracked .env (it was only in the merge tree).
+  expect(git(f.root, "ls-files", ".env")).toBe("");
 });
 
 // Harness 2026-12-14 (card "main's test baseline is empty"): the merge check's affected e2e run is
