@@ -135,7 +135,7 @@ import { isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
 import { anchorVerdictOf, priorFindingsOf, reviewAnchorOf } from "./pipeline.js";
 import { goalStatusOf, placementRefusal } from "./goals.js";
 import { cardRiskOfRow } from "./risk-policy.js";
-import { defaultPriority, parseStoredBugProof, priorityLine, typeLine } from "./card-fields.js";
+import { defaultPriority, parseStoredAcceptance, parseStoredBugProof, priorityLine, typeLine } from "./card-fields.js";
 import * as ScheduledStore from "../scheduled/store.js";
 
 /** How many earlier verdicts the drawer reads to find a re-review's anchor past reused ones. */
@@ -149,15 +149,18 @@ const riskField = (card: Pick<CardRow, "risk" | "riskRaised">): { readonly risk?
 
 /** Card fields on `BoardCard`: priority (always), aged priority, type and bug proof when set. */
 const fieldsOf = (
-  card: Pick<CardRow, "priority" | "cardType" | "bugProof">,
+  card: Pick<CardRow, "priority" | "cardType" | "bugProof" | "acceptance" | "acceptanceGate">,
   aged: CardPriority | null,
-): Pick<BoardCard, "priority" | "agedPriority" | "type" | "bugProof"> => {
+): Pick<BoardCard, "priority" | "agedPriority" | "type" | "bugProof" | "acceptance" | "acceptanceGate"> => {
   const proof = card.cardType === "bug" ? parseStoredBugProof(card.bugProof) : null;
+  const acceptance = parseStoredAcceptance(card.acceptance);
   return {
     priority: card.priority,
     ...(aged !== null && aged !== card.priority ? { agedPriority: aged } : {}),
     ...(card.cardType === null ? {} : { type: card.cardType }),
     ...(proof === null ? {} : { bugProof: proof }),
+    ...(acceptance === null ? {} : { acceptance }),
+    ...((card.acceptanceGate ?? 0) === 1 ? { acceptanceGate: true } : {}),
   };
 };
 

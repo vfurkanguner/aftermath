@@ -21,6 +21,7 @@ import {
   COMMENT_TOOL,
   TYPE_TOOL,
   BUG_TEST_TOOL,
+  ACCEPTANCE_TOOL,
   type ApproveOutcome,
   type QuestionAnswers,
   foreignMcpCall,
@@ -696,6 +697,8 @@ export const decide = (d: DecideInput): Decision => {
   if (d.cardTurn === true && d.toolName === COMMENT_TOOL) return { kind: "allow" };
   // Card fields: its own card's type, and a bug card's regression test record (the tools check the card).
   if (d.cardTurn === true && (d.toolName === TYPE_TOOL || d.toolName === BUG_TEST_TOOL)) return { kind: "allow" };
+  // AFT-609: and its acceptance tests record (the tool checks the card; it only writes a card field).
+  if (d.cardTurn === true && d.toolName === ACCEPTANCE_TOOL) return { kind: "allow" };
   // 2026-12-11: an owner's card turn runs its affected e2e tests without asking (the owner's "Run
   // the test suite outside the sandbox" already let the Test stage run them; the engine checks the
   // rest). A non-owner's turn falls through to its own rules (never allowed outright).

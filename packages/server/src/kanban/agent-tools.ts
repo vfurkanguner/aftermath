@@ -25,6 +25,9 @@ import {
   CARD_COMMENT_MAX,
   BUG_PROOF_FIELD_MAX,
   BUG_TEST_TOOL_NAME,
+  ACCEPTANCE_KINDS,
+  ACCEPTANCE_TESTS_MAX,
+  ACCEPTANCE_TOOL_NAME,
   CARD_PRIORITIES,
   CARD_TYPE_COPY,
   CARD_TYPES,
@@ -102,6 +105,11 @@ import {
 import { GoalPlanner } from "./goal-planner.js";
 import { BoardSetupAgent } from "./board-setup-agent-service.js";
 import {
+  ACCEPTANCE_GATE_NOTE,
+  ACCEPTANCE_RECORDED_NOTE,
+  acceptanceLine,
+  acceptanceTypeRefusal,
+  parseAcceptanceInput,
   agentPriorityRefusal,
   agentTypeRefusal,
   BUG_RUN_ASK,
@@ -1282,6 +1290,32 @@ export const agentToolsLayer = Layer.effectDiscard(
       });
 
     /**
+     * AFT-609: `board_record_acceptance_tests`, the turn's own feature or bug card's acceptance
+     * tests, recorded before the code change (a new record clears the owner's OK). With the owner's
+     * gate on, the run ends for the owner's OK (`acceptanceWait` at its end). A review turn never may.
+     */
+    const recordAcceptance = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+      Effect.gen(function* () {
+        if (engine.isReviewThread(turn.threadId)) return refused(PROGRESS_NO_CARD);
+        const own = Option.getOrNull(yield* Cards.byThread(turn.threadId).pipe(withDb));
+        if (own === null) return refused(PROGRESS_NO_CARD);
+        const typeRefused = acceptanceTypeRefusal(own.cardType);
+        if (typeRefused !== null) return refused(typeRefused);
+        const parsed = parseAcceptanceInput(input, new Date().toISOString());
+        if ("refused" in parsed) return refused(parsed.refused);
+        yield* engine.withProject(
+          own.projectId,
+          Effect.gen(function* () {
+            yield* Cards.setAcceptance(own.id, JSON.stringify(parsed.acceptance));
+            yield* CardActivity.add(own.id, acceptanceLine(parsed.acceptance));
+          }).pipe(withDb),
+        );
+        yield* engine.changed(own.projectId);
+        const gate = (own.acceptanceGate ?? 0) === 1;
+        return ok({ recorded: parsed.acceptance.tests.length, waitsForOwner: gate, note: gate ? ACCEPTANCE_GATE_NOTE : ACCEPTANCE_RECORDED_NOTE });
+      });
+
+    /**
      * C1 unattended §7: replaces the turn's own card's progress note. Who may is checked on every
      * call (`progressRefusal`), so a turn that became a review's, or lost its card, is refused.
      */
@@ -1638,6 +1672,18 @@ export const agentToolsLayer = Layer.effectDiscard(
             { name: "passedAfter", description: "What it printed with the fix (passing).", required: true },
           ],
           call: guardedHere(BUG_TEST_TOOL_NAME, (input) => recordBugTest(turn, input), true),
+        },
+        {
+          name: ACCEPTANCE_TOOL_NAME,
+          description: `Records this feature or bug card's acceptance tests before you change product code: short tests in this card's change that check the result the way a user would (e2e, property or differential where they fit; a bug's reproduction), so the owner sees on the card what done means. The review checks the change against them. When the owner asked to approve them first, the card then waits for the owner's OK before the code change. Calling it again replaces the record (and needs a new OK).`,
+          params: [
+            {
+              name: "tests",
+              description: `A JSON array of 1 to ${ACCEPTANCE_TESTS_MAX} tests: [{"file":"e2e/login.spec.ts","name":"the test's name","kind":"e2e","checks":"what it checks, in a user's words"}]; kind: ${ACCEPTANCE_KINDS.join(", ")}.`,
+              required: true,
+            },
+          ],
+          call: guardedHere(ACCEPTANCE_TOOL_NAME, (input) => recordAcceptance(turn, input), true),
         },
       ];
       const manageTools: TurnTool[] = [

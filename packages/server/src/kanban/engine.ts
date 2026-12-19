@@ -489,14 +489,20 @@ import {
   STRICT_OWNER_HOLD_LINE,
 } from "./risk-policy.js";
 import {
+  acceptanceWait,
   bugApproveRefusal,
   BUG_PROOF_MISSING_AT_DONE_LINE,
   bugProofMissingAtDone,
   bugTestLine,
+  CARD_TYPE_HEADING,
   choreRisk,
+  joinSections,
+  parseStoredAcceptance,
   parseStoredBugProof,
+  reviewAcceptanceSection,
   reviewBugSection,
   reviewChoreSection,
+  runAcceptanceSection,
   runTypeSection,
   testStageBugProof,
   testStageProofApplies,
@@ -3365,9 +3371,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   run.review.risk,
                   // Card fields: a bug's review checks its recorded regression test; a chore's, that
                   // its light path (no e2e) is earned (its agent may have set the type itself).
-                  card.value.cardType === "bug"
-                    ? reviewBugSection(parseStoredBugProof(card.value.bugProof), fenced, testStageProof)
-                    : reviewChoreSection(card.value.cardType, run.review.risk ?? null),
+                  joinSections(
+                    card.value.cardType === "bug"
+                      ? reviewBugSection(parseStoredBugProof(card.value.bugProof), fenced, testStageProof)
+                      : reviewChoreSection(card.value.cardType, run.review.risk ?? null),
+                    // AFT-609: the review checks the change against the card's acceptance tests.
+                    reviewAcceptanceSection({
+                      type: card.value.cardType,
+                      kind: card.value.kind,
+                      acceptance: parseStoredAcceptance(card.value.acceptance),
+                      fence: fenced,
+                    }),
+                  ),
                 )
               : run.kind === "fix" && run.fix !== null
               ? run.fix.cause === "review"
@@ -3403,8 +3418,24 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 bugProof: parseStoredBugProof(card.value.bugProof),
               })
             : null;
+          // AFT-609: a feature or bug card's run writes its acceptance tests first (after the type
+          // section, in the same trailing block; headed by the type when there is no type section).
+          const acceptanceSection = IMPLEMENT_KINDS.has(run.kind)
+            ? runAcceptanceSection({
+                type: card.value.cardType,
+                kind: card.value.kind,
+                gate: (card.value.acceptanceGate ?? 0) === 1,
+                acceptance: parseStoredAcceptance(card.value.acceptance),
+              })
+            : null;
+          const trailing =
+            acceptanceSection === null
+              ? typeSection
+              : typeSection === null
+                ? `${CARD_TYPE_HEADING} ${card.value.cardType}. ${acceptanceSection}`
+                : `${typeSection}\n\n${acceptanceSection}`;
           // Its own last paragraph, after the task (`CARD_TYPE_HEADING` marks it).
-          const body = typeSection === null ? carried : `${carried}\n\n${typeSection}`;
+          const body = trailing === null ? carried : `${carried}\n\n${trailing}`;
           // C1 §7: every run but an e2e set-up starts with the card's progress note (never a review:
           // the implementer's claims stay out of the independent review) and, when the
           // previous run failed, its failure class and error; not when the prompt itself is that
@@ -8597,9 +8628,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const card = mayTouchCard ? current : Option.none();
           // AFT-565: a run that asked the owner, or changed nothing at all, stops in In progress for
           // the owner's decision: no review starts (none could approve it) and no round is spent.
+          // AFT-609: with the owner's acceptance gate on, a run never goes to Review before the
+          // owner approved its acceptance tests (the agent's own ask, if any, wins).
+          const gateWait = Option.isSome(card)
+            ? acceptanceWait({
+                type: card.value.cardType,
+                kind: card.value.kind,
+                gate: (card.value.acceptanceGate ?? 0) === 1,
+                acceptance: parseStoredAcceptance(card.value.acceptance),
+              })
+            : null;
           const place = completedRunPlace({
             kind: run.kind,
-            asked: run.ownerQuestion ?? null,
+            asked: run.ownerQuestion ?? gateWait,
             noChange: autoPipeline ? (run.endFacts?.noChange ?? null) : null,
             lastMessage: run.endFacts?.lastMessage ?? null,
             // AFT-604: only a card still in In progress (a self-move into Review was checked then).

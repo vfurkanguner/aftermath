@@ -1443,6 +1443,20 @@ const projectArchiveIconMigration = Effect.gen(function* () {
 });
 
 /**
+ * 0089 acceptance tests first (AFT-609): `cards.acceptance` (a card's recorded acceptance tests,
+ * JSON `AcceptanceTests`; NULL: none) and `cards.acceptance_gate` (1: the agent stops for the
+ * owner's OK on them; 0: off). Idempotent.
+ */
+const cardAcceptanceMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!columns.some((c) => c.name === "acceptance")) yield* sql`ALTER TABLE cards ADD COLUMN acceptance TEXT`;
+  if (!columns.some((c) => c.name === "acceptance_gate")) {
+    yield* sql`ALTER TABLE cards ADD COLUMN acceptance_gate INTEGER NOT NULL DEFAULT 0`;
+  }
+});
+
+/**
  * 0055 goal cards (owner decision 2026-12-11): `cards.kind` may be `goal`, and `cards.parent_id`
  * points a child card at its goal (NULL: no goal). Exactly two levels, checked by the server
  * (`kanban/goals.ts`). No foreign key (a column with one cannot be dropped again): a deleted goal
@@ -1596,4 +1610,5 @@ export const migrations = {
   "0086_chat_details": chatDetailsMigration,
   "0087_skill_uses": skillUsesMigration,
   "0088_project_archive_icon": projectArchiveIconMigration,
+  "0089_card_acceptance": cardAcceptanceMigration,
 };

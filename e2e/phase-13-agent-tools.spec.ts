@@ -67,7 +67,7 @@ const PROBLEM_TOOL_NAME = "board_report_problem";
 /** 2026-12-13: every card turn comments on its card (after the problem report). */
 const COMMENT_TOOL_NAME = "board_comment";
 /** Card fields (2026-12-12): every card turn sets its card's type and records a bug's regression test (after the problem report). */
-const TYPE_TOOL_NAMES = ["board_set_type", "board_record_bug_test"];
+const TYPE_TOOL_NAMES = ["board_set_type", "board_record_bug_test", "board_record_acceptance_tests"];
 /** Metrics 1: the owner's own chats only, listed right after the read tools. */
 const METRICS_TOOL_NAME = "board_metrics";
 /**

@@ -1123,6 +1123,34 @@ export const resumeCard = async (cardId: string): Promise<boolean> => {
   return true;
 };
 
+/** AFT-609: the owner's gate on the card's acceptance tests (the agent waits for the owner's OK). */
+export const setAcceptanceGate = async (cardId: string, on: boolean): Promise<boolean> => {
+  const r = await call((c) => c.SetAcceptanceGate({ cardId, on }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return false;
+  }
+  const entry = entryOfCard(cardId);
+  if (entry !== undefined) upsertCard(entry, r.value);
+  return true;
+};
+
+/** AFT-609: the owner's OK on the card's acceptance tests; a card waiting for it resumes its agent. */
+export const approveAcceptanceTests = async (cardId: string): Promise<boolean> => {
+  const entry = entryOfCard(cardId);
+  const before = entry?.cards.get(cardId);
+  const r = await call((c) => c.ApproveAcceptanceTests({ cardId }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return false;
+  }
+  if (entry !== undefined) {
+    upsertCard(entry, r.value.card);
+    if (r.value.start !== null) announceStart(entry, before, r.value);
+  }
+  return true;
+};
+
 /**
  * `SetUpE2e`: asks the card's agent to set e2e up (an agent turn; no undo window, no test start).
  * The error copy, or null.
