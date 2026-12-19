@@ -514,7 +514,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
               {userCommand === null ? null : (
                 <span
                   data-testid="message-command"
-                  className="mr-1 inline-flex items-center rounded-md bg-surface-2 px-1.5 py-px font-mono text-[12px] text-text"
+                  className="mr-1 inline-flex items-center rounded-md bg-surface-2 px-1.5 py-px font-mono text-ui-sm text-text"
                 >
                   /{userCommand.name}
                 </span>

@@ -98,7 +98,6 @@ export interface LoopTracker {
 
 export const makeLoopTracker = (): LoopTracker => ({ pending: new Map(), live: 0, until: 0, told: false });
 
-/** True while the tracker holds a live schedule the session must stay open for. */
 /**
  * The tools that schedule this session's own wake-ups: `CronCreate` (an interval /loop),
  * `ScheduleWakeup` (a self-paced /loop's next run), and `CronDelete`, which removes one.
@@ -116,11 +115,12 @@ export const syncLoopTracker = (t: LoopTracker, crons: ReadonlyArray<unknown>, n
   t.until = crons.length > 0 ? Math.max(t.until, now + LOOP_KEEP_OPEN_MS) : 0;
 };
 
+/** True while the tracker holds a live schedule the session must stay open for. */
 export const keepsSessionOpen = (t: LoopTracker, now: number = Date.now()): boolean => t.live > 0 && now < t.until;
 
 /**
- * Follows a frame's events: a `CronCreate` that succeeded adds a live schedule, a `CronDelete` that
- * succeeded removes one. Returns the notice to show when the first one starts, else null.
+ * Follows a frame's events: a `CronCreate` or `ScheduleWakeup` that succeeded adds a live schedule,
+ * a `CronDelete` that succeeded removes one. Returns the notice to show when the first one starts, else null.
  */
 export const followLoopTools = (
   t: LoopTracker,

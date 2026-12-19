@@ -35,7 +35,7 @@ export function CommandMenu({
       role="listbox"
       aria-label="Commands"
       data-testid="command-menu"
-      className="absolute bottom-full left-0 z-20 mb-2 flex max-h-72 w-[26rem] max-w-full flex-col overflow-y-auto rounded-lg border border-border bg-surface p-1 shadow-lg"
+      className="absolute bottom-full left-0 z-20 mb-2 flex max-h-72 w-104 max-w-full flex-col overflow-y-auto rounded-lg border border-border bg-surface p-1 shadow-lg"
     >
       {items.map((c, i) => (
         <div key={`${c.source}:${c.name}`} role="presentation">
@@ -52,7 +52,7 @@ export function CommandMenu({
             data-command={c.name}
             data-source={c.source}
             className={cn(
-              "flex cursor-default items-baseline gap-2 rounded-md px-2 py-1.5 text-[13px]",
+              "flex cursor-default items-baseline gap-2 rounded-md px-2 py-1.5 text-ui-base",
               i === active ? "bg-surface-2 text-text" : "text-text-muted",
             )}
             onMouseEnter={() => onHover(i)}
