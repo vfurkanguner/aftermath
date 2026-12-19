@@ -7,7 +7,6 @@ import { Field } from "@/components/ui/field";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { ListItem } from "@/components/ui/list-item";
-import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "@/components/ui/status";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
@@ -45,7 +44,7 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
   const [form, setForm] = useState<{ title: string; body: string; base: string; draft: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** The last status read failed (disconnected, a server error): shown instead of a spinner. */
+  /** The last status read failed (disconnected, a server error): shown with Try again. */
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -111,13 +110,9 @@ export function PrCard({ projectId, visible, nonce, readOnly }: { projectId: str
       />
     );
   }
-  if (pr === null) {
-    return (
-      <div data-testid="scm-pr" data-state="loading" className="flex justify-center p-6 text-text-muted">
-        <Spinner />
-      </div>
-    );
-  }
+  // Before the first status read: nothing, so the Pull requests tab's own spinner is the only one
+  // (AFT-622) and the card's `empty:hidden` wrapper in git-page.tsx hides until there is a card.
+  if (pr === null) return null;
   if (pr.state === "no-branch") {
     return (
       <EmptyState
