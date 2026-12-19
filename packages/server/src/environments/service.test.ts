@@ -10,7 +10,7 @@ import { makeSealer } from "../auth/sealed.js";
 import { dbLayer } from "../db/client.js";
 import { migrations } from "../db/migrations.js";
 import * as Projects from "../db/projects.js";
-import { envNameProblem, MASK, maskSecrets, runtimeEnv, tailBytes } from "./environment.js";
+import { envNameProblem, looksSecret, MASK, maskSecrets, maskSecretsDeep, runtimeEnv, tailBytes } from "./environment.js";
 import { makeEnvironmentsService, type SetupRequest, type SetupRunner, shellSetupRunner } from "./service.js";
 
 /** Project environments (cloud spec UX 2): migration 0067, the service, the pure helpers. */
@@ -70,23 +70,99 @@ test("a secret is sealed at rest and never returned; Get lists its name only", a
   expect(result.got.vars).toEqual({ LOG_LEVEL: "debug" });
 });
 
-test("a turn gets the vars and the opened secrets; without secrets, the vars only; null removes a secret", async () => {
+test("AFT-610: an agent turn never gets the project's secrets, only its vars and the owner's BYOK key", async () => {
   const result = await boot(({ sql, projectId }) =>
     Effect.gen(function* () {
       const env = makeEnvironmentsService({ sql, sealer: sealer() });
       yield* env.set(projectId, { vars: { LOG_LEVEL: "debug" }, secrets: { API_TOKEN: SECRET, ANTHROPIC_API_KEY: "byok" } });
-      const owner = yield* env.turnEnv(projectId, { secrets: true });
-      const grantee = yield* env.turnEnv(projectId, { secrets: false });
-      yield* env.set(projectId, { secrets: { API_TOKEN: null } });
-      const afterRemove = yield* env.turnEnv(projectId, { secrets: true });
-      const none = yield* env.turnEnv("no-such-project", { secrets: true });
-      return { owner, grantee, afterRemove, none };
+      // The owner's own turn, as the chat service asks for it (and as it asked before: `secrets`).
+      const ownerTurn = { byok: true, secrets: true };
+      const owner = yield* env.turnEnv(projectId, ownerTurn);
+      const grantee = yield* env.turnEnv(projectId, { byok: false });
+      const none = yield* env.turnEnv("no-such-project", { byok: true });
+      return { owner, grantee, none };
     }),
   );
-  expect(result.owner).toEqual({ LOG_LEVEL: "debug", API_TOKEN: SECRET, ANTHROPIC_API_KEY: "byok" });
+  // An agent can `printenv` its env into the transcript: no secret is in it.
+  expect(JSON.stringify(result.owner)).not.toContain(SECRET);
+  expect(result.owner).toEqual({ LOG_LEVEL: "debug", ANTHROPIC_API_KEY: "byok" });
   expect(result.grantee).toEqual({ LOG_LEVEL: "debug" });
-  expect(result.afterRemove).toEqual({ LOG_LEVEL: "debug", ANTHROPIC_API_KEY: "byok" });
   expect(result.none).toEqual({});
+});
+
+test("AFT-610: a harness run (Test stage, merge checks) gets the vars and secrets, never the owner's model key", async () => {
+  const result = await boot(({ sql, projectId }) =>
+    Effect.gen(function* () {
+      const env = makeEnvironmentsService({ sql, sealer: sealer() });
+      yield* env.set(projectId, { vars: { LOG_LEVEL: "debug" }, secrets: { API_TOKEN: SECRET, ANTHROPIC_API_KEY: "byok" } });
+      const run = yield* env.runEnv(projectId);
+      yield* env.set(projectId, { secrets: { API_TOKEN: null } });
+      const afterRemove = yield* env.runEnv(projectId);
+      const none = yield* env.runEnv("no-such-project");
+      return { run, afterRemove, none };
+    }),
+  );
+  expect(result.run).toEqual({ env: { LOG_LEVEL: "debug", API_TOKEN: SECRET }, secretValues: [SECRET] });
+  expect(result.afterRemove).toEqual({ env: { LOG_LEVEL: "debug" }, secretValues: [] });
+  expect(result.none).toEqual({ env: {}, secretValues: [] });
+});
+
+test("AFT-610: the boot migration seals secret-looking vars into secrets; plain config stays a var", async () => {
+  const result = await boot(({ sql, projectId }) =>
+    Effect.gen(function* () {
+      // A row stored before the split: keys and a password URL kept as plain vars.
+      const vars = {
+        LOG_LEVEL: "debug",
+        STRIPE_API_KEY: SECRET,
+        GITHUB_TOKEN: "ghp_x",
+        DATABASE_URL: "postgres://app:hunter22@db:5432/app",
+        PUBLIC_URL: "https://example.com",
+        NEXT_PUBLIC_STRIPE_KEY: "pk_test",
+      };
+      yield* sql`INSERT INTO project_environments (project_id, setup_script, runtimes_json, vars_json, secrets_sealed_json, last_setup_json, updated_at)
+        VALUES (${projectId}, '', '{}', ${JSON.stringify(vars)}, '{}', NULL, 5)`;
+      const noKey = yield* makeEnvironmentsService({ sql, sealer: undefined }).migrateSecretVars;
+      const key = sealer();
+      const env = makeEnvironmentsService({ sql, sealer: key, now: () => 9 });
+      const moved = yield* env.migrateSecretVars;
+      const again = yield* env.migrateSecretVars;
+      const turn = yield* env.turnEnv(projectId, { byok: true });
+      const run = yield* env.runEnv(projectId);
+      const got = yield* env.get(projectId);
+      const rows = yield* sql<Record<string, unknown>>`SELECT * FROM project_environments`;
+      // The owner keeps a secret-looking name as a var on purpose: the next boot leaves it a var.
+      yield* env.set(projectId, { vars: { ...got.vars, CACHE_KEY: "v2" } });
+      const nextBoot = yield* makeEnvironmentsService({ sql, sealer: key }).migrateSecretVars;
+      const kept = yield* env.get(projectId);
+      return { noKey, moved, again, turn, run, got, raw: JSON.stringify(rows), nextBoot, kept };
+    }),
+  );
+  expect(result.noKey).toBe(0);
+  expect(result.moved).toBe(3);
+  expect(result.again).toBe(0);
+  const plain = { LOG_LEVEL: "debug", PUBLIC_URL: "https://example.com", NEXT_PUBLIC_STRIPE_KEY: "pk_test" };
+  expect(result.turn).toEqual(plain);
+  expect(result.got.vars).toEqual(plain);
+  expect(result.got.secrets.map((s) => s.name)).toEqual(["DATABASE_URL", "GITHUB_TOKEN", "STRIPE_API_KEY"]);
+  expect(result.got.updatedAt).toBe(5);
+  expect(result.run.env).toEqual({ ...plain, STRIPE_API_KEY: SECRET, GITHUB_TOKEN: "ghp_x", DATABASE_URL: "postgres://app:hunter22@db:5432/app" });
+  expect(result.raw).not.toContain(SECRET);
+  expect(result.raw).not.toContain("hunter22");
+  expect(result.nextBoot).toBe(0);
+  expect(result.kept.vars).toEqual({ ...plain, CACHE_KEY: "v2" });
+  expect(result.kept.secrets.map((s) => s.name)).toEqual(["DATABASE_URL", "GITHUB_TOKEN", "STRIPE_API_KEY"]);
+});
+
+test("AFT-610: looksSecret tells secrets from config by name (and password URLs by value)", () => {
+  for (const name of ["API_KEY", "STRIPE_SECRET_KEY", "GITHUB_TOKEN", "DB_PASSWORD", "DB_PASS", "SENTRY_DSN", "openai_api_key", "AUTH_SECRET", "SESSION_SECRET", "AUTH_TOKEN"]) {
+    expect(looksSecret(name, "x"), name).toBe(true);
+  }
+  // Config words that are not secrets by themselves stay vars (review of AFT-610).
+  for (const name of ["LOG_LEVEL", "PORT", "NODE_ENV_NAME", "DATABASE_URL", "KEYBOARD_LAYOUT", "MONKEY", "NEXT_PUBLIC_API_KEY", "VITE_SENTRY_DSN", "AUTH_MODE", "SESSION_TIMEOUT", "CERT_PATH", "PRIVATE_REGISTRY"]) {
+    expect(looksSecret(name, "http://localhost:3000"), name).toBe(false);
+  }
+  expect(looksSecret("DATABASE_URL", "postgres://u:p4ss@h/db")).toBe(true);
+  expect(looksSecret("REDIS_URL", "redis://localhost:6379")).toBe(false);
 });
 
 test("a secret on a host without a data key is unavailable; a secret that does not open is left out", async () => {
@@ -95,7 +171,7 @@ test("a secret on a host without a data key is unavailable; a secret that does n
       const noKey = makeEnvironmentsService({ sql, sealer: undefined });
       const refused = yield* noKey.set(projectId, { secrets: { API_TOKEN: SECRET } }).pipe(Effect.flip);
       yield* makeEnvironmentsService({ sql, sealer: sealer() }).set(projectId, { vars: { A: "1" }, secrets: { API_TOKEN: SECRET } });
-      const otherKey = yield* makeEnvironmentsService({ sql, sealer: sealer() }).turnEnv(projectId, { secrets: true });
+      const otherKey = yield* makeEnvironmentsService({ sql, sealer: sealer() }).turnEnv(projectId, { byok: true });
       return { refused, otherKey };
     }),
   );
@@ -121,7 +197,7 @@ test("the BYOK key is a secret only: refused as a plain var, and never in a gran
       yield* sql`INSERT INTO project_environments (project_id, setup_script, runtimes_json, vars_json, secrets_sealed_json, last_setup_json, updated_at)
         VALUES (${projectId}, '', '{}', ${JSON.stringify({ ANTHROPIC_API_KEY: "sk-owner", LOG_LEVEL: "debug" })}, '{}', NULL, 1)
         ON CONFLICT (project_id) DO UPDATE SET vars_json = excluded.vars_json`;
-      const grantee = yield* env.turnEnv(projectId, { secrets: false });
+      const grantee = yield* env.turnEnv(projectId, { byok: false });
       return { refused, grantee };
     }),
   );
@@ -233,4 +309,12 @@ test("helpers: runtime env names, masking, and a byte tail that starts on a char
   expect(maskSecrets("a abcd abcdef", ["abcdef", "abcd", "a"])).toBe(`a ${MASK} ${MASK}`);
   expect(tailBytes("héllo", 4)).toBe("llo");
   expect(tailBytes("short", 100)).toBe("short");
+});
+
+test("AFT-610: maskSecretsDeep masks every string of a run's outcome, and nothing else", () => {
+  const outcome = { kind: "failed", tail: `connect postgres://app:${SECRET}@db failed`, failures: [{ name: "db", message: `bad ${SECRET}` }], exitCode: 1, at: null };
+  const masked = maskSecretsDeep(outcome, [SECRET]);
+  expect(JSON.stringify(masked)).not.toContain(SECRET);
+  expect(masked).toEqual({ kind: "failed", tail: `connect postgres://app:${MASK}@db failed`, failures: [{ name: "db", message: `bad ${MASK}` }], exitCode: 1, at: null });
+  expect(maskSecretsDeep(outcome, [])).toBe(outcome);
 });

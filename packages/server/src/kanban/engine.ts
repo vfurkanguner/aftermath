@@ -1,3 +1,4 @@
+import { maskSecretsDeep, NO_RUN_ENV, type ProjectRunEnv } from "../environments/environment.js";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, readdir, realpath, rm } from "node:fs/promises";
@@ -1659,6 +1660,17 @@ export interface KanbanEngineShape {
    * sync: fetch, then fast-forward under `withGit`). Set once at boot; a failure never stops a start.
    */
   readonly setBeforeDispatchStart: (hook: (projectId: string) => Effect.Effect<void>) => void;
+  /**
+   * AFT-610: the project environment's vars and secrets (`EnvironmentsService.runEnv`) the
+   * harness's own runs get: the Test stage's suite, main's runs and the merge checks. Agents never
+   * get the secrets in their env. Set once at boot; until then none. Never fails.
+   */
+  readonly setProjectRunEnv: (provider: (projectId: string) => Effect.Effect<ProjectRunEnv>) => void;
+  /**
+   * AFT-610: the env `setProjectRunEnv` gives a project's harness runs (none before boot sets it),
+   * and the secret values masked out of the run's outcome before a card or an agent sees it.
+   */
+  readonly projectRunEnv: (projectId: string) => Effect.Effect<ProjectRunEnv>;
   /**
    * AFT-581: the base sync (fetch, then fast-forward; `syncBeforeMerge`) run before a card is read
    * against its base: a Review or Test run's start, and the owner's "Mark merged and close". Set
@@ -3868,7 +3880,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           Effect.gen(function* () {
             const policy = yield* chat.harnessSandbox(card.projectId, cwd);
             if (policy === undefined) return null;
-            return yield* runCheck({ cwd, command, sandbox: policy, timeoutMs });
+            // AFT-610: the project's vars and secrets, its output masked of them.
+            const bugEnv = yield* projectRunEnv(card.projectId);
+            return maskSecretsDeep(yield* runCheck({ cwd, command, sandbox: policy, timeoutMs, env: bugEnv.env }), bugEnv.secretValues);
           });
         const test: BugTestOnMain =
           !needsTest || checked === null || facts === null
@@ -4261,7 +4275,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             run.workers = policy === null ? suiteWorkersFor(parallelSuites) : LONE_RUN_WORKERS;
             // AFT-605: both clocks before the suite, to see whether the host slept through it.
             const asleepFrom = clockMark();
-            const suiteRan: SuiteOutcome =
+            // AFT-610: the project's vars and secrets for the suite; its outcome is masked of them.
+            const runEnv = yield* projectRunEnv(run.projectId);
+            const suiteUnmasked: SuiteOutcome =
               policy === undefined
                 ? { kind: "error", message: SUITE_SANDBOX_UNKNOWN_COPY }
                 : yield* runSuite({
@@ -4287,6 +4303,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 // Automatic quarantine (2026-12-13): the board's quarantine list.
                 ...(yield* quarantineEnv(run.projectId, run.cardId)),
               },
+              // AFT-610: the project's vars and secrets (a sandboxed suite gets them too).
+              projectEnv: runEnv.env,
               // Owner 2026-12-09: the approving review's extra specs and repeat count.
               testInstructions: setup.testInstructions,
               // Harness 2026-12-15: a flaky test's card repeats that test alone, not the selection.
@@ -4313,6 +4331,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   }
                 : {}),
             });
+            // AFT-610: no secret value in what reaches the card's note, the board or a fix agent.
+            const suiteRan = maskSecretsDeep(suiteUnmasked, runEnv.secretValues);
             // AFT-605: a suite that did not pass while the host slept is the harness's, not the card's.
             const suiteOutcome = withHostSleep(suiteRan, sleptMs(asleepFrom, clockMark()));
             if (suiteOutcome !== suiteRan) yield* log(`card run ${run.id} host slept during the suite`);
@@ -5727,6 +5747,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const heldFromDispatch = new Set<string>();
     /** C2 §3: the git sync's pre-start hook (`setBeforeDispatchStart`); none until boot sets it. */
     let beforeDispatchStart: (projectId: string) => Effect.Effect<void> = () => Effect.void;
+    /** AFT-610: the project env's vars and secrets for the harness's runs (`setProjectRunEnv`). */
+    let projectRunEnvOf: (projectId: string) => Effect.Effect<ProjectRunEnv> = () => Effect.succeed(NO_RUN_ENV);
+    const projectRunEnv = (projectId: string): Effect.Effect<ProjectRunEnv> =>
+      projectRunEnvOf(projectId).pipe(Effect.orElseSucceed((): ProjectRunEnv => NO_RUN_ENV));
     /** AFT-581: the base sync before a card is read against its base (`setSyncBase`); none until boot sets it. */
     let syncBaseHook: (projectId: string) => Effect.Effect<void> = () => Effect.void;
     /** P7f: the rules' watch's baseline on a save (`setRulesBaseline`); none until boot sets it. */
@@ -7882,6 +7906,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               : pruneMainReports(root, MAIN_PROBE_REPORTS_KEPT - 1, MAIN_PROBE_REPORT_PREFIX),
           );
         }
+        // AFT-610: the project's vars and secrets for main's suite; its outcome is masked of them.
+        const mainRunEnv = yield* projectRunEnv(p.projectId);
         return yield* runHeldSuite(holder, {
           dir,
           command,
@@ -7896,10 +7922,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // Automatic quarantine (2026-12-13): the board's quarantine list.
             ...(yield* quarantineEnv(p.projectId)),
           },
+          // AFT-610: the project's vars and secrets (a sandboxed suite gets them too).
+          projectEnv: mainRunEnv.env,
           // The whole suite: its plan takes the one whole-suite slot (or waits for it). A probe
           // runs affected tests only: a test slot, like a card's run.
           onWaiting: p.onWaiting,
         }).pipe(
+          Effect.map((outcome) => maskSecretsDeep(outcome, mainRunEnv.secretValues)),
           Effect.tap(() => log(`nightly suite ${p.id} ran on main (project ${p.projectId})`)),
           // Harness 2026-12-13: the whole suite's results at main's sha are main's baseline
           // (kanban/main-baseline.ts). Best effort: a write that fails keeps the older baseline.
@@ -7934,6 +7963,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         readonly outputRel: string;
         readonly reportDir: string;
         readonly extraEnv: Readonly<Record<string, string>>;
+        /** AFT-610: the project's vars and secrets (`SuiteSpec.projectEnv`). */
+        readonly projectEnv?: Readonly<Record<string, string>>;
         readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
         /** A card's pre-review run keeps every screenshot its tests saved (`SuiteSpec.keepScreenshots`). */
         readonly keepScreenshots?: SuiteSpec["keepScreenshots"];
@@ -8022,6 +8053,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           app: p.app,
           sandbox: null,
           extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites), ...p.extraEnv },
+          ...(p.projectEnv === undefined ? {} : { projectEnv: p.projectEnv }),
           workers: holder.workers,
           idleMs: watchdogLimits(holder.projectId).suiteIdleMs,
           plan: (plan: SuitePlan, queued: () => void) => requestSuiteSlot(holder, plan, p.baseMs, queued),
@@ -9013,10 +9045,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           state.defaultChecks,
         ).filter((c) => c !== PACKAGING_EXTERNALS);
         const policy = yield* chat.harnessSandbox(card.projectId, w.path);
+        // AFT-610: the checks run with the project's vars and secrets (the agent's env has no
+        // secrets, so this is where a check that needs one can run before Merge); what they print
+        // goes back to the agent, so it is masked of the secrets.
+        const handInEnv = yield* projectRunEnv(card.projectId);
         const runIn =
           (env: Record<string, string>): HandInRunner =>
           (cwd, command) =>
-            policy === undefined ? Effect.succeed(null) : runCheck({ cwd, command, sandbox: policy, env });
+            policy === undefined
+              ? Effect.succeed(null)
+              : runCheck({ cwd, command, sandbox: policy, env: { ...handInEnv.env, ...env } }).pipe(
+                  Effect.map((outcome) => maskSecretsDeep(outcome, handInEnv.secretValues)),
+                );
         if (card.cardType === "bug") {
           const proof = parseStoredBugProof(card.bugProof);
           if (needsBugBaseRun(proof)) yield* recordBugAtBase(card.id, project.path, w.path, w.baseSha, proof, runIn);
@@ -9899,6 +9939,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       setBeforeDispatchStart: (hook) => {
         beforeDispatchStart = hook;
       },
+      setProjectRunEnv: (provider) => {
+        projectRunEnvOf = provider;
+      },
+      projectRunEnv,
       setGitHooks: (hooks) => {
         gitHooks = hooks;
       },
