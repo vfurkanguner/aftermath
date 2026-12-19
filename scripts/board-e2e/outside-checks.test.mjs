@@ -273,6 +273,9 @@ test("AFT-623: packages the harness could not provide are a harness error, never
   // The suite's own seatbelt refused the fill: not run, as any sandbox refusal.
   const sandboxed = await runOutsideCheck({ ...check, prepare: () => ({ error: "x", output: "sandbox-exec: sandbox_apply: Operation not permitted" }) }, { root: process.cwd(), available: () => true });
   assert.deepEqual(sandboxed, { skipped: SANDBOX_BLOCKED_REASON });
+  // A prepare that throws (a copy refused) is the harness's error too, not a crash of the run.
+  const thrown = await runOutsideCheck({ ...check, prepare: () => { throw new Error("EACCES: permission denied, open '.git/config'"); } }, { root: process.cwd(), available: () => true });
+  assert.match(thrown.harnessError, /could not prepare it: EACCES/);
   // Prepared: the check runs.
   const ok = await runOutsideCheck({ ...check, prepare: () => ({ dir: "/x" }) }, { root: process.cwd(), available: () => true });
   assert.equal(ok.exit, 0);

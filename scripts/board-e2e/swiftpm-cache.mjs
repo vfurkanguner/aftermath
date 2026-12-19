@@ -16,6 +16,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   constants,
   cpSync,
   existsSync,
@@ -258,7 +259,12 @@ export function copySwiftPackages(from, dest, { root }) {
     const text = readFileSync(file, "utf8");
     // The checkout first: `dest` may lie inside the checkout that filled the cache.
     const next = text.split(marker.root).join(resolve(root)).split(from).join(dest);
-    if (next !== text) writeFileSync(file, next);
+    if (next === text) continue;
+    // SwiftPM leaves a checkout's files read-only: writable for the rewrite, then as they were.
+    const { mode } = statSync(file);
+    chmodSync(file, mode | 0o200);
+    writeFileSync(file, next);
+    chmodSync(file, mode);
   }
   writeFileSync(join(dest, MARKER), `${JSON.stringify({ ...marker, root: resolve(root), copiedTo: dest }, null, 2)}\n`);
   return dest;

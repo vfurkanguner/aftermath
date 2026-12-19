@@ -5,7 +5,7 @@
 // e2e/board-outside-checks.spec.ts; here a fake one fills the cache as SwiftPM lays it out.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -69,6 +69,8 @@ function fakeXcodebuild({ network, calls = [], submodule = true }) {
     git(join(dir, "checkouts", "swift"), "submodule", "--quiet", "add", src, "core");
     // As a checkout whose submodule was never cloned.
     if (!submodule) git(join(dir, "checkouts", "swift"), "submodule", "--quiet", "deinit", "-f", "core");
+    // SwiftPM leaves a checkout's files read-only (AFT-623's first offline run: EACCES on .git/config).
+    spawnSync("chmod", ["-R", "a-w", join(dir, "checkouts", "swift", ".git", "config"), join(dir, "checkouts", "swift", ".git", "objects", "info", "alternates")]);
     const ios = join(project, "..");
     writeFileSync(
       join(dir, "workspace-state.json"),
@@ -195,6 +197,8 @@ test("each build's copy stands on its own: its paths name the copy and this chec
     const alternates = readFileSync(join(dest, "checkouts/swift/.git/objects/info/alternates"), "utf8");
     assert.ok(alternates.startsWith(join(dest, "repositories")) && !alternates.includes(dir), alternates);
     assert.ok(readFileSync(join(dest, "checkouts/swift/.git/config"), "utf8").includes(join(dest, "repositories")));
+    // Rewritten, yet left read-only as SwiftPM made it.
+    assert.equal(statSync(join(dest, "checkouts/swift/.git/config")).mode & 0o222, 0);
     assert.ok(existsSync(join(dest, "checkouts/swift/core/Package.swift")));
     // The copy's git works without the cache's objects path, and its submodule is there.
     const status = spawnSync("git", ["-C", join(dest, "checkouts/swift"), "submodule", "status", "--recursive"], { encoding: "utf8" });

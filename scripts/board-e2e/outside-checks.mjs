@@ -292,7 +292,12 @@ export function runOutsideCheck(
   // What the check needs before it runs (the iPhone build: its Swift packages, AFT-623). What the
   // harness could not provide is no failure of the card: `harnessError` (board-e2e.mjs ends the run
   // as a harness error, no round spent), or not run when the suite's own seatbelt refused it.
-  const prepared = check.prepare?.({ root, scratch }) ?? {};
+  let prepared;
+  try {
+    prepared = check.prepare?.({ root, scratch }) ?? {};
+  } catch (e) {
+    prepared = { error: `could not prepare it: ${e?.message ?? e}` };
+  }
   if (prepared.error !== undefined) {
     rmSync(scratch, { recursive: true, force: true });
     if (SEATBELT_REFUSED.test(prepared.output ?? "")) return Promise.resolve({ skipped: SANDBOX_BLOCKED_REASON });
