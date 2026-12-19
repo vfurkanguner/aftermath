@@ -511,8 +511,27 @@ writeFileSync(join(output, "report.json"), JSON.stringify({
 process.exit(fails ? 1 : 0);
 `;
 
+/**
+ * Through Review to Test, as `testRun`, with room for the hand-in checks (AFT-608) before Review
+ * and the board's main check after the suite; a card that never gets there says where it stopped.
+ */
+async function ownCommandTestRun(e: P13Env, title: string) {
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  try {
+    await expect
+      .poll(async () => (await runsOf(e, c.id)).find((r) => r.startsWith("test:")) ?? "none", { timeout: TEST_RUN_MS * 4, ...POLL })
+      .toMatch(/^test:(?!running|queued|pending)/);
+  } catch (err) {
+    const d = await pipelineDetail(e, c.id).catch(() => null);
+    const where = d === null ? "unread" : `${d.card.column}; runs ${(await runsOf(e, c.id)).join(", ")}\n${d.activity.map((a) => a.text).join("\n")}`;
+    throw new Error(`${title} never finished a Test run: ${where}\n${String(err)}`);
+  }
+  return c;
+}
+
 test("own-e2e-command-board-checks-main-red-on-main-moves-on-green-on-main-a-fix-round", async () => {
-  test.setTimeout(TEST_RUN_MS * 8);
+  test.setTimeout(TEST_RUN_MS * 14);
   const t = "own-e2e-command-board-checks-main-red-on-main-moves-on-green-on-main-a-fix-round";
   const e = withNormalRisk(await setupP13E2e(tr, PIPELINE_ENV));
   expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
@@ -529,7 +548,7 @@ test("own-e2e-command-board-checks-main-red-on-main-moves-on-green-on-main-a-fix
   // 1. Red on main: the board runs main's suite at the card's base, records it, and the card moves
   // on to Done with the failure listed, not counted, and no round spent.
   const redSha = setOnMain(e, "red");
-  const red = await testRun(e, "pipe-testfail own command red");
+  const red = await ownCommandTestRun(e, "pipe-testfail own command red");
   await expect.poll(async () => (await pipelineDetail(e, red.id)).card.column, { timeout: TEST_RUN_MS, ...POLL }).toBe("done");
   const redLines = (await pipelineDetail(e, red.id)).activity.map((a) => a.text);
   expect(redLines).toContain(`Main check at ${redSha.slice(0, 7)}: ran the e2e command on main to see which failure is new`);
@@ -545,7 +564,7 @@ test("own-e2e-command-board-checks-main-red-on-main-moves-on-green-on-main-a-fix
 
   // 2. Green on main (a newer main): the board's check passes it there → the card's own, a fix round.
   const greenSha = setOnMain(e, "green");
-  const own = await testRun(e, "pipe-testfail own command green");
+  const own = await ownCommandTestRun(e, "pipe-testfail own command green");
   const ownLine = `Own failure: “${name}” passes on main at ${greenSha.slice(0, 7)} → back to the agent as a fix round`;
   await expect.poll(async () => (await pipelineDetail(e, own.id)).activity.map((a) => a.text), { timeout: TEST_RUN_MS, ...POLL }).toContain(ownLine);
   await expect.poll(async () => (await pipelineDetail(e, own.id)).autoRounds, { timeout: TEST_RUN_MS, ...POLL }).toBe(1);
