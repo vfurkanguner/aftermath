@@ -631,7 +631,8 @@ test("pipeline-review-already-on-main", async () => {
   const d = await pipelineDetail(e, c.id);
   expect(d.card.badge).toBeNull();
   expect(d.review?.threadId ?? null).toBeNull();
-  expect(d.activity.map((a) => a.text)).toContain("Already on main: moved to Done (not merged by this card)");
+  // The Merge column's line (AFT-605), naming main's commit that holds the work (AFT-581).
+  expect(d.activity.map((a) => a.text).some((t) => /^Already on main in [0-9a-f]{9}: closed as merged, no merge made$/.test(t))).toBe(true);
   expect(d.activity.map((a) => a.text).some((t) => t.includes("review-error") || t.includes(REVIEW_NO_VERDICT_COPY))).toBe(false);
   evidence("pipeline-review-already-on-main", { cardId: c.id, column: "done", badge: null, runs: await runsOf(e, c.id) });
 });
@@ -2687,6 +2688,84 @@ test("owner-resume-all-paused", async () => {
   expect(await activityOf(e, x.id)).toContain("Resumed now by the owner");
   expect(await activityOf(e, y.id)).toContain("Resumed now by the owner");
   evidence("owner-resume-all-paused", { x: await runsOf(e, x.id), y: await runsOf(e, y.id) });
+});
+
+// AFT-604: an errored card asked the owner's chat for Resume, but `board_resume_card` only released
+// runs paused by a retry or a rate limit ("Nothing of this card waits on a retry or a rate limit").
+// How it could fail: the tool still refuses a card whose run ended interrupted; it answers yes but
+// starts no run; or the activity does not say who resumed it for whom.
+test("owner-chat-resume-restarts-errored-run", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setBoardSettings(e.page, { agentsManageCards: true });
+  const title = "hang errored";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:running"]);
+  // Its run ends interrupted (stopped for the owner): the card shows the error, nothing waits.
+  expect((await askOwnerChat(e, "stop chat", `ownerstop ${c.id}`)).map((r) => r.body.isError === true)).toEqual([false]);
+  await waitRuns(e, c.id, ["first:interrupted"], UI_MS);
+  await expect(card(e.page, title)).toHaveAttribute("data-badge", "interrupted", { timeout: UI_MS });
+  await screenshot(e.page, "owner-chat-resume-restarts-errored-run", "errored");
+
+  // The owner's chat resumes it: what the card's Resume does, a new run of the card.
+  const results = await askOwnerChat(e, "resume chat", `ownerresume ${c.id}`);
+  expect(results.map((r) => r.body.isError === true)).toEqual([false]);
+  await expect
+    .poll(async () => (await runsOf(e, c.id)).some((r) => r.startsWith("resume:")), { timeout: PIPELINE_MS, ...POLL })
+    .toBe(true);
+  await expect(card(e.page, title)).not.toHaveAttribute("data-badge", "interrupted", { timeout: UI_MS });
+  expect(await activityOf(e, c.id)).toContain(`Resumed ${forOwner("resume chat")}`);
+  await screenshot(e.page, "owner-chat-resume-restarts-errored-run", "restarted");
+  evidence("owner-chat-resume-restarts-errored-run", { cardId: c.id, runs: await runsOf(e, c.id) });
+});
+
+// AFT-604: a card moved into Code Review with uncommitted work got a review that failed with the
+// generic "could not start". How it could fail: the drag goes through (the card lands in Review),
+// or it is refused with a generic "Could not move the card." instead of the reason.
+test("owner-move-into-review-refused-with-uncommitted-work", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  await setWindowSize(e, WINDOW_WIDE);
+  // The card's run writes card.txt and ends without committing it: with the pipeline on, the card
+  // stays in In progress with the named reason instead of going to a review that cannot start.
+  const title = "pipe-approve dirtymove";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:completed"]);
+  await expect(card(e.page, title)).toHaveAttribute("data-badge", "failed", { timeout: UI_MS });
+  const kept = await pipelineDetail(e, c.id);
+  expect(kept.card.column).toBe("in_progress");
+  expect(kept.lastError).toContain("Commit your work before Review");
+  expect(kept.lastError).toContain("card.txt");
+  await sleep(PAST_WINDOW_MS);
+  expect((await runsOf(e, c.id)).some((r) => r.startsWith("review:"))).toBe(false);
+  const tree = kept.worktree!.path;
+  const gitIn = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: tree }).toString();
+
+  // The owner's drag into Code Review: refused, saying why; the card stays in In progress.
+  await dragCard(e.page, title, "review", 0);
+  await expect(e.page.getByTestId("toast-host")).toContainText(
+    "Commit your work before Review: the card's worktree has uncommitted changes.",
+    { timeout: UI_MS },
+  );
+  await screenshot(e.page, "owner-move-into-review-refused-with-uncommitted-work", "refused");
+  expect((await pipelineDetail(e, c.id)).card.column).toBe("in_progress");
+  expect(await rawRpc(e.page, "MoveCard", { cardId: c.id, toColumn: "review", toIndex: 0 })).toMatchObject({
+    ok: false,
+    tag: "CardInvalid",
+  });
+  expect((await runsOf(e, c.id)).some((r) => r.startsWith("review:"))).toBe(false);
+
+  // Committed: the same move goes in, and its review starts.
+  gitIn("add", "-A");
+  gitIn("commit", "-q", "-m", "the card's change");
+  await rpcMove(e.page, c.id, "review", 0);
+  await expect
+    .poll(async () => (await runsOf(e, c.id)).some((r) => r.startsWith("review:")), { timeout: PIPELINE_MS, ...POLL })
+    .toBe(true);
+  evidence("owner-move-into-review-refused-with-uncommitted-work", { cardId: c.id, runs: await runsOf(e, c.id) });
 });
 
 // How it could fail: a card's own turn (or any caller that is not the owner's own chat) stops,
