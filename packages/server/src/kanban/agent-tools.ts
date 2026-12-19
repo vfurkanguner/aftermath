@@ -1575,7 +1575,7 @@ export const agentToolsLayer = Layer.effectDiscard(
     } as const;
     const DEPENDS_ON_PARAM = {
       name: "dependsOn",
-      description: `Ids or keys (AFT-12) of cards of this board (from board_list_cards) this card waits on, separated by commas; at most ${DEPENDS_ON_MAX}, no loops. With auto-pull on, a Todo card starts only once those are done (or merged while still in Merge).`,
+      description: `Ids or keys (AFT-12) of cards of this board (from board_list_cards) this card waits on, separated by commas; at most ${DEPENDS_ON_MAX}, no loops. A goal may be named too: it is met once all its cards are done (a goal itself waits only on other goals, and its cards wait on them too). With auto-pull on, a Todo card starts only once those are done (or merged while still in Merge).`,
       required: false,
     } as const;
 
@@ -1768,7 +1768,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             {
               name: "parentId",
               description:
-                "The goal this card belongs to (two levels only: a goal has no parent, a goal's card is no goal). Only the owner's own chat or the goal's planning run adds cards to a goal; a card's own run never does. Such a card may depend only on cards of the same goal or on cards with no goal.",
+                "The goal this card belongs to (two levels only: a goal has no parent, a goal's card is no goal). Only the owner's own chat or the goal's planning run adds cards to a goal; a card's own run never does. Such a card may depend only on cards of the same goal, on cards with no goal, or on another goal as a whole (met once all its cards are done).",
               required: false,
             },
           ],
