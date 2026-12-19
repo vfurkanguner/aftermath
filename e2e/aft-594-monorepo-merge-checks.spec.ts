@@ -18,7 +18,7 @@
 //
 // The card's worktree and commit are seeded while the app is closed (no agent run), the card queued
 // by the owner, the queue's worker on (`AFTERMATH_TEST_MERGE_QUEUE=on`).
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -206,6 +206,58 @@ test("monorepo-whole-suite-check-runs-affected-packages-and-skips-the-infra-boun
   evidence("monorepo-whole-suite-check-runs-affected-packages-and-skips-the-infra-bound-one-then-merges", {
     state: "merged",
     ran: "packages/api (with its copied .env)",
+    skipped: "packages/db (environment)",
+  });
+});
+
+// Review (AFT-594): a change that also touches a file outside the packages (here a root script; a
+// lockfile bump or turbo.json alike) runs the configured whole suite. It ran the infra-bound package
+// too, failing on the merged tree and on main, and the card was held "main is red" again. The whole
+// suite now leaves the declared package out (`pnpm --filter '!./packages/db' -r test`), noted.
+test("monorepo-whole-suite-for-a-root-change-leaves-the-infra-bound-package-out-then-merges", async () => {
+  test.setTimeout(180_000);
+  const title = "monorepo whole suite merge card";
+  let e = await setupP13(tr, QUEUE_ON);
+  const c = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
+  await closeP13(tr, e);
+  makeMonorepo(e);
+  seedQueuedCard(
+    e,
+    c.id,
+    "aft594-whole-suite",
+    { "scripts/release.js": "module.exports = 'release';\n", "packages/api/src/feature.js": "module.exports = 2;\n" },
+    ["pnpm -r test"],
+  );
+  e = await relaunchP13(tr, e);
+  const repo = realpathSync(e.repo);
+
+  // Merged: never held "main is red", never sent back.
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId, title))?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("merged");
+  expect(readFileSync(join(repo, "scripts/release.js"), "utf8")).toBe("module.exports = 'release';\n");
+  // The whole suite ran packages/api (with its copied .env) and never packages/db.
+  expect(readFileSync(join(mergeDirOf(e), "packages", "api", "ran-by-merge-check.txt"), "utf8")).toBe("read API_KEY=from-checkout");
+  expect(existsSync(join(mergeDirOf(e), "packages", "db", "ran-by-merge-check.txt"))).toBe(false);
+
+  // What the owner sees: the card in Done, its activity naming the package left out and why.
+  const skipped =
+    "Merge check skipped: unit tests: packages/db (whole suite; configured: pnpm -r test) (environment: nothing listening on 127.0.0.1:1)";
+  expect(activityOf(e.dataDir, c.id)).toContain(skipped);
+  expect(activityOf(e.dataDir, c.id).some((line) => line.startsWith("Merge held: main is red"))).toBe(false);
+  await expect(column(e.page, "done").getByText(title)).toBeVisible({ timeout: UI_MS });
+  await card(e.page, title).getByTestId("board-card-handle").click();
+  const drawer = e.page.getByTestId("card-drawer");
+  await expect(drawer).toBeVisible({ timeout: UI_MS });
+  await drawerTab(e.page, "activity");
+  await expect(drawer.getByTestId("drawer-activity-line").filter({ hasText: /^Merge check skipped: / })).toHaveText([skipped], {
+    timeout: UI_MS,
+  });
+  await expect(drawer.getByTestId("drawer-activity-line").filter({ hasText: /^Merged$/ })).toHaveCount(1);
+  await screenshot(e.page, "monorepo-whole-suite-for-a-root-change-leaves-the-infra-bound-package-out-then-merges", "activity");
+  evidence("monorepo-whole-suite-for-a-root-change-leaves-the-infra-bound-package-out-then-merges", {
+    state: "merged",
+    ran: "pnpm --filter '!./packages/db' -r test",
     skipped: "packages/db (environment)",
   });
 });
