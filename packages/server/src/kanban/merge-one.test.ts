@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MergeState, SandboxPolicy, SandboxSkips } from "@aftermath/contracts";
 import { Effect } from "effect";
-import { afterAll, beforeAll, describe, expect } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, vi } from "vite-plus/test";
+
 import { gitTest as test } from "../test-support/git-test.js";
 import type { SavedApproval } from "../db/card-runs.js";
 import type { GitRefMoveRow } from "../db/git-ref-moves.js";
@@ -43,6 +44,10 @@ import {
   type SendBack,
   WORKTREE_GONE_REASON,
 } from "./merge-queue.js";
+
+// AFT-596 (review): these drive real git. Run from the repo root (no server config) the default 5s
+// timeout applied and a slow git failed tests at random; the server config's 30s, whatever runs them.
+vi.setConfig({ testTimeout: 30_000 });
 
 /** C3 §2, §2a, Safety details: `mergeOne` on temp repositories (the spec's Testing section, revert aside). */
 

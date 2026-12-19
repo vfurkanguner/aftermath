@@ -4,7 +4,8 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vite-plus/test";
+
 import {
   composeServicePorts,
   copyWorktreeFiles,
@@ -18,6 +19,10 @@ import {
   suggestedWorktreeFiles,
   worktreeEnvInvalid,
 } from "./worktree-env.js";
+
+// AFT-596 (review): these drive real git. Run from the repo root (no server config) the default 5s
+// timeout applied and a slow git failed tests at random; the server config's 30s, whatever runs them.
+vi.setConfig({ testTimeout: 30_000 });
 
 /** AFT-596: the gitignored files a card needs and the services its tests need. */
 
