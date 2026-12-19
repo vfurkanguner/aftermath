@@ -14,6 +14,11 @@
       ]
     },
     {
+      "type": "exec",
+      "command": "/bin/sh",
+      "args": ["-c", "git add -A && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m 'the card' || true"]
+    },
+    {
       "type": "turnTool",
       "server": "aftermath-review",
       "tool": "board_submit_review",
