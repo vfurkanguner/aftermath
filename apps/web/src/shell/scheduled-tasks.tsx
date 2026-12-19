@@ -22,6 +22,7 @@ import {
 } from "@aftermath/contracts";
 import { StatusGlyph } from "@/components/run-lamp";
 import { Button } from "@/components/ui/button";
+import { Combobox } from "@/components/ui/combobox";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
@@ -595,19 +596,18 @@ function TaskDialog({
           <div className="flex items-center gap-2 text-ui-sm text-s3-muted">
             <span>In</span>
             {task === null && projects.length > 1 ? (
-              <Select value={projectId} onValueChange={setProjectId}>
-                <SelectTrigger data-testid="scheduled-project" aria-label="Project" size="sm" className={chipClass}>
-                  <Icon name="folder" size="auto" className="size-3 text-s3-muted" />
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {projects.map((p) => (
-                    <SelectItem key={p.id} value={p.id} data-testid="scheduled-project-item" data-project-id={p.id}>
-                      {p.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Combobox
+                data-testid="scheduled-project"
+                aria-label="Project"
+                size="sm"
+                icon="folder"
+                className={chipClass}
+                searchPlaceholder="Search projects…"
+                emptyText="No projects match"
+                options={projects.map((p) => ({ value: p.id, label: p.name, icon: "folder" as const, testId: "scheduled-project-item", data: { "data-project-id": p.id } }))}
+                value={projectId}
+                onValueChange={setProjectId}
+              />
             ) : (
               <span data-testid="scheduled-project" className={chipClass}>
                 <Icon name="folder" size="auto" className="size-3 text-s3-muted" />
@@ -758,37 +758,36 @@ function TaskDialog({
                 {accounts.length > 1 ? (
                   <label className="flex flex-col gap-1.5">
                     <span className={labelClass}>Account</span>
-                    <Select value={account?.id ?? "__default"} onValueChange={(v) => setAccountId(v === "__default" ? null : v)}>
-                      <SelectTrigger data-testid="scheduled-account" className={selectClass}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__default">Default account</SelectItem>
-                        {accounts.map((a) => (
-                          <SelectItem key={a.id} value={a.id}>
-                            {accountLabel(a)}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <Combobox
+                      data-testid="scheduled-account"
+                      aria-label="Account"
+                      className={selectClass}
+                      searchPlaceholder="Search accounts…"
+                      emptyText="No accounts match"
+                      options={[
+                        { value: "__default", label: "Default account", icon: "account" as const },
+                        ...accounts.map((a) => ({ value: a.id, label: accountLabel(a), description: a.identity?.email, keywords: a.identity?.email ? [a.identity.email] : [], icon: "account" as const })),
+                      ]}
+                      value={account?.id ?? "__default"}
+                      onValueChange={(v) => setAccountId(v === "__default" ? null : v)}
+                    />
                     <FieldError text={errors.account} testId="scheduled-account-error" />
                   </label>
                 ) : null}
                 {agent !== undefined && agent.models.length > 1 ? (
                   <label className="flex flex-col gap-1.5">
                     <span className={labelClass}>Model</span>
-                    <Select value={model} onValueChange={setModel}>
-                      <SelectTrigger data-testid="scheduled-model" className={selectClass}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {agent.models.map((m) => (
-                          <SelectItem key={m.id} value={m.id}>
-                            {m.label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <Combobox
+                      data-testid="scheduled-model"
+                      aria-label="Model"
+                      className={selectClass}
+                      icon="model"
+                      searchPlaceholder="Search models…"
+                      emptyText="No models match"
+                      options={agent.models.map((m) => ({ value: m.id, label: m.label, keywords: [m.id] }))}
+                      value={model}
+                      onValueChange={setModel}
+                    />
                   </label>
                 ) : null}
                 <label className="flex flex-col gap-1.5">

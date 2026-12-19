@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { describe, expect, test } from "vite-plus/test";
 import type { BranchState } from "../git/worktree.js";
-import { dependencySatisfied, makeReachability, type ReachabilitySource } from "./reachable.js";
+import { dependencySatisfied, makeReachability, type ReachabilityCard, type ReachabilitySource } from "./reachable.js";
 
 /** C1 dispatcher Task 2: when a dependency counts as met for the card that waits on it. */
 
@@ -246,5 +246,64 @@ describe("Reachability", () => {
     await Effect.runPromise(reach.refresh("p"));
     expect(reach.satisfied("b", "a")).toBe(true);
     expect(calls.some((c) => c.branch === "aftermath/a-old")).toBe(false);
+  });
+});
+
+describe("AFT-606: goals as dependencies", () => {
+  const source = (cards: ReadonlyArray<ReachabilityCard>): ReachabilitySource => ({
+    autoPull: () => Effect.succeed(true),
+    root: () => Effect.succeed(null),
+    cards: () => Effect.succeed(cards),
+    worktrees: () => Effect.succeed([]),
+  });
+
+  test("a card waiting on a goal is met only once every (non-archived) card of the goal is Done", async () => {
+    const open = makeReachability(
+      source([
+        { id: "g1", column: "backlog", dependsOn: [], kind: "goal", parentId: null },
+        { id: "a", column: "done", dependsOn: [], parentId: "g1" },
+        { id: "b", column: "review", dependsOn: [], parentId: "g1" },
+        { id: "w", column: "todo", dependsOn: ["g1"] },
+      ]),
+    );
+    await Effect.runPromise(open.refresh("p"));
+    expect(open.satisfied("w", "g1")).toBe(false);
+
+    const done = makeReachability(
+      source([
+        { id: "g1", column: "backlog", dependsOn: [], kind: "goal", parentId: null },
+        { id: "a", column: "done", dependsOn: [], parentId: "g1" },
+        { id: "b", column: "backlog", dependsOn: [], parentId: "g1", attention: "cancelled" },
+        { id: "w", column: "todo", dependsOn: ["g1"] },
+      ]),
+    );
+    await Effect.runPromise(done.refresh("p"));
+    expect(done.satisfied("w", "g1")).toBe(true);
+  });
+
+  test("a goal with no cards (or only archived ones) never meets it", async () => {
+    const r = makeReachability(
+      source([
+        { id: "g1", column: "backlog", dependsOn: [], kind: "goal", parentId: null },
+        { id: "w", column: "todo", dependsOn: ["g1"] },
+      ]),
+    );
+    await Effect.runPromise(r.refresh("p"));
+    expect(r.satisfied("w", "g1")).toBe(false);
+  });
+
+  test("a phase 2 goal's cards wait on its goal's list (phase 1)", async () => {
+    const cards = (aColumn: "review" | "done") => [
+      { id: "p1", column: "backlog" as const, dependsOn: [], kind: "goal" as const, parentId: null },
+      { id: "a", column: aColumn, dependsOn: [], parentId: "p1" },
+      { id: "p2", column: "backlog" as const, dependsOn: ["p1"], kind: "goal" as const, parentId: null },
+      { id: "x", column: "todo" as const, dependsOn: [], parentId: "p2" },
+    ];
+    const waiting = makeReachability(source(cards("review")));
+    await Effect.runPromise(waiting.refresh("p"));
+    expect(waiting.satisfied("x", "p1")).toBe(false);
+    const ready = makeReachability(source(cards("done")));
+    await Effect.runPromise(ready.refresh("p"));
+    expect(ready.satisfied("x", "p1")).toBe(true);
   });
 });

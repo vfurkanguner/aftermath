@@ -146,7 +146,8 @@ test("chat-details-panel", async () => {
 
   // Move to the other project: the server moves it; the panel stays on the chat.
   const target = home === first.id ? second : first;
-  await details.getByTestId("chat-details-move-project").selectOption(target.id);
+  await details.getByTestId("chat-details-move-project").click();
+  await page.locator(`[data-testid="chat-details-move-option"][data-project-id="${target.id}"]`).click();
   await details.getByTestId("chat-details-move").click();
   await expect.poll(async () => (await threadOf(page, threadId))?.projectId, { timeout: UI_MS }).toBe(target.id);
   await expect(details.getByTestId("chat-details-error")).toBeHidden();

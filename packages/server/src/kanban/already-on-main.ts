@@ -58,11 +58,14 @@ export const needsBugTestCheck = (type: CardType | null, proof: BugProof | null)
 export const NAMED_COMMITS_MAX = 5;
 const SHORT_SHA = 9;
 
-/** The card's activity line when it closes. */
+/**
+ * The card's activity line when it closes. AFT-605: the Merge column's own line (`alreadyMergedLine`
+ * in merge-queue.ts, AFT-561), whatever column the card closed from.
+ */
 export const alreadyOnMainLine = (main: string, commits: ReadonlyArray<string>): string =>
   commits.length === 0
-    ? `Already on ${main}: moved to Done (not merged by this card)`
-    : `Already on ${main} in ${commits.slice(0, NAMED_COMMITS_MAX).join(", ")}: moved to Done (not merged by this card)`;
+    ? `Already on ${main}: closed as merged, no merge made`
+    : `Already on ${main} in ${commits.slice(0, NAMED_COMMITS_MAX).join(", ")}: closed as merged, no merge made`;
 
 /** The card's activity line when the owner is told instead. */
 export const alreadyOnMainOwnerLine = (main: string): string => `Already on ${main}, but its regression test did not hold there → waiting for the owner`;
@@ -76,14 +79,19 @@ const bugTestMessage = (main: string, proof: BugProof, test: Exclude<BugTestOnMa
 
 /**
  * The decision. `facts`: null when git could not be read (nothing changes). A card with no
- * commits of its own never closes this way (an agent that wrote nothing has done nothing).
+ * commits of its own never closes this way by itself (an agent that wrote nothing has done
+ * nothing). AFT-605: `reviewerApproved`, the reviewer approved the card on its empty diff: the
+ * reviewer judged the card's task done by what main holds, so a branch that adds nothing to main
+ * closes even when git cannot tell its own commits (a rebase onto main, a branch reset): the review
+ * never ends in review-error and a retry for want of a diff.
  */
 export const alreadyOnMainOutcome = (
   facts: AlreadyOnMainFacts | null,
   proof: BugProof | null,
   test: BugTestOnMain,
+  reviewerApproved = false,
 ): AlreadyOnMainOutcome => {
-  if (facts === null || !facts.netEmpty || facts.ownCommits === 0) return { kind: "no" };
+  if (facts === null || !facts.netEmpty || (facts.ownCommits === 0 && !reviewerApproved)) return { kind: "no" };
   const line = alreadyOnMainLine(facts.main, facts.commits);
   if (proof === null || test.kind === "none" || test.kind === "passed") return { kind: "close", line };
   return { kind: "owner", message: bugTestMessage(facts.main, proof, test), line: alreadyOnMainOwnerLine(facts.main) };
@@ -115,7 +123,7 @@ export const shortSha = (sha: string): string => sha.slice(0, SHORT_SHA);
 
 /** The reviewer's tool result when its approve on an empty diff closes the card. */
 export const ALREADY_ON_MAIN_RECORDED_COPY =
-  "Recorded: the card's work is already on main, so it closes as already on main (not merged by this card). Finish your reply.";
+  "Recorded: nothing to review, the card's work is already on main: it closes as merged (no merge made). Finish your reply.";
 /** The reviewer's tool result when the work is on main but its regression test did not hold. */
 export const ALREADY_ON_MAIN_OWNER_COPY =
   "Recorded: the card's work is already on main, but its regression test did not hold there; the owner is told. Finish your reply.";

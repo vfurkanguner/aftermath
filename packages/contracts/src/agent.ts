@@ -434,6 +434,16 @@ export interface AgentAdapter {
   /** True when the agent of `threadId` has work of its own waiting for an unprompted turn. */
   readonly pendingTurn?: (threadId: string) => boolean;
   /**
+   * AFT-603: true while the open session of `threadId` still runs background work (subagents,
+   * background shells): closing it would cut that work.
+   */
+  readonly backgroundRunning?: (threadId: string) => boolean;
+  /**
+   * AFT-603: drops the work waiting for an unprompted turn of `threadId` (the rest of that answer
+   * included) without ending the session or its running background work.
+   */
+  readonly dropPendingTurn?: (threadId: string) => void;
+  /**
    * Stops one background subagent of `threadId` (its `SubagentSignal.taskId`); its end signal
    * follows. A no-op when the thread's agent has no such task running.
    */

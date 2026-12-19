@@ -1,20 +1,7 @@
 import type { AgentInfo, AgentModel } from "@aftermath/contracts";
-import { useEffect, useState } from "react";
 import { AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuPortal,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { Combobox, type ComboboxGroup, type ComboboxOption } from "@/components/ui/combobox";
 import { Icon } from "@/components/ui/icon";
 import { useProjectHead } from "@/data/project-head";
 import { useWorkspace } from "@/data/store";
@@ -34,14 +21,17 @@ export const CHIP_CLASS =
 export const CHIP_QUIET_CLASS = "text-text-muted hover:text-text";
 
 /** The project's mark: its first letter on a small tile, as in the rail. */
-function ProjectTile({ name }: { readonly name: string }) {
+function ProjectTile({ name, className }: { readonly name: string; readonly className?: string }) {
   return (
     <span
       aria-hidden="true"
-      className="flex size-3.5 shrink-0 items-center justify-center rounded-sm bg-surface-2 text-ui-xs leading-none font-semibold text-text uppercase"
-    >
-      {name.slice(0, 1)}
-    </span>
+      data-letter={name.slice(0, 1)}
+      // The letter is drawn from an attribute, so a row's or chip's text stays the project's name.
+      className={cn(
+        "flex size-3.5 shrink-0 items-center justify-center rounded-sm bg-surface-2 text-ui-xs leading-none font-semibold text-text uppercase before:content-[attr(data-letter)]",
+        className,
+      )}
+    />
   );
 }
 
@@ -69,9 +59,26 @@ export function ProjectChip({
   const head = useProjectHead(projectId, null, DRAFT_HEAD_REFRESH_KEY);
   const branch =
     head?.state === "branch" ? head.name : head?.state === "detached" ? head.sha.slice(0, 7) : null;
+  const options: ComboboxOption[] = projects.map((p) => ({
+    value: p.id,
+    label: p.name,
+    keywords: [p.path],
+    description: p.path,
+    icon: <ProjectTile name={p.name} className="size-4.5 rounded-sm" />,
+    testId: "composer-project-option",
+  }));
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild disabled={disabled}>
+    <Combobox
+      aria-label={PROJECT_MENU_LABEL}
+      searchPlaceholder="Search projects…"
+      emptyText="No projects match"
+      options={options}
+      value={projectId}
+      onValueChange={onChange}
+      disabled={disabled}
+      side="top"
+      contentClassName="w-72"
+      trigger={
         <Button
           type="button"
           variant="ghost"
@@ -93,33 +100,14 @@ export function ProjectChip({
           )}
           <Icon name="chevronDown" size="sm" className="text-text-muted" aria-hidden="true" />
         </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="start" className="w-56">
-        <DropdownMenuLabel className="text-ui-xs font-normal text-text-muted">
-          {PROJECT_MENU_LABEL}
-        </DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={projectId} onValueChange={onChange}>
-          {projects.map((p) => (
-            <DropdownMenuRadioItem
-              key={p.id}
-              value={p.id}
-              data-testid="composer-project-option"
-              className="text-ui-sm"
-            >
-              <ProjectTile name={p.name} />
-              <span className="min-w-0 truncate">{p.name}</span>
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      }
+    />
   );
 }
 
 /** The models that follow a family's newest version (the CLI's aliases) go under their own label. */
 const LATEST_SUFFIX = " (latest)";
-const FOLLOW_NEWEST_LABEL = "Follow newest";
-const AGENT_MENU_LABEL = "Agent";
+const AGENT_MENU_LABEL = "Agent and model";
 const FIXED_AGENT_PREFIX = "Agent: ";
 const FIXED_MODEL_PREFIX = "Model: ";
 
@@ -135,8 +123,9 @@ export const groupModels = (
 export const modelLabelOf = (agent: AgentInfo | undefined, model: string): string =>
   agent?.models.find((m) => m.id === model)?.label ?? model;
 
-const MENU_CONTENT_SELECTOR = '[data-slot="dropdown-menu-content"]';
-const AGENT_OPTION_SELECTOR = '[data-testid="agent-option"]';
+/** A combobox value for an agent's model: both ids, so one list holds every agent's models. */
+const SEP = "\u0001";
+const modelValue = (agent: string, model: string): string => `${agent}${SEP}${model}`;
 
 const PILL_CLASS = "flex h-7 min-w-0 shrink items-center rounded-md text-ui-sm text-text";
 
@@ -203,14 +192,6 @@ export function AgentModelPill({
   const info = agents.find((a) => a.id === agent);
   const agentLabel = info?.label ?? agent;
   const modelLabel = modelLabelOf(info, model);
-  const [open, setOpen] = useState(false);
-  /** The agent whose models show beside the agent list. */
-  const [openAgent, setOpenAgent] = useState<string | null>(null);
-  // After the menu's own effects (a sub closes itself as it mounts or loses focus): the current
-  // agent's models show beside the list each time the menu opens.
-  useEffect(() => {
-    if (open) setOpenAgent(agent);
-  }, [open, agent]);
   if (onChange === undefined) {
     return (
       <span
@@ -223,15 +204,52 @@ export function AgentModelPill({
       </span>
     );
   }
+  // Every agent's models in one searchable list, grouped under the agent (its mark and name);
+  // the pinned models first, then those that follow the newest version.
+  const options: ComboboxOption[] = [];
+  const groups: Record<string, ComboboxGroup> = {};
+  for (const a of agents) {
+    const { pinned, latest } = groupModels(a.models);
+    groups[a.id] = {
+      heading: (
+        <span data-testid="agent-option" data-agent={a.id} className="flex items-center gap-1.5">
+          <AgentMark kind={a.id} className="size-4 [&_svg]:size-3" />
+          {a.label}
+        </span>
+      ),
+      testId: "model-menu",
+      label: `${a.label} models`,
+      data: { "data-agent": a.id },
+    };
+    const rows = [...pinned, ...latest].map((m): ComboboxOption => ({
+      value: modelValue(a.id, m.id),
+      label: m.label,
+      keywords: [a.label, m.id],
+      group: a.id,
+      data: { "data-agent": a.id, "data-model": m.id },
+    }));
+    // A stored id the agent no longer lists (an older thread's) still shows, chosen.
+    if (a.id === agent && !a.models.some((m) => m.id === model)) {
+      rows.push({ value: modelValue(a.id, model), label: model, keywords: [a.label], group: a.id, data: { "data-agent": a.id, "data-model": model } });
+    }
+    options.push(...rows);
+  }
   return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        setOpenAgent(next ? agent : null);
+    <Combobox
+      aria-label={AGENT_MENU_LABEL}
+      searchPlaceholder="Search models…"
+      emptyText="No models match"
+      options={options}
+      groups={groups}
+      value={modelValue(agent, model)}
+      onValueChange={(v) => {
+        const at = v.indexOf(SEP);
+        onChange(v.slice(0, at) as AgentInfo["id"], v.slice(at + 1));
       }}
-    >
-      <DropdownMenuTrigger asChild>
+      side="top"
+      contentTestId="agent-model-menu"
+      contentClassName="w-64"
+      trigger={
         <button
           type="button"
           data-testid="agent-picker"
@@ -244,87 +262,7 @@ export function AgentModelPill({
         >
           <PillFace agent={agent} agentLabel={agentLabel} modelLabel={modelLabel} fixed={false} />
         </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="start" className="w-42">
-        <DropdownMenuLabel className="text-ui-xs font-normal text-text-muted">
-          {AGENT_MENU_LABEL}
-        </DropdownMenuLabel>
-        {agents.map((a) => {
-          const { pinned, latest } = groupModels(a.models);
-          const current = a.id === agent;
-          // A stored id the agent no longer lists (an older thread's) still shows, chosen.
-          const unknown = current && !a.models.some((m) => m.id === model);
-          return (
-            <DropdownMenuSub
-              key={a.id}
-              open={openAgent === a.id}
-              onOpenChange={(next) =>
-                setOpenAgent((was) => (next ? a.id : was === a.id ? null : was))
-              }
-            >
-              <DropdownMenuSubTrigger
-                data-testid="agent-option"
-                data-agent={a.id}
-                className="text-ui-sm"
-              >
-                <AgentMark kind={a.id} className="size-4 [&_svg]:size-3" />
-                <span className="flex-1">{a.label}</span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuPortal>
-                <DropdownMenuSubContent
-                  sideOffset={4}
-                  data-testid="model-menu"
-                  // The root list takes focus as the menu opens: that must not close the models
-                  // shown beside it. Only another agent's row taking focus does.
-                  onFocusOutside={(event) => {
-                    const to = event.target instanceof Element ? event.target : null;
-                    if (to?.closest(MENU_CONTENT_SELECTOR) != null && to.closest(AGENT_OPTION_SELECTOR) === null) event.preventDefault();
-                  }}
-                  aria-label={`${a.label} models`}
-                  className="w-46"
-                >
-                  <DropdownMenuLabel className="text-ui-xs font-normal text-text-muted">
-                    {a.label} models
-                  </DropdownMenuLabel>
-                  <DropdownMenuRadioGroup
-                    value={current ? model : ""}
-                    onValueChange={(m) => onChange(a.id, m)}
-                  >
-                    {pinned.map((m) => (
-                      <DropdownMenuRadioItem key={m.id} value={m.id} className="text-ui-sm">
-                        {m.label}
-                      </DropdownMenuRadioItem>
-                    ))}
-                    {unknown ? (
-                      <DropdownMenuRadioItem value={model} className="text-ui-sm">
-                        {model}
-                      </DropdownMenuRadioItem>
-                    ) : null}
-                  </DropdownMenuRadioGroup>
-                  {latest.length === 0 ? null : (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuLabel className="text-ui-xs font-normal text-text-muted">
-                        {FOLLOW_NEWEST_LABEL}
-                      </DropdownMenuLabel>
-                      <DropdownMenuRadioGroup
-                        value={current ? model : ""}
-                        onValueChange={(m) => onChange(a.id, m)}
-                      >
-                        {latest.map((m) => (
-                          <DropdownMenuRadioItem key={m.id} value={m.id} className="text-ui-sm">
-                            {m.label}
-                          </DropdownMenuRadioItem>
-                        ))}
-                      </DropdownMenuRadioGroup>
-                    </>
-                  )}
-                </DropdownMenuSubContent>
-              </DropdownMenuPortal>
-            </DropdownMenuSub>
-          );
-        })}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      }
+    />
   );
 }

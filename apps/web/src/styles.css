@@ -1194,6 +1194,7 @@
     [data-slot="dropdown-menu-sub-content"],
     [data-slot="context-menu-sub-content"],
     [data-slot="select-content"],
+    [data-slot="combobox-content"],
     [data-slot="hover-card-content"],
     [data-slot="tooltip-content"]:not([data-state="instant-open"])
   ):not([data-state="closed"]) {
@@ -1207,6 +1208,7 @@
     [data-slot="dropdown-menu-sub-content"],
     [data-slot="context-menu-sub-content"],
     [data-slot="select-content"],
+    [data-slot="combobox-content"],
     [data-slot="hover-card-content"],
     [data-slot="tooltip-content"]:not([data-state="instant-open"])
   ):not([data-state="closed"])[data-side="bottom"] {
@@ -1218,6 +1220,7 @@
     [data-slot="dropdown-menu-sub-content"],
     [data-slot="context-menu-sub-content"],
     [data-slot="select-content"],
+    [data-slot="combobox-content"],
     [data-slot="hover-card-content"],
     [data-slot="tooltip-content"]:not([data-state="instant-open"])
   ):not([data-state="closed"])[data-side="top"] {
@@ -1229,6 +1232,7 @@
     [data-slot="dropdown-menu-sub-content"],
     [data-slot="context-menu-sub-content"],
     [data-slot="select-content"],
+    [data-slot="combobox-content"],
     [data-slot="hover-card-content"],
     [data-slot="tooltip-content"]:not([data-state="instant-open"])
   ):not([data-state="closed"])[data-side="right"] {
@@ -1240,6 +1244,7 @@
     [data-slot="dropdown-menu-sub-content"],
     [data-slot="context-menu-sub-content"],
     [data-slot="select-content"],
+    [data-slot="combobox-content"],
     [data-slot="hover-card-content"],
     [data-slot="tooltip-content"]:not([data-state="instant-open"])
   ):not([data-state="closed"])[data-side="left"] {
@@ -1383,6 +1388,7 @@
     [data-slot="dropdown-menu-sub-content"],
     [data-slot="context-menu-sub-content"],
     [data-slot="select-content"],
+    [data-slot="combobox-content"],
     [data-slot="hover-card-content"]
   ) {
   border-radius: var(--radius-xl);
@@ -1405,7 +1411,8 @@
     [data-slot="context-menu-radio-item"],
     [data-slot="dropdown-menu-sub-trigger"],
     [data-slot="context-menu-sub-trigger"],
-    [data-slot="select-item"]
+    [data-slot="select-item"],
+    [data-slot="combobox-item"]
   ) {
   border-radius: var(--radius-md);
   font-size: var(--font-size-ui-base);
@@ -1421,7 +1428,8 @@
     [data-slot="dropdown-menu-sub-trigger"],
     [data-slot="context-menu-sub-trigger"],
     [data-slot="select-item"]
-  )[data-highlighted] {
+  )[data-highlighted],
+[data-slot="combobox-item"][data-selected="true"] {
   background-color: var(--s3-fill-2);
   color: var(--text);
   box-shadow: none;
@@ -1437,17 +1445,23 @@
     [data-slot="context-menu-sub-trigger"],
     [data-slot="select-item"]
   )[data-highlighted]
-  :is(svg, .text-text-muted, .text-muted-foreground) {
+  :is(svg, .text-text-muted, .text-muted-foreground),
+[data-slot="combobox-item"][data-selected="true"] [data-slot="menu-row-icon"] {
   color: inherit;
+}
+/* A row's muted second line stays muted when the row is highlighted: only its icon brightens. */
+:is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"], [data-slot="select-item"], [data-slot="combobox-item"])
+  :is([data-slot="menu-row-description"], [data-slot="menu-row-meta"], [data-slot="menu-shortcut"] kbd) {
+  color: var(--text-muted) !important;
 }
 :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"])[data-variant="destructive"][data-highlighted] {
   background-color: color-mix(in srgb, var(--danger) 14%, transparent);
   color: var(--danger-text);
 }
-:is([data-slot="dropdown-menu-separator"], [data-slot="context-menu-separator"], [data-slot="select-separator"]) {
+:is([data-slot="dropdown-menu-separator"], [data-slot="context-menu-separator"], [data-slot="select-separator"], [data-slot="combobox-separator"]) {
   margin: 4px 6px;
 }
-:is([data-slot="dropdown-menu-label"], [data-slot="context-menu-label"], [data-slot="select-label"]) {
+:is([data-slot="dropdown-menu-label"], [data-slot="context-menu-label"], [data-slot="select-label"], [data-slot="combobox-label"]) {
   font-size: var(--font-size-ui-xs);
   font-weight: 600;
   color: var(--text-muted);

@@ -6,7 +6,7 @@
  */
 
 import type { CardKind } from "@aftermath/contracts";
-import { goalDependsRefusal } from "./goals.js";
+import { dependencyEdges, goalDependsRefusal } from "./goals.js";
 
 /** `BoardService.setDependsOn` refused the list: `message` is the text to show (or return to an agent). */
 export { DependencyInvalid } from "@aftermath/contracts";
@@ -92,11 +92,35 @@ export const checkDependsOn = (p: {
   const goalRefusal = goalDependsRefusal({ self, ids: p.ids, byId });
   if (goalRefusal !== null) return goalRefusal;
   if (p.cardId === null) return null;
-  const cycle = findCycle(
-    new Map(p.cards.map((c) => [c.id, c.dependsOn] as const)),
-    p.cardId,
-    p.ids,
-  );
+  const cardId = p.cardId;
+  // AFT-606: goals take part (a goal waits on its cards, a goal's card on its goal's list), with
+  // this card's new list in place.
+  const graph = dependencyEdges(p.cards.map((c) => (c.id === cardId ? { ...c, dependsOn: p.ids } : c)));
+  const cycle = findCycle(graph, cardId, graph.get(cardId) ?? p.ids) ?? loopReachedFrom(graph, cardId);
   if (cycle === null) return null;
   return cycleMessage(cycle.map((id) => byId.get(id)?.title ?? id));
+};
+
+/**
+ * A loop reachable from `start` that need not pass through it (a goal's new list closes a loop
+ * through one of its cards), as a path ending where it began; null when there is none.
+ */
+export const loopReachedFrom = (graph: ReadonlyMap<string, ReadonlyArray<string>>, start: string): ReadonlyArray<string> | null => {
+  const state = new Map<string, 1 | 2>();
+  const stack: string[] = [];
+  const visit = (id: string): ReadonlyArray<string> | null => {
+    const s = state.get(id);
+    if (s === 2) return null;
+    if (s === 1) return [...stack.slice(stack.indexOf(id)), id];
+    state.set(id, 1);
+    stack.push(id);
+    for (const next of graph.get(id) ?? []) {
+      const found = visit(next);
+      if (found !== null) return found;
+    }
+    stack.pop();
+    state.set(id, 2);
+    return null;
+  };
+  return visit(start);
 };

@@ -150,6 +150,36 @@ const RESUME_NOT_FOUND_VIA = {
 const logResumeNotFound = (via: string): void =>
   console.error(`[server] agent claude: resume not found (via ${via})`);
 
+/**
+ * AFT-603: the parts of a session key (`keyOf`) that differ between two keys, by name only (never
+ * a value: the env part holds credentials).
+ */
+export const changedKeyParts = (from: string, to: string): ReadonlyArray<string> => {
+  if (from === to) return [];
+  try {
+    const a = JSON.parse(from) as Record<string, unknown>;
+    const b = JSON.parse(to) as Record<string, unknown>;
+    const names = [...new Set([...Object.keys(a), ...Object.keys(b)])];
+    return names.filter((name) => JSON.stringify(a[name]) !== JSON.stringify(b[name]));
+  } catch {
+    return ["unknown"];
+  }
+};
+
+/**
+ * AFT-603: key parts that change only what the agent is told, never what it may do (its sandbox,
+ * account, tools, env or servers). A session that still runs background work keeps its child when
+ * only these change: replacing it would cut that work. The next fresh session picks the text up.
+ */
+const SOFT_KEY_PARTS: ReadonlySet<string> = new Set(["systemPromptAppend"]);
+const onlySoftChanges = (changed: ReadonlyArray<string>): boolean =>
+  changed.length > 0 && changed.every((name) => SOFT_KEY_PARTS.has(name));
+
+const logSessionReplaced = (threadId: string, why: string): void =>
+  console.error(`[server] agent claude: thread ${threadId} session replaced (${why})`);
+const logSessionKept = (threadId: string, why: string): void =>
+  console.error(`[server] agent claude: thread ${threadId} session kept (${why})`);
+
 /** The test-API tier refuses these turns before anything is spawned (fixed copy, no paths). */
 const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs the default account";
 const TEST_API_NOT_LOOPBACK_MESSAGE = "The test API URL is not a loopback address";
@@ -707,6 +737,13 @@ interface Session {
   turn: AttachedTurn | undefined;
   /** Frames of work the agent started on its own while no turn was attached. */
   buffer: SDKMessage[];
+  /**
+   * AFT-603: an unprompted answer was refused (the thread's options changed) while other
+   * background work still runs: the rest of that answer, up to its result, is dropped rather than
+   * buffered again (a refilled buffer would ask for another turn, and the engine would close the
+   * session and cut that work).
+   */
+  discarding: boolean;
   /** Results of that work: they never end a turn a message started. */
   readonly unpromptedResults: WeakSet<SDKMessage>;
   /** Set once a result named the client uuids it answers: this CLI stamps them. */
@@ -813,6 +850,19 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
    * Ends the session's child. Its running subagents die with it (their lines end as failed); an
    * attached turn's feed ends, so the turn ends without a result. Never throws.
    */
+  /**
+   * AFT-603: the unprompted answer waiting in `s` is dropped (as a close would), the part still to
+   * come included, but the session and its other background work stay. A refilled buffer would
+   * ask for another turn, and the engine would close the session (`pendingTurn`), cutting that
+   * work. The agent's next answer asks for a turn again.
+   */
+  const dropAnswer = (s: Session): void => {
+    if (s.closed || s.turn !== undefined) return;
+    s.discarding = s.buffer.length > 0 && !s.buffer.some((m) => m.type === "result");
+    s.buffer = [];
+    scheduleIdle(s);
+  };
+
   const closeSession = (s: Session): void => {
     if (s.closed) return;
     s.closed = true;
@@ -956,6 +1006,14 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       scheduleIdle(s);
       return;
     }
+    // AFT-603: the rest of a refused answer goes, up to and with its result.
+    if (s.discarding) {
+      if (msg.type === "result") {
+        s.discarding = false;
+        scheduleIdle(s);
+      }
+      return;
+    }
     // Anything else between turns (status frames, a background subagent's own steps, a late
     // result) is dropped until the agent itself starts answering.
     if (s.buffer.length === 0 && !opensUnpromptedTurn(msg)) return;
@@ -993,23 +1051,23 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     closeSession(s);
   };
 
-  /** The session's key: every option that cannot change under a running child. */
+  /** The session's key: every option that cannot change under a running child, by name. */
   const keyOf = (ctx: TurnContext, env: Options["env"], plainMcp: McpOption): string =>
-    JSON.stringify([
-      ctx.cwd,
-      ctx.account.id,
-      ctx.account.configDir,
-      ctx.model,
-      ctx.systemPromptAppend ?? null,
-      ctx.disallowedTools ?? [],
-      ctx.sandbox,
-      env ?? null,
-      ctx.forceAsk === true,
-      plainMcp ?? null,
-      turnToolsShape(ctx.turnToolServers),
-      ctx.maxTurns ?? null,
-      ctx.suggestNext === true,
-    ]);
+    JSON.stringify({
+      cwd: ctx.cwd,
+      accountId: ctx.account.id,
+      configDir: ctx.account.configDir,
+      model: ctx.model,
+      systemPromptAppend: ctx.systemPromptAppend ?? null,
+      disallowedTools: ctx.disallowedTools ?? [],
+      sandbox: ctx.sandbox,
+      env: env ?? null,
+      forceAsk: ctx.forceAsk === true,
+      mcp: plainMcp ?? null,
+      turnTools: turnToolsShape(ctx.turnToolServers),
+      maxTurns: ctx.maxTurns ?? null,
+      suggestNext: ctx.suggestNext === true,
+    });
 
   const startTurn = (ctx: TurnContext): Stream.Stream<AgentEvent, AgentError> =>
     Stream.unwrap(
@@ -1081,18 +1139,34 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       // resumes the very session it runs. An unprompted turn is the open session's own work, so it
       // takes that session or nothing (it streams no events, and the engine says so).
       const open = sessions.get(ctx.threadId);
+      // AFT-603: what differs from the open session's key, by name (logged on every replacement).
+      const changed = open === undefined ? [] : changedKeyParts(open.key, key);
+      const openBusy = open !== undefined && !open.closed && (anyRunning(open.state.tasks) || anyShellRunning(open.state.shells));
+      // AFT-603: only the prompt text changed. An unprompted turn (the open session's own answer to
+      // its finished work) and a session that still runs background work keep the child: a new one
+      // would cut that work and lose the answer. Nothing the agent may do differs.
+      const softOnly = onlySoftChanges(changed) && (ctx.unprompted === true || openBusy);
+      const resumes = ctx.unprompted === true || (ctx.resumeSessionId !== null && open?.sessionId === ctx.resumeSessionId);
       const reusable =
-        open !== undefined &&
-        !open.closed &&
-        open.turn === undefined &&
-        open.key === key &&
-        (ctx.unprompted === true || (ctx.resumeSessionId !== null && open.sessionId === ctx.resumeSessionId));
+        open !== undefined && !open.closed && open.turn === undefined && (open.key === key || softOnly) && resumes;
+      if (reusable && softOnly) {
+        logSessionKept(ctx.threadId, `changed: ${changed.join(", ")}; ${openBusy ? "background work running" : "unprompted turn"}`);
+      }
       if (ctx.unprompted === true && !reusable) {
         // The thread changed under the session (its sandbox, account, folder, model or servers):
         // its child runs on the old options, which the engine's gate no longer describes, so it
         // must not run a turn. It goes, with its waiting work; the next message resumes the
-        // transcript in a new child.
-        if (open !== undefined && open.turn === undefined) closeSession(open);
+        // transcript in a new child. AFT-603: never while it still runs other background work:
+        // that work would be cut; the session stays until it ends (or the next message).
+        if (open !== undefined && !open.closed && open.turn === undefined) {
+          if (openBusy) {
+            logSessionKept(ctx.threadId, `unprompted turn not run; changed: ${changed.join(", ")}; background work running`);
+            dropAnswer(open);
+          } else {
+            logSessionReplaced(ctx.threadId, `unprompted turn; changed: ${changed.join(", ") || "none"}`);
+            closeSession(open);
+          }
+        }
         return Stream.make({ type: "turn-completed" } as AgentEvent);
       }
 
@@ -1111,7 +1185,18 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         // Something the child was started with changed (account, sandbox, env, folder, model,
         // servers), or it is gone: a new child, which resumes the transcript. A subagent still
         // running in the old one ends with it.
-        if (open !== undefined) closeSession(open);
+        if (open !== undefined) {
+          if (!open.closed) {
+            const why =
+              open.turn !== undefined
+                ? "a turn is still attached"
+                : !resumes
+                  ? "the turn resumes another session"
+                  : `changed: ${changed.join(", ")}`;
+            logSessionReplaced(ctx.threadId, `${why}${openBusy ? "; background work cut" : ""}`);
+          }
+          closeSession(open);
+        }
         const created = openSession(query, ctx, key, env, plainMcp, sdk);
         if (!created.ok) return created.stream;
         s = created.session;
@@ -1120,6 +1205,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       // Attach: the callbacks now answer for this turn.
       cancelIdle(s);
       s.ctx = ctx;
+      s.discarding = false;
       // A new turn: the last one's suggestion, if it still comes, is stale.
       s.awaitingSuggestion = null;
       // The mode is the turn's own (plan or not), set on the open child: switching it between
@@ -1430,6 +1516,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       ctx,
       turn: undefined,
       buffer: [],
+      discarding: false,
       unpromptedResults: new WeakSet(),
       stampsUuids: false,
       sessionId: ctx.resumeSessionId,
@@ -1611,6 +1698,14 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     pendingTurn: (threadId) => {
       const s = sessions.get(threadId);
       return s !== undefined && !s.closed && s.turn === undefined && s.buffer.length > 0;
+    },
+    backgroundRunning: (threadId) => {
+      const s = sessions.get(threadId);
+      return s !== undefined && !s.closed && (anyRunning(s.state.tasks) || anyShellRunning(s.state.shells));
+    },
+    dropPendingTurn: (threadId) => {
+      const s = sessions.get(threadId);
+      if (s !== undefined) dropAnswer(s);
     },
   };
 };

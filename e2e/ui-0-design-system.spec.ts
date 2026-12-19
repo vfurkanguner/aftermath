@@ -222,6 +222,105 @@ test("ds-keyboard-context-menu", async ({ shared }) => {
   evidence("ds-keyboard-context-menu", { shiftF10: true, menuKey: true, rightClick: true });
 });
 
+test("ds-keyboard-combobox", async ({ shared }) => {
+  const page = await launchGallery(shared);
+  const trigger = page.getByTestId("ds-combobox");
+  const list = page.getByTestId("ds-combobox-list");
+  await expect(trigger).toHaveText("main");
+  await trigger.click();
+  await expect(list).toBeVisible();
+  // The search field takes focus, as a combobox over a listbox; the chosen row starts highlighted.
+  const input = list.getByRole("combobox");
+  await expect(input).toBeFocused();
+  const options = list.getByRole("option");
+  await expect(list.locator('[aria-selected="true"]')).toHaveAttribute("data-value", "main");
+  await expect(list.locator('[data-checked="true"]')).toHaveAttribute("data-value", "main");
+  // Home and End go to the ends (the action row is last); the arrows step.
+  await page.keyboard.press("End");
+  await expect(list.locator('[aria-selected="true"]')).toHaveText("Fetch remotes");
+  await page.keyboard.press("Home");
+  await expect(list.locator('[aria-selected="true"]')).toHaveAttribute("data-value", "main");
+  await page.keyboard.press("ArrowDown");
+  await expect(list.locator('[aria-selected="true"]')).toHaveAttribute("data-value", "fix/login-redirect");
+  await screenshot(page, "ds-keyboard-combobox", "open");
+  // Typing filters fuzzily and marks the matched letters.
+  // (The Create and action rows carry a testid; the branch rows do not.)
+  const rows = list.locator('[role="option"]:not([data-testid])');
+  await input.fill("lgn");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-value", "fix/login-redirect");
+  await expect(rows.first().locator("mark")).toHaveCount(3);
+  // A loose (letters-only) match leaves the name most likely new: Create comes first.
+  await expect(options.first()).toHaveAttribute("data-testid", "combobox-create");
+  await screenshot(page, "ds-keyboard-combobox", "filtered");
+  // A real substring puts the match first, so Enter picks it.
+  await input.fill("login");
+  await expect(rows).toHaveCount(1);
+  await expect(list.locator('[aria-selected="true"]')).toHaveAttribute("data-value", "fix/login-redirect");
+  await page.keyboard.press("Enter");
+  await expect(list).toHaveCount(0);
+  await expect(trigger).toHaveText("fix/login-redirect");
+  // Nothing matches: the empty state, then a "Create" row for a new name.
+  await trigger.click();
+  await input.fill("zzzz-spike");
+  await expect(list.getByTestId("combobox-create")).toHaveText(/Create branch “zzzz-spike”/u);
+  await screenshot(page, "ds-keyboard-combobox", "create");
+  await page.keyboard.press("Enter");
+  await expect(trigger).toHaveText("zzzz-spike");
+  // Escape closes it and focus goes back to the trigger.
+  await trigger.click();
+  await expect(list).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(list).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  // Multiple: a pick toggles and the list stays open.
+  const multi = page.getByTestId("ds-combobox-multi");
+  await expect(multi).toHaveText("bug");
+  await multi.click();
+  await page.getByRole("option", { name: "feature", exact: true }).click();
+  await expect(multi).toHaveText("bug, feature");
+  await page.getByRole("option", { name: "bug", exact: true }).click();
+  await expect(multi).toHaveText("feature");
+  await page.keyboard.press("Escape");
+  // Loading: a spinner row, no empty state.
+  await page.getByTestId("ds-combobox-loading").click();
+  await expect(page.locator('[data-slot="combobox-loading"]')).toBeVisible();
+  await expect(page.locator('[data-slot="combobox-empty"]')).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  evidence("ds-keyboard-combobox", { fuzzy: true, homeEnd: true, create: true, multiple: true, loading: true });
+});
+
+test("ds-menus-look", async ({ shared }) => {
+  const page = await launchGallery(shared);
+  await page.getByTestId("ds-dropdown-trigger").click();
+  const menu = page.getByTestId("ds-dropdown-menu");
+  await expect(menu).toBeVisible();
+  // Rows: icon, label, a muted line, a right-side hint or keycaps; a section label; a check on the chosen radio.
+  await expect(menu.locator('[data-slot="menu-row-icon"]').first()).toBeVisible();
+  await expect(menu.locator('[data-slot="menu-row-description"]')).toHaveText("6 members · 3 projects");
+  await expect(menu.locator('[data-slot="menu-shortcut"] kbd')).not.toHaveCount(0);
+  await expect(menu.getByRole("menuitemradio", { name: "Board" })).toHaveAttribute("aria-checked", "true");
+  const box = await menu.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    const row = el.querySelector('[data-slot="dropdown-menu-item"]')!;
+    return { radius: parseFloat(cs.borderTopLeftRadius), pad: parseFloat(cs.paddingTop), row: row.getBoundingClientRect().height };
+  });
+  expect(box.radius).toBeGreaterThanOrEqual(12);
+  expect(box.pad).toBe(6);
+  expect(box.row).toBeGreaterThanOrEqual(32);
+  await page.getByRole("menuitem", { name: "Move to" }).hover();
+  await expect(page.locator('[data-slot="dropdown-menu-sub-content"]')).toBeVisible();
+  await screenshot(page, "ds-menus-look", "dropdown");
+  // Escape closes the whole menu, submenu included (a second one would close the gallery).
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await page.getByTestId("ds-select").click();
+  await expect(page.getByRole("option", { name: "Sonnet 5.5" })).toBeVisible();
+  await screenshot(page, "ds-menus-look", "select");
+  await page.keyboard.press("Escape");
+  evidence("ds-menus-look", box);
+});
+
 // The shared app's reset (helpers/shared-app.ts), two tests in order on one worker: the first leaves
 // everything it can open or change behind, the second must find the same app (same process) back
 // at its launch state, and the gallery's own state back at its defaults.

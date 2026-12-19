@@ -47,6 +47,16 @@ export const UNPROMPTED_TURN_NOTICE = "Background work finished.";
  */
 export const UNPROMPTED_LOST_NOTICE =
   "Claude could not pick the background work up: its session ended first. Send a message to continue.";
+/**
+ * AFT-603: the same, when the session did not end: it still runs other background work, and
+ * this chat's settings changed since it started, so its answer could not be shown.
+ */
+export const UNPROMPTED_NOT_SHOWN_NOTICE =
+  "Claude's answer to finished background work could not be shown: this chat's settings changed since its session started. Its other background work still runs. Send a message to continue.";
+
+/** The notice for an unprompted turn the agent streamed nothing for. */
+export const unpromptedLostNotice = (adapter: AgentAdapter | undefined, threadId: string): string =>
+  adapter?.backgroundRunning?.(threadId) === true ? UNPROMPTED_NOT_SHOWN_NOTICE : UNPROMPTED_LOST_NOTICE;
 
 export interface BackgroundTurnsDeps {
   /** True while the thread cannot start a turn (one runs, it is held, the server is stopping). */
@@ -124,7 +134,18 @@ export const makeBackgroundTurns = (deps: BackgroundTurnsDeps): BackgroundTurns 
     stopSubagent,
     closeThread,
     afterUnprompted: (threadId, streamed, adapter) => {
-      if (!streamed && adapter.pendingTurn?.(threadId) === true) closeThread(threadId, adapter);
+      if (streamed || adapter.pendingTurn?.(threadId) !== true) return;
+      // AFT-603: a session that still runs other background work keeps it: only the waiting
+      // answer goes (closing would cut that work, though nothing ended).
+      if (adapter.backgroundRunning?.(threadId) === true && adapter.dropPendingTurn !== undefined) {
+        try {
+          adapter.dropPendingTurn(threadId);
+          return;
+        } catch {
+          // Falls back to the close.
+        }
+      }
+      closeThread(threadId, adapter);
     },
     forget: (threadId) => {
       starters.delete(threadId);
