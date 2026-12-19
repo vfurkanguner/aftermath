@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +24,9 @@ import * as Settings from "../db/settings.js";
 import { SuiteRuns } from "../test-support/fake-suite.js";
 import {
   defaultSuiteCommand,
+  discoverE2eScripts,
   e2ePresence,
+  e2eScriptsAtCommit,
   projectKey,
   readTestSettings,
   resolveSuite,
@@ -74,11 +77,14 @@ const settingsOf = (over: Partial<TestSettingValues> = {}): TestSettingValues =>
   scriptAsked: false,
   unitTestsStandIn: false,
   worktreeSetup: "",
+  worktreeFiles: "",
+  services: "",
   ...over,
 });
 
 const ROOT_SCRIPT = { folder: "", script: "e2e", command: "pnpm run e2e" };
-const WEB_SCRIPT = { folder: "apps/web", script: "e2e:ui", command: "pnpm run e2e:ui" };
+const WEB_SCRIPT = { folder: "apps/web", script: "e2e", command: "pnpm run e2e" };
+const script = (folder: string, name: string) => ({ folder, script: name, command: `pnpm run ${name}` });
 
 test("the script Test runs: the folder setting's first, else the first found; none once set or dismissed", () => {
   const scripts = [ROOT_SCRIPT, WEB_SCRIPT];
@@ -93,19 +99,33 @@ test("the script Test runs: the folder setting's first, else the first found; no
   expect(suiteScriptOf(settingsOf({ scriptAsked: true }), scripts)).toBeNull();
 });
 
+test("Test runs only the suite itself (e2e, else test:e2e), never a helper variant listed first", () => {
+  // Review finding: `e2e:install` first in package.json must not become the suite (it exits 0 with no report).
+  expect(suiteScriptOf(settingsOf(), [script("", "e2e:install"), script("", "e2e:ui"), script("", "e2e")])).toEqual(script("", "e2e"));
+  expect(suiteScriptOf(settingsOf(), [script("", "test:e2e:watch"), script("", "test:e2e")])).toEqual(script("", "test:e2e"));
+  expect(suiteScriptOf(settingsOf(), [script("", "test:e2e"), script("", "e2e")])).toEqual(script("", "e2e"));
+  // Only variants: none is run unasked (the banner still offers them).
+  expect(suiteScriptOf(settingsOf(), [script("", "e2e:install"), script("", "e2e:ui"), script("apps/web", "test:e2e:ci")])).toBeNull();
+  // A package with only variants is passed over for the next one with the suite.
+  expect(suiteScriptOf(settingsOf(), [script("", "e2e:codegen"), script("apps/web", "e2e")])).toEqual(script("apps/web", "e2e"));
+  // The folder setting's package with only a variant: the first package with the suite.
+  expect(suiteScriptOf(settingsOf({ projectFolder: "apps/web" }), [script("", "e2e"), script("apps/web", "e2e:ui")])).toEqual(script("", "e2e"));
+});
+
 test("a suite runs the E2E command, else the config's e2e run, else the package.json e2e script in its folder", async () => {
   const wt = tempDir("aft599-resolve-");
   writeFileSync(join(wt, "pnpm-lock.yaml"), "lockfileVersion: 9\n");
   writeFileSync(join(wt, "pnpm-workspace.yaml"), "packages:\n  - 'apps/*'\n");
   writeJson(join(wt, "package.json"), { name: "root", scripts: { test: "vitest" } });
-  writeJson(join(wt, "apps", "web", "package.json"), { name: "web", scripts: { "e2e:ui": "playwright test" } });
+  // Review: a helper variant listed before the suite is never the one run.
+  writeJson(join(wt, "apps", "web", "package.json"), { name: "web", scripts: { "e2e:install": "playwright install", e2e: "playwright test" } });
   const resolve = (s: TestSettingValues, folder = "") => Effect.runPromise(resolveSuite(s, wt, folder));
 
   // No command, no config: the workspace's e2e script, run in its own folder (Rovenue: `pnpm e2e`).
   expect(await resolve(settingsOf())).toEqual({
     dir: join(wt, "apps", "web"),
     configFile: null,
-    command: "pnpm run e2e:ui",
+    command: "pnpm run e2e",
     script: WEB_SCRIPT,
   });
   // Dismissed: no e2e at all (Test asks for the set-up).
@@ -262,4 +282,52 @@ test("the e2e set-up guidance and the Set up e2e card tell the project to keep i
   expect(brief).toContain("BRO-3");
   expect(brief).toContain(PER_RUN_RESOURCES_GUIDANCE);
   expect(brief).toMatch(/^Goal: .*\n\nWhy: .*\n\nDone: /s);
+});
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], {
+    cwd,
+    encoding: "utf8",
+  }).trim();
+
+test("a card that removes its project's e2e script does not skip Test: the script is read at the base too", async () => {
+  const root = tempDir("aft599-base-");
+  const proj = join(root, "proj");
+  mkdirSync(proj);
+  const wt = join(root, "wt");
+  mkdirSync(wt);
+  git(wt, "init", "-q", "-b", "main");
+  writeFileSync(join(wt, "pnpm-lock.yaml"), "lockfileVersion: 9\n");
+  writeFileSync(join(wt, "pnpm-workspace.yaml"), "packages:\n  - 'apps/*'\n");
+  writeJson(join(wt, "package.json"), { name: "root", scripts: { test: "vitest" } });
+  writeJson(join(wt, "apps", "web", "package.json"), { name: "web", scripts: { e2e: "playwright test" } });
+  git(wt, "add", ".");
+  git(wt, "commit", "-q", "-m", "base with an e2e script in a workspace");
+  const baseSha = git(wt, "rev-parse", "HEAD");
+  // The base's scripts, read from git as from disk.
+  expect(await e2eScriptsAtCommit(wt, baseSha)).toEqual(await discoverE2eScripts(wt));
+  expect(await e2eScriptsAtCommit(wt, baseSha)).toEqual([{ folder: "apps/web", script: "e2e", command: "pnpm run e2e" }]);
+  // The card renames the script (committed, as lightCommit would).
+  writeJson(join(wt, "apps", "web", "package.json"), { name: "web", scripts: { integration: "playwright test" } });
+  git(wt, "commit", "-qam", "card: rename the e2e script");
+  expect(await discoverE2eScripts(wt)).toEqual([]);
+  // An unreadable base: no scripts from it.
+  expect(await e2eScriptsAtCommit(wt, "0".repeat(40))).toEqual([]);
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const project = yield* Projects.insertOrGet({ name: "p", path: proj });
+      // The worktree alone has no e2e any more…
+      expect((yield* e2ePresence(project.id, wt)).hasE2e).toBe(false);
+      // …but its base had the script: the card goes to Test, normal or (with unit tests standing in) strict.
+      yield* Settings.set(projectKey(BOARD_UNIT_TESTS_STAND_IN_KEY_PREFIX, project.id), "1");
+      const presence = yield* e2ePresence(project.id, wt, baseSha);
+      expect(presence.hasE2e).toBe(true);
+      expect(testSkipOf({ level: "normal", ...presence })).toBeNull();
+      expect(testSkipOf({ level: "strict", ...presence })).toBeNull();
+      // A base with no script either: no e2e, unit tests stand in.
+      const bare = git(wt, "rev-parse", "HEAD");
+      expect(testSkipOf({ level: "strict", ...(yield* e2ePresence(project.id, wt, bare)) })).toBe("unit-tests");
+    }).pipe(Effect.scoped, Effect.provide(dbLayer(root))),
+  );
 });

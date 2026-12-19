@@ -121,28 +121,72 @@ export const isE2eScriptName = (name: string): boolean => /^(?:test:)?e2e(?::.+)
 const runScript = (pm: "pnpm" | "yarn" | "bun" | "npm", script: string): string =>
   pm === "npm" ? `npm run ${shellQuote(script)} --` : `${pm} run ${shellQuote(script)}`;
 
-const readJson = async (path: string): Promise<Record<string, unknown> | null> => {
+/**
+ * AFT-599: how discovery reads a project: the files of a folder on disk, or of a commit (the
+ * card's base: a card cannot switch its own Test off by removing the project's e2e script). Paths
+ * are relative to the project root, with `/` separators.
+ */
+interface ProjectFiles {
+  /** A file's text, or null when it is not there (or unreadable). */
+  readonly text: (rel: string) => Promise<string | null>;
+  /** The names of the folders directly inside `rel` (`""`: the root). */
+  readonly dirs: (rel: string) => Promise<string[]>;
+}
+
+const diskFiles = (root: string): ProjectFiles => ({
+  text: async (rel) => {
+    try {
+      const path = join(root, rel);
+      if (!(await stat(path)).isFile()) return null;
+      return await readFile(path, "utf8");
+    } catch {
+      return null;
+    }
+  },
+  dirs: async (rel) => {
+    const entries = await readdir(join(root, rel), { withFileTypes: true }).catch(() => []);
+    return entries.filter((e) => e.isDirectory()).map((e) => e.name);
+  },
+});
+
+const GIT_READ_TIMEOUT_MS = 10_000;
+const GIT_READ_MAX_BYTES = 4 * 1024 * 1024;
+const gitOut = (repo: string, args: readonly string[]): Promise<string | null> =>
+  new Promise((done) => {
+    execFile("git", [...args], { cwd: repo, timeout: GIT_READ_TIMEOUT_MS, maxBuffer: GIT_READ_MAX_BYTES }, (error, stdout) =>
+      done(error === null ? String(stdout) : null),
+    );
+  });
+const gitPath = (rel: string) => rel.split(sep).join("/");
+
+/** The files of commit `sha` in the repository at `repo` (read-only git). */
+const commitFiles = (repo: string, sha: string): ProjectFiles => ({
+  text: (rel) => gitOut(repo, ["show", `${sha}:${gitPath(rel)}`]),
+  dirs: async (rel) => {
+    // `<sha>:<path>` is that folder's tree (`<sha>:` the root's); `-d` lists its trees only.
+    const out = await gitOut(repo, ["ls-tree", "-d", "--name-only", `${sha}:${gitPath(rel)}`]);
+    return out === null ? [] : out.split("\n").filter((l) => l !== "");
+  },
+});
+
+const readJson = async (files: ProjectFiles, rel: string): Promise<Record<string, unknown> | null> => {
+  const text = await files.text(rel);
+  if (text === null) return null;
   try {
-    const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
+    const parsed: unknown = JSON.parse(text);
     return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
   } catch {
     return null;
   }
 };
 
-const fileExists = (path: string) =>
-  stat(path).then(
-    (s) => s.isFile(),
-    () => false,
-  );
-
 /** The workspace patterns of a project: package.json `workspaces` (array or `{ packages }`) and pnpm-workspace.yaml `packages`. */
-const workspacePatterns = async (root: string, pkg: Record<string, unknown> | null): Promise<string[]> => {
+const workspacePatterns = async (files: ProjectFiles, pkg: Record<string, unknown> | null): Promise<string[]> => {
   const out: string[] = [];
   const ws = pkg?.["workspaces"];
   const list = Array.isArray(ws) ? ws : typeof ws === "object" && ws !== null ? (ws as Record<string, unknown>)["packages"] : undefined;
   if (Array.isArray(list)) for (const p of list) if (typeof p === "string") out.push(p);
-  const yaml = await readFile(join(root, "pnpm-workspace.yaml"), "utf8").catch(() => "");
+  const yaml = (await files.text("pnpm-workspace.yaml")) ?? "";
   let inPackages = false;
   for (const raw of yaml.split("\n")) {
     const line = raw.replace(/#.*$/, "");
@@ -159,16 +203,15 @@ const SKIPPED_DIRS = new Set(["node_modules", ".git", ".aftermath"]);
 const segmentRegex = (segment: string) =>
   new RegExp(`^${segment.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", "[^/]*").replaceAll("?", "[^/]")}$`);
 
-/** The folders (relative to `root`) a workspace pattern names: `*` within a segment, `**` for any depth (at most 4). */
-const expandPattern = async (root: string, pattern: string): Promise<string[]> => {
+/** The folders (relative to the root) a workspace pattern names: `*` within a segment, `**` for any depth (at most 4). */
+const expandPattern = async (files: ProjectFiles, pattern: string): Promise<string[]> => {
   const segments = normalize(pattern.replace(/^\.\//, "")).split(sep).filter((s) => s !== "" && s !== ".");
   if (segments.some((s) => s === "..")) return [];
   const walk = async (rel: string, rest: readonly string[], depth: number): Promise<string[]> => {
     if (rest.length === 0) return [rel];
     const [head, ...tail] = rest as [string, ...string[]];
     if (!/[*?]/.test(head)) return walk(rel === "" ? head : join(rel, head), tail, depth);
-    const entries = await readdir(join(root, rel), { withFileTypes: true }).catch(() => []);
-    const dirs = entries.filter((e) => e.isDirectory() && !SKIPPED_DIRS.has(e.name)).map((e) => e.name);
+    const dirs = (await files.dirs(rel)).filter((d) => !SKIPPED_DIRS.has(d));
     const found: string[] = [];
     if (head === "**") {
       found.push(...(await walk(rel, tail, depth)));
@@ -182,28 +225,24 @@ const expandPattern = async (root: string, pattern: string): Promise<string[]> =
   return walk("", segments, 0);
 };
 
-/**
- * AFT-563: the e2e scripts of the project at `root`: its package.json and every workspace
- * package's (package.json `workspaces`, pnpm-workspace.yaml), root first, then by folder. Each
- * comes with how the root's package manager (by lockfile; npm when none) runs it in its folder.
- */
-export const discoverE2eScripts = async (root: string): Promise<E2eScript[]> => {
-  const rootPkg = await readJson(join(root, "package.json"));
-  const pm = (await fileExists(join(root, "pnpm-lock.yaml")))
+const scriptsIn = async (files: ProjectFiles): Promise<E2eScript[]> => {
+  const rootPkg = await readJson(files, "package.json");
+  const has = async (rel: string) => (await files.text(rel)) !== null;
+  const pm = (await has("pnpm-lock.yaml"))
     ? "pnpm"
-    : (await fileExists(join(root, "yarn.lock")))
+    : (await has("yarn.lock"))
       ? "yarn"
-      : (await fileExists(join(root, "bun.lock"))) || (await fileExists(join(root, "bun.lockb")))
+      : (await has("bun.lock")) || (await has("bun.lockb"))
         ? "bun"
         : "npm";
   const negated = new Set<string>();
   const folders = new Set<string>();
-  for (const pattern of await workspacePatterns(root, rootPkg)) {
+  for (const pattern of await workspacePatterns(files, rootPkg)) {
     if (pattern.startsWith("!")) {
-      for (const f of await expandPattern(root, pattern.slice(1))) negated.add(f);
+      for (const f of await expandPattern(files, pattern.slice(1))) negated.add(f);
       continue;
     }
-    for (const f of await expandPattern(root, pattern)) folders.add(f);
+    for (const f of await expandPattern(files, pattern)) folders.add(f);
   }
   const scriptsOf = (pkg: Record<string, unknown> | null): string[] => {
     const scripts = pkg?.["scripts"];
@@ -218,29 +257,58 @@ export const discoverE2eScripts = async (root: string): Promise<E2eScript[]> => 
   };
   add("", rootPkg);
   for (const folder of [...folders].filter((f) => f !== "" && !negated.has(f)).sort()) {
-    add(folder, await readJson(join(root, folder, "package.json")));
+    add(folder, await readJson(files, join(folder, "package.json")));
   }
   return out;
 };
 
 /**
+ * AFT-563: the e2e scripts of the project at `root`: its package.json and every workspace
+ * package's (package.json `workspaces`, pnpm-workspace.yaml), root first, then by folder. Each
+ * comes with how the root's package manager (by lockfile; npm when none) runs it in its folder.
+ */
+export const discoverE2eScripts = (root: string): Promise<E2eScript[]> => scriptsIn(diskFiles(root));
+
+/** AFT-599: `discoverE2eScripts` as of commit `sha` of the repository at `repo` (none when git cannot read it). */
+export const e2eScriptsAtCommit = (repo: string, sha: string): Promise<E2eScript[]> => scriptsIn(commitFiles(repo, sha));
+
+/**
+ * AFT-599 (review): the script names Test runs on its own, in order: the suite itself. The other
+ * e2e scripts (`e2e:install`, `e2e:ui`, `test:e2e:watch`…) may set up, open a UI or never end:
+ * they are only offered (the banner, the Tests settings), never run unasked.
+ */
+export const SUITE_SCRIPT_NAMES = ["e2e", "test:e2e"] as const;
+
+/**
  * AFT-599: the package.json e2e script a project without an E2E command or config file runs as
- * its suite: the first one in the e2e project folder setting's package when it is set, else the
- * first one found (root first, as `discoverE2eScripts` lists them). None when the owner answered
- * the banner's "Use `…` as this project's e2e?" with "Not now" (`scriptAsked` with no command):
- * that answer is the owner's, and the script is then only offered again in the Tests settings.
+ * its suite: an `e2e` (else `test:e2e`) script of the e2e project folder setting's package when it
+ * is set, else of the first package that has one (root first, as `discoverE2eScripts` lists them).
+ * None when the owner answered the banner's "Use `…` as this project's e2e?" with "Not now"
+ * (`scriptAsked` with no command): that answer is the owner's, and the script is then only offered
+ * again in the Tests settings.
  */
 export const suiteScriptOf = (
   settings: Pick<TestSettingValues, "e2eCommand" | "projectFolder" | "scriptAsked">,
   scripts: ReadonlyArray<E2eScript>,
 ): E2eScript | null => {
   if (settings.e2eCommand !== "" || settings.scriptAsked) return null;
+  const suiteIn = (folder: string): E2eScript | null => {
+    for (const name of SUITE_SCRIPT_NAMES) {
+      const found = scripts.find((s) => normalize(s.folder) === normalize(folder) && s.script === name);
+      if (found !== undefined) return found;
+    }
+    return null;
+  };
   const folder = safeProjectFolder(settings.projectFolder);
   if (folder !== null && folder !== "") {
-    const inFolder = scripts.find((s) => normalize(s.folder) === folder);
-    if (inFolder !== undefined) return inFolder;
+    const inFolder = suiteIn(folder);
+    if (inFolder !== null) return inFolder;
   }
-  return scripts[0] ?? null;
+  for (const f of new Set(scripts.map((s) => s.folder))) {
+    const found = suiteIn(f);
+    if (found !== null) return found;
+  }
+  return null;
 };
 
 /** What a suite in a worktree runs: its folder, the e2e config there (or null) and the command line. */
@@ -538,12 +606,16 @@ export const e2ePresence = (projectId: string, worktree: string, baseSha?: strin
     const inWorktree = () => detectConfig(folder === "" || folder === null ? worktree : join(worktree, folder));
     const atBase = () =>
       baseSha === undefined || folder === null ? Effect.succeed(false) : Effect.promise(() => configAtCommit(worktree, baseSha, folder));
-    // AFT-599: a package.json e2e script counts too (Test runs it: `resolveSuite`).
+    // AFT-599: a package.json e2e script counts too (Test runs it: `resolveSuite`), in the
+    // worktree or at the base, as a config does: a card that removes the script still goes to Test.
     const hasScript = () =>
-      Effect.map(
-        Effect.promise(() => discoverE2eScripts(worktree).catch(() => [])),
-        (scripts) => suiteScriptOf(settings, scripts) !== null,
-      );
+      Effect.promise(async () => {
+        const now = await discoverE2eScripts(worktree).catch(() => []);
+        if (suiteScriptOf(settings, now) !== null) return true;
+        if (baseSha === undefined) return false;
+        const before = await e2eScriptsAtCommit(worktree, baseSha).catch(() => []);
+        return suiteScriptOf(settings, before) !== null;
+      });
     const hasE2e =
       settings.e2eCommand !== "" ||
       folder === null ||
