@@ -1,0 +1,58 @@
+/*
+ * Regression for phase-9 › accounts-default-seeded (card "main is red: phase-9.spec.ts"): the
+ * downgrade helpers undo every migration newer than they are, through `UNDONE_THROUGH_MIGRATION_ID`,
+ * and refuse a server whose head is newer. 0082..0088 landed without their undo, so every downgrade
+ * stopped at "undoes migrations through 81, the server is at 88".
+ *
+ * Runs without the app: `node --test e2e/helpers/later-migrations.test.ts`.
+ */
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { serverHeadMigration, UNDONE_THROUGH_MIGRATION_ID, undoMigrationsSinceAuth } from "./later-migrations.ts";
+
+const names = (db: DatabaseSync, type: string): string[] =>
+  (db.prepare("SELECT name FROM sqlite_master WHERE type = ? ORDER BY name").all(type) as { name: string }[]).map((r) => r.name);
+const columns = (db: DatabaseSync, table: string): string[] =>
+  (db.prepare(`PRAGMA table_info("${table}")`).all() as { name: string }[]).map((c) => c.name);
+
+test("the helper undoes through the server's head migration", () => {
+  assert.equal(UNDONE_THROUGH_MIGRATION_ID, serverHeadMigration());
+});
+
+test("0082..0088's objects are undone, so their re-run at boot finds none of them", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(`
+    CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, archived_at TEXT, icon TEXT);
+    CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, archived_at TEXT, pinned_files TEXT);
+    CREATE TABLE cards (id TEXT PRIMARY KEY, title TEXT, column_def_id TEXT);
+    CREATE TABLE messages (id INTEGER PRIMARY KEY, type TEXT, body TEXT, at TEXT);
+    CREATE TABLE skill_uses (skill TEXT NOT NULL, at_ms INTEGER NOT NULL);
+    CREATE INDEX skill_uses_at ON skill_uses (at_ms, skill);
+    CREATE TRIGGER messages_skill_use_ai AFTER INSERT ON messages BEGIN
+      INSERT INTO skill_uses (skill, at_ms) VALUES ('x', 0);
+    END;
+    CREATE TABLE background_jobs (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, started_at TEXT NOT NULL);
+    CREATE INDEX background_jobs_thread ON background_jobs (thread_id, started_at);
+  `);
+  const { dropped } = undoMigrationsSinceAuth(db);
+  for (const name of [
+    "projects.archived_at",
+    "projects.icon",
+    "messages_skill_use_ai",
+    "skill_uses",
+    "threads.archived_at",
+    "threads.pinned_files",
+    "cards.column_def_id",
+    "background_jobs",
+  ]) {
+    assert.ok(dropped.includes(name), `${name} was not undone`);
+  }
+  assert.deepEqual(columns(db, "projects"), ["id", "name"]);
+  assert.deepEqual(columns(db, "threads"), ["id", "title"]);
+  assert.deepEqual(columns(db, "cards"), ["id", "title"]);
+  assert.deepEqual(names(db, "table"), ["cards", "messages", "projects", "threads"]);
+  assert.deepEqual(names(db, "trigger"), []);
+  // Idempotent: a second pass finds nothing left to undo.
+  assert.deepEqual(undoMigrationsSinceAuth(db).dropped, []);
+});
