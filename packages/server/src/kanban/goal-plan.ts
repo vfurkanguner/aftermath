@@ -65,7 +65,7 @@ export const planStartedText = (n: number, title: string, column: BoardColumn): 
 export const planCardIdFirstText = (n: number): string =>
   `Card ${n}: cardId adjusts an existing card, which only a re-plan does (this goal has no cards yet).`;
 export const planFullText = (max: number, existing: number, adding: number): string =>
-  `The goal would have ${existing + adding} cards: a goal holds at most ${max} (it has ${existing}). Merge some steps into one card's checklist.`;
+  `The goal would have ${existing + adding} cards: a goal holds at most ${max} (it has ${existing}). Merge some steps into one card's checklist, or plan the rest as a phase 2 goal that depends on this one (its cards wait until this goal's cards are done).`;
 
 export interface PlanBody {
   readonly cards: ReadonlyArray<GoalPlanCard>;
