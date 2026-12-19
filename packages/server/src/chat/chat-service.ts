@@ -53,6 +53,9 @@ import {
   type SubagentSignal,
   newChatSandbox,
   parseAgentEnvAllow,
+  AGENT_DENY_KEY_PREFIX,
+  parseAgentDenyRules,
+  turnDenyRules,
   type SandboxMode,
   type SandboxPolicy,
   type QuestionAnswers,
@@ -978,6 +981,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         appends.push(RUN_JOB_GUIDANCE);
         const cutNote = yield* jobs.turnNote(turn.threadId);
         if (cutNote !== null) appends.push(cutNote);
+        // AFT-611: the project's own deny rules, on every turn, on top of the built-in ones the
+        // adapter always adds (`HARNESS_DENY_RULES`). Unreadable: the built-in ones still hold.
+        const projectDeny = yield* Settings.get(`${AGENT_DENY_KEY_PREFIX}.${turn.projectId}`).pipe(
+          withDb,
+          Effect.map((stored) => parseAgentDenyRules(Option.getOrUndefined(stored))),
+          Effect.catchCause(() => Effect.succeed([] as ReadonlyArray<string>)),
+        );
+        disallowed.push(...turnDenyRules(projectDeny));
         for (const provider of turnPromptProviders) {
           const got = yield* Effect.suspend(() => provider(turn)).pipe(
             Effect.catchCause(() => log(`turn ${turn.turnId} turn prompt provider failed`).pipe(Effect.as({} as TurnPromptOptions))),

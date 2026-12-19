@@ -5,6 +5,10 @@ import {
   AGENT_RUN_DEPTH_MIN,
   type AgentInfo,
   agentEnvAllowIssue,
+  agentDenyIssue,
+  AGENT_DENY_INPUT_MAX,
+  AGENT_DENY_MAX,
+  formatAgentDenyRules,
   AUTO_PIPELINE_COPY,
   type BoardAgentSettings,
   type BoardPresets,
@@ -751,9 +755,14 @@ const AGENT_COPY = {
   envHint: "Names agents also get, comma-separated. API keys never pass.",
   envPlaceholder: "SHELL, TERM, NVM_DIR",
   envTooMany: `At most ${AGENT_ENV_ALLOW_MAX} names.`,
+  deny: "Deny rules",
+  denyHint: "One rule per line, on every agent turn, on top of the built-in ones (discarding work, force pushes, gh pr merge, .env files).",
+  denyPlaceholder: "Bash(npm publish *)\nRead(secrets/**)",
+  denyTooMany: `At most ${AGENT_DENY_MAX} rules.`,
   loadFailed: "Could not load the agent settings.",
 } as const;
 
+const denyInvalidRule = (rule: string): string => `"${rule}" is not a rule: a tool name, optionally with (specifier), such as Bash(npm publish *).`;
 const envInvalidName = (name: string): string => `"${name}" is not an environment variable name (letters, digits and _, not starting with a digit).`;
 
 /** C1 §4: the watchdog's limits, in the order shown. */
@@ -780,6 +789,7 @@ function AgentsGroup({ projectId }: { projectId: string }) {
   const [boardAgents, setBoardAgents] = useState<BoardAgentSettings | null>(null);
   const [presets, setPresets] = useState<BoardPresets | null>(null);
   const [envStored, setEnvStored] = useState<string | null>(null);
+  const [denyStored, setDenyStored] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -792,6 +802,9 @@ function AgentsGroup({ projectId }: { projectId: string }) {
     void getBoardPresets(projectId).then((p) => live && setPresets(p));
     void call((c) => c.GetAgentEnvAllow({ projectId })).then((r) => {
       if (live && r.ok) setEnvStored(formatAgentEnvAllow(r.value.names));
+    });
+    void call((c) => c.GetAgentDenyRules({ projectId })).then((r) => {
+      if (live && r.ok) setDenyStored(formatAgentDenyRules(r.value.rules));
     });
     return () => {
       live = false;
@@ -832,6 +845,15 @@ function AgentsGroup({ projectId }: { projectId: string }) {
     const r = await call((c) => c.SetAgentEnvAllow({ projectId, value: text }));
     if (!r.ok) return actionErrorCopy(r.error);
     setEnvStored(formatAgentEnvAllow(r.value.names));
+    saved.flash();
+    return null;
+  };
+  const saveDeny = async (text: string): Promise<string | null> => {
+    const issue = agentDenyIssue(text);
+    if (issue !== null) return issue.kind === "too-many" ? AGENT_COPY.denyTooMany : denyInvalidRule(issue.rule);
+    const r = await call((c) => c.SetAgentDenyRules({ projectId, value: text }));
+    if (!r.ok) return actionErrorCopy(r.error);
+    setDenyStored(formatAgentDenyRules(r.value.rules));
     saved.flash();
     return null;
   };
@@ -954,6 +976,7 @@ function AgentsGroup({ projectId }: { projectId: string }) {
           disabled={envStored === null}
           commit={saveEnv}
         />
+        <DenyRulesField stored={denyStored} commit={saveDeny} />
       </More>
       <GroupError error={error ?? data.error} />
     </Section>
@@ -983,6 +1006,28 @@ function WatchdogField({ id, label, stored, disabled, commit }: { id: string; la
 }
 
 /** A default prompt (stored empty: the shipped default, shown in the box); Reset only when edited. */
+/** AFT-611: the project's own deny rules, one per line, added to the built-in ones on every turn. */
+function DenyRulesField({ stored, commit }: { stored: string | null; commit: (text: string) => Promise<string | null> }) {
+  const field = useCommitted(stored ?? "", commit, { multiline: true });
+  return (
+    <BlockRow
+      label={AGENT_COPY.deny}
+      htmlFor="agent-settings-deny"
+      hint={field.error === null ? AGENT_COPY.denyHint : <FieldError error={field.error} />}
+    >
+      <Textarea
+        id="agent-settings-deny"
+        data-testid="agent-settings-deny"
+        className="max-h-32 min-h-16 overflow-auto font-mono text-ui-sm md:text-ui-sm"
+        placeholder={AGENT_COPY.denyPlaceholder}
+        maxLength={AGENT_DENY_INPUT_MAX}
+        disabled={stored === null}
+        {...field.props}
+      />
+    </BlockRow>
+  );
+}
+
 function PresetField({ kind, presets, commit, onReset }: { kind: PresetKind; presets: BoardPresets | null; commit: (text: string) => Promise<string | null>; onReset: () => void }) {
   const shown = presets === null ? "" : presets[kind] === "" ? presets.defaults[kind] : presets[kind];
   const field = useCommitted(shown, commit, { multiline: true });

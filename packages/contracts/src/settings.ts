@@ -108,6 +108,93 @@ export const agentEnvAllowIssue = (raw: string): AgentEnvAllowIssue | null => {
 export const formatAgentEnvAllow = (names: ReadonlyArray<string>): string => names.join(", ");
 
 /**
+ * AFT-611: what an agent turn may never do, because it cannot be taken back. Every agent turn
+ * Aftermath starts (card runs, reviews, owner chats) gets these as harness deny rules, which hold
+ * whatever the auto-mode classifier or the account's allow rules say. Bash rules match the
+ * command's text only (`git -C dir reset --hard` is not caught); the `.env*` read is also a
+ * sandbox file rule (`ENV_FILE_GLOB`), so a sandboxed command cannot read one either.
+ */
+export const HARNESS_DENY_RULES: ReadonlyArray<string> = [
+  // Discarding uncommitted work.
+  "Bash(git reset --hard)",
+  "Bash(git reset --hard *)",
+  "Bash(git checkout --)",
+  "Bash(git checkout -- *)",
+  "Bash(git checkout .)",
+  "Bash(git restore *)",
+  "Bash(git clean *)",
+  "Bash(git stash drop)",
+  "Bash(git stash drop *)",
+  "Bash(git stash clear)",
+  // Force pushes.
+  "Bash(git push --force)",
+  "Bash(git push --force *)",
+  "Bash(git push --force-with-lease)",
+  "Bash(git push --force-with-lease *)",
+  "Bash(git push -f)",
+  "Bash(git push -f *)",
+  "Bash(git push * --force)",
+  "Bash(git push * --force *)",
+  "Bash(git push * --force-with-lease*)",
+  "Bash(git push * -f)",
+  "Bash(git push * -f *)",
+  "Bash(git push * +*)",
+  // Merging outside the merge queue.
+  "Bash(gh pr merge)",
+  "Bash(gh pr merge *)",
+  // Reading env files (secrets).
+  "Read(**/.env*)",
+  "Read(//**/.env*)",
+];
+
+/** AFT-611: the env files a sandboxed command may not read, under the turn's folder (a glob). */
+export const ENV_FILE_GLOB = "**/.env*";
+
+/**
+ * AFT-611: a project's own deny rules on top of `HARNESS_DENY_RULES` (`agentDeny.<projectId>`:
+ * one permission rule per line, e.g. `Bash(npm publish *)` or `Read(secrets/**)`). Default none.
+ * The owner extends the list; the built-in rules cannot be removed.
+ */
+export const AGENT_DENY_KEY_PREFIX = "agentDeny";
+export const AGENT_DENY_MAX = 64;
+export const AGENT_DENY_RULE_MAX = 512;
+/** A tool name, alone or with a non-empty `(specifier)`. */
+const DENY_RULE = /^[A-Za-z][A-Za-z0-9_-]*(\(.+\))?$/s;
+
+const agentDenyTokens = (raw: string): ReadonlyArray<string> =>
+  raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+
+const isDenyRule = (rule: string): boolean => rule.length <= AGENT_DENY_RULE_MAX && DENY_RULE.test(rule);
+
+/** The stored `agentDeny` value as rules: invalid ones dropped, duplicates once. */
+export const parseAgentDenyRules = (raw: string | undefined): ReadonlyArray<string> =>
+  raw === undefined ? [] : [...new Set(agentDenyTokens(raw).filter(isDenyRule))].slice(0, AGENT_DENY_MAX);
+
+/**
+ * Why an `agentDeny` value the owner typed is refused: `invalid-rule` (the first line that is not
+ * `Tool` or `Tool(specifier)`) or `too-many` (more than `AGENT_DENY_MAX` distinct rules).
+ */
+export type AgentDenyIssue = { readonly kind: "invalid-rule"; readonly rule: string } | { readonly kind: "too-many" };
+
+export const agentDenyIssue = (raw: string): AgentDenyIssue | null => {
+  const tokens = agentDenyTokens(raw);
+  const invalid = tokens.find((token) => !isDenyRule(token));
+  if (invalid !== undefined) return { kind: "invalid-rule", rule: invalid };
+  return new Set(tokens).size > AGENT_DENY_MAX ? { kind: "too-many" } : null;
+};
+
+/** The canonical stored form of a list of rules: one per line (empty: none). */
+export const formatAgentDenyRules = (rules: ReadonlyArray<string>): string => rules.join("\n");
+
+/** A turn's whole deny list: the built-in rules, then the project's own (duplicates once). */
+export const turnDenyRules = (projectRules: ReadonlyArray<string> = []): ReadonlyArray<string> => [
+  ...new Set([...HARNESS_DENY_RULES, ...projectRules]),
+];
+
+/**
  * Names an owner may need to add (the built-in allowlist drops them), for the settings help.
  * Each is matched by its exact name: `XDG_*`, `MISE_*` stand for the specific ones the tools use.
  */

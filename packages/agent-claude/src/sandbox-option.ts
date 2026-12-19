@@ -1,4 +1,4 @@
-import { SANDBOX_PATH_MAX, type SandboxPathIssue, type SandboxPolicy } from "@aftermath/contracts";
+import { ENV_FILE_GLOB, SANDBOX_PATH_MAX, type SandboxPathIssue, type SandboxPolicy } from "@aftermath/contracts";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
 import { isAbsolute, normalize } from "node:path";
 
@@ -48,11 +48,24 @@ export const policyIsSound = (policy: SandboxPolicy): boolean =>
   policy.allowRead.every((p) => sandboxPathShapeIssue(p) === null && p !== ROOT);
 
 /**
+ * AFT-611: the sandbox half of the `Read(**\/.env*)` deny rule (a Bash rule matches command text
+ * only, so `cat .env` through a script would pass it): the turn folder's env files, as a glob the
+ * CLI's macOS seatbelt takes. Only here, never in the `SandboxPolicy` other consumers read as
+ * literal paths. Linux's bubblewrap takes no globs: none there.
+ */
+export const envFileDenyRead = (cwd: string | undefined, platform: NodeJS.Platform = process.platform): string[] =>
+  cwd === undefined || platform !== "darwin" || sandboxPathShapeIssue(cwd) !== null ? [] : [`${cwd === ROOT ? "" : cwd}/${ENV_FILE_GLOB}`];
+
+/**
  * The SDK option for a thread (spec §10.6 rulings 6 and 8). Unsandboxed passes `enabled: false`
  * explicitly: omitting the option would let the owner's `settings.json` decide. Sandboxed sets
  * every safety flag explicitly, never leaving one to an SDK default.
  */
-export const sandboxOption = (policy: SandboxPolicy | null): SandboxSettings =>
+export const sandboxOption = (
+  policy: SandboxPolicy | null,
+  cwd?: string,
+  platform: NodeJS.Platform = process.platform,
+): SandboxSettings =>
   policy === null
     ? { enabled: false }
     : {
@@ -65,7 +78,7 @@ export const sandboxOption = (policy: SandboxPolicy | null): SandboxSettings =>
         filesystem: {
           allowWrite: [...policy.allowWrite],
           denyWrite: [...policy.denyWrite],
-          denyRead: [...policy.denyRead],
+          denyRead: [...policy.denyRead, ...envFileDenyRead(cwd, platform)],
           // What the CLI and the agent's tools must still read inside a denied dir.
           allowRead: [...policy.allowRead],
         },

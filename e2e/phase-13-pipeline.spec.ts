@@ -6,7 +6,9 @@
 //   or reaches it as the user message instead of the system prompt;
 // - an empty preset sends nothing instead of the shipped default ("Reset to default" is a no-op);
 // - a chat turn off any card thread gets a column preset;
-// - an implement run is handed `disallowedTools` (only a review run's write tools are disallowed);
+// - an implement run is handed `disallowedTools` beyond the harness deny rules (only a review
+//   run's write tools are disallowed); AFT-611: a run or a chat without the harness deny rules
+//   (`HARNESS_DENY_RULES`, what cannot be undone), or without the project's own;
 // - a preset past 8,000 characters is stored.
 //
 // Each test runs the app on a fresh scratch home and data dir, the window hidden; the agent is the
@@ -34,6 +36,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { HARNESS_DENY_RULES } from "../packages/contracts/src/settings";
 import { expect, test } from "@playwright/test";
 import { closeBoardSettings, commitField, openBoardSettings } from "./helpers/board-settings";
 import { boardSnapshot, card, dragCard, rpcCard, rpcDetailed, rpcMove, setResumeAfterRestart, threadsOf, workspace } from "./helpers/board";
@@ -119,7 +122,11 @@ const REVIEW_NO_VERDICT_COPY = "The review ended without a verdict.";
  */
 const NO_VERDICT_RUNS = ["review:failed", "review:failed", "first:completed"];
 const NO_VERDICT_GAVE_UP_COPY = `Gave up after 1 retry: ${REVIEW_NO_VERDICT_COPY}`;
-const REVIEW_DISALLOWED_SORTED = ["Edit", "MultiEdit", "NotebookEdit", "Write"];
+const REVIEW_DISALLOWED_SORTED = ["Edit", "MultiEdit", "NotebookEdit", "Write", ...HARNESS_DENY_RULES].sort();
+/** AFT-611: every turn's harness deny rules (the adapter's `disallowedTools`), in order. */
+const HARNESS_DENY = [...HARNESS_DENY_RULES];
+/** AFT-611: a project's own deny rule, set in the owner's chat test. */
+const PROJECT_DENY_RULE = "Bash(npm publish *)";
 const VERDICT_INSTRUCTION = "End by calling board_submit_review exactly once.";
 /**
  * Two or three runs (an implement run, its review, the test run an approve requests), each behind
@@ -164,7 +171,8 @@ test("pipeline-preset-reaches-run", async () => {
   await waitTurnEnd(e.dataDir, threadId, undefined, PIPELINE_TURN_MS);
   const echo = echoOf(e, threadId);
   expect(echo.systemAppend).toBe("PRESET-IMPLEMENT-7");
-  expect(echo.disallowedTools).toBeNull();
+  // AFT-611: a card run carries the harness deny rules, and nothing else.
+  expect(echo.disallowedTools).toEqual(HARNESS_DENY);
 
   const read = await getPresets(e.page, e.projectId);
   expect(read.implement).toBe("PRESET-IMPLEMENT-7");
@@ -200,13 +208,18 @@ test("pipeline-preset-reaches-run", async () => {
   expect(resetAppend).toContain("~/Library/Application Support/Aftermath");
   expect(resetAppend).toContain("~/Library/Logs/Aftermath/server.log");
 
-  // A chat turn off any card thread gets no preset.
+  // A chat turn off any card thread gets no preset. AFT-611: its deny rules are the harness ones
+  // plus the project's own (the owner's setting, read at the turn's start).
+  const denySet = await rpcDetailed(e.page, "SetAgentDenyRules", { projectId: e.projectId, value: `${PROJECT_DENY_RULE}\n` });
+  expect(denySet.ok).toBe(true);
+  const badDeny = await rpcDetailed(e.page, "SetAgentDenyRules", { projectId: e.projectId, value: "rm -rf /" });
+  expect(badDeny.ok ? null : badDeny.error?.reason).toBe("agent-deny");
   const chat = await createThread(e.page, e.projectId, "plain chat");
   const turn = await sendRpc(e.page, chat.id, "echo-options plain");
   await waitTurnEnd(e.dataDir, chat.id, turn, PIPELINE_TURN_MS);
   const plain = echoOf(e, chat.id);
   expect(plain.systemAppend).toBeNull();
-  expect(plain.disallowedTools).toBeNull();
+  expect(plain.disallowedTools).toEqual([...HARNESS_DENY, PROJECT_DENY_RULE]);
 
   await screenshot(e.page, "pipeline-preset-reaches-run", "board");
   evidence("pipeline-preset-reaches-run", {
@@ -314,7 +327,7 @@ test("pipeline-review-reads-only", async () => {
   expect(reviewPrompt).toContain("~/Library/Logs/Aftermath/server.log");
   // The implementer's own turn on the card's thread is never restricted.
   const implementEcho = echoOf(e, d.card.threadId!);
-  expect(implementEcho.disallowedTools).toBeNull();
+  expect(implementEcho.disallowedTools).toEqual(HARNESS_DENY);
   expect(implementEcho.systemAppend).toBe(presets.defaults.implement);
   evidence("pipeline-review-reads-only", {
     cardId: c.id,

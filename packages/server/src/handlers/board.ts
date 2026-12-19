@@ -16,6 +16,7 @@ import {
   ProjectKeyRefused,
   OwnerOnlySetting,
   touchesOwnerOnlyTestSettings,
+  HARNESS_DENY_RULES,
 } from "@aftermath/contracts";
 import * as Cards from "../db/cards.js";
 import * as CardKeys from "../db/card-keys.js";
@@ -44,6 +45,7 @@ import * as CardActivity from "../db/card-activity.js";
 import * as Projects from "../db/projects.js";
 import { DEFAULT_PRESETS, readPresets, writePresets } from "../kanban/presets.js";
 import { readAgentEnvAllow, writeAgentEnvAllow } from "../kanban/agent-env-allow.js";
+import { readAgentDenyRules, writeAgentDenyRules } from "../kanban/agent-deny.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
 import { importTickets } from "../kanban/ticket-import.js";
@@ -666,6 +668,19 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.andThen(writeAgentEnvAllow(projectId, value).pipe(Effect.provideContext(db))),
           Effect.map((names) => ({ names: [...names] })),
           dbBoundary("SetAgentEnvAllow"),
+        ),
+      // AFT-611: the project's own deny rules on top of the built-in ones (owner-only by access class).
+      GetAgentDenyRules: ({ projectId }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(readAgentDenyRules(projectId).pipe(Effect.provideContext(db))),
+          Effect.map((rules) => ({ rules: [...rules], builtIn: [...HARNESS_DENY_RULES] })),
+          dbBoundary("GetAgentDenyRules"),
+        ),
+      SetAgentDenyRules: ({ projectId, value }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(writeAgentDenyRules(projectId, value).pipe(Effect.provideContext(db))),
+          Effect.map((rules) => ({ rules: [...rules], builtIn: [...HARNESS_DENY_RULES] })),
+          dbBoundary("SetAgentDenyRules"),
         ),
       // Codex as a second agent: the project's card agent and reviewer (setting it: the owner's).
       GetBoardAgents: ({ projectId }) => board.boardAgents(projectId).pipe(dbBoundary("GetBoardAgents")),
