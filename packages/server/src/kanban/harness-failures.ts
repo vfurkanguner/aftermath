@@ -30,6 +30,8 @@ export const HARNESS_REASONS = [
   "hung",
   // AFT-564: the project's worktree setup command failed in a card's new worktree.
   "worktree-setup",
+  // AFT-605: the host slept during a Test run (`host-sleep.ts`).
+  "host-sleep",
 ] as const;
 export type HarnessReason = (typeof HARNESS_REASONS)[number];
 
@@ -47,6 +49,7 @@ export const HARNESS_REASON_COPY: Readonly<Record<HarnessReason, string>> = {
   "time-budget": "the run ran out of its time budget",
   hung: "the test runner hung (no output, no CPU use)",
   "worktree-setup": "the worktree setup command failed",
+  "host-sleep": "the computer slept during the test run",
 };
 
 export type Classified =
@@ -164,6 +167,78 @@ export const harnessKey = (where: string, reason: HarnessReason): string => `${w
 export const harnessCardTitle = (where: string, reason: HarnessReason): string =>
   clip(`Harness: ${where} — ${HARNESS_REASON_COPY[reason]}`, TITLE_MAX);
 
+/** What a repeated harness failure's card is about (`sameSubjectCard`): where, and why. */
+export const harnessCardSubject = (where: string, reason: HarnessReason): string => `${where} ${HARNESS_REASON_COPY[reason]}`;
+
+/** Words that say nothing about a subject. */
+const FILLER = new Set([
+  "the", "and", "for", "not", "was", "are", "did", "its", "with", "from", "into", "that", "this", "else", "something",
+  "harness", "agent", "agents", "report", "reports", "reported", "card", "cards", "fix", "fixed",
+]);
+
+/** A subject's words: lower case, parentheses dropped, filler and words under 3 letters left out. */
+export const subjectWords = (text: string): ReadonlySet<string> =>
+  new Set(
+    text
+      .toLowerCase()
+      .replace(/^\s*harness\s*:/, " ")
+      .replace(/\([^)]*\)/g, " ")
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 3 && !FILLER.has(w)),
+  );
+
+/**
+ * AFT-606: the open card a harness card would duplicate (BRO-23 duplicated the owner's own
+ * BRO-22), never `reporterId` (the card that failed or reported):
+ * - `exact`: an open card titled exactly `title` (the harness card itself, or one the owner
+ *   titled so): it gets the evidence in its description, as before.
+ * - `similar`: else a card waiting in Backlog or To do that never ran (no chat), not archived, not
+ *   a goal, whose title holds every word of `subject` (at least two). Its brief is the owner's:
+ *   the harness never edits it, it only adds the evidence to its activity (`openHarnessCard`). A
+ *   card being worked on is never matched: its brief is what an agent works from.
+ * Undefined when there is none.
+ */
+export const sameSubjectCard = <
+  C extends {
+    readonly id: string;
+    readonly title: string;
+    readonly column: string;
+    readonly attention: string | null;
+    readonly kind?: string | null;
+    readonly threadId?: string | null;
+  },
+>(
+  cards: ReadonlyArray<C>,
+  title: string,
+  subject: string,
+  reporterId: string,
+): { readonly card: C; readonly match: "exact" | "similar" } | undefined => {
+  const open = cards.filter(
+    (c) => c.id !== reporterId && c.column !== "done" && !(c.column === "backlog" && c.attention === "cancelled") && c.kind !== "goal",
+  );
+  const exact = open.find((c) => c.title === title);
+  if (exact !== undefined) return { card: exact, match: "exact" };
+  const words = subjectWords(subject);
+  if (words.size < 2) return undefined;
+  const similar = open.find((c) => {
+    if ((c.column !== "backlog" && c.column !== "todo") || (c.threadId ?? null) !== null) return false;
+    const own = subjectWords(c.title);
+    return [...words].every((w) => own.has(w));
+  });
+  return similar === undefined ? undefined : { card: similar, match: "similar" };
+};
+
+/**
+ * The marker line a `similar` card gets once (its activity), naming the harness subject it tracks:
+ * when it reaches Done, reports from older builds count as fixed (`builtBeforeLastFix`).
+ */
+export const tracksHarnessLine = (title: string): string => `Tracks the harness's “${title}” (its evidence is added here)`;
+
+/** The evidence a `similar` card gets as one activity line, once per reporting card (its id leads). */
+export const harnessEvidencePrefix = (cardId: string): string => `Harness evidence (${cardId}): `;
+export const harnessEvidenceLine = (cardId: string, evidence: string): string =>
+  `${harnessEvidencePrefix(cardId)}${evidence.replace(/\s+/g, " ").trim()}`;
+
 /** The stuck card's message: the raw reason, and what happens next. */
 export const harnessErrorCopy = (p: {
   readonly where: string;
@@ -176,7 +251,7 @@ export const harnessErrorCopy = (p: {
 }): string => {
   const head = `${p.where}: ${HARNESS_REASON_COPY[p.reason]} (not the card's code; no automatic round spent). ${p.detail}`;
   if (p.stoppedFor !== null) {
-    return `${head} Stopped after ${HARNESS_REPEAT_LIMIT} identical failures: see the Todo card “${p.stoppedFor}”.`;
+    return `${head} Stopped after ${HARNESS_REPEAT_LIMIT} identical failures: see the card “${p.stoppedFor}”.`;
   }
   return p.retried ? `${head} It is tried once more.` : `${head} Nothing retries it by itself: retry once the harness is fixed.`;
 };

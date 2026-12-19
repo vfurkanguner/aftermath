@@ -1,6 +1,7 @@
 import { Cause, Context, Effect } from "effect";
-import type { BoardColumn, WorktreeError } from "@aftermath/contracts";
+import type { BoardColumn, CardKind, WorktreeError } from "@aftermath/contracts";
 import { branchState as gitBranchState, type BranchState } from "../git/worktree.js";
+import { childrenOf, effectiveDependsOn, goalDependencyMet } from "./goals.js";
 
 /*
  * C1 dispatcher: is a dependency's code reachable from where the dependent card starts?
@@ -51,6 +52,10 @@ export interface ReachabilityCard {
   readonly id: string;
   readonly column: BoardColumn;
   readonly dependsOn: ReadonlyArray<string>;
+  /** AFT-606: goals (a dependency on a goal is met once its cards are; a goal's card waits on its goal's list). */
+  readonly kind?: CardKind | null | undefined;
+  readonly parentId?: string | null | undefined;
+  readonly attention?: string | null | undefined;
 }
 
 /** A card worktree row as `refresh` needs it (`db/worktrees.ts` `WorktreeRow`). */
@@ -137,10 +142,13 @@ export const makeReachability = (source: ReachabilitySource): ReachabilityShape 
       let complete = true;
       if (!whenOff && !(yield* source.autoPull(projectId))) return { met, complete };
       const cards = yield* source.cards(projectId);
-      const waiting = cards.filter((c) => c.dependsOn.length > 0);
+      const byId = new Map(cards.map((c) => [c.id, c]));
+      // AFT-606: a goal's card waits on its goal's list too (a phase 2 goal on phase 1).
+      const depsOf = new Map(cards.map((c) => [c.id, effectiveDependsOn(c, (id) => byId.get(id))]));
+      const waiting = cards.filter((c) => c.kind !== "goal" && (depsOf.get(c.id)?.length ?? 0) > 0);
       if (waiting.length === 0) return { met, complete };
       const root = yield* source.root(projectId);
-      const byId = new Map(cards.map((c) => [c.id, c]));
+      const withParent = cards.map((c) => ({ ...c, parentId: c.parentId ?? null, attention: c.attention ?? null }));
       const worktrees = newestByCard(yield* source.worktrees(projectId));
       /** One git answer per (dependency, start point), shared by every dependent. */
       const states = new Map<string, BranchState | null>();
@@ -171,19 +179,31 @@ export const makeReachability = (source: ReachabilitySource): ReachabilityShape 
         const own = worktrees.get(card.id);
         const into = own === undefined ? "HEAD" : own.branch;
         const ok = new Set<string>();
-        for (const depId of card.dependsOn) {
+        const cardMet = (dep: ReachabilityCard) =>
+          Effect.gen(function* () {
+            const w = worktrees.get(dep.id) ?? null;
+            // Git only for a Done or Merge dependency with a branch: nothing else can be met by it.
+            const state = (dep.column === "done" || dep.column === "merge") && w !== null ? yield* stateOf(w, into) : null;
+            const facts: DependencyFacts = {
+              column: dep.column,
+              worktree: w === null ? null : { branch: w.branch, baseSha: w.baseSha },
+              state,
+            };
+            return dependencySatisfied(facts, own !== undefined);
+          });
+        for (const depId of depsOf.get(card.id) ?? []) {
           const dep = byId.get(depId);
           // A dependency deleted meanwhile (its id not yet stripped) is never met here.
           if (dep === undefined) continue;
-          const w = worktrees.get(depId) ?? null;
-          // Git only for a Done or Merge dependency with a branch: nothing else can be met by it.
-          const state = (dep.column === "done" || dep.column === "merge") && w !== null ? yield* stateOf(w, into) : null;
-          const facts: DependencyFacts = {
-            column: dep.column,
-            worktree: w === null ? null : { branch: w.branch, baseSha: w.baseSha },
-            state,
-          };
-          if (dependencySatisfied(facts, own !== undefined)) ok.add(depId);
+          if (dep.kind === "goal") {
+            // AFT-606: a goal is met once each of its cards is (archived ones aside).
+            const children = childrenOf(withParent, depId);
+            const metChildren = new Set<string>();
+            for (const child of children) if (yield* cardMet(child)) metChildren.add(child.id);
+            if (goalDependencyMet(children, (c) => metChildren.has(c.id))) ok.add(depId);
+            continue;
+          }
+          if (yield* cardMet(dep)) ok.add(depId);
         }
         met.set(card.id, ok);
       }

@@ -1,6 +1,7 @@
 import {
   AGENT_BOARD_SERVER_NAME,
   AGENT_STARTS_PER_TURN_MAX,
+  type CardBusy,
   ASK_OWNER_TO_START_MORE_COPY,
   BOARD_COLUMN_LABELS,
   BOARD_COLUMNS,
@@ -170,6 +171,23 @@ const SINCE_INVALID = "since must be a number of days (like 30d) or a date (like
 export const RUN_STARTING = "The card's run is starting; try again in a moment. Nothing was changed.";
 /** `board_resume_card` on a card with no run waiting on a retry or a rate limit. */
 export const NOTHING_PAUSED = "Nothing of this card waits on a retry or a rate limit. Nothing was changed.";
+/** AFT-604: `board_resume_card` on an errored card whose restart the engine refused (`CardBusy`). */
+export const resumeBusyCopy = (reason: CardBusy["reason"]): string => {
+  switch (reason) {
+    case "running":
+    case "starting":
+    case "queued":
+      return "The card already has a run going. Nothing was changed.";
+    case "moving":
+      return "The card's chat is moving to another machine; try again once it is there. Nothing was changed.";
+    case "not-in-progress":
+      return "The card's errored run cannot be restarted where the card is now (Resume works in In progress, Code Review with the pipeline on, and Test). Nothing was changed.";
+    case "not-interrupted":
+      return "The card's last run did not end in error, so there is nothing to resume. Nothing was changed.";
+  }
+};
+/** AFT-604: the restart of an errored card could not read the card's worktree. */
+export const RESUME_WORKTREE_COPY = "The card's worktree could not be read, so its run was not restarted. Nothing was changed.";
 /** AFT-527: what a queued run that Resume now cannot start waits for, in words. */
 const QUEUED_WAIT_WORDS: Readonly<Record<NonNullable<BoardCard["waitingFor"]>, string>> = {
   "account-login": "its account's login",
@@ -199,6 +217,8 @@ export const ownerCancelLine = (agentLabel: string, chatTitle: string): string =
   `Cancelled ${forOwnerChat(agentLabel, chatTitle)}: archived in Backlog, not started or merged until the owner restores it`;
 export const ownerResumeNowLine = (agentLabel: string, chatTitle: string): string =>
   `Resumed now ${forOwnerChat(agentLabel, chatTitle)}`;
+/** AFT-604: the activity line of an errored run restarted from the owner's chat (the Resume button's). */
+export const ownerResumeLine = (agentLabel: string, chatTitle: string): string => `Resumed ${forOwnerChat(agentLabel, chatTitle)}`;
 
 /** The activity line of a move made for the owner from their own chat that reset the card's rounds. */
 export const ownerMoveLine = (column: BoardColumn, agentLabel: string, chatTitle: string): string =>
@@ -1079,7 +1099,7 @@ export const agentToolsLayer = Layer.effectDiscard(
      * paused by a retry's backoff or a rate limit (`not_before` cleared; it starts when a slot is
      * free). An account still limited pauses its retry again with a fresh reset; no round is spent.
      */
-    const resumeCard = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+    const resumeCard = (turn: TurnState, input: Readonly<Record<string, unknown>>, slot: StartSlot = { held: false }) =>
       Effect.gen(function* () {
         const name = "board_resume_card";
         const caller = yield* callerOf(turn.threadId);
@@ -1087,14 +1107,37 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (!(yield* isOwnerChat(turn, caller))) return refused(OWNER_CHAT_ONLY);
         const target = yield* targetOf(caller, input);
         if (typeof target === "string") return refused(target);
-        const resumed = yield* engine.resumeNow(target.id).pipe(Effect.catchTag("CardNotFound", () => Effect.succeed(null)));
-        if (resumed === null) return refused(NO_CARD);
-        if (!resumed) return refused(nothingPausedCopy(engine.waitingForOf(target.id)));
-        yield* addActivity(name, target.id, ownerResumeNowLine(caller.label, caller.thread.title));
+        // AFT-604: a run that ended in error restarts as the card's Resume button does; that is a
+        // start, so it takes one of the turn's start slots (taken only if it really starts).
+        const outcome = yield* engine
+          .resumeForOwner(target.id, turn.caller, turn.starterAccountId, () => reserveStart(turn, slot))
+          .pipe(
+            Effect.catchTags({
+              CardNotFound: () => Effect.succeed({ kind: "gone" } as const),
+              CardBusy: (e) => Effect.succeed({ kind: "busy", reason: e.reason } as const),
+              WorktreeError: () => Effect.succeed({ kind: "worktree" } as const),
+            }),
+          );
+        if (outcome.kind === "gone") return refused(NO_CARD);
+        if (outcome.kind === "nothing") return refused(nothingPausedCopy(engine.waitingForOf(target.id)));
+        if (outcome.kind === "capped") return refused(ASK_OWNER_TO_START_MORE_COPY);
+        if (outcome.kind === "busy") return refused(resumeBusyCopy(outcome.reason));
+        if (outcome.kind === "worktree") return refused(RESUME_WORKTREE_COPY);
+        const restarted = outcome.kind === "restarted";
+        if (restarted && outcome.start !== null) keepStart(slot);
+        yield* addActivity(
+          name,
+          target.id,
+          restarted ? ownerResumeLine(caller.label, caller.thread.title) : ownerResumeNowLine(caller.label, caller.thread.title),
+        );
         const now = yield* readBack(name, target);
         saw(turn, now);
-        return ok({ card: cardView(now, turn.threadId), resumed: true });
-      });
+        return ok({
+          card: cardView(now, turn.threadId),
+          resumed: true,
+          ...(restarted ? { restarted: true, start: outcome.start } : {}),
+        });
+      }).pipe(Effect.ensuring(releaseUnused(turn, slot)));
 
     const updateCard = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
       Effect.gen(function* () {
@@ -1499,7 +1542,7 @@ export const agentToolsLayer = Layer.effectDiscard(
     } as const;
     const DEPENDS_ON_PARAM = {
       name: "dependsOn",
-      description: `Ids or keys (AFT-12) of cards of this board (from board_list_cards) this card waits on, separated by commas; at most ${DEPENDS_ON_MAX}, no loops. With auto-pull on, a Todo card starts only once those are done (or merged while still in Merge).`,
+      description: `Ids or keys (AFT-12) of cards of this board (from board_list_cards) this card waits on, separated by commas; at most ${DEPENDS_ON_MAX}, no loops. A goal may be named too: it is met once all its cards are done (a goal itself waits only on other goals, and its cards wait on them too). With auto-pull on, a Todo card starts only once those are done (or merged while still in Merge).`,
       required: false,
     } as const;
 
@@ -1680,7 +1723,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             {
               name: "parentId",
               description:
-                "The goal this card belongs to (two levels only: a goal has no parent, a goal's card is no goal). Only the owner's own chat or the goal's planning run adds cards to a goal; a card's own run never does. Such a card may depend only on cards of the same goal or on cards with no goal.",
+                "The goal this card belongs to (two levels only: a goal has no parent, a goal's card is no goal). Only the owner's own chat or the goal's planning run adds cards to a goal; a card's own run never does. Such a card may depend only on cards of the same goal, on cards with no goal, or on another goal as a whole (met once all its cards are done).",
               required: false,
             },
           ],
