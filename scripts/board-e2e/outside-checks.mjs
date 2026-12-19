@@ -22,6 +22,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { packagesArgs, prepareSwiftPackages } from "./swiftpm-cache.mjs";
 import { signalPids, treeOf } from "./tree.mjs";
 
 const MIN = 60_000;
@@ -58,7 +59,8 @@ export const OUTSIDE_CHECKS = [
     file: IOS_PROJECT,
     needs: NEEDS.xcode,
     limitMs: 20 * MIN,
-    triggers: [/^apps\/ios\//],
+    // How the build gets its packages (AFT-623) is checked by the build itself.
+    triggers: [/^apps\/ios\//, /^scripts\/board-e2e\/swiftpm-cache\.mjs$/],
     command: (scratch) => [
       "xcodebuild",
       [
@@ -75,8 +77,13 @@ export const OUTSIDE_CHECKS = [
         "generic/platform=iOS Simulator",
         "-derivedDataPath",
         join(scratch, "DerivedData"),
+        // AFT-623: the packages from the shared cache's copy (`prepare`), never fetched.
+        ...packagesArgs(join(scratch, "SourcePackages")),
       ],
     ],
+    // AFT-623: the Test stage has no DNS, and a fresh DerivedData fetched the packages (Phosphor's
+    // `core` submodule) every run. Copies the shared, pre-resolved cache in first.
+    prepare: ({ root, scratch }) => prepareSwiftPackages({ root, dest: join(scratch, "SourcePackages") }),
   },
   {
     id: "aftermathkit-swift-test",
@@ -182,7 +189,7 @@ export const MISSING = {
  * a broken macro, a user outside the docker group), so they count only when the suite is known to
  * run sandboxed (`runsSandboxed`); else a failed build with that line stays failed.
  */
-const SEATBELT_REFUSED = /sandbox_apply: Operation not permitted/;
+export const SEATBELT_REFUSED = /sandbox_apply: Operation not permitted/;
 const SANDBOX_REFUSED_WHEN_SANDBOXED = [
   /swift-plugin-server produced malformed response/,
   /CoreSimulatorService connection (became invalid|interrupted)/,
@@ -274,7 +281,7 @@ function probeCommand(command, args) {
 
 /**
  * Runs one check in `root` within its time limit, its output echoed and kept; resolves with what
- * `outsideCheckResult` takes.
+ * `outsideCheckResult` takes, or `{ harnessError }` when the harness could not prepare it.
  */
 export function runOutsideCheck(
   check,
@@ -282,6 +289,15 @@ export function runOutsideCheck(
 ) {
   if (!available(check.needs)) return Promise.resolve({ skipped: MISSING[check.needs] });
   const scratch = mkdtempSync(join(tmpdir(), `board-e2e-${check.id}-`));
+  // What the check needs before it runs (the iPhone build: its Swift packages, AFT-623). What the
+  // harness could not provide is no failure of the card: `harnessError` (board-e2e.mjs ends the run
+  // as a harness error, no round spent), or not run when the suite's own seatbelt refused it.
+  const prepared = check.prepare?.({ root, scratch }) ?? {};
+  if (prepared.error !== undefined) {
+    rmSync(scratch, { recursive: true, force: true });
+    if (SEATBELT_REFUSED.test(prepared.output ?? "")) return Promise.resolve({ skipped: SANDBOX_BLOCKED_REASON });
+    return Promise.resolve({ harnessError: `${check.title}: ${prepared.error}` });
+  }
   const [command, args] = check.command(scratch);
   const env = check.env?.(runId) ?? {};
   console.log(`\n$ ${[...Object.entries(env).map(([k, v]) => `${k}=${v}`), command, ...args].join(" ")}`);

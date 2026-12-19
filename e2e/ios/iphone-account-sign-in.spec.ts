@@ -24,6 +24,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { packagesArgs, prepareSwiftPackages } from "../../scripts/board-e2e/swiftpm-cache.mjs";
 
 const IOS = resolve(dirname(fileURLToPath(import.meta.url)), "../../apps/ios");
 const KIT = join(IOS, "AftermathKit");
@@ -104,6 +105,9 @@ test("iphone-account-kit-swift-tests", async () => {
 /** Builds the app for the simulator into its own DerivedData and returns the built Info.plist's `AftermathAuthURL`. */
 const buildApp = (label: string, env: NodeJS.ProcessEnv): string => {
   const derived = mkdtempSync(join(tmpdir(), `aftermath-ios-${label}-`));
+  // AFT-623: the Swift packages from the shared cache, never fetched (the Test stage has no DNS).
+  const packages = prepareSwiftPackages({ root: resolve(IOS, "../.."), dest: join(derived, "SourcePackages") });
+  expect(packages.error, "the shared Swift package cache").toBeUndefined();
   const { run, log } = swiftLog(
     [
       "xcrun", "xcodebuild", "build",
@@ -112,6 +116,7 @@ const buildApp = (label: string, env: NodeJS.ProcessEnv): string => {
       "-configuration", "Debug",
       "-destination", "generic/platform=iOS Simulator",
       "-derivedDataPath", derived,
+      ...packagesArgs(packages.dir as string),
       "CODE_SIGNING_ALLOWED=NO",
     ],
     IOS,

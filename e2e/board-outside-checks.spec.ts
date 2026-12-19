@@ -35,6 +35,7 @@ type Check = {
   command: (scratch: string) => [string, string[]];
   env?: (runId: string) => Record<string, string>;
   cleanup?: (runId: string) => Array<[string, string[]]>;
+  prepare?: (ctx: { root: string; scratch: string }) => { error?: string; output?: string };
 };
 type Outcome = { exit?: number | null; output?: string; timedOut?: boolean; skipped?: string };
 type OutsideChecks = {
@@ -230,6 +231,8 @@ test("outside-checks-the-iphone-app-builds-for-the-simulator-with-the-release-id
   test.setTimeout(check.limitMs + 60_000);
   const scratch = mkdtempSync(join(tmpdir(), "e2e-outside-ios-"));
   try {
+    // As the board does: the check's Swift packages first (AFT-623).
+    expect(check.prepare?.({ root: repoRoot, scratch })?.error).toBeUndefined();
     const [command, args] = check.command(scratch);
     const r = spawnSync(command, args, { cwd: repoRoot, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: check.limitMs });
     const output = `${r.stdout ?? ""}${r.stderr ?? ""}`;
@@ -246,5 +249,85 @@ test("outside-checks-the-iphone-app-builds-for-the-simulator-with-the-release-id
     expect(bundleIdOf(join(products, app as string, "PlugIns/NotificationService.appex"))).toBe("co.getaftermath.ios.NotificationService");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+/**
+ * No network for the build, as in the Test stage (AFT-587: "Could not resolve host: github.com"
+ * cloning Phosphor's `core` submodule, exit 74): every git https/http/ssh URL is rewritten to a
+ * host that does not resolve, and every proxy points at a closed port.
+ */
+const OFFLINE_ENV: Record<string, string> = {
+  GIT_CONFIG_COUNT: "3",
+  GIT_CONFIG_KEY_0: "url.https://offline.invalid/.insteadOf",
+  GIT_CONFIG_VALUE_0: "https://",
+  GIT_CONFIG_KEY_1: "url.https://offline.invalid/.insteadOf",
+  GIT_CONFIG_VALUE_1: "http://",
+  GIT_CONFIG_KEY_2: "url.https://offline.invalid/.insteadOf",
+  GIT_CONFIG_VALUE_2: "git@github.com:",
+  http_proxy: "http://127.0.0.1:9",
+  https_proxy: "http://127.0.0.1:9",
+  HTTP_PROXY: "http://127.0.0.1:9",
+  HTTPS_PROXY: "http://127.0.0.1:9",
+  ALL_PROXY: "http://127.0.0.1:9",
+};
+
+type SwiftpmCache = {
+  ensureSwiftPackages: (opts: { root: string; cacheRoot?: string; run?: unknown }) => { dir?: string; error?: string; output?: string };
+};
+
+// AFT-623: the board's iPhone build check builds with the network denied, from the shared,
+// pre-resolved Swift package cache (Phosphor and its `core` submodule included); a missing cache
+// with no network is a harness error naming the package. Runs when the change calls for the
+// iPhone check (apps/ios, or the cache module itself).
+test("outside-checks-the-iphone-build-needs-no-network-with-the-shared-package-cache", async () => {
+  const m = await load();
+  const check = m.OUTSIDE_CHECKS.find((c) => c.id === "ios-simulator-build") as Check;
+  const planned = (process.env.AFTERMATH_E2E_OUTSIDE_CHECKS ?? "").split(",");
+  test.skip(!planned.includes(check.id), "this run's change did not call for the iPhone check");
+  test.skip(process.platform !== "darwin" || !m.toolAvailable(check.needs), "needs macOS with Xcode's iphonesimulator SDK");
+  test.setTimeout(check.limitMs + 5 * 60_000);
+  const cache = (await import(pathToFileURL(join(repoRoot, "scripts/board-e2e/swiftpm-cache.mjs")).href)) as SwiftpmCache;
+
+  // The shared cache is there (the board's run filled it before its checks), submodules included.
+  const shared = cache.ensureSwiftPackages({ root: repoRoot });
+  expect(shared.error, shared.output?.slice(-4000)).toBeUndefined();
+  const core = join(shared.dir as string, "checkouts/swift/core");
+  expect(readdirSync(core).length, `Phosphor's core submodule in ${core}`).toBeGreaterThan(0);
+
+  // The check's own build, offline: it fetches nothing.
+  const scratch = mkdtempSync(join(tmpdir(), "e2e-outside-ios-offline-"));
+  try {
+    expect(check.prepare?.({ root: repoRoot, scratch })?.error).toBeUndefined();
+    const [command, args] = check.command(scratch);
+    const r = spawnSync(command, args, {
+      cwd: repoRoot,
+      encoding: "utf8",
+      maxBuffer: 256 * 1024 * 1024,
+      timeout: check.limitMs,
+      env: { ...process.env, ...OFFLINE_ENV },
+    });
+    const output = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+    const result = m.outsideCheckResult(check, { exit: r.error === undefined ? r.status : null, output, timedOut: r.error !== undefined });
+    test.info().attach("xcodebuild-offline.log", { body: output.slice(-200_000), contentType: "text/plain" });
+    expect(result.status, output.slice(-6000)).toBe("passed");
+    expect(output).toContain("** BUILD SUCCEEDED **");
+    expect(output).not.toMatch(/Could not resolve host/);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+
+  // No cache and no network: the fill fails, and says so as a harness error naming the package.
+  const empty = mkdtempSync(join(tmpdir(), "e2e-swiftpm-empty-"));
+  try {
+    const offlineRun = (c: string, a: string[], o: Record<string, unknown>) =>
+      spawnSync(c, a, { ...o, env: { ...process.env, ...OFFLINE_ENV, ...((o.env as object | undefined) ?? {}) } });
+    const missing = cache.ensureSwiftPackages({ root: repoRoot, cacheRoot: empty, run: offlineRun });
+    expect(missing.dir).toBeUndefined();
+    expect(missing.error).toMatch(/not in the shared cache and could not be fetched/);
+    expect(missing.error).toContain("https://github.com/phosphor-icons/swift 2.1.0");
+    expect(readdirSync(empty).flatMap((k) => readdirSync(join(empty, k)))).not.toContain("SourcePackages");
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
   }
 });

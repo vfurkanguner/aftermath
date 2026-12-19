@@ -63,7 +63,15 @@ test("the checks run the commands the agents could not", () => {
   const [build, buildArgs] = byId("ios-simulator-build").command("/s");
   assert.equal(build, "xcodebuild");
   assert.ok(buildArgs.includes("iphonesimulator") && buildArgs.includes("apps/ios/Aftermath.xcodeproj"));
-  assert.deepEqual(buildArgs.slice(-2), ["-derivedDataPath", "/s/DerivedData"]);
+  // AFT-623: from the copy of the shared Swift package cache, never fetched.
+  assert.deepEqual(buildArgs.slice(buildArgs.indexOf("-derivedDataPath"), buildArgs.indexOf("-derivedDataPath") + 2), ["-derivedDataPath", "/s/DerivedData"]);
+  assert.deepEqual(buildArgs.slice(-5), [
+    "-clonedSourcePackagesDirPath",
+    "/s/SourcePackages",
+    "-disableAutomaticPackageResolution",
+    "-onlyUsePackageVersionsFromResolvedFile",
+    "-skipPackageUpdates",
+  ]);
   assert.deepEqual(byId("aftermathkit-swift-test").command("/s"), ["swift", ["test", "--package-path", "apps/ios/AftermathKit", "--scratch-path", "/s/build"]]);
   assert.deepEqual(byId("cloud-host-smoke").command("/s"), ["sh", ["infra/cloud-host/smoke.sh"]]);
 });
@@ -243,4 +251,29 @@ test("the Docker smoke builds its own image tag per run, and removes its contain
     "docker volume rm -f aftermath-smoke-123-abc aftermath-smoke-123-abc-cli",
     "docker image rm -f aftermath-host:smoke-123-abc aftermath-host:smoke-123-abc-build",
   ]);
+});
+
+test("AFT-623: the iPhone build gets its Swift packages before it runs; a change to how is checked by the build", () => {
+  assert.equal(typeof byId("ios-simulator-build").prepare, "function");
+  assert.deepEqual(ids(outsideChecksFor(["scripts/board-e2e/swiftpm-cache.mjs"])), ["ios-simulator-build"]);
+  assert.deepEqual(ids(outsideChecksFor(["scripts/board-e2e/swiftpm-cache.test.mjs"])), []);
+});
+
+test("AFT-623: packages the harness could not provide are a harness error, never the card's failure; nothing runs", async () => {
+  const ran = [];
+  const check = {
+    ...byId("ios-simulator-build"),
+    prepare: () => ({ error: "the iPhone app's Swift packages are not in the shared cache and could not be fetched (no network here?): https://github.com/phosphor-icons/swift 2.1.0", output: "Could not resolve host: github.com" }),
+    command: () => (ran.push(1), [process.execPath, ["-e", ""]]),
+  };
+  const r = await runOutsideCheck(check, { root: process.cwd(), available: () => true });
+  assert.deepEqual(Object.keys(r), ["harnessError"]);
+  assert.match(r.harnessError, /^iPhone app builds for the simulator \(xcodebuild\): the iPhone app's Swift packages are not in the shared cache.*phosphor-icons\/swift 2\.1\.0/);
+  assert.equal(ran.length, 0);
+  // The suite's own seatbelt refused the fill: not run, as any sandbox refusal.
+  const sandboxed = await runOutsideCheck({ ...check, prepare: () => ({ error: "x", output: "sandbox-exec: sandbox_apply: Operation not permitted" }) }, { root: process.cwd(), available: () => true });
+  assert.deepEqual(sandboxed, { skipped: SANDBOX_BLOCKED_REASON });
+  // Prepared: the check runs.
+  const ok = await runOutsideCheck({ ...check, prepare: () => ({ dir: "/x" }) }, { root: process.cwd(), available: () => true });
+  assert.equal(ok.exit, 0);
 });
