@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { lstat, readdir, realpath, rm } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { basename, join, relative, sep } from "node:path";
@@ -89,6 +90,8 @@ import {
   UndoExpired,
   WorktreeError,
   DEFAULT_MODEL_ID,
+  type BugProof,
+  MERGE_CHECKS_KEY_PREFIX,
 } from "@aftermath/contracts";
 import { readBoardAgents, reviewAgentFor } from "./board-agents.js";
 import {
@@ -176,7 +179,7 @@ import * as Events from "../db/events.js";
 import { asksOwnerKinds, completedRunPlace, DECISION_ANSWERED_LINE, needsDecisionLine, UNCOMMITTED_KEPT_LINE } from "./owner-decision.js";
 import type { WorktreeRow } from "../db/worktrees.js";
 import { type BugTestRunner, checkBugTestOnMain, readAlreadyOnMain } from "../git/already-on-main.js";
-import { runCheck } from "./merge-checks.js";
+import { checkCacheEnv, runCheck } from "./merge-checks.js";
 import {
   ALREADY_ON_MAIN_OWNER_COPY,
   ALREADY_ON_MAIN_RECHECK_COPY,
@@ -217,8 +220,33 @@ import {
   parseMergeAuto,
   type RevertResult,
   type SendBack,
+  defaultPinnedCheckEnv,
+  PACKAGING_EXTERNALS,
+  parseMergeChecks,
+  resolveChecks,
+  unitTestSourceAt,
   WORKTREE_GONE_REASON,
 } from "./merge-queue.js";
+import {
+  bugBaseLine,
+  bugTestAtBase,
+  HAND_IN_REFUSALS_MAX,
+  handInDecision,
+  type HandInFailure,
+  handInFixPrompt,
+  handInMoveRefusal,
+  type HandInOutcome,
+  handInReviewSection,
+  type HandInRunner,
+  joinSections,
+  needsBugBaseRun,
+  refusalsInARow,
+  runHandInChecks,
+} from "./hand-in-checks.js";
+import { projectProfileState } from "./project-profile-store.js";
+
+/** AFT-608: the card's newest activity lines read to count its hand-in refusals in a row. */
+const HAND_IN_ACTIVITY_SCAN = 200;
 import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
 import { loginPathReady } from "../login-path.js";
 import {
@@ -480,12 +508,23 @@ import {
   suiteHarnessFailure,
   syncWorktreeModules,
 } from "./worktree-modules.js";
+import {
+  copyWorktreeFiles,
+  notIgnoredLine,
+  parseWorktreeFiles,
+  SERVICE_RECHECK_MS,
+  servicesDown,
+  servicesDownReason,
+  SERVICES_UP_LINE,
+  servicesHeldLine,
+} from "./worktree-env.js";
 import { runWorktreeSetup, worktreeSetupHarnessFailure } from "./worktree-setup.js";
 import { clockMark, sleptMs, withHostSleep } from "./host-sleep.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
 import { autoQuarantineJson, flakyFixTests, mainQuarantineWrite, withoutFixedBy } from "./flaky-quarantine.js";
 import * as TestQuarantine from "../db/test-quarantine.js";
 import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
+import { startNotice } from "./main-health.js";
 import { type MainRedInput, mainRedFromCardsWrite, mainRedWrite, openMainRedCardIds, SAME_FAILURE_WINDOW_HOURS } from "./main-red.js";
 import {
   cardRiskOf,
@@ -704,6 +743,8 @@ export interface KanbanEngineOptions {
    * `ServerConfig.testPipelineDefault`); absent: `AUTO_PIPELINE_DEFAULT`.
    */
   readonly pipelineDefault?: boolean | undefined;
+  /** Tests only (AFT-608): replaces the hand-in checks of a completed implement or fix run's card. */
+  readonly handInChecks?: ((cardId: string) => Effect.Effect<HandInOutcome>) | undefined;
   /** E2E only (`ServerConfig.testRetryDelayMs`): replaces every transient retry's wait (C1 §2). */
   readonly retryDelayMs?: number | undefined;
   /**
@@ -713,6 +754,8 @@ export interface KanbanEngineOptions {
   readonly watchdogIdleMs?: number | undefined;
   /** E2E only (`ServerConfig.testSuiteIdleMs`): replaces the suite runner's silence limit (harness 2026-12-13). */
   readonly suiteIdleMs?: number | undefined;
+  /** TEST only (AFT-596): replaces how often a Test run held for a service checks again (`SERVICE_RECHECK_MS`). */
+  readonly serviceRecheckMs?: number | undefined;
   /**
    * Tests only: replace `PRECHECK_TURN_MARGIN_MS` and `PRECHECK_MIN_RUN_MS` (a pre-review run's
    * margin before its turn's limit, and the least time it needs) (harness 2026-12-14).
@@ -778,7 +821,9 @@ export interface LiveReview {
 /** What a pipeline `fix` run is prompted with: the review's findings, or the failed suite's report. */
 export type FixSource =
   | { readonly cause: "review"; readonly report: ReviewReport }
-  | { readonly cause: "test"; readonly report: TestReport };
+  | { readonly cause: "test"; readonly report: TestReport }
+  /** AFT-608: the checks the harness ran at the hand-in failed (try `attempt` of `max`). */
+  | { readonly cause: "checks"; readonly failures: ReadonlyArray<HandInFailure>; readonly attempt: number; readonly max: number };
 
 /**
  * The pipeline step a run's end decided (inside its end transaction), started after `settle`
@@ -804,7 +849,9 @@ type PipelineStep =
   | { readonly kind: "light-done"; readonly line?: string }
   /** Harness 2026-12-14: the card's work is already on main: to Done (not merged), or the owner is told. */
   | { readonly kind: "already-on-main"; readonly outcome: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }> }
-  | { readonly kind: "fix"; readonly source: FixSource; readonly round: number; readonly limit: number }
+  | { readonly kind: "fix"; readonly source: Exclude<FixSource, { readonly cause: "checks" }>; readonly round: number; readonly limit: number }
+  /** AFT-608: the hand-in checks failed: the card stays in In progress with a fix run (no round). */
+  | { readonly kind: "hand-in-fix"; readonly source: Extract<FixSource, { readonly cause: "checks" }> }
   /**
    * C0 §3: the diff gates found a secret; the card is already in In progress (placed in the
    * stop's transaction), and a fix run gets the synthetic report. Undo puts `secret-found` back.
@@ -987,6 +1034,8 @@ export interface LiveRun {
     /** AFT-604: the Review refusal for uncommitted work (`reviewCommitRefusal`), or null. */
     readonly uncommitted?: string | null;
   };
+  /** AFT-608: the hand-in checks, run as its turn completed (git and the checks, before the lock). */
+  handIn?: HandInOutcome;
   /**
    * 0 when the owner started it; an agent's board-tool move starts it at its caller's depth + 1; a
    * pipeline step (review, fix, the approve's test run) at the depth of the run whose end started it.
@@ -1018,6 +1067,14 @@ export interface LiveRun {
    * skip it until then; null: no wait.
    */
   notBeforeMs: number | null;
+  /**
+   * AFT-596: a Test run held before its start because a service its tests need does not answer
+   * (`servicesDownReason`); it waits until `notBeforeMs`, then checks again. Undefined: not held.
+   * In memory only (a restart checks again at the next start).
+   */
+  serviceDown?: string;
+  /** AFT-596: the hold whose timer checks the services again (a newer hold's timer replaces it). */
+  serviceHold?: number;
   /** C1 §5: when a restart-resume made this run (`card_runs.resumed_at`); null for every other run. */
   readonly resumedAtMs: number | null;
   /** C1 §5: a retry's failed run: its class and when it failed (`onPower` reads them); null otherwise. */
@@ -1198,6 +1255,8 @@ export interface KanbanEngineShape {
   readonly waitingForOf: (cardId: string) => BoardCard["waitingFor"];
   /** C1 §2/§3: when the card's queued retry, or its account's rate limit, lets it start (ISO); else null. */
   readonly retryAtOf: (cardId: string) => string | null;
+  /** AFT-596: why the card's Test run is held (a service its tests need is down; also while it checks again), or null. */
+  readonly serviceDownOf: (cardId: string) => string | null;
   /**
    * Harness 2026-12-15: while its project's main is red, the card's e2e run waiting for a test slot:
    * `first` (the red card's own Test run or `board_run_e2e`), `held` (another card's Test run, held
@@ -2283,6 +2342,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * there leaves an entry no other run can match (cleared with the engine).
      */
     const pendingRerun = new Map<string, RerunSpec>();
+    /**
+     * AFT-608: by card id, the hand-in checks' failures of a card handed in after its refusals ran
+     * out: every review of it reads them (`handInReviewSection`) until its next hand-in. In memory:
+     * after a restart its activity line still names the checks.
+     */
+    const handedInFailing = new Map<string, ReadonlyArray<HandInFailure>>();
     /** A live review run's own thread → that run (set once its start made the thread). */
     const reviewThreads = new Map<string, string>();
     /**
@@ -3003,6 +3068,70 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         ),
       ).pipe(Effect.tap((ended) => (ended ? changed(run.projectId) : Effect.void)));
 
+    const serviceRecheckMs = opts.serviceRecheckMs ?? SERVICE_RECHECK_MS;
+    /** AFT-596: the last service hold's number (each hold's timer knows its own). */
+    let serviceHolds = 0;
+    /**
+     * AFT-596: a starting Test run whose services do not answer goes back to waiting (its test
+     * slot given back, no round, no failure). Every `SERVICE_RECHECK_MS` its hold's timer probes
+     * the services; once they answer the run starts again (and its start checks once more). The
+     * card says which service is down (`waitingFor: "service"`), and its activity says so once per
+     * reason.
+     */
+    const holdForServices = (run: LiveRun, reason: string) =>
+      Effect.gen(function* () {
+        const held = yield* withProject(
+          run.projectId,
+          Effect.gen(function* () {
+            if (!stillStarting(run)) return false;
+            run.phase = "queued";
+            run.notBeforeMs = Date.now() + serviceRecheckMs + TIMER_MARGIN_MS;
+            releaseTest(run);
+            yield* logRun(run.id, "queued:service");
+            return true;
+          }),
+        );
+        if (!held) return;
+        const first = run.serviceDown !== reason;
+        run.serviceDown = reason;
+        if (first) yield* CardActivity.add(run.cardId, servicesHeldLine(reason)).pipe(withDb, Effect.ignore);
+        yield* changed(run.projectId);
+        // AFT-596 (review): the timer probes the services itself and lets the run start again only
+        // once they answer, so a long outage never repeats the start's fetch, update from main and
+        // modules sync every minute. While they stay down the run's wait is pushed back each time.
+        serviceHolds += 1;
+        const hold = serviceHolds;
+        run.serviceHold = hold;
+        const mine = () => runs.get(run.id) === run && run.phase === "queued" && run.serviceHold === hold;
+        const recheck = Effect.gen(function* () {
+          for (;;) {
+            yield* Effect.sleep(Duration.millis(serviceRecheckMs));
+            if (!mine()) return;
+            const text = yield* readTestSettings(run.projectId).pipe(
+              withDb,
+              Effect.map((v) => v.services),
+              Effect.orElseSucceed(() => ""),
+            );
+            const down = yield* servicesDown(text);
+            if (!mine()) return;
+            if (down.length === 0) break;
+            run.notBeforeMs = Date.now() + serviceRecheckMs + TIMER_MARGIN_MS;
+            const now = servicesDownReason(down);
+            if (now !== run.serviceDown) {
+              run.serviceDown = now;
+              yield* CardActivity.add(run.cardId, servicesHeldLine(now)).pipe(withDb, Effect.ignore);
+              yield* changed(run.projectId);
+            }
+          }
+          // Up again: the run starts at the next promotion (its start checks once more).
+          run.notBeforeMs = Date.now();
+          yield* changed(run.projectId);
+          yield* promote;
+        });
+        yield* recheck.pipe(Effect.forkIn(scope));
+        yield* promote;
+      });
+
     /**
      * 2026-12-10: a run whose worktree's `node_modules` could not be brought in step with main's
      * (`syncWorktreeModules`): failed before any turn, and the card gets a harness error (its
@@ -3376,14 +3505,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   run.review.risk,
                   // Card fields: a bug's review checks its recorded regression test; a chore's, that
                   // its light path (no e2e) is earned (its agent may have set the type itself).
-                  card.value.cardType === "bug"
-                    ? reviewBugSection(parseStoredBugProof(card.value.bugProof), fenced, testStageProof)
-                    : reviewChoreSection(card.value.cardType, run.review.risk ?? null),
+                  // AFT-608: and the hand-in checks that still failed when the card was handed in.
+                  joinSections(
+                    card.value.cardType === "bug"
+                      ? reviewBugSection(parseStoredBugProof(card.value.bugProof), fenced, testStageProof)
+                      : reviewChoreSection(card.value.cardType, run.review.risk ?? null),
+                    handInReviewSection(handedInFailing.get(run.cardId) ?? null),
+                  ),
                 )
               : run.kind === "fix" && run.fix !== null
               ? run.fix.cause === "review"
                 ? reviewFixRunPrompt(run.mainUpdate === undefined ? run.fix.report : resolveRunReport(run.fix.report, run.mainUpdate))
-                : testFailurePrompt(run.fix.report)
+                : run.fix.cause === "checks"
+                  ? handInFixPrompt(run.fix.failures, run.fix.attempt, run.fix.max)
+                  : testFailurePrompt(run.fix.report)
               : run.kind === "test"
               ? testPrompt(card.value, run.test?.testInstructions ?? [], (run.test?.mcp ?? null) !== null)
               : run.kind === "setup"
@@ -5113,6 +5248,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }
           if (!stillStarting(run)) return;
         }
+        // AFT-593: a run starting while main is red (the merge queue's check of main's head) says
+        // so on the card, naming main's failing errors: once per card, main commit and run kind.
+        {
+          const notice = startNotice(run.projectId, run.cardId, run.kind);
+          if (notice !== null) {
+            yield* CardActivity.add(run.cardId, notice).pipe(
+              withDb,
+              Effect.andThen(logRun(run.id, "main-red-notice")),
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} main-red notice not recorded`),
+              ),
+            );
+          }
+        }
         // 2026-12-10: the worktree's node_modules in step with main's before an implement, fix or
         // test run (a stamp makes an unchanged one cheap). Harness 2026-12-14: a review too (its
         // reviewer runs the unit tests and the typecheck), but a sync that fails does not stop a
@@ -5135,15 +5284,31 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             return;
           }
           if (!stillStarting(run)) return;
+          const env = yield* readTestSettings(run.projectId).pipe(
+            withDb,
+            Effect.map((s) => ({ setup: s.worktreeSetup, files: s.worktreeFiles, services: s.services })),
+            Effect.catch(() => Effect.succeed({ setup: "", files: "", services: "" })),
+          );
+          // AFT-596: the gitignored files the project declared, copied from its checkout into the
+          // worktree when it lacks them (never overwritten), before the setup that may read them.
+          const files = parseWorktreeFiles(env.files);
+          if (files.length > 0) {
+            const copied = yield* copyWorktreeFiles({ root: project.value.path, tree: worktree.path, files });
+            if (copied.copied.length > 0) yield* logRun(run.id, `worktree-files:${copied.copied.length}`);
+            // AFT-596 (review): a declared path git does not ignore is never copied; the card says so once.
+            if (copied.notIgnored.length > 0) {
+              yield* logRun(run.id, `worktree-files-not-ignored:${copied.notIgnored.length}`);
+              const line = notIgnoredLine(copied.notIgnored);
+              const recent = yield* CardActivity.list(run.cardId, 50).pipe(withDb, Effect.orElseSucceed(() => []));
+              if (!recent.some((a) => a.text === line)) yield* CardActivity.add(run.cardId, line).pipe(withDb, Effect.ignore);
+            }
+            if (!stillStarting(run)) return;
+          }
           // AFT-564: the project's worktree setup command, once, in a tree still at its base (an
           // implement, fix or test run; a review reviews what the worktree has). A failure stops the
           // run as a harness error with the command's output: never a turn on a half-built tree.
           if (run.kind !== "review") {
-            const command = (yield* readTestSettings(run.projectId).pipe(
-              withDb,
-              Effect.map((s) => s.worktreeSetup),
-              Effect.catch(() => Effect.succeed("")),
-            )).trim();
+            const command = env.setup.trim();
             if (command !== "") {
               const setup = yield* runWorktreeSetup({ worktree: worktree.path, command, baseSha: worktree.baseSha });
               yield* logRun(run.id, `worktree-setup:${setup.kind}`);
@@ -5198,6 +5363,24 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           anchor = reviewAnchorOf(last, isFollowUpCard(card.value));
         }
         if (run.kind === "test") {
+          // AFT-596: the services the project's tests need, before any turn or suite: one that does
+          // not answer holds the run (an environment problem, never a test failure); it checks
+          // again every `SERVICE_RECHECK_MS` and goes on once every service answers.
+          const servicesText = yield* readTestSettings(run.projectId).pipe(
+            withDb,
+            Effect.map((s) => s.services),
+            Effect.catch(() => Effect.succeed("")),
+          );
+          const down = yield* servicesDown(servicesText);
+          if (down.length > 0) {
+            yield* holdForServices(run, servicesDownReason(down));
+            return;
+          }
+          if (run.serviceDown !== undefined) {
+            delete run.serviceDown;
+            yield* CardActivity.add(run.cardId, SERVICES_UP_LINE).pipe(withDb, Effect.ignore);
+          }
+          if (!stillStarting(run)) return;
           // No e2e setup: `test-error` with the set-up copy, before any agent turn is spent.
           const setup = yield* testSetup(run, worktree.path, worktree.baseSha);
           // Review finding 1: a project that starts its app at one App URL tests one card at a
@@ -6477,6 +6660,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               yield* CardActivity.addAfter(card.id, start.line).pipe(withDb);
               return;
             }
+            if (step.kind === "hand-in-fix") {
+              // AFT-608: the card stayed in In progress at its hand-in; its agent gets the checks'
+              // output (no round: the refusals have their own cap). Undo leaves the card there.
+              if (card.column !== "in_progress") return;
+              yield* requestFix(card, step.source, ended.caller, ended.starterAccountId, inherited);
+              yield* logRun(ended.id, "pipeline:fix:checks");
+              return;
+            }
             if (step.source.cause === "review") {
               if (card.column !== "review") return;
               yield* Cards.setAutoRounds(card.id, step.round).pipe(withDb);
@@ -6784,6 +6975,33 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // AFT-604: Review reads the card's commits, so uncommitted work keeps the card out with a
         // named reason (the same window as above), never a review that fails to start.
         const reviewCommit = toColumn === "review" && first.column !== "review" ? yield* reviewMoveCommit(cardId) : null;
+        // AFT-608: the card's own agent handing its card in from its implement or fix run's turn
+        // gets the same checks as a run that ends: they run here (before the lock: they take
+        // minutes, and the tool call waits for them). Failed, the move is refused with their output
+        // and the turn goes on (capped in a row, as at a run's end).
+        const selfLive = liveRunOf(cardId);
+        if (
+          agent !== undefined &&
+          toColumn === "review" &&
+          first.column === "in_progress" &&
+          reviewCommit === null &&
+          selfLive !== undefined &&
+          selfLive.turnId !== null &&
+          selfLive.turnId === agent.callerTurnId &&
+          asksOwnerKinds.has(selfLive.kind)
+        ) {
+          const max = movePipelineOn(first.projectId) ? HAND_IN_REFUSALS_MAX : 0;
+          const outcome = yield* (opts.handInChecks ?? readHandIn)(cardId);
+          const recent = yield* CardActivity.list(cardId, HAND_IN_ACTIVITY_SCAN).pipe(withDb);
+          const decision = handInDecision(outcome, refusalsInARow(recent.map((a) => a.text)), max);
+          if (decision.line !== null) yield* CardActivity.add(cardId, decision.line).pipe(withDb);
+          if (decision.kind === "refuse") {
+            const attempt = refusalsInARow([...recent.map((a) => a.text), decision.line]);
+            return yield* Effect.fail(new AgentMoveRefused({ message: handInMoveRefusal(decision.failures, attempt, max) }));
+          }
+          if (decision.kind === "hand-in-failing") handedInFailing.set(cardId, decision.failures);
+          else handedInFailing.delete(cardId);
+        }
         /** The activity lines of a gate stop on a move into Review (added after the move's own line). */
         let gateLines: ReadonlyArray<string> = [];
         const outcome = yield* withProject(
@@ -8766,6 +8984,29 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* logRun(run.id, "completed:needs-decision");
             return null;
           }
+          // AFT-608: the hand-in checks the harness ran as the turn completed decide whether the card
+          // goes to Review: failed, it stays in In progress with a fix run (capped in a row).
+          if (Option.isSome(card) && run.handIn !== undefined) {
+            const recent = yield* CardActivity.list(run.cardId, HAND_IN_ACTIVITY_SCAN);
+            // The pipeline off: no fix run starts by itself, so the card is handed in with its failures.
+            const decision = handInDecision(
+              run.handIn,
+              refusalsInARow(recent.map((a) => a.text)),
+              autoPipeline ? HAND_IN_REFUSALS_MAX : 0,
+            );
+            if (decision.line !== null) yield* CardActivity.add(run.cardId, decision.line);
+            if (decision.kind === "refuse") {
+              if (card.value.column !== "in_progress") yield* placeCard(card.value, "in_progress", 0);
+              yield* logRun(run.id, "completed:checks-failed");
+              const attempt = refusalsInARow([...recent.map((a) => a.text), decision.line]);
+              return {
+                kind: "hand-in-fix",
+                source: { cause: "checks", failures: decision.failures, attempt, max: HAND_IN_REFUSALS_MAX },
+              } satisfies PipelineStep;
+            }
+            if (decision.kind === "hand-in-failing") handedInFailing.set(run.cardId, decision.failures);
+            else handedInFailing.delete(run.cardId);
+          }
           if (Option.isSome(card)) {
             yield* placeCard(card.value, "review", 0);
             if (card.value.attention !== null) yield* Cards.setAttention(run.cardId, null, null);
@@ -8844,6 +9085,108 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           Cause.hasInterruptsOnly(cause)
             ? Effect.failCause(cause)
             : log(`card ${cardId} run end facts not read`).pipe(Effect.as({ noChange: null, lastMessage: null, uncommitted: null })),
+        ),
+      );
+
+    /**
+     * AFT-608: the hand-in checks of a completed implement or fix run's card: the Merge stage's own
+     * list (`merge.checks`, the project's defaults when unset), resolved against the card's change
+     * and run sandboxed in its worktree. A bug card's recorded regression test is also run at the
+     * base commit once per recording (`bugTestAtBase`), its outcome stored with the proof. Never
+     * fails: anything unreadable answers `unchecked` (the card is handed in).
+     */
+    const readHandIn = (cardId: string): Effect.Effect<HandInOutcome> =>
+      Effect.gen(function* () {
+        const card = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
+        const project = card === null ? null : Option.getOrNull(yield* Projects.get(card.projectId).pipe(withDb));
+        const w = Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
+        if (card === null || project === null || w === null || w.state !== "active") {
+          return { kind: "none" } as const;
+        }
+        const state = yield* projectProfileState(card.projectId).pipe(withDb);
+        // The fast ones: the packaging externals check builds the dists, so it stays the Merge stage's.
+        const commands = parseMergeChecks(
+          yield* Settings.get(projectKey(MERGE_CHECKS_KEY_PREFIX, card.projectId)).pipe(withDb),
+          state.defaultChecks,
+        ).filter((c) => c !== PACKAGING_EXTERNALS);
+        const policy = yield* chat.harnessSandbox(card.projectId, w.path);
+        const runIn =
+          (env: Record<string, string>): HandInRunner =>
+          (cwd, command) =>
+            policy === undefined ? Effect.succeed(null) : runCheck({ cwd, command, sandbox: policy, env });
+        if (card.cardType === "bug") {
+          const proof = parseStoredBugProof(card.bugProof);
+          if (needsBugBaseRun(proof)) yield* recordBugAtBase(card.id, project.path, w.path, w.baseSha, proof, runIn);
+        }
+        if (commands.length === 0) return { kind: "none" } as const;
+        const paths = (yield* changedFiles(w.path, w.baseSha)).map((f) => f.path);
+        const checks = resolveChecks(
+          commands,
+          paths,
+          (rel) => existsSync(join(w.path, rel)),
+          w.baseSha,
+          unitTestSourceAt(state.profile, w.path),
+        );
+        const pin = yield* Effect.promise(() => defaultPinnedCheckEnv(project.path, w.path));
+        if (!pin.ok) return { kind: "unchecked", why: pin.reason } as const;
+        return yield* runHandInChecks({ worktree: w.path, checks, run: runIn({ ...checkCacheEnv(w.path), ...pin.env }) });
+      }).pipe(
+        Effect.catch(() => Effect.succeed<HandInOutcome>({ kind: "unchecked", why: "the card's change could not be read" })),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : log(`card ${cardId} hand-in checks not run`).pipe(
+                Effect.as({ kind: "unchecked", why: "the harness could not run the checks" } as const),
+              ),
+        ),
+      );
+
+    /** AFT-608: a bug card's regression test at its base, stored with the proof it ran (best effort). */
+    const recordBugAtBase = (
+      cardId: string,
+      root: string,
+      worktree: string,
+      baseSha: string,
+      proof: BugProof,
+      runIn: (env: Record<string, string>) => HandInRunner,
+    ) =>
+      Effect.gen(function* () {
+        const git = yield* harnessGit(root);
+        const atBase = yield* bugTestAtBase({
+          worktree,
+          baseSha,
+          proof,
+          now: new Date(),
+          deps: {
+            checkout: (dir, sha) =>
+              git.exec(git.realRoot, ["worktree", "add", "--detach", dir, sha]).pipe(
+                Effect.map((r) => r.code === 0),
+                Effect.catch(() => Effect.succeed(false)),
+              ),
+            remove: (dir) =>
+              git.exec(git.realRoot, ["worktree", "remove", "--force", dir]).pipe(
+                Effect.andThen(git.exec(git.realRoot, ["worktree", "prune"])),
+                Effect.asVoid,
+                Effect.catch(() => Effect.void),
+              ),
+            modules: (dir) =>
+              syncWorktreeModules({ root, worktree: dir }).pipe(Effect.map((m) => m.kind !== "failed")),
+            run: (cwd, command) =>
+              Effect.gen(function* () {
+                const pin = yield* Effect.promise(() => defaultPinnedCheckEnv(root, cwd));
+                return yield* runIn({ ...checkCacheEnv(cwd), ...(pin.ok ? pin.env : {}) })(cwd, command);
+              }),
+          },
+        });
+        // Written only onto the proof it ran (a test re-recorded meanwhile is run at its own hand-in).
+        const now = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
+        const current = now === null ? null : parseStoredBugProof(now.bugProof);
+        if (current === null || current.recordedAt !== proof.recordedAt) return;
+        yield* Cards.setBugProof(cardId, JSON.stringify({ ...current, atBase })).pipe(withDb);
+        yield* CardActivity.add(cardId, bugBaseLine(atBase)).pipe(withDb);
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card ${cardId} bug test at base not run`),
         ),
       );
 
@@ -8948,78 +9291,112 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         ) {
           tracked.endFacts = yield* runEndFacts(tracked.cardId, activity.threadId, activity.turnId);
         }
-        if (projectId === undefined) {
-          // Not a run's turn (an owner turn outside a run): only the board signal needs it.
-          const card = yield* Cards.byThread(activity.threadId).pipe(withDb);
-          if (Option.isSome(card)) yield* changed(card.value.projectId);
-          return;
-        }
-        yield* withProject(
-          projectId,
-          Effect.gen(function* () {
-            turnDepth.delete(activity.turnId);
-            const moved = selfMoved.get(activity.turnId);
-            selfMoved.delete(activity.turnId);
-            if (stopping.delete(activity.turnId)) {
-              // Review M1: the run ended at the agent's own move, but the rest of its turn failed:
-              // recorded on that run, and on the card when nothing else runs there now.
-              if (moved !== undefined && activity.outcome === "failed") {
-                const message = activity.message ?? GENERIC_START_FAILURE;
-                // Its run already ended at the move (nothing retries it): classified for the record.
-                const failureClass = yield* failureClassOf(null, message, activity.reason ?? null).pipe(withDb);
-                yield* CardRuns.setState(moved.runId, ["completed", "cancelled"], "failed", { error: message, failureClass }).pipe(
-                  withDb,
-                );
-                if (liveRunOf(moved.cardId) === undefined) {
-                  yield* Cards.setAttention(moved.cardId, "failed", message).pipe(withDb);
+        // AFT-608: a completed implement or fix run that goes on to Review hands in only after the
+        // harness ran the project's checks on its worktree. They take minutes, so they run in their
+        // own fiber (this stream handles every turn's end) and the run's end follows them; the run
+        // keeps its slot meanwhile (its card is still being worked on).
+        // Not for a run AFT-604 keeps from Review for uncommitted work: it never hands in now. With
+        // the automatic pipeline off (no end facts read) a completed run parks in Review: its checks
+        // still run, and their failures are shown, with no fix run (`endSteps`).
+        const handInRun =
+          tracked !== undefined &&
+          (autoPipeline
+            ? tracked.endFacts !== undefined &&
+              tracked.endFacts.noChange !== true &&
+              (tracked.endFacts.uncommitted ?? null) === null
+            : activity.outcome === "completed" &&
+              !stopping.has(activity.turnId) &&
+              asksOwnerKinds.has(tracked.kind) &&
+              tracked.ownerQuestion === undefined)
+            ? tracked
+            : undefined;
+        const finish = Effect.gen(function* () {
+          if (projectId === undefined) {
+            // Not a run's turn (an owner turn outside a run): only the board signal needs it.
+            const card = yield* Cards.byThread(activity.threadId).pipe(withDb);
+            if (Option.isSome(card)) yield* changed(card.value.projectId);
+            return;
+          }
+          yield* withProject(
+            projectId,
+            Effect.gen(function* () {
+              turnDepth.delete(activity.turnId);
+              const moved = selfMoved.get(activity.turnId);
+              selfMoved.delete(activity.turnId);
+              if (stopping.delete(activity.turnId)) {
+                // Review M1: the run ended at the agent's own move, but the rest of its turn failed:
+                // recorded on that run, and on the card when nothing else runs there now.
+                if (moved !== undefined && activity.outcome === "failed") {
+                  const message = activity.message ?? GENERIC_START_FAILURE;
+                  // Its run already ended at the move (nothing retries it): classified for the record.
+                  const failureClass = yield* failureClassOf(null, message, activity.reason ?? null).pipe(withDb);
+                  yield* CardRuns.setState(moved.runId, ["completed", "cancelled"], "failed", { error: message, failureClass }).pipe(
+                    withDb,
+                  );
+                  if (liveRunOf(moved.cardId) === undefined) {
+                    yield* Cards.setAttention(moved.cardId, "failed", message).pipe(withDb);
+                  }
+                  yield* logRun(moved.runId, "failed after the agent's move");
                 }
-                yield* logRun(moved.runId, "failed after the agent's move");
+                return;
               }
-              return;
-            }
-            const run = runs.get(turnIndex.get(activity.turnId) ?? "");
-            if (run === undefined || run.turnId !== activity.turnId || run.phase !== "running") return;
-            const ended = yield* runEndOf(run, activity);
-            if (run.kind === "test") return yield* testTurnEnded(run, ended);
-            let step: PipelineStep | null = null;
-            const write = endWrite(run, ended, false, (s) => {
-              step = s;
-            });
-            yield* settle(run, write, endWrite(run, ended, true));
-            // Pipeline: a review's verdict moves the card on (the run is forgotten, so its slot is
-            // free), under this same lock, so no owner move can slip in between.
-            yield* startStep(run, step as PipelineStep | null);
-            // Pipeline: a completed implement-thread run placed the card in Review: its review is
-            // requested now (the run is forgotten, so its slot is free). A DB failure here leaves
-            // the card parked in Review, as before the pipeline.
-            if (activity.outcome === "completed" && run.kind !== "review" && run.kind !== "setup") {
-              yield* Effect.gen(function* () {
-                const card = yield* Cards.get(run.cardId).pipe(withDb);
-                if (Option.isNone(card) || card.value.column !== "review") return;
-                // The pipeline off: the gates read before the lock stop the parked card (a secret
-                // back to In progress, a rule file in Review, each with its badge).
-                const stop = reviewMoveGateStop({ autoPipeline, gates: parkGates });
-                if (stop !== null && liveRunOf(run.cardId) === undefined) {
-                  yield* applyGateStop(card.value, stop).pipe(withDb);
-                  for (const line of stop.activity) yield* CardActivity.add(run.cardId, line).pipe(withDb);
-                  yield* logRun(run.id, `gate:park:${stop.attention}`);
-                  return;
-                }
-                yield* requestReview(card.value, {
-                  window: true,
-                  caller: run.caller,
-                  starterAccountId: run.starterAccountId,
-                  inherited: pipelineStart(run),
-                });
-              }).pipe(
-                Effect.catchCause((cause) =>
-                  Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} review not requested`),
-                ),
-              );
-            }
-          }),
+              const run = runs.get(turnIndex.get(activity.turnId) ?? "");
+              if (run === undefined || run.turnId !== activity.turnId || run.phase !== "running") return;
+              const ended = yield* runEndOf(run, activity);
+              if (run.kind === "test") return yield* testTurnEnded(run, ended);
+              let step: PipelineStep | null = null;
+              const write = endWrite(run, ended, false, (s) => {
+                step = s;
+              });
+              yield* settle(run, write, endWrite(run, ended, true));
+              // Pipeline: a review's verdict moves the card on (the run is forgotten, so its slot is
+              // free), under this same lock, so no owner move can slip in between.
+              yield* startStep(run, step as PipelineStep | null);
+              // Pipeline: a completed implement-thread run placed the card in Review: its review is
+              // requested now (the run is forgotten, so its slot is free). A DB failure here leaves
+              // the card parked in Review, as before the pipeline.
+              if (activity.outcome === "completed" && run.kind !== "review" && run.kind !== "setup") {
+                yield* Effect.gen(function* () {
+                  const card = yield* Cards.get(run.cardId).pipe(withDb);
+                  if (Option.isNone(card) || card.value.column !== "review") return;
+                  // The pipeline off: the gates read before the lock stop the parked card (a secret
+                  // back to In progress, a rule file in Review, each with its badge).
+                  const stop = reviewMoveGateStop({ autoPipeline, gates: parkGates });
+                  if (stop !== null && liveRunOf(run.cardId) === undefined) {
+                    yield* applyGateStop(card.value, stop).pipe(withDb);
+                    for (const line of stop.activity) yield* CardActivity.add(run.cardId, line).pipe(withDb);
+                    yield* logRun(run.id, `gate:park:${stop.attention}`);
+                    return;
+                  }
+                  yield* requestReview(card.value, {
+                    window: true,
+                    caller: run.caller,
+                    starterAccountId: run.starterAccountId,
+                    inherited: pipelineStart(run),
+                  });
+                }).pipe(
+                  Effect.catchCause((cause) =>
+                    Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} review not requested`),
+                  ),
+                );
+              }
+            }),
+          );
+          yield* changed(projectId);
+        });
+        if (handInRun === undefined || projectId === undefined) return yield* finish;
+        yield* Effect.forkIn(
+          Effect.gen(function* () {
+            handInRun.handIn = yield* (opts.handInChecks ?? readHandIn)(handInRun.cardId);
+            yield* finish;
+            yield* promote;
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${handInRun.id} hand-in not settled`),
+            ),
+          ),
+          scope,
         );
-        yield* changed(projectId);
       });
 
     const onActivity = (activity: Stream.Success<typeof chat.activity>) =>
@@ -9411,6 +9788,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const run = liveRunOf(cardId);
         if (run !== undefined && run.kind === "test" && run.phase === "suite" && wholeSuite.waiting(run)) return "whole-suite";
         if (run === undefined || run.phase !== "queued") return null;
+        if (run.serviceDown !== undefined) return "service";
         if (retryWaiting(run.notBeforeMs, Date.now())) return "retry";
         if (run.kind === "test") {
           return testWaitingFor({
@@ -9424,6 +9802,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // AFT-527: a queued agent run always says what holds it ("dispatcher": nothing does).
         return queuedWhy(run);
       },
+      // Also while a held run checks again (it is starting then): cleared once its services answer.
+      serviceDownOf: (cardId) => liveRunOf(cardId)?.serviceDown ?? null,
       retryAtOf: (cardId) => {
         const run = liveRunOf(cardId);
         if (run === undefined || run.phase !== "queued") return null;

@@ -36,6 +36,8 @@ export interface CardStatus {
    */
   readonly waitingFor?: NonNullable<CardDetail["card"]["waitingFor"]>;
   readonly retryAt?: string;
+  /** AFT-596: with `waitingFor: "service"`: which service its tests need is down. */
+  readonly serviceDown?: string;
   /** The stored attention flag (it may sit under a live badge); null: none. */
   readonly attention: CardAttention | null;
   /** The attention's message (`last_error`). */
@@ -101,6 +103,7 @@ export const cardStatusOf = (
     badge: card.badge,
     ...(card.waitingFor === null ? {} : { waitingFor: card.waitingFor }),
     ...(card.retryAt === null ? {} : { retryAt: card.retryAt }),
+    ...(card.serviceDown === undefined ? {} : { serviceDown: card.serviceDown }),
     attention: stored.attention,
     attentionMessage: stored.attention === null ? null : detail.lastError,
     needsYou: needs === null ? null : { kind: needs.kind, reason: needs.reason, action: needs.actionLabel },
