@@ -387,4 +387,31 @@ describe("AFT-610: a merge check gets the project's vars and secrets (the harnes
     expect(notes[0]).not.toContain("hunter22");
     expect(notes[0]).toContain("expected the config to read");
   });
+
+  test("main's red-look runs the check with the project env too: a check needing a secret never blames main", async () => {
+    const f = fixture();
+    const notes: string[] = [];
+    let treeRuns = 0;
+    const deps = depsOf(f, {
+      projectEnv: () => Effect.succeed({ env: { STRIPE_API_KEY: "sk-test-secret" }, secretValues: ["sk-test-secret"] }),
+      // Without the secret any tree fails; with it, only the card's tree (the first run: its own
+      // broken test). main's red-look is the second run.
+      runCheck: ({ env }) =>
+        Effect.succeed(
+          env?.STRIPE_API_KEY !== "sk-test-secret"
+            ? ({ kind: "failed", exitCode: 1, timedOut: false, tail: "AssertionError: STRIPE_API_KEY missing\n Tests  1 failed (1)" } as CheckOutcome)
+            : treeRuns++ === 0
+              ? ({ kind: "failed", exitCode: 1, timedOut: false, tail: "AssertionError: refunds broke\n Tests  1 failed | 2 passed (3)" } as CheckOutcome)
+              : ({ kind: "passed" } as CheckOutcome),
+        ),
+      sendBack: (_id, back) =>
+        Effect.sync(() => {
+          if (back.kind === "check-failed") notes.push(back.note);
+          return true;
+        }),
+    });
+    expect((await Effect.runPromise(mergeOne(deps, f.card.id))).kind).toBe("check-failed");
+    expect(notes[0]).toContain("refunds broke");
+  });
 });
+

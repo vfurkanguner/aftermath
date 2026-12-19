@@ -139,6 +139,9 @@ function seedQueuedCard(e: P13Env, cardId: string, slug: string, checks: Readonl
        VALUES (?, '', '{}', ?, '{}', NULL, ?)
        ON CONFLICT(project_id) DO UPDATE SET vars_json = excluded.vars_json, secrets_sealed_json = '{}'`,
     ).run(e.projectId, JSON.stringify(vars), Date.now());
+    // A data dir from before AFT-610: the first launch above already ran the once-only migration
+    // (and marked it done), so its marker goes too, as it never existed then.
+    db.prepare("DELETE FROM settings WHERE key = 'environments.secretVarsMigrated'").run();
   } finally {
     db.close();
   }

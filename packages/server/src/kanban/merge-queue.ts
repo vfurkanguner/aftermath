@@ -869,12 +869,18 @@ export const checkMainHealth = (deps: MergeDeps, projectId: string): Effect.Effe
     for (const check of checks) {
       const policy = yield* deps.sandbox(projectId, path);
       if (policy === undefined) return null;
-      const outcome = yield* run({
-        cwd: check.dir === "" ? path : join(path, check.dir),
-        command: check.command,
-        sandbox: policy,
-        env: { ...checkCacheEnv(path), ...pin.env },
-      });
+      // AFT-610: main runs the check with the project's env too (as a card's tree does), or a check
+      // that needs a secret would call main red; its output is masked of the secrets.
+      const projectEnv = deps.projectEnv === undefined ? NO_RUN_ENV : yield* deps.projectEnv(projectId);
+      const outcome = maskSecretsDeep(
+        yield* run({
+          cwd: check.dir === "" ? path : join(path, check.dir),
+          command: check.command,
+          sandbox: policy,
+          env: { ...projectEnv.env, ...checkCacheEnv(path), ...pin.env },
+        }),
+        projectEnv.secretValues,
+      );
       const key = `${git.realRoot}\0${sha}\0${check.dir}\0${check.command}`;
       if (outcome.kind === "passed") {
         rememberMainCheck(key, false);
@@ -1326,12 +1332,18 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
               if (!mainPin.ok) return null;
               const policy = yield* deps.sandbox(projectId, mainPath);
               if (policy === undefined) return null;
-              const onMain = yield* (deps.runCheck ?? runCheck)({
-                cwd: check.dir === "" ? mainPath : join(mainPath, check.dir),
-                command: check.command,
-                sandbox: policy,
-                env: { ...checkCacheEnv(mainPath), ...mainPin.env },
-              });
+              // AFT-610: the same env the card's tree ran with (its output masked), so a check that
+              // needs a project secret never blames main for the secret it lacked.
+              const mainEnv = deps.projectEnv === undefined ? NO_RUN_ENV : yield* deps.projectEnv(projectId);
+              const onMain = maskSecretsDeep(
+                yield* (deps.runCheck ?? runCheck)({
+                  cwd: check.dir === "" ? mainPath : join(mainPath, check.dir),
+                  command: check.command,
+                  sandbox: policy,
+                  env: { ...mainEnv.env, ...checkCacheEnv(mainPath), ...mainPin.env },
+                }),
+                mainEnv.secretValues,
+              );
               fails =
                 onMain.kind === "failed" &&
                 classifyCheckFailure({ label: check.label, exitCode: onMain.exitCode, tail: onMain.tail, timedOut: onMain.timedOut }).origin ===

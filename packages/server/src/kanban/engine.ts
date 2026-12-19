@@ -3788,7 +3788,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           Effect.gen(function* () {
             const policy = yield* chat.harnessSandbox(card.projectId, cwd);
             if (policy === undefined) return null;
-            return yield* runCheck({ cwd, command, sandbox: policy, timeoutMs });
+            // AFT-610: the project's vars and secrets, its output masked of them.
+            const bugEnv = yield* projectRunEnv(card.projectId);
+            return maskSecretsDeep(yield* runCheck({ cwd, command, sandbox: policy, timeoutMs, env: bugEnv.env }), bugEnv.secretValues);
           });
         const test: BugTestOnMain =
           !needsTest || checked === null || facts === null
@@ -8908,10 +8910,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           state.defaultChecks,
         ).filter((c) => c !== PACKAGING_EXTERNALS);
         const policy = yield* chat.harnessSandbox(card.projectId, w.path);
+        // AFT-610: the checks run with the project's vars and secrets (the agent's env has no
+        // secrets, so this is where a check that needs one can run before Merge); what they print
+        // goes back to the agent, so it is masked of the secrets.
+        const handInEnv = yield* projectRunEnv(card.projectId);
         const runIn =
           (env: Record<string, string>): HandInRunner =>
           (cwd, command) =>
-            policy === undefined ? Effect.succeed(null) : runCheck({ cwd, command, sandbox: policy, env });
+            policy === undefined
+              ? Effect.succeed(null)
+              : runCheck({ cwd, command, sandbox: policy, env: { ...handInEnv.env, ...env } }).pipe(
+                  Effect.map((outcome) => maskSecretsDeep(outcome, handInEnv.secretValues)),
+                );
         if (card.cardType === "bug") {
           const proof = parseStoredBugProof(card.bugProof);
           if (needsBugBaseRun(proof)) yield* recordBugAtBase(card.id, project.path, w.path, w.baseSha, proof, runIn);
