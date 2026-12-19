@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  AGENT_BUILTINS,
   buildCatalog,
+  fillInOf,
   commandQuery,
   completeCommand,
   type ComposerCommand,
@@ -18,15 +20,27 @@ const cmd = (name: string, source: ComposerCommand["source"], description = ""):
 });
 
 describe("buildCatalog", () => {
-  it("offers the /loop fill-in to an agent without a loop of its own", () => {
-    const catalog = buildCatalog([cmd("compact", "builtin")]);
+  it("offers the /loop fill-in to an agent without a loop of its own, once the server can run it", () => {
+    const catalog = buildCatalog([cmd("compact", "builtin")], [], ["loop"]);
     expect(catalog.map((c) => `${c.source}:${c.name}`)).toEqual(["builtin:compact", "fill-in:loop"]);
     expect(isFillIn(catalog, "loop")).toBe(true);
   });
 
+  it("never offers a fill-in nothing can run (its text would only reach the agent)", () => {
+    const catalog = buildCatalog([cmd("compact", "builtin")]);
+    expect(catalog.map((c) => c.name)).toEqual(["compact"]);
+    expect(isFillIn(catalog, "loop")).toBe(false);
+  });
+
   it("runs the agent's own /loop where it has one: no fill-in", () => {
-    const catalog = buildCatalog([cmd("loop", "builtin", "Claude's loop")]);
+    const catalog = buildCatalog([cmd("loop", "builtin", "Claude's loop")], [], ["loop"]);
     expect(catalog).toEqual([cmd("loop", "builtin", "Claude's loop")]);
+    expect(isFillIn(catalog, "loop")).toBe(false);
+  });
+
+  it("a Claude chat before its first turn: its known built-in /loop, never the fill-in", () => {
+    const catalog = buildCatalog([...AGENT_BUILTINS["claude"]!, cmd("deploy", "project")], [], ["loop"]);
+    expect(catalog.find((c) => c.name === "loop")?.source).toBe("builtin");
     expect(isFillIn(catalog, "loop")).toBe(false);
   });
 
@@ -35,16 +49,26 @@ describe("buildCatalog", () => {
       [cmd("config", "builtin"), cmd("login", "builtin"), cmd("exit", "builtin"), cmd("review", "builtin"), cmd("statusline", "builtin"), cmd("deploy", "project")],
       ["statusline"],
     );
-    expect(catalog.map((c) => c.name)).toEqual(["review", "deploy", "loop"]);
+    expect(catalog.map((c) => c.name)).toEqual(["review", "deploy"]);
   });
 
   it("keeps a project command even when its name is a terminal one, unchanged", () => {
-    expect(buildCatalog([cmd("config", "project")]).map((c) => c.name)).toEqual(["config", "loop"]);
+    expect(buildCatalog([cmd("config", "project")]).map((c) => c.name)).toEqual(["config"]);
   });
 
   it("groups by source, then by name, and drops duplicates and leading slashes", () => {
-    const catalog = buildCatalog([cmd("zeta", "skill"), cmd("/alpha", "project"), cmd("alpha", "personal"), cmd("beta", "builtin")]);
+    const catalog = buildCatalog([cmd("zeta", "skill"), cmd("/alpha", "project"), cmd("alpha", "personal"), cmd("beta", "builtin")], [], ["loop"]);
     expect(catalog.map((c) => `${c.source}:${c.name}`)).toEqual(["builtin:beta", "project:alpha", "skill:zeta", "fill-in:loop"]);
+  });
+});
+
+describe("fillInOf", () => {
+  it("a runnable fill-in the agent lacks is Aftermath's; the agent's own, an unknown one or plain text are the agent's", () => {
+    expect(fillInOf("/loop 5m check the build", [cmd("web", "builtin")], ["loop"])).toEqual({ name: "loop", args: "5m check the build" });
+    expect(fillInOf("/loop 5m check", AGENT_BUILTINS["claude"]!, ["loop"])).toBeNull();
+    expect(fillInOf("/loop 5m check", [], [])).toBeNull();
+    expect(fillInOf("/web search", [], ["loop", "web"])).toBeNull();
+    expect(fillInOf("please /loop", [], ["loop"])).toBeNull();
   });
 });
 

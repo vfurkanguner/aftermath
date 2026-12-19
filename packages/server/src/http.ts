@@ -1292,7 +1292,7 @@ export const startServer = (
       mcpAppHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpApps))),
       mcpServerHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpServers))),
       // AFT-587: a chat's "/" menu.
-      makeCommandsHandlers().pipe(Layer.provide(Layer.succeedContext(db)), Layer.provide(Layer.succeedContext(engine))),
+      makeCommandsHandlers().pipe(Layer.provide(Layer.succeedContext(engine))),
       // Skills and Plugins (UI v2): what the CLI loads from ~/.claude and the projects' .claude/skills.
       makeSkillsHandlers({
         claudeCli: () =>

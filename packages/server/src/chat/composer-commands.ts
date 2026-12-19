@@ -1,7 +1,8 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { codexPromptCommands, codexPromptsDir } from "@aftermath/agent-codex";
-import { type CommandSource, type CommandsSignal, type ComposerCommand, mergeAnnounced } from "@aftermath/contracts";
+import { type Actor, type CommandSource, type CommandsSignal, type ComposerCommand, fillInOf, mergeAnnounced, type NotFound } from "@aftermath/contracts";
+import { Effect as Eff, type Effect } from "effect";
 import { parseSkillFrontmatter } from "../skills/service.js";
 
 /**
@@ -15,6 +16,52 @@ export interface CommandsRegistry {
   readonly get: (threadId: string) => ReadonlyArray<ComposerCommand> | null;
   readonly forget: (threadId: string) => void;
 }
+
+/** A fill-in sent in a thread: its arguments, the whole message, who sent it. */
+export interface FillInRequest {
+  readonly threadId: string;
+  readonly args: string;
+  readonly text: string;
+  readonly actor?: Actor;
+}
+
+/** Runs one fill-in (AFT-586: `/loop` starts an Aftermath-run loop in the thread); never an agent turn. */
+export type FillInRunner = (req: FillInRequest) => Effect.Effect<void, NotFound>;
+
+/** The fill-ins the server can run, by command name (`ChatService.registerFillIn`). */
+export interface FillIns {
+  readonly register: (name: string, run: FillInRunner) => void;
+  /** The names with a runner: the only fill-ins a catalog offers. */
+  readonly runnable: () => ReadonlyArray<string>;
+  /**
+   * Sends a message: a fill-in for this thread (its agent, `own`, has no command of that name;
+   * no attachments) goes to its runner and `ran` is returned; anything else goes to `send`, the
+   * agent's turn or queue. `own` is read only when the message could be a fill-in.
+   */
+  readonly route: <A, E, E2>(
+    msg: { readonly threadId: string; readonly text: string; readonly attachmentIds: ReadonlyArray<string>; readonly actor?: Actor },
+    own: Effect.Effect<ReadonlyArray<ComposerCommand>, E2>,
+    send: Effect.Effect<A, E>,
+    ran: A,
+  ) => Effect.Effect<A, E | E2 | NotFound>;
+}
+
+export const makeFillIns = (): FillIns => {
+  const runners = new Map<string, FillInRunner>();
+  return {
+    register: (name, run) => void runners.set(name, run),
+    runnable: () => [...runners.keys()],
+    route: (msg, own, send, ran) =>
+      Eff.gen(function* () {
+        if (runners.size === 0 || msg.attachmentIds.length > 0 || !msg.text.trimStart().startsWith("/")) return yield* send;
+        const command = fillInOf(msg.text, yield* own, [...runners.keys()]);
+        const run = command === null ? undefined : runners.get(command.name);
+        if (command === null || run === undefined) return yield* send;
+        yield* run({ threadId: msg.threadId, args: command.args, text: msg.text.trim(), ...(msg.actor === undefined ? {} : { actor: msg.actor }) });
+        return ran;
+      }),
+  };
+};
 
 export const makeCommandsRegistry = (): CommandsRegistry => {
   const byThread = new Map<string, ReadonlyArray<ComposerCommand>>();

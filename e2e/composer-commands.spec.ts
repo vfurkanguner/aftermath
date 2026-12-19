@@ -1,6 +1,6 @@
 // AFT-587, the composer's "/" menu, on the real built app with the scripted agent (a Claude chat):
 // "/" lists the chat's project command and skill (read from the project's .claude before the
-// agent announced any) and Aftermath's /loop fill-in; Tab completes a command; sent, it reaches
+// agent announced any) and Claude's own /loop as a built-in; Tab completes a command; sent, it reaches
 // the agent as the prompt text, unchanged, and shows as a chip in the sent message.
 //
 // How this can fail (written before the code):
@@ -49,9 +49,11 @@ test("composer-commands-slash-menu-runs-a-project-command", async () => {
   await expect(option("deploy")).toContainText("Deploy the app");
   await expect(option("deploy")).toContainText("<env>");
   await expect(option("release-notes")).toHaveAttribute("data-source", "skill");
-  await expect(option("loop")).toHaveAttribute("data-source", "fill-in");
+  // A Claude chat runs Claude Code's own /loop: a built-in, never Aftermath's fill-in.
+  await expect(option("loop")).toHaveAttribute("data-source", "builtin");
+  await expect(menu.locator('[data-source="fill-in"]')).toHaveCount(0);
   await expect(option("config")).toHaveCount(0);
-  await expect(menu.getByTestId("command-group")).toHaveText(["Project", "Skills", "Aftermath"]);
+  await expect(menu.getByTestId("command-group")).toHaveText(["Built-in", "Project", "Skills"]);
   await screenshot(e.page, "composer-commands-slash-menu-runs-a-project-command", "menu");
 
   // Typing narrows it; Escape closes it without clearing the text.

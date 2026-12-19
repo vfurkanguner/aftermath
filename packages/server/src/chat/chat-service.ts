@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { makeCommandsRegistry } from "./composer-commands.js";
+import { diskCommands, type FillInRunner, makeCommandsRegistry, makeFillIns } from "./composer-commands.js";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -50,6 +50,8 @@ import {
   type HeartbeatSignal,
   type McpConnection,
   type McpStatusSignal,
+  AGENT_BUILTINS,
+  buildCatalog,
   type CommandsSignal,
   type ComposerCommand,
   type RateLimitSignal,
@@ -707,8 +709,18 @@ export interface ChatServiceShape {
   readonly stopBackgroundJob: (threadId: string, jobId: string) => Effect.Effect<boolean>;
   /** AFT-571: stops every board job of the thread, silently (its card is done). */
   readonly stopThreadJobs: (threadId: string) => Effect.Effect<void>;
-  /** AFT-587: the commands the thread's agent last announced (the composer's "/" menu); null: none yet. */
-  readonly announcedCommands: (threadId: string) => ReadonlyArray<ComposerCommand> | null;
+  /**
+   * AFT-587: the thread's "/" menu: its agent's own commands (as its session last announced them,
+   * else read from the thread's workdir and account folder, with the agent's known built-ins),
+   * then the fill-ins a runner is registered for that the agent has no command of that name for.
+   */
+  readonly composerCommands: (threadId: string) => Effect.Effect<ReadonlyArray<ComposerCommand>, NotFound>;
+  /**
+   * AFT-587: who runs a fill-in (`FILL_IN_COMMANDS`; AFT-586 registers `/loop`). Once registered
+   * it is offered to agents without a command of that name, and a message that is that command is
+   * handed to `run` instead of the agent: no turn starts.
+   */
+  readonly registerFillIn: (name: string, run: FillInRunner) => void;
   /**
    * Internal (MCP servers, Settings per project): the project's enabled Aftermath-managed servers
    * an owner chat's turn gets (`TurnContext.projectMcpServers`, asked on each attempt), and where
@@ -862,6 +874,40 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const settings = yield* SettingsService;
     const withDb = Effect.provideContext(db);
     const sqlClient = yield* SqlClient.SqlClient;
+
+    // AFT-587: fill-in runners by command name (`registerFillIn`).
+    const fillIns = makeFillIns();
+    /**
+     * The thread's agent and its own commands: as its session announced them, else what its
+     * workdir (a card's worktree, or the project root) and its account's folder hold. The agent's
+     * known built-ins are always among them (a session's list may leave one out).
+     */
+    const agentCommandsOf = (threadId: string) =>
+      Effect.gen(function* () {
+        const thread = yield* Threads.get(threadId).pipe(withDb);
+        if (Option.isNone(thread)) return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
+        const agent = thread.value.agent;
+        let own = commandsRegistry.get(threadId);
+        if (own === null) {
+          const workdir = yield* workdirFor(thread.value.projectId, threadId).pipe(withDb, Effect.option);
+          const account = yield* accounts.contextFor(thread.value.accountId).pipe(Effect.option);
+          const configDir = Option.isSome(account) ? account.value.configDir : null;
+          own = Option.isNone(workdir)
+            ? []
+            : yield* Effect.promise(() =>
+                diskCommands({
+                  agent,
+                  cwd: workdir.value.path,
+                  // Each account has its own CLAUDE_CONFIG_DIR or CODEX_HOME; null is the owner's.
+                  claudeDir: configDir ?? join(homedir(), ".claude"),
+                  codexHome: configDir,
+                  home: homedir(),
+                }),
+              );
+        }
+        const builtins = (AGENT_BUILTINS[agent] ?? []).filter((b) => !own.some((c) => c.name === b.name));
+        return { agent, own: [...builtins, ...own] };
+      });
 
     // AFT-571: background jobs (shells, subagents, board jobs) per thread, and the cut ones told.
     let jobCutNotice: (threadId: string, text: string) => Effect.Effect<void> = () => Effect.void;
@@ -2370,6 +2416,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         yield* Effect.gen(function* () {
           // The open session runs in the old folder: it ends before its transcript is copied.
           jobs.expectEnd(threadId, "chat-moved");
+          commandsRegistry.forget(threadId);
           background.closeThread(threadId, registry.get(thread.agent));
           const current = yield* getThread(threadId);
           const source = yield* Projects.get(current.projectId).pipe(withDb);
@@ -2433,6 +2480,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // The open session runs on the old account: it ends (with any background subagent)
           // before its transcript is copied, so nothing writes to it meanwhile.
           jobs.expectEnd(threadId, "chat-moved");
+          commandsRegistry.forget(threadId);
           background.closeThread(threadId, registry.get(thread.agent));
           const current = yield* getThread(threadId);
           const sessionId = current.agentSessionId;
@@ -2491,6 +2539,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const row = yield* Threads.get(id).pipe(withDb);
           if (Option.isSome(row)) {
             jobs.expectEnd(id, "chat-moved");
+            commandsRegistry.forget(id);
             background.closeThread(id, registry.get(row.value.agent));
           }
         }
@@ -2529,6 +2578,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // Computer use: the chat's app grants end with it (Settings stops listing them).
           revokeComputerChat(threadId);
           // The chat is gone: so is its open session, and every background subagent in it.
+          commandsRegistry.forget(threadId);
           background.closeThread(threadId, registry.get(deleted.agent));
           // A delete refused (an active card) keeps the session: its waiting work may run now.
         }).pipe(Effect.ensuring(releaseHold(threadId)));
@@ -2666,10 +2716,21 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       deleteThread,
       setPermissionMode,
       setSandbox,
+      // AFT-587: a fill-in (the agent has no such command) runs in Aftermath, never as a turn.
       sendMessage: (threadId, text, attachmentIds, actor, actorIsOwner) =>
-        sendMessage(threadId, text, attachmentIds, "owner", undefined, actor, actorIsOwner),
+        fillIns.route(
+          { threadId, text, attachmentIds, ...(actor === undefined ? {} : { actor }) },
+          agentCommandsOf(threadId).pipe(Effect.map(({ own }) => own)),
+          sendMessage(threadId, text, attachmentIds, "owner", undefined, actor, actorIsOwner),
+          { turnId: "" },
+        ),
       queueMessage: (threadId, text, attachmentIds, actor, actorIsOwner) =>
-        queue.enqueue(threadId, text, attachmentIds, actor, actorIsOwner === true),
+        fillIns.route(
+          { threadId, text, attachmentIds, ...(actor === undefined ? {} : { actor }) },
+          agentCommandsOf(threadId).pipe(Effect.map(({ own }) => own)),
+          queue.enqueue(threadId, text, attachmentIds, actor, actorIsOwner === true),
+          { id: "" },
+        ),
       removeQueued: (threadId, id, caller = LOCAL_QUEUE_CALLER) => queue.remove(threadId, id, caller),
       takeQueued: (threadId, id, caller = LOCAL_QUEUE_CALLER) => queue.take(threadId, id, caller),
       sendQueuedNow: (threadId, caller = LOCAL_QUEUE_CALLER) => queue.sendNow(threadId, caller),
@@ -2690,7 +2751,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       boardJobs,
       stopBackgroundJob: (threadId, jobId) => boardJobs.stop(threadId, jobId),
       stopThreadJobs: (threadId) => boardJobs.stopThread(threadId).pipe(Effect.asVoid),
-      announcedCommands: (threadId) => commandsRegistry.get(threadId),
+      composerCommands: (threadId) =>
+        agentCommandsOf(threadId).pipe(Effect.map(({ own }) => buildCatalog(own, [], fillIns.runnable()))),
+      registerFillIn: (name, run) => fillIns.register(name, run),
       setJobCutNotice: (notice) => {
         jobCutNotice = notice;
       },

@@ -53,7 +53,9 @@ export interface CommandsSignal {
 /**
  * Aftermath's fill-ins (owner decision 2026-12-19): a command an agent does not have, with Claude
  * Code's name, syntax and behaviour. Offered only when the chat's agent has no command of that
- * name; where it has one, its own runs. Aftermath runs a fill-in itself (never an agent turn).
+ * name; where it has one, its own runs. Aftermath runs a fill-in itself (never an agent turn):
+ * the server's runner for it (`ChatService.registerFillIn`; AFT-586 registers `/loop`) takes the
+ * message instead of the agent. A fill-in with no runner is never offered.
  */
 export const FILL_IN_COMMANDS: ReadonlyArray<ComposerCommand> = [
   {
@@ -85,6 +87,11 @@ export const TERMINAL_ONLY_COMMANDS: ReadonlySet<string> = new Set([
 export const buildCatalog = (
   agentCommands: ReadonlyArray<ComposerCommand>,
   terminalOnly: ReadonlyArray<string> = [],
+  /**
+   * The fill-ins the server can run now (a runner is registered for each): a fill-in with no
+   * runner is never offered, since its text would only reach the agent as a prompt.
+   */
+  runnable: ReadonlyArray<string> = [],
 ): ReadonlyArray<ComposerCommand> => {
   const hidden = new Set(terminalOnly);
   const seen = new Set<string>();
@@ -96,7 +103,7 @@ export const buildCatalog = (
     seen.add(name);
     out.push({ ...c, name });
   }
-  for (const f of FILL_IN_COMMANDS) if (!seen.has(f.name)) out.push(f);
+  for (const f of FILL_IN_COMMANDS) if (!seen.has(f.name) && runnable.includes(f.name)) out.push(f);
   const order = (s: CommandSource) => COMMAND_SOURCES.indexOf(s);
   return out.sort((a, b) => order(a.source) - order(b.source) || a.name.localeCompare(b.name));
 };
@@ -104,6 +111,36 @@ export const buildCatalog = (
 /** True when `name` runs as Aftermath's fill-in in this catalog (the agent has none of its own). */
 export const isFillIn = (catalog: ReadonlyArray<ComposerCommand>, name: string): boolean =>
   catalog.some((c) => c.name === name && c.source === "fill-in");
+
+/**
+ * Built-ins an agent always has, whatever its session has announced yet: before a chat's first
+ * turn, only the disk can be read, and it never names these. A fill-in of one of these names is
+ * never offered to that agent (Claude Code's own `/loop` runs in a Claude chat).
+ */
+export const AGENT_BUILTINS: Readonly<Record<string, ReadonlyArray<ComposerCommand>>> = {
+  claude: [
+    { name: "loop", description: "Run a prompt or slash command on a recurring interval", argumentHint: "[interval] <prompt>", source: "builtin" },
+    { name: "compact", description: "Clear the conversation history but keep a summary in context", argumentHint: "[instructions]", source: "builtin" },
+    { name: "review", description: "Review a pull request", argumentHint: "", source: "builtin" },
+    { name: "init", description: "Initialize a CLAUDE.md file with codebase documentation", argumentHint: "", source: "builtin" },
+  ],
+};
+
+/**
+ * The fill-in a sent message runs, or null when it goes to the agent: its name is one of
+ * `runnable` and the agent (`agentCommands`: as announced, else its known built-ins) has no
+ * command of that name.
+ */
+export const fillInOf = (
+  text: string,
+  agentCommands: ReadonlyArray<ComposerCommand>,
+  runnable: ReadonlyArray<string>,
+): { readonly name: string; readonly args: string } | null => {
+  const command = parseCommand(text);
+  if (command === null || !runnable.includes(command.name)) return null;
+  if (!FILL_IN_COMMANDS.some((f) => f.name === command.name)) return null;
+  return agentCommands.some((c) => c.name.replace(/^\//, "") === command.name) ? null : command;
+};
 
 /**
  * Merges a newly announced list into the one kept: a full list replaces it; a `partial` one (names
