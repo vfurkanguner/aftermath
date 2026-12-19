@@ -51,7 +51,7 @@ const MenuButton = forwardRef<HTMLButtonElement, ComponentProps<"button"> & { ti
  * The card's `…` menu (`card-move-menu`), also opened by ⇧F10 on the card: Open, and
  * `Move to ▸ <column>`, which puts the card at the top of that column, and in Backlog `Archive`
  * (the column's closed "Archived" group; "Restore to Backlog" there takes it back). AFT-581: in Code
- * Review and Test, "Mark merged and close" (`card-menu-close-merged`): the server closes the card as
+ * Review and Test (AFT-605: and In progress), "Mark merged and close" (`card-menu-close-merged`): the server closes the card as
  * already merged only when its work is already in its base, else says why. A closed menu is a plain
  * button: a board of 200 cards mounts no menu machinery until one is opened. On close, focus
  * goes back to the card (`onClosed`).

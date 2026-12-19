@@ -169,6 +169,8 @@ const changeAndComplete = (s: Setup, turnId: string) =>
     yield* s.emit(started(turnId));
     for (let i = 0; i < 100 && !(yield* liveRunKinds).some((k) => k.endsWith(":running")); i++) yield* Effect.sleep(20);
     writeFileSync(join(s.worktree, "app.ts"), "export const a = 2;\n");
+    // Committed: AFT-604 keeps uncommitted work out of Review before any check runs.
+    git(s.worktree, "commit", "-q", "-am", "change");
     yield* s.emit(completed(turnId));
   });
 
