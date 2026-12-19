@@ -106,6 +106,18 @@ async function mergeOf(e: P13Env, title: string): Promise<MergeView> {
  * The app closed: the card in Merge, queued by the owner, with a worktree holding one commit, the
  * project's merge checks, and a project environment stored before AFT-610 (the secret as a var).
  */
+/** The once-only secret-var migration's done marker (`environments.secretVarsMigrated`), or null. */
+function migratedMarker(e: P13Env): string | null {
+  const db = new DatabaseSync(join(e.dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'environments.secretVarsMigrated'").get() as { value: string } | undefined;
+    return row?.value ?? null;
+  } finally {
+    db.close();
+  }
+}
+
 function seedQueuedCard(e: P13Env, cardId: string, slug: string, checks: ReadonlyArray<string>, vars: Record<string, string>): void {
   const repo = realpathSync(e.repo);
   const target = git(repo, "symbolic-ref", "--short", "HEAD");
@@ -160,7 +172,9 @@ test("aft-610-merge-check-gets-project-secrets-and-old-secret-vars-migrate", asy
   });
   e = await relaunchP13(tr, e);
 
-  // The boot migration sealed it into the secrets; the plain var stays a var.
+  // The boot migration ran on this launch (the seed dropped its marker) and marked itself done again.
+  expect(migratedMarker(e), "the once-only migration ran on relaunch").not.toBeNull();
+  // It sealed the key into the secrets; the plain var stays a var.
   const env = await getEnvironment(e);
   expect(env.vars).toEqual({ [VAR_NAME]: VAR_VALUE });
   expect(env.secrets.map((s) => s.name)).toEqual([SECRET_NAME]);
@@ -198,6 +212,7 @@ test("aft-610-failed-merge-check-output-is-masked-of-project-secrets", async () 
   );
   e = await relaunchP13(tr, e);
 
+  expect(migratedMarker(e), "the once-only migration ran on relaunch").not.toBeNull();
   // A URL with a password is a secret by its look: migrated, so the check got it (and printed it).
   const env = await getEnvironment(e);
   expect(env.secrets.map((s) => s.name)).toEqual(["AFT610_DATABASE_URL"]);
