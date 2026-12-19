@@ -428,6 +428,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           const row = yield* Cards.get(cardId);
           if (Option.isNone(row)) return yield* Effect.fail(new CardNotFound({ cardId }));
           // AFT-581: a card in Code Review or Test too, when its work is already in its base.
+          // AFT-605: any column before Merge.
           const result = yield* engine.closeAlreadyMerged(cardId);
           if (result.kind === "refused") return yield* Effect.fail(new MergeRefused({ reason: result.reason }));
         }).pipe(Effect.provideContext(db), dbBoundary("CloseMergedCard")),

@@ -401,9 +401,10 @@ export type SuiteOutcome =
 /**
  * Harness 2026-12-13: why the board stopped a suite runner: `time-budget`, its time limit passed;
  * `hung`, it printed nothing and its tree used no CPU for `SuiteSpec.idleMs`. Its process tree is
- * killed either way, and a report it had written is kept.
+ * killed either way, and a report it had written is kept. AFT-605: `host-sleep`, the host slept
+ * during a run that did not pass (the engine's `withHostSleep`; nothing was killed).
  */
-export type SuiteStop = "time-budget" | "hung";
+export type SuiteStop = "time-budget" | "hung" | "host-sleep";
 
 /** The board's stop of a suite runner, if the outcome is one. */
 export const suiteStopOf = (outcome: SuiteOutcome): SuiteStop | null =>
