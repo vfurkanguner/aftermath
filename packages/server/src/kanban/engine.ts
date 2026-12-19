@@ -514,6 +514,7 @@ import { flakyLedgerWrite } from "./flaky-tests.js";
 import { autoQuarantineJson, flakyFixTests, mainQuarantineWrite, withoutFixedBy } from "./flaky-quarantine.js";
 import * as TestQuarantine from "../db/test-quarantine.js";
 import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
+import { startNotice } from "./main-health.js";
 import { type MainRedInput, mainRedFromCardsWrite, mainRedWrite, openMainRedCardIds, SAME_FAILURE_WINDOW_HOURS } from "./main-red.js";
 import {
   cardRiskOf,
@@ -5069,6 +5070,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             return;
           }
           if (!stillStarting(run)) return;
+        }
+        // AFT-593: a run starting while main is red (the merge queue's check of main's head) says
+        // so on the card, naming main's failing errors: once per card, main commit and run kind.
+        {
+          const notice = startNotice(run.projectId, run.cardId, run.kind);
+          if (notice !== null) {
+            yield* CardActivity.add(run.cardId, notice).pipe(
+              withDb,
+              Effect.andThen(logRun(run.id, "main-red-notice")),
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} main-red notice not recorded`),
+              ),
+            );
+          }
         }
         // 2026-12-10: the worktree's node_modules in step with main's before an implement, fix or
         // test run (a stamp makes an unchanged one cheap). Harness 2026-12-14: a review too (its

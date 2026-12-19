@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MergeState, SandboxPolicy, SandboxSkips } from "@aftermath/contracts";
-import { Effect } from "effect";
+import { Effect, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect } from "vite-plus/test";
 import { gitTest as test } from "../test-support/git-test.js";
 import type { SavedApproval } from "../db/card-runs.js";
@@ -16,15 +16,19 @@ import type { HarnessFailure } from "./harness-write.js";
 import type { CheckOutcome } from "./merge-checks.js";
 import { CONFIG_CHANGED_REASON, DEPS_STEP_LABEL, prepareDependencies } from "./merge-deps.js";
 import { refreshMainInstall } from "./worktree-modules.js";
+import { type CheckError, mainHealthOf, startNotice } from "./main-health.js";
 import {
   AFFECTED_E2E_TESTS,
   AFFECTED_UNIT_TESTS,
   PACKAGING_EXTERNALS,
   PACKAGING_EXTERNALS_SCRIPT,
   CARD_MERGE_FAILED_REASON,
+  checkFailedNote,
+  checkMainHealth,
   conflictNote,
   heldAtSha,
   heldByNightly,
+  mainRedHoldLine,
   mainRedHoldReason,
   transientMergeWait,
   LOCAL_CHANGES_REASON,
@@ -973,6 +977,106 @@ describe("board steward: while main is red, a card waiting to merge holds instea
     await approve(f);
     const deps = depsOf(f, { checks: ["npm test"], check: () => failed, mainRed: () => Effect.succeed(null) });
     expect(await run(deps, f.card.id)).toEqual({ kind: "check-failed", check: "npm test" });
+  });
+});
+
+describe("AFT-593: main's health is known before Merge, with the errors named", () => {
+  const TSC_TAIL = "src/a.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'.\nFound 1 error.";
+  const tscFailed = { kind: "failed", exitCode: 2, tail: TSC_TAIL, timedOut: false } as const;
+  const error: CheckError = {
+    file: "src/a.ts",
+    line: 12,
+    column: 5,
+    code: "TS2322",
+    message: "Type 'string' is not assignable to type 'number'.",
+  };
+
+  test("a red typecheck on main is recorded with its errors, once per main commit; main moving checks again", async () => {
+    const f = fixture();
+    let red = true;
+    const deps = depsOf(f, { checks: ["pnpm typecheck", "npm test"], mainCheck: () => (red ? tscFailed : { kind: "passed" }) });
+    const health = await Effect.runPromise(checkMainHealth(deps, f.card.projectId));
+    expect(health).toMatchObject({ state: "red", sha: f.base, check: "pnpm typecheck", exitCode: 2, errors: [error] });
+    // Only the static check ran on main (the tests are the merge's).
+    expect(f.checkRuns).toEqual(["main: pnpm typecheck"]);
+    expect(mainHealthOf(f.card.projectId)).toEqual(health);
+    // A card's run starting now is told, naming the error.
+    expect(startNotice(f.card.projectId, f.card.id, "review")).toContain("- src/a.ts:12 TS2322: Type 'string' is not assignable");
+    // Main where it was: nothing runs again.
+    await Effect.runPromise(checkMainHealth(deps, f.card.projectId));
+    expect(f.checkRuns).toHaveLength(1);
+    // The fix lands: main is checked again, and green.
+    red = false;
+    const fixed = commitFile(f.root, "src/a.ts", "export const a: number = 1;\n");
+    expect(await Effect.runPromise(checkMainHealth(deps, f.card.projectId))).toMatchObject({ state: "green", sha: fixed });
+    expect(f.checkRuns).toEqual(["main: pnpm typecheck", "main: pnpm typecheck"]);
+    expect(startNotice(f.card.projectId, f.card.id, "test")).toBeNull();
+  });
+
+  test("no static check configured, or the harness failing: main's health stays unknown", async () => {
+    const f = fixture();
+    const none = depsOf(f, { checks: ["npm test"] });
+    expect(await Effect.runPromise(checkMainHealth(none, f.card.projectId))).toBeNull();
+    expect(f.checkRuns).toEqual([]);
+    const g = fixture();
+    const harness = depsOf(g, {
+      checks: ["pnpm typecheck"],
+      mainCheck: () => ({ kind: "failed", exitCode: null, tail: "spawn sandbox-exec ENOENT", timedOut: false }),
+    });
+    expect(await Effect.runPromise(checkMainHealth(harness, g.card.projectId))).toBeNull();
+    expect(mainHealthOf(g.card.projectId)).toBeNull();
+  });
+
+  test("a queue pass checks main before its merges (board start), paused or not", async () => {
+    const f = fixture();
+    const deps = depsOf(f, { checks: ["pnpm typecheck"], mainCheck: () => tscFailed });
+    const queue = makeMergeQueue(
+      {
+        ...deps,
+        projects: Effect.succeed([f.card.projectId]),
+        cards: () => Effect.succeed([]),
+        lastMerge: () => Effect.succeed(null),
+        paused: () => Effect.succeed(true),
+        revertCard: () => Effect.succeed(null),
+        mergeRef: () => Effect.succeed(null),
+        openFixCard: () => Effect.succeed(null),
+        parkReverted: () => Effect.succeed(true),
+      },
+      Effect.runSync(Scope.make()),
+    );
+    await Effect.runPromise(queue.start);
+    for (let i = 0; i < 100 && queue.busy(); i += 1) await new Promise((r) => setTimeout(r, 20));
+    expect(mainHealthOf(f.card.projectId)).toMatchObject({ state: "red", errors: [error] });
+  });
+
+  test("the merge hold note and its activity line list main's errors (file:line and message)", async () => {
+    const f = fixture();
+    await approve(f);
+    const held: Array<{ why: string; errors: ReadonlyArray<CheckError> }> = [];
+    const deps = depsOf(f, {
+      checks: ["pnpm typecheck"],
+      check: () => tscFailed,
+      mainCheck: () => tscFailed,
+      held: (_id, why, _sha, errors) => Effect.sync(() => void held.push({ why, errors })),
+    });
+    const result = await run(deps, f.card.id);
+    const reason = mainRedHoldReason(f.base, "pnpm typecheck fails on main too", [error]);
+    expect(result).toEqual({ kind: "waiting", reason });
+    expect(reason).toContain("\n\n- src/a.ts:12 TS2322: Type 'string' is not assignable to type 'number'.");
+    expect(heldAtSha(reason)).toBe(f.base.slice(0, 12));
+    expect(held).toEqual([{ why: "pnpm typecheck fails on main too", errors: [error] }]);
+    expect(mainRedHoldLine(held[0]!.why, held[0]!.errors)).toBe(
+      "Merge held: main is red (pnpm typecheck fails on main too) → waits, no round spent\n- src/a.ts:12 TS2322: Type 'string' is not assignable to type 'number'.",
+    );
+  });
+
+  test("a failed check's note lists the parsed errors before the output's tail", () => {
+    expect(checkFailedNote("pnpm typecheck", tscFailed)).toBe(
+      `Merge check failed: pnpm typecheck (exit 2)\n\nErrors:\n- src/a.ts:12 TS2322: Type 'string' is not assignable to type 'number'.\n\n${TSC_TAIL}`,
+    );
+    expect(checkFailedNote("npm test", { kind: "failed", exitCode: 1, tail: "1 test failed", timedOut: false })).toBe(
+      "Merge check failed: npm test (exit 1)\n\n1 test failed",
+    );
   });
 });
 
