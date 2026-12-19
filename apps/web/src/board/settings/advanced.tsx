@@ -8,6 +8,7 @@ import {
   AUTO_PIPELINE_COPY,
   type BoardAgentSettings,
   type BoardPresets,
+  type BoardRunSetup,
   DEFAULT_AGENT_COPY,
   E2E_SCRIPTS_FOUND_COPY,
   FLAKY_REPEAT_DEFAULT,
@@ -56,6 +57,10 @@ import {
   WATCHDOG_MIN_MIN,
   type WatchdogLimits,
   WORKTREE_SETUP_COPY,
+  WORKTREE_FILES_COPY,
+  WORKTREE_FILES_HINT_COPY,
+  SERVICES_COPY,
+  SERVICES_HINT_COPY,
 } from "@aftermath/contracts";
 import { type FocusEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -457,6 +462,10 @@ type TestPatch = {
   readonly requireE2e?: boolean;
   readonly unitTestsStandIn?: boolean;
   readonly worktreeSetup?: string;
+  /** AFT-596: one gitignored path per line. */
+  readonly worktreeFiles?: string;
+  /** AFT-596: one service per line. */
+  readonly services?: string;
 };
 
 /** This project's test settings, saved field by field (`SetTestSettings` takes any subset). */
@@ -775,6 +784,82 @@ const AGENT_COPY = {
   loadFailed: "Could not load the agent settings.",
 } as const;
 
+const BOARD_RUN_COPY = {
+  title: "What board runs load",
+  hint: "Card runs (implement, fix, review, test) load this project's settings, CLAUDE.md and skills, and only the plugins ticked here (from the board's default account). From your own settings they keep the model, thinking and permission rules, not your plugins, hooks, skills, CLAUDE.md or env. Your chats keep your whole setup.",
+  notInstalled: "not installed on this account, so not loaded",
+  none: "No plugins installed.",
+  hooks: "has hooks",
+  inChats: "on in your chats",
+  userHooks: (events: ReadonlyArray<string>) => `Your own hooks (${events.join(", ")}) never run in board runs.`,
+  loadFailed: "Could not load the plugins.",
+} as const;
+
+/** AFT-612: which of the owner's installed plugins this project's board runs load (default none). */
+function BoardRunPluginsList({ projectId }: { projectId: string }) {
+  const [setup, setSetup] = useState<BoardRunSetup | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    void call((c) => c.GetBoardRunSetup({ projectId })).then((r) => {
+      if (!live) return;
+      if (r.ok) setSetup(r.value);
+      else setError(BOARD_RUN_COPY.loadFailed);
+    });
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
+  const toggle = async (key: string, on: boolean) => {
+    if (setup === null) return;
+    const keys = on ? [...setup.allowed, key] : setup.allowed.filter((k) => k !== key);
+    setSetup({ ...setup, allowed: keys });
+    const r = await call((c) => c.SetBoardRunPlugins({ projectId, keys }));
+    if (r.ok) {
+      setSetup(r.value);
+      setError(null);
+    } else {
+      setSetup(setup);
+      setError(actionErrorCopy(r.error));
+    }
+  };
+  return (
+    <div data-slot="setting-row" data-testid="board-run-plugins" className="flex flex-col gap-1.5 px-3.5 py-2.5">
+      <span className="text-ui-base text-text">{BOARD_RUN_COPY.title}</span>
+      <span className="text-ui-sm text-text-muted">{BOARD_RUN_COPY.hint}</span>
+      {setup !== null && setup.installed.length === 0 ? <span className="text-ui-sm text-text-muted">{BOARD_RUN_COPY.none}</span> : null}
+      {setup?.installed.map((p) => (
+        <label key={p.key} className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            data-testid={`board-run-plugin-${p.key}`}
+            className="size-4 shrink-0 accent-text"
+            checked={setup.allowed.includes(p.key)}
+            onChange={(e) => void toggle(p.key, e.target.checked)}
+          />
+          <span className="text-ui-sm text-text">{p.name}</span>
+          <span className="text-ui-sm text-text-muted">
+            {[p.key.slice(p.key.lastIndexOf("@") + 1), ...(p.hooks ? [BOARD_RUN_COPY.hooks] : []), ...(p.enabledForChats ? [BOARD_RUN_COPY.inChats] : [])].join(" · ")}
+          </span>
+        </label>
+      ))}
+      {setup?.notInstalled.map((key) => (
+        <label key={key} className="flex items-center gap-2" data-testid="board-run-plugin-missing">
+          <input type="checkbox" className="size-4 shrink-0 accent-text" checked onChange={() => void toggle(key, false)} />
+          <span className="text-ui-sm text-text">{key}</span>
+          <span className="text-ui-sm text-text-muted">{BOARD_RUN_COPY.notInstalled}</span>
+        </label>
+      ))}
+      {setup !== null && setup.userHookEvents.length > 0 ? (
+        <span data-testid="board-run-user-hooks" className="text-ui-sm text-text-muted">
+          {BOARD_RUN_COPY.userHooks(setup.userHookEvents)}
+        </span>
+      ) : null}
+      <FieldError error={error} />
+    </div>
+  );
+}
+
 const envInvalidName = (name: string): string => `"${name}" is not an environment variable name (letters, digits and _, not starting with a digit).`;
 
 /** C1 §4: the watchdog's limits, in the order shown. */
@@ -965,6 +1050,7 @@ function AgentsGroup({ projectId }: { projectId: string }) {
           <PresetField key={kind} kind={kind} presets={presets} commit={(text) => savePreset(kind, text)} onReset={() => void savePreset(kind, presets?.defaults[kind] ?? "")} />
         ))}
         <AllowedFoldersList projectId={projectId} />
+        <BoardRunPluginsList projectId={projectId} />
         <CommittedField
           label={AGENT_COPY.env}
           hint={AGENT_COPY.envHint}
@@ -1053,11 +1139,12 @@ function WorktreesGroup({ projectId }: { projectId: string }) {
     return refused;
   };
   const [updateFromMain, setUpdateFromMain] = useOptimistic(data.settings?.updateFromMain ?? UPDATE_FROM_MAIN_DEFAULT);
-  const saveSetup = async (worktreeSetup: string): Promise<string | null> => {
-    const refused = await tests.save({ worktreeSetup });
+  const saveTests = async (patch: TestPatch): Promise<string | null> => {
+    const refused = await tests.save(patch);
     if (refused === null) saved.flash();
     return refused;
   };
+  const saveSetup = (worktreeSetup: string): Promise<string | null> => saveTests({ worktreeSetup });
   const suggested = tests.settings?.suggestedWorktreeSetup ?? "";
   const off = data.settings === null;
   return (
@@ -1101,9 +1188,81 @@ function WorktreesGroup({ projectId }: { projectId: string }) {
           ) : undefined
         }
       />
+      {/* AFT-596: the gitignored files every card worktree gets, and the services checked before tests. */}
+      <EnvListField
+        id="test-settings-worktree-files"
+        label={WORKTREE_FILES_COPY}
+        hint={WORKTREE_FILES_HINT_COPY}
+        stored={tests.settings?.worktreeFiles ?? ""}
+        suggested={tests.settings?.suggestedWorktreeFiles ?? ""}
+        disabled={tests.settings === null}
+        commit={(worktreeFiles) => saveTests({ worktreeFiles })}
+      />
+      <EnvListField
+        id="test-settings-services"
+        label={SERVICES_COPY}
+        hint={SERVICES_HINT_COPY}
+        stored={tests.settings?.services ?? ""}
+        suggested={tests.settings?.suggestedServices ?? ""}
+        disabled={tests.settings === null}
+        commit={(services) => saveTests({ services })}
+      />
       <OrphanWorktreesList projectId={projectId} />
       <GroupError error={data.error ?? tests.error} />
     </Section>
+  );
+}
+
+/**
+ * AFT-596: a one-entry-per-line setting of the Worktrees group (worktree files, services), saved on
+ * blur or Cmd+Enter; "Use suggested" saves what the project's files suggest while it is empty.
+ */
+function EnvListField({
+  id,
+  label,
+  hint,
+  stored,
+  suggested,
+  disabled,
+  commit,
+}: {
+  readonly id: string;
+  readonly label: string;
+  readonly hint: string;
+  readonly stored: string;
+  readonly suggested: string;
+  readonly disabled: boolean;
+  readonly commit: (text: string) => Promise<string | null>;
+}) {
+  const field = useCommitted(stored, (text) => (text.trim() === stored.trim() ? Promise.resolve(null) : commit(text.trim())), { multiline: true });
+  return (
+    <BlockRow
+      label={label}
+      htmlFor={id}
+      hint={field.error === null ? hint : <FieldError error={field.error} />}
+      aside={
+        !disabled && stored.trim() === "" && suggested !== "" ? (
+          <button
+            type="button"
+            data-testid={`${id}-suggested`}
+            onClick={() => void commit(suggested)}
+            className="min-h-6 text-ui-sm text-text-muted hover:text-text"
+          >
+            {WORKTREES_COPY.useSuggested}
+          </button>
+        ) : null
+      }
+    >
+      <Textarea
+        id={id}
+        data-testid={id}
+        rows={3}
+        className="max-h-32 min-h-16 overflow-auto font-mono text-ui-sm md:text-ui-sm"
+        placeholder={suggested || undefined}
+        disabled={disabled}
+        {...field.props}
+      />
+    </BlockRow>
   );
 }
 

@@ -60,6 +60,8 @@ import {
   MAIN_BATCH_HOURS_MIN,
   BOARD_MAIN_BATCH_HOURS_KEY_PREFIX,
   BOARD_WORKTREE_SETUP_KEY_PREFIX,
+  BOARD_WORKTREE_FILES_KEY_PREFIX,
+  BOARD_SERVICES_KEY_PREFIX,
   BOARD_FLAKY_REPEAT_KEY_PREFIX,
   FLAKY_REPEAT_MAX,
   FLAKY_REPEAT_MIN,
@@ -91,6 +93,7 @@ import {
   safeProjectFolder,
   suiteUnsandboxedValue,
 } from "./e2e-config.js";
+import { suggestedServices, suggestedWorktreeFiles, worktreeEnvInvalid } from "./worktree-env.js";
 import { suggestedWorktreeSetup } from "./worktree-setup.js";
 import { queuePositions as mergeQueuePositions, parseMergeAuto, parseMergePaused } from "./merge-queue.js";
 
@@ -409,9 +412,17 @@ export interface BoardServiceShape {
     readonly unitTestsStandIn?: boolean;
     readonly testTurn?: TestTurnMode;
     readonly worktreeSetup?: string;
+    readonly worktreeFiles?: string;
+    readonly services?: string;
   }) => Effect.Effect<TestSettings, NotFound | CardInvalid>;
   /** Codex as a second agent: the project's default card agent and who reviews. */
   readonly boardAgents: (projectId: string) => Effect.Effect<BoardAgentSettings, NotFound>;
+  /**
+   * AFT-612: the Claude config dir the project's board runs read their plugins from: the board's
+   * default account's when it is a live Claude account with its own dir, else `null` (the default
+   * account's, `~/.claude`).
+   */
+  readonly boardRunConfigDir: (projectId: string) => Effect.Effect<string | null, NotFound>;
   /** Writes the fields given; an unregistered agent fails `NotFound("agent")`. */
   readonly setBoardAgents: (p: {
     readonly projectId: string;
@@ -583,6 +594,7 @@ export const boardServiceLayer = (
         testRunsRunning: (badge === "queued" && waiting === "test-run") || waiting === "whole-suite" ? engine.testRunsRunning() : null,
         ...(waiting === "whole-suite" ? { wholeSuiteRunning: engine.wholeSuiteRunning() } : {}),
         retryAt: badge === "queued" ? engine.retryAtOf(card.id) : null,
+        ...(badge === "queued" && waiting === "service" ? { serviceDown: engine.serviceDownOf(card.id) ?? "" } : {}),
         queuePosition: state.queuePosition,
         ...(badge === "queued" && live !== undefined && live.kind === "test" && live.phase === "queued"
           ? // Whole minutes: a board read does not change the card every millisecond.
@@ -1797,6 +1809,13 @@ export const boardServiceLayer = (
     const registeredAgents = (): ReadonlyArray<AgentId> => registry.list().map((a) => a.id);
     const boardAgents: BoardServiceShape["boardAgents"] = (projectId) =>
       requireProject(projectId).pipe(Effect.andThen(readBoardAgents(projectId, registeredAgents()).pipe(withDb)));
+    const boardRunConfigDir: BoardServiceShape["boardRunConfigDir"] = (projectId) =>
+      Effect.gen(function* () {
+        const { defaultAccountId } = yield* boardAgents(projectId);
+        if (defaultAccountId == null) return null;
+        const account = (yield* accounts.list()).find((a) => a.id === defaultAccountId);
+        return account !== undefined && account.kind === "claude" ? account.configDir : null;
+      });
     const setBoardAgents: BoardServiceShape["setBoardAgents"] = (p) =>
       Effect.gen(function* () {
         yield* requireProject(p.projectId);
@@ -1835,6 +1854,8 @@ export const boardServiceLayer = (
           ...(suiteScript === null ? {} : { suiteScript }),
           scripts,
           suggestedWorktreeSetup: yield* suggestedWorktreeSetup(root),
+          suggestedWorktreeFiles: yield* suggestedWorktreeFiles(root),
+          suggestedServices: yield* suggestedServices(root),
         };
       });
 
@@ -1848,11 +1869,15 @@ export const boardServiceLayer = (
           [BOARD_APP_URL_KEY_PREFIX, p.appUrl],
           [BOARD_TEST_TURN_KEY_PREFIX, p.testTurn],
           [BOARD_WORKTREE_SETUP_KEY_PREFIX, p.worktreeSetup],
+          [BOARD_WORKTREE_FILES_KEY_PREFIX, p.worktreeFiles],
+          [BOARD_SERVICES_KEY_PREFIX, p.services],
         ];
         const invalid = Effect.fail(new CardInvalid({ reason: "test-settings" }));
         for (const [, value] of fields) {
           if (value !== undefined && value.trim().length > TEST_SETTING_MAX) return yield* invalid;
         }
+        // AFT-596: every declared path inside the project, every service line readable.
+        if (worktreeEnvInvalid({ worktreeFiles: p.worktreeFiles, services: p.services }) !== null) return yield* invalid;
         // Review M8: checked together with what is stored. Both app fields or neither, an http(s)
         // URL, and a project folder inside the worktree.
         const stored = yield* readTestSettings(p.projectId).pipe(withDb);
@@ -1999,6 +2024,7 @@ export const boardServiceLayer = (
       testSettings,
       setTestSettings,
       boardAgents,
+      boardRunConfigDir,
       setBoardAgents,
       stats: () => ({ watchers, snapshot: snapshotTiming.timing() }),
     });

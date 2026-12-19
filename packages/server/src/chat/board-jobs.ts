@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, openSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type { BackgroundJob, TurnToolResult, TurnToolServer } from "@aftermath/contracts";
 import { Effect } from "effect";
@@ -51,7 +51,56 @@ export interface BoardJobsDeps {
   readonly ended?: (threadId: string, text: string) => Effect.Effect<void>;
   readonly log: (line: string) => Effect.Effect<void>;
   readonly now?: () => number;
+  /** AFT-602: whether a pid still exists (tests stub it); default `process.kill(pid, 0)`. */
+  readonly alive?: (pid: number) => boolean;
+  /** AFT-602: how often running jobs are checked for a process that vanished; default `JOB_LIVENESS_MS`. */
+  readonly livenessMs?: number;
 }
+
+/** AFT-602: running jobs are checked this often for a process that is gone with no exit seen. */
+export const JOB_LIVENESS_MS = 60_000;
+/** AFT-602: the ids of the jobs the last server stopped as it closed (written as it quits, read at boot). */
+export const JOBS_CLOSED_FILE = "jobs-closed";
+
+/** AFT-602: why a job died, in words (the job's `reason`, after "died: "). */
+export const DIED_REASONS = {
+  appQuit: "the app quit or restarted while it ran, and its jobs end with it",
+  sweptAtBoot: "it was still running when the app started again, which can no longer follow it, so it was stopped",
+  vanishedWhileAway:
+    "its process was gone when the app started again: the app stopped without closing (a crash or a force quit), or the Mac restarted",
+  vanished: "its process vanished without an exit status (killed from outside the app, or lost across a sleep)",
+  spawnError: "it could not be started",
+} as const;
+
+/** Why a job that ended on `signal` (no exit code) died. */
+export const signalReason = (signal: string | null): string =>
+  signal === "SIGKILL"
+    ? "it was killed (SIGKILL: out of memory, or killed from outside the app)"
+    : signal === "SIGTERM" || signal === "SIGHUP" || signal === "SIGINT"
+      ? `it was terminated (${signal}) from outside the app`
+      : `it ended on ${signal ?? "a signal"}`;
+
+const defaultAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    // EPERM: it exists, but is not ours to signal.
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+const readClosed = (dataDir: string): ReadonlySet<string> => {
+  const file = join(dataDir, JOBS_CLOSED_FILE);
+  try {
+    const ids = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    return new Set(Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  } finally {
+    rmSync(file, { force: true });
+  }
+};
 
 export interface BoardJobs {
   /** Opens the pid record (sweeping a previous server's leftovers) and cuts board jobs it left. */
@@ -105,42 +154,97 @@ const killGroup = (pid: number, signal: NodeJS.Signals): boolean => {
 export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
   const now = deps.now ?? Date.now;
   /** `silent`: stopped with its thread (closed chat, done card): nothing is posted to it. */
-  const running = new Map<string, { readonly child: ChildProcess; readonly threadId: string; stopping: boolean; silent: boolean }>();
+  const running = new Map<
+    string,
+    {
+      readonly child: ChildProcess;
+      readonly threadId: string;
+      readonly command: string;
+      readonly startedAt: number;
+      readonly logFile: string;
+      stopping: boolean;
+      silent: boolean;
+    }
+  >();
   let record: PidRecordStore | undefined;
+  let closing = false;
+
+  const alive = deps.alive ?? defaultAlive;
+
+  /** The job's log tail as the chat shows it; an empty or missing log says so (AFT-602). */
+  const logPart = (logFile: string | null) =>
+    Effect.gen(function* () {
+      if (logFile === null) return "";
+      const tail = yield* Effect.promise(() => readLogTail(logFile));
+      return `${tail === "" ? "\nIts log is empty." : `\n\n\`\`\`\n${tail}\n\`\`\``}\nLog: ${logFile}`;
+    });
 
   const open: BoardJobs["open"] = Effect.gen(function* () {
+    // AFT-602: why each job the last server ran is no longer running, known before the sweep.
+    const closed = readClosed(deps.dataDir);
+    const left = (yield* deps.withDb(Jobs.running())).filter((r) => r.kind === "board");
+    const wasAlive = new Map(left.map((r) => [r.id, r.pid !== null && alive(r.pid)] as const));
     const opened = yield* Effect.promise(() =>
       openPidRecord(deps.dataDir, (line) => console.error(`[server] ${line}`), JOB_PIDS_FILE, { termGraceMs: JOB_KILL_GRACE_MS }),
     );
     record = opened.store;
-    // What the last server ran died with it (or was just swept).
-    const left = (yield* deps.withDb(Jobs.running())).filter((r) => r.kind === "board");
     for (const row of left) {
-      yield* deps.withDb(Jobs.end(row.id, { state: "cut", at: new Date(now()).toISOString(), reason: "the app quit" }));
-      yield* deps.chatLine(row.thread_id, `Background job '${row.command}' was cut when the app quit.`);
+      const reason = wasAlive.get(row.id) === true ? DIED_REASONS.sweptAtBoot : closed.has(row.id) ? DIED_REASONS.appQuit : DIED_REASONS.vanishedWhileAway;
+      const ended = yield* deps.withDb(Jobs.end(row.id, { state: "died", at: new Date(now()).toISOString(), reason }));
+      if (!ended) continue;
+      const line = `Background job '${row.command}' died: ${reason}. It was started at ${row.started_at}.${yield* logPart(row.output_file)}`;
+      yield* deps.chatLine(row.thread_id, line);
+      if (deps.ended !== undefined) yield* deps.ended(row.thread_id, line);
     }
   }).pipe(Effect.catchCause(() => deps.log("board jobs not recovered at boot")));
 
-  const finished = (id: string, threadId: string, command: string, startedAt: number, logFile: string, code: number | null, signal: string | null) =>
+  /** `died`: the reason it ended with no exit code (a signal, a spawn error, a vanished process). */
+  const finished = (
+    id: string,
+    threadId: string,
+    command: string,
+    startedAt: number,
+    logFile: string,
+    code: number | null,
+    signal: string | null,
+    died?: string,
+  ) =>
     Effect.gen(function* () {
+      // The app is quitting: the row stays running, and the next boot tells it as died with the quit.
+      if (closing) return;
       const entry = running.get(id);
+      // Told once: an `error` and an `exit` (or the liveness check and a late `exit`) both end it.
+      if (entry === undefined) return;
       running.delete(id);
-      const stopped = entry?.stopping === true;
-      if (entry?.silent === true) {
+      const stopped = entry.stopping;
+      if (entry.silent) {
         yield* deps.withDb(Jobs.end(id, { state: "stopped", at: new Date(now()).toISOString(), exitCode: code }));
         yield* deps.jobs.untrack(threadId, id);
         return;
       }
-      const state = stopped ? "stopped" : code === 0 ? "done" : "failed";
-      yield* deps.withDb(Jobs.end(id, { state, at: new Date(now()).toISOString(), exitCode: code }));
+      const diedOf = stopped ? null : (died ?? (code === null ? signalReason(signal) : null));
+      const state = stopped ? "stopped" : diedOf !== null ? "died" : code === 0 ? "done" : "failed";
+      yield* deps.withDb(Jobs.end(id, { state, at: new Date(now()).toISOString(), exitCode: code, reason: diedOf }));
       yield* deps.jobs.untrack(threadId, id);
       const ran = formatDuration(now() - startedAt);
-      const how = stopped ? "was stopped" : code === null ? `ended on ${signal ?? "a signal"}` : `finished with exit code ${code}`;
-      const tail = yield* Effect.promise(() => readLogTail(logFile));
-      const line = `Background job '${command}' ${how} after ${ran}.${tail === "" ? "" : `\n\n\`\`\`\n${tail}\n\`\`\``}\nLog: ${logFile}`;
+      const how = stopped ? `was stopped after ${ran}` : diedOf !== null ? `died after ${ran}: ${diedOf}` : `finished with exit code ${code} after ${ran}`;
+      const line = `Background job '${command}' ${how}.${yield* logPart(logFile)}`;
       yield* deps.chatLine(threadId, line);
       if (!stopped && deps.ended !== undefined) yield* deps.ended(threadId, line);
     }).pipe(Effect.catchCause(() => deps.log(`board job ${id} end not recorded`)));
+
+  // AFT-602: a job whose process is gone with no exit seen (it should not happen; a sleep or an
+  // outside kill of the reaper might) is ended as died instead of running forever.
+  const livenessTimer = setInterval(() => {
+    for (const [id, entry] of running) {
+      const pid = entry.child.pid;
+      if (pid === undefined || entry.stopping || alive(pid)) continue;
+      if (entry.child.exitCode !== null || entry.child.signalCode !== null) continue;
+      record?.remove(pid);
+      Effect.runFork(finished(id, entry.threadId, entry.command, entry.startedAt, entry.logFile, null, null, DIED_REASONS.vanished));
+    }
+  }, deps.livenessMs ?? JOB_LIVENESS_MS);
+  livenessTimer.unref();
 
   const start: BoardJobs["start"] = ({ threadId, command, cwd, sandbox, env, logDir }) =>
     Effect.gen(function* () {
@@ -160,13 +264,13 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
       }
       const pid = child.pid ?? null;
       if (pid !== null) void record?.add(pid);
-      running.set(id, { child, threadId, stopping: false, silent: false });
+      running.set(id, { child, threadId, command: named, startedAt: startedAtMs, logFile, stopping: false, silent: false });
       yield* deps.withDb(Jobs.insert({ id, threadId, kind: "board", toolCallId: null, command: named, cwd, outputFile: logFile, pid, startedAt }));
       const job: BackgroundJob = { id, kind: "board", command: named, startedAt, state: "running" };
       yield* deps.jobs.track(threadId, job);
-      child.once("error", () => {
+      child.once("error", (error) => {
         if (pid !== null) record?.remove(pid);
-        Effect.runFork(finished(id, threadId, named, startedAtMs, logFile, null, "a spawn error"));
+        Effect.runFork(finished(id, threadId, named, startedAtMs, logFile, null, null, `${DIED_REASONS.spawnError} (${error.message})`));
       });
       child.once("exit", (code, signal) => {
         if (pid !== null) record?.remove(pid);
@@ -251,6 +355,17 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
     stopThread,
     toolServer,
     closeAll: () => {
+      closing = true;
+      clearInterval(livenessTimer);
+      // AFT-602: the next boot tells these jobs' chats they died with the app's quit.
+      const ids = [...running.entries()].filter(([, e]) => !e.silent).map(([id]) => id);
+      if (ids.length > 0) {
+        try {
+          writeFileSync(join(deps.dataDir, JOBS_CLOSED_FILE), JSON.stringify(ids), { mode: 0o600 });
+        } catch {
+          // Unwritten: the next boot says the process was gone, without naming the quit.
+        }
+      }
       for (const entry of running.values()) {
         if (entry.child.pid !== undefined) killGroup(entry.child.pid, "SIGTERM");
       }

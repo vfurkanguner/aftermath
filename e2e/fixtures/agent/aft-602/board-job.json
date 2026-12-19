@@ -1,0 +1,1 @@
+{ "steps": [{ "type": "turnTool", "server": "aftermath-jobs", "tool": "board_run_job", "input": { "command": "sleep 120" } }, { "type": "text", "text": "The job runs on its own.", "chunkSize": 8 }] }

@@ -10,6 +10,8 @@ import {
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
   BOARD_WORKTREE_SETUP_KEY_PREFIX,
+  BOARD_WORKTREE_FILES_KEY_PREFIX,
+  BOARD_SERVICES_KEY_PREFIX,
   BOARD_QUARANTINE_RELEASE_KEY_PREFIX,
   BOARD_FLAKY_REPEAT_KEY_PREFIX,
   FLAKY_REPEAT_DEFAULT,
@@ -387,6 +389,10 @@ export interface TestSettingValues {
   readonly unitTestsStandIn: boolean;
   /** AFT-564: the command run in a card's new worktree before its agent starts (empty: none). */
   readonly worktreeSetup: string;
+  /** AFT-596: the gitignored paths copied into each card worktree, one per line (empty: none). */
+  readonly worktreeFiles: string;
+  /** AFT-596: the services checked before tests, one per line (empty: none). */
+  readonly services: string;
 }
 
 /** A stored test-turn mode; the default when unset or unknown. */
@@ -491,6 +497,8 @@ export const readTestSettings = (projectId: string) =>
       scriptAsked: parseSuiteUnsandboxed(yield* text(BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX)),
       unitTestsStandIn: parseSuiteUnsandboxed(yield* text(BOARD_UNIT_TESTS_STAND_IN_KEY_PREFIX)),
       worktreeSetup: yield* text(BOARD_WORKTREE_SETUP_KEY_PREFIX),
+      worktreeFiles: yield* text(BOARD_WORKTREE_FILES_KEY_PREFIX),
+      services: yield* text(BOARD_SERVICES_KEY_PREFIX),
     } satisfies TestSettingValues;
   });
 
