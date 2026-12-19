@@ -8,12 +8,12 @@ import {
   acceptanceTypeRefusal,
   acceptanceWait,
   approvedAcceptance,
-  joinSections,
   parseAcceptanceInput,
   parseStoredAcceptance,
   reviewAcceptanceSection,
   runAcceptanceSection,
 } from "./card-fields.js";
+import { joinSections } from "./hand-in-checks.js";
 import { completedRunPlace } from "./owner-decision.js";
 
 /*

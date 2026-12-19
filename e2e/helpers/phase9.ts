@@ -10,6 +10,7 @@ import { gitScratch, streamValues } from "./board";
 import { HOME_GITCONFIG, launchApp, makeTempRoot, removeTempRoot, type Launched } from "./launch";
 import { rawRpc, rpcSession, type RpcDetailedExit } from "./observe";
 import { median, percentile, rendererCounters, type RendererCounters } from "./perf";
+import { outsideScratchRoot } from "./outside-scratch";
 import { createReporter, mergePerf, perfOk, type PerfMetric } from "./report";
 import { addDaysTo, localTimeIso, seedUsageTurns, type SeedTurn } from "./usage";
 import { mulberry32, USAGE_HISTORY, USAGE_SERVER_QUERY_MAX_MS } from "./usage-perf";
@@ -38,11 +39,12 @@ export const P9_FIXTURES_DIR = resolve(here, "../fixtures/agent/phase-9");
 export const FAKE_CLAUDE_AUTH = resolve(here, "../fixtures/bin/fake-claude-auth.sh");
 export const FAKE_STATUS_FILE = ".fake-status";
 /**
- * The "outside" dir of the real-seatbelt tests: below `e2e/test-results` (git-ignored), so outside
- * BOTH temp roots (`os.tmpdir()` and `/private/tmp`, which the sandbox lets Bash write, R6), outside
- * the scratch home's caches and never under the owner's home.
+ * The "outside" dir of the real-seatbelt tests: below `e2e/test-results` (git-ignored), or
+ * `/Users/Shared/aftermath-e2e` when the checkout itself is under the home or a temp root (a card's
+ * worktree), so outside BOTH temp roots (`os.tmpdir()` and `/private/tmp`, which the sandbox lets
+ * Bash write, R6), outside the scratch home's caches and never under the owner's home.
  */
-export const OUTSIDE_ROOT = resolve(here, "../test-results/phase-9-outside");
+export const OUTSIDE_ROOT = outsideScratchRoot("phase-9-outside");
 
 // ---------------------------------------------------------------- names (mirror the contracts)
 

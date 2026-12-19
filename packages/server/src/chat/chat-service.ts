@@ -77,7 +77,10 @@ import * as AllowedPaths from "../db/allowed-paths.js";
 import { lastTurnOf } from "../db/events.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
-import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs, RUN_JOB_GUIDANCE } from "./board-jobs.js";
+import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.js";
+import { makeCreatorNotices } from "./creator-notice.js";
+import { turnPromptAndInput } from "./turn-prompt.js";
+import { boardRunTurnContext } from "../kanban/board-plugins.js";
 import { suiteSandboxFor } from "../kanban/test-run.js";
 import { suggestionToStore } from "./suggestions.js";
 import * as Cards from "../db/cards.js";
@@ -121,7 +124,7 @@ import { revokeComputerChat } from "../computer/grants.js";
 import { copySessionToCwd, copySessionTranscript } from "./session-move.js";
 import { LOCAL_QUEUE_CALLER, makeMessageQueue, type QueueCaller } from "./message-queue.js";
 import {
-  UNPROMPTED_LOST_NOTICE,
+  unpromptedLostNotice,
   UNPROMPTED_ORIGIN,
   UNPROMPTED_TURN_NOTICE,
   holdsForBackground,
@@ -164,6 +167,12 @@ export const credentialHoldApplies = (turn: {
   projectEnvFor(turn.projectEnv, undefined)[PROJECT_BYOK_ENV] === undefined;
 
 /** After an interrupt, how long the adapter gets to end its stream before it is cut. */
+/** AFT-602: a turn's one-off notes (cut jobs, card notices), joined; null when none. */
+const joinNotes = (...notes: ReadonlyArray<string | null>): string | null => {
+  const some = notes.filter((n): n is string => n !== null && n !== "");
+  return some.length === 0 ? null : some.join("\n\n");
+};
+
 const INTERRUPT_GRACE_MS = 8_000;
 const NO_RESULT_MESSAGE = "The agent stopped without a result.";
 const INTERNAL_FAILURE_MESSAGE = "The turn stopped because of an internal error.";
@@ -705,6 +714,13 @@ export interface ChatServiceShape {
   /** AFT-571: stops every board job of the thread, silently (its card is done). */
   readonly stopThreadJobs: (threadId: string) => Effect.Effect<void>;
   /**
+   * Internal (AFT-602): a one-line notice about a card (it needs the owner, is held, merged, or its
+   * goal is done) for the chat that created it: posted in that chat, and its agent woken as a
+   * finished `board_run_job` wakes it (a short turn when the chat is idle and not a card's own,
+   * else a note on its next turn). Nothing when the card has no creating chat (left).
+   */
+  readonly creatorNotice: (cardId: string, text: string) => Effect.Effect<void>;
+  /**
    * Internal (MCP servers, Settings per project): the project's enabled Aftermath-managed servers
    * an owner chat's turn gets (`TurnContext.projectMcpServers`, asked on each attempt), and where
    * the CLI's status of its servers goes (Settings shows it). Set once by the server; none before.
@@ -968,31 +984,6 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           }
         })
         .join("");
-    /** The turn's system-prompt append and disallowed tools as `TurnContext` fields (none: no field). */
-    const turnPromptFor = (turn: Parameters<TurnPromptProvider>[0]) =>
-      Effect.gen(function* () {
-        const appends: string[] = [];
-        const disallowed: string[] = [];
-        let timeLimitMs: number | undefined;
-        // AFT-571: long work goes to board_run_job; the cut background jobs of an earlier session, told once.
-        appends.push(RUN_JOB_GUIDANCE);
-        const cutNote = yield* jobs.turnNote(turn.threadId);
-        if (cutNote !== null) appends.push(cutNote);
-        for (const provider of turnPromptProviders) {
-          const got = yield* Effect.suspend(() => provider(turn)).pipe(
-            Effect.catchCause(() => log(`turn ${turn.turnId} turn prompt provider failed`).pipe(Effect.as({} as TurnPromptOptions))),
-          );
-          if (got.systemPromptAppend !== undefined && got.systemPromptAppend !== "") appends.push(got.systemPromptAppend);
-          if (got.disallowedTools !== undefined) disallowed.push(...got.disallowedTools);
-          // The shortest limit wins (one provider sets it today: the board's watchdog).
-          if (got.timeLimitMs !== undefined && got.timeLimitMs > 0) timeLimitMs = Math.min(timeLimitMs ?? Infinity, got.timeLimitMs);
-        }
-        return {
-          ...(appends.length === 0 ? {} : { systemPromptAppend: appends.join("\n\n") }),
-          ...(disallowed.length === 0 ? {} : { disallowedTools: disallowed }),
-          ...(timeLimitMs === undefined ? {} : { timeLimitMs }),
-        } satisfies TurnPromptOptions;
-      });
     // Unbounded: the engine must see every start and end, in order. Ends with the server.
     const activityHub = yield* PubSub.unbounded<ThreadActivity>();
     yield* Effect.addFinalizer(() => PubSub.shutdown(activityHub));
@@ -1593,7 +1584,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // Remote final wave I4: the only MCP servers a non-owner's turn may call a tool of.
             ownMcpServers = [...Object.keys(turn.turnMcpServers ?? {}), ...(turnTools.turnToolServers ?? []).map((s) => s.name)];
             // Kanban agent pipeline: the card column's preset (and a review's disallowed tools).
-            const { timeLimitMs, ...turnPrompt } = yield* turnPromptFor({ threadId, turnId, projectId: thread.projectId });
+            // AFT-603: the cut-jobs note rides on the input, never in the prompt (`turnPromptAndInput`).
+            const prepared = yield* turnPromptAndInput({
+              turn: { threadId, turnId, projectId: thread.projectId },
+              unprompted: turn.unprompted,
+              input,
+              providers: turnPromptProviders,
+              // AFT-602: card notices that came while this chat was busy ride with the jobs note, told once.
+              jobs: { turnNote: (id) => Effect.map(jobs.turnNote(id), (note) => joinNotes(note, creatorNotices.takeNote(id))) },
+              log,
+            });
+            const { timeLimitMs, ...turnPrompt } = prepared.prompt;
+            const turnInput = prepared.input;
             // MCP servers (Settings): the project's managed servers, on the owner's own chats only
             // (never a card's, a scheduled chat's or a remote non-owner's turn).
             const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat;
@@ -1602,6 +1604,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // (its owner pays for them). An account added in Settings › Accounts keeps its own login.
             const agentCredentialEnv =
               agentCredentialEnvOf === null || ready.account.configDir !== null ? {} : yield* agentCredentialEnvOf;
+            // AFT-612: a card's run loads the project's setup and the plugins it allowed, never the
+            // rest of the owner's user config (read on the turn's account, afresh each attempt).
+            const boardRun = yield* boardRunTurnContext(cardThread, thread.projectId, ready.account.configDir).pipe(withDb);
             const ctx: TurnContext = {
               threadId,
               turnId,
@@ -1611,7 +1616,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...(thread.permissionMode === "plan" ? { planMode: true } : {}),
               resumeSessionId,
               usageBaseline,
-              input,
+              input: turnInput,
               approve: (ask) =>
                 calls.stored(ask.toolCallId).pipe(
                   Effect.raceFirst(Deferred.await(turn.interruptRequested)),
@@ -1646,6 +1651,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...(holdsForBackground(turn.origin) ? { holdForBackground: true } : {}),
               // C1 §8: a card turn that fails or is cut takes its whole process tree with it.
               ...(cardTurn ? { cardTurn: true } : {}),
+              ...boardRun,
               // AFT-530: a suggested next message, for a chat the owner types in (never a board run's).
               // Never on a remote non-owner's turn: what the agent suggests is for the owner (review finding).
               ...(!cardTurn && !nonOwnerTurn && turn.origin !== "board" && settings.get().chat.suggestNext ? { suggestNext: true } : {}),
@@ -1862,7 +1868,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         Effect.tap(() =>
           shuttingDown || !turn.unprompted || agentSpoke
             ? Effect.void
-            : hub.append(threadId, turnId, { type: "notice", text: UNPROMPTED_LOST_NOTICE }),
+            : hub.append(threadId, turnId, { type: "notice", text: unpromptedLostNotice(registry.get(thread.agent), threadId) }),
         ),
         Effect.flatMap(writeTerminal),
         // Before `turn-ended`: the engine must see the account's new status when it promotes.
@@ -2117,6 +2123,26 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         yield* sendMessage(threadId, `${JOB_REPORT_PREFIX}\n\n${text}`, [], "owner");
         yield* log(`thread ${threadId} job report turn started`);
       }).pipe(Effect.catchCause(() => log(`thread ${threadId} job report turn not started`)));
+    // AFT-602: a card's notice for the chat that created it.
+    const creatorNotices = makeCreatorNotices({
+      creatorOf: (cardId) =>
+        Effect.gen(function* () {
+          const card = yield* Cards.get(cardId).pipe(withDb);
+          const threadId = Option.isSome(card) ? card.value.createdByThreadId : null;
+          if (threadId === null) return null;
+          return Option.isSome(yield* Threads.get(threadId).pipe(withDb)) ? threadId : null;
+        }),
+      post: (threadId, line) =>
+        Effect.gen(function* () {
+          const last = yield* lastTurnOf(threadId).pipe(withDb);
+          yield* hub.append(threadId, last?.turnId ?? randomUUID(), { type: "notice", text: line });
+        }),
+      idle: (threadId) => !turns.has(threadId) && !held.has(threadId) && !moveHeld.has(threadId) && hub.status(threadId) === "idle",
+      isCardThread: (threadId) => Threads.isCardThread(threadId).pipe(withDb),
+      wake: (threadId, message) => sendMessage(threadId, message, [], "owner"),
+      log,
+    });
+    const creatorNotice = creatorNotices.notice;
     const stopSubagent = background.stopSubagent;
 
     /** Ends a hold (a delete or an account move): work the agent started meanwhile may run now. */
@@ -2678,6 +2704,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       boardJobs,
       stopBackgroundJob: (threadId, jobId) => boardJobs.stop(threadId, jobId),
       stopThreadJobs: (threadId) => boardJobs.stopThread(threadId).pipe(Effect.asVoid),
+      creatorNotice,
       setJobCutNotice: (notice) => {
         jobCutNotice = notice;
       },

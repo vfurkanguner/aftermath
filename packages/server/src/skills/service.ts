@@ -447,6 +447,67 @@ export const createSkill = async (skillsDir: string, name: string, description: 
   return path;
 };
 
+/**
+ * AFT-612: the install folders of the plugins `keys` names, in the config's installed plugins
+ * (a key not installed there is left out). A board run loads exactly these.
+ */
+export const installedPluginDirs = async (configDir: string, keys: ReadonlyArray<string>): Promise<string[]> => {
+  if (keys.length === 0) return [];
+  const wanted = new Set(keys);
+  return (await installedPlugins(configDir)).filter((p) => wanted.has(p.key)).map((p) => p.installPath);
+};
+
+/** AFT-612: the keys of the owner's user settings a board run keeps (model choice, permission rules). */
+export const BOARD_RUN_KEPT_SETTINGS = ["model", "modelSettings", "alwaysThinkingEnabled", "effortLevel", "attribution", "includeCoAuthoredBy"] as const;
+const BOARD_RUN_KEPT_PERMISSIONS = ["allow", "deny", "ask", "additionalDirectories"] as const;
+
+/**
+ * AFT-612: what a board run keeps of the owner's user `settings.json` (it does not load the user
+ * source): the model and its settings, thinking and effort, attribution, and the permission
+ * rules. Never `enabledPlugins`, `hooks`, marketplaces, `env` (a board run's env is an allowlist,
+ * C0 §2), `sandbox` or a status line. `{}` when the file is absent or not an object.
+ */
+export const boardRunUserSettings = async (configDir: string): Promise<Record<string, unknown>> => {
+  const settings = await readSettings(configDir);
+  if (settings === null) return {};
+  const out: Record<string, unknown> = {};
+  for (const key of BOARD_RUN_KEPT_SETTINGS) if (settings[key] !== undefined) out[key] = settings[key];
+  const perms = settings["permissions"];
+  if (isRecord(perms)) {
+    const kept: Record<string, unknown> = {};
+    for (const key of BOARD_RUN_KEPT_PERMISSIONS) if (Array.isArray(perms[key])) kept[key] = perms[key];
+    if (Object.keys(kept).length > 0) out["permissions"] = kept;
+  }
+  return out;
+};
+
+/**
+ * AFT-612: what Settings shows of board runs' setup: each installed plugin (whether it brings
+ * hooks, whether owner chats have it on), and the hook events of the owner's user settings.
+ */
+export const boardRunCatalog = async (
+  configDir: string,
+): Promise<{
+  installed: Array<{ key: string; name: string; hooks: boolean; enabledForChats: boolean }>;
+  userHookEvents: string[];
+}> => {
+  const settings = await readSettings(configDir);
+  const on = enabledPlugins(settings);
+  const installed: Array<{ key: string; name: string; hooks: boolean; enabledForChats: boolean }> = [];
+  for (const p of await installedPlugins(configDir)) {
+    const manifest = await readJson(join(p.installPath, ".claude-plugin", "plugin.json"));
+    const m = isRecord(manifest) ? manifest : {};
+    installed.push({
+      key: p.key,
+      name: str(m["name"]) || p.name,
+      hooks: m["hooks"] !== undefined || (await exists(join(p.installPath, "hooks", "hooks.json"))),
+      enabledForChats: on[p.key] === true,
+    });
+  }
+  const hooks = settings?.["hooks"];
+  return { installed, userHookEvents: isRecord(hooks) ? Object.keys(hooks).sort() : [] };
+};
+
 /** Whether `key` is an installed plugin. */
 export const isInstalledPlugin = async (configDir: string, key: string): Promise<boolean> =>
   (await installedPlugins(configDir)).some((p) => p.key === key);

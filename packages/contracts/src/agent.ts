@@ -258,6 +258,20 @@ export interface TurnContext {
    */
   readonly cardTurn?: boolean;
   /**
+   * AFT-612: a board run's own setup (a card's implement, fix, review or test turn). Present: the
+   * agent loads the project's settings, CLAUDE.md and skills and these plugin folders only (the
+   * project's `boardPlugins` allowlist, resolved to absolute install paths; empty: none), never
+   * the plugins, hooks, skills or CLAUDE.md of the owner's user config. Absent: an owner chat, with
+   * the full setup.
+   */
+  readonly boardRunPlugins?: ReadonlyArray<string>;
+  /**
+   * AFT-612: with `boardRunPlugins`, what the board run keeps of the owner's user settings (the
+   * model and its settings, thinking, effort, attribution, permission rules), given to the agent
+   * as flag-level settings since the user source is not loaded. Non-secret: never `env`.
+   */
+  readonly boardRunSettings?: Readonly<Record<string, unknown>>;
+  /**
    * Scheduled tasks: the most agent turns (model round-trips) this turn may take; an unattended
    * scheduled chat's task setting. Absent: no cap.
    */
@@ -427,6 +441,16 @@ export interface AgentAdapter {
   readonly onBackground?: (listener: AgentBackgroundListener) => void;
   /** True when the agent of `threadId` has work of its own waiting for an unprompted turn. */
   readonly pendingTurn?: (threadId: string) => boolean;
+  /**
+   * AFT-603: true while the open session of `threadId` still runs background work (subagents,
+   * background shells): closing it would cut that work.
+   */
+  readonly backgroundRunning?: (threadId: string) => boolean;
+  /**
+   * AFT-603: drops the work waiting for an unprompted turn of `threadId` (the rest of that answer
+   * included) without ending the session or its running background work.
+   */
+  readonly dropPendingTurn?: (threadId: string) => void;
   /**
    * Stops one background subagent of `threadId` (its `SubagentSignal.taskId`); its end signal
    * follows. A no-op when the thread's agent has no such task running.
