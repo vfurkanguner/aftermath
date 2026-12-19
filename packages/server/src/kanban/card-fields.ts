@@ -400,7 +400,39 @@ export const acceptanceWait = (p: {
 }): string | null =>
   p.gate && takesAcceptance(p.type, p.kind) && p.acceptance?.approvedAt == null ? acceptanceGateQuestion(p.acceptance) : null;
 
-const ACCEPTANCE_HOW = `Write them as tests in this change (e2e, property or differential where they fit; a unit test only where nothing closer to the user can check it), each short enough to read at a glance and checking one thing the owner would check. Record them with ${ACCEPTANCE_TOOL_NAME} before you change product code.`;
+/**
+ * Whether the owner's OK on the tests also resumes the card's agent: only when the gate is on and
+ * the card waits in In progress for the owner (`needs-decision`), so the wait is the gate's. With
+ * the gate off, a `needs-decision` card waits on the agent's own question (or an empty diff): the
+ * OK is recorded, and the owner's answer starts the next run.
+ */
+export const approveResumes = (p: { readonly gate: boolean; readonly column: string; readonly attention: string | null }): boolean =>
+  p.gate && p.column === "in_progress" && p.attention === "needs-decision";
+
+/** The columns past the code change: an agent's move into one waits for the owner's OK when the gate is on. */
+const PAST_GATE_COLUMNS: ReadonlySet<string> = new Set(["review", "test", "merge", "done"]);
+export const acceptanceMoveRefusedCopy = (wait: string): string =>
+  `The owner's acceptance gate is on: this card cannot leave In progress before the owner approves its acceptance tests. ${wait} End your turn; the owner's OK starts your next run.`;
+
+/**
+ * An agent's move refused by the owner's acceptance gate (into Review, Test, Merge or Done while
+ * `acceptanceWait` holds), or null. The owner's own moves, and a move for the owner, pass.
+ */
+export const acceptanceMoveRefusal = (p: {
+  readonly byAgent: boolean;
+  readonly from: string;
+  readonly toColumn: string;
+  readonly type: CardType | null;
+  readonly kind: CardKind | null;
+  readonly gate: boolean;
+  readonly acceptance: AcceptanceTests | null;
+}): string | null => {
+  if (!p.byAgent || p.toColumn === p.from || !PAST_GATE_COLUMNS.has(p.toColumn)) return null;
+  const wait = acceptanceWait(p);
+  return wait === null ? null : acceptanceMoveRefusedCopy(wait);
+};
+
+const ACCEPTANCE_HOW =`Write them as tests in this change (e2e, property or differential where they fit; a unit test only where nothing closer to the user can check it), each short enough to read at a glance and checking one thing the owner would check. Record them with ${ACCEPTANCE_TOOL_NAME} before you change product code.`;
 
 /** The section a feature or bug card's implement, continue or fix run gets about its acceptance tests, or null. */
 export const runAcceptanceSection = (p: {

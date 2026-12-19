@@ -498,6 +498,7 @@ import {
   STRICT_OWNER_HOLD_LINE,
 } from "./risk-policy.js";
 import {
+  acceptanceMoveRefusal,
   acceptanceWait,
   bugApproveRefusal,
   BUG_PROOF_MISSING_AT_DONE_LINE,
@@ -6755,6 +6756,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 agent === undefined ? new CardInvalid({ reason: "uncommitted-review" }) : new AgentMoveRefused({ message: reviewCommit }),
               );
             }
+            // AFT-609: an agent never moves a card past the owner's acceptance gate (only the
+            // owner, or a move made for the owner from their own chat, does).
+            const acceptanceRefusal = acceptanceMoveRefusal({
+              byAgent: agent !== undefined && agent.forOwner !== true,
+              from,
+              toColumn,
+              type: card.cardType,
+              kind: card.kind,
+              gate: (card.acceptanceGate ?? 0) === 1,
+              acceptance: parseStoredAcceptance(card.acceptance),
+            });
+            if (acceptanceRefusal !== null) return yield* Effect.fail(new AgentMoveRefused({ message: acceptanceRefusal }));
             // Pipeline: the owner's move to another column hands the card a fresh set of rounds
             // (written once the move succeeded, still under the lock). So does an agent's move made
             // for the owner from their own chat, into a run column (`movesResetRounds`).

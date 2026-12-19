@@ -53,7 +53,13 @@ import { ChatService } from "../chat/chat-service.js";
 import { callerOf, KanbanEngine, ownerMergeWrite } from "../kanban/engine.js";
 import { boardSettingsInvalid } from "../kanban/pipeline.js";
 import { riskRaisedLine } from "../kanban/risk-policy.js";
-import { ACCEPTANCE_APPROVED_LINE, acceptanceGateLine, approvedAcceptance, parseStoredAcceptance } from "../kanban/card-fields.js";
+import {
+  ACCEPTANCE_APPROVED_LINE,
+  acceptanceGateLine,
+  approvedAcceptance,
+  approveResumes,
+  parseStoredAcceptance,
+} from "../kanban/card-fields.js";
 import { addComment } from "../kanban/card-comments.js";
 import { watchdogInvalid } from "../kanban/watchdog.js";
 import { nonOwnerAuthorOf } from "../kanban/dispatcher.js";
@@ -289,7 +295,11 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
                 yield* Cards.setAcceptance(cardId, JSON.stringify(approvedAcceptance(acceptance, new Date().toISOString())));
                 yield* CardActivity.add(cardId, ACCEPTANCE_APPROVED_LINE);
               }
-              return now.value.column === "in_progress" && now.value.attention === "needs-decision";
+              return approveResumes({
+                gate: (now.value.acceptanceGate ?? 0) === 1,
+                column: now.value.column,
+                attention: now.value.attention,
+              });
             }),
           );
           yield* engine.changed(projectId);
