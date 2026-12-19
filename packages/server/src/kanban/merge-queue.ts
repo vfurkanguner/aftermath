@@ -1,3 +1,4 @@
+import { maskSecretsDeep, NO_RUN_ENV, type ProjectRunEnv } from "../environments/environment.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -633,6 +634,11 @@ export interface MergeDeps {
   readonly profile?: (projectId: string) => Effect.Effect<ProjectProfile | null>;
   /** AFT-562: a configured check skipped (its script is missing): the note, on the card. Absent: logged. */
   readonly checkSkipped?: (cardId: string, note: string) => Effect.Effect<void>;
+  /**
+   * AFT-610: the project environment's vars and secrets a check runs with (the harness's command,
+   * never the agent's env), and the secret values masked out of its output. Absent: none.
+   */
+  readonly projectEnv?: (projectId: string) => Effect.Effect<ProjectRunEnv>;
   /** The suite sandbox policy for a check in `cwd`; undefined: unavailable (the card waits). */
   readonly sandbox: (projectId: string, cwd: string) => Effect.Effect<SandboxPolicy | null | undefined>;
   /** TEST seam: defaults to `runCheck`. */
@@ -882,12 +888,18 @@ export const checkMainHealth = (deps: MergeDeps, projectId: string): Effect.Effe
     for (const check of checks) {
       const policy = yield* deps.sandbox(projectId, path);
       if (policy === undefined) return null;
-      const outcome = yield* run({
-        cwd: check.dir === "" ? path : join(path, check.dir),
-        command: check.command,
-        sandbox: policy,
-        env: { ...checkCacheEnv(path), ...pin.env },
-      });
+      // AFT-610: main runs the check with the project's env too (as a card's tree does), or a check
+      // that needs a secret would call main red; its output is masked of the secrets.
+      const projectEnv = deps.projectEnv === undefined ? NO_RUN_ENV : yield* deps.projectEnv(projectId);
+      const outcome = maskSecretsDeep(
+        yield* run({
+          cwd: check.dir === "" ? path : join(path, check.dir),
+          command: check.command,
+          sandbox: policy,
+          env: { ...projectEnv.env, ...checkCacheEnv(path), ...pin.env },
+        }),
+        projectEnv.secretValues,
+      );
       const key = `${git.realRoot}\0${sha}\0${check.dir}\0${check.command}`;
       if (outcome.kind === "passed") {
         rememberMainCheck(key, false);
@@ -1356,12 +1368,18 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
               if (!mainPin.ok) return null;
               const policy = yield* deps.sandbox(projectId, mainPath);
               if (policy === undefined) return null;
-              const onMain = yield* (deps.runCheck ?? runCheck)({
-                cwd: check.dir === "" ? mainPath : join(mainPath, check.dir),
-                command: check.command,
-                sandbox: policy,
-                env: { ...checkCacheEnv(mainPath), ...mainPin.env },
-              });
+              // AFT-610: the same env the card's tree ran with (its output masked), so a check that
+              // needs a project secret never blames main for the secret it lacked.
+              const mainEnv = deps.projectEnv === undefined ? NO_RUN_ENV : yield* deps.projectEnv(projectId);
+              const onMain = maskSecretsDeep(
+                yield* (deps.runCheck ?? runCheck)({
+                  cwd: check.dir === "" ? mainPath : join(mainPath, check.dir),
+                  command: check.command,
+                  sandbox: policy,
+                  env: { ...mainEnv.env, ...checkCacheEnv(mainPath), ...mainPin.env },
+                }),
+                mainEnv.secretValues,
+              );
               fails =
                 onMain.kind === "failed" &&
                 classifyCheckFailure({ label: check.label, exitCode: onMain.exitCode, tail: onMain.tail, timedOut: onMain.timedOut }).origin ===
@@ -1436,7 +1454,13 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
           const cwd = check.dir === "" ? path : join(path, check.dir);
           const policy = yield* deps.sandbox(projectId, path);
           if (policy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
-          const outcome = yield* run({ cwd, command: check.command, sandbox: policy, env: { ...checkCacheEnv(path), ...pinEnv } });
+          // AFT-610: the project's vars and secrets first, so the cache and the pin win.
+          const projectEnv = deps.projectEnv === undefined ? NO_RUN_ENV : yield* deps.projectEnv(projectId);
+          // Its output is masked of the secrets before it reaches the card's note or a fix agent.
+          const outcome = maskSecretsDeep(
+            yield* run({ cwd, command: check.command, sandbox: policy, env: { ...projectEnv.env, ...checkCacheEnv(path), ...pinEnv } }),
+            projectEnv.secretValues,
+          );
           if (outcome.kind === "failed") {
             // AFT-598: a Node far from the project's is named on the failing check.
             const hint = yield* Effect.promise(() => (deps.nodeHint ?? nodeHintFor)(path).catch(() => null));
