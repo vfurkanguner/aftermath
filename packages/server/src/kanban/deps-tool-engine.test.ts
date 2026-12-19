@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, Fiber, Layer } from "effect";
 import { afterEach, expect } from "vite-plus/test";
 import { AccountService } from "../accounts/account-service.js";
 import { ChatService } from "../chat/chat-service.js";
@@ -14,7 +14,7 @@ import * as Worktrees from "../db/worktrees.js";
 import { gitTest } from "../test-support/git-test.js";
 import { KanbanEngine, kanbanEngineLayer } from "./engine.js";
 import type { CheckOutcome } from "./merge-checks.js";
-import { DEPS_NOT_A_CARD_RUN, DEPS_REVIEW_RUN, depsToolAnswer, MODULES_STAMP } from "./worktree-modules.js";
+import { DEPS_BUSY, DEPS_NOT_A_CARD_RUN, DEPS_REVIEW_RUN, depsToolAnswer, MODULES_STAMP } from "./worktree-modules.js";
 
 /*
  * AFT-600 (`board_install_dependencies`): BRO-16 could not `pnpm add -Dw e2e` in its worktree
@@ -139,6 +139,32 @@ gitTest("a card that adds a dependency mid-run gets its own install and its test
       // Called again (or the next run's sync): the install stamp covers the updated lockfile.
       expect(yield* call("fix")).toEqual({ sync: { kind: "current" } });
       expect(installs).toHaveLength(1);
+
+      // AFT-600 review: a turn stopped mid-install leaves pnpm running; the card stays held until
+      // the install itself ends (a second call is refused, never a second pnpm in node_modules).
+      writeFileSync(join(repo, "package.json"), '{"name":"r","devDependencies":{"react":"1","e2e":"2"}}\n');
+      let release = (): void => undefined;
+      const gate = new Promise<void>((r) => (release = r));
+      let finished = false;
+      const slow = (cwd: string) =>
+        Effect.promise(async () => {
+          installs.push(cwd);
+          await gate;
+          finished = true;
+          return { kind: "passed" } as CheckOutcome;
+        });
+      const stopped = yield* Effect.forkChild(
+        engine.installDependenciesFor({ runId: "run-2", cardId: "card-1", projectId: project.id, kind: "fix", install: slow }),
+      );
+      for (let i = 0; i < 200 && installs.length < 2; i++) yield* Effect.sleep(10);
+      expect(installs).toHaveLength(2);
+      yield* Fiber.interrupt(stopped);
+      expect(finished).toBe(false);
+      expect(yield* call("fix")).toEqual({ refused: DEPS_BUSY });
+      release();
+      for (let i = 0; i < 200 && !finished; i++) yield* Effect.sleep(10);
+      yield* Effect.sleep(20);
+      expect((yield* call("fix")) as unknown).toEqual({ sync: { kind: "current" } });
     }).pipe(Effect.scoped, Effect.provide(db)),
   );
 });

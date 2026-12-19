@@ -22,6 +22,7 @@ import {
   CARD_DEPS_REASON,
   CARD_TOOL_INSTALL_COMMAND,
   depsToolAnswer,
+  localSpecPath,
   markMissingDeps,
   modulesHarnessFailure,
   MODULES_HARNESS_WHERE,
@@ -411,6 +412,100 @@ describe("AFT-600: board_install_dependencies (a card's install mid-run, its loc
     expect(depsToolAnswer({ kind: "current" }).result).toBe("current");
     expect(depsToolAnswer({ kind: "none" }).result).toBe("none");
     expect(depsToolAnswer({ kind: "failed", reason: `${CARD_DEPS_REASON}: x` })).toEqual({ result: "failed", note: `${CARD_DEPS_REASON}: x` });
+  });
+});
+
+describe("AFT-600 review: no unsandboxed install of a local spec leading out of the worktree", () => {
+  const recording = (calls: string[]) => (cwd: string) =>
+    Effect.sync(() => (calls.push(cwd), { kind: "passed" } as CheckOutcome));
+  const tool = (root: string, wt: string, calls: string[]) =>
+    Effect.runPromise(syncWorktreeModules({ root, worktree: wt, updateLockfile: true, install: recording(calls) }));
+
+  test("local spec forms: paths, refused forms, registry specs", () => {
+    expect(localSpecPath("file:../secret")).toBe("../secret");
+    expect(localSpecPath("link:./vendor/x")).toBe("./vendor/x");
+    expect(localSpecPath("portal:/etc")).toBe("/etc");
+    expect(localSpecPath("file:///Users/o/.ssh")).toBe("/Users/o/.ssh");
+    expect(localSpecPath("/abs/pkg")).toBe("/abs/pkg");
+    expect(localSpecPath("../x.tgz")).toBe("../x.tgz");
+    expect(localSpecPath("x.tgz")).toBe("x.tgz");
+    expect(localSpecPath("git+file:///repo")).toBe("");
+    expect(localSpecPath("~/.ssh")).toBe("");
+    expect(localSpecPath("file:~/.ssh")).toBe("");
+    for (const spec of ["^1.2.3", "npm:react@1", "workspace:*", "catalog:", "https://x.test/a.tgz", "github:o/r"]) {
+      expect(localSpecPath(spec), spec).toBeNull();
+    }
+  });
+
+  test("file: outside the worktree (relative, absolute, a home path, git+file:) is refused before any install", async () => {
+    // Every worktree (`<dir>/wtN`) sits beside it: `file:../secret-aft600` leads to it.
+    const secret = join(dir, "secret-aft600");
+    write(join(secret, "id_rsa"), "TOPSECRET\n");
+    for (const spec of ["file:../secret-aft600", `file:${secret}`, `link:${secret}`, "file:~/.ssh", "git+file:///tmp/r", secret, "../secret-aft600"]) {
+      const { root, wt } = setup();
+      write(join(wt, "package.json"), JSON.stringify({ name: "r", devDependencies: { leak: spec } }));
+      const calls: string[] = [];
+      const out = await tool(root, wt, calls);
+      expect(out.kind === "failed" && out.reason, spec).toContain(CARD_DEPS_REASON);
+      expect(out.kind === "failed" && out.reason, spec).toContain(JSON.stringify(spec));
+      expect(calls, spec).toEqual([]);
+      // The run's own (frozen) install refuses it the same way.
+      expect((await sync(root, wt, recording(calls))).kind, spec).toBe("failed");
+      expect(calls, spec).toEqual([]);
+    }
+  });
+
+  test("a link through a symlink inside the worktree that points out is refused too", async () => {
+    const { root, wt } = setup();
+    const secret = join(dir, `outside${n}`);
+    write(join(secret, "package.json"), '{"name":"s"}\n');
+    symlinkSync(secret, join(wt, "vendor-link"));
+    write(join(wt, "package.json"), JSON.stringify({ name: "r", devDependencies: { s: "link:./vendor-link" } }));
+    const calls: string[] = [];
+    const out = await tool(root, wt, calls);
+    expect(out.kind === "failed" && out.reason).toContain("outside the card's worktree");
+    expect(calls).toEqual([]);
+  });
+
+  test("overrides, pnpm.overrides and patches leading out are refused; a workspace package's spec is resolved from its folder", async () => {
+    const cases: Array<[string, string, unknown]> = [
+      ["package.json", "overrides", { a: "file:/etc" }],
+      ["package.json", "pnpm", { overrides: { a: "link:../../x" } }],
+      ["package.json", "pnpm", { patchedDependencies: { a: "../outside.patch" } }],
+      ["apps/web/package.json", "dependencies", { a: "link:../../../out" }],
+    ];
+    for (const [file, field, value] of cases) {
+      const { root, wt } = setup();
+      const pkg = JSON.parse(readFileSync(join(wt, file), "utf8")) as Record<string, unknown>;
+      write(join(wt, file), JSON.stringify({ ...pkg, [field]: value }));
+      const calls: string[] = [];
+      const out = await tool(root, wt, calls);
+      expect(out.kind, `${file} ${field}`).toBe("failed");
+      expect(calls).toEqual([]);
+    }
+  });
+
+  test("a lockfile naming a local path out of the worktree is refused (the frozen pre-run install's variant)", async () => {
+    const { root, wt } = setup();
+    write(join(wt, "pnpm-lock.yaml"), `${LOCK}\nimporters:\n\n  .:\n    devDependencies:\n      leak:\n        specifier: x\n        version: file:../../secret\n`);
+    const calls: string[] = [];
+    const out = await sync(root, wt, recording(calls));
+    expect(out.kind === "failed" && out.reason).toContain("pnpm-lock.yaml");
+    expect(calls).toEqual([]);
+  });
+
+  test("local specs inside the worktree still install: link:, file:, a workspace package's link to another", async () => {
+    const { root, wt } = setup();
+    write(join(wt, "vendor/e2e-dep/package.json"), '{"name":"e2e-dep"}\n');
+    write(join(wt, "package.json"), JSON.stringify({ name: "r", devDependencies: { "e2e-dep": "link:./vendor/e2e-dep", other: "file:vendor/e2e-dep" } }));
+    write(join(wt, "apps/web/package.json"), JSON.stringify({ name: "web", dependencies: { react: "1", c: "link:../../packages/contracts" } }));
+    write(
+      join(wt, "pnpm-lock.yaml"),
+      `${LOCK}\nimporters:\n\n  .:\n    devDependencies:\n      e2e-dep:\n        specifier: link:./vendor/e2e-dep\n        version: link:vendor/e2e-dep\n  apps/web:\n    dependencies:\n      c:\n        specifier: link:../../packages/contracts\n        version: link:../../packages/contracts\n`,
+    );
+    const calls: string[] = [];
+    expect(await tool(root, wt, calls)).toEqual({ kind: "installed" });
+    expect(calls).toEqual([wt]);
   });
 });
 

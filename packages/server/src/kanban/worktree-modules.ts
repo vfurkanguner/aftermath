@@ -599,7 +599,124 @@ const prepareModules = async (
     // Main's own untracked config (an ignored `.npmrc` with a token) is absent from the worktree: fine.
     if (b !== null && !sameBytes(a, b)) return { kind: "failed", reason: cardDepsInstallReason(`${rel} differs from main's`) };
   }
+  // AFT-600 review: and never on a local spec leading out of the worktree (pnpm would copy what
+  // the sandbox denies the agent, `file:~/.ssh`, into the worktree's node_modules).
+  const outside = await localSpecOutside(worktree, wtDirs);
+  if (outside !== null) return { kind: "failed", reason: cardDepsInstallReason(outside) };
   return { kind: "install", worktree, wtDirs, key };
+};
+
+// ------------------------------------------------------------------------------- local specs
+
+/** The package.json fields whose values pnpm resolves (strings, or nested objects of strings). */
+const SPEC_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions"] as const;
+
+/** A dependency spec's local path (relative to its package folder or absolute), "" for a refused form, null for no path. */
+export const localSpecPath = (spec: string): string | null => {
+  const s = spec.trim();
+  if (/^git\+file:/i.test(s)) return ""; // A local git repo: anywhere on disk, never checked.
+  const proto = /^(file|link|portal):(.*)$/i.exec(s);
+  if (proto !== null) {
+    const rest = proto[2] ?? "";
+    if (rest.trimStart().startsWith("~")) return ""; // `file:~/.ssh`: pnpm expands the home folder.
+    return rest.startsWith("//") ? rest.replace(/^\/\/(localhost)?/, "") : rest;
+  }
+  if (s.startsWith("~")) return ""; // A home path: never resolved here.
+  if (s.startsWith("/") || s.startsWith("./") || s.startsWith("../") || s === "." || s === "..") return s;
+  if (!s.includes("://") && /\.(tgz|tar\.gz|tar)$/i.test(s)) return s; // A tarball file.
+  return null;
+};
+
+/** `path`'s real location: its realpath, or (missing) its nearest existing ancestor's plus the rest. */
+const realOrNearest = async (path: string): Promise<string> => {
+  const real = await realpath(path).catch(() => null);
+  if (real !== null) return real;
+  const parent = dirname(path);
+  if (parent === path) return path;
+  return join(await realOrNearest(parent), relative(parent, path));
+};
+
+/** Why `spec` (from a file in `from`, inside the real `worktree`) leads outside it, or null. */
+const specOutside = async (worktree: string, from: string, spec: string, where: string): Promise<string | null> => {
+  const path = localSpecPath(spec);
+  if (path === null) return null;
+  const refused = `${where} names ${JSON.stringify(spec)}, a local path the harness does not install`;
+  if (path === "") return refused;
+  const target = await realOrNearest(resolve(from, path));
+  return within(worktree, target) ? null : `${where} names ${JSON.stringify(spec)}, which leads outside the card's worktree`;
+};
+
+const specStrings = (value: unknown, out: string[] = []): string[] => {
+  if (typeof value === "string") out.push(value);
+  else if (typeof value === "object" && value !== null) for (const v of Object.values(value)) specStrings(v, out);
+  return out;
+};
+
+/**
+ * AFT-600 review: the first local dependency spec of the worktree (every package.json's dependency
+ * fields, pnpm's overrides and patches, and the lockfile's importers and packages) that leads out
+ * of `worktree` (a real path), as the reason; null when none does. The harness's unsandboxed pnpm
+ * would otherwise copy or link whatever it names (a file the sandbox denies) into node_modules.
+ */
+export const localSpecOutside = async (worktree: string, dirs: ReadonlyArray<string>): Promise<string | null> => {
+  for (const dir of dirs) {
+    const rel = join(dir, "package.json");
+    const text = await readFile(join(worktree, rel), "utf8").catch(() => null);
+    if (text === null) continue;
+    let json: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+      json = parsed as Record<string, unknown>;
+    } catch {
+      continue; // pnpm refuses an unreadable package.json itself.
+    }
+    const pnpm = typeof json["pnpm"] === "object" && json["pnpm"] !== null ? (json["pnpm"] as Record<string, unknown>) : {};
+    const specs = [
+      ...SPEC_FIELDS.flatMap((f) => specStrings(json[f])),
+      ...specStrings(pnpm["overrides"]),
+    ];
+    for (const spec of specs) {
+      const why = await specOutside(worktree, join(worktree, dir), spec, rel);
+      if (why !== null) return why;
+    }
+    // Patch files are paths themselves.
+    for (const patch of specStrings(pnpm["patchedDependencies"])) {
+      const target = await realOrNearest(resolve(worktree, dir, patch));
+      if (!within(worktree, target)) return `${rel} patches with ${JSON.stringify(patch)}, which leads outside the card's worktree`;
+    }
+  }
+  return lockfileSpecOutside(worktree);
+};
+
+/**
+ * The lockfile's local specs: under `importers:` relative to their importer's folder, elsewhere
+ * (`packages:`, `snapshots:`) relative to the lockfile's.
+ */
+const lockfileSpecOutside = async (worktree: string): Promise<string | null> => {
+  const text = await readFile(join(worktree, "pnpm-lock.yaml"), "utf8").catch(() => null);
+  if (text === null) return null;
+  let section = "";
+  let importer = "";
+  for (const line of text.split("\n")) {
+    const top = /^([A-Za-z]\w*):\s*$/.exec(line);
+    if (top !== null) {
+      section = top[1] ?? "";
+      importer = "";
+      continue;
+    }
+    if (section === "importers") {
+      const key = /^ {2}(?! )["']?([^"':]+)["']?:\s*$/.exec(line);
+      if (key !== null) importer = key[1] === "." ? "" : (key[1] ?? "");
+    }
+    if (/git\+file:/i.test(line)) return "pnpm-lock.yaml names a git+file: repository, a local path the harness does not install";
+    const from = section === "importers" ? join(worktree, importer) : worktree;
+    for (const m of line.matchAll(/(?<![\w-])(?:file|link|portal):([^\s'",)(]+)/gi)) {
+      const why = await specOutside(worktree, from, `file:${m[1] ?? ""}`, "pnpm-lock.yaml");
+      if (why !== null) return why;
+    }
+  }
+  return null;
 };
 
 // ------------------------------------------------------------------------------------- 1. main
