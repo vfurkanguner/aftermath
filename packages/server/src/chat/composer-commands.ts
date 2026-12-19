@@ -14,6 +14,8 @@ export interface CommandsRegistry {
   readonly note: (threadId: string, signal: CommandsSignal) => void;
   /** The thread's announced commands; null when its agent has announced none yet. */
   readonly get: (threadId: string) => ReadonlyArray<ComposerCommand> | null;
+  /** The agent's own terminal-bound names for the thread (hidden from its menu); [] when none said. */
+  readonly terminalOnly: (threadId: string) => ReadonlyArray<string>;
   readonly forget: (threadId: string) => void;
 }
 
@@ -65,10 +67,18 @@ export const makeFillIns = (): FillIns => {
 
 export const makeCommandsRegistry = (): CommandsRegistry => {
   const byThread = new Map<string, ReadonlyArray<ComposerCommand>>();
+  const terminalByThread = new Map<string, ReadonlyArray<string>>();
   return {
-    note: (threadId, signal) => byThread.set(threadId, mergeAnnounced(byThread.get(threadId) ?? [], signal)),
+    note: (threadId, signal) => {
+      byThread.set(threadId, mergeAnnounced(byThread.get(threadId) ?? [], signal));
+      if (signal.terminalOnly !== undefined) terminalByThread.set(threadId, signal.terminalOnly);
+    },
     get: (threadId) => byThread.get(threadId) ?? null,
-    forget: (threadId) => void byThread.delete(threadId),
+    terminalOnly: (threadId) => terminalByThread.get(threadId) ?? [],
+    forget: (threadId) => {
+      byThread.delete(threadId);
+      terminalByThread.delete(threadId);
+    },
   };
 };
 

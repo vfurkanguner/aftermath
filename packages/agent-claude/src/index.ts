@@ -50,7 +50,7 @@ import {
   withoutPrivateEnv,
   type TestApi,
 } from "./account-env.js";
-import { commandsFromSdk, followLoopTools, keepsSessionOpen, makeLoopTracker, projectCommandIn, type LoopTracker } from "./commands.js";
+import { commandsFromSdk, followLoopTools, keepsSessionOpen, makeLoopTracker, projectCommandIn, syncLoopTracker, type LoopTracker } from "./commands.js";
 import { LOGIN_REQUIRED_MESSAGE, makeMapState, mapSdkMessage, type MapOutput, type MapState } from "./map-messages.js";
 import { type AppQuery, type AppTracker, makeAppTracker } from "./mcp-apps.js";
 import { planUsageFromSdk } from "./plan-usage.js";
@@ -415,6 +415,19 @@ const makeTimeSignalHook = (live: () => TurnContext | undefined): HookCallback =
     }
     return text === null ? {} : { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text } };
   };
+};
+
+/**
+ * AFT-587: on Stop, the session's scheduled wake-ups (`session_crons`: CronCreate, ScheduleWakeup,
+ * /loop) replace what its tool calls suggested, so a self-paced /loop's next wake-up keeps the
+ * session and a fired one-shot no longer does. Absent field (an older CLI): nothing changes.
+ */
+const makeLoopSyncHook = (tracker: () => LoopTracker | undefined): HookCallback => async (input) => {
+  if (input.hook_event_name !== "Stop") return {};
+  const crons: unknown = (input as { session_crons?: unknown }).session_crons;
+  const t = tracker();
+  if (t !== undefined && Array.isArray(crons)) syncLoopTracker(t, crons);
+  return {};
 };
 
 const sleep = (ms: number): { done: Promise<false>; cancel: () => void } => {
@@ -1506,6 +1519,9 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         ],
         // Card agents: a board run's time used of its limit (every tool; a turn with no limit: nothing).
         PostToolUse: [{ hooks: [makeTimeSignalHook(live)] }],
+        // AFT-587: what will wake the session later (Claude Code's own /loop), as the CLI lists it
+        // when the agent stops: the idle close keeps a session that still has one.
+        Stop: [{ hooks: [makeLoopSyncHook(() => sessions.get(ctx.threadId)?.loops)] }],
       },
       includePartialMessages: true,
       // AFT-530: the CLI's own suggested next message after each turn (on the turn's prompt cache).

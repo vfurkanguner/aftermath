@@ -55,7 +55,7 @@ export const commandsFromInit = (frame: unknown): CommandsSignal | null => {
     // Unknown until the full list: a skill is a skill, a plugin's has a colon, the rest the CLI's own.
     source: skillSet.has(name) ? "skill" : name.includes(":") ? "plugin" : "builtin",
   }));
-  return { type: "commands", commands, partial: true };
+  return { type: "commands", commands, partial: true, ...(terminal.size === 0 ? {} : { terminalOnly: [...terminal] }) };
 };
 
 /** `supportedCommands()` or a `commands_changed` frame's list, as the full catalog. */
@@ -99,6 +99,23 @@ export interface LoopTracker {
 export const makeLoopTracker = (): LoopTracker => ({ pending: new Map(), live: 0, until: 0, told: false });
 
 /** True while the tracker holds a live schedule the session must stay open for. */
+/**
+ * The tools that schedule this session's own wake-ups: `CronCreate` (an interval /loop),
+ * `ScheduleWakeup` (a self-paced /loop's next run), and `CronDelete`, which removes one.
+ */
+const SCHEDULE_TOOLS: ReadonlySet<string> = new Set(["CronCreate", "ScheduleWakeup", "CronDelete"]);
+
+/**
+ * The CLI's own list of what will wake the session (a Stop hook's `session_crons`: CronCreate,
+ * ScheduleWakeup, /loop) replaces what the tool calls suggested: a one-shot wake-up that fired and
+ * was not set again, or a schedule removed some other way, no longer holds the session.
+ */
+export const syncLoopTracker = (t: LoopTracker, crons: ReadonlyArray<unknown>, now: number = Date.now()): void => {
+  t.pending.clear();
+  t.live = crons.length;
+  t.until = crons.length > 0 ? Math.max(t.until, now + LOOP_KEEP_OPEN_MS) : 0;
+};
+
 export const keepsSessionOpen = (t: LoopTracker, now: number = Date.now()): boolean => t.live > 0 && now < t.until;
 
 /**
@@ -112,8 +129,8 @@ export const followLoopTools = (
 ): string | null => {
   let notice: string | null = null;
   for (const e of events) {
-    if (e.type === "tool-call" && e.toolCallId !== undefined && (e.name === "CronCreate" || e.name === "CronDelete")) {
-      t.pending.set(e.toolCallId, e.name === "CronCreate" ? "create" : "delete");
+    if (e.type === "tool-call" && e.toolCallId !== undefined && e.name !== undefined && SCHEDULE_TOOLS.has(e.name)) {
+      t.pending.set(e.toolCallId, e.name === "CronDelete" ? "delete" : "create");
     } else if (e.type === "tool-result" && e.toolCallId !== undefined && t.pending.has(e.toolCallId)) {
       const kind = t.pending.get(e.toolCallId)!;
       t.pending.delete(e.toolCallId);

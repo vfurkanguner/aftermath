@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
-import { commandsFromInit, commandsFromSdk, followLoopTools, keepsSessionOpen, LOOP_KEEP_OPEN_MS, LOOP_KEPT_OPEN_NOTICE, makeLoopTracker, projectCommandIn } from "./commands.js";
+import { commandsFromInit, commandsFromSdk, followLoopTools, keepsSessionOpen, LOOP_KEEP_OPEN_MS, LOOP_KEPT_OPEN_NOTICE, makeLoopTracker, projectCommandIn, syncLoopTracker } from "./commands.js";
 import { makeMapState, mapSdkMessage } from "./map-messages.js";
 
 const init = {
@@ -100,5 +100,29 @@ describe("Claude Code's own /loop keeps its session open", () => {
     const t = makeLoopTracker();
     followLoopTools(t, [{ type: "tool-call", name: "Bash", toolCallId: "b" }, { type: "tool-result", toolCallId: "b" }]);
     expect(keepsSessionOpen(t)).toBe(false);
+  });
+
+  it("a self-paced /loop (ScheduleWakeup) holds the session and is told once", () => {
+    const t = makeLoopTracker();
+    const now = 5_000;
+    const notice = followLoopTools(
+      t,
+      [{ type: "tool-call", name: "ScheduleWakeup", toolCallId: "w1" }, { type: "tool-result", toolCallId: "w1", isError: false }],
+      now,
+    );
+    expect(notice).toBe(LOOP_KEPT_OPEN_NOTICE);
+    expect(keepsSessionOpen(t, now)).toBe(true);
+  });
+
+  it("the Stop hook's session_crons replace what the tool calls suggested", () => {
+    const t = makeLoopTracker();
+    const now = 5_000;
+    followLoopTools(t, [{ type: "tool-call", name: "ScheduleWakeup", toolCallId: "w1" }, { type: "tool-result", toolCallId: "w1" }], now);
+    // The wake-up fired and the agent set no new one: nothing is scheduled any more.
+    syncLoopTracker(t, [], now + 60_000);
+    expect(keepsSessionOpen(t, now + 60_000)).toBe(false);
+    // A schedule the CLI lists holds the session, whatever the tool calls said.
+    syncLoopTracker(t, [{ id: "c1", schedule: "*/5 * * * *", recurring: true, prompt: "check" }], now);
+    expect(keepsSessionOpen(t, now)).toBe(true);
   });
 });

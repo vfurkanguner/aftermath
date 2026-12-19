@@ -14,7 +14,7 @@
  * (`codexPolicy`). Codex's own sandbox confines what it runs to the turn's sandbox policy, as a
  * per-thread permission profile (write roots, read denies).
  */
-import { codexCommandsSignal, codexPromptsDir, expandCodexPrompt } from "./prompts.js";
+import { codexBuiltinRequest, codexCommandsSignal, codexPromptsDir, expandCodexPrompt } from "./prompts.js";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -777,6 +777,11 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
           if (method === "item/completed" && isRecord(raw) && isRecord(raw["item"]) && raw["item"]["type"] === "fileChange") {
             s.pendingPaths.delete(String(raw["item"]["id"]));
           }
+          // AFT-587: a built-in command's turn (`/compact`) is started by a request that answers
+          // with no turn: its id comes with its `turn/started`, for Stop.
+          if (method === "turn/started" && turn.codexTurnId === null && isRecord(raw) && isRecord(raw["turn"]) && typeof raw["turn"]["id"] === "string") {
+            turn.codexTurnId = raw["turn"]["id"];
+          }
           for (const event of mapper.feed(method, raw)) {
             if (event.type === "text-delta" && event.parentToolCallId === undefined) reply += event.text;
             feed.push(event);
@@ -818,7 +823,9 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         ...(codexPolicy(ctx).legacy === undefined ? {} : { sandboxPolicy: codexPolicy(ctx).legacy!.sandboxPolicy }),
         ...(ctx.model === "default" ? {} : { model: ctx.model }),
       };
-      const result = await s.client.request<{ turn?: { id?: string } }>("turn/start", request);
+      // AFT-587: Codex's own built-ins run as the app-server's requests for them, never as text.
+      const builtin = codexBuiltinRequest(ctx.input.text, codexThreadId, ctx.input.attachments.length);
+      const result = await s.client.request<{ turn?: { id?: string } }>(builtin?.method ?? "turn/start", builtin?.params ?? request);
       if (typeof result?.turn?.id === "string") turn.codexTurnId = result.turn.id;
       if (turn.interrupted) await interruptTurn(s, turn);
     })().catch((error: unknown) => {

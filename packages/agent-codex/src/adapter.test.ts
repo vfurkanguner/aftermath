@@ -612,3 +612,39 @@ describe("AFT-587: Codex's custom prompts", () => {
     }
   });
 });
+
+describe("AFT-587: Codex's own built-ins", () => {
+  /** A command's turn: started by its own request (no turn in its answer), then a normal turn's notifications. */
+  const commandTurn = (server: FakeAppServer, method: string) =>
+    server.on(method, () => {
+      later(() => {
+        server.notify("turn/started", { threadId: "codex-thread-1", turn: { id: "codex-turn-9", status: "inProgress" } });
+        server.notify("item/agentMessage/delta", { threadId: "codex-thread-1", turnId: "codex-turn-9", itemId: "m1", delta: "Done" });
+        server.notify("turn/completed", { threadId: "codex-thread-1", turn: { id: "codex-turn-9", status: "completed" } });
+      });
+      return {};
+    });
+
+  test("/compact is the app-server's compaction, never a prompt", async () => {
+    const server = commandTurn(new FakeAppServer(), "thread/compact/start");
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: { PATH: "/bin" } });
+    const events = await collect(adapter.startTurn(ctxOf({ input: { text: "/compact", attachments: [] } })));
+    expect(server.requests("turn/start")).toHaveLength(0);
+    expect(server.requests("thread/compact/start")[0]?.params).toEqual({ threadId: "codex-thread-1" });
+    expect(events.map((e) => e.type)).toContain("turn-completed");
+  });
+
+  test("/review reviews the uncommitted changes; with text, the text is its instructions", async () => {
+    for (const [text, target] of [
+      ["/review", { type: "uncommittedChanges" }],
+      ["/review focus on the parser", { type: "custom", instructions: "focus on the parser" }],
+    ] as const) {
+      const server = commandTurn(new FakeAppServer(), "review/start");
+      const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: { PATH: "/bin" } });
+      const events = await collect(adapter.startTurn(ctxOf({ input: { text, attachments: [] } })));
+      expect(server.requests("turn/start")).toHaveLength(0);
+      expect(server.requests("review/start")[0]?.params).toEqual({ threadId: "codex-thread-1", target });
+      expect(events.map((e) => e.type)).toContain("turn-completed");
+    }
+  });
+});

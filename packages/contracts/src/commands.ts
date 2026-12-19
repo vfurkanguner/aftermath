@@ -48,6 +48,11 @@ export interface CommandsSignal {
   readonly type: "commands";
   readonly commands: ReadonlyArray<ComposerCommand>;
   readonly partial?: boolean;
+  /**
+   * The agent's own list of terminal-bound commands (Claude's `terminal_slash_commands`): kept for
+   * the thread and hidden from every later list too, since a fuller list does not repeat it.
+   */
+  readonly terminalOnly?: ReadonlyArray<string>;
 }
 
 /**
@@ -123,6 +128,11 @@ export const AGENT_BUILTINS: Readonly<Record<string, ReadonlyArray<ComposerComma
     { name: "compact", description: "Clear the conversation history but keep a summary in context", argumentHint: "[instructions]", source: "builtin" },
     { name: "review", description: "Review a pull request", argumentHint: "", source: "builtin" },
     { name: "init", description: "Initialize a CLAUDE.md file with codebase documentation", argumentHint: "", source: "builtin" },
+  ],
+  // Codex's app-server runs these as its own requests (thread/compact/start, review/start).
+  codex: [
+    { name: "compact", description: "Summarize the conversation to free up context", argumentHint: "", source: "builtin" },
+    { name: "review", description: "Review the uncommitted changes, or follow your review instructions", argumentHint: "[instructions]", source: "builtin" },
   ],
 };
 

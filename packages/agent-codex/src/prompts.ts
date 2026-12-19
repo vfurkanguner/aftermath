@@ -108,3 +108,26 @@ export const expandCodexPrompt = (text: string, dir: string): string => {
   const prompt = readPrompts(dir).find((p) => p.name === m[1]);
   return prompt === undefined ? text : fillPrompt(prompt.body, m[2] ?? "").trim();
 };
+
+/**
+ * AFT-587: Codex's own built-ins its app-server runs as requests of their own (its TUI's
+ * `/compact` and `/review`), not as a prompt: the message is sent as that request, and its turn's
+ * notifications stream as any turn's. `/review` alone reviews the uncommitted changes; with text,
+ * the text is the review's instructions. Null: the message is a plain prompt. A message with
+ * attachments is always a prompt.
+ */
+export const codexBuiltinRequest = (
+  text: string,
+  threadId: string,
+  attachments = 0,
+): { readonly method: string; readonly params: Record<string, unknown> } | null => {
+  if (attachments > 0) return null;
+  const m = /^\/(compact|review)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (m === null) return null;
+  const args = (m[2] ?? "").trim();
+  if (m[1] === "compact") return { method: "thread/compact/start", params: { threadId } };
+  return {
+    method: "review/start",
+    params: { threadId, target: args === "" ? { type: "uncommittedChanges" } : { type: "custom", instructions: args } },
+  };
+};

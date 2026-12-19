@@ -68,6 +68,17 @@ describe("the registry", () => {
     registry.forget("t1");
     expect(registry.get("t1")).toBeNull();
   });
+
+  it("the agent's terminal list from its init frame still hides those commands once the full list replaces it", () => {
+    const registry = makeCommandsRegistry();
+    const statusline: ComposerCommand = { name: "statusline-x", description: "", argumentHint: "", source: "builtin" };
+    const review: ComposerCommand = { name: "review", description: "Review", argumentHint: "", source: "builtin" };
+    registry.note("t1", { type: "commands", partial: true, commands: [review], terminalOnly: ["statusline-x"] });
+    registry.note("t1", { type: "commands", commands: [review, statusline] });
+    expect(buildCatalog(registry.get("t1")!, registry.terminalOnly("t1")).map((c) => c.name)).toEqual(["review"]);
+    registry.forget("t1");
+    expect(registry.terminalOnly("t1")).toEqual([]);
+  });
 });
 
 describe("a fill-in sent in a chat", () => {

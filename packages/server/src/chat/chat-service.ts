@@ -2778,7 +2778,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       stopBackgroundJob: (threadId, jobId) => boardJobs.stop(threadId, jobId),
       stopThreadJobs: (threadId) => boardJobs.stopThread(threadId).pipe(Effect.asVoid),
       composerCommands: (threadId) =>
-        agentCommandsOf(threadId).pipe(Effect.map(({ own }) => buildCatalog(own, [], fillIns.runnable()))),
+        agentCommandsOf(threadId).pipe(
+          Effect.map(({ own }) => buildCatalog(own, commandsRegistry.terminalOnly(threadId), fillIns.runnable())),
+        ),
       registerFillIn: (name, run) => fillIns.register(name, run),
       creatorNotice,
       setJobCutNotice: (notice) => {

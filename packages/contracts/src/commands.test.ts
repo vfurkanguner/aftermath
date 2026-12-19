@@ -62,6 +62,12 @@ describe("buildCatalog", () => {
   });
 });
 
+describe("AGENT_BUILTINS", () => {
+  it("a Codex chat lists its app-server built-ins /compact and /review", () => {
+    expect(buildCatalog([...AGENT_BUILTINS["codex"]!]).map((c) => `${c.source}:${c.name}`)).toEqual(["builtin:compact", "builtin:review"]);
+  });
+});
+
 describe("fillInOf", () => {
   it("a runnable fill-in the agent lacks is Aftermath's; the agent's own, an unknown one or plain text are the agent's", () => {
     expect(fillInOf("/loop 5m check the build", [cmd("web", "builtin")], ["loop"])).toEqual({ name: "loop", args: "5m check the build" });
