@@ -562,6 +562,14 @@ describe("AFT-600 review: no unsandboxed install of a local spec leading out of 
       "    resolution: {directory: inside, type: directory}\n      - /../../secret\n",
       "    resolution:\n      directory:\n        - ../secret\n      type: directory\n",
       "    resolution:\n      directory:\n      - ../secret\n      type: directory\n",
+      // Review 5: a lone CR is a line break to js-yaml. The reviewer's exact lockfile (a comment
+      // hiding `directory:` after a CR), the same inside a skipped deprecation block, and the other
+      // breaks and controls that could split a line differently.
+      "    resolution:\n      # c\r      directory: ../../secret\n      type: directory\n",
+      "    deprecated: |-\n      free text\r    resolution: {directory: ../../secret, type: directory}\n    resolution: {integrity: sha512-x}\n",
+      "    resolution:\n      # c\u2028      directory: ../../secret\n      type: directory\n",
+      "    resolution:\n      # c\u0085      directory: ../../secret\n      type: directory\n",
+      "    resolution:\n      # c\u000c\n      directory: inside\n      type: directory\n",
       // A block deprecation message is skipped only for `deprecated`, and only its own lines.
       "    deprecated: |-\n      free text \"quoted\" \\x2e\n    resolution: {directory: ../secret, type: directory}\n",
     ];
@@ -590,6 +598,9 @@ describe("AFT-600 review: no unsandboxed install of a local spec leading out of 
       join(wt, "pnpm-lock.yaml"),
       `${LOCK}\npackages:\n\n  '@a/b@1.0.0':\n    resolution: {integrity: sha512-abc+/==}\n    engines: {node: ^18.0.0 || >=20.0.0}\n    cpu: [x64, arm64]\n    deprecated: 'Use "x" instead: https://x.test/. It''s fine.'\n\n  c@2.0.0:\n    resolution: {integrity: sha512-x}\n    deprecated: Use your platform's native atob()  and btoa() instead\n\n  d@3.0.0:\n    resolution: {integrity: sha512-y}\n    deprecated: |-\n      line one\n      line "two"\n\n  e@4.0.0:\n    resolution: {tarball: https://registry.example.test/e/-/e-4.0.0.tgz}\n`,
     );
+    expect(await lockfileSpecOutside(wt)).toBeNull();
+    // Review 5: a lockfile saved with CRLF line ends is read as the same lines.
+    write(join(wt, "pnpm-lock.yaml"), readFileSync(join(wt, "pnpm-lock.yaml"), "utf8").replace(/\n/g, "\r\n"));
     expect(await lockfileSpecOutside(wt)).toBeNull();
   });
 

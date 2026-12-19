@@ -794,6 +794,16 @@ const valuePairs = (raw: string): Array<readonly [string, string]> | null => {
 const oneLockfileOutside = async (worktree: string, base: string, rel: string, text: string): Promise<string | null> => {
   let section = "";
   let importer = "";
+  // AFT-600 review 5: the reader's lines must be the parser's. js-yaml breaks lines at `\r` as at
+  // `\n`, so a lone CR (in a comment, or a skipped deprecation block) hid a real line from this
+  // reader. Before any line is read or skipped: CR only right before LF, no other control
+  // character (a tab is refused per line below), and none of the Unicode line or paragraph breaks.
+  const stray = /\r(?!\n)|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0085\u2028\u2029]/.exec(text);
+  if (stray !== null) {
+    const line = text.slice(0, stray.index).split("\n").length;
+    const what = stray[0] === "\r" ? "a carriage return not followed by a line feed" : "a control or line-separator character";
+    return lockfileFormReason(rel, line, what);
+  }
   const lines = text.split("\n");
   /**
    * AFT-600 review 4: YAML folds a more-indented line into the plain scalar above it, `- ` lines
