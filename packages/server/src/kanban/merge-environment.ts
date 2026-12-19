@@ -1,10 +1,9 @@
-import { constants, readFileSync } from "node:fs";
-import { copyFile, lstat, mkdir, realpath, rename, rm, stat } from "node:fs/promises";
-import { createConnection } from "node:net";
-import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
+import { readFileSync } from "node:fs";
+import { isAbsolute, join, normalize } from "node:path";
+import { probeService } from "./worktree-env.js";
 
 /*
- * AFT-594: what the merge tree lacks that a project's packages need. On a monorepo the merge check
+ * AFT-594: which of a project's packages the merge tree cannot run. On a monorepo the merge check
  * ran a DB-backed backend's tests with no `.env` and no Postgres: 71 files failed, main itself could
  * not pass, and every card touching it was held "main is red" for hours. A project declares, in a
  * committed `aftermath.merge.json` at its root (read from the project checkout, main's tree, never
@@ -14,15 +13,21 @@ import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
  *     "packages": {
  *       "apps/api": { "requires": ["env:apps/api/.env", "tcp:5437", "tcp:127.0.0.1:6381"] },
  *       "apps/legacy": { "skip": "needs a device" }
- *     },
- *     "copy": ["apps/api/.env"]
+ *     }
  *   }
  *
- * - `copy`: gitignored files copied from the project checkout into the merge tree before the checks.
- * - `requires`: verified before the package's affected unit tests run (`env:<path>`: the file is in
- *   the merge tree; `tcp:[host:]port`: something listens there). One missing: the package's tests
- *   are skipped for the environment, with what is missing named, never run and never "main is red".
- * - `skip`: the package's affected unit tests never run in the merge tree (the reason is the note).
+ * - `requires`: verified before the package's tests run (`env:<path>`: the file is in the merge
+ *   tree; `tcp:[host:]port`: something answers there, probed as the project's Services are). One
+ *   missing: that package's tests are skipped for the environment, with what is missing named,
+ *   never run and never "main is red".
+ * - `skip`: the package's tests never run in the merge tree (the reason is the note).
+ *
+ * Review: which one applies where. The files the merge tree gets are the project's Worktree files
+ * (AFT-596, Board settings), copied by its copier for every check: only what git ignores, never
+ * over a file already there, so a tracked file is always the card's own. Its Services are what
+ * every check needs: one down makes the card wait. This file only says, per package, what that
+ * package needs and whether its tests can run here: a requirement unmet skips that package alone.
+ * There is no second file list here.
  */
 
 /** The project's declaration, at the root of its checkout. */
@@ -37,11 +42,9 @@ export interface PackageEnvironment {
 export interface MergeEnvironment {
   /** By package folder, relative to the root (`apps/api`). */
   readonly packages: ReadonlyMap<string, PackageEnvironment>;
-  /** Gitignored files to copy from the project checkout into the merge tree. */
-  readonly copy: ReadonlyArray<string>;
 }
 
-export const EMPTY_MERGE_ENVIRONMENT: MergeEnvironment = { packages: new Map(), copy: [] };
+export const EMPTY_MERGE_ENVIRONMENT: MergeEnvironment = { packages: new Map() };
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -90,10 +93,7 @@ export const parseMergeEnvironment = (text: string | null): MergeEnvironment => 
       if (skip !== null || requires.length > 0) packages.set(dir, { skip, requires });
     }
   }
-  const copy = Array.isArray(raw.copy)
-    ? raw.copy.flatMap((c) => (typeof c === "string" ? (insideRoot(c) ?? []) : []))
-    : [];
-  return { packages, copy: [...new Set(copy)] };
+  return { packages };
 };
 
 /** The declaration in the checkout at `root` (none: nothing declared). */
@@ -107,93 +107,16 @@ export const readMergeEnvironment = (root: string): MergeEnvironment => {
   return parseMergeEnvironment(text);
 };
 
-const lstatOrNull = async (path: string) => {
-  try {
-    return await lstat(path);
-  } catch {
-    return null;
-  }
-};
-
-/**
- * The folder `relDir` inside `tree`, made when absent, never through a symlink: each part is
- * lstat'ed (a symlink or a non-folder refuses), and the result's real path must stay inside the
- * tree. The tree is the card's merged commit: a tracked symlink there must never point the
- * harness's unsandboxed write outside it. Null: refused.
- */
-const safeDirIn = async (tree: string, relDir: string): Promise<string | null> => {
-  const realTree = await realpath(tree);
-  let dir = realTree;
-  for (const part of relDir === "." || relDir === "" ? [] : relDir.split("/")) {
-    dir = join(dir, part);
-    const st = await lstatOrNull(dir);
-    if (st === null) await mkdir(dir);
-    else if (st.isSymbolicLink() || !st.isDirectory()) return null;
-  }
-  const real = await realpath(dir);
-  const rel = relative(realTree, real);
-  return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel)) ? real : null;
-};
-
-/**
- * Copies the declared files present in `from` into `to` (same relative path); the ones copied.
- * Review AFT-594: `to` is the card's merged tree and this runs outside the sandbox, so the copy
- * never follows a symlink there: a symlinked folder on the way or at the target refuses the file
- * (left out, so its requirement names it missing). The file is written to a fresh temporary name
- * (exclusive create) in its checked folder, then renamed over the target (a rename replaces the
- * entry, never follows it).
- */
-export const copyDeclaredFiles = async (
-  from: string,
-  to: string,
-  copy: ReadonlyArray<string>,
-): Promise<ReadonlyArray<string>> => {
-  const done: string[] = [];
-  for (const rel of copy) {
-    try {
-      if (!(await stat(join(from, rel))).isFile()) continue;
-      const dir = await safeDirIn(to, dirname(rel));
-      if (dir === null) continue;
-      const target = join(dir, rel.split("/").at(-1)!);
-      const existing = await lstatOrNull(target);
-      if (existing !== null && !existing.isFile()) continue;
-      const temp = join(dir, `.aftermath-copy-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-      try {
-        await copyFile(join(from, rel), temp, constants.COPYFILE_EXCL);
-        await rename(temp, target);
-      } catch (e) {
-        await rm(temp, { force: true });
-        throw e;
-      }
-      done.push(rel);
-    } catch {
-      // Absent in the checkout, or refused: its requirement (if declared) names it as missing.
-    }
-  }
-  return done;
-};
-
-const listening = (host: string, port: number, timeoutMs: number): Promise<boolean> =>
-  new Promise((resolve) => {
-    const socket = createConnection({ host, port });
-    const done = (ok: boolean) => {
-      socket.destroy();
-      resolve(ok);
-    };
-    socket.setTimeout(timeoutMs, () => done(false));
-    socket.once("connect", () => done(true));
-    socket.once("error", () => done(false));
-  });
-
 /** How a requirement is probed (a seam for tests). */
 export interface RequirementProbe {
   readonly fileExists: (rel: string) => boolean;
   readonly listening: (host: string, port: number) => Promise<boolean>;
 }
 
+/** The real probe: a file in the merge tree; a port probed as the project's Services are (AFT-596). */
 export const defaultProbe = (fileExists: (rel: string) => boolean): RequirementProbe => ({
   fileExists,
-  listening: (host, port) => listening(host, port, 1000),
+  listening: (host, port) => probeService({ kind: "tcp", host, port }),
 });
 
 /** What of `requires` the merge tree lacks, in words (`apps/api/.env missing`), in order. */

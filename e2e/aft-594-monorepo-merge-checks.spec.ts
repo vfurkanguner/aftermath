@@ -3,7 +3,7 @@
 // `.env` and no Postgres in the merge tree failed, and every card was held "main is red" for hours.
 // Now a whole-suite command runs the card's affected packages only; a project's committed
 // `aftermath.merge.json` declares what a package needs (`requires: env:<file>, tcp:[host:]port`, or
-// `skip`) and the gitignored files to copy into the merge tree; a package whose needs are not met is
+// `skip`), the gitignored files coming from the project's Worktree files (AFT-596); a package whose needs are not met is
 // skipped for the environment (a note on the card), never run, never "main is red"; and a hold
 // note says whether main is red because of its code or because of the environment.
 //
@@ -24,6 +24,7 @@ import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { boardSnapshot, card, column, drawerTab, git, rpcCard } from "./helpers/board";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, UI_MS } from "./helpers/phase13";
+import { rawRpc } from "./helpers/observe";
 import { worktreePathFor } from "./helpers/worktree-chat";
 
 const { screenshot, evidence, record, writeReport } = p13;
@@ -111,9 +112,10 @@ function seedQueuedCard(e: P13Env, cardId: string, slug: string, files: Record<s
  * - `packages/api`: its test needs its gitignored `.env` (it records what it read, in its folder);
  * - `packages/db`: its test needs a database on 127.0.0.1:1 (nothing listens there) and fails the
  *   way a DB-backed backend does without one;
- * - `aftermath.merge.json`: `packages/api` requires its `.env`, copied from the checkout;
- *   `packages/db` requires the database port.
- * The `.env` is written in the checkout only (gitignored), as an owner keeps it.
+ * - `aftermath.merge.json`: `packages/api` requires its `.env`; `packages/db` requires the
+ *   database port.
+ * The `.env` is written in the checkout only (gitignored), as an owner keeps it; the project's
+ * Worktree files (AFT-596, `useWorktreeFiles`) bring it into the merge tree.
  */
 function makeMonorepo(e: P13Env): void {
   const repo = realpathSync(e.repo);
@@ -139,7 +141,6 @@ function makeMonorepo(e: P13Env): void {
             "packages/api": { requires: ["env:packages/api/.env"] },
             "packages/db": { requires: ["tcp:127.0.0.1:1"] },
           },
-          copy: ["packages/api/.env"],
         },
         null,
         2,
@@ -150,6 +151,12 @@ function makeMonorepo(e: P13Env): void {
   writeFileSync(join(repo, "packages", "api", ".env"), "API_KEY=from-checkout\n");
   mkdirSync(join(repo, "node_modules", ".pnpm"), { recursive: true });
   writeFileSync(join(repo, "node_modules", ".pnpm", "lock.yaml"), LOCKFILE);
+}
+
+/** The app running: the project's Worktree files (AFT-596) name the gitignored `.env` the merge tree gets. */
+async function useWorktreeFiles(e: P13Env): Promise<void> {
+  const exit = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, worktreeFiles: "packages/api/.env" });
+  if (!exit.ok) throw new Error(`SetTestSettings failed: ${exit.tag}`);
 }
 
 // oxlint-disable-next-line no-empty-pattern
@@ -166,6 +173,7 @@ test("monorepo-whole-suite-check-runs-affected-packages-and-skips-the-infra-boun
   const title = "monorepo affected merge card";
   let e = await setupP13(tr, QUEUE_ON);
   const c = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
+  await useWorktreeFiles(e);
   await closeP13(tr, e);
   makeMonorepo(e);
   // The owner's whole-suite command; the card touches both packages.
@@ -219,6 +227,7 @@ test("monorepo-whole-suite-for-a-root-change-leaves-the-infra-bound-package-out-
   const title = "monorepo whole suite merge card";
   let e = await setupP13(tr, QUEUE_ON);
   const c = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
+  await useWorktreeFiles(e);
   await closeP13(tr, e);
   makeMonorepo(e);
   seedQueuedCard(

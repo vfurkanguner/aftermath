@@ -1,11 +1,12 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProjectProfile } from "@aftermath/contracts";
+import { Effect } from "effect";
 import { afterEach, describe, expect, test } from "vite-plus/test";
 import {
-  copyDeclaredFiles,
   defaultProbe,
   environmentFailureLine,
   environmentSkips,
@@ -21,6 +22,7 @@ import {
   runnableChecks,
   type UnitTestSource,
 } from "./merge-queue.js";
+import { copyWorktreeFiles } from "./worktree-env.js";
 
 /*
  * AFT-594 (bug): on a pnpm/turbo monorepo (broworks) the default merge check `pnpm exec turbo run
@@ -60,7 +62,6 @@ describe("AFT-594: a monorepo's whole-suite merge check runs the affected packag
             requires: ["env:apps/hemen-kpss-backend/.env", "tcp:5437", "tcp:6381"],
           },
         },
-        copy: ["apps/hemen-kpss-backend/.env"],
       }),
     );
     const skips = await environmentSkips(env, {
@@ -251,55 +252,48 @@ describe("AFT-594: aftermath.merge.json", () => {
           "apps/none": {},
           "apps/off": { skip: true },
         },
-        copy: ["apps/api/.env", "/etc/passwd", "../x", "apps/api/.env"],
       }),
     );
     expect([...env.packages]).toEqual([
       ["apps/api", { skip: null, requires: ["env:apps/api/.env", "tcp:localhost:6379"] }],
       ["apps/off", { skip: "declared skipped", requires: [] }],
     ]);
-    expect(env.copy).toEqual(["apps/api/.env"]);
     expect(parseMergeEnvironment("{nope").packages.size).toBe(0);
-    expect(parseMergeEnvironment(null).copy).toEqual([]);
+    expect(parseMergeEnvironment(null).packages.size).toBe(0);
   });
 
-  test("declared gitignored files are copied from the checkout into the merge tree; absent ones are left out", async () => {
-    const from = tmp();
-    const to = tmp();
-    mkdirSync(join(from, "apps/api"), { recursive: true });
-    writeFileSync(join(from, "apps/api/.env"), "DATABASE_URL=x\n");
-    expect(await copyDeclaredFiles(from, to, ["apps/api/.env", "apps/web/.env"])).toEqual([
-      "apps/api/.env",
-    ]);
-    expect(readFileSync(join(to, "apps/api/.env"), "utf8")).toBe("DATABASE_URL=x\n");
-    expect(existsSync(join(to, "apps/web/.env"))).toBe(false);
-  });
+  /*
+   * Review: aftermath.merge.json had its own `copy` list, whose copier replaced a file already in
+   * the merge tree and never asked git whether it was ignored: a tracked `apps/api/.env` the card
+   * changed was overwritten by the owner's checkout copy, so the checks never ran on the card's
+   * commit. The merge tree's files are now only the project's Worktree files, through AFT-596's
+   * copier; aftermath.merge.json has no file list.
+   */
+  test("review: a tracked file at a declared path stays the card's; only ignored files are copied, and they meet `env:` requirements", async () => {
+    const checkout = tmp();
+    const tree = tmp();
+    const sh = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { stdio: "ignore" });
+    sh(tree, "init", "-q");
+    mkdirSync(join(tree, "apps/api"), { recursive: true });
+    writeFileSync(join(tree, ".gitignore"), "apps/web/.env\n");
+    writeFileSync(join(tree, "apps/api/.env"), "FROM=card\n");
+    sh(tree, "add", ".gitignore", "apps/api/.env");
+    sh(tree, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "card");
+    mkdirSync(join(checkout, "apps/api"), { recursive: true });
+    mkdirSync(join(checkout, "apps/web"), { recursive: true });
+    writeFileSync(join(checkout, "apps/api/.env"), "FROM=owner\n");
+    writeFileSync(join(checkout, "apps/web/.env"), "WEB=owner\n");
 
-  test("review: a symlink the card committed at the declared path (file or folder) is never followed; the outside file stays untouched", async () => {
-    const from = tmp();
-    const outside = tmp();
-    mkdirSync(join(from, "apps/api"), { recursive: true });
-    mkdirSync(join(from, "apps/web"), { recursive: true });
-    writeFileSync(join(from, "apps/api/.env"), "SECRET=1\n");
-    writeFileSync(join(from, "apps/web/.env"), "SECRET=2\n");
-    writeFileSync(join(outside, "victim"), "original\n");
-    const to = tmp();
-    // The target file itself is a symlink out of the tree.
-    mkdirSync(join(to, "apps/api"), { recursive: true });
-    symlinkSync(join(outside, "victim"), join(to, "apps/api/.env"));
-    // A folder on the way is a symlink out of the tree.
-    symlinkSync(outside, join(to, "apps/web"));
-    expect(await copyDeclaredFiles(from, to, ["apps/api/.env", "apps/web/.env"])).toEqual([]);
-    expect(readFileSync(join(outside, "victim"), "utf8")).toBe("original\n");
-    expect(existsSync(join(outside, ".env"))).toBe(false);
-    expect(lstatSync(join(to, "apps/api/.env")).isSymbolicLink()).toBe(true);
-    // A regular file already there is replaced, and no temporary file is left behind.
-    const plain = tmp();
-    mkdirSync(join(plain, "apps/api"), { recursive: true });
-    writeFileSync(join(plain, "apps/api/.env"), "old\n");
-    expect(await copyDeclaredFiles(from, plain, ["apps/api/.env"])).toEqual(["apps/api/.env"]);
-    expect(readFileSync(join(plain, "apps/api/.env"), "utf8")).toBe("SECRET=1\n");
-    expect(readdirSync(join(plain, "apps/api"))).toEqual([".env"]);
+    // A `copy` entry in aftermath.merge.json is no longer read.
+    expect(Object.keys(parseMergeEnvironment(JSON.stringify({ copy: ["apps/api/.env"] })))).toEqual(["packages"]);
+    const copied = await Effect.runPromise(copyWorktreeFiles({ root: checkout, tree, files: ["apps/api/.env", "apps/web/.env"] }));
+    expect(copied.copied).toEqual(["apps/web/.env"]);
+    expect(readFileSync(join(tree, "apps/api/.env"), "utf8")).toBe("FROM=card\n");
+    expect(readFileSync(join(tree, "apps/web/.env"), "utf8")).toBe("WEB=owner\n");
+
+    const env = parseMergeEnvironment(JSON.stringify({ packages: { "apps/web": { requires: ["env:apps/web/.env"] }, "apps/db": { requires: ["env:apps/db/.env"] } } }));
+    const skips = await environmentSkips(env, defaultProbe((rel) => existsSync(join(tree, rel))));
+    expect([...skips]).toEqual([["apps/db", "apps/db/.env missing"]]);
   });
 
   test("requirements are probed for real: a file in the tree, something listening on a port", async () => {

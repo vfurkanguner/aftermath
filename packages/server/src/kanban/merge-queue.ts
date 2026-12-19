@@ -55,7 +55,6 @@ import {
   redAt,
 } from "./main-health.js";
 import {
-  copyDeclaredFiles,
   defaultProbe,
   environmentSkips,
   type MergeEnvironment,
@@ -553,17 +552,16 @@ export const resolveChecks = (
 };
 
 /**
- * AFT-594: the declared files copied from the project checkout (`root`) into the merge tree
- * (`tree`), then the packages the tree cannot run, by folder (why).
+ * AFT-594: the packages the merge tree (`tree`) cannot run, by folder (why). The tree's files are
+ * the project's Worktree files, copied before this (AFT-596's copier: ignored files only, never
+ * over one there); this copies nothing.
  */
 const prepareMergeEnvironment = async (
   probeOf: MergeDeps["requirementProbe"],
-  root: string,
   tree: string,
   environment: MergeEnvironment,
 ): Promise<ReadonlyMap<string, string>> => {
-  if (environment.packages.size === 0 && environment.copy.length === 0) return new Map();
-  await copyDeclaredFiles(root, tree, environment.copy);
+  if (environment.packages.size === 0) return new Map();
   const probe = probeOf?.(tree) ?? defaultProbe((rel) => existsSync(join(tree, rel)));
   return environmentSkips(environment, probe);
 };
@@ -1378,7 +1376,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         // AFT-594: the project's declared environment (from main's checkout, never the card's
         // change): its gitignored files copied in, and the packages the merge tree cannot run.
         const environment = readMergeEnvironment(git.realRoot);
-        const envSkips = yield* Effect.promise(() => prepareMergeEnvironment(deps.requirementProbe, git.realRoot, path, environment));
+        const envSkips = yield* Effect.promise(() => prepareMergeEnvironment(deps.requirementProbe, path, environment));
         const all = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha, unitTestSourceAt(profile, path), envSkips, yield* workspaceDirsFor(path, envSkips));
         for (const check of all) {
           if (check.skip === undefined) continue;
@@ -1476,8 +1474,9 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
               if (mainPath === null) return null;
               const installed = yield* installInto(mainPath);
               if (installed.kind === "failed") return null;
-              // AFT-594: main's tree gets the same declared files as the merged tree had.
-              yield* Effect.promise(() => copyDeclaredFiles(git.realRoot, mainPath, environment.copy));
+              // AFT-594: main's tree gets the project's Worktree files too, as the merged tree had
+              // them (AFT-596's copier: ignored files only, never over one there).
+              if (files.length > 0) yield* copyWorktreeFiles({ root: git.realRoot, tree: mainPath, files });
               const mainPin = yield* Effect.promise(() => (deps.pinnedCheckEnv ?? defaultPinnedCheckEnv)(git.realRoot, mainPath));
               if (!mainPin.ok) return null;
               const policy = yield* deps.sandbox(projectId, mainPath);
@@ -1742,6 +1741,7 @@ export interface RevertDeps
     | "changed"
     | "refreshMain"
     | "mainInstallFailed"
+    | "environment"
   > {
   readonly revertCard: (cardId: string) => Effect.Effect<RevertCard | null>;
   /** The full ref the card's merge moved (its newest logged `merge:<cardId>`), or null. */
@@ -1839,8 +1839,12 @@ export const revertMerge = (deps: RevertDeps, cardId: string, reason: string): E
       if (commands.length > 0) {
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, revertSha).pipe(Effect.option), () => [] as string[]);
         const profile = deps.profile === undefined ? null : yield* deps.profile(projectId);
-        // AFT-594: the project's declared environment, as for a merge.
-        const envSkips = yield* Effect.promise(() => prepareMergeEnvironment(undefined, git.realRoot, path, readMergeEnvironment(git.realRoot)));
+        // AFT-594: the project's Worktree files (AFT-596's copier), then its packages' declared
+        // requirements, as for a merge.
+        const revertEnv = deps.environment === undefined ? null : yield* deps.environment(projectId);
+        const revertFiles = revertEnv === null ? [] : parseWorktreeFiles(revertEnv.files);
+        if (revertFiles.length > 0) yield* copyWorktreeFiles({ root: git.realRoot, tree: path, files: revertFiles });
+        const envSkips = yield* Effect.promise(() => prepareMergeEnvironment(undefined, path, readMergeEnvironment(git.realRoot)));
         const resolved = runnableChecks(
           resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha, unitTestSourceAt(profile, path), envSkips, yield* workspaceDirsFor(path, envSkips)),
         );
