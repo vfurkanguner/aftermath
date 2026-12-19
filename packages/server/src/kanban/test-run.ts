@@ -131,6 +131,11 @@ export interface SuiteSpec {
    */
   readonly extraEnv?: Readonly<Record<string, string>>;
   /**
+   * AFT-610: the project environment's vars and secrets (`EnvironmentsService.runEnv`), owner-set
+   * like the declared `e2e.env`, so a sandboxed suite gets them too (under the board's own keys).
+   */
+  readonly projectEnv?: Readonly<Record<string, string>>;
+  /**
    * The plan handshake (owner 2026-12-08; unsandboxed suites only): the suite is told
    * `E2E_PLAN_FILE` / `E2E_GO_FILE`, writes its plan once it knows its selection, and waits for the
    * go. `plan` answers it (waiting for the whole-suite slot when the plan says so); the suite's
@@ -1519,6 +1524,8 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     const asked = suiteInstructions(spec.testInstructions ?? [], spec.repeatTests);
     const quarantineAuto = spec.extraEnv?.[E2E_QUARANTINE_AUTO_ENV];
     const appEnv: Record<string, string> = {
+      // AFT-610: the project's vars and secrets, sandboxed or not; every board key below wins.
+      ...spec.projectEnv,
       ...shareEnv,
       // AFT-599: this run's own id (the app and the suite share it), sandboxed or not: concurrent
       // runs of one project (a pre-review run, Test, the merge check) keep their state apart.
