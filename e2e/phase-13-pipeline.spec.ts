@@ -127,6 +127,17 @@ const REVIEW_DISALLOWED_SORTED = ["Edit", "MultiEdit", "NotebookEdit", "Write", 
 const HARNESS_DENY = [...HARNESS_DENY_RULES];
 /** AFT-611: a project's own deny rule, set in the owner's chat test. */
 const PROJECT_DENY_RULE = "Bash(npm publish *)";
+/**
+ * AFT-571/603: every turn's system-prompt append opens with the board_run_job guidance (one
+ * paragraph); a column preset, when there is one, follows it after a blank line.
+ */
+const RUN_JOB_GUIDANCE_START = "Long-running work: ";
+/** The preset part of an echoed append (null: none), the guidance checked and taken off. */
+const presetOf = (append: string | null): string | null => {
+  expect(append?.startsWith(RUN_JOB_GUIDANCE_START)).toBe(true);
+  const cut = append!.indexOf("\n\n");
+  return cut === -1 ? null : append!.slice(cut + 2);
+};
 const VERDICT_INSTRUCTION = "End by calling board_submit_review exactly once.";
 /**
  * Two or three runs (an implement run, its review, the test run an approve requests), each behind
@@ -170,7 +181,7 @@ test("pipeline-preset-reaches-run", async () => {
   const threadId = await threadOfCard(e, c.id);
   await waitTurnEnd(e.dataDir, threadId, undefined, PIPELINE_TURN_MS);
   const echo = echoOf(e, threadId);
-  expect(echo.systemAppend).toBe("PRESET-IMPLEMENT-7");
+  expect(presetOf(echo.systemAppend)).toBe("PRESET-IMPLEMENT-7");
   // AFT-611: a card run carries the harness deny rules, and nothing else.
   expect(echo.disallowedTools).toEqual(HARNESS_DENY);
 
@@ -195,7 +206,7 @@ test("pipeline-preset-reaches-run", async () => {
   await rpcMove(e.page, d.id, "in_progress", 0);
   const resetThread = await threadOfCard(e, d.id);
   await waitTurnEnd(e.dataDir, resetThread, undefined, PIPELINE_TURN_MS);
-  const resetAppend = echoOf(e, resetThread).systemAppend;
+  const resetAppend = presetOf(echoOf(e, resetThread).systemAppend);
   expect(resetAppend).toBe(reset.defaults.implement);
   // Harness 2026-12-14: the shipped Implement preset names the sandbox's by-design limits (setuid
   // /bin/ps, launching the app: board_run_e2e), so card runs stop reporting them as problems.
@@ -218,7 +229,7 @@ test("pipeline-preset-reaches-run", async () => {
   const turn = await sendRpc(e.page, chat.id, "echo-options plain");
   await waitTurnEnd(e.dataDir, chat.id, turn, PIPELINE_TURN_MS);
   const plain = echoOf(e, chat.id);
-  expect(plain.systemAppend).toBeNull();
+  expect(presetOf(plain.systemAppend)).toBeNull();
   expect(plain.disallowedTools).toEqual([...HARNESS_DENY, PROJECT_DENY_RULE]);
 
   await screenshot(e.page, "pipeline-preset-reaches-run", "board");
@@ -317,7 +328,7 @@ test("pipeline-review-reads-only", async () => {
   // (Its own `aftermath-review` server, with `board_submit_review`, is beside it.)
   expect(reviewEcho.sdkMcp?.["aftermath-board"]).toEqual(["board_report_problem", "board_comment"]);
   const presets = await getPresets(e.page, e.projectId);
-  expect(reviewEcho.systemAppend).toBe(presets.defaults.review);
+  expect(presetOf(reviewEcho.systemAppend)).toBe(presets.defaults.review);
   // AFT-542: the review's fixed instructions name the sandbox's by-design limits (the iOS Simulator
   // build is the Test stage's), so a review stops reporting them as problems.
   const reviewPrompt = prompts(e, d.review!.threadId!)[0] ?? "";
@@ -328,7 +339,7 @@ test("pipeline-review-reads-only", async () => {
   // The implementer's own turn on the card's thread is never restricted.
   const implementEcho = echoOf(e, d.card.threadId!);
   expect(implementEcho.disallowedTools).toEqual(HARNESS_DENY);
-  expect(implementEcho.systemAppend).toBe(presets.defaults.implement);
+  expect(presetOf(implementEcho.systemAppend)).toBe(presets.defaults.implement);
   evidence("pipeline-review-reads-only", {
     cardId: c.id,
     reviewDisallowed: [...(reviewEcho.disallowedTools ?? [])].sort(),
