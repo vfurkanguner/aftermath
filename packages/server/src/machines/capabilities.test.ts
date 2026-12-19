@@ -1,5 +1,5 @@
 import { CAPABILITIES_REFRESH_MS } from "@aftermath/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { capabilitiesOf } from "../remote/link-manager.js";
 import { linuxPrettyName, makeCapabilitiesProbe, type ProbeDeps, probeCapabilities, simulatorCount, versionOf } from "./capabilities.js";
 

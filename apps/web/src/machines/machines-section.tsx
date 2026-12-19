@@ -16,7 +16,7 @@ import type { DevicePath } from "@/remote/add-device-model";
 import { agentAuthLine } from "@/settings/agent-account-section";
 import { RowNote } from "@/settings/row-note";
 import { SshHostsSection } from "./ssh-hosts-section";
-import { canRemoveCloud, cloudFailureText, limitNotices, limitText, machineSubtitle, parseLimit, primaryAction, routeText, stageTone, stateBadge, usageTotals } from "./machine-words";
+import { canRemoveCloud, capabilitiesLine, cloudFailureText, limitNotices, limitText, machineSubtitle, parseLimit, primaryAction, routeText, stageTone, stateBadge, usageTotals } from "./machine-words";
 
 /*
  * Machines (Cloud 2, spec "UX decisions" 1 and 3): every machine Aftermath can use, in one list —
@@ -130,6 +130,12 @@ export function MachinesSection() {
                       {agentAuthLine(m.agentAuth)}
                     </span>
                   )}
+                  {/* AFT-627: what it can run (the columns a project places on it need these). */}
+                  {m.capabilities === undefined ? null : (
+                    <span data-testid="machine-capabilities" data-os={m.capabilities.os} title={`Probed ${m.capabilities.probedAt}`}>
+                      {capabilitiesLine(m.capabilities)}
+                    </span>
+                  )}
                   {m.notices.map((n) => (
                     <span key={n.kind} data-testid="machine-notice" data-kind={n.kind} data-level={n.level} className={n.level === "critical" ? "text-danger" : "text-warn"}>
                       {n.text}
@@ -187,7 +193,7 @@ export function MachinesSection() {
                       {MACHINES_COPY.removeCloudConfirm}
                     </Button>
                   ) : null}
-                  {(canRemoveCloud(m) && removing !== m.id) || (m.connected && m.kind !== "this-mac") ? (
+                  {(canRemoveCloud(m) && removing !== m.id) || m.connected ? (
                     <DropdownMenu modal={false}>
                       <DropdownMenuTrigger asChild>
                         <Button data-testid="machine-more" aria-label={`More for ${m.name}`} variant="ghost" size="icon-xs" className="text-text-muted">
@@ -198,6 +204,11 @@ export function MachinesSection() {
                         {canRemoveCloud(m) && removing !== m.id ? (
                           <DropdownMenuItem data-testid="machine-remove-cloud" variant="destructive" title={MACHINES_COPY.removeCloudNote} onSelect={() => setRemoving(m.id)}>
                             {MACHINES_COPY.removeCloud}
+                          </DropdownMenuItem>
+                        ) : null}
+                        {m.connected ? (
+                          <DropdownMenuItem data-testid="machine-refresh-capabilities" onSelect={() => void call((c) => c.RefreshMachineCapabilities({ machineId: m.id }))}>
+                            {MACHINES_COPY.refreshCapabilities}
                           </DropdownMenuItem>
                         ) : null}
                         {m.connected && m.kind !== "this-mac" ? (

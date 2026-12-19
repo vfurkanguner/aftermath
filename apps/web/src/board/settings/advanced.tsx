@@ -72,6 +72,7 @@ import { useWorkspace } from "@/data/store";
 import { CARD_KEY_COPY, cardKeyIssue, cardKeyRefusalCopy, normalizeCardKeyInput } from "../card-key-view";
 import { useBoardSettingsData } from "./board-settings-data";
 import { EnvironmentGroup } from "./environment-group";
+import { RunnerMachinesGroup } from "./runner-machines-group";
 import { AllowedFoldersList, OrphanWorktreesList } from "./folder-lists";
 import {
   BlockRow,
@@ -94,7 +95,7 @@ import {
 
 /*
  * Advanced (UI v3 BoardSettingsSheetSlack): the technical groups, each short: Before merging,
- * Tests, Agents, Worktrees, Environment, Card key. Every row saves on its own (a switch, stepper,
+ * Tests, Agents, Runner machines (AFT-627), Worktrees, Environment, Card key. Every row saves on its own (a switch, stepper,
  * select or pick at once; a field on blur or Enter) and the group says "Saved"; the rarely used
  * rows sit under each group's More. A group keeps the old dialog's testid (`board-merge-settings`,
  * `board-test-settings`, …) and `data-settings-group`, so a deep link scrolls to it.
@@ -106,6 +107,7 @@ export function AdvancedPane({ projectId }: { projectId: string }) {
       <MergeGroup projectId={projectId} />
       <TestsGroup projectId={projectId} />
       <AgentsGroup projectId={projectId} />
+      <RunnerMachinesGroup projectId={projectId} />
       <WorktreesGroup projectId={projectId} />
       <EnvironmentGroup projectId={projectId} />
       <CardKeyGroup projectId={projectId} />

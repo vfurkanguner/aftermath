@@ -335,6 +335,8 @@ export const MACHINES_COPY = {
   connect: "Connect",
   diagnose: "Diagnose",
   forget: "Forget",
+  /** AFT-627: probes what the machine can run again. */
+  refreshCapabilities: "Check what it can run",
   notConnectedYet: "Signed in to your account · not connected from this Mac yet",
   addOptions: {
     cloud: { label: "Cloud host", note: "A managed machine that keeps working while this Mac is closed." },
