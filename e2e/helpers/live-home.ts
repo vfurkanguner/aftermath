@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { outsideScratchRoot } from "./outside-scratch";
 
 /*
  * The live spec's HOME. The packaged app always runs with `HOME=<root>/home`; the paid Claude
@@ -13,7 +13,8 @@ import { fileURLToPath } from "node:url";
  * the cleanup unlinks the links themselves (`lstat`, never `stat`) before removing the temp root.
  * Aftermath's own code never reads them either; only the SDK's `claude` does, as in a terminal.
  *
- * Phase 9: the root sits below `e2e/test-results` (git-ignored), outside BOTH sandbox temp roots
+ * Phase 9: the root sits below `e2e/test-results` (git-ignored; `/Users/Shared/aftermath-e2e` when
+ * the checkout is itself under the home or a temp root, `outside-scratch.ts`), outside BOTH sandbox temp roots
  * (`os.tmpdir()` and `/private/tmp`, which a sandboxed Bash may write, R6) and outside the owner's
  * real home. Two live checks need that: `~/aftermath-live-outside` must be a place the seatbelt
  * refuses (under a temp root it would be writable, and the check would prove nothing), and
@@ -21,9 +22,8 @@ import { fileURLToPath } from "node:url";
  * be added there. Every live test uses the same location, so they all see the same HOME shape.
  */
 
-const here = dirname(fileURLToPath(import.meta.url));
 /** Where every live root is made (each removed by its `cleanup`). */
-export const LIVE_HOMES_ROOT = resolve(here, "../test-results/live-homes");
+export const LIVE_HOMES_ROOT = outsideScratchRoot("live-homes");
 /**
  * The roots a sandboxed Bash may write whatever the policy says: the same list as the server's
  * `TEMP_WRITE_DIRS` (packages/server/src/sandbox/policy.ts). e2e does not import server source, so
