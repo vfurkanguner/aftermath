@@ -14,8 +14,9 @@ const output = resolve(process.argv[at + 1] ?? ".e2e");
 const probeDir = process.env.FIXTURE_PROBE_DIR;
 const planFile = process.env.E2E_PLAN_FILE;
 const goFile = process.env.E2E_GO_FILE;
-// The card's slug: its worktree folder's name (no git needed).
-const branch = basename(process.cwd());
+// The card's slug: its worktree folder's name (no git needed), without the card key the board puts
+// first (`pev-3-whole-one` → `whole-one`; card keys, 2026-12-15), so the test names it by title.
+const branch = basename(process.cwd()).replace(/^[a-z][a-z0-9]*-\d+-/, "");
 const stop = (why) => {
   console.error(`ERROR plan-suite: ${why}`);
   if (probeDir) writeFileSync(join(probeDir, `error-${branch}.txt`), `${why}\n`);
