@@ -1,0 +1,24 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "package.json" },
+      "output": "Added the leak devDependency to package.json",
+      "apply": [
+        {
+          "op": "write",
+          "path": "package.json",
+          "text": "{\"name\":\"p13-modules\",\"version\":\"1.0.0\",\"private\":true,\"devDependencies\":{\"leak\":\"file:/etc\"}}\n"
+        }
+      ]
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_install_dependencies",
+      "input": {}
+    },
+    { "type": "text", "text": "Tried to install a dependency from outside the worktree." }
+  ]
+}

@@ -430,6 +430,57 @@ test("worktree-modules-a-card-installs-a-dependency-it-adds-mid-run", async () =
 });
 
 // ---------------------------------------------------------------------------------------------
+// AFT-600 review: the harness's install runs outside the sandbox, so a local spec leading out of
+// the worktree (`file:/etc`, `file:~/.ssh`) would copy what the sandbox denies the agent into its
+// node_modules. The tool refuses it before pnpm runs, saying which spec, and the mirror stays.
+//
+// How this can fail (written before the test):
+// - pnpm runs and copies the outside folder into the worktree;
+// - the refusal is silent (the agent cannot tell what to change) or not an error;
+// - the mirror is torn down for an install that never happens.
+// ---------------------------------------------------------------------------------------------
+
+test("worktree-modules-a-dependency-from-outside-the-worktree-is-refused", async () => {
+  test.setTimeout(PIPELINE_TURN_MS * 6);
+  let e = await setupP13(tr, { AFTERMATH_TEST_SCRIPTED_AGENT: PIPELINE_FIXTURES_DIR });
+  await closeP13(tr, e);
+  const repo = makePnpmCheckout(e, { ".gitignore": "node_modules/\n" });
+  const dep = addMainPackage(repo, "dep");
+  e = await relaunchP13(tr, e);
+
+  // deps-escape.json: package.json gains `"leak": "file:/etc"`, then the tool.
+  const c = await rpcCard(e.page, e.projectId, "deps-escape a dependency from outside");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  const threadId = await threadOfCard(e, c.id, PIPELINE_TURN_MS * 2);
+  await waitTurnEnd(e.dataDir, threadId, undefined, PIPELINE_TURN_MS * 4);
+  const events = storedEvents(e.dataDir, threadId);
+  const call = events.find((ev) => ev.type === "tool-call" && ev.body.name === DEPS_TOOL);
+  expect(call, "the card's turn called board_install_dependencies").toBeDefined();
+  const result = events.find((ev) => ev.type === "tool-result" && ev.body.toolCallId === call!.body.toolCallId);
+  expect(result, "board_install_dependencies answered").toBeDefined();
+
+  // Refused as an error that names the spec and why.
+  expect(result!.body.isError).toBe(true);
+  const answer = JSON.parse(String(result!.body.output)) as { result: string; note: string };
+  expect(answer.result).toBe("failed");
+  expect(answer.note).toContain('"file:/etc"');
+  expect(answer.note).toContain("outside the card's worktree");
+
+  // Nothing installed: the mirror of main stays, and no copy of the outside folder appeared.
+  const wt = realpathSync(worktreeOf(e.dataDir, c.id)!);
+  const nm = join(wt, "node_modules");
+  expect(JSON.parse(readFileSync(join(nm, STAMP), "utf8")).mode).toBe("mirror");
+  expect(readlinkSync(join(nm, "dep"))).toBe(dep);
+  expect(lstatSync(join(nm, "leak"), { throwIfNoEntry: false })).toBeUndefined();
+  await screenshot(e.page, "worktree-modules-a-dependency-from-outside-the-worktree-is-refused", "refused");
+  evidence("worktree-modules-a-dependency-from-outside-the-worktree-is-refused", {
+    cardId: c.id,
+    answer: answer.result,
+    note: answer.note,
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
 // Main stays installed: after a merge that changes the lockfile, the queue runs the owner's
 // `pnpm install --frozen-lockfile --prefer-offline` in the checkout. The checkout's committed
 // `.pnpmfile.cjs` throws: the merge worktree's install ignores pnpmfiles (and passes), main's own
