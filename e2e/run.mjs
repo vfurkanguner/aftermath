@@ -223,6 +223,8 @@ function runLane(lane, laneArgs) {
   return {
     status: exitCode === 0 ? PASSED : FAILED,
     exitCode,
+    // AFT-624: a lane killed by a signal writes no Playwright report; the board names the signal.
+    ...(result.signal ? { signal: result.signal } : {}),
     startedAt: new Date(startedAt).toISOString(),
     finishedAt: new Date(finishedAt).toISOString(),
     wallMs: finishedAt - startedAt,

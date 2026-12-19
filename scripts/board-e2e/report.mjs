@@ -270,21 +270,80 @@ export function allScreenshotsOf(records, max = SCREENSHOTS_LISTED_MAX) {
 /** The `results/` name of the `index`th listed screenshot (its extension kept). */
 export const listedScreenshotName = (index, from) => `all-${index}${extensionOf(from)}`;
 
-/** Why there is no report when e2e/run.mjs wrote none. */
-export const noLaneReportCopy = (runExit) => `e2e/run.mjs wrote no Playwright report (exit ${runExit ?? "signal"})`;
+/**
+ * How each lane e2e/run.mjs started ended, from its `lanes.json` (`null`: not this run's): "functional
+ * lane exit 1", "functional lane killed by SIGKILL". Lanes it skipped or did not start are left out.
+ */
+export function lanesEndedCopy(runLanes) {
+  const parts = [];
+  for (const [name, l] of Object.entries(runLanes?.lanes ?? {})) {
+    if (l?.status !== "passed" && l?.status !== "failed") continue;
+    parts.push(typeof l.signal === "string" && l.signal !== "" ? `${name} lane killed by ${l.signal}` : `${name} lane exit ${l.exitCode ?? "?"}`);
+  }
+  return parts.join(", ");
+}
+
+/**
+ * Why there is no report when e2e/run.mjs wrote none: with its `lanes.json`, how the lanes it
+ * started ended (AFT-624: a lane that dies before Playwright's end writes no JSON report).
+ */
+export const noLaneReportCopy = (runExit, runLanes = null) => {
+  const ended = lanesEndedCopy(runLanes);
+  return `e2e/run.mjs wrote no Playwright report (exit ${runExit ?? "signal"}${ended === "" ? "" : `; ${ended}`})`;
+};
+
+const RECORDED_FAILING = new Map([
+  ["failed", "failed"],
+  ["timedOut", "timed-out"],
+]);
+
+/**
+ * AFT-624: the tests that failed by their own records (`e2e/test-results/<phase>-records.jsonl`, which
+ * every test writes as it ends), as results, when the lane's Playwright report is missing (the lane
+ * died before Playwright's end wrote it). A real failure is then reported as the card's, not hidden
+ * behind a harness error; the message says the error text was lost with the report.
+ */
+export function recordedFailures(records, runExit, runLanes = null) {
+  const seen = new Set();
+  const out = [];
+  for (const r of records) {
+    const status = RECORDED_FAILING.get(r?.status);
+    if (status === undefined || typeof r.test !== "string" || typeof r.orderFile !== "string") continue;
+    const key = `${r.orderFile}\u0000${r.test}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      titlePath: [r.test],
+      file: r.orderFile,
+      status,
+      ...(typeof r.durationMs === "number" ? { durationMs: r.durationMs } : {}),
+      attempts: [
+        {
+          error: {
+            message: `${status === "timed-out" ? "Timed out" : "Failed"} (from the test's own record; its error text was lost: ${noLaneReportCopy(runExit, runLanes)})`,
+          },
+        },
+      ],
+    });
+  }
+  return out;
+}
 
 /**
  * The checks to report given the lanes' reports (follow-ups B): with lane reports, the checks as
- * they are. Without any, null (the run is a harness error) unless a check failed: its result must
- * not be lost behind the missing report, so the report holds the checks and the missing report as
- * a failure of its own.
+ * they are. Without any, null (the run is a harness error) unless a check failed or a test's own
+ * record says it failed (AFT-624): those results must not be lost behind the missing report. A
+ * failed check comes with the missing report as a failure of its own; recorded test failures carry
+ * it in their messages.
  */
-export function withoutLaneReports(lanes, checks, runExit) {
+export function withoutLaneReports(lanes, checks, runExit, { records = [], runLanes = null } = {}) {
   if (lanes.length > 0) return checks;
+  const recorded = recordedFailures(records, runExit, runLanes);
+  if (recorded.length > 0) return [...checks, ...recorded];
   if (!checks.some((c) => FAILING.has(c.status))) return null;
   return [
     ...checks,
-    { titlePath: ["e2e/run.mjs"], status: "failed", attempts: [{ error: { message: noLaneReportCopy(runExit) } }] },
+    { titlePath: ["e2e/run.mjs"], status: "failed", attempts: [{ error: { message: noLaneReportCopy(runExit, runLanes) } }] },
   ];
 }
 
