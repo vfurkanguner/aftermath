@@ -13,7 +13,7 @@ import * as Worktrees from "../db/worktrees.js";
 import { onlyGenerated } from "../git/generated-paths.js";
 import { type ChangedFile, changedFiles, uncommittedPaths } from "../git/worktree.js";
 import type { BoardServiceShape } from "./board-service.js";
-import { projectKey } from "./e2e-config.js";
+import { projectKey, readTestSettings } from "./e2e-config.js";
 import { flakyFixMergedWrite } from "./flaky-quarantine.js";
 import { ALL_PROJECTS, type KanbanEngineShape, landMergedWrite, parkRevertedWrite } from "./engine.js";
 import { clearHarnessStreak, harnessFailureWrite, type HarnessOutcome } from "./harness-write.js";
@@ -166,6 +166,13 @@ export const startMergeQueue = (
             }
           }
         }).pipe(withDb, orElse<void>(undefined)),
+      // AFT-596: the project's Worktree files and Services (the merge tree's copy, the check before).
+      environment: (projectId) =>
+        readTestSettings(projectId).pipe(
+          Effect.map((v) => ({ files: v.worktreeFiles, services: v.services })),
+          withDb,
+          orElse({ files: "", services: "" }),
+        ),
       // AFT-562: unset, the project's own default checks (from its profile), never Aftermath's.
       checks: (projectId) =>
         Effect.gen(function* () {

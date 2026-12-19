@@ -425,6 +425,28 @@ export const BOARD_SUITE_UNSANDBOXED_KEY_PREFIX = "board.suiteUnsandboxed";
  */
 export const BOARD_WORKTREE_SETUP_KEY_PREFIX = "board.worktreeSetup";
 export const WORKTREE_SETUP_COPY = "Worktree setup command";
+/**
+ * AFT-596: "Worktree files", the gitignored files and folders a card needs that git does not carry
+ * (`.env`, a generated icon catalog, a local config): one path per line, relative to the project
+ * root (empty: none). Every new card worktree, and the merge tree before its checks, gets a copy of
+ * each from the project's checkout; a path already in the tree is never overwritten.
+ */
+export const BOARD_WORKTREE_FILES_KEY_PREFIX = "board.worktreeFiles";
+export const WORKTREE_FILES_COPY = "Worktree files";
+export const WORKTREE_FILES_HINT_COPY =
+  "Gitignored files and folders each card's worktree needs (.env, generated assets, local config), one path per line. Copied from the project's checkout into every new worktree and the merge tree; never overwritten there. A path git does not ignore is never copied (a commit would take it to main).";
+/**
+ * AFT-596: "Services", what the project's tests need running, one per line: `Postgres
+ * 127.0.0.1:5437`, `127.0.0.1:6381` or `Docker` (empty: none). Before a Test run or a merge check
+ * the board connects to each; one down holds the card as an environment problem (never a test
+ * failure), and the card goes on once it answers.
+ */
+export const BOARD_SERVICES_KEY_PREFIX = "board.services";
+export const SERVICES_COPY = "Services";
+export const SERVICES_HINT_COPY =
+  "What the tests need running, one per line: a name and host:port (Postgres 127.0.0.1:5437), or Docker. Checked before each Test run and merge check; a card whose service is down waits until it answers.";
+/** AFT-596: a Test card held because a service its tests need does not answer. */
+export const WAITING_FOR_SERVICE_COPY = "Waiting for a service";
 export const WORKTREE_SETUP_HINT_COPY =
   "Runs in each card's new worktree before its agent starts (for example a build of the workspace packages). If it fails, the card stops with its output. Empty: no setup.";
 /**
@@ -440,6 +462,8 @@ export const OWNER_ONLY_TEST_SETTINGS = [
   /** AFT-563: the owner's once-per-project question; a non-owner never answers it for them. */
   "e2eScriptAsked",
   "worktreeSetup",
+  "worktreeFiles",
+  "services",
 ] as const;
 export const touchesOwnerOnlyTestSettings = (payload: Readonly<Record<string, unknown>>): boolean =>
   OWNER_ONLY_TEST_SETTINGS.some((key) => payload[key] !== undefined);
@@ -952,6 +976,14 @@ export const TestSettings = Schema.Struct({
   worktreeSetup: Schema.String,
   /** AFT-564 (read only): the setup the project's files suggest (its lockfiles, its build script); empty: none. */
   suggestedWorktreeSetup: Schema.String,
+  /** AFT-596 `BOARD_WORKTREE_FILES_KEY_PREFIX`: the gitignored paths copied into each card worktree (one per line). */
+  worktreeFiles: Schema.optionalKey(Schema.String),
+  /** AFT-596 `BOARD_SERVICES_KEY_PREFIX`: the services checked before tests (one per line). */
+  services: Schema.optionalKey(Schema.String),
+  /** AFT-596 (read only): the gitignored files main has that a worktree would lack; empty: none. */
+  suggestedWorktreeFiles: Schema.optionalKey(Schema.String),
+  /** AFT-596 (read only): the services the project's docker-compose and .env files name; empty: none. */
+  suggestedServices: Schema.optionalKey(Schema.String),
   detected: Schema.NullOr(Schema.String),
   defaultCommand: Schema.String,
   /** AFT-563 `BOARD_REQUIRE_E2E_KEY_PREFIX`: a project with no e2e still sends normal cards to Test (which asks). */
@@ -1423,8 +1455,12 @@ export const BoardCard = Schema.Struct({
       "thread-busy",
       "card-moved",
       "dispatcher",
+      /** AFT-596: a Test run held because a service its tests need does not answer (`serviceDown` says which). */
+      "service",
     ]),
   ),
+  /** AFT-596: with `waitingFor: "service"` only: which service is down ("Postgres at 127.0.0.1:5437 is not reachable…"). */
+  serviceDown: Schema.optionalKey(Schema.String),
   /** With `waitingFor: "whole-suite"` only: the whole-suite runs running now (0 or 1). */
   wholeSuiteRunning: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** With `waitingFor: "test-run"` only: the test runs holding a slot now; null otherwise. */
@@ -2381,6 +2417,10 @@ export const BoardSetup = Schema.Struct({
     /** The stored setup ("" none). */
     current: Schema.String,
   }),
+  /** AFT-596: the gitignored files copied into each card worktree, suggested (from main) and stored. */
+  worktreeFiles: Schema.optionalKey(Schema.Struct({ suggested: Schema.String, current: Schema.String })),
+  /** AFT-596: the services checked before tests, suggested (docker-compose, .env) and stored. */
+  services: Schema.optionalKey(Schema.Struct({ suggested: Schema.String, current: Schema.String })),
   mergeChecks: Schema.Struct({
     /** The project's default checks (from its profile), labelled. */
     defaults: Schema.Array(BoardSetupCheck),
@@ -2456,6 +2496,8 @@ export const BOARD_DUPLICATE_KEY_PREFIXES: ReadonlyArray<string> = [
   "board.requireE2e",
   "board.suiteUnsandboxed",
   "board.worktreeSetup",
+  "board.worktreeFiles",
+  "board.services",
   "board.rules",
   "merge.auto",
   "merge.checks",
@@ -3588,6 +3630,8 @@ export const BoardRpcs = RpcGroup.make(
       autoMerge: Schema.optionalKey(Schema.Boolean),
       e2eCommand: Schema.optionalKey(Schema.String),
       worktreeSetup: Schema.optionalKey(Schema.String),
+      worktreeFiles: Schema.optionalKey(Schema.String),
+      services: Schema.optionalKey(Schema.String),
     },
     success: BoardSetup,
     error: Schema.Union([NotFound, CardInvalid, DbError]),
@@ -3696,6 +3740,10 @@ export const BoardRpcs = RpcGroup.make(
       /** AFT-563: the once-per-project "Use `pnpm e2e` as this project's e2e?" was answered. */
       e2eScriptAsked: Schema.optionalKey(Schema.Boolean),
       worktreeSetup: Schema.optionalKey(Schema.String),
+      /** AFT-596: `BOARD_WORKTREE_FILES_KEY_PREFIX`. */
+      worktreeFiles: Schema.optionalKey(Schema.String),
+      /** AFT-596: `BOARD_SERVICES_KEY_PREFIX`. */
+      services: Schema.optionalKey(Schema.String),
     },
     success: TestSettings,
     /**
