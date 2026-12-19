@@ -201,7 +201,7 @@ const sameDir = async (a: string, b: string, rel: string): Promise<boolean> => {
 };
 
 /** The root package.json's `packageManager` field (null: none or unreadable). */
-const packageManagerField = async (root: string): Promise<string | null> => {
+export const packageManagerField = async (root: string): Promise<string | null> => {
   try {
     const value: unknown = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
     if (typeof value !== "object" || value === null) return null;

@@ -21,6 +21,7 @@ import {
   shimPath,
 } from "./package-manager-pin.js";
 import { pinnedManagerView } from "./project-profile-store.js";
+import { PIN_CHANGED_REASON, pinnedPnpmInstall } from "./worktree-modules.js";
 
 /** AFT-576: the board installs with the project's own package manager (its pin, through corepack). */
 
@@ -150,6 +151,47 @@ describe("AFT-598: no corepack dead end; the message names the project and card"
       home: () => null,
     });
     expect(out).toEqual({ ok: true, env: { npm_config_manage_package_manager_versions: "true" } });
+  });
+});
+
+describe("AFT-598 (review): a card's tree never picks the pnpm a self-switching install runs", () => {
+  const pin = { name: "pnpm", version: "10.18.2", source: "packageManager" } as const;
+  const selfSwitch = () => Promise.resolve({ kind: "self-switch", pin, found: "12.6.0" } as const);
+  const trees = (cardPin: string) => {
+    n += 1;
+    const root = join(dir, `ss-main${n}`);
+    const cwd = join(dir, `ss-card${n}`);
+    write(join(root, "package.json"), '{"packageManager":"pnpm@10.18.2"}\n');
+    write(join(cwd, "package.json"), `{"packageManager":"${cardPin}"}\n`);
+    return { root, cwd };
+  };
+
+  test("a card that changes packageManager: refused, nothing run outside the sandbox", async () => {
+    const { root, cwd } = trees("pnpm@9.0.0");
+    const runs: string[] = [];
+    const out = await pinnedPnpmInstall({
+      root,
+      cwd,
+      unpinned: "pnpm with current install",
+      pinnedArgs: "install",
+      resolveManager: selfSwitch,
+      run: (_cwd, command) => Effect.sync(() => (runs.push(command), { kind: "passed" }) as CheckOutcome),
+    });
+    expect(out).toEqual({ kind: "failed", exitCode: null, tail: PIN_CHANGED_REASON, timedOut: false });
+    expect(runs).toEqual([]);
+  });
+
+  test("a mismatch in a card's install names the project and card it was given", async () => {
+    const { root, cwd } = trees("pnpm@10.18.2");
+    const out = await pinnedPnpmInstall({
+      root,
+      cwd,
+      unpinned: "pnpm with current install",
+      pinnedArgs: "install",
+      resolveManager: () => Promise.resolve({ kind: "unavailable", pin, found: "9.15.0" } as const),
+      where: { project: "broworks", card: 'BRO-12 "Billing"' },
+    });
+    expect(out.kind === "failed" ? out.tail : "").toContain('in project broworks (card BRO-12 "Billing")');
   });
 });
 

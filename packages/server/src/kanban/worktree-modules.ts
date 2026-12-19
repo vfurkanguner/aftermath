@@ -4,13 +4,14 @@ import { lstat, mkdir, readdir, readFile, readlink, realpath, stat, symlink, wri
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Effect } from "effect";
 import { type CheckOutcome, MERGE_CHECK_TIMEOUT_MS, runGroup, tailLines } from "./merge-checks.js";
-import { fixPrebuiltHelpers, INSTALL_COMMAND, installIsCurrent, PNPM_CONFIG_FILES } from "./merge-deps.js";
+import { fixPrebuiltHelpers, INSTALL_COMMAND, installIsCurrent, packageManagerField, PNPM_CONFIG_FILES } from "./merge-deps.js";
 import type { HarnessFailure } from "./harness-write.js";
 import { plainRm } from "./plain-rm.js";
 import {
   ensurePinnedManager,
   type ManagerResolution,
   managerCommand,
+  type PinContext,
   pinnedEnv,
   pinSpec,
   projectName,
@@ -98,6 +99,8 @@ export interface ModulesSpec {
    * up with, is not the card's change). Absent: compared with main's working tree.
    */
   readonly baseSha?: string;
+  /** AFT-598: the project and card a package-manager message names. */
+  readonly where?: PinContext;
   /** TEST seam: the card's own install; defaults to `INSTALL_COMMAND`, unsandboxed. */
   readonly install?: (cwd: string) => Effect.Effect<CheckOutcome>;
   /** TEST seam: main's install when it is behind main's lockfile (`refreshMainInstall`'s default). */
@@ -439,10 +442,19 @@ export const pinnedPnpmInstall = async (p: {
   readonly pinnedArgs: string;
   readonly run?: (cwd: string, command: string, env: Record<string, string>) => Effect.Effect<CheckOutcome>;
   readonly resolveManager?: (root: string) => Promise<ManagerResolution>;
+  /** AFT-598: the project and card its messages name (absent: the project, from `root`). */
+  readonly where?: PinContext;
 }): Promise<CheckOutcome> => {
   const found = await (p.resolveManager ?? resolveProjectManager)(p.root);
   const res: ManagerResolution = found.kind !== "unpinned" && found.pin.name !== "pnpm" ? { kind: "unpinned" } : found;
-  const notReady = await ensurePinnedManager(res, p.root, { project: projectName(p.root) });
+  // AFT-598: a self-switching pnpm runs the version the package.json in `cwd` names. Outside the
+  // sandbox, in a card's tree, that must be main's pin: a card never picks the binary the harness
+  // runs (corepack is given main's pin explicitly; merge-deps refuses a changed pin likewise).
+  if (res.kind === "self-switch" && p.cwd !== p.root) {
+    const [main, tree] = await Promise.all([packageManagerField(p.root), packageManagerField(p.cwd)]);
+    if (main !== tree) return { kind: "failed", exitCode: null, tail: PIN_CHANGED_REASON, timedOut: false };
+  }
+  const notReady = await ensurePinnedManager(res, p.root, p.where ?? { project: projectName(p.root) });
   if (notReady !== null) return { kind: "failed", exitCode: null, tail: notReady, timedOut: false };
   const command = res.kind === "unpinned" ? p.unpinned : managerCommand(res, "pnpm", p.pinnedArgs);
   const run =
@@ -456,11 +468,17 @@ export const pinnedPnpmInstall = async (p: {
   return { ...outcome, tail: `${outcome.tail.replace(/\n+$/, "")}\n\nCommand: ${command}\nThe board ran: ${ran}\nThe project asks for: ${wants}` };
 };
 
+/** AFT-598: why a card's tree that changes the package manager pin is not installed by the harness. */
+export const PIN_CHANGED_REASON =
+  "the card changes package.json's packageManager (or devEngines.packageManager): the harness installs only with main's pinned pnpm";
+
 /** pnpm's flags for the harness's own install (`INSTALL_COMMAND` without `pnpm with current`). */
 const PINNED_INSTALL_ARGS = INSTALL_COMMAND.replace(/^pnpm with current /, "");
 
-const defaultInstall = (root: string) => (cwd: string): Effect.Effect<CheckOutcome> =>
-  Effect.promise(() => pinnedPnpmInstall({ root, cwd, unpinned: INSTALL_COMMAND, pinnedArgs: PINNED_INSTALL_ARGS }));
+const defaultInstall = (root: string, where?: PinContext) => (cwd: string): Effect.Effect<CheckOutcome> =>
+  Effect.promise(() =>
+    pinnedPnpmInstall({ root, cwd, unpinned: INSTALL_COMMAND, pinnedArgs: PINNED_INSTALL_ARGS, ...(where === undefined ? {} : { where }) }),
+  );
 
 const failedTail = (outcome: Extract<CheckOutcome, { kind: "failed" }>) => {
   const how = outcome.timedOut ? "timed out" : outcome.exitCode === null ? "failed" : `exit ${outcome.exitCode}`;
@@ -481,7 +499,7 @@ export const syncWorktreeModules = (spec: ModulesSpec): Effect.Effect<ModulesSyn
     // Out of the lock: only the worktree is written. A mirror's links lead into main's store:
     // never installed over (pnpm would write through them).
     for (const dir of step.wtDirs) await clear(join(step.worktree, dir, "node_modules"));
-    const outcome = await Effect.runPromise((spec.install ?? defaultInstall(spec.root))(step.worktree));
+    const outcome = await Effect.runPromise((spec.install ?? defaultInstall(spec.root, spec.where))(step.worktree));
     if (outcome.kind === "failed") return { kind: "failed", reason: cardDepsInstallReason(failedTail(outcome)) };
     // The repo's postinstall did not run (no lifecycle scripts): its one needed step, done here.
     await fixPrebuiltHelpers(step.worktree);

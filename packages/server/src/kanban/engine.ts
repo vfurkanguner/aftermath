@@ -247,6 +247,7 @@ import { projectProfileState } from "./project-profile-store.js";
 /** AFT-608: the card's newest activity lines read to count its hand-in refusals in a row. */
 const HAND_IN_ACTIVITY_SCAN = 200;
 import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
+import type { PinContext } from "./package-manager-pin.js";
 import { loginPathReady } from "../login-path.js";
 import {
   defaultSuiteCommand,
@@ -5114,6 +5115,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           );
           if (removing) return;
         }
+        // AFT-598: the project and card a package-manager message names (it can reach another chat).
+        const pinWhere: PinContext = {
+          project: project.value.name,
+          card: card.value.key === "" ? `"${card.value.title}"` : `${card.value.key} "${card.value.title}"`,
+        };
         const ensured = yield* ensureWorktree(card.value, project.value.path, run).pipe(
           Effect.mapError((e) => START_FAILURE_COPY[e.reason] ?? GENERIC_START_FAILURE),
         );
@@ -5166,6 +5172,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             worktree: worktree.path,
             baseSha: worktree.baseSha,
             mainLock: (read) => Effect.runPromise(withGit(run.projectId, Effect.promise(read))),
+            where: pinWhere,
           });
           yield* logRun(run.id, `modules:${modules.kind}`);
           const modulesFailure = run.kind === "review" ? null : modulesHarnessFailure(modules);
@@ -5201,7 +5208,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (run.kind !== "review") {
             const command = env.setup.trim();
             if (command !== "") {
-              const setup = yield* runWorktreeSetup({ worktree: worktree.path, command, baseSha: worktree.baseSha });
+              const setup = yield* runWorktreeSetup({ worktree: worktree.path, command, baseSha: worktree.baseSha, where: pinWhere });
               yield* logRun(run.id, `worktree-setup:${setup.kind}`);
               const setupFailure = worktreeSetupHarnessFailure(setup);
               if (setupFailure !== null) {

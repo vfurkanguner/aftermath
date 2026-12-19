@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import type { HarnessFailure } from "./harness-write.js";
 import { type CheckOutcome, runGroup, tailLines } from "./merge-checks.js";
-import { ensurePinnedManager, pinnedEnv, resolveProjectManager, shimPath } from "./package-manager-pin.js";
+import { ensurePinnedManager, type PinContext, pinnedEnv, resolveProjectManager, shimPath } from "./package-manager-pin.js";
 import { childEnv } from "./test-run.js";
 
 /*
@@ -59,6 +59,8 @@ export interface WorktreeSetupSpec {
   /** TEST seam: runs the command in the worktree; defaults to `/bin/sh -c` with the owner's env. */
   readonly run?: (cwd: string, command: string) => Effect.Effect<CheckOutcome>;
   readonly timeoutMs?: number;
+  /** AFT-598: the project and card a package-manager message names. */
+  readonly where?: PinContext;
 }
 
 const git = (cwd: string, args: ReadonlyArray<string>): Promise<string | null> =>
@@ -86,11 +88,11 @@ export const worktreeSetUp = (worktree: string): Effect.Effect<boolean> =>
  * before it runs. A pin that cannot run fails the setup with the mismatch named.
  */
 const defaultRun =
-  (timeoutMs: number) =>
+  (timeoutMs: number, where?: PinContext) =>
   (cwd: string, command: string): Effect.Effect<CheckOutcome> =>
     Effect.gen(function* () {
       const res = yield* Effect.promise(() => resolveProjectManager(cwd));
-      const notReady = yield* Effect.promise(() => ensurePinnedManager(res, cwd));
+      const notReady = yield* Effect.promise(() => ensurePinnedManager(res, cwd, where));
       if (notReady !== null) return { kind: "failed", exitCode: null, tail: notReady, timedOut: false } as const;
       const path = yield* Effect.promise(() => shimPath(res).catch(() => ({})));
       return yield* runGroup({ cwd, command, env: childEnv({ CI: "1", ...pinnedEnv(res), ...path }), timeoutMs });
@@ -124,7 +126,7 @@ export const runWorktreeSetup = (spec: WorktreeSetupSpec): Effect.Effect<Worktre
       return { kind: "failed", reason: "The harness could not read the worktree's state to set it up" } as const;
     }
     if (head !== spec.baseSha || status !== "") return { kind: "skipped" } as const;
-    const outcome = yield* (spec.run ?? defaultRun(spec.timeoutMs ?? WORKTREE_SETUP_TIMEOUT_MS))(spec.worktree, command);
+    const outcome = yield* (spec.run ?? defaultRun(spec.timeoutMs ?? WORKTREE_SETUP_TIMEOUT_MS, spec.where))(spec.worktree, command);
     if (outcome.kind === "failed") {
       yield* Effect.promise(() => rm(stampPath(gitDir), { force: true }).catch(() => undefined));
       return { kind: "failed", reason: setupFailedReason(command, outcome) } as const;
