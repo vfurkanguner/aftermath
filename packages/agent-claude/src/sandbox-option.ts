@@ -1,5 +1,6 @@
 import { ENV_FILE_GLOB, SANDBOX_PATH_MAX, type SandboxPathIssue, type SandboxPolicy } from "@aftermath/contracts";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
+import { realpathSync } from "node:fs";
 import { isAbsolute, normalize } from "node:path";
 
 /**
@@ -51,10 +52,26 @@ export const policyIsSound = (policy: SandboxPolicy): boolean =>
  * AFT-611: the sandbox half of the `Read(**\/.env*)` deny rule (a Bash rule matches command text
  * only, so `cat .env` through a script would pass it): the turn folder's env files, as a glob the
  * CLI's macOS seatbelt takes. Only here, never in the `SandboxPolicy` other consumers read as
- * literal paths. Linux's bubblewrap takes no globs: none there.
+ * literal paths. Linux's bubblewrap takes no globs: none there. The seatbelt matches resolved
+ * paths, so a folder reached through a symlink (`/tmp` is `/private/tmp`) gets both spellings.
  */
-export const envFileDenyRead = (cwd: string | undefined, platform: NodeJS.Platform = process.platform): string[] =>
-  cwd === undefined || platform !== "darwin" || sandboxPathShapeIssue(cwd) !== null ? [] : [`${cwd === ROOT ? "" : cwd}/${ENV_FILE_GLOB}`];
+export const envFileDenyRead = (
+  cwd: string | undefined,
+  platform: NodeJS.Platform = process.platform,
+  realpath: (path: string) => string = realpathOrSelf,
+): string[] => {
+  if (cwd === undefined || platform !== "darwin" || sandboxPathShapeIssue(cwd) !== null) return [];
+  const spellings = [...new Set([cwd, realpath(cwd)])].filter((p) => sandboxPathShapeIssue(p) === null);
+  return spellings.map((dir) => `${dir === ROOT ? "" : dir}/${ENV_FILE_GLOB}`);
+};
+
+const realpathOrSelf = (path: string): string => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+};
 
 /**
  * The SDK option for a thread (spec §10.6 rulings 6 and 8). Unsandboxed passes `enabled: false`

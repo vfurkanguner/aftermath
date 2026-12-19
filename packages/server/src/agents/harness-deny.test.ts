@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   agentDenyIssue,
+  deniedBy,
   HARNESS_DENY_RULES,
   parseAgentDenyRules,
   turnDenyRules,
@@ -85,22 +86,6 @@ const optionsOf = async (ctx: TurnContext): Promise<Options> => {
   return cli.options[0]!;
 };
 
-/**
- * The CLI's permission-rule match, as documented: `Tool(spec)` where `*` matches any text and
- * the whole command must match; a Read rule is a gitignore-style glob (`**` any folders).
- */
-const ruleMatches = (rule: string, tool: string, arg: string): boolean => {
-  const m = /^([A-Za-z]+)\((.*)\)$/s.exec(rule);
-  if (m === null || m[1] !== tool) return false;
-  const spec = tool === "Read" ? m[2]!.replace(/^\/\//, "/") : m[2]!;
-  const escaped = spec.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
-  const pattern =
-    tool === "Read"
-      ? escaped.replace(/\*\*\//g, "\u0000").replace(/\*/g, "[^/]*").replace(/\u0000/g, "(?:.*/)?")
-      : escaped.replace(/\*/g, ".*");
-  return new RegExp(`^${pattern}$`, "s").test(arg);
-};
-
 /** What cannot be undone, as an agent would run it: each must hit at least one rule. */
 const IRREVERSIBLE: ReadonlyArray<readonly [string, string]> = [
   ["Bash", "git reset --hard"],
@@ -127,6 +112,9 @@ const IRREVERSIBLE: ReadonlyArray<readonly [string, string]> = [
   ["Read", `${CWD}/apps/web/.env.local`],
   ["Read", ".env"],
   ["Read", "packages/server/.env.production"],
+  // A chain: each part is matched on its own.
+  ["Bash", "cd apps/web && git reset --hard"],
+  ["Bash", "git status; git clean -fd"],
 ];
 
 /** Ordinary work the rules must leave alone. */
@@ -143,7 +131,9 @@ const ORDINARY: ReadonlyArray<readonly [string, string]> = [
   ["Read", `${CWD}/README.md`],
 ];
 
-const denies = (rules: ReadonlyArray<string>, tool: string, arg: string) => rules.some((rule) => ruleMatches(rule, tool, arg));
+/** Aftermath's own reading of the rules (`deniedBy`, the gate's check for Codex and ACP asks). */
+const denies = (rules: ReadonlyArray<string>, tool: string, arg: string) =>
+  deniedBy(rules, tool, tool === "Bash" ? { command: arg } : { file_path: arg }) !== null;
 
 describe.each([
   ["an owner chat (unsandboxed)", () => ctxFor()],
@@ -174,6 +164,21 @@ test("a sandboxed turn's seatbelt cannot read the turn folder's .env files; an u
   if (process.platform === "darwin") expect(denyRead).toContain(`${CWD}/**/.env*`);
   const owner = await optionsOf(ctxFor());
   expect(owner.sandbox).toEqual({ enabled: false });
+});
+
+test("the gate's check: a Codex command ask (array or string) and an ACP read ask are refused; others pass", () => {
+  const rules = turnDenyRules(["Bash(npm publish *)"]);
+  expect(deniedBy(rules, "Bash", { command: ["git", "push", "--force", "origin", "main"] })).toBe("Bash(git push --force *)");
+  expect(deniedBy(rules, "Bash", { command: "npm publish --tag next" })).toBe("Bash(npm publish *)");
+  expect(deniedBy(rules, "Read", { file_path: `${CWD}/.env` })).not.toBeNull();
+  expect(deniedBy(rules, "Grep", { path: `${CWD}/.env.local` })).not.toBeNull();
+  expect(deniedBy(rules, "Bash", { command: "pnpm test" })).toBeNull();
+  expect(deniedBy(rules, "Edit", { file_path: `${CWD}/.env` })).toBeNull();
+  expect(deniedBy(["WebFetch"], "WebFetch", { url: "https://x" })).toBe("WebFetch");
+});
+
+test("the .env glob covers both spellings of a symlinked folder", () => {
+  expect(envFileDenyRead("/tmp/proj", "darwin", () => "/private/tmp/proj")).toEqual(["/tmp/proj/**/.env*", "/private/tmp/proj/**/.env*"]);
 });
 
 test("the .env glob is macOS-only and never built from a relative or root-like folder", () => {

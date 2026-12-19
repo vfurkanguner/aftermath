@@ -56,6 +56,8 @@ import {
   AGENT_DENY_KEY_PREFIX,
   parseAgentDenyRules,
   turnDenyRules,
+  deniedBy,
+  denyRuleMessage,
   type SandboxMode,
   type SandboxPolicy,
   type QuestionAnswers,
@@ -1605,6 +1607,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             ownMcpServers = [...Object.keys(turn.turnMcpServers ?? {}), ...(turnTools.turnToolServers ?? []).map((s) => s.name)];
             // Kanban agent pipeline: the card column's preset (and a review's disallowed tools).
             const { timeLimitMs, ...turnPrompt } = yield* turnPromptFor({ threadId, turnId, projectId: thread.projectId });
+            // AFT-611: the deny rules the gate itself applies to every ask (built-in ones always).
+            const denyRules = turnDenyRules(turnPrompt.disallowedTools ?? []);
             // MCP servers (Settings): the project's managed servers, on the owner's own chats only
             // (never a card's, a scheduled chat's or a remote non-owner's turn).
             const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat;
@@ -1628,7 +1632,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   Effect.raceFirst(Deferred.await(turn.interruptRequested)),
                   Effect.andThen(barrier.drained),
                   Effect.andThen(
-                    Effect.suspend(() => (turn.interrupted ? Effect.succeed("deny" as const) : approve(ask))),
+                    Effect.suspend(() => {
+                      if (turn.interrupted) return Effect.succeed("deny" as const);
+                      // AFT-611: a deny rule refuses before the gate, the owner or auto mode decide
+                      // (the agents whose CLI takes no permission rules: Codex, ACP agents).
+                      const rule = deniedBy(denyRules, ask.toolName, ask.input);
+                      return rule === null ? approve(ask) : Effect.succeed({ denyMessage: denyRuleMessage(rule) });
+                    }),
                   ),
                 ),
               isOutsideCwd: nonOwnerTurn
