@@ -180,8 +180,9 @@ export const agentCredentialEnvFor = (
 ): Record<string, string> => {
   if (testApi !== undefined) return {};
   // The project's own BYOK key replaces the host credential whole: left beside it, a Bedrock or
-  // Vertex switch would route the turn there and ignore the project's key.
-  if (projectEnvFor(projectEnv, testApi)[PROJECT_BYOK_KEY] !== undefined) return {};
+  // Vertex switch would route the turn there and ignore the project's key. AFT-610: the key is a
+  // credential like the host's, so the CLI scrubs it from its tools too (no `printenv` shows it).
+  if (projectEnvFor(projectEnv, testApi)[PROJECT_BYOK_KEY] !== undefined) return { [SUBPROCESS_ENV_SCRUB]: "1" };
   const kept = Object.fromEntries(
     Object.entries(credentialEnv ?? {}).filter(([key]) => (AGENT_CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key)),
   );
@@ -192,7 +193,8 @@ export const agentCredentialEnvFor = (
 const PROJECT_BYOK_KEY = "ANTHROPIC_API_KEY";
 
 /**
- * A turn's `projectEnv` as the child gets it (project environments, cloud spec UX 2): every
+ * A turn's `projectEnv` as the child gets it (project environments, cloud spec UX 2; the server
+ * puts only the project's vars in it, never its secrets but the BYOK key: AFT-610): every
  * `AFTERMATH_*` and stripped name dropped, except `ANTHROPIC_API_KEY` (BYOK), which is dropped too
  * on the test-API tier (its fake key must stay the only one, so no real key reaches the stand-in).
  * A blank `ANTHROPIC_API_KEY` is no key and is dropped: left in, it would replace the host
