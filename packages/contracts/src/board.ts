@@ -604,9 +604,10 @@ export type TestRunSlot = (typeof TEST_RUN_SLOTS)[number];
 /**
  * Why a test run ended before every selected test ran (it ended with the report it had):
  * `time-budget`, its time limit passed; `hung` (harness 2026-12-13), its runner made no progress
- * (no output, no child process) for the watchdog's `suiteIdleMin` and was stopped.
+ * (no output, no child process) for the watchdog's `suiteIdleMin` and was stopped; `host-sleep`
+ * (AFT-605), the computer slept during the run, so its result does not count.
  */
-export const TEST_RUN_INCOMPLETE_REASONS = ["time-budget", "hung"] as const;
+export const TEST_RUN_INCOMPLETE_REASONS = ["time-budget", "hung", "host-sleep"] as const;
 export type TestRunIncompleteReason = (typeof TEST_RUN_INCOMPLETE_REASONS)[number];
 
 /**
@@ -2658,6 +2659,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "diff-gates",
     /** C0 §4: a move into Done refused: the card's uncommitted work could not be committed. */
     "uncommitted",
+    /** AFT-604: a move into Review refused: the card's worktree has uncommitted changes. */
+    "uncommitted-review",
     /** A move of an archived card (Backlog, `cancelled`) out of Backlog: Restore it first. */
     "archived",
     /** Goals: a goal's own move or run (its column is derived from its children); archive/restore only. */

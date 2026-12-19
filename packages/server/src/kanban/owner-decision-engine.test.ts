@@ -17,7 +17,8 @@ import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import { gitTest } from "../test-support/git-test.js";
 import { KanbanEngine, kanbanEngineLayer } from "./engine.js";
-import { DECISION_ANSWERED_LINE } from "./owner-decision.js";
+import { DECISION_ANSWERED_LINE, UNCOMMITTED_KEPT_LINE } from "./owner-decision.js";
+import { commitBeforeReviewCopy } from "./pipeline.js";
 
 /*
  * AFT-565 (regression): a card's agent stopped for the owner's decision, its run ended with an
@@ -207,12 +208,38 @@ gitTest("the owner's answer clears the decision and starts a run with it; a run 
       expect(yield* liveRunKinds).toEqual(["reply:running"]);
       const lines = (yield* CardActivity.list("card-1", 20)).map((l) => l.text);
       expect(lines).toContain(DECISION_ANSWERED_LINE);
-      // That run changes the code: it goes to Review as before.
+      // That run changes the code (and commits it: AFT-604): it goes to Review as before.
       writeFileSync(join(worktree, "app.ts"), "export const a = 2;\n");
+      git(worktree, "commit", "-qam", "new schema");
       yield* emit(completed("turn-2"));
       const card = yield* cardWhen((c) => c.column !== "in_progress");
       expect(card?.column).toBe("review");
       expect(card?.attention).toBeNull();
+    }),
+  ),
+);
+
+/*
+ * AFT-604 (regression): a run that completed with its work left uncommitted went to Review, and
+ * the review failed with the generic "could not start". Now the card stays in In progress with the
+ * named reason (`failed`, so Resume asks the agent to commit): no review is requested.
+ */
+gitTest("a run that completes with uncommitted work stays in In progress with a named reason, no review", { timeout: 60_000 }, () =>
+  withCard(({ emit, worktree }) =>
+    Effect.gen(function* () {
+      yield* emit(started("turn-1"));
+      yield* cardWhen((c) => c.attention === null);
+      for (let i = 0; i < 100 && (yield* liveRunKinds).length === 0; i++) yield* Effect.sleep(20);
+      writeFileSync(join(worktree, "app.ts"), "export const a = 2;\n");
+      yield* emit(completed("turn-1"));
+      const card = yield* cardWhen((c) => c.column !== "in_progress" || c.attention !== null);
+      expect(card?.column).toBe("in_progress");
+      expect(card?.attention).toBe("failed");
+      expect(card?.lastError).toBe(commitBeforeReviewCopy(["app.ts"]));
+      yield* Effect.sleep(200);
+      expect(yield* liveRunKinds).toEqual(["reply:completed"]);
+      const lines = (yield* CardActivity.list("card-1", 20)).map((l) => l.text);
+      expect(lines).toContain(UNCOMMITTED_KEPT_LINE);
     }),
   ),
 );
