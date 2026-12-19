@@ -203,6 +203,7 @@ const QUEUED_WAIT_WORDS: Readonly<Record<NonNullable<BoardCard["waitingFor"]>, s
   "thread-busy": "its chat's turn to end",
   "card-moved": "its card to be back in its run's column",
   dispatcher: "the next dispatch",
+  service: "a service its tests need (it is not reachable)",
 };
 export const nothingPausedCopy = (why: BoardCard["waitingFor"]): string =>
   why === null

@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "askowner export format", "body": "Made by the owner's chat.", "column": "in_progress" }
+    },
+    { "type": "text", "text": "Made the card; it starts on its own." }
+  ]
+}

@@ -1061,6 +1061,48 @@ test("AFT-571: a background shell keeps the idle child, is reported to the liste
   expect(heard.filter((h) => !h.endsWith("running"))).toEqual([`ended ${THREAD}`, "subagent ta1 failed"]);
 });
 
+// AFT-612: a board run starts with a known, minimal setup; an owner chat keeps the full one.
+test("a card run loads the project's settings and only its allowed plugins, never the owner's user config", async () => {
+  const cli = makeFakeCli((child, msg) => child.emit(result([msg.uuid as string], "ok")));
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  await collect(adapter.startTurn(ctxFor({ cardTurn: true, boardRunPlugins: ["/plugins/allowed"] })));
+  const card = cli.options[0];
+  // No "user" source: the owner's enabledPlugins (superpowers, context-mode, …), user hooks,
+  // skills and CLAUDE.md are not read; only the allowed plugin folder is loaded.
+  expect(card?.settingSources).toEqual(["project", "local"]);
+  expect(card?.plugins).toEqual([{ type: "local", path: "/plugins/allowed" }]);
+  adapter.closeThread?.(THREAD);
+
+  // Nothing allowed (the default): no plugin at all.
+  const none = makeFakeCli((child, msg) => child.emit(result([msg.uuid as string], "ok")));
+  const bare = makeClaudeAdapter({ query: none.query });
+  await collect(bare.startTurn(ctxFor({ cardTurn: true, boardRunPlugins: [] })));
+  expect(none.options[0]?.settingSources).toEqual(["project", "local"]);
+  expect(none.options[0]?.plugins).toEqual([]);
+  bare.closeThread?.(THREAD);
+
+  // An owner chat: the whole user setup, as before.
+  const chat = makeFakeCli((child, msg) => child.emit(result([msg.uuid as string], "ok")));
+  const owner = makeClaudeAdapter({ query: chat.query });
+  await collect(owner.startTurn(ctxFor()));
+  expect(chat.options[0]?.settingSources).toEqual(["user", "project", "local"]);
+  expect(chat.options[0]?.plugins).toBeUndefined();
+  owner.closeThread?.(THREAD);
+});
+
+// AFT-612 review: a default-model board run keeps the owner's model and its settings.
+test("a default-model card run keeps the owner's model and permission rules from the kept user settings", async () => {
+  const cli = makeFakeCli((child, msg) => child.emit(result([msg.uuid as string], "ok")));
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  const kept = { model: "opus", modelSettings: { opus: { autoCompactWindow: 1_000_000 } }, permissions: { allow: ["Bash(git status)"] } };
+  await collect(adapter.startTurn(ctxFor({ cardTurn: true, boardRunPlugins: [], boardRunSettings: kept })));
+  const opts = cli.options[0];
+  expect(opts?.model).toBeUndefined();
+  expect(opts?.settingSources).toEqual(["project", "local"]);
+  expect(opts?.settings).toEqual(kept);
+  adapter.closeThread?.(THREAD);
+});
+
 /*
  * AFT-603: the session is not replaced under running background work by a change that does not
  * affect what the agent may do (its system-prompt text), and an unprompted turn never closes a
