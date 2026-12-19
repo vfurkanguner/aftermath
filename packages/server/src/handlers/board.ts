@@ -544,18 +544,20 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
         ).pipe(dbBoundaryStream("DryRunBoardSetup")),
       // UI v3 (owner only by access class): the board setup screen.
       DetectBoardSetup: ({ projectId, rescan }) => boardSetupOf(projectId, rescan === true).pipe(dbBoundary("DetectBoardSetup")),
-      ApplyBoardSetup: ({ projectId, mergeChecks, autoMerge, e2eCommand, worktreeSetup }) =>
+      ApplyBoardSetup: ({ projectId, mergeChecks, autoMerge, e2eCommand, worktreeSetup, worktreeFiles, services }) =>
         Effect.gen(function* () {
           yield* requireProject(projectId);
           // Every field checked before any is written: a bad one writes nothing.
-          const invalid = applyBoardSetupInvalid({ mergeChecks, e2eCommand, worktreeSetup });
+          const invalid = applyBoardSetupInvalid({ mergeChecks, e2eCommand, worktreeSetup, worktreeFiles, services });
           if (invalid !== null) return yield* Effect.fail(new CardInvalid({ reason: invalid }));
           // The test settings first: they check the stored app fields too, and may refuse.
-          if (e2eCommand !== undefined || worktreeSetup !== undefined) {
+          if (e2eCommand !== undefined || worktreeSetup !== undefined || worktreeFiles !== undefined || services !== undefined) {
             yield* board.setTestSettings({
               projectId,
               ...(e2eCommand === undefined ? {} : { e2eCommand }),
               ...(worktreeSetup === undefined ? {} : { worktreeSetup }),
+              ...(worktreeFiles === undefined ? {} : { worktreeFiles }),
+              ...(services === undefined ? {} : { services }),
             });
           }
           if (mergeChecks !== undefined || autoMerge !== undefined) {
