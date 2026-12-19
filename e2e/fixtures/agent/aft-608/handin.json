@@ -1,0 +1,17 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "card.txt", "content": "from the card\n" },
+      "output": "Wrote card.txt",
+      "apply": [{ "op": "write", "path": "card.txt", "text": "from the card\n" }]
+    },
+    {
+      "type": "exec",
+      "command": "/bin/sh",
+      "args": ["-c", "git add -A && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m 'the card' || true"]
+    },
+    { "type": "text", "text": "HANDIN-608: done and committed." }
+  ]
+}

@@ -10,6 +10,7 @@ import {
   CARD_TYPES,
   type BoardCard,
   type BugProof,
+  type BugProofAtBase,
   type CardKind,
   type CardPriority,
   type CardType,
@@ -253,6 +254,21 @@ export const bugProofMissingAtDone = (p: {
   readonly written: boolean;
 }): boolean => p.type === "bug" && p.proof === null && !p.written;
 
+/** AFT-608: a stored proof's `atBase`, or null when absent or not one. */
+const parseAtBase = (v: unknown): BugProofAtBase | null => {
+  if (typeof v !== "object" || v === null) return null;
+  const o = v as Record<string, unknown>;
+  if (o.result !== "failed" && o.result !== "passed" && o.result !== "unchecked") return null;
+  if (!["sha", "detail", "checkedAt", "recordedAt"].every((f) => typeof o[f] === "string")) return null;
+  return {
+    result: o.result,
+    sha: o.sha as string,
+    detail: o.detail as string,
+    checkedAt: o.checkedAt as string,
+    recordedAt: o.recordedAt as string,
+  };
+};
+
 /** A stored `cards.bug_proof` (JSON `BugProof`), or null when absent or not one. */
 export const parseStoredBugProof = (json: string | null): BugProof | null => {
   if (json === null) return null;
@@ -261,6 +277,7 @@ export const parseStoredBugProof = (json: string | null): BugProof | null => {
     if (typeof v !== "object" || v === null) return null;
     const fields = [...BUG_TEST_FIELDS, "recordedAt"] as const;
     if (!fields.every((f) => typeof v[f] === "string")) return null;
+    const atBase = parseAtBase(v.atBase);
     return {
       testFile: v.testFile as string,
       testName: v.testName as string,
@@ -268,6 +285,7 @@ export const parseStoredBugProof = (json: string | null): BugProof | null => {
       failedBefore: v.failedBefore as string,
       passedAfter: v.passedAfter as string,
       recordedAt: v.recordedAt as string,
+      ...(atBase === null ? {} : { atBase }),
     };
   } catch {
     return null;
@@ -325,6 +343,20 @@ export const reviewChoreSection = (type: CardType | null, risk: ChangeRisk | nul
 export const REVIEW_BUG_TEST_STAGE_SECTION =
   "This card is a bug: it is the project's open \"main is red\" card, and its change is light and touches only test files (specs, helpers). Its regression test needs no separate recorded run: the red-on-main record in its description is the failure at the base, and its Test stage, which runs after your approve, is the passing run; the board records that proof when the Test run passes. A missing recorded regression test is therefore not a finding: do not ask for one. Review the change itself: check that it fixes the failing tests named in the description without skipping a test, adding retries, or raising a timeout to hide a failure.";
 
+/** AFT-608: what the harness's own run of the test at the base found (none yet: nothing). */
+const atBaseLines = (proof: BugProof): ReadonlyArray<string> => {
+  const r = proof.atBase;
+  if (r === undefined || r.recordedAt !== proof.recordedAt) return [];
+  const sha = r.sha.slice(0, 9);
+  if (r.result === "failed") return [`The harness ran this command at the base commit ${sha} with the test file from this change: it failed there.`];
+  if (r.result === "passed") {
+    return [
+      `The harness ran this command at the base commit ${sha} with the test file from this change: it PASSED there, so it does not show the bug. That is a major finding unless the reason is plain.`,
+    ];
+  }
+  return [`The harness could not run this test at the base commit ${sha} (${r.detail.replace(/\s+/g, " ")}): check the "before" output yourself.`];
+};
+
 export const reviewBugSection = (proof: BugProof | null, fence: (text: string) => string, testStageProof = false): string => {
   if (proof === null && testStageProof) return REVIEW_BUG_TEST_STAGE_SECTION;
   if (proof === null) {
@@ -339,6 +371,7 @@ export const reviewBugSection = (proof: BugProof | null, fence: (text: string) =
     fence(proof.failedBefore),
     "After the fix:",
     fence(proof.passedAfter),
+    ...atBaseLines(proof),
   ].join("\n");
 };
 
