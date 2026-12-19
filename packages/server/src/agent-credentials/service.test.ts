@@ -195,7 +195,8 @@ test("the server's credential env names equal the adapter's, and the adapter let
   // A project with its own BYOK key gets none of the host credential: a Bedrock or Vertex switch
   // left beside it would route the turn there and ignore the project's key.
   const bedrock = { CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1", AWS_ACCESS_KEY_ID: "A", AWS_SECRET_ACCESS_KEY: "S" };
-  expect(agentCredentialEnvFor(bedrock, undefined, { ANTHROPIC_API_KEY: "project-key" })).toEqual({});
+  // AFT-610: the project key is scrubbed from the CLI's tools like the host's.
+  expect(agentCredentialEnvFor(bedrock, undefined, { ANTHROPIC_API_KEY: "project-key" })).toEqual({ [SUBPROCESS_ENV_SCRUB]: "1" });
   expect(agentCredentialEnvFor(bedrock, undefined, { LOG_LEVEL: "debug" })).toEqual({ ...bedrock, [SUBPROCESS_ENV_SCRUB]: "1" });
   // A blank project key is no key: the host credential stays (dropping it for nothing would send
   // the turn to the CLI's own login, the owner's subscription), and the blank value is not passed.

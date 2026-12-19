@@ -35,7 +35,7 @@ export const ENVIRONMENT_COPY = {
   versionPlaceholder: "22",
   addRuntime: "Add runtime",
   varsLabel: "Variables",
-  varsHint: "Plain values. Agents in this project get them, people you share it with too.",
+  varsHint: "Plain config, readable by agents in this project and people you share it with. Put keys and tokens in Secrets.",
   namePlaceholder: "NAME",
   valuePlaceholder: "value",
   addVar: "Add variable",
@@ -43,7 +43,8 @@ export const ENVIRONMENT_COPY = {
   save: "Save",
   saved: "Saved.",
   secretsLabel: "Secrets",
-  secretsHint: "Stored sealed on this machine. Agents in this project get them; people you share the project with do not.",
+  secretsHint:
+    "Stored sealed on this machine. Never in an agent's env: the setup script, the Test stage and merge checks get them. Your Anthropic API key runs your agents and is hidden from their commands.",
   secretsEmpty: "No secrets.",
   byokHint: "Your own Anthropic API key (billed to you).",
   secretSet: "Set",

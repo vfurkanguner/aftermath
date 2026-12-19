@@ -244,18 +244,19 @@ test("test-run-cancelled-by-move", async () => {
   const c = await rpcCard(e.page, e.projectId, "e2e-hang moved");
   await rpcMove(e.page, c.id, "test", 0);
   const running = await suiteRunning(port, probeDir);
-  // The owner drags the card out while its suite runs, through the stop confirm.
-  await dragCard(e.page, "e2e-hang moved", "review", 0);
+  // The owner drags the card out while its suite runs, through the stop confirm. Into Backlog: its
+  // test-writing turn's test is uncommitted, and Review refuses uncommitted work (AFT-604).
+  await dragCard(e.page, "e2e-hang moved", "backlog", 0);
   await expect(e.page.getByTestId("confirm-dialog")).toBeVisible({ timeout: UI_MS });
   await e.page.getByTestId("confirm-dialog-confirm").click();
-  await waitColumn(e.page, "e2e-hang moved", "review");
+  await waitColumn(e.page, "e2e-hang moved", "backlog");
   const pids = [...running.e2e, ...running.server];
   await allGone(port, pids);
   expect(await runsOf(e, c.id)).toEqual(["test:stopped"]);
   // Nothing moves the card afterwards, and no outcome is written.
   await sleep(PAST_WINDOW_MS);
   const d = await detailOf(e, c.id);
-  expect(d.card.column).toBe("review");
+  expect(d.card.column).toBe("backlog");
   expect(d.card.badge).toBeNull();
   expect(d.testReport).toBeNull();
   // Final review A-M2: a run whose outcome is never stored leaves no report folder behind.
@@ -267,7 +268,7 @@ test("test-run-cancelled-by-move", async () => {
     processesSeen: pids.length,
     processesAlive: pids.filter(alive).length,
     portFree: !(await listening(port)),
-    column: "review",
+    column: "backlog",
     runs: ["test:stopped"],
   });
 });
@@ -384,6 +385,7 @@ test("test-run-whole-suite-one-at-a-time", async () => {
   // workers. The waiting whole-suite run says so, and its wait never counts against its time: it
   // waits longer than the whole suite timeout and still passes. The fixture suite
   // (`tools/plan-suite.mjs`) speaks the plan handshake: a card whose slug names "whole" plans a whole suite.
+  // Its probe files take the slug without the card key ("whole-one", not "pev-3-whole-one").
   test.setTimeout(TEST_RUN_MS * 4);
   const probeDir = makeProbeDir(tr);
   const e = await setupP13E2e(tr, {
@@ -608,8 +610,9 @@ test("test-run-turn-keeps-slot-while-test-slot-busy", async () => {
   const e = await setupP13E2e(tr, { FIXTURE_PROBE_DIR: probeDir });
   await setWindowSize(e, WINDOW_WIDE);
   expect((await rawRpc(e.page, "SetBoardSettings", { maxRunning: 2, maxTestRuns: 1 })).ok).toBe(true);
-  // A held suite (`tools/plan-suite.mjs`: it holds until the test drops `release-<slug>`); the
-  // tester's own suite is released up front. The tester gets its test-writing turn ("always").
+  // A held suite (`tools/plan-suite.mjs`: it holds until the test drops `release-<slug>`, the slug
+  // without the card key); the tester's own suite is released up front. The tester gets its
+  // test-writing turn ("always").
   await setTestSettings(e, { suiteUnsandboxed: true, testTurn: "always", e2eCommand: "node tools/plan-suite.mjs" });
   const release = (slug: string) => writeFileSync(join(probeDir, `release-${slug}`), "");
   release("e2e-pass-waits-for-turn");
@@ -1683,7 +1686,8 @@ test("test-run-record-prunes-ended-children", async () => {
       { timeout: UI_MS, ...POLL },
     )
     .toEqual({ stale: 0, live: true });
-  await rpcMove(e.page, c.id, "review", 0, true);
+  // Out of Test into Backlog: the test-writing turn's test is uncommitted, and Review refuses that (AFT-604).
+  await rpcMove(e.page, c.id, "backlog", 0, true);
   await expect.poll(() => recordedPids(e).length, { timeout: KILL_MS * 2, ...POLL }).toBe(0);
   evidence("test-run-record-prunes-ended-children", { recordedEarly: early.length, endedChildren: ended.length, staleAfterScan: 0, emptyAfterMoveOut: true });
 });
