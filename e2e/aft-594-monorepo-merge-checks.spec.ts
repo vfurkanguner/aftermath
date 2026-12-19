@@ -1,0 +1,250 @@
+// AFT-594 (bug): on a pnpm/turbo monorepo the merge check ran the whole monorepo suite (`pnpm exec
+// turbo run test`, `pnpm -r test`), which main itself could not pass: a DB-backed backend with no
+// `.env` and no Postgres in the merge tree failed, and every card was held "main is red" for hours.
+// Now a whole-suite command runs the card's affected packages only; a project's committed
+// `aftermath.merge.json` declares what a package needs (`requires: env:<file>, tcp:[host:]port`, or
+// `skip`) and the gitignored files to copy into the merge tree; a package whose needs are not met is
+// skipped for the environment (a note on the card), never run, never "main is red"; and a hold
+// note says whether main is red because of its code or because of the environment.
+//
+// How this can fail (written from the code):
+// - `pnpm -r test` still runs every package: the infra-bound package fails on the merged tree and on
+//   main, and the card is held "main is red" instead of merging;
+// - the infra-bound package is dropped silently (no "environment" note on the card);
+// - the declared gitignored `.env` is not copied into the merge tree, so the package that needs it
+//   is skipped (or fails) although the checkout has it;
+// - a check that fails on main because a local service refuses connections is worded as main's code
+//   being red, with no hint at the environment.
+//
+// The card's worktree and commit are seeded while the app is closed (no agent run), the card queued
+// by the owner, the queue's worker on (`AFTERMATH_TEST_MERGE_QUEUE=on`).
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { dirname, join } from "node:path";
+import { expect, test } from "@playwright/test";
+import { boardSnapshot, card, column, drawerTab, git, rpcCard } from "./helpers/board";
+import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, UI_MS } from "./helpers/phase13";
+import { worktreePathFor } from "./helpers/worktree-chat";
+
+const { screenshot, evidence, record, writeReport } = p13;
+const tr = newP13Tracker();
+const POLL = { intervals: [250] };
+const MERGE_MS = 60_000;
+const QUEUE_ON = { AFTERMATH_TEST_MERGE_QUEUE: "on" };
+const LOCKFILE = "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n";
+
+type MergeView = { state: string; reason: string | null };
+
+async function mergeOf(page: P13Env["page"], projectId: string, title: string): Promise<MergeView | null> {
+  const board = await boardSnapshot(page, projectId);
+  const found = board.cards.find((c) => c.title === title) as unknown as { merge: MergeView | null } | undefined;
+  return found?.merge ?? null;
+}
+
+/** The card's activity lines, oldest first (read-only; the app may be running). */
+function activityOf(dataDir: string, cardId: string): string[] {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT text FROM card_activity WHERE card_id = ? ORDER BY rowid").all(cardId) as { text: string }[];
+    return rows.map((r) => r.text);
+  } finally {
+    db.close();
+  }
+}
+
+const mergeDirOf = (e: P13Env) => join(realpathSync(e.repo), ".aftermath", "merge", e.projectId);
+
+/** Commits `files` on the checkout's branch (the app closed). */
+function commitOnMain(e: P13Env, files: Record<string, string>, message: string): string {
+  const repo = realpathSync(e.repo);
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo, name)), { recursive: true });
+    writeFileSync(join(repo, name), content);
+    git(repo, "add", name);
+  }
+  git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", message);
+  return git(repo, "rev-parse", "HEAD");
+}
+
+/**
+ * The app closed: the card's worktree on `aftermath/<slug>` from the checkout's HEAD with `files`
+ * committed, its row, the card in Merge queued by the owner, and the project's merge checks.
+ */
+function seedQueuedCard(e: P13Env, cardId: string, slug: string, files: Record<string, string>, checks: ReadonlyArray<string>) {
+  const repo = realpathSync(e.repo);
+  const target = git(repo, "symbolic-ref", "--short", "HEAD");
+  const base = git(repo, "rev-parse", "HEAD");
+  const branch = `aftermath/${slug}`;
+  const worktree = worktreePathFor(e.dataDir, repo, slug);
+  mkdirSync(dirname(worktree), { recursive: true });
+  appendFileSync(join(repo, ".git", "info", "exclude"), "/.aftermath/\n");
+  git(repo, "worktree", "add", "-q", "-b", branch, worktree, base);
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(worktree, name)), { recursive: true });
+    writeFileSync(join(worktree, name), content);
+    git(worktree, "add", name);
+  }
+  git(worktree, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", `card ${slug}`);
+  const db = new DatabaseSync(join(e.dataDir, "aftermath.db"));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare(
+      `INSERT INTO worktrees (id, project_id, card_id, thread_id, path, branch, base_ref, base_sha, base_dirty, state, created_at, removed_at, origin)
+       VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 0, 'active', ?, NULL, 'card')`,
+    ).run(`wt-${slug}`, e.projectId, cardId, worktree, branch, `refs/heads/${target}`, base, new Date().toISOString());
+    db.prepare(
+      `UPDATE cards SET column_id = 'merge', merge_state = 'queued', merge_reason = NULL, merge_queued_at = ?,
+         merge_queued_by = 'owner' WHERE id = ?`,
+    ).run(Date.now(), cardId);
+    db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
+      `merge.checks.${e.projectId}`,
+      JSON.stringify(checks),
+    );
+  } finally {
+    db.close();
+  }
+  return { base };
+}
+
+/**
+ * The app closed: a committed pnpm workspace (no turbo, no vp) on main:
+ * - `packages/api`: its test needs its gitignored `.env` (it records what it read, in its folder);
+ * - `packages/db`: its test needs a database on 127.0.0.1:1 (nothing listens there) and fails the
+ *   way a DB-backed backend does without one;
+ * - `aftermath.merge.json`: `packages/api` requires its `.env`, copied from the checkout;
+ *   `packages/db` requires the database port.
+ * The `.env` is written in the checkout only (gitignored), as an owner keeps it.
+ */
+function makeMonorepo(e: P13Env): void {
+  const repo = realpathSync(e.repo);
+  commitOnMain(
+    e,
+    {
+      ".gitignore": ".env\nnode_modules/\n",
+      "package.json": '{"name":"p594-ws","version":"1.0.0","private":true}\n',
+      "pnpm-lock.yaml": LOCKFILE,
+      "pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n",
+      "packages/api/package.json": '{"name":"@p594/api","version":"1.0.0","scripts":{"test":"node test.js"}}\n',
+      "packages/api/test.js":
+        "const fs = require('fs');\n" +
+        "if (!fs.existsSync('.env')) { console.error('Error: ENOENT: no such file or directory, open .env'); process.exit(1); }\n" +
+        "fs.writeFileSync('ran-by-merge-check.txt', 'read ' + fs.readFileSync('.env', 'utf8').trim());\n",
+      "packages/db/package.json": '{"name":"@p594/db","version":"1.0.0","scripts":{"test":"node test.js"}}\n',
+      "packages/db/test.js":
+        "require('fs').writeFileSync('ran-by-merge-check.txt', 'ran');\n" +
+        "console.error('Error: connect ECONNREFUSED 127.0.0.1:1');\nprocess.exit(1);\n",
+      "aftermath.merge.json": `${JSON.stringify(
+        {
+          packages: {
+            "packages/api": { requires: ["env:packages/api/.env"] },
+            "packages/db": { requires: ["tcp:127.0.0.1:1"] },
+          },
+          copy: ["packages/api/.env"],
+        },
+        null,
+        2,
+      )}\n`,
+    },
+    "pnpm workspace with an infra-bound package",
+  );
+  writeFileSync(join(repo, "packages", "api", ".env"), "API_KEY=from-checkout\n");
+  mkdirSync(join(repo, "node_modules", ".pnpm"), { recursive: true });
+  writeFileSync(join(repo, "node_modules", ".pnpm", "lock.yaml"), LOCKFILE);
+}
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = tr.apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  await disposeP13(tr);
+});
+test.afterAll(() => writeReport());
+
+test("monorepo-whole-suite-check-runs-affected-packages-and-skips-the-infra-bound-one-then-merges", async () => {
+  test.setTimeout(180_000);
+  const title = "monorepo affected merge card";
+  let e = await setupP13(tr, QUEUE_ON);
+  const c = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
+  await closeP13(tr, e);
+  makeMonorepo(e);
+  // The owner's whole-suite command; the card touches both packages.
+  seedQueuedCard(
+    e,
+    c.id,
+    "aft594-affected",
+    { "packages/api/src/feature.js": "module.exports = 2;\n", "packages/db/src/client.js": "module.exports = 3;\n" },
+    ["pnpm -r test"],
+  );
+  e = await relaunchP13(tr, e);
+  const repo = realpathSync(e.repo);
+
+  // Merged: never held "main is red", never sent back.
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId, title))?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("merged");
+  expect(readFileSync(join(repo, "packages/db/src/client.js"), "utf8")).toBe("module.exports = 3;\n");
+  // packages/api's own test ran in the merge tree, with the `.env` copied from the checkout.
+  expect(readFileSync(join(mergeDirOf(e), "packages", "api", "ran-by-merge-check.txt"), "utf8")).toBe("read API_KEY=from-checkout");
+
+  // What the owner sees: the card in Done, its activity saying packages/db was skipped for the
+  // environment (what is missing named), and the merge.
+  const skipped =
+    "Merge check skipped: unit tests: packages/db (affected only; configured: pnpm -r test) (environment: nothing listening on 127.0.0.1:1)";
+  expect(activityOf(e.dataDir, c.id)).toContain(skipped);
+  expect(activityOf(e.dataDir, c.id).some((line) => line.startsWith("Merge held: main is red"))).toBe(false);
+  await expect(column(e.page, "done").getByText(title)).toBeVisible({ timeout: UI_MS });
+  await card(e.page, title).getByTestId("board-card-handle").click();
+  const drawer = e.page.getByTestId("card-drawer");
+  await expect(drawer).toBeVisible({ timeout: UI_MS });
+  await drawerTab(e.page, "activity");
+  await expect(drawer.getByTestId("drawer-activity-line").filter({ hasText: /^Merge check skipped: / })).toHaveText([skipped], {
+    timeout: UI_MS,
+  });
+  await expect(drawer.getByTestId("drawer-activity-line").filter({ hasText: /^Merged$/ })).toHaveCount(1);
+  await screenshot(e.page, "monorepo-whole-suite-check-runs-affected-packages-and-skips-the-infra-bound-one-then-merges", "activity");
+  evidence("monorepo-whole-suite-check-runs-affected-packages-and-skips-the-infra-bound-one-then-merges", {
+    state: "merged",
+    ran: "packages/api (with its copied .env)",
+    skipped: "packages/db (environment)",
+  });
+});
+
+test("red-main-hold-says-the-environment-not-code-when-a-local-service-refuses", async () => {
+  test.setTimeout(180_000);
+  const title = "monorepo environment hold card";
+  let e = await setupP13(tr, QUEUE_ON);
+  const c = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
+  await closeP13(tr, e);
+  // Main's check fails the way a test suite does with no database: on the merged tree and on main.
+  const check = "sh check.sh";
+  commitOnMain(e, { "check.sh": "echo 'Error: connect ECONNREFUSED 127.0.0.1:5437'\nexit 1\n" }, "check needing a database");
+  const s = seedQueuedCard(e, c.id, "aft594-env-hold", { "src/feature.ts": "export const feature = 1;\n" }, [check]);
+  e = await relaunchP13(tr, e);
+  const repo = realpathSync(e.repo);
+
+  // Held in Merge (waiting, no round spent), the note saying the environment, not the code.
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId, title))?.state ?? null, { timeout: MERGE_MS, ...POLL })
+    .toBe("waiting");
+  const held = (await mergeOf(e.page, e.projectId, title))!;
+  const why = `${check} fails on main too: the merge tree's environment, not code (Error: connect ECONNREFUSED 127.0.0.1:5437); declare the package's requirements in aftermath.merge.json`;
+  expect(held.reason?.startsWith(`Main is red at ${s.base.slice(0, 12)} (${why}): waiting for main to go green`)).toBe(true);
+  expect(held.reason).not.toContain("main's code is red");
+  expect(git(repo, "rev-parse", "HEAD")).toBe(s.base);
+  await expect(column(e.page, "merge").getByText(title)).toBeVisible({ timeout: UI_MS });
+  await expect(column(e.page, "in_progress").getByText(title)).toHaveCount(0);
+  await expect(card(e.page, title).getByTestId("card-merge-badge")).toContainText("Main is red", { timeout: UI_MS });
+  expect(activityOf(e.dataDir, c.id).some((line) => line.startsWith(`Merge held: main is red (${why}) → waits, no round spent`))).toBe(true);
+
+  // The owner reads it on the card's activity.
+  await card(e.page, title).getByTestId("board-card-handle").click();
+  const drawer = e.page.getByTestId("card-drawer");
+  await expect(drawer).toBeVisible({ timeout: UI_MS });
+  await drawerTab(e.page, "activity");
+  await expect(drawer.getByTestId("drawer-activity-line").filter({ hasText: "the merge tree's environment, not code" })).toHaveCount(1, {
+    timeout: UI_MS,
+  });
+  await screenshot(e.page, "red-main-hold-says-the-environment-not-code-when-a-local-service-refuses", "held");
+  evidence("red-main-hold-says-the-environment-not-code-when-a-local-service-refuses", { state: "waiting", reason: held.reason });
+});
