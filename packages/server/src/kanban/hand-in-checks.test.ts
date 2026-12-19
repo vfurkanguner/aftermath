@@ -18,6 +18,7 @@ import {
   needsBugBaseRun,
   refusalsInARow,
   runHandInChecks,
+  setupErrorLine,
 } from "./hand-in-checks.js";
 import type { CheckOutcome } from "./merge-checks.js";
 
@@ -181,6 +182,24 @@ describe("bugTestAtBase", () => {
     expect(needsBugBaseRun({ ...proof, atBase })).toBe(true);
     expect(needsBugBaseRun(proof)).toBe(true);
     expect(needsBugBaseRun(null)).toBe(false);
+  });
+
+  test("a run that never reached its test at the base is not counted as its failure", async () => {
+    const worktree = await setup();
+    const missing = await run(
+      bugTestAtBase({
+        worktree,
+        baseSha: "abc",
+        proof,
+        now: new Date(0),
+        deps: deps(failed("Error: Cannot find module './fixtures/orders.js' imported from src/a.test.ts"), {}),
+      }),
+    );
+    expect(missing.result).toBe("unchecked");
+    expect(missing.detail).toContain("Cannot find module");
+    const tool = await run(bugTestAtBase({ worktree, baseSha: "abc", proof, now: new Date(0), deps: deps(failed("sh: vp: command not found", 127), {}) }));
+    expect(tool.result).toBe("unchecked");
+    expect(setupErrorLine("FAIL src/a.test.ts\nexpected 201, got 200")).toBeNull();
   });
 
   test("a test file outside the repository is not run", async () => {

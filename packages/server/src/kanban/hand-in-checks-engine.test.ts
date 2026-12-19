@@ -23,6 +23,7 @@ import {
   HAND_IN_REFUSALS_MAX,
   HAND_IN_REFUSED_PREFIX,
   type HandInOutcome,
+  handInFailingLine,
   handInRefusedLine,
 } from "./hand-in-checks.js";
 
@@ -60,7 +61,11 @@ interface Setup {
 }
 
 /** A git project with one card in In progress (its thread and active worktree), and its engine. */
-const withCard = (outcome: HandInOutcome, body: (s: Setup) => Effect.Effect<void, unknown, SqlClient.SqlClient>) => {
+const withCard = (
+  outcome: HandInOutcome,
+  body: (s: Setup) => Effect.Effect<void, unknown, SqlClient.SqlClient>,
+  pipeline = true,
+) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "hand-in-")));
   dirs.push(root);
   const proj = join(root, "proj");
@@ -127,7 +132,7 @@ const withCard = (outcome: HandInOutcome, body: (s: Setup) => Effect.Effect<void
         state: "active",
       });
       const engine = Context.get(
-        yield* Layer.build(kanbanEngineLayer({ dataDir: root, pipelineDefault: true, handInChecks: () => Effect.succeed(outcome) }).pipe(Layer.provide(services))),
+        yield* Layer.build(kanbanEngineLayer({ dataDir: root, pipelineDefault: pipeline, handInChecks: () => Effect.succeed(outcome) }).pipe(Layer.provide(services))),
         KanbanEngine,
       );
       // The engine subscribes to the activity stream as its layer builds: let it start reading.
@@ -215,5 +220,68 @@ gitTest("cap: after the refusals in a row, the card is handed in with its failur
       expect(card?.column).toBe("review");
       expect((yield* lines).some((l) => l.startsWith(HAND_IN_FAILING_PREFIX))).toBe(true);
     }),
+  ),
+);
+
+/** The card's own agent moves its card into Code Review from inside its run's turn. */
+const selfMove = (s: Setup, turnId: string) =>
+  s.engine.move({
+    cardId: "card-1",
+    toColumn: "review",
+    toIndex: 0,
+    confirmInterrupt: false,
+    agent: { callerTurnId: turnId, callerThreadId: "thread-1", expectFrom: "in_progress", label: "Claude", caller: "local", starterAccountId: undefined },
+  });
+
+/** The owner's reply turn starts a run on the card, and the change is committed (the turn still live). */
+const startAndChange = (s: Setup, turnId: string) =>
+  Effect.gen(function* () {
+    yield* s.emit(started(turnId));
+    for (let i = 0; i < 100 && !(yield* liveRunKinds).some((k) => k.endsWith(":running")); i++) yield* Effect.sleep(20);
+    writeFileSync(join(s.worktree, "app.ts"), "export const a = 2;\n");
+    git(s.worktree, "commit", "-q", "-am", "change");
+  });
+
+gitTest("self-move: the agent's own move into Review is refused with the checks' output, and its run goes on", { timeout: 60_000 }, () =>
+  withCard(failing, (s) =>
+    Effect.gen(function* () {
+      yield* startAndChange(s, "turn-1");
+      const err = yield* selfMove(s, "turn-1").pipe(Effect.flip);
+      expect(err).toMatchObject({ _tag: "AgentMoveRefused" });
+      expect((err as { message: string }).message).toContain("expected 201, got 200");
+      expect(Option.getOrNull(yield* Cards.get("card-1"))?.column).toBe("in_progress");
+      expect(yield* liveRunKinds).toEqual(["reply:running"]);
+      expect((yield* lines).some((l) => l.startsWith(HAND_IN_REFUSED_PREFIX))).toBe(true);
+    }),
+  ),
+);
+
+gitTest("self-move at the cap: the move goes on, the failures handed in with the card", { timeout: 60_000 }, () =>
+  withCard(failing, (s) =>
+    Effect.gen(function* () {
+      for (let i = 1; i <= HAND_IN_REFUSALS_MAX; i++) {
+        yield* CardActivity.add("card-1", handInRefusedLine(failing.kind === "failed" ? failing.failures : [], i, HAND_IN_REFUSALS_MAX));
+      }
+      yield* startAndChange(s, "turn-1");
+      yield* selfMove(s, "turn-1");
+      expect(Option.getOrNull(yield* Cards.get("card-1"))?.column).toBe("review");
+      expect((yield* lines).some((l) => l.startsWith(HAND_IN_FAILING_PREFIX))).toBe(true);
+    }),
+  ),
+);
+
+gitTest("pipeline off: the checks still run at the hand-in; failing, the card parks in Review with them, no fix run", { timeout: 60_000 }, () =>
+  withCard(
+    failing,
+    (s) =>
+      Effect.gen(function* () {
+        yield* changeAndComplete(s, "turn-1");
+        const card = yield* cardWhen((c) => c.column !== "in_progress");
+        expect(card?.column).toBe("review");
+        expect(yield* lines).toContain(handInFailingLine(failing.kind === "failed" ? failing.failures : [], 0));
+        yield* Effect.sleep(200);
+        expect((yield* liveRunKinds).some((k) => k.startsWith("fix:"))).toBe(false);
+      }),
+    false,
   ),
 );

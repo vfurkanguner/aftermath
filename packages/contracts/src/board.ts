@@ -306,11 +306,6 @@ export const BUG_TEST_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${BUG_TEST_TOOL_N
 /** Each field of a `BugProof` is cut to this many characters. */
 export const BUG_PROOF_FIELD_MAX = 1_000;
 /**
- * A bug card's proof (agent output: render as text only): the test (`path` in the card's change,
- * plus its name), the command that runs it, and what it printed before the fix (failing) and after
- * (passing).
- */
-/**
  * AFT-608: the harness's own run of a recorded regression test at the card's base commit (the
  * card's test file in a checkout of the base): `failed` there is the proof; `passed` means the
  * test does not show the bug; `unchecked`: it could not run (`detail` says why). `recordedAt`: the
@@ -325,6 +320,11 @@ export const BugProofAtBase = Schema.Struct({
 });
 export type BugProofAtBase = typeof BugProofAtBase.Type;
 
+/**
+ * A bug card's proof (agent output: render as text only): the test (`path` in the card's change,
+ * plus its name), the command that runs it, and what it printed before the fix (failing) and after
+ * (passing).
+ */
 export const BugProof = Schema.Struct({
   testFile: Schema.String,
   testName: Schema.String,

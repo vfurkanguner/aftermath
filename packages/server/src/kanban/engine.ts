@@ -233,6 +233,7 @@ import {
   handInDecision,
   type HandInFailure,
   handInFixPrompt,
+  handInMoveRefusal,
   type HandInOutcome,
   handInReviewSection,
   type HandInRunner,
@@ -6730,6 +6731,33 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // AFT-604: Review reads the card's commits, so uncommitted work keeps the card out with a
         // named reason (the same window as above), never a review that fails to start.
         const reviewCommit = toColumn === "review" && first.column !== "review" ? yield* reviewMoveCommit(cardId) : null;
+        // AFT-608: the card's own agent handing its card in from its implement or fix run's turn
+        // gets the same checks as a run that ends: they run here (before the lock: they take
+        // minutes, and the tool call waits for them). Failed, the move is refused with their output
+        // and the turn goes on (capped in a row, as at a run's end).
+        const selfLive = liveRunOf(cardId);
+        if (
+          agent !== undefined &&
+          toColumn === "review" &&
+          first.column === "in_progress" &&
+          reviewCommit === null &&
+          selfLive !== undefined &&
+          selfLive.turnId !== null &&
+          selfLive.turnId === agent.callerTurnId &&
+          asksOwnerKinds.has(selfLive.kind)
+        ) {
+          const max = movePipelineOn(first.projectId) ? HAND_IN_REFUSALS_MAX : 0;
+          const outcome = yield* (opts.handInChecks ?? readHandIn)(cardId);
+          const recent = yield* CardActivity.list(cardId, HAND_IN_ACTIVITY_SCAN).pipe(withDb);
+          const decision = handInDecision(outcome, refusalsInARow(recent.map((a) => a.text)), max);
+          if (decision.line !== null) yield* CardActivity.add(cardId, decision.line).pipe(withDb);
+          if (decision.kind === "refuse") {
+            const attempt = refusalsInARow([...recent.map((a) => a.text), decision.line]);
+            return yield* Effect.fail(new AgentMoveRefused({ message: handInMoveRefusal(decision.failures, attempt, max) }));
+          }
+          if (decision.kind === "hand-in-failing") handedInFailing.set(cardId, decision.failures);
+          else handedInFailing.delete(cardId);
+        }
         /** The activity lines of a gate stop on a move into Review (added after the move's own line). */
         let gateLines: ReadonlyArray<string> = [];
         const outcome = yield* withProject(
@@ -8716,7 +8744,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // goes to Review: failed, it stays in In progress with a fix run (capped in a row).
           if (Option.isSome(card) && run.handIn !== undefined) {
             const recent = yield* CardActivity.list(run.cardId, HAND_IN_ACTIVITY_SCAN);
-            const decision = handInDecision(run.handIn, refusalsInARow(recent.map((a) => a.text)));
+            // The pipeline off: no fix run starts by itself, so the card is handed in with its failures.
+            const decision = handInDecision(
+              run.handIn,
+              refusalsInARow(recent.map((a) => a.text)),
+              autoPipeline ? HAND_IN_REFUSALS_MAX : 0,
+            );
             if (decision.line !== null) yield* CardActivity.add(run.cardId, decision.line);
             if (decision.kind === "refuse") {
               if (card.value.column !== "in_progress") yield* placeCard(card.value, "in_progress", 0);
@@ -9018,12 +9051,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // harness ran the project's checks on its worktree. They take minutes, so they run in their
         // own fiber (this stream handles every turn's end) and the run's end follows them; the run
         // keeps its slot meanwhile (its card is still being worked on).
-        // Not for a run AFT-604 keeps from Review for uncommitted work: it never hands in now.
+        // Not for a run AFT-604 keeps from Review for uncommitted work: it never hands in now. With
+        // the automatic pipeline off (no end facts read) a completed run parks in Review: its checks
+        // still run, and their failures are shown, with no fix run (`endSteps`).
         const handInRun =
           tracked !== undefined &&
-          tracked.endFacts !== undefined &&
-          tracked.endFacts.noChange !== true &&
-          (tracked.endFacts.uncommitted ?? null) === null
+          (autoPipeline
+            ? tracked.endFacts !== undefined &&
+              tracked.endFacts.noChange !== true &&
+              (tracked.endFacts.uncommitted ?? null) === null
+            : activity.outcome === "completed" &&
+              !stopping.has(activity.turnId) &&
+              asksOwnerKinds.has(tracked.kind) &&
+              tracked.ownerQuestion === undefined)
             ? tracked
             : undefined;
         const finish = Effect.gen(function* () {

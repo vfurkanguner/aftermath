@@ -77,8 +77,9 @@ export const HAND_IN_UNCHECKED_PREFIX = "Checks not run at hand-in";
 
 export const handInRefusedLine = (failures: ReadonlyArray<HandInFailure>, attempt: number, max: number): string =>
   `${HAND_IN_REFUSED_PREFIX} (${failures.map((f) => f.label).join(", ")}) → back to work ${attempt}/${max}`;
-export const handInFailingLine = (failures: ReadonlyArray<HandInFailure>): string =>
-  `${HAND_IN_FAILING_PREFIX} after ${HAND_IN_REFUSALS_MAX} tries: ${failures.map((f) => f.label).join(", ")}`;
+/** `tries`: the refusals before it (0: none could be made, the automatic pipeline is off). */
+export const handInFailingLine = (failures: ReadonlyArray<HandInFailure>, tries: number = HAND_IN_REFUSALS_MAX): string =>
+  `${HAND_IN_FAILING_PREFIX} ${tries > 0 ? `after ${tries} tries` : "(the automatic pipeline is off: no fix run)"}: ${failures.map((f) => f.label).join(", ")}`;
 export const handInUncheckedLine = (why: string): string => `${HAND_IN_UNCHECKED_PREFIX}: ${why}`;
 
 /**
@@ -108,7 +109,7 @@ export const handInDecision = (outcome: HandInOutcome, refusals: number, max: nu
   if (refusals < max) {
     return { kind: "refuse", failures: outcome.failures, line: handInRefusedLine(outcome.failures, refusals + 1, max) };
   }
-  return { kind: "hand-in-failing", failures: outcome.failures, line: handInFailingLine(outcome.failures) };
+  return { kind: "hand-in-failing", failures: outcome.failures, line: handInFailingLine(outcome.failures, max) };
 };
 
 const fence = (text: string): string => {
@@ -124,6 +125,14 @@ const failuresList = (failures: ReadonlyArray<HandInFailure>): string =>
 export const handInFixPrompt = (failures: ReadonlyArray<HandInFailure>, attempt: number, max: number): string =>
   [
     `You ended your turn, but the harness ran the project's checks on your worktree before Code Review and they failed (try ${attempt} of ${max}). Your card stays in In progress. Fix what they report (or, when a failure is not your change's, say so in your progress note and a card comment), commit, and end your turn again: the checks run again then.`,
+    "",
+    failuresList(failures),
+  ].join("\n");
+
+/** The refusal of the card's own agent's move into Code Review (its turn goes on). */
+export const handInMoveRefusal = (failures: ReadonlyArray<HandInFailure>, attempt: number, max: number): string =>
+  [
+    `Not moved: the harness ran the project's checks on your worktree before Code Review and they failed (try ${attempt} of ${max}). Your card stays in In progress. Fix what they report (or, when a failure is not your change's, say so in your progress note and a card comment), commit, then move it again or end your turn: the checks run again then.`,
     "",
     failuresList(failures),
   ].join("\n");
@@ -165,6 +174,23 @@ export interface BugAtBaseDeps {
 
 const TEST_OUTPUT_TAIL = 1_000;
 
+/**
+ * Output that says a run never reached its test: a module or file it imports is missing (a helper
+ * or fixture the change added, a workspace package or dependency the base lacks), or the runner
+ * found no test to run. The first such line, or null.
+ */
+const SETUP_ERRORS: ReadonlyArray<RegExp> = [
+  /Cannot find (?:module|package)\b/,
+  /\bERR_MODULE_NOT_FOUND\b/,
+  /Failed to (?:resolve|load) (?:import|url|module)\b/i,
+  /\bModule not found\b/,
+  /\bENOENT\b/,
+  /No test files? found/i,
+  /No test suite found/i,
+];
+export const setupErrorLine = (tail: string): string | null =>
+  tail.split("\n").find((line) => SETUP_ERRORS.some((re) => re.test(line)))?.trim() ?? null;
+
 export const bugTestAtBase = (p: {
   readonly worktree: string;
   readonly baseSha: string;
@@ -204,6 +230,12 @@ export const bugTestAtBase = (p: {
       if (outcome.kind === "passed") return at("passed", "");
       if (outcome.timedOut) return at("unchecked", "the command timed out");
       const tail = outcome.tail.trim();
+      // Only a failure of the test itself proves the bug: one that never reached it (the harness's
+      // own, or a setup error at the base) is recorded as not checked, with the line that says why.
+      const classified = classifyCheckFailure({ label: "the regression test", exitCode: outcome.exitCode, tail, timedOut: false });
+      if (classified.origin !== "card") return at("unchecked", `it did not run at the base: ${"detail" in classified ? classified.detail : tail}`);
+      const setup = setupErrorLine(tail);
+      if (setup !== null) return at("unchecked", `it did not reach its test at the base: ${setup}`);
       return at("failed", tail === "" ? `exit code ${outcome.exitCode}` : tail);
     }).pipe(
       Effect.ensuring(
