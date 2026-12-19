@@ -1,3 +1,4 @@
+import { maskSecretsDeep, NO_RUN_ENV, type ProjectRunEnv } from "../environments/environment.js";
 import { randomUUID } from "node:crypto";
 import { lstat, readdir, realpath, rm } from "node:fs/promises";
 import { availableParallelism } from "node:os";
@@ -1598,9 +1599,12 @@ export interface KanbanEngineShape {
    * harness's own runs get: the Test stage's suite, main's runs and the merge checks. Agents never
    * get the secrets in their env. Set once at boot; until then none. Never fails.
    */
-  readonly setProjectRunEnv: (provider: (projectId: string) => Effect.Effect<Readonly<Record<string, string>>>) => void;
-  /** AFT-610: the env `setProjectRunEnv` gives a project's harness runs (none before boot sets it). */
-  readonly projectRunEnv: (projectId: string) => Effect.Effect<Readonly<Record<string, string>>>;
+  readonly setProjectRunEnv: (provider: (projectId: string) => Effect.Effect<ProjectRunEnv>) => void;
+  /**
+   * AFT-610: the env `setProjectRunEnv` gives a project's harness runs (none before boot sets it),
+   * and the secret values masked out of the run's outcome before a card or an agent sees it.
+   */
+  readonly projectRunEnv: (projectId: string) => Effect.Effect<ProjectRunEnv>;
   /**
    * AFT-581: the base sync (fetch, then fast-forward; `syncBeforeMerge`) run before a card is read
    * against its base: a Review or Test run's start, and the owner's "Mark merged and close". Set
@@ -4127,7 +4131,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             run.workers = policy === null ? suiteWorkersFor(parallelSuites) : LONE_RUN_WORKERS;
             // AFT-605: both clocks before the suite, to see whether the host slept through it.
             const asleepFrom = clockMark();
-            const suiteRan: SuiteOutcome =
+            // AFT-610: the project's vars and secrets for the suite; its outcome is masked of them.
+            const runEnv = yield* projectRunEnv(run.projectId);
+            const suiteUnmasked: SuiteOutcome =
               policy === undefined
                 ? { kind: "error", message: SUITE_SANDBOX_UNKNOWN_COPY }
                 : yield* runSuite({
@@ -4148,7 +4154,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // keeps every worker.
               extraEnv: {
                 // AFT-610: the project's vars and secrets first, so the harness's own keys win.
-                ...(yield* projectRunEnv(run.projectId)),
+                ...runEnv.env,
                 [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites),
                 // Harness 2026-12-13: a catch-up re-runs only the failed tests (scripts/board-e2e).
                 ...(rerun === undefined ? {} : { [E2E_RERUN_ENV]: JSON.stringify(rerun) }),
@@ -4181,6 +4187,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   }
                 : {}),
             });
+            // AFT-610: no secret value in what reaches the card's note, the board or a fix agent.
+            const suiteRan = maskSecretsDeep(suiteUnmasked, runEnv.secretValues);
             // AFT-605: a suite that did not pass while the host slept is the harness's, not the card's.
             const suiteOutcome = withHostSleep(suiteRan, sleptMs(asleepFrom, clockMark()));
             if (suiteOutcome !== suiteRan) yield* log(`card run ${run.id} host slept during the suite`);
@@ -5548,9 +5556,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /** C2 §3: the git sync's pre-start hook (`setBeforeDispatchStart`); none until boot sets it. */
     let beforeDispatchStart: (projectId: string) => Effect.Effect<void> = () => Effect.void;
     /** AFT-610: the project env's vars and secrets for the harness's runs (`setProjectRunEnv`). */
-    let projectRunEnvOf: (projectId: string) => Effect.Effect<Readonly<Record<string, string>>> = () => Effect.succeed({});
-    const projectRunEnv = (projectId: string): Effect.Effect<Readonly<Record<string, string>>> =>
-      projectRunEnvOf(projectId).pipe(Effect.orElseSucceed((): Readonly<Record<string, string>> => ({})));
+    let projectRunEnvOf: (projectId: string) => Effect.Effect<ProjectRunEnv> = () => Effect.succeed(NO_RUN_ENV);
+    const projectRunEnv = (projectId: string): Effect.Effect<ProjectRunEnv> =>
+      projectRunEnvOf(projectId).pipe(Effect.orElseSucceed((): ProjectRunEnv => NO_RUN_ENV));
     /** AFT-581: the base sync before a card is read against its base (`setSyncBase`); none until boot sets it. */
     let syncBaseHook: (projectId: string) => Effect.Effect<void> = () => Effect.void;
     /** P7f: the rules' watch's baseline on a save (`setRulesBaseline`); none until boot sets it. */
@@ -7671,6 +7679,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               : pruneMainReports(root, MAIN_PROBE_REPORTS_KEPT - 1, MAIN_PROBE_REPORT_PREFIX),
           );
         }
+        // AFT-610: the project's vars and secrets for main's suite; its outcome is masked of them.
+        const mainRunEnv = yield* projectRunEnv(p.projectId);
         return yield* runHeldSuite(holder, {
           dir,
           command,
@@ -7680,7 +7690,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           reportDir: reportsRoot === null ? join(p.dir, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, p.id) : join(reportsRoot, `${reportPrefix}${p.id}`),
           extraEnv: {
             // AFT-610: the project's vars and secrets first, so the harness's own keys win.
-            ...(yield* projectRunEnv(p.projectId)),
+            ...mainRunEnv.env,
             ...(p.probe === undefined
               ? { [E2E_NIGHTLY_ENV]: "1" }
               : { [E2E_BASE_ENV]: p.probe.base, [E2E_TEST_INSTRUCTIONS_ENV]: JSON.stringify({ specs: p.probe.specs, repeatEach: 1 }) }),
@@ -7691,6 +7701,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // runs affected tests only: a test slot, like a card's run.
           onWaiting: p.onWaiting,
         }).pipe(
+          Effect.map((outcome) => maskSecretsDeep(outcome, mainRunEnv.secretValues)),
           Effect.tap(() => log(`nightly suite ${p.id} ran on main (project ${p.projectId})`)),
           // Harness 2026-12-13: the whole suite's results at main's sha are main's baseline
           // (kanban/main-baseline.ts). Best effort: a write that fails keeps the older baseline.

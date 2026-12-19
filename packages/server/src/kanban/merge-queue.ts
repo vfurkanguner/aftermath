@@ -1,3 +1,4 @@
+import { maskSecretsDeep, NO_RUN_ENV, type ProjectRunEnv } from "../environments/environment.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -612,9 +613,9 @@ export interface MergeDeps {
   readonly checkSkipped?: (cardId: string, note: string) => Effect.Effect<void>;
   /**
    * AFT-610: the project environment's vars and secrets a check runs with (the harness's command,
-   * never the agent's env). Absent: none.
+   * never the agent's env), and the secret values masked out of its output. Absent: none.
    */
-  readonly projectEnv?: (projectId: string) => Effect.Effect<Readonly<Record<string, string>>>;
+  readonly projectEnv?: (projectId: string) => Effect.Effect<ProjectRunEnv>;
   /** The suite sandbox policy for a check in `cwd`; undefined: unavailable (the card waits). */
   readonly sandbox: (projectId: string, cwd: string) => Effect.Effect<SandboxPolicy | null | undefined>;
   /** TEST seam: defaults to `runCheck`. */
@@ -1273,8 +1274,12 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
           const policy = yield* deps.sandbox(projectId, path);
           if (policy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
           // AFT-610: the project's vars and secrets first, so the cache and the pin win.
-          const projectEnv = deps.projectEnv === undefined ? {} : yield* deps.projectEnv(projectId);
-          const outcome = yield* run({ cwd, command: check.command, sandbox: policy, env: { ...projectEnv, ...checkCacheEnv(path), ...pinEnv } });
+          const projectEnv = deps.projectEnv === undefined ? NO_RUN_ENV : yield* deps.projectEnv(projectId);
+          // Its output is masked of the secrets before it reaches the card's note or a fix agent.
+          const outcome = maskSecretsDeep(
+            yield* run({ cwd, command: check.command, sandbox: policy, env: { ...projectEnv.env, ...checkCacheEnv(path), ...pinEnv } }),
+            projectEnv.secretValues,
+          );
           if (outcome.kind === "failed") {
             const failure = { label: check.label, exitCode: outcome.exitCode, tail: outcome.tail, timedOut: outcome.timedOut };
             const cls = classifyCheckFailure(failure);

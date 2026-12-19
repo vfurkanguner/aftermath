@@ -347,7 +347,7 @@ describe("AFT-610: a merge check gets the project's vars and secrets (the harnes
       projectEnv: (projectId) =>
         Effect.sync(() => {
           asked.push(projectId);
-          return { STRIPE_API_KEY: "sk-test-secret", LOG_LEVEL: "debug" };
+          return { env: { STRIPE_API_KEY: "sk-test-secret", LOG_LEVEL: "debug" }, secretValues: ["sk-test-secret"] };
         }),
       runCheck: ({ command, env }) =>
         Effect.sync(() => {
@@ -360,5 +360,31 @@ describe("AFT-610: a merge check gets the project's vars and secrets (the harnes
     expect(asked).toEqual([f.card.projectId]);
     expect(envs).toHaveLength(1);
     expect(envs[0]).toMatchObject({ STRIPE_API_KEY: "sk-test-secret", LOG_LEVEL: "debug" });
+  });
+
+  test("a failed check's output is masked of the secrets before it reaches the card's note", async () => {
+    const f = fixture();
+    const notes: string[] = [];
+    let calls = 0;
+    const deps = depsOf(f, {
+      projectEnv: () => Effect.succeed({ env: { DATABASE_URL: "postgres://app:hunter22@db/app" }, secretValues: ["postgres://app:hunter22@db/app"] }),
+      // The card's tree fails; main alone (the steward's red-main look) passes.
+      runCheck: ({ cwd }) =>
+        Effect.succeed(cwd.startsWith(f.cardPath) || calls++ === 0 ? {
+          kind: "failed",
+          exitCode: 1,
+          timedOut: false,
+          tail: "AssertionError: expected the config to read postgres://app:hunter22@db/app\n Tests  1 failed | 2 passed (3)",
+        } as CheckOutcome : ({ kind: "passed" } as CheckOutcome)),
+      sendBack: (_id, back) =>
+        Effect.sync(() => {
+          if (back.kind === "check-failed") notes.push(back.note);
+          return true;
+        }),
+    });
+    expect((await Effect.runPromise(mergeOne(deps, f.card.id))).kind).toBe("check-failed");
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).not.toContain("hunter22");
+    expect(notes[0]).toContain("expected the config to read");
   });
 });

@@ -10,7 +10,7 @@ import { makeSealer } from "../auth/sealed.js";
 import { dbLayer } from "../db/client.js";
 import { migrations } from "../db/migrations.js";
 import * as Projects from "../db/projects.js";
-import { envNameProblem, looksSecret, MASK, maskSecrets, runtimeEnv, tailBytes } from "./environment.js";
+import { envNameProblem, looksSecret, MASK, maskSecrets, maskSecretsDeep, runtimeEnv, tailBytes } from "./environment.js";
 import { makeEnvironmentsService, type SetupRequest, type SetupRunner, shellSetupRunner } from "./service.js";
 
 /** Project environments (cloud spec UX 2): migration 0067, the service, the pure helpers. */
@@ -102,9 +102,9 @@ test("AFT-610: a harness run (Test stage, merge checks) gets the vars and secret
       return { run, afterRemove, none };
     }),
   );
-  expect(result.run).toEqual({ LOG_LEVEL: "debug", API_TOKEN: SECRET });
-  expect(result.afterRemove).toEqual({ LOG_LEVEL: "debug" });
-  expect(result.none).toEqual({});
+  expect(result.run).toEqual({ env: { LOG_LEVEL: "debug", API_TOKEN: SECRET }, secretValues: [SECRET] });
+  expect(result.afterRemove).toEqual({ env: { LOG_LEVEL: "debug" }, secretValues: [] });
+  expect(result.none).toEqual({ env: {}, secretValues: [] });
 });
 
 test("AFT-610: the boot migration seals secret-looking vars into secrets; plain config stays a var", async () => {
@@ -130,7 +130,11 @@ test("AFT-610: the boot migration seals secret-looking vars into secrets; plain 
       const run = yield* env.runEnv(projectId);
       const got = yield* env.get(projectId);
       const rows = yield* sql<Record<string, unknown>>`SELECT * FROM project_environments`;
-      return { noKey, moved, again, turn, run, got, raw: JSON.stringify(rows) };
+      // The owner keeps a secret-looking name as a var on purpose: the next boot leaves it a var.
+      yield* env.set(projectId, { vars: { ...got.vars, CACHE_KEY: "v2" } });
+      const nextBoot = yield* makeEnvironmentsService({ sql, sealer: key }).migrateSecretVars;
+      const kept = yield* env.get(projectId);
+      return { noKey, moved, again, turn, run, got, raw: JSON.stringify(rows), nextBoot, kept };
     }),
   );
   expect(result.noKey).toBe(0);
@@ -141,16 +145,20 @@ test("AFT-610: the boot migration seals secret-looking vars into secrets; plain 
   expect(result.got.vars).toEqual(plain);
   expect(result.got.secrets.map((s) => s.name)).toEqual(["DATABASE_URL", "GITHUB_TOKEN", "STRIPE_API_KEY"]);
   expect(result.got.updatedAt).toBe(5);
-  expect(result.run).toEqual({ ...plain, STRIPE_API_KEY: SECRET, GITHUB_TOKEN: "ghp_x", DATABASE_URL: "postgres://app:hunter22@db:5432/app" });
+  expect(result.run.env).toEqual({ ...plain, STRIPE_API_KEY: SECRET, GITHUB_TOKEN: "ghp_x", DATABASE_URL: "postgres://app:hunter22@db:5432/app" });
   expect(result.raw).not.toContain(SECRET);
   expect(result.raw).not.toContain("hunter22");
+  expect(result.nextBoot).toBe(0);
+  expect(result.kept.vars).toEqual({ ...plain, CACHE_KEY: "v2" });
+  expect(result.kept.secrets.map((s) => s.name)).toEqual(["DATABASE_URL", "GITHUB_TOKEN", "STRIPE_API_KEY"]);
 });
 
 test("AFT-610: looksSecret tells secrets from config by name (and password URLs by value)", () => {
-  for (const name of ["API_KEY", "STRIPE_SECRET_KEY", "GITHUB_TOKEN", "DB_PASSWORD", "SENTRY_DSN", "openai_api_key", "AUTH_SECRET", "SESSION_SECRET"]) {
+  for (const name of ["API_KEY", "STRIPE_SECRET_KEY", "GITHUB_TOKEN", "DB_PASSWORD", "DB_PASS", "SENTRY_DSN", "openai_api_key", "AUTH_SECRET", "SESSION_SECRET", "AUTH_TOKEN"]) {
     expect(looksSecret(name, "x"), name).toBe(true);
   }
-  for (const name of ["LOG_LEVEL", "PORT", "NODE_ENV_NAME", "DATABASE_URL", "KEYBOARD_LAYOUT", "MONKEY", "NEXT_PUBLIC_API_KEY", "VITE_SENTRY_DSN"]) {
+  // Config words that are not secrets by themselves stay vars (review of AFT-610).
+  for (const name of ["LOG_LEVEL", "PORT", "NODE_ENV_NAME", "DATABASE_URL", "KEYBOARD_LAYOUT", "MONKEY", "NEXT_PUBLIC_API_KEY", "VITE_SENTRY_DSN", "AUTH_MODE", "SESSION_TIMEOUT", "CERT_PATH", "PRIVATE_REGISTRY"]) {
     expect(looksSecret(name, "http://localhost:3000"), name).toBe(false);
   }
   expect(looksSecret("DATABASE_URL", "postgres://u:p4ss@h/db")).toBe(true);
@@ -301,4 +309,12 @@ test("helpers: runtime env names, masking, and a byte tail that starts on a char
   expect(maskSecrets("a abcd abcdef", ["abcdef", "abcd", "a"])).toBe(`a ${MASK} ${MASK}`);
   expect(tailBytes("héllo", 4)).toBe("llo");
   expect(tailBytes("short", 100)).toBe("short");
+});
+
+test("AFT-610: maskSecretsDeep masks every string of a run's outcome, and nothing else", () => {
+  const outcome = { kind: "failed", tail: `connect postgres://app:${SECRET}@db failed`, failures: [{ name: "db", message: `bad ${SECRET}` }], exitCode: 1, at: null };
+  const masked = maskSecretsDeep(outcome, [SECRET]);
+  expect(JSON.stringify(masked)).not.toContain(SECRET);
+  expect(masked).toEqual({ kind: "failed", tail: `connect postgres://app:${MASK}@db failed`, failures: [{ name: "db", message: `bad ${MASK}` }], exitCode: 1, at: null });
+  expect(maskSecretsDeep(outcome, [])).toBe(outcome);
 });

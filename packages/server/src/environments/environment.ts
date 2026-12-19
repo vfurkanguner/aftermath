@@ -106,10 +106,11 @@ export const changeProblem = (
 
 /**
  * AFT-610: a name's word that marks it a secret (`STRIPE_API_KEY`, `GITHUB_TOKEN`, `DB_PASSWORD`,
- * `SENTRY_DSN`…), matched as a whole `_`-separated word, any case.
+ * `SENTRY_DSN`…), matched as a whole `_`-separated word, any case. Words that name config as often
+ * as a secret (`AUTH_MODE`, `SESSION_TIMEOUT`, `CERT_PATH`) are not in it: they stay vars.
  */
 const SECRET_NAME_WORD =
-  /(^|_)(KEY|APIKEY|TOKEN|SECRET|SECRETS|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL|CREDENTIALS|CREDS|AUTH|PRIVATE|DSN|COOKIE|SESSION|SIGNATURE|SALT|CERT)(_|$)/i;
+  /(^|_)(KEY|APIKEY|TOKEN|SECRET|SECRETS|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL|CREDENTIALS|CREDS|DSN|COOKIE|SALT)(_|$)/i;
 /** Names bundled into a client on purpose (`NEXT_PUBLIC_*`, `VITE_*`, `EXPO_PUBLIC_*`): public, never a secret. */
 const PUBLIC_NAME_PREFIX = /^(NEXT_PUBLIC_|VITE_|EXPO_PUBLIC_|PUBLIC_|REACT_APP_PUBLIC_)/i;
 /** A URL that carries a password (`postgres://user:pass@host`). */
@@ -142,6 +143,31 @@ export const maskSecrets = (text: string, values: ReadonlyArray<string>): string
   for (const value of masked) out = out.split(value).join(MASK);
   return out;
 };
+
+/**
+ * AFT-610: `value` with every string in it (plain objects and arrays walked, other values kept)
+ * masked by `maskSecrets`: a harness run's outcome (a check's tail, a suite's failures and
+ * reasons) before it reaches a card's note, the board or a fix agent's prompt. No secrets: as is.
+ */
+export const maskSecretsDeep = <T>(value: T, secrets: ReadonlyArray<string>): T => {
+  if (!secrets.some((s) => s.length >= MASK_MIN_CHARS)) return value;
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return maskSecrets(v, secrets);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v !== null && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype) {
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+    }
+    return v;
+  };
+  return walk(value) as T;
+};
+
+/** The env a harness run gets (vars and secrets), and the secret values to mask out of its output. */
+export interface ProjectRunEnv {
+  readonly env: Readonly<Record<string, string>>;
+  readonly secretValues: ReadonlyArray<string>;
+}
+export const NO_RUN_ENV: ProjectRunEnv = { env: {}, secretValues: [] };
 
 /** The last `maxBytes` bytes of `text` as UTF-8 (a split character at the cut is dropped). */
 export const tailBytes = (text: string, maxBytes: number): string => {

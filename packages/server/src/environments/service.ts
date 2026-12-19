@@ -12,7 +12,7 @@ import { SqlClient } from "effect/sql";
 import type { Sealer } from "../auth/sealed.js";
 import * as Projects from "../db/projects.js";
 import { shellEnv } from "../terminal/env.js";
-import { BYOK_ENV_NAME, changeProblem, type EnvironmentChange, looksSecret, maskSecrets, runtimeEnv, tailBytes } from "./environment.js";
+import { BYOK_ENV_NAME, changeProblem, type EnvironmentChange, looksSecret, maskSecrets, type ProjectRunEnv, runtimeEnv, tailBytes } from "./environment.js";
 
 /*
  * Project environments (cloud spec 2026-12-11, UX decision 2), per project on this machine:
@@ -40,6 +40,9 @@ import { BYOK_ENV_NAME, changeProblem, type EnvironmentChange, looksSecret, mask
 const log = (line: string) => Effect.sync(() => console.error(`[environments] ${line}`));
 
 /** A setup run's longest time before it is killed. */
+
+/** AFT-610: the settings row that marks the boot migration of secret-looking vars done (it runs once). */
+export const SECRET_VARS_MIGRATED_KEY = "environments.secretVarsMigrated";
 
 /** A grantee's turn never gets the BYOK key, even from a row stored before vars refused it. */
 const withoutKey = (vars: Readonly<Record<string, string>>): Record<string, string> =>
@@ -122,12 +125,15 @@ export interface EnvironmentsService {
   readonly turnEnv: (projectId: string, opts: { readonly byok: boolean }) => Effect.Effect<Readonly<Record<string, string>>>;
   /**
    * The env the harness's own runs in the project get (the Test stage's suite, the merge checks):
-   * its vars and secrets, the BYOK key left out (no test needs the owner's model key). Never fails.
+   * its vars and secrets, the BYOK key left out (no test needs the owner's model key), and the
+   * secret values the run's output is masked of before a card or an agent sees it. Never fails.
    */
-  readonly runEnv: (projectId: string) => Effect.Effect<Readonly<Record<string, string>>>;
+  readonly runEnv: (projectId: string) => Effect.Effect<ProjectRunEnv>;
   /**
-   * AFT-610, at boot: every project's vars that look like secrets (`looksSecret`) sealed and moved
-   * to its secrets. Without a data key nothing moves (logged). Returns how many moved. Never fails.
+   * AFT-610, at boot, once per data dir (`SECRET_VARS_MIGRATED_KEY`): every project's vars stored
+   * before the split that look like secrets (`looksSecret`) sealed and moved to its secrets. A var
+   * the owner saves afterwards stays a var. Without a data key nothing moves and it is not marked
+   * done (tried again once there is one). Returns how many moved. Never fails.
    */
   readonly migrateSecretVars: Effect.Effect<number>;
 }
@@ -337,15 +343,27 @@ export const makeEnvironmentsService = (config: EnvironmentsConfig): Environment
 
   const runEnv: EnvironmentsService["runEnv"] = (projectId) =>
     read(projectId).pipe(
-      Effect.flatMap((s) => openSecrets(s).pipe(Effect.map((secrets) => withoutKey({ ...s.vars, ...secrets })))),
-      Effect.catchCause(() => log("a project environment did not read; the run goes without it").pipe(Effect.as({}))),
+      Effect.flatMap((s) =>
+        openSecrets(s).pipe(
+          Effect.map((secrets): ProjectRunEnv => {
+            const opened = withoutKey(secrets);
+            return { env: withoutKey({ ...s.vars, ...opened }), secretValues: Object.values(opened) };
+          }),
+        ),
+      ),
+      Effect.catchCause(() =>
+        log("a project environment did not read; the run goes without it").pipe(Effect.as<ProjectRunEnv>({ env: {}, secretValues: [] })),
+      ),
     );
 
   const migrateSecretVars: EnvironmentsService["migrateSecretVars"] = withSql(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
+      const done = yield* sql<{ readonly value: string }>`SELECT value FROM settings WHERE key = ${SECRET_VARS_MIGRATED_KEY}`;
+      if (done.length > 0) return 0;
       const rows = yield* sql<{ readonly projectId: string }>`SELECT project_id AS "projectId" FROM project_environments`;
       let moved = 0;
+      let deferred = false;
       for (const { projectId } of rows) {
         const stored = yield* read(projectId);
         const secretLike = Object.entries(stored.vars).filter(([name, value]) => looksSecret(name, value) || name === BYOK_ENV_NAME);
@@ -353,6 +371,7 @@ export const makeEnvironmentsService = (config: EnvironmentsConfig): Environment
         const sealer = config.sealer;
         if (sealer === undefined) {
           yield* log(`${secretLike.length} secret-looking var(s) not moved to secrets: no data key`);
+          deferred = true;
           continue;
         }
         const vars = { ...stored.vars };
@@ -367,6 +386,11 @@ export const makeEnvironmentsService = (config: EnvironmentsConfig): Environment
         moved += secretLike.length;
       }
       if (moved > 0) yield* log(`${moved} secret-looking var(s) moved to secrets`);
+      // Once: a var the owner saves from now on (a secret-looking name kept on purpose) stays a var.
+      if (!deferred) {
+        yield* sql`INSERT INTO settings (key, value) VALUES (${SECRET_VARS_MIGRATED_KEY}, ${String(now())})
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
+      }
       return moved;
     }),
   ).pipe(Effect.catchCause(() => log("the secret-var migration did not run").pipe(Effect.as(0))));
