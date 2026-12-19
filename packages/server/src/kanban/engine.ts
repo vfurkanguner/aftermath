@@ -4291,14 +4291,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // workers when others start (at most 4 + 2 + 1 apps with three), and a lone run
               // keeps every worker.
               extraEnv: {
-                // AFT-610: the project's vars and secrets first, so the harness's own keys win.
-                ...runEnv.env,
                 [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites),
                 // Harness 2026-12-13: a catch-up re-runs only the failed tests (scripts/board-e2e).
                 ...(rerun === undefined ? {} : { [E2E_RERUN_ENV]: JSON.stringify(rerun) }),
                 // Automatic quarantine (2026-12-13): the board's quarantine list.
                 ...(yield* quarantineEnv(run.projectId, run.cardId)),
               },
+              // AFT-610: the project's vars and secrets (a sandboxed suite gets them too).
+              projectEnv: runEnv.env,
               // Owner 2026-12-09: the approving review's extra specs and repeat count.
               testInstructions: setup.testInstructions,
               // Harness 2026-12-15: a flaky test's card repeats that test alone, not the selection.
@@ -7910,14 +7910,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           outputRel: `${SUITE_OUTPUT_DIR}/${p.id}`,
           reportDir: reportsRoot === null ? join(p.dir, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, p.id) : join(reportsRoot, `${reportPrefix}${p.id}`),
           extraEnv: {
-            // AFT-610: the project's vars and secrets first, so the harness's own keys win.
-            ...mainRunEnv.env,
             ...(p.probe === undefined
               ? { [E2E_NIGHTLY_ENV]: "1" }
               : { [E2E_BASE_ENV]: p.probe.base, [E2E_TEST_INSTRUCTIONS_ENV]: JSON.stringify({ specs: p.probe.specs, repeatEach: 1 }) }),
             // Automatic quarantine (2026-12-13): the board's quarantine list.
             ...(yield* quarantineEnv(p.projectId)),
           },
+          // AFT-610: the project's vars and secrets (a sandboxed suite gets them too).
+          projectEnv: mainRunEnv.env,
           // The whole suite: its plan takes the one whole-suite slot (or waits for it). A probe
           // runs affected tests only: a test slot, like a card's run.
           onWaiting: p.onWaiting,
@@ -7957,6 +7957,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         readonly outputRel: string;
         readonly reportDir: string;
         readonly extraEnv: Readonly<Record<string, string>>;
+        /** AFT-610: the project's vars and secrets (`SuiteSpec.projectEnv`). */
+        readonly projectEnv?: Readonly<Record<string, string>>;
         readonly onWaiting: (waiting: boolean) => Effect.Effect<void>;
         /** A card's pre-review run keeps every screenshot its tests saved (`SuiteSpec.keepScreenshots`). */
         readonly keepScreenshots?: SuiteSpec["keepScreenshots"];
@@ -8045,6 +8047,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           app: p.app,
           sandbox: null,
           extraEnv: { [E2E_PARALLEL_RUNS_ENV]: String(parallelSuites), ...p.extraEnv },
+          ...(p.projectEnv === undefined ? {} : { projectEnv: p.projectEnv }),
           workers: holder.workers,
           idleMs: watchdogLimits(holder.projectId).suiteIdleMs,
           plan: (plan: SuitePlan, queued: () => void) => requestSuiteSlot(holder, plan, p.baseMs, queued),
