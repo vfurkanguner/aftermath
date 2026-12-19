@@ -494,6 +494,48 @@ describe("AFT-600 review: no unsandboxed install of a local spec leading out of 
     expect(calls).toEqual([]);
   });
 
+  test("review 2: a lockfile resolution leading out (directory, local tarball, local git repo) is refused, whatever its specifiers say", async () => {
+    const lockWith = (resolution: string) =>
+      `lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n  excludeLinksFromLockfile: false\n\nimporters:\n\n  .:\n    devDependencies:\n      secret:\n        specifier: file:inside\n        version: file:inside\n\npackages:\n\n  secret@file:inside:\n${resolution}\nsnapshots:\n\n  secret@file:inside: {}\n`;
+    const cases = [
+      // The reviewer's reproduction: every specifier names <wt>/inside, the resolution ../secret.
+      "    resolution: {directory: ../secret, type: directory}\n",
+      "    resolution:\n      directory: /Users/owner/.ssh\n      type: directory\n",
+      "    resolution: {directory: '~/.aws', type: directory}\n",
+      "    resolution: {tarball: file:../secret.tgz}\n",
+      "    resolution: {tarball: /tmp/secret.tgz, integrity: sha512-x}\n",
+      "    resolution: {commit: abc, repo: /Users/owner/repo, type: git}\n",
+      "    resolution: {commit: abc, repo: ../repo, type: git}\n",
+    ];
+    for (const resolution of cases) {
+      const { root, wt } = setup();
+      write(join(wt, "inside/package.json"), '{"name":"secret"}\n');
+      write(join(wt, "package.json"), JSON.stringify({ name: "r", devDependencies: { secret: "file:inside" } }));
+      write(join(wt, "pnpm-lock.yaml"), lockWith(resolution));
+      const calls: string[] = [];
+      const out = await tool(root, wt, calls);
+      expect(out.kind === "failed" && out.reason, resolution).toContain("pnpm-lock.yaml resolves to");
+      expect(calls, resolution).toEqual([]);
+      // The frozen pre-run install refuses it the same way.
+      expect((await sync(root, wt, recording(calls))).kind, resolution).toBe("failed");
+      expect(calls, resolution).toEqual([]);
+    }
+    // Remote and in-worktree resolutions install.
+    for (const resolution of [
+      "    resolution: {directory: inside, type: directory}\n",
+      "    resolution: {integrity: sha512-x, tarball: https://registry.example.test/secret/-/secret-1.tgz}\n",
+      "    resolution: {commit: abc, repo: https://github.com/o/r.git, type: git}\n",
+      "    resolution: {commit: abc, repo: git@github.com:o/r.git, type: git}\n",
+    ]) {
+      const { root, wt } = setup();
+      write(join(wt, "inside/package.json"), '{"name":"secret"}\n');
+      write(join(wt, "package.json"), JSON.stringify({ name: "r", devDependencies: { secret: "file:inside" } }));
+      write(join(wt, "pnpm-lock.yaml"), lockWith(resolution));
+      const calls: string[] = [];
+      expect(await tool(root, wt, calls), resolution).toEqual({ kind: "installed" });
+    }
+  });
+
   test("local specs inside the worktree still install: link:, file:, a workspace package's link to another", async () => {
     const { root, wt } = setup();
     write(join(wt, "vendor/e2e-dep/package.json"), '{"name":"e2e-dep"}\n');

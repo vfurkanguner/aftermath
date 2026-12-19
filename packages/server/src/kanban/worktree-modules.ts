@@ -689,6 +689,24 @@ export const localSpecOutside = async (worktree: string, dirs: ReadonlyArray<str
   return lockfileSpecOutside(worktree);
 };
 
+/** A remote location (pnpm fetches it over the network): a URL scheme other than file:, or scp-style `git@host:`. */
+const REMOTE = /^(?:(?:https?|git\+https?|git\+ssh|ssh|git):\/\/|[\w.-]+@[\w.-]+:|(?:github|gitlab|bitbucket):)/i;
+
+/**
+ * Why a lockfile resolution value leads out of the worktree, or null: a `directory`, or a
+ * `tarball` that is no remote URL, whose real location (from the lockfile's folder) is outside it;
+ * a git `repo` that is no remote URL (a local repository: anywhere on disk).
+ */
+const resolutionOutside = async (worktree: string, key: string, value: string): Promise<string | null> => {
+  const named = `pnpm-lock.yaml resolves to ${key} ${JSON.stringify(value)}`;
+  if (key === "repo") return REMOTE.test(value) ? null : `${named}, a local repository the harness does not install`;
+  if (key === "tarball" && REMOTE.test(value)) return null;
+  const path = value.replace(/^file:(\/\/(localhost)?)?/i, "");
+  if (path.startsWith("~")) return `${named}, a home path the harness does not install`;
+  const target = await realOrNearest(resolve(worktree, path));
+  return within(worktree, target) ? null : `${named}, which leads outside the card's worktree`;
+};
+
 /**
  * The lockfile's local specs: under `importers:` relative to their importer's folder, elsewhere
  * (`packages:`, `snapshots:`) relative to the lockfile's.
@@ -710,6 +728,14 @@ const lockfileSpecOutside = async (worktree: string): Promise<string | null> => 
       if (key !== null) importer = key[1] === "." ? "" : (key[1] ?? "");
     }
     if (/git\+file:/i.test(line)) return "pnpm-lock.yaml names a git+file: repository, a local path the harness does not install";
+    // AFT-600 review 2: the packages' resolutions are what pnpm fetches (a `secret@file:inside`
+    // entry may resolve to `{directory: ../secret}`): read in both YAML forms, from the lockfile's folder.
+    for (const m of line.matchAll(/(?:^|[{,\s])(directory|tarball|repo):\s*['"]?([^,}'"\s]+)/g)) {
+      const key = m[1] ?? "";
+      const value = m[2] ?? "";
+      const why = await resolutionOutside(worktree, key, value);
+      if (why !== null) return why;
+    }
     const from = section === "importers" ? join(worktree, importer) : worktree;
     for (const m of line.matchAll(/(?<![\w-])(?:file|link|portal):([^\s'",)(]+)/gi)) {
       const why = await specOutside(worktree, from, `file:${m[1] ?? ""}`, "pnpm-lock.yaml");
