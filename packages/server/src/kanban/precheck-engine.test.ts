@@ -813,14 +813,16 @@ gitTest(
   "review of AFT-524 (cutAtDeadline): a suite stopped on its own shorter budget is its own error, not the turn's deadline stop",
   { timeout: 60_000 },
   () =>
-    // The suite's own budget (0.5 s) is far shorter than the cap (the run's 8 s deadline less 6 s:
-    // 2 s): it stops on that budget with no report. It used to read as "did not end within the
+    // The suite's own budget (2 s) is far shorter than the cap (the run's 14 s deadline less 6 s:
+    // 8 s): it stops on that budget with no report. It used to read as "did not end within the
     // 0 min this turn had left … running" (not counted), though the turn had most of its time left.
+    // (AFT-594: the budget was 0.5 s, too short under the whole server suite's load for the fake
+    // suite to start and reach its hang before the kill; the merge check failed on it.)
     hangingPrecheck({
       prefix: "precheck-own-budget-",
       hang: "2",
-      engine: { suiteTimeoutMs: 500, precheckTimes: { marginMs: 100, minRunMs: 300, suiteStopMs: 6_000 } },
-      turnLeftMs: 8_100,
+      engine: { suiteTimeoutMs: 2_000, precheckTimes: { marginMs: 100, minRunMs: 300, suiteStopMs: 6_000 } },
+      turnLeftMs: 14_100,
       check: (out, { log, running }) => {
         if ("refused" in out) throw new Error(`refused: ${out.refused}`);
         expect(readFileSync(log, "utf8")).toContain('"ev":"hanging"');
