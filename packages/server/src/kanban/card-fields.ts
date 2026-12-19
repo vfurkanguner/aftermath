@@ -414,12 +414,21 @@ export const acceptanceWait = (p: {
 
 /**
  * Whether the owner's OK on the tests also resumes the card's agent: only when the gate is on and
- * the card waits in In progress for the owner (`needs-decision`), so the wait is the gate's. With
- * the gate off, a `needs-decision` card waits on the agent's own question (or an empty diff): the
- * OK is recorded, and the owner's answer starts the next run.
+ * the card waits in In progress for the owner (`needs-decision`) with the gate's own question as its
+ * message, so the wait is the gate's. Otherwise (the gate off, or the agent's own question, or an
+ * empty diff, which wins over the gate's at the run's end) the OK is only recorded, and the owner's
+ * answer starts the next run.
  */
-export const approveResumes = (p: { readonly gate: boolean; readonly column: string; readonly attention: string | null }): boolean =>
-  p.gate && p.column === "in_progress" && p.attention === "needs-decision";
+export const approveResumes = (p: {
+  readonly gate: boolean;
+  readonly column: string;
+  readonly attention: string | null;
+  /** The card's attention message (`lastError`). */
+  readonly message: string | null;
+  /** The card's acceptance tests as the gate saw them (before this OK). */
+  readonly acceptance: AcceptanceTests | null;
+}): boolean =>
+  p.gate && p.column === "in_progress" && p.attention === "needs-decision" && p.message === acceptanceGateQuestion(p.acceptance);
 
 /** The columns past the code change: an agent's move into one waits for the owner's OK when the gate is on. */
 const PAST_GATE_COLUMNS: ReadonlySet<string> = new Set(["review", "test", "merge", "done"]);

@@ -315,6 +315,9 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
                 gate: (now.value.acceptanceGate ?? 0) === 1,
                 column: now.value.column,
                 attention: now.value.attention,
+                // Only the gate's own wait: an agent's question waits for the owner's answer.
+                message: now.value.lastError,
+                acceptance,
               });
             }),
           );

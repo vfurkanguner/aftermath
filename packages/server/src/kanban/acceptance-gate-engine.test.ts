@@ -239,7 +239,15 @@ gitTest("the owner's OK on a card waiting for it resumes the agent; a new record
       const waiting = yield* cardWhen((c) => c.attention !== null);
       expect(waiting?.attention).toBe("needs-decision");
       // ApproveAcceptanceTests: the OK is stored, and the wait is the gate's, so the agent resumes.
-      expect(approveResumes({ gate: true, column: waiting!.column, attention: waiting!.attention })).toBe(true);
+      expect(
+        approveResumes({
+          gate: true,
+          column: waiting!.column,
+          attention: waiting!.attention,
+          message: waiting!.lastError,
+          acceptance: recorded(),
+        }),
+      ).toBe(true);
       yield* Cards.setAcceptance("card-1", JSON.stringify(approvedAcceptance(recorded(), NOW)));
       yield* s.engine.resume("card-1", "local", undefined);
       expect(s.engine.liveRunOf("card-1")?.kind).toBe("resume");
@@ -262,6 +270,24 @@ gitTest("the owner's OK on a card waiting for it resumes the agent; a new record
   ),
 );
 
+gitTest("gate on, and the agent asked its own question: the card waits on that question, and the OK does not resume it", { timeout: 60_000 }, () =>
+  withCard(JSON.stringify(recorded()), (s) =>
+    Effect.gen(function* () {
+      yield* s.emit(started("turn-1"));
+      for (let i = 0; i < 100 && (yield* runKinds).length === 0; i++) yield* Effect.sleep(20);
+      const question = "Keep the old CSV columns, or switch to the new schema?";
+      expect(s.engine.askOwner({ threadId: "thread-1", turnId: "turn-1", question })).toBe(true);
+      yield* s.emit(completed("turn-1"));
+      const card = yield* cardWhen((c) => c.attention !== null);
+      expect(card?.attention).toBe("needs-decision");
+      expect(card?.lastError).toBe(question);
+      expect(
+        approveResumes({ gate: true, column: card!.column, attention: card!.attention, message: card!.lastError, acceptance: recorded() }),
+      ).toBe(false);
+    }),
+  ),
+);
+
 describe("the pure parts", () => {
   const base = { from: "in_progress", type: "feature" as const, kind: null, gate: true, acceptance: recorded() };
 
@@ -279,10 +305,15 @@ describe("the pure parts", () => {
   });
 
   test("the OK resumes only a card waiting on the gate", () => {
-    expect(approveResumes({ gate: true, column: "in_progress", attention: "needs-decision" })).toBe(true);
+    const wait = { gate: true, column: "in_progress", attention: "needs-decision", message: acceptanceGateQuestion(recorded()), acceptance: recorded() };
+    expect(approveResumes(wait)).toBe(true);
     // Gate off: the card waits on the agent's own question (or an empty diff), not the gate.
-    expect(approveResumes({ gate: false, column: "in_progress", attention: "needs-decision" })).toBe(false);
-    expect(approveResumes({ gate: true, column: "in_progress", attention: null })).toBe(false);
-    expect(approveResumes({ gate: true, column: "review", attention: "needs-decision" })).toBe(false);
+    expect(approveResumes({ ...wait, gate: false })).toBe(false);
+    expect(approveResumes({ ...wait, attention: null })).toBe(false);
+    expect(approveResumes({ ...wait, column: "review" })).toBe(false);
+    // Gate on, but the run ended with the agent's own question (it wins over the gate's): the OK
+    // does not answer it, so nothing resumes.
+    expect(approveResumes({ ...wait, message: "Keep the old CSV columns, or switch?" })).toBe(false);
+    expect(approveResumes({ ...wait, message: "No change: the run ended without a last message" })).toBe(false);
   });
 });
