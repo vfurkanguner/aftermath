@@ -782,6 +782,41 @@ test("merge-queue-failed-dependency-install-waits-in-done", async () => {
   evidence("merge-queue-failed-dependency-install-waits-in-done", { state: waiting.state, reason: waiting.reason?.split("\n")[0] ?? null });
 });
 
+// AFT-598: a merge check that fails names a board Node far from the project's: the merged tree's
+// `.nvmrc` asks for Node 1 (no board runs it), so the note the card goes back with says which Node
+// ran, what the project asks for and that it is a likely cause.
+// How this can fail: the hint is not added (the note is the check's output alone), it names the
+// wrong source, or it lands on a check that fails on main too (that one holds for main instead).
+test("merge-queue-failing-check-names-a-node-far-from-the-project-s", async () => {
+  test.setTimeout(150_000);
+  const title = "merge node hint card";
+  let e = await setupP13(tr, QUEUE_ON);
+  const created = await rpcCard(e.page, e.projectId, title, { column: "backlog" });
+  await closeP13(tr, e);
+  // Fails only with the card's change (main alone passes it): the card's own failure, sent back.
+  const s = seedQueuedCard(
+    e,
+    created.id,
+    "merge-node-hint",
+    { "src/feature.ts": "export const feature = 1;\n", ".nvmrc": "1\n" },
+    ["test ! -f src/feature.ts"],
+  );
+  e = await relaunchP13(tr, e);
+
+  await expect
+    .poll(async () => (await mergeOf(e.page, e.projectId)).get(title)?.state ?? null, { timeout: 120_000, ...POLL })
+    .toBe("failed");
+  await expect(column(e.page, "in_progress").getByText(title)).toBeVisible({ timeout: UI_MS });
+  const note = (await cardDetail(e.page, s.cardId)).lastError ?? "";
+  expect(note.startsWith("Merge check failed: test ! -f src/feature.ts")).toBe(true);
+  expect(note).toMatch(/Hint: the board ran Node \d+\.\d+\.\d+, and the project asks for 1 \(\.nvmrc\)\./);
+  expect(note).toContain("likely cause");
+  // Nothing merged.
+  expect(git(realpathSync(e.repo), "rev-parse", "HEAD")).toBe(s.base);
+  await screenshot(e.page, "merge-queue-failing-check-names-a-node-far-from-the-project-s", "sent-back");
+  evidence("merge-queue-failing-check-names-a-node-far-from-the-project-s", { hint: note.split("\n").find((l) => l.startsWith("Hint:")) ?? null });
+});
+
 test("merge-queue-pnpm-config-change-fails-for-the-owner", async () => {
   test.setTimeout(150_000);
   let e = await setupP13(tr, QUEUE_ON);
