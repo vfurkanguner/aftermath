@@ -283,6 +283,26 @@ test("accounts-default-seeded", async () => {
   expect(defaultSetting.map((r) => r.value)).toEqual([DEFAULT_ACCOUNT_ID]);
   const threadId = seeded.threads.S1!;
   expect(threadRow(h.dataDir, threadId).accountId).toBe(DEFAULT_ACCOUNT_ID);
+  // The downgrade undid every later migration (0082..0088 included) and the boot re-ran them all:
+  // their tables, trigger and columns are back.
+  const objects = dbAll<{ name: string }>(
+    h.dataDir,
+    "SELECT name FROM sqlite_master WHERE name IN ('background_jobs', 'skill_uses', 'messages_skill_use_ai') ORDER BY name",
+  );
+  expect(objects.map((r) => r.name)).toEqual(["background_jobs", "messages_skill_use_ai", "skill_uses"]);
+  const laterColumns = dbAll<{ col: string }>(
+    h.dataDir,
+    `SELECT 'projects.' || name AS col FROM pragma_table_info('projects') WHERE name IN ('archived_at', 'icon')
+     UNION ALL SELECT 'threads.' || name FROM pragma_table_info('threads') WHERE name IN ('archived_at', 'pinned_files')
+     UNION ALL SELECT 'cards.' || name FROM pragma_table_info('cards') WHERE name = 'column_def_id'`,
+  );
+  expect(laterColumns.map((r) => r.col).sort()).toEqual([
+    "cards.column_def_id",
+    "projects.archived_at",
+    "projects.icon",
+    "threads.archived_at",
+    "threads.pinned_files",
+  ]);
   await shot(page, t, "booted");
 
   const settings = await openSettings(page, "accounts");
