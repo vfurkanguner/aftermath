@@ -55,6 +55,10 @@ import {
   WATCHDOG_MIN_MIN,
   type WatchdogLimits,
   WORKTREE_SETUP_COPY,
+  WORKTREE_FILES_COPY,
+  WORKTREE_FILES_HINT_COPY,
+  SERVICES_COPY,
+  SERVICES_HINT_COPY,
 } from "@aftermath/contracts";
 import { type FocusEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -452,6 +456,10 @@ type TestPatch = {
   readonly testTurn?: TestTurnMode;
   readonly requireE2e?: boolean;
   readonly worktreeSetup?: string;
+  /** AFT-596: one gitignored path per line. */
+  readonly worktreeFiles?: string;
+  /** AFT-596: one service per line. */
+  readonly services?: string;
 };
 
 /** This project's test settings, saved field by field (`SetTestSettings` takes any subset). */
@@ -1110,11 +1118,12 @@ function WorktreesGroup({ projectId }: { projectId: string }) {
     return refused;
   };
   const [updateFromMain, setUpdateFromMain] = useOptimistic(data.settings?.updateFromMain ?? UPDATE_FROM_MAIN_DEFAULT);
-  const saveSetup = async (worktreeSetup: string): Promise<string | null> => {
-    const refused = await tests.save({ worktreeSetup });
+  const saveTests = async (patch: TestPatch): Promise<string | null> => {
+    const refused = await tests.save(patch);
     if (refused === null) saved.flash();
     return refused;
   };
+  const saveSetup = (worktreeSetup: string): Promise<string | null> => saveTests({ worktreeSetup });
   const suggested = tests.settings?.suggestedWorktreeSetup ?? "";
   const off = data.settings === null;
   return (
@@ -1158,9 +1167,81 @@ function WorktreesGroup({ projectId }: { projectId: string }) {
           ) : undefined
         }
       />
+      {/* AFT-596: the gitignored files every card worktree gets, and the services checked before tests. */}
+      <EnvListField
+        id="test-settings-worktree-files"
+        label={WORKTREE_FILES_COPY}
+        hint={WORKTREE_FILES_HINT_COPY}
+        stored={tests.settings?.worktreeFiles ?? ""}
+        suggested={tests.settings?.suggestedWorktreeFiles ?? ""}
+        disabled={tests.settings === null}
+        commit={(worktreeFiles) => saveTests({ worktreeFiles })}
+      />
+      <EnvListField
+        id="test-settings-services"
+        label={SERVICES_COPY}
+        hint={SERVICES_HINT_COPY}
+        stored={tests.settings?.services ?? ""}
+        suggested={tests.settings?.suggestedServices ?? ""}
+        disabled={tests.settings === null}
+        commit={(services) => saveTests({ services })}
+      />
       <OrphanWorktreesList projectId={projectId} />
       <GroupError error={data.error ?? tests.error} />
     </Section>
+  );
+}
+
+/**
+ * AFT-596: a one-entry-per-line setting of the Worktrees group (worktree files, services), saved on
+ * blur or Cmd+Enter; "Use suggested" saves what the project's files suggest while it is empty.
+ */
+function EnvListField({
+  id,
+  label,
+  hint,
+  stored,
+  suggested,
+  disabled,
+  commit,
+}: {
+  readonly id: string;
+  readonly label: string;
+  readonly hint: string;
+  readonly stored: string;
+  readonly suggested: string;
+  readonly disabled: boolean;
+  readonly commit: (text: string) => Promise<string | null>;
+}) {
+  const field = useCommitted(stored, (text) => (text.trim() === stored.trim() ? Promise.resolve(null) : commit(text.trim())), { multiline: true });
+  return (
+    <BlockRow
+      label={label}
+      htmlFor={id}
+      hint={field.error === null ? hint : <FieldError error={field.error} />}
+      aside={
+        !disabled && stored.trim() === "" && suggested !== "" ? (
+          <button
+            type="button"
+            data-testid={`${id}-suggested`}
+            onClick={() => void commit(suggested)}
+            className="min-h-6 text-ui-sm text-text-muted hover:text-text"
+          >
+            {WORKTREES_COPY.useSuggested}
+          </button>
+        ) : null
+      }
+    >
+      <Textarea
+        id={id}
+        data-testid={id}
+        rows={3}
+        className="max-h-32 min-h-16 overflow-auto font-mono text-ui-sm md:text-ui-sm"
+        placeholder={suggested || undefined}
+        disabled={disabled}
+        {...field.props}
+      />
+    </BlockRow>
   );
 }
 
