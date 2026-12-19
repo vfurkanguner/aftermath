@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BOARD_E2E_COMMAND_KEY_PREFIX, BOARD_SUITE_UNSANDBOXED_KEY_PREFIX } from "@aftermath/contracts";
-import { Context, Effect, Fiber, Layer } from "effect";
+import { BOARD_E2E_COMMAND_KEY_PREFIX, BOARD_MAX_TEST_RUNS_KEY, BOARD_SUITE_UNSANDBOXED_KEY_PREFIX } from "@aftermath/contracts";
+import { Context, Effect, Fiber, Layer, Option } from "effect";
 import { afterEach, expect } from "vite-plus/test";
 import { AccountService } from "../accounts/account-service.js";
 import { ChatService } from "../chat/chat-service.js";
@@ -116,7 +116,7 @@ gitTest("AFT-632: a second suite waits while the machine is under memory pressur
 
   await runs.run(
     Effect.gen(function* () {
-      const projects = [];
+      const projects: Array<{ readonly id: string }> = [];
       for (const name of ["a", "b"]) {
         mkdirSync(join(root, name));
         const p = yield* Projects.insertOrGet({ name, path: join(root, name) });
@@ -167,6 +167,15 @@ gitTest("AFT-632: a second suite waits while the machine is under memory pressur
       expect((yield* Fiber.join(m1)).kind).toBe("passed");
       expect((yield* Fiber.join(m2)).kind).toBe("passed");
       yield* until(() => engine.testRunsRunning() === 0, "both slots released");
+
+      // The owner's "Test runs at once" overrides the machine's default; a reset brings it back.
+      yield* engine.setMaxTestRuns(5);
+      expect(engine.maxTestRuns()).toBe(5);
+      expect(Option.getOrNull(yield* Settings.get(BOARD_MAX_TEST_RUNS_KEY))).toBe("5");
+      expect(yield* engine.resetMaxTestRuns).toBe(4);
+      expect(engine.maxTestRuns()).toBe(4);
+      expect(engine.machineTestRuns()).toBe(4);
+      expect(Option.getOrNull(yield* Settings.get(BOARD_MAX_TEST_RUNS_KEY))).toBeNull();
     }).pipe(Effect.provide(dbLayer(root)), Effect.scoped, Effect.orDie),
   );
 });

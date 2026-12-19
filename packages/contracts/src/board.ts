@@ -1875,8 +1875,10 @@ export type AllowedFolder = typeof AllowedFolder.Type;
 
 export const BoardSettings = Schema.Struct({
   maxRunning: Schema.Int,
-  /** "Test runs at once" (`MAX_TEST_RUNS_MIN..MAX_TEST_RUNS_MAX`, default 3). */
+  /** "Test runs at once" (`MAX_TEST_RUNS_MIN..MAX_TEST_RUNS_MAX`; unset: `machineTestRuns`). */
   maxTestRuns: Schema.optionalKey(Schema.Int),
+  /** AFT-632: this machine's own default from its memory, what `maxTestRuns` is while the owner set none. */
+  machineTestRuns: Schema.optionalKey(Schema.Int),
   /** "Let agents manage cards": off → no turn gets the `aftermath-board` server. */
   agentsManageCards: Schema.Boolean,
   /** "Agent-started run depth": an agent move that would start a deeper run is refused. */
@@ -3709,6 +3711,11 @@ export const BoardRpcs = RpcGroup.make(
       maxRunning: Schema.optionalKey(Schema.Int),
       /** Out of `MAX_TEST_RUNS_MIN..MAX_TEST_RUNS_MAX` fails `CardInvalid("max-test-runs")`. */
       maxTestRuns: Schema.optionalKey(Schema.Int),
+      /**
+       * AFT-632: true drops the owner's "Test runs at once": the machine's own default (one per 8 GB
+       * of memory, `BoardSettings.machineTestRuns`) applies again. Ignored with `maxTestRuns`.
+       */
+      resetMaxTestRuns: Schema.optionalKey(Schema.Boolean),
       agentsManageCards: Schema.optionalKey(Schema.Boolean),
       agentRunDepth: Schema.optionalKey(Schema.Int),
       autoPipeline: Schema.optionalKey(Schema.Boolean),

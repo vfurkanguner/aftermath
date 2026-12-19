@@ -82,11 +82,18 @@ test("each signal holds new suites on its own, in order: memory pressure, swappi
   expect(machinePressure(IDLE)).toBeNull();
   expect(machinePressure({ ...IDLE, memoryPressureLevel: 4 })?.text).toBe("memory pressure, critical (swap 1.0 of 4.0 GB used)");
   expect(machinePressure({ ...IDLE, swapOutBytesPerSec: 20 * 1024 ** 2 })).toMatchObject({ kind: "swapping", text: "memory pressure: swapping 20 MB/s (swap 1.0 of 4.0 GB used)" });
-  expect(machinePressure({ ...IDLE, swapUsedBytes: 3.8 * GB })?.kind).toBe("swap-full");
+  expect(machinePressure({ ...IDLE, swapUsedBytes: 3.8 * GB, swapOutBytesPerSec: 1024 ** 2 })?.kind).toBe("swap-full");
   expect(machinePressure({ ...IDLE, load1: 16 })).toEqual({ kind: "load", text: "machine overloaded (load 16 on 10 CPUs)" });
   expect(machinePressure({ ...IDLE, load1: 14 })).toBeNull();
   // Unreadable signals hold nothing.
   expect(machinePressure({ memoryPressureLevel: null, swapOutBytesPerSec: null, swapUsedBytes: null, swapTotalBytes: null, load1: 0, cpus: 10 })).toBeNull();
+});
+
+test("a full but idle swap holds nothing: macOS keeps swapped pages long after the pressure ended", () => {
+  // The day after 2026-12-19: swap still 16.7 of 17.4 GB, but no pressure, no swap-outs, low load.
+  expect(machinePressure({ ...INCIDENT, memoryPressureLevel: 1, swapOutBytesPerSec: 0, load1: 3 })).toBeNull();
+  // A routine reading on a calm Mac (swap files sized to what is used).
+  expect(machinePressure({ ...IDLE, swapUsedBytes: 2850 * 1024 ** 2, swapTotalBytes: 3 * GB })).toBeNull();
 });
 
 test("the machine's default follows its memory (one test run per 8 GB); the owner's setting overrides it", () => {

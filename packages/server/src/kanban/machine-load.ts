@@ -6,7 +6,8 @@
  * - the test runs a machine allows by default come from its memory (`machineTestRunsDefault`: one
  *   per 8 GB, 24 GB → 3, the owner's rule); the owner's "Test runs at once" overrides it;
  * - before a new suite takes a slot, the machine is asked whether it can carry one more
- *   (`machinePressure`): under memory pressure, while it swaps, with its swap nearly full, or with a
+ *   (`machinePressure`): under memory pressure, while it swaps (fast, or at all with its swap nearly
+ *   full: a full swap alone is no pressure on macOS, whose swap files follow what is used), or with a
  *   load well above its CPUs it waits ("waiting: memory pressure"). A machine never waits with no
  *   suite running at all: the first one always goes (something else loads it, and a held board
  *   would only add queue time).
@@ -45,7 +46,7 @@ export interface MachineSample {
 
 /** Swapping out faster than this (sustained over a sample) means the machine is swapping now. */
 export const SWAP_OUT_LIMIT_BYTES_PER_SEC = 4 * 1024 ** 2;
-/** Swap this full (of at least `SWAP_FULL_MIN_TOTAL_BYTES`) holds new suites. */
+/** Swap this full (of at least `SWAP_FULL_MIN_TOTAL_BYTES`) holds new suites while the machine still swaps out. */
 export const SWAP_FULL_SHARE = 0.9;
 export const SWAP_FULL_MIN_TOTAL_BYTES = GB;
 /** A 1-minute load above this many times the CPUs holds new suites. */
@@ -74,7 +75,11 @@ export const machinePressure = (s: MachineSample): MachinePressure | null => {
   if (s.swapOutBytesPerSec !== null && s.swapOutBytesPerSec > SWAP_OUT_LIMIT_BYTES_PER_SEC) {
     return { kind: "swapping", text: `memory pressure: swapping ${(s.swapOutBytesPerSec / 1024 ** 2).toFixed(0)} MB/s${swap}` };
   }
+  // A full swap alone is no pressure: macOS sizes its swap files to what is used, and swapped-out
+  // pages stay there long after the pressure ended (review of AFT-632). Only while it still swaps out.
   if (
+    s.swapOutBytesPerSec !== null &&
+    s.swapOutBytesPerSec > 0 &&
     s.swapUsedBytes !== null &&
     s.swapTotalBytes !== null &&
     s.swapTotalBytes >= SWAP_FULL_MIN_TOTAL_BYTES &&

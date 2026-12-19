@@ -1292,6 +1292,10 @@ export interface KanbanEngineShape {
   /** `board.maxTestRuns`: test runs at once (the owner's, else this machine's default from its memory, AFT-632). */
   readonly maxTestRuns: () => number;
   readonly setMaxTestRuns: (n: number) => Effect.Effect<number, CardInvalid>;
+  /** AFT-632: drops the owner's "Test runs at once": the machine's own default applies again; the limit now. */
+  readonly resetMaxTestRuns: Effect.Effect<number>;
+  /** AFT-632: this machine's own default from its memory (`MAX_TEST_RUNS_DEFAULT` without a machine: tests, e2e). */
+  readonly machineTestRuns: () => number;
   readonly maxRunning: () => number;
   /**
    * Scheduled tasks §3: a run slot for work outside the board (a scheduled chat run), by `key`.
@@ -8489,6 +8493,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return n;
       });
 
+    const machineTestRuns = opts.machine?.testRunsDefault ?? MAX_TEST_RUNS_DEFAULT;
+    const resetMaxTestRuns: KanbanEngineShape["resetMaxTestRuns"] = Effect.gen(function* () {
+      yield* Settings.remove(BOARD_MAX_TEST_RUNS_KEY).pipe(withDb, Effect.orDie);
+      activeTests.setLimit(machineTestRuns);
+      yield* PubSub.publish(signals, ALL_PROJECTS);
+      yield* promote;
+      return machineTestRuns;
+    });
+
     const setMaxTestRuns: KanbanEngineShape["setMaxTestRuns"] = (n) =>
       Effect.gen(function* () {
         if (!Number.isInteger(n) || n < MAX_TEST_RUNS_MIN || n > MAX_TEST_RUNS_MAX) {
@@ -9797,7 +9810,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const whole = wholeSuite.current();
         return {
           limit: activeTests.limit,
-          machineDefault: opts.machine?.testRunsDefault ?? MAX_TEST_RUNS_DEFAULT,
+          machineDefault: machineTestRuns,
           machineLoad: machineLoad.pressure()?.text ?? null,
           heldByMachine: activeTests.heldByMachine()?.text ?? null,
           holders: activeTests.holders().map(view),
@@ -9810,6 +9823,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       wholeSuiteRunning: () => wholeSuite.running,
       maxTestRuns: () => activeTests.limit,
       setMaxTestRuns,
+      resetMaxTestRuns,
+      machineTestRuns: () => machineTestRuns,
       liveRunCount,
       setDispatchHold: (on: boolean) =>
         Effect.suspend(() => {
