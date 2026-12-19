@@ -96,6 +96,7 @@ import {
   sendRpc,
   setNotify,
   SETTING_SOURCES,
+  CARD_SETTING_SOURCES,
   SETTINGS_CYCLES,
   SETTINGS_OPEN_MAX_MS,
   SETTINGS_OPEN_ROUNDS,
@@ -1125,12 +1126,13 @@ test("accounts-config-dir-rules", async () => {
 
 // ================================================================ Sandbox
 
-function expectSandboxedBlock(o: EchoedOptions): void {
+/** `sources`: an owner chat reads the whole user setup; a card run (AFT-612) only the project's. */
+function expectSandboxedBlock(o: EchoedOptions, sources: readonly string[] = SETTING_SOURCES): void {
   expect(o.sandbox.enabled).toBe(true);
   expect(o.sandbox.failIfUnavailable).toBe(true);
   expect(o.sandbox.allowUnsandboxedCommands).toBe(false);
   expect(o.sandbox.autoAllowBashIfSandboxed).toBe(false);
-  expect(o.settingSources).toEqual([...SETTING_SOURCES]);
+  expect(o.settingSources).toEqual([...sources]);
 }
 
 const containsEither = (list: readonly string[], ...spellings: string[]): boolean => spellings.some((s) => list.includes(s));
@@ -1204,7 +1206,7 @@ test("sandbox-options-worktree", async () => {
   await rpcMove(page, c.id, "in_progress", 0);
   const d = await waitCard(page, c.id, (x) => x.card.column === "review" && x.card.threadId !== null);
   const o = echoedOptions(dataDir, d.card.threadId!);
-  expectSandboxedBlock(o);
+  expectSandboxedBlock(o, CARD_SETTING_SOURCES);
   const allow = o.sandbox.filesystem?.allowWrite ?? [];
   const deny = o.sandbox.filesystem?.denyWrite ?? [];
   const commonDir = real(join(repo, git(repo, "rev-parse", "--git-common-dir")));
