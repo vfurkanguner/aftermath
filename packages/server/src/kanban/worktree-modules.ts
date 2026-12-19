@@ -13,6 +13,7 @@ import {
   managerCommand,
   pinnedEnv,
   pinSpec,
+  projectName,
   ranDescription,
   resolveProjectManager,
 } from "./package-manager-pin.js";
@@ -441,7 +442,7 @@ export const pinnedPnpmInstall = async (p: {
 }): Promise<CheckOutcome> => {
   const found = await (p.resolveManager ?? resolveProjectManager)(p.root);
   const res: ManagerResolution = found.kind !== "unpinned" && found.pin.name !== "pnpm" ? { kind: "unpinned" } : found;
-  const notReady = await ensurePinnedManager(res, p.root);
+  const notReady = await ensurePinnedManager(res, p.root, { project: projectName(p.root) });
   if (notReady !== null) return { kind: "failed", exitCode: null, tail: notReady, timedOut: false };
   const command = res.kind === "unpinned" ? p.unpinned : managerCommand(res, "pnpm", p.pinnedArgs);
   const run =

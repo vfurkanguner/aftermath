@@ -10,6 +10,7 @@ import {
   ensurePinnedManager,
   type ManagerResolution,
   managerCommand,
+  type PinContext,
   pinnedEnv,
   pinSpec,
   ranDescription,
@@ -347,7 +348,9 @@ export interface DepsSpec {
    */
   readonly resolveManager?: (root: string) => Promise<ManagerResolution>;
   /** TEST seam: the pinned version fetched before the install (`ensurePinnedManager`). */
-  readonly ensureManager?: (res: ManagerResolution, root: string) => Promise<string | null>;
+  readonly ensureManager?: (res: ManagerResolution, root: string, ctx?: PinContext) => Promise<string | null>;
+  /** AFT-598: the project and card its messages name. */
+  readonly where?: PinContext;
 }
 
 const defaultInstall = (cwd: string, command: string, env: Record<string, string>): Effect.Effect<CheckOutcome> =>
@@ -453,7 +456,7 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
       if (!(yield* Effect.promise(() => staysInside(mergePath, rel)))) return card(SYMLINK_OUT_REASON);
     }
     // The pinned version: fetched once (outside the sandbox), or the mismatch named (no run).
-    const notReady = yield* Effect.promise(() => (spec.ensureManager ?? ensurePinnedManager)(res, spec.root));
+    const notReady = yield* Effect.promise(() => (spec.ensureManager ?? ensurePinnedManager)(res, spec.root, spec.where));
     if (notReady !== null) return install(notReady);
     const berry = yield* Effect.promise(() => isFileAt(".yarnrc.yml"));
     const command = resolvedInstallCommand(res, pm, berry);

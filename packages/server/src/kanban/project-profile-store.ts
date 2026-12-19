@@ -29,7 +29,7 @@ export type PinnedManagerView = NonNullable<MergeSettings["pinnedPackageManager"
 export const pinnedManagerView = async (root: string, probe?: ManagerProbe): Promise<PinnedManagerView | null> => {
   const res = await resolveProjectManager(root, probe);
   if (res.kind === "unpinned") return null;
-  const runner = res.kind === "corepack" ? "corepack" : res.kind === "on-path" ? "path" : "unavailable";
+  const runner = res.kind === "corepack" ? "corepack" : res.kind === "on-path" || res.kind === "self-switch" ? "path" : "unavailable";
   return { name: res.pin.name, version: res.pin.version, source: res.pin.source, runner };
 };
 

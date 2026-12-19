@@ -514,6 +514,25 @@ test("a failing check: no move, the card goes back with the command and the outp
   expect(back?.note.endsWith("line 100")).toBe(true);
 });
 
+test("AFT-598: a failing check names a board Node far from the tree's .nvmrc", async () => {
+  const f = fixture();
+  await approve(f);
+  const trees: string[] = [];
+  const deps = depsOf(f, {
+    checks: ["npm test"],
+    check: () => ({ kind: "failed", exitCode: 1, tail: "localStorage is not a function", timedOut: false }),
+  });
+  const result = await run(
+    { ...deps, nodeHint: async (tree) => (trees.push(tree), "Hint: the board ran Node 26.8.0, and the project asks for 20 (.nvmrc).") },
+    f.card.id,
+  );
+  expect(result).toEqual({ kind: "check-failed", check: "npm test" });
+  expect(trees.length).toBeGreaterThan(0);
+  expect(f.sentBack[0]?.note).toBe(
+    "Merge check failed: npm test (exit 1)\n\nlocalStorage is not a function\n\nHint: the board ran Node 26.8.0, and the project asks for 20 (.nvmrc).",
+  );
+});
+
 /** The fixture as a pnpm project: a lockfile and package.json on main, an install in the checkout. */
 const pnpmFixture = (cardFiles: Record<string, string> = { "src/feature.ts": "feature\n" }) => {
   const f = fixture(cardFiles);
@@ -697,7 +716,9 @@ test("AFT-576: a failed dependency install sets needs-you at once with the misma
   expect(result.kind).toBe("failed");
   expect(f.card.mergeState).toBe("failed");
   expect(refused).toHaveLength(1);
-  expect(refused[0]).toContain("Package manager mismatch: the project wants pnpm@10.18.2, the board has pnpm 11.2.0");
+  // AFT-598: the message names the project and the card (it can reach another project's chat).
+  expect(refused[0]).toMatch(/^Package manager mismatch in project \S+ \(card [^)]+\): the project wants pnpm@10\.18\.2, the board has pnpm 11\.2\.0/);
+  expect(refused[0]).not.toContain("npm install -g corepack");
   expect(harness).toEqual([]);
   expect(installs).toBe(0);
   expect(f.sentBack).toEqual([]);
