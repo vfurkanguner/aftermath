@@ -9,6 +9,16 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0088_project_archive_icon: `projects.archived_at`, `projects.icon`;
+ * - 0087_skill_uses: the trigger `messages_skill_use_ai`, then `skill_uses` (its index goes with
+ *   it; its re-run back-fills only into a table it creates);
+ * - 0086_chat_details: `threads.archived_at`, `threads.pinned_files`;
+ * - 0085_card_column_def: `cards.column_def_id`;
+ * - 0084_card_needs_decision: a `cards` rebuild only (the attention CHECK gains `needs-decision`),
+ *   left alone as 0049's is: its re-run skips a table that already has it;
+ * - 0083_background_jobs: `background_jobs` (its indexes go with it);
+ * - 0082_muse_default: nothing (its `muse-default` account row and setting are inserted with
+ *   `INSERT OR IGNORE` / `ON CONFLICT DO NOTHING`, as 0074's and 0078's);
  * - 0081_card_keys: the indexes `cards_project_number` and `projects_card_key`, then `cards.number`,
  *   `projects.card_key`, `projects.next_card_number`;
  * - 0080_session_search: the trigger `projects_outside_session_index_ad`, the outside-session rows of
@@ -110,8 +120,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0081_card_keys`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 81;
+/** The newest migration this helper undoes (`0088_project_archive_icon`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 88;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -134,6 +144,35 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  const hasTable = (name: string): boolean =>
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+  const dropColumns = (columns: ReadonlyArray<readonly [string, string]>): void => {
+    for (const [table, column] of columns) {
+      if (!hasTable(table) || !hasColumn(db, table, column)) continue;
+      db.exec(`ALTER TABLE "${table}" DROP COLUMN "${column}"`);
+      dropped.push(`${table}.${column}`);
+    }
+  };
+  // 0088: two columns of `projects` (board archive and icon).
+  dropColumns([["projects", "archived_at"], ["projects", "icon"]]);
+  // 0087: the trigger on `messages`, then its table (its index goes with it).
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_skill_use_ai'").get() !== undefined) {
+    db.exec('DROP TRIGGER "messages_skill_use_ai"');
+    dropped.push("messages_skill_use_ai");
+  }
+  if (hasTable("skill_uses")) {
+    db.exec('DROP TABLE "skill_uses"');
+    dropped.push("skill_uses");
+  }
+  // 0086, 0085: plain columns (no index names them).
+  dropColumns([["threads", "archived_at"], ["threads", "pinned_files"], ["cards", "column_def_id"]]);
+  // 0084: nothing (a `cards` rebuild its re-run skips).
+  // 0083: the table (its indexes go with it).
+  if (hasTable("background_jobs")) {
+    db.exec('DROP TABLE "background_jobs"');
+    dropped.push("background_jobs");
+  }
+  // 0082: nothing (idempotent inserts).
   // 0081: the two indexes, then the columns (card keys).
   db.exec("DROP INDEX IF EXISTS cards_project_number");
   db.exec("DROP INDEX IF EXISTS projects_card_key");
