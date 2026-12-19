@@ -446,6 +446,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetAgentEnvAllow: OWNER_REMOTE,
   GetAgentDenyRules: OWNER_REMOTE,
   SetAgentDenyRules: OWNER_REMOTE,
+  // AFT-612: which of the owner's plugins board runs load is the owner's alone.
+  GetBoardRunSetup: OWNER_REMOTE,
+  SetBoardRunPlugins: OWNER_REMOTE,
   // Codex as a second agent: which agent runs and reviews the owner's cards is the owner's.
   GetBoardAgents: project("project"),
   SetBoardAgents: OWNER_REMOTE,

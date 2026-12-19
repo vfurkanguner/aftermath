@@ -309,7 +309,12 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
         for (const row of finished) {
           const endedAt = row.ended_at === null ? now() : Date.parse(row.ended_at);
           const ran = formatDuration(endedAt - Date.parse(row.started_at));
-          const how = row.state === "stopped" ? "stopped by the owner" : `exit code ${row.exit_code ?? "none (killed)"}`;
+          const how =
+            row.state === "stopped"
+              ? "stopped by the owner"
+              : row.state === "died"
+                ? `died: ${row.reason ?? "its process is gone"}`
+                : `exit code ${row.exit_code ?? "none (killed)"}`;
           parts.push(`- \`${row.command}\`: ${how}, after ${ran}.`);
           parts.push(...(yield* tailLines(row.output_file)));
         }

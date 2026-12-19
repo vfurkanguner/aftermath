@@ -104,6 +104,26 @@ export const agentEnvAllowIssue = (raw: string): AgentEnvAllowIssue | null => {
   return new Set(tokens).size > AGENT_ENV_ALLOW_MAX ? { kind: "too-many" } : null;
 };
 
+/**
+ * AFT-612: the plugins (`name@marketplace`) a project's board runs (implement, fix, review, test)
+ * load (`boardPlugins.<projectId>`: keys separated by commas or whitespace). Default none: a board
+ * run loads the project's own settings, CLAUDE.md and skills, and no plugin, hook or skill of the
+ * owner's user config. Owner chats keep the full setup.
+ */
+export const BOARD_PLUGINS_KEY_PREFIX = "boardPlugins";
+export const BOARD_PLUGINS_MAX = 64;
+const BOARD_PLUGIN_KEY = /^[A-Za-z0-9_.-]{1,128}@[A-Za-z0-9_.-]{1,128}$/;
+
+/** The stored `boardPlugins` value as plugin keys: invalid keys dropped, duplicates once. */
+export const parseBoardPlugins = (raw: string | undefined): ReadonlyArray<string> =>
+  raw === undefined
+    ? []
+    : [...new Set(agentEnvAllowTokens(raw).filter((key) => BOARD_PLUGIN_KEY.test(key)))].slice(0, BOARD_PLUGINS_MAX);
+
+/** Whether `keys` may be stored as a project's board plugins (each a plugin key, not too many). */
+export const boardPluginsValid = (keys: ReadonlyArray<string>): boolean =>
+  keys.every((key) => BOARD_PLUGIN_KEY.test(key)) && new Set(keys).size <= BOARD_PLUGINS_MAX;
+
 /** The canonical stored form of a list of names: `, `-separated (empty: none). */
 export const formatAgentEnvAllow = (names: ReadonlyArray<string>): string => names.join(", ");
 
