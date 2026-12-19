@@ -134,6 +134,7 @@ describe("AFT-561: a card in Merge can leave the queue", () => {
     expect(canMarkMergedFromMenu("review")).toBe(true);
     expect(canMarkMergedFromMenu("test")).toBe(true);
     expect(canMarkMergedFromMenu("merge")).toBe(false);
-    expect(canMarkMergedFromMenu("in_progress")).toBe(false);
+    expect(canMarkMergedFromMenu("in_progress")).toBe(true);
+    expect(canMarkMergedFromMenu("done")).toBe(false);
   });
 });

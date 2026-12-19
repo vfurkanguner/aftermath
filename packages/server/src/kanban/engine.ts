@@ -470,6 +470,7 @@ import {
   syncWorktreeModules,
 } from "./worktree-modules.js";
 import { runWorktreeSetup, worktreeSetupHarnessFailure } from "./worktree-setup.js";
+import { clockMark, sleptMs, withHostSleep } from "./host-sleep.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
 import { autoQuarantineJson, flakyFixTests, mainQuarantineWrite, withoutFixedBy } from "./flaky-quarantine.js";
 import * as TestQuarantine from "../db/test-quarantine.js";
@@ -1860,20 +1861,37 @@ export const landMergedWrite = (cardId: string, how: "merged" | "nothing" | "alr
  * stays where it is with the column's error attention and the message. Either way the activity
  * says so. A card that left Review and Test meanwhile is left alone. Returns what it did.
  */
-export const alreadyOnMainWrite = (cardId: string, outcome: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }>) =>
+export const alreadyOnMainWrite = (
+  cardId: string,
+  outcome: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }>,
+  /** AFT-605: the columns the card may close from (the owner's close: every column before Merge). */
+  columns: ReadonlyArray<BoardColumn> = PIPELINE_ON_MAIN_COLUMNS,
+) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    return yield* sql.withTransaction(alreadyOnMainCardWrite(cardId, outcome)).pipe(Effect.orDie);
+    return yield* sql.withTransaction(alreadyOnMainCardWrite(cardId, outcome, columns)).pipe(Effect.orDie);
   });
 
-const alreadyOnMainCardWrite = (cardId: string, outcome: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }>) =>
+/** Harness 2026-12-14: the columns a Review or Test run's start (or its reviewer) closes a card from. */
+const PIPELINE_ON_MAIN_COLUMNS: ReadonlyArray<BoardColumn> = ["review", "test"];
+/**
+ * AFT-605: the columns the owner's "Mark merged and close" closes a card from (Merge has the merge
+ * queue's own close). A cancelled card stays archived in Backlog until the owner restores it.
+ */
+export const OWNER_ON_MAIN_COLUMNS: ReadonlyArray<BoardColumn> = ["backlog", "todo", "in_progress", "review", "test"];
+
+const alreadyOnMainCardWrite = (
+  cardId: string,
+  outcome: Exclude<AlreadyOnMainOutcome, { readonly kind: "no" }>,
+  columns: ReadonlyArray<BoardColumn>,
+) =>
   Effect.gen(function* () {
     const found = yield* Cards.get(cardId);
     if (Option.isNone(found)) return "skipped" as const;
     const card = found.value;
-    if (card.column !== "review" && card.column !== "test") return "skipped" as const;
+    if (!columns.includes(card.column) || card.attention === "cancelled") return "skipped" as const;
     if (outcome.kind === "owner") {
-      yield* Cards.setAttention(card.id, card.column === "test" ? "test-error" : "review-error", outcome.message);
+      yield* Cards.setAttention(card.id, card.column === "test" ? "test-error" : card.column === "review" ? "review-error" : "failed", outcome.message);
       yield* CardActivity.add(card.id, outcome.line);
       return "owner" as const;
     }
@@ -3677,6 +3695,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       worktree: { readonly path: string; readonly baseRef: string | null },
       texts: ReadonlyArray<string> = [],
       runTest = true,
+      /**
+       * AFT-605: the reviewer approved the card on its empty diff (`alreadyOnMainOutcome`'s
+       * `reviewerApproved`). Not for a bug card with a regression test to run on main: that test
+       * runs at a fresh review's start, which has no approve to go by.
+       */
+      reviewerApproved = false,
     ): Effect.Effect<AlreadyOnMainOutcome | { readonly kind: "recheck" }> =>
       Effect.gen(function* () {
         const card = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
@@ -3693,6 +3717,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         });
         const proof = parseStoredBugProof(card.bugProof);
         const checked = needsBugTestCheck(card.cardType, proof) ? proof : null;
+        const approved = reviewerApproved && checked === null;
         // Only a card that would close runs its test (it takes time).
         const needsTest = checked !== null && facts !== null && alreadyOnMainOutcome(facts, null, { kind: "none" }).kind !== "no";
         if (needsTest && !runTest) return { kind: "recheck" } as const;
@@ -3706,7 +3731,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           !needsTest || checked === null || facts === null
             ? { kind: "none" }
             : yield* checkBugTestOnMain({ root: project.path, worktreePath: worktree.path, facts, proof: checked, run });
-        return alreadyOnMainOutcome(facts, checked, test);
+        return alreadyOnMainOutcome(facts, checked, test, approved);
       }).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed({ kind: "no" } as const),
@@ -3757,7 +3782,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const close = mergeHooks?.closeMerged;
           return close === undefined ? refused("the merge queue is off") : yield* close(cardId);
         }
-        if (card.column !== "review" && card.column !== "test") return refused("the card is not in Code Review, Test or Merge");
+        // AFT-605: from any column before Merge (a hand-merged card in In progress or Test too).
+        if (!OWNER_ON_MAIN_COLUMNS.includes(card.column)) return refused("the card is already in Done");
+        if (card.attention === "cancelled") return refused("the card is cancelled: restore it first");
         if (liveRunOf(cardId) !== undefined) return refused("a run of the card is in progress: stop it first");
         const w = Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
         if (w === null || w.state !== "active") return refused(`${WORKTREE_GONE_REASON}: its branch cannot be checked`);
@@ -3768,10 +3795,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (outcome.kind === "owner") return refused(outcome.message);
         const did = yield* withProject(
           card.projectId,
-          Effect.suspend(() => (liveRunOf(cardId) !== undefined ? Effect.succeed("skipped" as const) : alreadyOnMainWrite(cardId, outcome).pipe(withDb))),
+          Effect.suspend(() =>
+            liveRunOf(cardId) !== undefined
+              ? Effect.succeed("skipped" as const)
+              : alreadyOnMainWrite(cardId, outcome, OWNER_ON_MAIN_COLUMNS).pipe(withDb),
+          ),
         );
         yield* changed(card.projectId);
-        if (did !== "closed") return refused("the card left Code Review and Test meanwhile");
+        if (did !== "closed") return refused("the card moved meanwhile");
         // As after a passed suite: its sub-chats end, and dependents may start.
         yield* cardThreads.doneCard(cardId);
         yield* Effect.suspend(() => requestDispatch());
@@ -4085,7 +4116,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const flakyRepeat = yield* flakyRepeatOf(run.projectId, run.cardId);
             // Its share until its plan's grant says otherwise (a suite that writes no plan keeps it).
             run.workers = policy === null ? suiteWorkersFor(parallelSuites) : LONE_RUN_WORKERS;
-            const suiteOutcome: SuiteOutcome =
+            // AFT-605: both clocks before the suite, to see whether the host slept through it.
+            const asleepFrom = clockMark();
+            const suiteRan: SuiteOutcome =
               policy === undefined
                 ? { kind: "error", message: SUITE_SANDBOX_UNKNOWN_COPY }
                 : yield* runSuite({
@@ -4139,6 +4172,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   }
                 : {}),
             });
+            // AFT-605: a suite that did not pass while the host slept is the harness's, not the card's.
+            const suiteOutcome = withHostSleep(suiteRan, sleptMs(asleepFrom, clockMark()));
+            if (suiteOutcome !== suiteRan) yield* log(`card run ${run.id} host slept during the suite`);
             // C0 §3: a passed suite puts the card in Done only through the diff gates, read here
             // (git, outside the project lock) and passed in. Unread: the run errors (fail closed).
             // Harness 2026-12-13: a failed suite's failures against main's baseline: every one red on
@@ -4588,6 +4624,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                       round: next.round,
                       limit: autoRounds,
                     };
+                  }
+                } else if (stop === "host-sleep") {
+                  // AFT-605: the host slept during the run (its tests timed out on wake): the
+                  // harness's, never a round, never "Tests failed". The card stays in Test and is
+                  // tested again by itself; a second in a row stops it for the owner, as a hang.
+                  const out = yield* harnessFailureWrite(card, {
+                    origin: "harness",
+                    where: SUITE_HARNESS_WHERE,
+                    reason: "host-sleep",
+                    detail: stopMessage,
+                    retried: !retry,
+                  });
+                  if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
+                  if (!out.stopped && !retry) {
+                    yield* logRun(run.id, "host-sleep:retest");
+                    decided.step = { kind: "retest" };
                   }
                 } else if (stop === "hung") {
                   // Harness 2026-12-13: the runner hung and was stopped with every process it
@@ -6541,7 +6593,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           agent !== undefined
             ? agent.forOwner === true && agent.expectFrom === first.column
             : callerOf(actor, actorIsOwner) !== "remote-non-owner";
-        if (asked === "done" && (first.column === "review" || first.column === "test") && ownerAsks && liveRunOf(cardId) === undefined) {
+        // AFT-605: from any column before Merge (In progress, Test, Todo, Backlog alike).
+        if (asked === "done" && OWNER_ON_MAIN_COLUMNS.includes(first.column) && ownerAsks && liveRunOf(cardId) === undefined) {
           const closed = yield* closeAlreadyMerged(cardId);
           if (closed.kind === "closed") return null;
         }
@@ -8979,7 +9032,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               const onMain =
                 worktree === null
                   ? ({ kind: "no" } as const)
-                  : yield* readCardAlreadyOnMain(run.cardId, { path: review.worktreePath, baseRef: worktree.baseRef }, [report.summary], false);
+                  : yield* readCardAlreadyOnMain(run.cardId, { path: review.worktreePath, baseRef: worktree.baseRef }, [report.summary], false, true);
               if (onMain.kind !== "no" && reviewRefusal(run, turnId) === null) {
                 review.alreadyOnMain = onMain;
                 yield* logRun(run.id, `review:already-on-main:${onMain.kind}`);
