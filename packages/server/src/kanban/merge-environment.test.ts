@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -234,6 +234,33 @@ describe("AFT-594: aftermath.merge.json", () => {
     ]);
     expect(readFileSync(join(to, "apps/api/.env"), "utf8")).toBe("DATABASE_URL=x\n");
     expect(existsSync(join(to, "apps/web/.env"))).toBe(false);
+  });
+
+  test("review: a symlink the card committed at the declared path (file or folder) is never followed; the outside file stays untouched", async () => {
+    const from = tmp();
+    const outside = tmp();
+    mkdirSync(join(from, "apps/api"), { recursive: true });
+    mkdirSync(join(from, "apps/web"), { recursive: true });
+    writeFileSync(join(from, "apps/api/.env"), "SECRET=1\n");
+    writeFileSync(join(from, "apps/web/.env"), "SECRET=2\n");
+    writeFileSync(join(outside, "victim"), "original\n");
+    const to = tmp();
+    // The target file itself is a symlink out of the tree.
+    mkdirSync(join(to, "apps/api"), { recursive: true });
+    symlinkSync(join(outside, "victim"), join(to, "apps/api/.env"));
+    // A folder on the way is a symlink out of the tree.
+    symlinkSync(outside, join(to, "apps/web"));
+    expect(await copyDeclaredFiles(from, to, ["apps/api/.env", "apps/web/.env"])).toEqual([]);
+    expect(readFileSync(join(outside, "victim"), "utf8")).toBe("original\n");
+    expect(existsSync(join(outside, ".env"))).toBe(false);
+    expect(lstatSync(join(to, "apps/api/.env")).isSymbolicLink()).toBe(true);
+    // A regular file already there is replaced, and no temporary file is left behind.
+    const plain = tmp();
+    mkdirSync(join(plain, "apps/api"), { recursive: true });
+    writeFileSync(join(plain, "apps/api/.env"), "old\n");
+    expect(await copyDeclaredFiles(from, plain, ["apps/api/.env"])).toEqual(["apps/api/.env"]);
+    expect(readFileSync(join(plain, "apps/api/.env"), "utf8")).toBe("SECRET=1\n");
+    expect(readdirSync(join(plain, "apps/api"))).toEqual([".env"]);
   });
 
   test("requirements are probed for real: a file in the tree, something listening on a port", async () => {

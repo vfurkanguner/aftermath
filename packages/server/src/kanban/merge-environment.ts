@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
-import { copyFile, mkdir, stat } from "node:fs/promises";
+import { constants, readFileSync } from "node:fs";
+import { copyFile, lstat, mkdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { createConnection } from "node:net";
-import { dirname, isAbsolute, join, normalize } from "node:path";
+import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 
 /*
  * AFT-594: what the merge tree lacks that a project's packages need. On a monorepo the merge check
@@ -107,7 +107,42 @@ export const readMergeEnvironment = (root: string): MergeEnvironment => {
   return parseMergeEnvironment(text);
 };
 
-/** Copies the declared files present in `from` into `to` (same relative path); the ones copied. */
+const lstatOrNull = async (path: string) => {
+  try {
+    return await lstat(path);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The folder `relDir` inside `tree`, made when absent, never through a symlink: each part is
+ * lstat'ed (a symlink or a non-folder refuses), and the result's real path must stay inside the
+ * tree. The tree is the card's merged commit: a tracked symlink there must never point the
+ * harness's unsandboxed write outside it. Null: refused.
+ */
+const safeDirIn = async (tree: string, relDir: string): Promise<string | null> => {
+  const realTree = await realpath(tree);
+  let dir = realTree;
+  for (const part of relDir === "." || relDir === "" ? [] : relDir.split("/")) {
+    dir = join(dir, part);
+    const st = await lstatOrNull(dir);
+    if (st === null) await mkdir(dir);
+    else if (st.isSymbolicLink() || !st.isDirectory()) return null;
+  }
+  const real = await realpath(dir);
+  const rel = relative(realTree, real);
+  return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel)) ? real : null;
+};
+
+/**
+ * Copies the declared files present in `from` into `to` (same relative path); the ones copied.
+ * Review AFT-594: `to` is the card's merged tree and this runs outside the sandbox, so the copy
+ * never follows a symlink there: a symlinked folder on the way or at the target refuses the file
+ * (left out, so its requirement names it missing). The file is written to a fresh temporary name
+ * (exclusive create) in its checked folder, then renamed over the target (a rename replaces the
+ * entry, never follows it).
+ */
 export const copyDeclaredFiles = async (
   from: string,
   to: string,
@@ -117,11 +152,22 @@ export const copyDeclaredFiles = async (
   for (const rel of copy) {
     try {
       if (!(await stat(join(from, rel))).isFile()) continue;
-      await mkdir(dirname(join(to, rel)), { recursive: true });
-      await copyFile(join(from, rel), join(to, rel));
+      const dir = await safeDirIn(to, dirname(rel));
+      if (dir === null) continue;
+      const target = join(dir, rel.split("/").at(-1)!);
+      const existing = await lstatOrNull(target);
+      if (existing !== null && !existing.isFile()) continue;
+      const temp = join(dir, `.aftermath-copy-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+      try {
+        await copyFile(join(from, rel), temp, constants.COPYFILE_EXCL);
+        await rename(temp, target);
+      } catch (e) {
+        await rm(temp, { force: true });
+        throw e;
+      }
       done.push(rel);
     } catch {
-      // Absent in the checkout: its requirement (if declared) names it as missing.
+      // Absent in the checkout, or refused: its requirement (if declared) names it as missing.
     }
   }
   return done;
