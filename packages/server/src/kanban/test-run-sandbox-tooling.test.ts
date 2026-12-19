@@ -75,15 +75,21 @@ test("a sandboxed suite or check turns watchman off so jest uses its node crawle
 describe("seatbeltProfile: unix sockets", () => {
   const base: SandboxPolicy = { allowWrite: ["/w/repo", "/private/tmp"], denyWrite: [], denyRead: [], allowRead: [] };
 
-  test("connects re-open under the policy's socket dirs only, after the blanket deny", () => {
+  test("connects re-open under the policy's socket dirs only, after the blanket deny, one rule per filter", () => {
     const profile = seatbeltProfile({ ...base, allowUnixSockets: ["/w/repo", "/private/tmp/claude-501"] });
-    const deny = profile.indexOf("(deny network-outbound (remote unix-socket))");
-    const allow = profile.indexOf(
-      '(allow network-outbound (remote unix-socket (subpath "/w/repo") (path-regex #"^/w/repo/") ' +
-        '(subpath "/private/tmp/claude-501") (path-regex #"^(/System/Volumes/Data)?/private/tmp/claude-501/")))',
-    );
+    const lines = profile.split("\n");
+    const deny = lines.indexOf("(deny network-outbound (remote unix-socket))");
+    // AFT-597, measured: the filters of one `(remote unix-socket ...)` are not alternatives, so a
+    // rule listing several dirs re-opened none of them. Each filter is its own rule.
+    const allows = lines.filter((l) => l.startsWith("(allow network-outbound (remote unix-socket"));
+    expect(allows).toEqual([
+      '(allow network-outbound (remote unix-socket (subpath "/w/repo")))',
+      '(allow network-outbound (remote unix-socket (path-regex #"^/w/repo/")))',
+      '(allow network-outbound (remote unix-socket (subpath "/private/tmp/claude-501")))',
+      '(allow network-outbound (remote unix-socket (path-regex #"^(/System/Volumes/Data)?/private/tmp/claude-501/")))',
+    ]);
     expect(deny).toBeGreaterThan(-1);
-    expect(allow).toBeGreaterThan(deny);
+    for (const allow of allows) expect(lines.indexOf(allow)).toBeGreaterThan(deny);
     expect(profile).not.toContain("docker");
   });
 
@@ -98,7 +104,10 @@ test("a symlinked socket dir is allowed in the suite profile by its real path to
     symlinkSync(join(dir), join(dir, "..", `${dir.split("/").pop()}-link`));
     const link = `${dir}-link`;
     const profile = seatbeltProfile({ allowWrite: [link], denyWrite: [], denyRead: [], allowRead: [], allowUnixSockets: [link] });
-    expect(profile).toContain(`(subpath "${link}") ${socketDirRegex(link)} (subpath "${dir}") ${socketDirRegex(dir)}`);
+    for (const p of [link, dir]) {
+      expect(profile).toContain(`(allow network-outbound (remote unix-socket (subpath "${p}")))`);
+      expect(profile).toContain(`(allow network-outbound (remote unix-socket ${socketDirRegex(p)}))`);
+    }
     rmSync(link);
   } finally {
     rmSync(dir, { recursive: true, force: true });

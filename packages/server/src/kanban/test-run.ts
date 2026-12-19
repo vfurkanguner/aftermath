@@ -815,17 +815,6 @@ const OTHER_BROWSER_RULE =
   '(deny process-exec (regex #"/([Cc]hrom|[Ff]irefox|msedge)[^/]*(/|$)") (regex #"/(Google Chrome|Chromium|Firefox|Microsoft Edge)[^/]*\\.app/"))';
 
 /**
- * The seatbelt profile of a sandboxed card thread's suite: everything as the owner's shell may,
- * but file writes only inside the policy's `allowWrite`, and never inside its `denyWrite` (the
- * later rule wins in SBPL, so the denials come last), and none of `ESCAPE_RULES`' ways out. The
- * same write policy the thread's agent runs under; ports, the network and WebKit's launch stay
- * open (Fix round 1's experiments).
- *
- * C0 §2 "Reads": no reads inside the policy's `denyRead` (credential locations, account config
- * dirs, the data dir) except inside its `allowRead`, which comes after so it wins, as the agent's
- * own Bash sandbox does: a test the agent wrote cannot read `~/.ssh` in the Test column either.
- */
-/**
  * AFT-597: an SBPL `path-regex` matching what is under `dir` (never `dir`'s siblings that share
  * its prefix): `^` + the Data volume's optional prefix (for a dir under the firmlinked `/private`)
  * + `dir`, regex-escaped, + `/`.
@@ -836,6 +825,17 @@ export const socketDirRegex = (dir: string): string => {
   return `(path-regex #"^${dataVolume}${escaped}/")`;
 };
 
+/**
+ * The seatbelt profile of a sandboxed card thread's suite: everything as the owner's shell may,
+ * but file writes only inside the policy's `allowWrite`, and never inside its `denyWrite` (the
+ * later rule wins in SBPL, so the denials come last), and none of `ESCAPE_RULES`' ways out. The
+ * same write policy the thread's agent runs under; ports, the network and WebKit's launch stay
+ * open (Fix round 1's experiments).
+ *
+ * C0 §2 "Reads": no reads inside the policy's `denyRead` (credential locations, account config
+ * dirs, the data dir) except inside its `allowRead`, which comes after so it wins, as the agent's
+ * own Bash sandbox does: a test the agent wrote cannot read `~/.ssh` in the Test column either.
+ */
 export const seatbeltProfile = (policy: SandboxPolicy): string => {
   const subpaths = (paths: ReadonlyArray<string>) => paths.map((p) => `(subpath ${sbplString(p)})`).join(" ");
   const socketDirs = [...new Set((policy.allowUnixSockets ?? []).flatMap((p) => [p, realpathOrSelf(p)]))];
@@ -855,13 +855,16 @@ export const seatbeltProfile = (policy: SandboxPolicy): string => {
     // every other daemon's socket stay denied. `sandboxPolicyFor`'s `unixSocketDirsFor` says why.
     // Each dir by its real path too: the kernel checks a socket by its real path, and a cwd reached
     // through a symlink is in the policy as spelled only (`unixSocketDirsFor`).
-    // Each dir both as a `subpath` and as an anchored `path-regex` (the form the Claude CLI uses for
-    // its own socket rule): measured in the Test stage, a `subpath` alone did not re-open a connect
-    // to `/private/tmp/claude-<uid>/x.sock` (EPERM after a good bind). The regex also takes the
-    // Data volume's spelling of the firmlinked `/private` (`/System/Volumes/Data/private/...`).
-    ...(socketDirs.length === 0
-      ? []
-      : [`(allow network-outbound (remote unix-socket ${socketDirs.map((p) => `(subpath ${sbplString(p)}) ${socketDirRegex(p)}`).join(" ")}))`]),
+    // Each dir both as a `subpath` and as an anchored `path-regex` (the regex also takes the Data
+    // volume's spelling of the firmlinked `/private`), and ONE RULE PER FILTER, as the Claude CLI
+    // emits its own socket rules and as the working Muse DNS rule has it. Measured in the Test
+    // stage: with every dir's filters in one `(remote unix-socket ...)`, a connect to
+    // `/private/tmp/claude-<uid>/x.sock` stayed EPERM after a good bind, with `subpath`s alone and
+    // with the regexes added; the filters of one socket address are not alternatives.
+    ...socketDirs.flatMap((p) => [
+      `(allow network-outbound (remote unix-socket (subpath ${sbplString(p)})))`,
+      `(allow network-outbound (remote unix-socket ${socketDirRegex(p)}))`,
+    ]),
     ...GIT_EXEC_RULES,
     OTHER_BROWSER_RULE,
     // Computer use (review round 4): last, so nothing re-allows it: a suite never runs or reads the
