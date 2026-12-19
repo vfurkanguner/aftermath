@@ -7,6 +7,7 @@ import {
   elapsed,
   lastSetUpCopy,
   proposalDraft,
+  withEnvironment,
   proposedManager,
   startingTemplate,
   effectiveE2e,
@@ -114,6 +115,21 @@ describe("applyFields", () => {
     });
     expect(parseChecks(" a \n\nb")).toEqual(["a", "b"]);
   });
+
+  // AFT-596: a project like Rovenue: the files and services the scan found are drafted and kept.
+  test("the suggested worktree files and services are written on Create board; stored ones stay", () => {
+    const s = setup({
+      worktreeFiles: { suggested: ".env\napps/ios/Generated", current: "" },
+      services: { suggested: "Postgres 127.0.0.1:5437\nRedis 127.0.0.1:6381", current: "" },
+    });
+    const d = setupDraft(s);
+    expect(d.worktreeFiles).toBe(".env\napps/ios/Generated");
+    expect(applyFields(s, d)).toMatchObject({ worktreeFiles: ".env\napps/ios/Generated", services: "Postgres 127.0.0.1:5437\nRedis 127.0.0.1:6381" });
+    const stored = setup({ worktreeFiles: { suggested: ".env", current: ".env" }, services: { suggested: "", current: "Docker" } });
+    const out = applyFields(stored, setupDraft(stored));
+    expect(out.worktreeFiles).toBeUndefined();
+    expect(out.services).toBeUndefined();
+  });
 });
 
 describe("the agent's proposal", () => {
@@ -133,7 +149,21 @@ describe("the agent's proposal", () => {
   } as const;
 
   test("becomes the sheet's draft (no e2e: an empty command)", () => {
-    expect(proposalDraft(proposal)).toEqual({ e2eCommand: "", worktreeSetup: "pnpm install", checks: "pnpm typecheck\npnpm test", autoMerge: true });
+    expect(proposalDraft(proposal)).toEqual({
+      e2eCommand: "",
+      worktreeSetup: "pnpm install",
+      worktreeFiles: null,
+      services: null,
+      checks: "pnpm typecheck\npnpm test",
+      autoMerge: true,
+    });
+    // AFT-596: not read yet, nothing written; the detection then fills them (stored, else suggested).
+    expect(applyFields(setup(), proposalDraft(proposal))).not.toHaveProperty("worktreeFiles");
+    const s = setup({ worktreeFiles: { suggested: ".env", current: "" }, services: { suggested: "", current: "Docker" } });
+    const filled = withEnvironment(proposalDraft(proposal), s);
+    expect([filled.worktreeFiles, filled.services]).toEqual([".env", "Docker"]);
+    expect(applyFields(s, filled)).toMatchObject({ worktreeFiles: ".env" });
+    expect(applyFields(s, filled)).not.toHaveProperty("services");
     expect(proposedManager(proposal)).toBe("pnpm 10.18.2");
   });
 

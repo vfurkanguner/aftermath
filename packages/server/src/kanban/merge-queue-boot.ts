@@ -13,7 +13,7 @@ import * as Worktrees from "../db/worktrees.js";
 import { onlyGenerated } from "../git/generated-paths.js";
 import { type ChangedFile, changedFiles, uncommittedPaths } from "../git/worktree.js";
 import type { BoardServiceShape } from "./board-service.js";
-import { projectKey } from "./e2e-config.js";
+import { projectKey, readTestSettings } from "./e2e-config.js";
 import { flakyFixMergedWrite } from "./flaky-quarantine.js";
 import { ALL_PROJECTS, type KanbanEngineShape, landMergedWrite, parkRevertedWrite } from "./engine.js";
 import { clearHarnessStreak, harnessFailureWrite, type HarnessOutcome } from "./harness-write.js";
@@ -143,9 +143,10 @@ export const startMergeQueue = (
         MainTestResults.record(projectId, results, { sha, source: "merge-check", at: new Date().toISOString() }).pipe(withDb),
       // 2026-12-11 (board steward): a merge held while main is red.
       mainRed: (projectId, cardId) => openMainRedTitle(projectId, cardId).pipe(withDb, orElse<string | null>(null)),
-      held: (cardId, why, mainSha) =>
+      held: (cardId, why, mainSha, errors) =>
         Effect.gen(function* () {
-          yield* CardActivity.add(cardId, mainRedHoldLine(why));
+          // AFT-593: the line names main's failing errors when the check that fails on main printed them.
+          yield* CardActivity.add(cardId, mainRedHoldLine(why, errors));
           yield* recordStewardStall(cardId, "merge", MAIN_RED_STALL);
           // 2026-12-12 (outcome metrics): a merge check that fails on main alone found main red
           // after a merge: traced to the card whose merge is main's commit, when one is.
@@ -165,6 +166,13 @@ export const startMergeQueue = (
             }
           }
         }).pipe(withDb, orElse<void>(undefined)),
+      // AFT-596: the project's Worktree files and Services (the merge tree's copy, the check before).
+      environment: (projectId) =>
+        readTestSettings(projectId).pipe(
+          Effect.map((v) => ({ files: v.worktreeFiles, services: v.services })),
+          withDb,
+          orElse({ files: "", services: "" }),
+        ),
       // AFT-562: unset, the project's own default checks (from its profile), never Aftermath's.
       checks: (projectId) =>
         Effect.gen(function* () {

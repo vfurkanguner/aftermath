@@ -83,7 +83,9 @@ import { lastTurnOf } from "../db/events.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
 import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.js";
+import { makeCreatorNotices } from "./creator-notice.js";
 import { turnPromptAndInput } from "./turn-prompt.js";
+import { boardRunTurnContext } from "../kanban/board-plugins.js";
 import { suiteSandboxFor } from "../kanban/test-run.js";
 import { suggestionToStore } from "./suggestions.js";
 import * as Cards from "../db/cards.js";
@@ -170,6 +172,12 @@ export const credentialHoldApplies = (turn: {
   projectEnvFor(turn.projectEnv, undefined)[PROJECT_BYOK_ENV] === undefined;
 
 /** After an interrupt, how long the adapter gets to end its stream before it is cut. */
+/** AFT-602: a turn's one-off notes (cut jobs, card notices), joined; null when none. */
+const joinNotes = (...notes: ReadonlyArray<string | null>): string | null => {
+  const some = notes.filter((n): n is string => n !== null && n !== "");
+  return some.length === 0 ? null : some.join("\n\n");
+};
+
 const INTERRUPT_GRACE_MS = 8_000;
 const NO_RESULT_MESSAGE = "The agent stopped without a result.";
 const INTERNAL_FAILURE_MESSAGE = "The turn stopped because of an internal error.";
@@ -722,6 +730,13 @@ export interface ChatServiceShape {
    * handed to `run` instead of the agent: no turn starts.
    */
   readonly registerFillIn: (name: string, run: FillInRunner) => void;
+  /**
+   * Internal (AFT-602): a one-line notice about a card (it needs the owner, is held, merged, or its
+   * goal is done) for the chat that created it: posted in that chat, and its agent woken as a
+   * finished `board_run_job` wakes it (a short turn when the chat is idle and not a card's own,
+   * else a note on its next turn). Nothing when the card has no creating chat (left).
+   */
+  readonly creatorNotice: (cardId: string, text: string) => Effect.Effect<void>;
   /**
    * Internal (MCP servers, Settings per project): the project's enabled Aftermath-managed servers
    * an owner chat's turn gets (`TurnContext.projectMcpServers`, asked on each attempt), and where
@@ -1627,7 +1642,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               unprompted: turn.unprompted,
               input,
               providers: turnPromptProviders,
-              jobs,
+              // AFT-602: card notices that came while this chat was busy ride with the jobs note, told once.
+              jobs: { turnNote: (id) => Effect.map(jobs.turnNote(id), (note) => joinNotes(note, creatorNotices.takeNote(id))) },
               log,
             });
             const { timeLimitMs, ...turnPrompt } = prepared.prompt;
@@ -1640,6 +1656,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // (its owner pays for them). An account added in Settings › Accounts keeps its own login.
             const agentCredentialEnv =
               agentCredentialEnvOf === null || ready.account.configDir !== null ? {} : yield* agentCredentialEnvOf;
+            // AFT-612: a card's run loads the project's setup and the plugins it allowed, never the
+            // rest of the owner's user config (read on the turn's account, afresh each attempt).
+            const boardRun = yield* boardRunTurnContext(cardThread, thread.projectId, ready.account.configDir).pipe(withDb);
             const ctx: TurnContext = {
               threadId,
               turnId,
@@ -1684,6 +1703,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...(holdsForBackground(turn.origin) ? { holdForBackground: true } : {}),
               // C1 §8: a card turn that fails or is cut takes its whole process tree with it.
               ...(cardTurn ? { cardTurn: true } : {}),
+              ...boardRun,
               // AFT-530: a suggested next message, for a chat the owner types in (never a board run's).
               // Never on a remote non-owner's turn: what the agent suggests is for the owner (review finding).
               ...(!cardTurn && !nonOwnerTurn && turn.origin !== "board" && settings.get().chat.suggestNext ? { suggestNext: true } : {}),
@@ -2161,6 +2181,26 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         yield* sendMessage(threadId, `${JOB_REPORT_PREFIX}\n\n${text}`, [], "owner");
         yield* log(`thread ${threadId} job report turn started`);
       }).pipe(Effect.catchCause(() => log(`thread ${threadId} job report turn not started`)));
+    // AFT-602: a card's notice for the chat that created it.
+    const creatorNotices = makeCreatorNotices({
+      creatorOf: (cardId) =>
+        Effect.gen(function* () {
+          const card = yield* Cards.get(cardId).pipe(withDb);
+          const threadId = Option.isSome(card) ? card.value.createdByThreadId : null;
+          if (threadId === null) return null;
+          return Option.isSome(yield* Threads.get(threadId).pipe(withDb)) ? threadId : null;
+        }),
+      post: (threadId, line) =>
+        Effect.gen(function* () {
+          const last = yield* lastTurnOf(threadId).pipe(withDb);
+          yield* hub.append(threadId, last?.turnId ?? randomUUID(), { type: "notice", text: line });
+        }),
+      idle: (threadId) => !turns.has(threadId) && !held.has(threadId) && !moveHeld.has(threadId) && hub.status(threadId) === "idle",
+      isCardThread: (threadId) => Threads.isCardThread(threadId).pipe(withDb),
+      wake: (threadId, message) => sendMessage(threadId, message, [], "owner"),
+      log,
+    });
+    const creatorNotice = creatorNotices.notice;
     const stopSubagent = background.stopSubagent;
 
     /** Ends a hold (a delete or an account move): work the agent started meanwhile may run now. */
@@ -2740,6 +2780,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       composerCommands: (threadId) =>
         agentCommandsOf(threadId).pipe(Effect.map(({ own }) => buildCatalog(own, [], fillIns.runnable()))),
       registerFillIn: (name, run) => fillIns.register(name, run),
+      creatorNotice,
       setJobCutNotice: (notice) => {
         jobCutNotice = notice;
       },
