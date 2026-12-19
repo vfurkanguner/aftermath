@@ -44,6 +44,8 @@ import * as CardActivity from "../db/card-activity.js";
 import * as Projects from "../db/projects.js";
 import { DEFAULT_PRESETS, readPresets, writePresets } from "../kanban/presets.js";
 import { readAgentEnvAllow, writeAgentEnvAllow } from "../kanban/agent-env-allow.js";
+import { claudeConfigDirOf, readBoardPlugins, writeBoardPlugins } from "../kanban/board-plugins.js";
+import { boardRunCatalog } from "../skills/service.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
 import { importTickets } from "../kanban/ticket-import.js";
@@ -67,6 +69,20 @@ import { dbBoundary, dbBoundaryStream, isRemoteNonOwner } from "./chat.js";
  * engine. Repository defects become a typed `DbError` at this boundary. A worktree chat's
  * removal and Recreate (phase 10 T12) come from `worktree-chats/handlers.ts`.
  */
+/**
+ * AFT-612: `BoardRunSetup` for an allowlist, read against the plugins installed where the board's
+ * runs read them (`configDir`: the board's default account's, `null`: `~/.claude`).
+ */
+const boardRunSetupOf = (allowed: ReadonlyArray<string>, configDir: string | null) =>
+  Effect.promise(() => boardRunCatalog(claudeConfigDirOf(configDir))).pipe(
+    Effect.map((catalog) => ({
+      allowed: [...allowed],
+      installed: catalog.installed,
+      notInstalled: allowed.filter((key) => !catalog.installed.some((p) => p.key === key)),
+      userHookEvents: catalog.userHookEvents,
+    })),
+  );
+
 export const boardHandlersLayer = BoardRpcs.toLayer(
   Effect.gen(function* () {
     const board = yield* BoardService;
@@ -669,6 +685,19 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.andThen(writeAgentEnvAllow(projectId, value).pipe(Effect.provideContext(db))),
           Effect.map((names) => ({ names: [...names] })),
           dbBoundary("SetAgentEnvAllow"),
+        ),
+      // AFT-612: which of the owner's plugins board runs load (the default account's install).
+      GetBoardRunSetup: ({ projectId }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(readBoardPlugins(projectId).pipe(Effect.provideContext(db))),
+          Effect.flatMap((allowed) => Effect.flatMap(board.boardRunConfigDir(projectId), (dir) => boardRunSetupOf(allowed, dir))),
+          dbBoundary("GetBoardRunSetup"),
+        ),
+      SetBoardRunPlugins: ({ projectId, keys }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(writeBoardPlugins(projectId, keys).pipe(Effect.provideContext(db))),
+          Effect.flatMap((allowed) => Effect.flatMap(board.boardRunConfigDir(projectId), (dir) => boardRunSetupOf(allowed, dir))),
+          dbBoundary("SetBoardRunPlugins"),
         ),
       // Codex as a second agent: the project's card agent and reviewer (setting it: the owner's).
       GetBoardAgents: ({ projectId }) => board.boardAgents(projectId).pipe(dbBoundary("GetBoardAgents")),
