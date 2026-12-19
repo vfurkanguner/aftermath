@@ -35,6 +35,13 @@ const fresh = () => {
   return d;
 };
 const run = <A>(e: Effect.Effect<A>) => Effect.runPromise(e);
+/** A git repository ignoring these patterns (in `.git/info/exclude`, as a card worktree shares it). */
+const repoIgnoring = (patterns: ReadonlyArray<string>) => {
+  const d = fresh();
+  execFileSync("git", ["init", "-q"], { cwd: d, stdio: "pipe" });
+  writeFileSync(join(d, ".git", "info", "exclude"), `${patterns.join("\n")}\n`);
+  return d;
+};
 
 beforeAll(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "worktree-env-")));
@@ -55,7 +62,7 @@ describe("worktree files", () => {
 
   test("copies missing files and folders from the checkout, never overwriting the tree's own", async () => {
     const root = fresh();
-    const tree = fresh();
+    const tree = repoIgnoring([".env", "apps/ios/Icons.xcassets/", "local.json"]);
     writeFileSync(join(root, ".env"), "DATABASE_URL=postgres://localhost:5437/db\n");
     mkdirSync(join(root, "apps/ios/Icons.xcassets/a.imageset"), { recursive: true });
     writeFileSync(join(root, "apps/ios/Icons.xcassets/a.imageset/Contents.json"), "{}");
@@ -77,7 +84,7 @@ describe("worktree files", () => {
 
   test("never writes through a folder the tree made a link out of the tree", async () => {
     const root = fresh();
-    const tree = fresh();
+    const tree = repoIgnoring(["local.json", "config/"]);
     const outside = fresh();
     mkdirSync(join(root, "config"));
     writeFileSync(join(root, "config/local.json"), "{}");
@@ -85,6 +92,32 @@ describe("worktree files", () => {
     const out = await run(copyWorktreeFiles({ root, tree, files: ["config/local.json"] }));
     expect(out.copied).toEqual([]);
     expect(existsSync(join(outside, "local.json"))).toBe(false);
+  });
+
+  // AFT-596 (review): the harness commits a card worktree itself (`git add -A`), so a declared file
+  // git does not ignore there would reach the card's branch and main: it is never copied.
+  test("a declared path git does not ignore in the tree is never copied", async () => {
+    const root = fresh();
+    const tree = repoIgnoring([".env"]);
+    writeFileSync(join(root, ".env"), "A=1\n");
+    mkdirSync(join(root, "apps/api"), { recursive: true });
+    writeFileSync(join(root, "apps/api/.env"), "DATABASE_URL=postgres://u:secret@localhost:5437/x\n");
+    writeFileSync(join(root, "local.json"), "{}");
+    const out = await run(copyWorktreeFiles({ root, tree, files: [".env", "apps/api/.env", "local.json"] }));
+    // `.env` (root only, as in the .gitignore) is ignored at the root but also under apps/api:
+    // gitignore patterns without a slash match at any depth.
+    expect(out.copied).toEqual([".env", "apps/api/.env"]);
+    expect(out.notIgnored).toEqual(["local.json"]);
+    expect(existsSync(join(tree, "local.json"))).toBe(false);
+    // Anchored to the root (`/.env`): the nested one is not ignored, so not copied.
+    const anchored = repoIgnoring(["/.env"]);
+    const second = await run(copyWorktreeFiles({ root, tree: anchored, files: [".env", "apps/api/.env"] }));
+    expect(second.copied).toEqual([".env"]);
+    expect(second.notIgnored).toEqual(["apps/api/.env"]);
+    expect(existsSync(join(anchored, "apps/api/.env"))).toBe(false);
+    // Not a git repository: nothing can be known ignored, nothing is copied.
+    const plain = fresh();
+    expect((await run(copyWorktreeFiles({ root, tree: plain, files: [".env"] }))).notIgnored).toEqual([".env"]);
   });
 });
 

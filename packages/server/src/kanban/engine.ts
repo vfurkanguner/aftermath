@@ -509,6 +509,7 @@ import {
 } from "./worktree-modules.js";
 import {
   copyWorktreeFiles,
+  notIgnoredLine,
   parseWorktreeFiles,
   SERVICE_RECHECK_MS,
   servicesDown,
@@ -1070,6 +1071,8 @@ export interface LiveRun {
    * In memory only (a restart checks again at the next start).
    */
   serviceDown?: string;
+  /** AFT-596: the hold whose timer checks the services again (a newer hold's timer replaces it). */
+  serviceHold?: number;
   /** C1 §5: when a restart-resume made this run (`card_runs.resumed_at`); null for every other run. */
   readonly resumedAtMs: number | null;
   /** C1 §5: a retry's failed run: its class and when it failed (`onPower` reads them); null otherwise. */
@@ -3063,13 +3066,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         ),
       ).pipe(Effect.tap((ended) => (ended ? changed(run.projectId) : Effect.void)));
 
+    const serviceRecheckMs = opts.serviceRecheckMs ?? SERVICE_RECHECK_MS;
+    /** AFT-596: the last service hold's number (each hold's timer knows its own). */
+    let serviceHolds = 0;
     /**
      * AFT-596: a starting Test run whose services do not answer goes back to waiting (its test
-     * slot given back, no round, no failure) until `SERVICE_RECHECK_MS` from now, then starts
-     * again, which checks again. The card says which service is down (`waitingFor: "service"`), and
-     * its activity says so once per hold.
+     * slot given back, no round, no failure). Every `SERVICE_RECHECK_MS` its hold's timer probes
+     * the services; once they answer the run starts again (and its start checks once more). The
+     * card says which service is down (`waitingFor: "service"`), and its activity says so once per
+     * reason.
      */
-    const serviceRecheckMs = opts.serviceRecheckMs ?? SERVICE_RECHECK_MS;
     const holdForServices = (run: LiveRun, reason: string) =>
       Effect.gen(function* () {
         const held = yield* withProject(
@@ -3077,7 +3083,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           Effect.gen(function* () {
             if (!stillStarting(run)) return false;
             run.phase = "queued";
-            run.notBeforeMs = Date.now() + serviceRecheckMs;
+            run.notBeforeMs = Date.now() + serviceRecheckMs + TIMER_MARGIN_MS;
             releaseTest(run);
             yield* logRun(run.id, "queued:service");
             return true;
@@ -3088,11 +3094,39 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         run.serviceDown = reason;
         if (first) yield* CardActivity.add(run.cardId, servicesHeldLine(reason)).pipe(withDb, Effect.ignore);
         yield* changed(run.projectId);
-        yield* Effect.sleep(Duration.millis(serviceRecheckMs + TIMER_MARGIN_MS)).pipe(
-          Effect.andThen(changed(run.projectId)),
-          Effect.andThen(promote),
-          Effect.forkIn(scope),
-        );
+        // AFT-596 (review): the timer probes the services itself and lets the run start again only
+        // once they answer, so a long outage never repeats the start's fetch, update from main and
+        // modules sync every minute. While they stay down the run's wait is pushed back each time.
+        serviceHolds += 1;
+        const hold = serviceHolds;
+        run.serviceHold = hold;
+        const mine = () => runs.get(run.id) === run && run.phase === "queued" && run.serviceHold === hold;
+        const recheck = Effect.gen(function* () {
+          for (;;) {
+            yield* Effect.sleep(Duration.millis(serviceRecheckMs));
+            if (!mine()) return;
+            const text = yield* readTestSettings(run.projectId).pipe(
+              withDb,
+              Effect.map((v) => v.services),
+              Effect.orElseSucceed(() => ""),
+            );
+            const down = yield* servicesDown(text);
+            if (!mine()) return;
+            if (down.length === 0) break;
+            run.notBeforeMs = Date.now() + serviceRecheckMs + TIMER_MARGIN_MS;
+            const now = servicesDownReason(down);
+            if (now !== run.serviceDown) {
+              run.serviceDown = now;
+              yield* CardActivity.add(run.cardId, servicesHeldLine(now)).pipe(withDb, Effect.ignore);
+              yield* changed(run.projectId);
+            }
+          }
+          // Up again: the run starts at the next promotion (its start checks once more).
+          run.notBeforeMs = Date.now();
+          yield* changed(run.projectId);
+          yield* promote;
+        });
+        yield* recheck.pipe(Effect.forkIn(scope));
         yield* promote;
       });
 
@@ -5137,6 +5171,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (files.length > 0) {
             const copied = yield* copyWorktreeFiles({ root: project.value.path, tree: worktree.path, files });
             if (copied.copied.length > 0) yield* logRun(run.id, `worktree-files:${copied.copied.length}`);
+            // AFT-596 (review): a declared path git does not ignore is never copied; the card says so once.
+            if (copied.notIgnored.length > 0) {
+              yield* logRun(run.id, `worktree-files-not-ignored:${copied.notIgnored.length}`);
+              const line = notIgnoredLine(copied.notIgnored);
+              const recent = yield* CardActivity.list(run.cardId, 50).pipe(withDb, Effect.orElseSucceed(() => []));
+              if (!recent.some((a) => a.text === line)) yield* CardActivity.add(run.cardId, line).pipe(withDb, Effect.ignore);
+            }
             if (!stillStarting(run)) return;
           }
           // AFT-564: the project's worktree setup command, once, in a tree still at its base (an

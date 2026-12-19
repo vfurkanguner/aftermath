@@ -179,10 +179,13 @@ gitTest(
           yield* engine.move({ cardId: "c", toColumn: "test", toIndex: 0, confirmInterrupt: false });
           yield* until(() => engine.waitingForOf("c") === "service", "the Test run held for its service");
           expect(engine.serviceDownOf("c")).toMatch(new RegExp(`^Postgres at 127\\.0\\.0\\.1:${port} is not reachable\\. Start it`));
-          yield* Effect.sleep(1000);
-          // Still held through rechecks (back to waiting after each); no suite ran; never a failure on the card.
+          // Held through several rechecks (300ms each) without ever starting again: the hold's timer
+          // probes the service itself (review: no fetch, update from main or modules sync per recheck).
+          for (let i = 0; i < 60; i++) {
+            expect(engine.waitingForOf("c")).toBe("service");
+            yield* Effect.sleep(25);
+          }
           expect(engine.serviceDownOf("c")).not.toBeNull();
-          yield* until(() => engine.waitingForOf("c") === "service", "the Test run back to waiting after a recheck");
           expect(planned()).toEqual([]);
           const card = yield* Cards.get("c");
           expect(card._tag === "Some" ? card.value.attention : "gone").toBeNull();

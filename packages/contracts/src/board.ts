@@ -434,7 +434,7 @@ export const WORKTREE_SETUP_COPY = "Worktree setup command";
 export const BOARD_WORKTREE_FILES_KEY_PREFIX = "board.worktreeFiles";
 export const WORKTREE_FILES_COPY = "Worktree files";
 export const WORKTREE_FILES_HINT_COPY =
-  "Gitignored files and folders each card's worktree needs (.env, generated assets, local config), one path per line. Copied from the project's checkout into every new worktree and the merge tree; never overwritten there.";
+  "Gitignored files and folders each card's worktree needs (.env, generated assets, local config), one path per line. Copied from the project's checkout into every new worktree and the merge tree; never overwritten there. A path git does not ignore is never copied (a commit would take it to main).";
 /**
  * AFT-596: "Services", what the project's tests need running, one per line: `Postgres
  * 127.0.0.1:5437`, `127.0.0.1:6381` or `Docker` (empty: none). Before a Test run or a merge check

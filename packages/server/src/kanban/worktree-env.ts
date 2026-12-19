@@ -12,7 +12,8 @@ import { Effect } from "effect";
  *   needs that git does not carry (`.env`, a generated icon catalog, a local config), one path per
  *   line, relative to the project root. Each new card worktree, and the merge tree before its
  *   checks, gets a copy of each from the project's checkout; a path already in the tree is never
- *   overwritten (the card's own edit stays), and a path missing in the checkout is skipped.
+ *   overwritten (the card's own edit stays), a path missing in the checkout is skipped, and so is
+ *   a path git does not ignore in the tree (the harness's own commits would take it to main).
  * - Services (`BOARD_SERVICES_KEY_PREFIX`): what the tests need running, one per line:
  *   `Postgres 127.0.0.1:5437` (a name, then host:port), `127.0.0.1:6381`, or `Docker` (the Docker
  *   socket answers). Before a Test run or a merge check the board connects to each; one that does
@@ -52,9 +53,26 @@ export interface CopiedFiles {
   readonly present: ReadonlyArray<string>;
   /** Not in the project's checkout either: nothing to copy. */
   readonly missing: ReadonlyArray<string>;
+  /**
+   * Not ignored by git in the tree: never copied. The harness commits a card worktree's changes
+   * itself (`git add -A` before an update from main, before Done), so a copied file git does not
+   * ignore (a `.env` the project's .gitignore misses) would land on the card's branch and on main.
+   */
+  readonly notIgnored: ReadonlyArray<string>;
 }
 
 const exists = (path: string) => lstat(path).then(() => true, () => false);
+
+/**
+ * Whether git ignores `path` in the repository at `tree` (`git check-ignore`, a folder asked with
+ * its trailing slash so `Generated/` patterns match). Not a repository, or git failing: false.
+ */
+export const gitIgnores = (tree: string, path: string, folder: boolean): Promise<boolean> =>
+  new Promise((resolve) => {
+    execFile("git", ["-C", tree, "check-ignore", "-q", "--", folder ? `${path}/` : path], { timeout: 30_000 }, (error) =>
+      resolve(error === null),
+    );
+  });
 
 /**
  * Whether `dir`'s nearest existing folder resolves inside `tree` (links followed): a missing
@@ -87,7 +105,8 @@ export const copyWorktreeFiles = (spec: {
     const copied: string[] = [];
     const present: string[] = [];
     const missing: string[] = [];
-    if (spec.root === "" || spec.tree === "" || normalize(spec.root) === normalize(spec.tree)) return { copied, present, missing };
+    const notIgnored: string[] = [];
+    if (spec.root === "" || spec.tree === "" || normalize(spec.root) === normalize(spec.tree)) return { copied, present, missing, notIgnored };
     for (const path of spec.files) {
       if (worktreeFileInvalid(path) !== null) {
         missing.push(path);
@@ -99,8 +118,14 @@ export const copyWorktreeFiles = (spec: {
         present.push(path);
         continue;
       }
-      if (!(await exists(from))) {
+      const source = await lstat(from).catch(() => null);
+      if (source === null) {
         missing.push(path);
+        continue;
+      }
+      // Only what git ignores in this tree: anything else would be committed by the harness.
+      if (!(await gitIgnores(spec.tree, path, source.isDirectory()))) {
+        notIgnored.push(path);
         continue;
       }
       // A folder on the way that the card's agent made a link out of the tree: never written through.
@@ -118,8 +143,8 @@ export const copyWorktreeFiles = (spec: {
       );
       (ok ? copied : missing).push(path);
     }
-    return { copied, present, missing };
-  }).pipe(Effect.catchCause(() => Effect.succeed<CopiedFiles>({ copied: [], present: [], missing: [...spec.files] })));
+    return { copied, present, missing, notIgnored };
+  }).pipe(Effect.catchCause(() => Effect.succeed<CopiedFiles>({ copied: [], present: [], missing: [...spec.files], notIgnored: [] })));
 
 // ------------------------------------------------------------------------------------- services
 
@@ -201,6 +226,10 @@ export const servicesDownReason = (down: ReadonlyArray<Service>): string =>
 export const SERVICE_PROBE_TIMEOUT_MS = 1_500;
 /** A Test run held for a service checks again this often. */
 export const SERVICE_RECHECK_MS = 60_000;
+
+/** The card's activity when declared worktree files were not copied because git does not ignore them. */
+export const notIgnoredLine = (paths: ReadonlyArray<string>): string =>
+  `Worktree files not copied: ${paths.join(", ")} ${paths.length === 1 ? "is" : "are"} not gitignored, so a commit would take ${paths.length === 1 ? "it" : "them"} to main. Ignore ${paths.length === 1 ? "it" : "them"} in .gitignore, or take ${paths.length === 1 ? "it" : "them"} out of the Worktree files setting`;
 
 /** The card's activity when a hold starts (once per reason). */
 export const servicesHeldLine = (reason: string): string => `Test run held (environment, not a test failure): ${reason}`;
