@@ -3,8 +3,9 @@ import { Rpc, RpcGroup } from "effect/rpc";
 
 /*
  * Project environments (cloud spec 2026-12-11, UX decision 2): per project, on the machine where
- * the project lives, a setup script, pinned runtimes, plain env vars and secrets. The vars and
- * secrets reach every agent run of the project (and the setup script); a secret is sealed at rest
+ * the project lives, a setup script, pinned runtimes, plain env vars and secrets. The vars reach
+ * every agent run of the project; the secrets never reach an agent's env (AFT-610), only the setup
+ * script and the harness's own runs (the Test stage, merge checks); a secret is sealed at rest
  * with the host's data key and never leaves the host: no RPC returns its value, only its name and
  * when it was set. Browser-safe: Schema and RPC definitions only.
  */

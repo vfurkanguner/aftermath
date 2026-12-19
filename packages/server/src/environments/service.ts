@@ -12,7 +12,7 @@ import { SqlClient } from "effect/sql";
 import type { Sealer } from "../auth/sealed.js";
 import * as Projects from "../db/projects.js";
 import { shellEnv } from "../terminal/env.js";
-import { BYOK_ENV_NAME, changeProblem, type EnvironmentChange, maskSecrets, runtimeEnv, tailBytes } from "./environment.js";
+import { BYOK_ENV_NAME, changeProblem, type EnvironmentChange, looksSecret, maskSecrets, type ProjectRunEnv, runtimeEnv, tailBytes } from "./environment.js";
 
 /*
  * Project environments (cloud spec 2026-12-11, UX decision 2), per project on this machine:
@@ -24,7 +24,14 @@ import { BYOK_ENV_NAME, changeProblem, type EnvironmentChange, maskSecrets, runt
  *   own repo uses neither mise nor asdf, so nothing writes a `.tool-versions`; a script that wants
  *   one runs `mise use node@$AFTERMATH_RUNTIME_NODE` itself). They never reach an agent:
  *   `AFTERMATH_*` is stripped from the Claude child.
- * - `turnEnv` is what an agent turn in the project gets on top of its own env (`TurnContext.projectEnv`).
+ * - `turnEnv` is what an agent turn in the project gets on top of its own env (`TurnContext.projectEnv`):
+ *   its vars only (AFT-610). A secret in an agent's env is one `printenv` from its transcript, and
+ *   a key read into a transcript cannot be taken back. The one exception is the owner's BYOK key
+ *   (`ANTHROPIC_API_KEY`), the CLI's own credential, which the adapter scrubs from its tools.
+ * - `runEnv` is what the harness's own runs get (the Test stage's suite, the merge checks): vars
+ *   and secrets. The agent never starts those commands with its own env.
+ * - `migrateSecretVars` (boot, AFT-610): a var stored before that split that looks like a secret
+ *   (`looksSecret`: its name, or a URL with a password) is sealed and moved to the secrets.
  * - The setup script runs with `/bin/sh -c` in the project's directory, with the owner's env (as a
  *   project terminal, minus `AFTERMATH_*`) plus the runtimes, vars and secrets; unsandboxed, like
  *   the owner's own terminal. Its result keeps the output's tail with secret values masked.
@@ -33,6 +40,9 @@ import { BYOK_ENV_NAME, changeProblem, type EnvironmentChange, maskSecrets, runt
 const log = (line: string) => Effect.sync(() => console.error(`[environments] ${line}`));
 
 /** A setup run's longest time before it is killed. */
+
+/** AFT-610: the settings row that marks the boot migration of secret-looking vars done (it runs once). */
+export const SECRET_VARS_MIGRATED_KEY = "environments.secretVarsMigrated";
 
 /** A grantee's turn never gets the BYOK key, even from a row stored before vars refused it. */
 const withoutKey = (vars: Readonly<Record<string, string>>): Record<string, string> =>
@@ -108,10 +118,24 @@ export interface EnvironmentsService {
   readonly set: (projectId: string, change: EnvironmentChange) => Effect.Effect<ProjectEnvironment, EnvironmentFailed>;
   readonly runSetup: (projectId: string) => Effect.Effect<ProjectEnvironment, EnvironmentFailed>;
   /**
-   * The env an agent turn in the project gets: its vars, and its secrets when `secrets` is true.
+   * The env an agent turn in the project gets: its vars, never its secrets (AFT-610), except the
+   * BYOK key when `byok` is true (the owner's own turns; never a remote grantee's).
    * Never fails: an unreadable row or a secret that does not open gives less, never an error.
    */
-  readonly turnEnv: (projectId: string, opts: { readonly secrets: boolean }) => Effect.Effect<Readonly<Record<string, string>>>;
+  readonly turnEnv: (projectId: string, opts: { readonly byok: boolean }) => Effect.Effect<Readonly<Record<string, string>>>;
+  /**
+   * The env the harness's own runs in the project get (the Test stage's suite, the merge checks):
+   * its vars and secrets, the BYOK key left out (no test needs the owner's model key), and the
+   * secret values the run's output is masked of before a card or an agent sees it. Never fails.
+   */
+  readonly runEnv: (projectId: string) => Effect.Effect<ProjectRunEnv>;
+  /**
+   * AFT-610, at boot, once per data dir (`SECRET_VARS_MIGRATED_KEY`): every project's vars stored
+   * before the split that look like secrets (`looksSecret`) sealed and moved to its secrets. A var
+   * the owner saves afterwards stays a var. Without a data key nothing moves and it is not marked
+   * done (tried again once there is one). Returns how many moved. Never fails.
+   */
+  readonly migrateSecretVars: Effect.Effect<number>;
 }
 
 interface StoredSecret {
@@ -307,9 +331,69 @@ export const makeEnvironmentsService = (config: EnvironmentsConfig): Environment
 
   const turnEnv: EnvironmentsService["turnEnv"] = (projectId, opts) =>
     read(projectId).pipe(
-      Effect.flatMap((s) => (opts.secrets ? openSecrets(s).pipe(Effect.map((secrets) => ({ ...s.vars, ...secrets }))) : Effect.succeed(withoutKey(s.vars)))),
+      Effect.flatMap((s) =>
+        opts.byok && Object.hasOwn(s.secrets, BYOK_ENV_NAME)
+          ? openSecrets({ ...s, secrets: { [BYOK_ENV_NAME]: s.secrets[BYOK_ENV_NAME] as StoredSecret } }).pipe(
+              Effect.map((key) => ({ ...withoutKey(s.vars), ...key })),
+            )
+          : Effect.succeed(withoutKey(s.vars)),
+      ),
       Effect.catchCause(() => log("a project environment did not read; the turn runs without it").pipe(Effect.as({}))),
     );
 
-  return { get, set, runSetup, turnEnv };
+  const runEnv: EnvironmentsService["runEnv"] = (projectId) =>
+    read(projectId).pipe(
+      Effect.flatMap((s) =>
+        openSecrets(s).pipe(
+          Effect.map((secrets): ProjectRunEnv => {
+            const opened = withoutKey(secrets);
+            return { env: withoutKey({ ...s.vars, ...opened }), secretValues: Object.values(opened) };
+          }),
+        ),
+      ),
+      Effect.catchCause(() =>
+        log("a project environment did not read; the run goes without it").pipe(Effect.as<ProjectRunEnv>({ env: {}, secretValues: [] })),
+      ),
+    );
+
+  const migrateSecretVars: EnvironmentsService["migrateSecretVars"] = withSql(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const done = yield* sql<{ readonly value: string }>`SELECT value FROM settings WHERE key = ${SECRET_VARS_MIGRATED_KEY}`;
+      if (done.length > 0) return 0;
+      const rows = yield* sql<{ readonly projectId: string }>`SELECT project_id AS "projectId" FROM project_environments`;
+      let moved = 0;
+      let deferred = false;
+      for (const { projectId } of rows) {
+        const stored = yield* read(projectId);
+        const secretLike = Object.entries(stored.vars).filter(([name, value]) => looksSecret(name, value) || name === BYOK_ENV_NAME);
+        if (secretLike.length === 0) continue;
+        const sealer = config.sealer;
+        if (sealer === undefined) {
+          yield* log(`${secretLike.length} secret-looking var(s) not moved to secrets: no data key`);
+          deferred = true;
+          continue;
+        }
+        const vars = { ...stored.vars };
+        const secrets: Record<string, StoredSecret> = { ...stored.secrets };
+        const at = now();
+        for (const [name, value] of secretLike) {
+          delete vars[name];
+          // A secret of the same name already set wins (a name is never both: `changeProblem`).
+          if (!Object.hasOwn(secrets, name)) secrets[name] = { sealed: sealer.seal(new Uint8Array(Buffer.from(value, "utf8"))), updatedAt: at };
+        }
+        yield* write(projectId, { ...stored, vars, secrets }, stored.updatedAt ?? at);
+        moved += secretLike.length;
+      }
+      if (moved > 0) yield* log(`${moved} secret-looking var(s) moved to secrets`);
+      // Once: a var the owner saves from now on (a secret-looking name kept on purpose) stays a var.
+      if (!deferred) {
+        yield* sql`INSERT INTO settings (key, value) VALUES (${SECRET_VARS_MIGRATED_KEY}, ${String(now())})
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
+      }
+      return moved;
+    }),
+  ).pipe(Effect.catchCause(() => log("the secret-var migration did not run").pipe(Effect.as(0))));
+
+  return { get, set, runSetup, turnEnv, runEnv, migrateSecretVars };
 };

@@ -133,6 +133,7 @@ import { filesRoute } from "./media/files-route.js";
 import { mediaGrantsLayer } from "./media/grants.js";
 import { notifyHandlersLayer } from "./notify/handlers.js";
 import { BoardNoticeTracker } from "./notify/board-notices.js";
+import { CreatorNoticeTracker } from "./notify/creator-notices.js";
 import { BOARD_NOTICES_THROTTLE_MS, watchBoardNotices } from "./notify/board-notices-watch.js";
 import { BOARD_RULES_THROTTLE_MS, BOARD_RULES_TICK_MS, watchBoardRules } from "./kanban/rules-watch.js";
 import { readAllBoardRules } from "./kanban/rules.js";
@@ -795,9 +796,13 @@ export const startServer = (
     chatService.setProjectMcp({ servers: managedMcp.turnServers, noteStatus: managedMcp.noteStatus });
 
     // Project environments (cloud spec UX 2): setup script, runtimes, vars and data-key-sealed
-    // secrets per project; the vars and secrets reach every turn in the project.
+    // secrets per project. AFT-610: the vars reach every turn in the project, the secrets only the
+    // harness's own runs (the Test stage's suite, main's runs, the merge checks), never an agent's
+    // env; vars stored before that which look like secrets are moved to the secrets first.
     const environments = makeEnvironmentsService({ sql: Context.get(db, SqlClient.SqlClient), sealer: opts.secrets?.sealer });
+    yield* environments.migrateSecretVars;
     chatService.setProjectEnv(environments.turnEnv);
+    Context.get(kanban, KanbanEngine).setProjectRunEnv(environments.runEnv);
 
     // Settings › Agent account: the host's API key (data-key-sealed, never leaves the host) or the
     // owner's own Claude subscription signed in to the official CLI here (its own login, in a
@@ -1536,6 +1541,18 @@ export const startServer = (
           tracker: new BoardNoticeTracker(transientMergeWait),
           throttleMs: BOARD_NOTICES_THROTTLE_MS,
           log: (line) => Effect.sync(() => console.error(`[server] ${line}`)),
+        }).pipe(Scope.provide(scope), Effect.forkIn(scope));
+        // AFT-602: the chat that created a card hears when it needs the owner, is held, merges, or
+        // its goal is done (once per card per state).
+        yield* watchBoardNotices({
+          signals: Effect.map(board.subscribe, Stream.fromSubscription),
+          all: ALL_PROJECTS,
+          projectsWithCards: Cards.projectIdsWithCards().pipe(Effect.provideContext(db)),
+          snapshot: boardService.noticeSnapshot,
+          notify: (n) => chatService.creatorNotice(n.cardId, n.text),
+          tracker: new CreatorNoticeTracker(transientMergeWait),
+          throttleMs: BOARD_NOTICES_THROTTLE_MS,
+          log: (line) => Effect.sync(() => console.error(`[server] creator ${line}`)),
         }).pipe(Scope.provide(scope), Effect.forkIn(scope));
       }
       // P7f: the boards' automation rules, on the same board signals (background: its first pass

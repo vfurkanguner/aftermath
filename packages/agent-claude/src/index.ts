@@ -1120,7 +1120,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       // Rebuilt from `ctx` on every attempt, the stale-resume retry included.
       // A sandboxed card or review turn (C0 trust §2) inherits only the allowlist plus the
       // project's `agentEnvAllow`; an owner chat keeps the denylist.
-      // Plus the project environment's vars and secrets (cloud spec UX 2): set by the owner, so
+      // Plus the project environment's vars (cloud spec UX 2; never its secrets, AFT-610): set by the owner, so
       // past the allowlist; stripped names dropped again (`projectEnvFor`).
       // Plus the turn's agent env (final review I2: e2e's telemetry off for all it runs).
       // Plus the host's agent credential (Settings › Agent account: an API key, or Bedrock / Vertex
@@ -1429,7 +1429,20 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       cwd: ctx.cwd,
       resume: ctx.resumeSessionId ?? undefined,
       ...(ctx.model === DEFAULT_MODEL_ID ? {} : { model: ctx.model }),
-      settingSources: ["user", "project", "local"],
+      // AFT-612: a board run loads the project's settings, CLAUDE.md and skills and only the
+      // plugins the project allowed; never the plugins, hooks, skills or CLAUDE.md of the owner's
+      // user config. An owner chat keeps the full setup.
+      ...(ctx.boardRunPlugins === undefined
+        ? { settingSources: ["user", "project", "local"] satisfies Options["settingSources"] }
+        : {
+            settingSources: ["project", "local"] satisfies Options["settingSources"],
+            plugins: ctx.boardRunPlugins.map((path) => ({ type: "local" as const, path })),
+            // The owner's model, its settings and permission rules still apply (the server picked
+            // them out of the user settings); the SDK merges the sandbox option into them.
+            ...(ctx.boardRunSettings === undefined || Object.keys(ctx.boardRunSettings).length === 0
+              ? {}
+              : { settings: { ...ctx.boardRunSettings } as Options["settings"] }),
+          }),
       // Kanban agent pipeline: a card column's preset is appended to Claude Code's own prompt.
       systemPrompt: {
         type: "preset",

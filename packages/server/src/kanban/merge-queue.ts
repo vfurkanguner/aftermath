@@ -1,3 +1,4 @@
+import { maskSecretsDeep, NO_RUN_ENV, type ProjectRunEnv } from "../environments/environment.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -31,6 +32,7 @@ import { baseHolds } from "../git/already-on-main.js";
 import { mergeFastForward, type RefMoveLog, readHeads } from "../git/sync.js";
 import { type ChangedFile, type HarnessGit, harnessGit } from "../git/worktree.js";
 import { type CheckOutcome, checkCacheEnv, runCheck } from "./merge-checks.js";
+import { copyWorktreeFiles, parseWorktreeFiles, type Service, servicesDown, servicesDownReason } from "./worktree-env.js";
 import { DEPS_STEP_LABEL, type DepsOutcome, type DepsSpec, isInstallCheck, prepareDependencies } from "./merge-deps.js";
 import { resolveProjectManager, sandboxedPinnedEnv } from "./package-manager-pin.js";
 import {
@@ -41,6 +43,17 @@ import {
   mergeSandboxSkips,
 } from "./harness-failures.js";
 import type { HarnessFailure, HarnessOutcome } from "./harness-write.js";
+import {
+  type CheckError,
+  errorList,
+  isStaticCheck,
+  type MainHealth,
+  mainHealthChecks,
+  mainHealthOf,
+  parseCheckErrors,
+  recordMainHealth,
+  redAt,
+} from "./main-health.js";
 import { profileChecks, unitTestCheck, unitTestPackage, VP_TYPECHECK } from "./project-profile.js";
 import { productChangesSince } from "./test-paths.js";
 import { reportResultNames } from "./test-run.js";
@@ -486,8 +499,8 @@ export const transientMergeWait = (reason: string | null): boolean =>
 const MAIN_RED_HOLD = /^Main is red at ([0-9a-f]{7,64}) /;
 
 /** The `waiting` reason of a card held while main is red at `sha` (`why`: the nightly or the check). */
-export const mainRedHoldReason = (sha: string, why: string): string =>
-  `Main is red at ${sha.slice(0, 12)} (${why}): waiting for main to go green`;
+export const mainRedHoldReason = (sha: string, why: string, errors: ReadonlyArray<CheckError> = []): string =>
+  `Main is red at ${sha.slice(0, 12)} (${why}): waiting for main to go green` + (errors.length === 0 ? "" : `\n\n${errorList(errors)}`);
 
 /** The main commit a held card waits on, or null when its reason is not a red-main hold. */
 export const heldAtSha = (reason: string | null): string | null => (reason === null ? null : (MAIN_RED_HOLD.exec(reason)?.[1] ?? null));
@@ -511,7 +524,8 @@ export const heldByNightly = (reason: string | null): boolean =>
 export const stillHeld = (held: string | null, head: string): boolean => held !== null && head.startsWith(held);
 
 /** Card activity of a red-main hold (exact copy). */
-export const mainRedHoldLine = (why: string): string => `Merge held: main is red (${why}) → waits, no round spent`;
+export const mainRedHoldLine = (why: string, errors: ReadonlyArray<CheckError> = []): string =>
+  `Merge held: main is red (${why}) → waits, no round spent` + (errors.length === 0 ? "" : `\n${errorList(errors)}`);
 
 /** Per checkout, main commit and check: whether the check failed on main alone (bounded). */
 const mainCheckFails = new Map<string, boolean>();
@@ -533,10 +547,18 @@ export const mergeTreeFailedReason = (message: string): string => `git merge-tre
 export const conflictNote = (target: string, files: ReadonlyArray<string>): string =>
   `Conflict with ${target} in: ${files.length === 0 ? "(no file listed)" : files.join(", ")}. Resolve the markers and commit the merge.`;
 
-/** §2 step 5: the check failure note: the command and the output's last lines. */
-export const checkFailedNote = (label: string, outcome: Extract<CheckOutcome, { kind: "failed" }>): string =>
-  `Merge check failed: ${label}${outcome.timedOut ? " (timed out)" : outcome.exitCode === null ? "" : ` (exit ${outcome.exitCode})`}` +
-  (outcome.tail === "" ? "" : `\n\n${outcome.tail}`);
+/**
+ * §2 step 5: the check failure note: the command, the errors parsed from its output (AFT-593:
+ * tsc/eslint-style `file:line` lines), and the output's last lines.
+ */
+export const checkFailedNote = (label: string, outcome: Extract<CheckOutcome, { kind: "failed" }>): string => {
+  const errors = parseCheckErrors(outcome.tail);
+  return (
+    `Merge check failed: ${label}${outcome.timedOut ? " (timed out)" : outcome.exitCode === null ? "" : ` (exit ${outcome.exitCode})`}` +
+    (errors.length === 0 ? "" : `\n\nErrors:\n${errorList(errors)}`) +
+    (outcome.tail === "" ? "" : `\n\n${outcome.tail}`)
+  );
+};
 
 /** The merge commit's message: "Merge aftermath/aft-12-x: AFT-12 X" (no key: a card from before 0081). */
 export const mergeMessage = (branch: string, title: string, key?: string): string =>
@@ -610,6 +632,11 @@ export interface MergeDeps {
   readonly profile?: (projectId: string) => Effect.Effect<ProjectProfile | null>;
   /** AFT-562: a configured check skipped (its script is missing): the note, on the card. Absent: logged. */
   readonly checkSkipped?: (cardId: string, note: string) => Effect.Effect<void>;
+  /**
+   * AFT-610: the project environment's vars and secrets a check runs with (the harness's command,
+   * never the agent's env), and the secret values masked out of its output. Absent: none.
+   */
+  readonly projectEnv?: (projectId: string) => Effect.Effect<ProjectRunEnv>;
   /** The suite sandbox policy for a check in `cwd`; undefined: unavailable (the card waits). */
   readonly sandbox: (projectId: string, cwd: string) => Effect.Effect<SandboxPolicy | null | undefined>;
   /** TEST seam: defaults to `runCheck`. */
@@ -681,8 +708,14 @@ export interface MergeDeps {
   /**
    * 2026-12-11 (board steward): a card now held while main is red (its `waiting` state written just
    * before): its activity and its Metrics stall. Called under `withProject`. Absent: nothing more.
+   * AFT-593: `errors`, the failing check's errors on main (parsed), when it is a check that fails on main.
    */
-  readonly held?: (cardId: string, why: string, mainSha: string) => Effect.Effect<void>;
+  readonly held?: (cardId: string, why: string, mainSha: string, errors: ReadonlyArray<CheckError>) => Effect.Effect<void>;
+  /**
+   * AFT-593: main's health was checked at a new commit (`checkMainHealth`): `before`, the record it
+   * replaced (null: none). Absent: only recorded (`mainHealthOf`).
+   */
+  readonly mainHealthChanged?: (health: MainHealth, before: MainHealth | null) => Effect.Effect<void>;
   /**
    * AFT-561: before every merge attempt, the project's base fetched and fast-forwarded (the git
    * sync's own step, `syncBeforeMerge`: a sync already in flight is waited for; only a clean
@@ -693,6 +726,13 @@ export interface MergeDeps {
   readonly syncBase?: (projectId: string) => Effect.Effect<void>;
   /** AFT-561: a line on the card's activity. Absent (tests): none. */
   readonly activity?: (cardId: string, line: string) => Effect.Effect<void>;
+  /**
+   * AFT-596: the project's Worktree files and Services settings (each one entry per line): the
+   * files copied into the merge tree, the services checked before the checks. Absent: neither.
+   */
+  readonly environment?: (projectId: string) => Effect.Effect<{ readonly files: string; readonly services: string }>;
+  /** TEST seam: the services that do not answer; defaults to `servicesDown` (a TCP connect each). */
+  readonly servicesDown?: (text: string) => Effect.Effect<ReadonlyArray<Service>>;
 }
 
 export type MergeResult =
@@ -760,6 +800,125 @@ export const retriedMergeWait = (reason: string): boolean =>
 export const mergeRetryLimitReason = (last: string, attempts: number, ms: number): string =>
   `${attempts} merge attempts failed over ${Math.max(1, Math.round(ms / 60_000))} min (last: ${last}). ` +
   "Check the network and git in the project's checkout, then press Merge again, or move the card to Code Review or Backlog to take it out of the queue";
+
+/** The harness's dependency step for the tree checked out in `dir` (a merge worktree). */
+const installTree = (
+  deps: Pick<MergeDeps, "installDeps">,
+  git: HarnessGit,
+  dir: string,
+  packageManager: ProjectPackageManager | undefined,
+): Effect.Effect<DepsOutcome> =>
+  Effect.gen(function* () {
+    const list = (at: string, args: ReadonlyArray<string>) =>
+      git.records(at, ["ls-files", "-z", ...args]).pipe(
+        Effect.map((files): ReadonlyArray<string> | null => files),
+        Effect.orElseSucceed(() => null),
+      );
+    const packageJsons = ["--", ":(glob)**/package.json"];
+    const symlinks = yield* git.records(dir, ["ls-files", "-s", "-z"]).pipe(
+      Effect.map((rows): ReadonlyArray<string> | null =>
+        rows.flatMap((row) => (row.startsWith("120000 ") ? [row.slice(row.indexOf("\t") + 1)] : [])),
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+    return yield* (deps.installDeps ?? prepareDependencies)({
+      root: git.realRoot,
+      mergePath: dir,
+      mergedPackages: yield* list(dir, packageJsons),
+      mergedSymlinks: symlinks,
+      rootPackages: yield* list(git.realRoot, packageJsons),
+      ...(packageManager === undefined ? {} : { packageManager }),
+    });
+  });
+
+/** AFT-593: main commits whose health could not be judged (the harness failed): not retried on every pass. */
+const mainHealthUnknown = new Map<string, string>();
+
+/**
+ * AFT-593: main's health at its head, before any card reaches Merge. The project's static merge
+ * checks (`mainHealthChecks`: typecheck first, then lint) run on main's head in the merge worktree
+ * (reset to it, its own dependency step first, sandboxed as a merge check), once per main commit:
+ * a head already judged returns its record. The first check that fails (the failure is the
+ * tree's, not the harness's) makes main red, with its errors parsed; all passing, green. Recorded
+ * (`recordMainHealth`) and told (`mainHealthChanged`); it also answers `mainRedWhy` for the same
+ * commit and check. Null: not known (no git, a detached checkout, no static check, or the harness
+ * could not run them). Run by each queue pass before its merges (main moved, or board start),
+ * holding the merge worktree. Never fails.
+ */
+export const checkMainHealth = (deps: MergeDeps, projectId: string): Effect.Effect<MainHealth | null> =>
+  Effect.gen(function* () {
+    const root = yield* deps.root(projectId);
+    const git = root === null ? null : Option.getOrNull(yield* harnessGit(root).pipe(Effect.option));
+    if (git === null) return null;
+    const heads = Option.getOrNull(yield* readHeads(git.realRoot).pipe(Effect.option));
+    if (heads === null || heads.ref === "" || heads.head === "") return null;
+    const sha = heads.head;
+    const before = mainHealthOf(projectId);
+    if (before !== null && before.sha === sha) return before;
+    if (mainHealthUnknown.get(projectId) === sha) return null;
+    const unknown = () => {
+      mainHealthUnknown.set(projectId, sha);
+      return null;
+    };
+    const commands = yield* deps.checks(projectId);
+    if (!commands.some(isStaticCheck)) return unknown();
+    const path = Option.getOrNull(yield* prepareMergeWorktree(git, projectId, sha).pipe(Effect.option));
+    if (path === null) return null;
+    const profile = deps.profile === undefined ? null : yield* deps.profile(projectId);
+    const checks = mainHealthChecks(resolveChecks(commands, [], (rel) => existsSync(join(path, rel)), null, unitTestSourceAt(profile, path)));
+    if (checks.length === 0) return unknown();
+    const packageManager = deps.packageManager === undefined ? undefined : yield* deps.packageManager(projectId);
+    const installed = yield* installTree(deps, git, path, packageManager);
+    if (installed.kind === "failed") return unknown();
+    const pin = yield* Effect.promise(() => (deps.pinnedCheckEnv ?? defaultPinnedCheckEnv)(git.realRoot, path));
+    if (!pin.ok) return unknown();
+    const run = deps.runCheck ?? runCheck;
+    let health: MainHealth = { projectId, sha, state: "green", at: Date.now() };
+    for (const check of checks) {
+      const policy = yield* deps.sandbox(projectId, path);
+      if (policy === undefined) return null;
+      // AFT-610: main runs the check with the project's env too (as a card's tree does), or a check
+      // that needs a secret would call main red; its output is masked of the secrets.
+      const projectEnv = deps.projectEnv === undefined ? NO_RUN_ENV : yield* deps.projectEnv(projectId);
+      const outcome = maskSecretsDeep(
+        yield* run({
+          cwd: check.dir === "" ? path : join(path, check.dir),
+          command: check.command,
+          sandbox: policy,
+          env: { ...projectEnv.env, ...checkCacheEnv(path), ...pin.env },
+        }),
+        projectEnv.secretValues,
+      );
+      const key = `${git.realRoot}\0${sha}\0${check.dir}\0${check.command}`;
+      if (outcome.kind === "passed") {
+        rememberMainCheck(key, false);
+        continue;
+      }
+      const cls = classifyCheckFailure({ label: check.label, exitCode: outcome.exitCode, tail: outcome.tail, timedOut: outcome.timedOut });
+      if (cls.origin !== "card") return unknown();
+      rememberMainCheck(key, true);
+      health = {
+        projectId,
+        sha,
+        state: "red",
+        check: check.label,
+        exitCode: outcome.exitCode,
+        errors: parseCheckErrors(outcome.tail),
+        at: Date.now(),
+      };
+      break;
+    }
+    recordMainHealth(health);
+    mainHealthUnknown.delete(projectId);
+    yield* log(`merge queue: main of ${projectId} at ${sha.slice(0, 12)} is ${health.state}${health.state === "red" ? ` (${health.check})` : ""}`);
+    if (deps.mainHealthChanged !== undefined) yield* deps.mainHealthChanged(health, before);
+    return health;
+  }).pipe(
+    Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(null))),
+  );
+
+/** TEST seam: forgets which main commits could not be judged. */
+export const clearMainHealthUnknown = () => mainHealthUnknown.clear();
 
 /**
  * C3 §2: merges one card (`mergeAttempt`). AFT-561: a wait the queue retries silently
@@ -1076,8 +1235,20 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
       if (merged === null) return yield* gitFailed("commit-tree");
       const commands = yield* deps.checks(projectId);
       if (commands.length > 0) {
+        // AFT-596: the project's environment. A service its checks need that does not answer: the
+        // card waits (an environment problem, never a failed check, no round), retried by the sync
+        // cycle until it answers.
+        const env = deps.environment === undefined ? null : yield* deps.environment(projectId);
+        if (env !== null) {
+          const down = yield* (deps.servicesDown ?? servicesDown)(env.services);
+          if (down.length > 0) return yield* waiting(servicesDownReason(down));
+        }
         const path = Option.getOrNull(yield* prepareMergeWorktree(git, projectId, merged).pipe(Effect.option));
         if (path === null) return yield* gitFailed("merge worktree");
+        // AFT-596: the gitignored files the project declared, from its checkout (the merge tree is
+        // cleaned of every ignored file each time, so they are copied each time).
+        const files = env === null ? [] : parseWorktreeFiles(env.files);
+        if (files.length > 0) yield* copyWorktreeFiles({ root: git.realRoot, tree: path, files });
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, merged).pipe(Effect.option), () => [] as string[]);
         const profile = deps.profile === undefined ? null : yield* deps.profile(projectId);
         const all = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha, unitTestSourceAt(profile, path));
@@ -1158,29 +1329,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         /** AFT-576: the pinned manager's env for the sandboxed checks (none: unpinned). */
         let pinEnv: Record<string, string> = {};
         /** The dependency step for the tree checked out in `dir` (the merge worktree). */
-        const installInto = (dir: string) =>
-          Effect.gen(function* () {
-            const list = (at: string, args: ReadonlyArray<string>) =>
-              git.records(at, ["ls-files", "-z", ...args]).pipe(
-                Effect.map((files): ReadonlyArray<string> | null => files),
-                Effect.orElseSucceed(() => null),
-              );
-            const packageJsons = ["--", ":(glob)**/package.json"];
-            const symlinks = yield* git.records(dir, ["ls-files", "-s", "-z"]).pipe(
-              Effect.map((rows): ReadonlyArray<string> | null =>
-                rows.flatMap((row) => (row.startsWith("120000 ") ? [row.slice(row.indexOf("\t") + 1)] : [])),
-              ),
-              Effect.orElseSucceed(() => null),
-            );
-            return yield* (deps.installDeps ?? prepareDependencies)({
-              root: git.realRoot,
-              mergePath: dir,
-              mergedPackages: yield* list(dir, packageJsons),
-              mergedSymlinks: symlinks,
-              rootPackages: yield* list(git.realRoot, packageJsons),
-              ...(packageManager === undefined ? {} : { packageManager }),
-            });
-          });
+        const installInto = (dir: string) => installTree(deps, git, dir, packageManager);
         /**
          * Board steward: why main is red for this failed check (the nightly, or the check fails on
          * main alone too: run once per main commit in the merge worktree, reset to main, with its
@@ -1191,7 +1340,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         const mainRedWhy = (check: { readonly label: string; readonly dir: string; readonly command: string }) =>
           Effect.gen(function* () {
             const nightly = deps.mainRed === undefined ? null : yield* deps.mainRed(projectId, cardId);
-            if (nightly !== null) return nightly.startsWith(BOARD_WHY) ? nightly : `${NIGHTLY_WHY}${nightly}`;
+            if (nightly !== null) return { why: nightly.startsWith(BOARD_WHY) ? nightly : `${NIGHTLY_WHY}${nightly}`, errors: [] };
             const key = `${git.realRoot}\0${targetSha}\0${check.dir}\0${check.command}`;
             let fails = mainCheckFails.get(key);
             if (fails === undefined) {
@@ -1203,24 +1352,46 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
               if (!mainPin.ok) return null;
               const policy = yield* deps.sandbox(projectId, mainPath);
               if (policy === undefined) return null;
-              const onMain = yield* (deps.runCheck ?? runCheck)({
-                cwd: check.dir === "" ? mainPath : join(mainPath, check.dir),
-                command: check.command,
-                sandbox: policy,
-                env: { ...checkCacheEnv(mainPath), ...mainPin.env },
-              });
+              // AFT-610: the same env the card's tree ran with (its output masked), so a check that
+              // needs a project secret never blames main for the secret it lacked.
+              const mainEnv = deps.projectEnv === undefined ? NO_RUN_ENV : yield* deps.projectEnv(projectId);
+              const onMain = maskSecretsDeep(
+                yield* (deps.runCheck ?? runCheck)({
+                  cwd: check.dir === "" ? mainPath : join(mainPath, check.dir),
+                  command: check.command,
+                  sandbox: policy,
+                  env: { ...mainEnv.env, ...checkCacheEnv(mainPath), ...mainPin.env },
+                }),
+                mainEnv.secretValues,
+              );
               fails =
                 onMain.kind === "failed" &&
                 classifyCheckFailure({ label: check.label, exitCode: onMain.exitCode, tail: onMain.tail, timedOut: onMain.timedOut }).origin ===
                   "card";
               rememberMainCheck(key, fails);
+              // AFT-593: what this found is main's health at its commit, with the errors named.
+              if (fails && onMain.kind === "failed") {
+                const before = mainHealthOf(projectId);
+                const health: MainHealth = {
+                  projectId,
+                  sha: targetSha,
+                  state: "red",
+                  check: check.label,
+                  exitCode: onMain.exitCode,
+                  errors: parseCheckErrors(onMain.tail),
+                  at: Date.now(),
+                };
+                recordMainHealth(health);
+                if (deps.mainHealthChanged !== undefined) yield* deps.mainHealthChanged(health, before);
+              }
             }
-            return fails ? `${check.label} fails on main too` : null;
+            if (!fails) return null;
+            return { why: `${check.label} fails on main too`, errors: redAt(projectId, targetSha, check.label)?.errors ?? [] };
           });
         /** Board steward: the card waits while main is red (no round, never sent back). */
-        const holdForMain = (why: string) =>
+        const holdForMain = ({ why, errors }: { readonly why: string; readonly errors: ReadonlyArray<CheckError> }) =>
           Effect.gen(function* () {
-            const reason = mainRedHoldReason(targetSha, why);
+            const reason = mainRedHoldReason(targetSha, why, errors);
             const result = yield* deps.withProject(
               projectId,
               Effect.gen(function* () {
@@ -1231,7 +1402,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
                   return { kind: "skipped", reason: "the card changed during the checks" } as MergeResult;
                 }
                 yield* deps.setMerge(cardId, { state: "waiting", reason });
-                if (deps.held !== undefined) yield* deps.held(cardId, why, targetSha);
+                if (deps.held !== undefined) yield* deps.held(cardId, why, targetSha, errors);
                 return { kind: "waiting", reason } as MergeResult;
               }),
             );
@@ -1267,7 +1438,13 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
           const cwd = check.dir === "" ? path : join(path, check.dir);
           const policy = yield* deps.sandbox(projectId, path);
           if (policy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
-          const outcome = yield* run({ cwd, command: check.command, sandbox: policy, env: { ...checkCacheEnv(path), ...pinEnv } });
+          // AFT-610: the project's vars and secrets first, so the cache and the pin win.
+          const projectEnv = deps.projectEnv === undefined ? NO_RUN_ENV : yield* deps.projectEnv(projectId);
+          // Its output is masked of the secrets before it reaches the card's note or a fix agent.
+          const outcome = maskSecretsDeep(
+            yield* run({ cwd, command: check.command, sandbox: policy, env: { ...projectEnv.env, ...checkCacheEnv(path), ...pinEnv } }),
+            projectEnv.secretValues,
+          );
           if (outcome.kind === "failed") {
             const failure = { label: check.label, exitCode: outcome.exitCode, tail: outcome.tail, timedOut: outcome.timedOut };
             const cls = classifyCheckFailure(failure);
@@ -1748,6 +1925,9 @@ export const makeMergeQueue = (given: MergeQueueDeps, scope: Scope.Scope): Merge
 
   const pass = (projectId: string, retryWaiting: boolean): Effect.Effect<void> =>
     Effect.gen(function* () {
+      // AFT-593: main's health first (a no-op while main stays on a commit already judged), so a
+      // red main is known before any card reaches Merge, paused or not.
+      yield* withWorktree(projectId, checkMainHealth(deps, projectId));
       if (yield* deps.paused(projectId)) return;
       const tried = new Set<string>();
       for (;;) {

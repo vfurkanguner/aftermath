@@ -78,7 +78,9 @@ import { lastTurnOf } from "../db/events.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
 import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.js";
+import { makeCreatorNotices } from "./creator-notice.js";
 import { turnPromptAndInput } from "./turn-prompt.js";
+import { boardRunTurnContext } from "../kanban/board-plugins.js";
 import { suiteSandboxFor } from "../kanban/test-run.js";
 import { suggestionToStore } from "./suggestions.js";
 import * as Cards from "../db/cards.js";
@@ -132,6 +134,9 @@ import { classifyFailure, limitResetFromText } from "../kanban/failure-class.js"
 
 /** The project secret that runs a Claude turn on the project's own key (BYOK, `projectEnvFor`). */
 const PROJECT_BYOK_ENV = "ANTHROPIC_API_KEY";
+/** AFT-610: an env without the BYOK key (a job the agent started never gets it). */
+const withoutByokKey = (env: Readonly<Record<string, string>>): Record<string, string> =>
+  Object.fromEntries(Object.entries(env).filter(([key]) => key !== PROJECT_BYOK_ENV));
 
 /**
  * Settings › Agent account: whether a turn is one the host's credential hold (`turnHold`) is asked
@@ -165,6 +170,12 @@ export const credentialHoldApplies = (turn: {
   projectEnvFor(turn.projectEnv, undefined)[PROJECT_BYOK_ENV] === undefined;
 
 /** After an interrupt, how long the adapter gets to end its stream before it is cut. */
+/** AFT-602: a turn's one-off notes (cut jobs, card notices), joined; null when none. */
+const joinNotes = (...notes: ReadonlyArray<string | null>): string | null => {
+  const some = notes.filter((n): n is string => n !== null && n !== "");
+  return some.length === 0 ? null : some.join("\n\n");
+};
+
 const INTERRUPT_GRACE_MS = 8_000;
 const NO_RESULT_MESSAGE = "The agent stopped without a result.";
 const INTERNAL_FAILURE_MESSAGE = "The turn stopped because of an internal error.";
@@ -474,7 +485,7 @@ export type SpendListener = (spend: { readonly projectId: string; readonly accou
 /** See `ChatServiceShape.setProjectEnv`. Never fails (empty on any error). */
 export type ProjectEnvProvider = (
   projectId: string,
-  opts: { readonly secrets: boolean },
+  opts: { readonly byok: boolean },
 ) => Effect.Effect<Readonly<Record<string, string>>>;
 
 /** See `ChatServiceShape.setProjectMcp`. `servers` never fails (empty on any error). */
@@ -706,15 +717,22 @@ export interface ChatServiceShape {
   /** AFT-571: stops every board job of the thread, silently (its card is done). */
   readonly stopThreadJobs: (threadId: string) => Effect.Effect<void>;
   /**
+   * Internal (AFT-602): a one-line notice about a card (it needs the owner, is held, merged, or its
+   * goal is done) for the chat that created it: posted in that chat, and its agent woken as a
+   * finished `board_run_job` wakes it (a short turn when the chat is idle and not a card's own,
+   * else a note on its next turn). Nothing when the card has no creating chat (left).
+   */
+  readonly creatorNotice: (cardId: string, text: string) => Effect.Effect<void>;
+  /**
    * Internal (MCP servers, Settings per project): the project's enabled Aftermath-managed servers
    * an owner chat's turn gets (`TurnContext.projectMcpServers`, asked on each attempt), and where
    * the CLI's status of its servers goes (Settings shows it). Set once by the server; none before.
    */
   readonly setProjectMcp: (provider: ProjectMcpProvider) => void;
   /**
-   * Internal (project environments, cloud spec UX 2): the project's vars and secrets every turn in
-   * it gets (`TurnContext.projectEnv`, asked on each attempt); a remote non-owner's turn gets the
-   * vars only. Set once by the server; none before.
+   * Internal (project environments, cloud spec UX 2): the project's vars every turn in it gets
+   * (`TurnContext.projectEnv`, asked on each attempt), never its secrets (AFT-610); the BYOK key
+   * too when `byok` (the owner's turns, never a remote non-owner's). Set once by the server.
    */
   readonly setProjectEnv: (provider: ProjectEnvProvider) => void;
   /**
@@ -1518,11 +1536,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // Settings › Agent account: a managed host with Claude sign-in off runs no default-account
             // turn on the CLI's own login (the owner's subscription); it needs the host's API key.
             // Claude turns only: the other agents never sign in with a Claude subscription.
-            // Project environments (cloud spec UX 2): every turn in the project gets its vars; its
-            // secrets too, except a remote non-owner's turn (a grantee never sees the owner's secrets).
+            // Project environments (cloud spec UX 2): every turn in the project gets its vars, never
+            // its secrets (AFT-610: an agent can print its env into the transcript; secrets reach
+            // only the harness's own runs, `EnvironmentsService.runEnv`). The one exception is the
+            // BYOK key, the CLI's own credential (scrubbed from its tools), on the owner's turns only.
             // Read first: a project's own `ANTHROPIC_API_KEY` (BYOK) runs the turn on that key, never
-            // on the owner's subscription, so it is not held (a grantee's turn gets no secrets: held).
-            const projectEnv = projectEnvOf === null ? {} : yield* projectEnvOf(thread.projectId, { secrets: !nonOwnerTurn });
+            // on the owner's subscription, so it is not held (a grantee's turn gets no key: held).
+            const projectEnv = projectEnvOf === null ? {} : yield* projectEnvOf(thread.projectId, { byok: !nonOwnerTurn });
             if (
               agentCredentialHold !== null &&
               credentialHoldApplies({ agent: thread.agent, accountConfigDir: ready.account.configDir, projectEnv })
@@ -1550,7 +1570,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             turnSandboxes.set(threadId, { turnId, policy: ready.sandbox });
             turnJobEnvs.set(threadId, {
               ...childEnvFor({ ...ready.account, configDir: null }, undefined, childEnvOptionsFor(agentEnvAllow)),
-              ...projectEnvFor(projectEnv, undefined),
+              // AFT-610: a job runs the agent's command, so it gets what the agent may read: the
+              // vars, never the BYOK key (the CLI's own credential, scrubbed from its tools too).
+              ...withoutByokKey(projectEnvFor(projectEnv, undefined)),
               ...E2E_TELEMETRY_ENV,
             });
             const turnTools = turnToolsFor({
@@ -1575,7 +1597,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               unprompted: turn.unprompted,
               input,
               providers: turnPromptProviders,
-              jobs,
+              // AFT-602: card notices that came while this chat was busy ride with the jobs note, told once.
+              jobs: { turnNote: (id) => Effect.map(jobs.turnNote(id), (note) => joinNotes(note, creatorNotices.takeNote(id))) },
               log,
             });
             const { timeLimitMs, ...turnPrompt } = prepared.prompt;
@@ -1588,6 +1611,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // (its owner pays for them). An account added in Settings › Accounts keeps its own login.
             const agentCredentialEnv =
               agentCredentialEnvOf === null || ready.account.configDir !== null ? {} : yield* agentCredentialEnvOf;
+            // AFT-612: a card's run loads the project's setup and the plugins it allowed, never the
+            // rest of the owner's user config (read on the turn's account, afresh each attempt).
+            const boardRun = yield* boardRunTurnContext(cardThread, thread.projectId, ready.account.configDir).pipe(withDb);
             const ctx: TurnContext = {
               threadId,
               turnId,
@@ -1632,6 +1658,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...(holdsForBackground(turn.origin) ? { holdForBackground: true } : {}),
               // C1 §8: a card turn that fails or is cut takes its whole process tree with it.
               ...(cardTurn ? { cardTurn: true } : {}),
+              ...boardRun,
               // AFT-530: a suggested next message, for a chat the owner types in (never a board run's).
               // Never on a remote non-owner's turn: what the agent suggests is for the owner (review finding).
               ...(!cardTurn && !nonOwnerTurn && turn.origin !== "board" && settings.get().chat.suggestNext ? { suggestNext: true } : {}),
@@ -2103,6 +2130,26 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         yield* sendMessage(threadId, `${JOB_REPORT_PREFIX}\n\n${text}`, [], "owner");
         yield* log(`thread ${threadId} job report turn started`);
       }).pipe(Effect.catchCause(() => log(`thread ${threadId} job report turn not started`)));
+    // AFT-602: a card's notice for the chat that created it.
+    const creatorNotices = makeCreatorNotices({
+      creatorOf: (cardId) =>
+        Effect.gen(function* () {
+          const card = yield* Cards.get(cardId).pipe(withDb);
+          const threadId = Option.isSome(card) ? card.value.createdByThreadId : null;
+          if (threadId === null) return null;
+          return Option.isSome(yield* Threads.get(threadId).pipe(withDb)) ? threadId : null;
+        }),
+      post: (threadId, line) =>
+        Effect.gen(function* () {
+          const last = yield* lastTurnOf(threadId).pipe(withDb);
+          yield* hub.append(threadId, last?.turnId ?? randomUUID(), { type: "notice", text: line });
+        }),
+      idle: (threadId) => !turns.has(threadId) && !held.has(threadId) && !moveHeld.has(threadId) && hub.status(threadId) === "idle",
+      isCardThread: (threadId) => Threads.isCardThread(threadId).pipe(withDb),
+      wake: (threadId, message) => sendMessage(threadId, message, [], "owner"),
+      log,
+    });
+    const creatorNotice = creatorNotices.notice;
     const stopSubagent = background.stopSubagent;
 
     /** Ends a hold (a delete or an account move): work the agent started meanwhile may run now. */
@@ -2664,6 +2711,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       boardJobs,
       stopBackgroundJob: (threadId, jobId) => boardJobs.stop(threadId, jobId),
       stopThreadJobs: (threadId) => boardJobs.stopThread(threadId).pipe(Effect.asVoid),
+      creatorNotice,
       setJobCutNotice: (notice) => {
         jobCutNotice = notice;
       },
