@@ -932,6 +932,8 @@ test("test-run-sandbox-doctor-names-no-browser", async () => {
 const SUITE_ENV_ALLOWED = new Set([
   "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME",
   "E2E_TELEMETRY_DISABLED", "PLAYWRIGHT_BROWSERS_PATH", "APP_URL",
+  // AFT-599: the board's own id for this run (never the server's env), for per-run test state.
+  "AFTERMATH_RUN_ID",
   // Set by the processes themselves, never taken from the server: /bin/sh's own, the package
   // manager's `.bin` shim (NODE_PATH), and macOS's CoreFoundation text encoding.
   "PWD", "SHLVL", "_", "OLDPWD", "NODE_PATH", "__CF_USER_TEXT_ENCODING",

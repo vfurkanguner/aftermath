@@ -21,6 +21,7 @@ import {
   BOARD_TEST_TURN_KEY_PREFIX,
   BOARD_REQUIRE_E2E_KEY_PREFIX,
   BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX,
+  BOARD_UNIT_TESTS_STAND_IN_KEY_PREFIX,
   E2E_CONFIG_FILE_NAMES,
   type E2eScript,
   E2E_TELEMETRY_ENV,
@@ -221,19 +222,71 @@ export const discoverE2eScripts = async (root: string): Promise<E2eScript[]> => 
 };
 
 /**
- * AFT-563: whether a card's approve skips Test (e2e), and why. A light card always does (risk
- * policy). A normal card does when its project has no e2e at all (`hasE2e`: a config file or an
- * E2E command) and the owner did not require e2e. A strict card never does: its Test asks for
- * the set-up (`SET_UP_E2E_COPY`).
+ * AFT-599: the package.json e2e script a project without an E2E command or config file runs as
+ * its suite: the first one in the e2e project folder setting's package when it is set, else the
+ * first one found (root first, as `discoverE2eScripts` lists them). None when the owner answered
+ * the banner's "Use `…` as this project's e2e?" with "Not now" (`scriptAsked` with no command):
+ * that answer is the owner's, and the script is then only offered again in the Tests settings.
  */
-export type TestSkip = "light" | "no-e2e" | null;
+export const suiteScriptOf = (
+  settings: Pick<TestSettingValues, "e2eCommand" | "projectFolder" | "scriptAsked">,
+  scripts: ReadonlyArray<E2eScript>,
+): E2eScript | null => {
+  if (settings.e2eCommand !== "" || settings.scriptAsked) return null;
+  const folder = safeProjectFolder(settings.projectFolder);
+  if (folder !== null && folder !== "") {
+    const inFolder = scripts.find((s) => normalize(s.folder) === folder);
+    if (inFolder !== undefined) return inFolder;
+  }
+  return scripts[0] ?? null;
+};
+
+/** What a suite in a worktree runs: its folder, the e2e config there (or null) and the command line. */
+export interface SuiteResolution {
+  readonly dir: string;
+  readonly configFile: string | null;
+  readonly command: string;
+  /** AFT-599: the package.json script the command came from (no E2E command, no config file). */
+  readonly script: E2eScript | null;
+}
+
+/**
+ * AFT-599: the suite of the project checked out at `worktree`: the owner's E2E command in the e2e
+ * project folder, else the folder's e2e config with `e2e run`, else the project's package.json e2e
+ * script (`suiteScriptOf`) in that script's own folder. Null: no e2e at all (`SET_UP_E2E_COPY`).
+ * The caller has checked the folder setting (`safeProjectFolder`) and checks that the returned
+ * `dir` stays inside the worktree.
+ */
+export const resolveSuite = (settings: TestSettingValues, worktree: string, folder: string) =>
+  Effect.gen(function* () {
+    const dir = folder === "" ? worktree : join(worktree, folder);
+    const configFile = yield* detectConfig(dir);
+    if (settings.e2eCommand !== "") return { dir, configFile, command: settings.e2eCommand, script: null } satisfies SuiteResolution;
+    if (configFile !== null) return { dir, configFile, command: yield* defaultSuiteCommand(dir), script: null } satisfies SuiteResolution;
+    const script = suiteScriptOf(settings, yield* Effect.promise(() => discoverE2eScripts(worktree).catch(() => [])));
+    if (script === null) return null;
+    const scriptDir = script.folder === "" ? worktree : join(worktree, script.folder);
+    return { dir: scriptDir, configFile: yield* detectConfig(scriptDir), command: script.command, script } satisfies SuiteResolution;
+  });
+
+/**
+ * AFT-563: whether a card's approve skips Test (e2e), and why. A light card always does (risk
+ * policy). A normal card does when its project has no e2e at all (`hasE2e`: a config file, an
+ * E2E command or a package.json e2e script) and the owner did not require e2e. A strict card
+ * does only when the owner let unit tests stand in for e2e in this project (AFT-599, an API-only
+ * project: its merge checks still run); otherwise its Test asks for the set-up (`SET_UP_E2E_COPY`).
+ */
+export type TestSkip = "light" | "no-e2e" | "unit-tests" | null;
 export const testSkipOf = (p: {
   readonly level: "light" | "normal" | "strict";
   readonly hasE2e: boolean;
   readonly requireE2e: boolean;
+  readonly unitTestsStandIn?: boolean;
 }): TestSkip => {
   if (p.level === "light") return "light";
-  if (p.level === "normal" && !p.hasE2e && !p.requireE2e) return "no-e2e";
+  if (p.hasE2e) return null;
+  if (p.unitTestsStandIn === true) return "unit-tests";
+  if (p.level === "normal" && !p.requireE2e) return "no-e2e";
   return null;
 };
 
@@ -330,6 +383,8 @@ export interface TestSettingValues {
   readonly requireE2e: boolean;
   /** AFT-563 `BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX`: the discovered-script question was answered. */
   readonly scriptAsked: boolean;
+  /** AFT-599 `BOARD_UNIT_TESTS_STAND_IN_KEY_PREFIX`: with no e2e, unit tests (merge checks) stand in, strict cards included. */
+  readonly unitTestsStandIn: boolean;
   /** AFT-564: the command run in a card's new worktree before its agent starts (empty: none). */
   readonly worktreeSetup: string;
 }
@@ -434,6 +489,7 @@ export const readTestSettings = (projectId: string) =>
       testTurn: parseTestTurn(yield* text(BOARD_TEST_TURN_KEY_PREFIX)),
       requireE2e: parseSuiteUnsandboxed(yield* text(BOARD_REQUIRE_E2E_KEY_PREFIX)),
       scriptAsked: parseSuiteUnsandboxed(yield* text(BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX)),
+      unitTestsStandIn: parseSuiteUnsandboxed(yield* text(BOARD_UNIT_TESTS_STAND_IN_KEY_PREFIX)),
       worktreeSetup: yield* text(BOARD_WORKTREE_SETUP_KEY_PREFIX),
     } satisfies TestSettingValues;
   });
@@ -474,12 +530,19 @@ export const e2ePresence = (projectId: string, worktree: string, baseSha?: strin
     const inWorktree = () => detectConfig(folder === "" || folder === null ? worktree : join(worktree, folder));
     const atBase = () =>
       baseSha === undefined || folder === null ? Effect.succeed(false) : Effect.promise(() => configAtCommit(worktree, baseSha, folder));
+    // AFT-599: a package.json e2e script counts too (Test runs it: `resolveSuite`).
+    const hasScript = () =>
+      Effect.map(
+        Effect.promise(() => discoverE2eScripts(worktree).catch(() => [])),
+        (scripts) => suiteScriptOf(settings, scripts) !== null,
+      );
     const hasE2e =
       settings.e2eCommand !== "" ||
       folder === null ||
       (yield* inWorktree()) !== null ||
-      (yield* atBase()) !== false;
-    return { hasE2e, requireE2e: settings.requireE2e };
+      (yield* atBase()) !== false ||
+      (yield* hasScript());
+    return { hasE2e, requireE2e: settings.requireE2e, unitTestsStandIn: settings.unitTestsStandIn };
   });
 
 /**

@@ -1,9 +1,13 @@
 import {
   type BoardCard,
+  CREATE_SET_UP_E2E_CARD_COPY,
+  LET_UNIT_TESTS_STAND_IN_COPY,
   type QuarantinedTest,
   type SandboxSkips,
   sandboxSkipsCopy,
+  SET_UP_E2E_CARD_TITLE,
   SET_UP_E2E_COPY,
+  setUpE2eCardBrief,
   setUpE2eMissingCopy,
   TESTS_FAILED_COPY,
   TESTS_PASSED_COPY,
@@ -15,7 +19,8 @@ import { memo, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { StatusBadge } from "@/components/ui/status";
-import { openCardThread, openTestReport, setUpE2e } from "@/data/board";
+import { createCard, moveCard, openCardThread, openTestReport, setUpE2e } from "@/data/board";
+import { ownerOnlyCopy } from "@/data/owner-only-errors";
 import { call } from "@/data/connection";
 import { remoteHost } from "@/remote/remote-config";
 import { pathLinesIn } from "@/side/editor/editor-view";
@@ -49,6 +54,8 @@ const COPY = {
   showAll: "Show all",
   showLess: "Show less",
   setUpBusy: "Asking the agent…",
+  setUpOr: "Or, without e2e in this card:",
+  standInSaveFailed: "Could not save the setting.",
   preExisting: "Pre-existing on main",
   preExistingHint: "These fail at main's head too: they do not count against this change.",
   otherFailures: "Other failures",
@@ -66,6 +73,34 @@ const COPY = {
 
 const passedText = (total: number) => ` / ${total} passed`;
 const moreTestsText = (n: number) => `And ${n} more ${n === 1 ? "test" : "tests"} in the report.`;
+
+/** AFT-599: the line under the actions once "Create a Set up e2e card" made one. */
+export const setUpCardCreatedCopy = (key: string): string => `Created ${key} in To do. Run this card's tests again once it is merged.`;
+
+/**
+ * AFT-599: "Create a Set up e2e card": a To do card whose brief names the blocked card and the
+ * per-run database guidance. Null, or why it failed.
+ */
+export const createSetUpE2eCard = async (card: Pick<BoardCard, "projectId" | "key" | "title">): Promise<
+  { readonly ok: true; readonly key: string } | { readonly ok: false; readonly error: string }
+> => {
+  const r = await createCard(card.projectId, "todo", SET_UP_E2E_CARD_TITLE, undefined, {
+    description: setUpE2eCardBrief(card.key ?? `"${card.title}"`),
+  });
+  return r.ok ? { ok: true, key: r.card.key ?? r.card.title } : { ok: false, error: r.error };
+};
+
+/**
+ * AFT-599: "Let unit tests stand in": the project's unit tests (its merge checks) stand in for e2e
+ * from now on, strict cards included, and this card goes on to Merge. Null, or why the setting was
+ * refused (a failed move shows its own toast).
+ */
+export const letUnitTestsStandIn = async (card: Pick<BoardCard, "id" | "projectId">): Promise<string | null> => {
+  const r = await call((c) => c.SetTestSettings({ projectId: card.projectId, unitTestsStandIn: true }));
+  if (!r.ok) return ownerOnlyCopy(r.error) ?? COPY.standInSaveFailed;
+  await moveCard(card.id, "merge", 0);
+  return null;
+};
 
 /** A flaky test's first failure, in one line (the whole message is in the report). */
 const firstLine = (message: string): string => message.split("\n").find((l) => l.trim() !== "")?.trim() ?? message;
@@ -280,6 +315,8 @@ export function CardTests({
   onError: (message: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  /** AFT-599: the key of the Set up e2e card this drawer made (one per drawer). */
+  const [setUpCard, setSetUpCard] = useState<string | null>(null);
   const errored = card.badge === "test-error";
   const setUp = errored && lastError === SET_UP_E2E_COPY;
   const missing = useSetUpMissing(card.projectId, setUp);
@@ -338,6 +375,45 @@ export function CardTests({
                 {busy ? COPY.setUpBusy : SET_UP_E2E_COPY}
               </Button>
             </span>
+          ) : null}
+          {setUp ? (
+            <div data-testid="drawer-set-up-alternatives" className="flex flex-col gap-2">
+              <p className="text-ui-sm text-text-muted">{COPY.setUpOr}</p>
+              <span className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="drawer-create-set-up-card"
+                  disabled={busy || setUpCard !== null}
+                  onClick={() =>
+                    void act(async () => {
+                      const r = await createSetUpE2eCard(card);
+                      if (!r.ok) return r.error;
+                      setSetUpCard(r.key);
+                      return null;
+                    })
+                  }
+                >
+                  {CREATE_SET_UP_E2E_CARD_COPY}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="drawer-unit-tests-stand-in"
+                  disabled={busy}
+                  onClick={() => void act(() => letUnitTestsStandIn(card))}
+                >
+                  {LET_UNIT_TESTS_STAND_IN_COPY}
+                </Button>
+              </span>
+              {setUpCard === null ? null : (
+                <p data-testid="drawer-set-up-card-created" className="text-ui-sm text-text">
+                  {setUpCardCreatedCopy(setUpCard)}
+                </p>
+              )}
+            </div>
           ) : null}
         </div>
       ) : null}

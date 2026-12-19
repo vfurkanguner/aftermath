@@ -37,6 +37,8 @@ import {
   QUARANTINE_RELEASE_AFTER_MAX,
   QUARANTINE_RELEASE_AFTER_MIN,
   REQUIRE_E2E_COPY,
+  UNIT_TESTS_STAND_IN_COPY,
+  UNIT_TESTS_STAND_IN_HINT_COPY,
   REVIEW_AGENT_COPY,
   REVIEW_AGENT_MODE_COPY,
   REVIEW_AGENT_MODES,
@@ -435,6 +437,9 @@ const TEST_COPY = {
   found: "Found",
   missing: "No e2e config found.",
   e2eCommandSet: "No e2e config found; this command runs the suite.",
+  /** AFT-599: no command and no config, so Test runs the project's package.json e2e script (the placeholder). */
+  scriptInUse: (folder: string) =>
+    `No e2e config found; Test runs this package.json e2e script${folder === "" ? "" : ` in ${folder}`} unless you set a command.`,
   loadFailed: "Could not load the test settings.",
 } as const;
 
@@ -450,6 +455,7 @@ type TestPatch = {
   readonly suiteUnsandboxed?: boolean;
   readonly testTurn?: TestTurnMode;
   readonly requireE2e?: boolean;
+  readonly unitTestsStandIn?: boolean;
   readonly worktreeSetup?: string;
 };
 
@@ -530,7 +536,13 @@ function TestsGroup({ projectId }: { projectId: string }) {
   const detected =
     settings === null ? undefined : (
       <span data-testid="test-settings-detected">
-        {settings.detected !== null ? `${TEST_COPY.found} ${settings.detected}` : settings.e2eCommand !== "" ? TEST_COPY.e2eCommandSet : TEST_COPY.missing}
+        {settings.detected !== null
+          ? `${TEST_COPY.found} ${settings.detected}`
+          : settings.e2eCommand !== ""
+            ? TEST_COPY.e2eCommandSet
+            : settings.suiteScript !== undefined
+              ? TEST_COPY.scriptInUse(settings.suiteScript.folder)
+              : TEST_COPY.missing}
       </span>
     );
 
@@ -602,6 +614,15 @@ function TestsGroup({ projectId }: { projectId: string }) {
           checked={settings?.requireE2e ?? false}
           disabled={off}
           onChange={(requireE2e) => saveOrShow({ requireE2e })}
+        />
+      </Row>
+      <Row label={UNIT_TESTS_STAND_IN_COPY} hint={UNIT_TESTS_STAND_IN_HINT_COPY} labelId="test-settings-unit-tests-stand-in-label">
+        <CheckSwitch
+          data-testid="test-settings-unit-tests-stand-in"
+          aria-labelledby="test-settings-unit-tests-stand-in-label"
+          checked={settings?.unitTestsStandIn ?? false}
+          disabled={off}
+          onChange={(unitTestsStandIn) => saveOrShow({ unitTestsStandIn })}
         />
       </Row>
       <Row label={SUITE_UNSANDBOXED_COPY} hint={TEST_COPY.unsandboxedHint} labelId="test-settings-unsandboxed-label">

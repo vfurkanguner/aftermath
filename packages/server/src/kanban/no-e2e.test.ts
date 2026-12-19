@@ -120,7 +120,7 @@ test("a no-e2e project's normal card goes Review → Merge with the note; a stri
     Effect.gen(function* () {
       const project = yield* Projects.insertOrGet({ name: "p", path: proj });
       const presence = yield* e2ePresence(project.id, worktree);
-      expect(presence).toEqual({ hasE2e: false, requireE2e: false });
+      expect(presence).toEqual({ hasE2e: false, requireE2e: false, unitTestsStandIn: false });
 
       // Normal card: skips Test, lands in Merge, says why.
       yield* card("normal", project.id);
@@ -139,7 +139,7 @@ test("a no-e2e project's normal card goes Review → Merge with the note; a stri
       // The owner requires e2e: normal cards go to Test (and ask) again.
       yield* Settings.set(projectKey(BOARD_REQUIRE_E2E_KEY_PREFIX, project.id), "1");
       const required = yield* e2ePresence(project.id, worktree);
-      expect(required).toEqual({ hasE2e: false, requireE2e: true });
+      expect(required).toEqual({ hasE2e: false, requireE2e: true, unitTestsStandIn: false });
       expect(testSkipOf({ level: "normal", ...required })).toBeNull();
       yield* Settings.set(projectKey(BOARD_REQUIRE_E2E_KEY_PREFIX, project.id), "");
 
@@ -187,7 +187,7 @@ test("a card that deletes its project's e2e config at the base does not skip Tes
       expect((yield* e2ePresence(project.id, wt)).hasE2e).toBe(false);
       // …but its base had one: the project has e2e, the normal card goes to Test.
       const presence = yield* e2ePresence(project.id, wt, baseSha);
-      expect(presence).toEqual({ hasE2e: true, requireE2e: false });
+      expect(presence).toEqual({ hasE2e: true, requireE2e: false, unitTestsStandIn: false });
       expect(testSkipOf({ level: "normal", ...presence })).toBeNull();
       // A base git cannot read counts as set up (fail closed).
       expect((yield* e2ePresence(project.id, wt, "0".repeat(40))).hasE2e).toBe(true);

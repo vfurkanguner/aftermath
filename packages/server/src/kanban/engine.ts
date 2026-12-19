@@ -82,6 +82,7 @@ import {
   MAX_RUNNING_MIN,
   SET_UP_E2E_COPY,
   NO_E2E_TEST_SKIPPED_LINE,
+  UNIT_TESTS_STAND_IN_LINE,
   START_UNDO_MS,
   TESTS_FAILED_COPY,
   TEST_TURN_STAYS_COPY,
@@ -220,11 +221,10 @@ import {
 import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
 import { loginPathReady } from "../login-path.js";
 import {
-  defaultSuiteCommand,
-  detectConfig,
   doctorCommand,
   e2eMcpServer,
   e2ePresence,
+  resolveSuite,
   projectKey,
   readTestSettings,
   safeProjectFolder,
@@ -763,9 +763,11 @@ export interface LiveReview {
   lightDone: boolean;
   /**
    * AFT-563: set with `lightDone` when the card is normal-risk and its project has no e2e (and the
-   * owner did not require it): the approve skips Test with `NO_E2E_TEST_SKIPPED_LINE`.
+   * owner did not require it): the approve skips Test with `NO_E2E_TEST_SKIPPED_LINE`. AFT-599:
+   * also a strict (or normal) card when the owner let unit tests stand in for e2e
+   * (`UNIT_TESTS_STAND_IN_LINE`). The level the skip was decided at and its line; null: none.
    */
-  noE2e: boolean;
+  noE2e: { readonly level: "normal" | "strict"; readonly line: string } | null;
   /**
    * Harness 2026-12-14: the reviewer's approve found no change because the work is already on
    * main (`alreadyOnMainOutcome`, never `no`): the run's end closes the card (or tells the owner).
@@ -3508,19 +3510,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // Review M5: the e2e project may sit in a folder of the worktree (a monorepo package).
         const folder = safeProjectFolder(settings.projectFolder);
         if (folder === null) return yield* Effect.fail(E2E_FOLDER_OUTSIDE_COPY);
-        const dir = folder === "" ? worktree : join(worktree, folder);
-        // Review N4: a folder the agent made a symlink must not move the suite out of the worktree.
-        if (!(yield* Effect.promise(() => staysInside(worktree, dir)))) return yield* Effect.fail(E2E_FOLDER_OUTSIDE_COPY);
-        const configFile = yield* detectConfig(dir);
+        // AFT-599: the E2E command, else the config's `e2e run`, else the package.json e2e script.
+        const suite = yield* resolveSuite(settings, worktree, folder);
         // The drawer says what is missing (`setUpE2eMissingCopy`); the error itself stays the
         // set-up copy, which is what offers "Set up e2e for this project".
-        if (configFile === null && settings.e2eCommand === "") return yield* Effect.fail(SET_UP_E2E_COPY);
+        if (suite === null) return yield* Effect.fail(SET_UP_E2E_COPY);
+        const { dir, configFile } = suite;
+        // Review N4: a folder the agent made a symlink must not move the suite out of the worktree.
+        if (!(yield* Effect.promise(() => staysInside(worktree, dir)))) return yield* Effect.fail(E2E_FOLDER_OUTSIDE_COPY);
         // The children get the owner's login PATH (pnpm, node), as every other child does.
         yield* Effect.promise(loginPathReady);
         return {
           worktree: dir,
           mcp: yield* e2eMcpServer(dir, configFile, worktree),
-          command: settings.e2eCommand !== "" ? settings.e2eCommand : yield* defaultSuiteCommand(dir),
+          command: suite.command,
           app:
             settings.appStartCommand !== "" && settings.appUrl !== ""
               ? { command: settings.appStartCommand, url: settings.appUrl }
@@ -3629,8 +3632,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const level = effectiveRisk(cardRiskOfRow(row));
         // AFT-563: a normal card of a project with no e2e skips Test too (its worktree is read: a
         // config file the card's own change adds counts).
-        const presence = level === "normal" ? yield* e2ePresence(row.projectId, review.worktreePath, review.baseSha).pipe(withDb) : null;
-        const skip = testSkipOf({ level, hasE2e: presence?.hasE2e ?? true, requireE2e: presence?.requireE2e ?? false });
+        // AFT-599: a strict card too, when the owner let unit tests stand in for e2e.
+        const presence = level !== "light" ? yield* e2ePresence(row.projectId, review.worktreePath, review.baseSha).pipe(withDb) : null;
+        const skip = testSkipOf({
+          level,
+          hasE2e: presence?.hasE2e ?? true,
+          requireE2e: presence?.requireE2e ?? false,
+          unitTestsStandIn: presence?.unitTestsStandIn ?? false,
+        });
         if (skip === null) return;
         const orNull = <A, E>(e: Effect.Effect<A, E>) =>
           e.pipe(
@@ -3649,7 +3658,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         review.approval = next;
         review.reviewed = after;
         review.lightDone = true;
-        review.noE2e = skip === "no-e2e";
+        review.noE2e =
+          level === "light" || skip === "light"
+            ? null
+            : { level, line: skip === "unit-tests" ? UNIT_TESTS_STAND_IN_LINE : NO_E2E_TEST_SKIPPED_LINE };
       }).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card ${cardId} light commit failed`),
@@ -5243,7 +5255,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 reviewed: null,
                 risk: reviewRisk,
                 lightDone: false,
-                noE2e: false,
+                noE2e: null,
                 alreadyOnMain: null,
               };
               reviewThreads.set(thread.id, run.id);
@@ -7635,15 +7647,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const settings = yield* readTestSettings(p.projectId).pipe(withDb);
         const folder = safeProjectFolder(settings.projectFolder);
         if (folder === null) return error(E2E_FOLDER_OUTSIDE_COPY);
-        const dir = folder === "" ? p.dir : join(p.dir, folder);
+        const suite = yield* resolveSuite(settings, p.dir, folder);
+        if (suite === null) return error(SET_UP_E2E_COPY);
+        const { dir } = suite;
         if (!(yield* Effect.promise(() => staysInside(p.dir, dir)))) return error(E2E_FOLDER_OUTSIDE_COPY);
-        const configFile = yield* detectConfig(dir);
-        if (configFile === null && settings.e2eCommand === "") return error(SET_UP_E2E_COPY);
         // No agent turn, so no turn's sandbox to run the suite under: only a suite the owner let
         // run outside the sandbox runs (main's code, already reviewed and merged).
         if (!settings.suiteUnsandboxed) return error(MAIN_SUITE_SANDBOXED_COPY);
         yield* Effect.promise(loginPathReady);
-        const command = settings.e2eCommand !== "" ? settings.e2eCommand : yield* defaultSuiteCommand(dir);
+        const command = suite.command;
         const app =
           settings.appStartCommand !== "" && settings.appUrl !== "" ? { command: settings.appStartCommand, url: settings.appUrl } : null;
         const baseMs = opts.suiteTimeoutMs ?? settings.timeoutMin * MS_PER_MINUTE;
@@ -7885,16 +7897,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // The Test stage's own folder, config and command: the suite selects the same tests.
           const folder = safeProjectFolder(settings.projectFolder);
           if (folder === null) return { refused: E2E_FOLDER_OUTSIDE_COPY };
-          const dir = folder === "" ? w.path : join(w.path, folder);
+          const suite = yield* resolveSuite(settings, w.path, folder);
+          if (suite === null) return { refused: SET_UP_E2E_COPY };
+          const { dir } = suite;
           if (!(yield* Effect.promise(() => staysInside(w.path, dir)))) return { refused: E2E_FOLDER_OUTSIDE_COPY };
-          const configFile = yield* detectConfig(dir);
-          if (configFile === null && settings.e2eCommand === "") return { refused: SET_UP_E2E_COPY };
           // The card's code runs outside the sandbox only when its change passes the diff gates.
           const gates = yield* cardGates(run.cardId, w);
           const gateRefusal = precheckGateRefusal("unread" in gates ? gates : gateOutcome(gates));
           if (gateRefusal !== null) return { refused: gateRefusal };
           yield* Effect.promise(loginPathReady);
-          const command = settings.e2eCommand !== "" ? settings.e2eCommand : yield* defaultSuiteCommand(dir);
+          const command = suite.command;
           const app =
             settings.appStartCommand !== "" && settings.appUrl !== "" ? { command: settings.appStartCommand, url: settings.appUrl } : null;
           const id = `${PRECHECK_ID_PREFIX}${randomUUID()}`;
@@ -8540,10 +8552,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }
           if (decision.kind === "approve") {
             if (run.review?.lightDone !== true || proofFromTest) return approveStep;
-            if (light && !run.review.noE2e) return lightDoneStep;
-            // AFT-563: a normal card of a project with no e2e (read at the turn's end), still normal now.
-            const normal = Option.isSome(current) && effectiveRisk(cardRiskOfRow(current.value)) === "normal";
-            return run.review.noE2e && normal ? noE2eStep : approveStep;
+            const noE2e = run.review.noE2e;
+            if (light && noE2e === null) return lightDoneStep;
+            // AFT-563: a normal card of a project with no e2e (read at the turn's end), still at that
+            // level now. AFT-599: or a strict one whose unit tests stand in for e2e.
+            const levelNow = Option.isSome(current) ? effectiveRisk(cardRiskOfRow(current.value)) : null;
+            return noE2e !== null && levelNow === noE2e.level ? ({ kind: "light-done", line: noE2e.line } satisfies PipelineStep) : approveStep;
           }
           const next = nextRound(current.value.autoRounds, autoRounds);
           if (next.kind === "fix") {
@@ -8608,7 +8622,6 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       });
     const approveStep: PipelineStep = { kind: "test" };
     const lightDoneStep: PipelineStep = { kind: "light-done" };
-    const noE2eStep: PipelineStep = { kind: "light-done", line: NO_E2E_TEST_SKIPPED_LINE };
 
     /**
      * A run's end steps; a review's end returns the pipeline step it decided (null for every
