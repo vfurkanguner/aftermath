@@ -9,6 +9,9 @@
 // - a job killed from outside is stored as `failed`, or the chat says nothing / does not wake;
 // - a job the app's quit ended stays `running` (a silent empty log) after the app comes back.
 //
+// The chat's notice is asserted on its own element (`turn-notice`): the woken turn's message quotes
+// the same line.
+//
 // Each test runs the built app on a fresh data dir; no paid model: the scripted agent's fixtures
 // (e2e/fixtures/agent/aft-602) are picked by the prompt's first word.
 import { dirname, join, resolve } from "node:path";
@@ -94,7 +97,7 @@ test("aft-602-creating-chat-hears-its-card-needs-the-owner-once", async () => {
   // The card the chat made runs and stops for the owner's decision: its creating chat is told, in one line naming the card and the question…
   const line = new RegExp(`^\\[Aftermath board\\] Card (\\S+ )?“${CARD_TITLE}” needs the owner: ${QUESTION.replace(/[?.*+()[\]]/g, "\\$&")}\\.$`);
   await expect.poll(() => notices(e, chat.id).filter((n) => line.test(n)).length, { timeout: RUN_MS }).toBe(1);
-  await expect(panel.locator('[role="log"]').getByText(line)).toBeVisible({ timeout: UI_MS });
+  await expect(panel.locator('[role="log"]').getByTestId("turn-notice").filter({ hasText: line })).toBeVisible({ timeout: UI_MS });
   // …and its agent is woken with it (a short turn, as a finished board job's report).
   await expect.poll(() => sent(e, chat.id).filter((m) => m.startsWith(CREATOR_WAKE)).length, { timeout: TURN_MS }).toBe(1);
   expect(sent(e, chat.id).find((m) => m.startsWith(CREATOR_WAKE))).toContain(QUESTION);
@@ -117,8 +120,8 @@ test("aft-602-a-board-job-killed-from-outside-is-reported-died", async () => {
   await expect.poll(() => boardJobOf(e, threadId)?.state, { timeout: TURN_MS }).toBe("died");
   expect(boardJobOf(e, threadId)?.reason).toContain("SIGKILL");
   const log = panel.locator('[role="log"]');
-  await expect(log.getByText(/Background job 'sleep 120' died after \d+s: it was killed \(SIGKILL/)).toBeVisible({ timeout: UI_MS });
-  await expect(log.getByText(/Its log is empty\./)).toBeVisible({ timeout: UI_MS });
+  await expect(log.getByTestId("turn-notice").filter({ hasText: /Background job 'sleep 120' died after \d+s: it was killed \(SIGKILL/ })).toBeVisible({ timeout: UI_MS });
+  await expect(log.getByTestId("turn-notice").filter({ hasText: /Its log is empty\./ })).toBeVisible({ timeout: UI_MS });
   await expect(panel.getByTestId("background-job")).toHaveCount(0, { timeout: UI_MS });
   // The chat is woken with the result, never left silent.
   await expect.poll(() => sent(e, threadId).filter((m) => m.startsWith(JOB_WAKE)).length, { timeout: TURN_MS }).toBe(1);
@@ -141,7 +144,7 @@ test("aft-602-a-board-job-the-app-quit-ended-is-reported-died-after-restart", as
 
   const panel = await openThreadById(e.page, threadId);
   const line = /Background job 'sleep 120' died: (the app quit or restarted while it ran|it was still running when the app started again)/;
-  await expect(panel.locator('[role="log"]').getByText(line)).toBeVisible({ timeout: UI_MS });
+  await expect(panel.locator('[role="log"]').getByTestId("turn-notice").filter({ hasText: line })).toBeVisible({ timeout: UI_MS });
   expect(notices(e, threadId).filter((n) => line.test(n))).toHaveLength(1);
   await expect(panel.getByTestId("background-job")).toHaveCount(0, { timeout: UI_MS });
   await screenshot(e.page, "aft-602-a-board-job-the-app-quit-ended-is-reported-died-after-restart", "died-after-restart");
