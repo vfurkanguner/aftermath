@@ -22,10 +22,11 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writ
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { boardSnapshot, card, column, drawerTab, git, rpcCard } from "./helpers/board";
+import { boardSnapshot, card, column, drawerTab, git, rpcCard, rpcMove } from "./helpers/board";
 import { closeP13, disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, UI_MS } from "./helpers/phase13";
 import { rawRpc } from "./helpers/observe";
-import { worktreePathFor } from "./helpers/worktree-chat";
+import { PIPELINE_FIXTURES_DIR, PIPELINE_TURN_MS, pipelineDetail, waitRuns } from "./helpers/pipeline";
+import { worktreePathFor, worktreeRows } from "./helpers/worktree-chat";
 
 const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
@@ -319,4 +320,46 @@ test("red-main-hold-says-the-environment-not-code-when-a-local-service-refuses",
   });
   await screenshot(e.page, "red-main-hold-says-the-environment-not-code-when-a-local-service-refuses", "held");
   evidence("red-main-hold-says-the-environment-not-code-when-a-local-service-refuses", { state: "waiting", reason: held.reason });
+});
+
+// Review (AFT-594): aftermath.merge.json decides which packages' tests the merge check never runs, so
+// a card that changes it could switch tests off for every later card. It is a rule file now, like
+// .aftermath-risk.json: the card stops in Review with `rule-file`, naming it, and the owner's own
+// move to Done waits for the go-ahead. (Pipeline off, the pipeline fixtures: `pipe-approve` writes
+// card.txt; the card then commits the file in its worktree, as an agent would.)
+test("a-card-that-changes-aftermath-merge-json-stops-for-the-owner", async () => {
+  test.setTimeout(PIPELINE_TURN_MS * 8);
+  const title = "pipe-approve merge environment";
+  const e = await setupP13(tr, { AFTERMATH_TEST_SCRIPTED_AGENT: PIPELINE_FIXTURES_DIR });
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:completed"], PIPELINE_TURN_MS * 4);
+  await expect
+    .poll(async () => {
+      const d = await pipelineDetail(e, c.id);
+      return [d.card.column, d.card.badge];
+    }, { timeout: UI_MS, ...POLL })
+    .toEqual(["review", null]);
+
+  // The card switches a package's tests off.
+  const tree = worktreeRows(e.dataDir).find((r) => r.cardId === c.id && r.state === "active")?.path;
+  if (tree === undefined) throw new Error("no active worktree for the card");
+  writeFileSync(join(tree, "aftermath.merge.json"), `${JSON.stringify({ packages: { "packages/server": { skip: "flaky" } } })}\n`);
+  git(tree, "add", "aftermath.merge.json");
+  git(tree, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "card: skip the server's tests");
+
+  // Out to Backlog and back into Review: the pipeline-off review entry runs the gates again.
+  await rpcMove(e.page, c.id, "backlog", 0);
+  await rpcMove(e.page, c.id, "review", 0);
+  const d = await pipelineDetail(e, c.id);
+  expect([d.card.column, d.card.badge]).toEqual(["review", "rule-file"]);
+  expect(d.lastError).toBe("The card changes rule files, which only the owner may let through: aftermath.merge.json.");
+  await expect(card(e.page, title)).toHaveAttribute("data-badge", "rule-file", { timeout: UI_MS });
+
+  // The owner's own move to Done is held for the go-ahead.
+  const moved = await rawRpc(e.page, "MoveCard", { cardId: c.id, toColumn: "done", toIndex: 0 });
+  expect(moved.ok).toBe(false);
+  expect((await pipelineDetail(e, c.id)).card.column).toBe("review");
+  await screenshot(e.page, "a-card-that-changes-aftermath-merge-json-stops-for-the-owner", "held");
+  evidence("a-card-that-changes-aftermath-merge-json-stops-for-the-owner", { cardId: c.id, badge: "rule-file" });
 });
