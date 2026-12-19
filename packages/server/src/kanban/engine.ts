@@ -172,7 +172,7 @@ import * as ThreadMoves from "../db/thread-moves.js";
 import * as Threads from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
 import * as Events from "../db/events.js";
-import { asksOwnerKinds, completedRunPlace, DECISION_ANSWERED_LINE, needsDecisionLine } from "./owner-decision.js";
+import { asksOwnerKinds, completedRunPlace, DECISION_ANSWERED_LINE, needsDecisionLine, UNCOMMITTED_KEPT_LINE } from "./owner-decision.js";
 import type { WorktreeRow } from "../db/worktrees.js";
 import { type BugTestRunner, checkBugTestOnMain, readAlreadyOnMain } from "../git/already-on-main.js";
 import { runCheck } from "./merge-checks.js";
@@ -298,6 +298,9 @@ import {
   COMMIT_BEFORE_DONE_LINE,
   committedBeforeDoneLine,
   doneCommitDecision,
+  ownerResumeRestarts,
+  reviewCommitRefusal,
+  uncommittedResumeReport,
   DIFF_GATES_UNREAD_COPY,
   fixRunLine,
   carriesLastVerdict,
@@ -966,7 +969,12 @@ export interface LiveRun {
    * AFT-565: read as its turn completed (git and the DB, before the project lock): whether the
    * card has no change at all (null: unread) and the agent's last reply.
    */
-  endFacts?: { readonly noChange: boolean | null; readonly lastMessage: string | null };
+  endFacts?: {
+    readonly noChange: boolean | null;
+    readonly lastMessage: string | null;
+    /** AFT-604: the Review refusal for uncommitted work (`reviewCommitRefusal`), or null. */
+    readonly uncommitted?: string | null;
+  };
   /**
    * 0 when the owner started it; an agent's board-tool move starts it at its caller's depth + 1; a
    * pipeline step (review, fix, the approve's test run) at the depth of the run whose end started it.
@@ -1420,6 +1428,24 @@ export interface KanbanEngineShape {
    * reset (no round spent). False: nothing of the card was waiting.
    */
   readonly resumeNow: (cardId: string) => Effect.Effect<boolean, CardNotFound>;
+  /**
+   * AFT-604 `board_resume_card` (the owner's own chat): `resumeNow` for a paused run; else, for a
+   * card whose run ended in error (`RESUMABLE_ERRORS`, no run live), what the card's Resume button
+   * does (`resume`). `nothing`: neither applied. `mayStart` is asked before a restart (an agent's
+   * starts per turn); false: `capped`, nothing started.
+   */
+  readonly resumeForOwner: (
+    cardId: string,
+    caller: TurnCaller,
+    starterAccountId: string | undefined,
+    mayStart: () => boolean,
+  ) => Effect.Effect<
+    | { readonly kind: "resumed-now" }
+    | { readonly kind: "restarted"; readonly start: StartInfo | null }
+    | { readonly kind: "capped" }
+    | { readonly kind: "nothing" },
+    CardNotFound | CardBusy | WorktreeError
+  >;
   /** "Resume all paused": `resumeNow` for every paused run of the project on `accountId`; their cards. */
   readonly resumeAllPaused: (projectId: string, accountId: string) => Effect.Effect<ReadonlyArray<string>>;
   /** The card's live `test` run while it only waits (window or queued), else undefined. */
@@ -3304,6 +3330,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             (run.clearedAttention?.attention === "tests-failed" || run.clearedAttention?.attention === "rounds-exhausted")
               ? yield* CardRuns.latestTestReport(run.cardId).pipe(withDb)
               : Option.none();
+          const uncommittedReport =
+            run.kind === "resume" && run.clearedAttention?.attention === "failed"
+              ? uncommittedResumeReport(run.clearedAttention.lastError)
+              : null;
           // Never told the task (no started run, or only a reply on a never-told thread): the
           // task itself, not an "edited" notice. A review gets the card and the diff to read; a
           // pipeline fix the review's findings or the failed suite's report.
@@ -3332,6 +3362,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 : run.kind === "resume" && run.clearedAttention?.attention === "secret-found"
                   ? // C0 §3: Resume of a `secret-found` card tells the agent what the gate found.
                     reviewFixPrompt(secretResumeReport(run.clearedAttention.lastError))
+                  : uncommittedReport !== null
+                  ? // AFT-604: Resume of a card kept from Review for uncommitted work: commit it.
+                    reviewFixPrompt(uncommittedReport)
                   : Option.isSome(failedReport)
                   ? testFailurePrompt(failedReport.value)
                   : Option.isNone(lastStarted) || lastStarted.value.contentRev === NEVER_SENT_REV
@@ -6367,6 +6400,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       });
 
     /**
+     * AFT-604: a move into Review refused while the card's worktree has uncommitted work (a review
+     * of it would only fail to start): the refusal text, or null (clean, no active worktree, or
+     * unread: the review's start reads the worktree again). Git, so run before the project lock.
+     */
+    const reviewMoveCommit = (cardId: string) =>
+      Effect.gen(function* () {
+        const w = Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
+        if (w === null || w.state !== "active") return null;
+        const paths = yield* uncommittedPaths(w.path).pipe(
+          Effect.map((p): ReadonlyArray<string> | null => p),
+          Effect.catch(() => Effect.succeed(null)),
+        );
+        return reviewCommitRefusal(paths);
+      });
+
+    /**
      * C0 §3: the diff gates of a card moved into Review while the pipeline is off (no review run
      * reads them then), or null when there is no change on disk to check (no active worktree).
      * Git, so run before the project lock.
@@ -6533,6 +6582,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // lock; a card that entered Review meanwhile is a reorder under the lock too).
         const reviewGates =
           toColumn === "review" && first.column !== "review" && !movePipelineOn(first.projectId) ? yield* reviewMoveGates(cardId) : null;
+        // AFT-604: Review reads the card's commits, so uncommitted work keeps the card out with a
+        // named reason (the same window as above), never a review that fails to start.
+        const reviewCommit = toColumn === "review" && first.column !== "review" ? yield* reviewMoveCommit(cardId) : null;
         /** The activity lines of a gate stop on a move into Review (added after the move's own line). */
         let gateLines: ReadonlyArray<string> = [];
         const outcome = yield* withProject(
@@ -6577,6 +6629,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }
             if (agent === undefined && commitRefusal !== null && toColumn !== from) {
               return yield* Effect.fail(new CardInvalid({ reason: "uncommitted" }));
+            }
+            if (reviewCommit !== null && toColumn !== from) {
+              return yield* Effect.fail(
+                agent === undefined ? new CardInvalid({ reason: "uncommitted-review" }) : new AgentMoveRefused({ message: reviewCommit }),
+              );
             }
             // Pipeline: the owner's move to another column hands the card a fresh set of rounds
             // (written once the move succeeded, still under the lock). So does an agent's move made
@@ -7954,6 +8011,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return released;
       });
 
+    const resumeForOwner: KanbanEngineShape["resumeForOwner"] = (cardId, caller, starterAccountId, mayStart) =>
+      Effect.gen(function* () {
+        if (yield* resumeNow(cardId)) return { kind: "resumed-now" } as const;
+        const card = yield* getCard(cardId);
+        if (!ownerResumeRestarts({ attention: card.attention, live: liveRunOf(cardId) !== undefined })) {
+          return { kind: "nothing" } as const;
+        }
+        if (!mayStart()) return { kind: "capped" } as const;
+        const start = yield* resume(cardId, caller, starterAccountId);
+        return { kind: "restarted", start } as const;
+      });
+
     const resumeAllPaused: KanbanEngineShape["resumeAllPaused"] = (projectId, accountId) =>
       Effect.gen(function* () {
         const cardIds = yield* withProject(
@@ -8480,7 +8549,17 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             asked: run.ownerQuestion ?? null,
             noChange: autoPipeline ? (run.endFacts?.noChange ?? null) : null,
             lastMessage: run.endFacts?.lastMessage ?? null,
+            // AFT-604: only a card still in In progress (a self-move into Review was checked then).
+            uncommitted: Option.isSome(card) && card.value.column === "in_progress" ? (run.endFacts?.uncommitted ?? null) : null,
           });
+          if (Option.isSome(card) && place.kind === "uncommitted") {
+            // Review reads the card's commits: a review now would only fail to start. The card
+            // stays with the reason; its Resume (button or the owner's chat) asks the agent to commit.
+            yield* Cards.setAttention(run.cardId, "failed", place.message);
+            yield* CardActivity.add(run.cardId, UNCOMMITTED_KEPT_LINE);
+            yield* logRun(run.id, "completed:uncommitted");
+            return null;
+          }
           if (Option.isSome(card) && place.kind === "decision") {
             if (card.value.column !== "in_progress") yield* placeCard(card.value, "in_progress", 0);
             yield* Cards.setAttention(run.cardId, "needs-decision", place.message);
@@ -8558,12 +8637,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 Effect.catch(() => Effect.succeed(null)),
               );
         const lastMessage = noChange === true ? yield* Events.lastReplyOfTurn(threadId, turnId).pipe(withDb) : null;
-        return { noChange, lastMessage };
+        // AFT-604: uncommitted work keeps the card from Review with a named reason.
+        const uncommitted = noChange === true ? null : yield* reviewMoveCommit(cardId);
+        return { noChange, lastMessage, uncommitted };
       }).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.failCause(cause)
-            : log(`card ${cardId} run end facts not read`).pipe(Effect.as({ noChange: null, lastMessage: null })),
+            : log(`card ${cardId} run end facts not read`).pipe(Effect.as({ noChange: null, lastMessage: null, uncommitted: null })),
         ),
       );
 
@@ -9249,6 +9330,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       runPrecheckFor,
       stopForOwner,
       resumeNow,
+      resumeForOwner,
       resumeAllPaused,
       waitingTestOf,
       cancelWaitingTest,
