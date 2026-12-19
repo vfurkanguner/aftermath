@@ -312,23 +312,27 @@ const suggestable = (path: string): boolean => {
   return true;
 };
 
-const gitLines = (cwd: string, args: ReadonlyArray<string>): Promise<ReadonlyArray<string> | null> =>
+/** `git` in `cwd`: its NUL-separated records (`-z`), or null when it failed. */
+const gitRecords = (cwd: string, args: ReadonlyArray<string>): Promise<ReadonlyArray<string> | null> =>
   new Promise((resolve) => {
     execFile("git", ["-C", cwd, ...args], { timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) =>
-      resolve(error === null ? stdout.split("\n").filter((l) => l !== "") : null),
+      resolve(error === null ? stdout.split("\0").filter((l) => l !== "") : null),
     );
   });
 
 /**
  * The gitignored files and folders in the checkout a card worktree would lack, as the Worktree
- * files setting's text ("" none): `.env` files first, at most `SUGGESTED_FILES_MAX`. Folders are
- * listed whole (`git ls-files --directory`).
+ * files setting's text ("" none): `.env` files first, at most `SUGGESTED_FILES_MAX`. Each is the
+ * path an ignore pattern matched (`git status --ignored=matching`), so an ignored folder is listed
+ * whole and an untracked folder holding one (`apps/` with only `apps/ios/Generated/` in it) is not
+ * listed in its place.
  */
 export const suggestedWorktreeFiles = (root: string): Effect.Effect<string> =>
   Effect.promise(async () => {
     if (root === "") return "";
-    const lines = await gitLines(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "--no-empty-directory"]);
-    if (lines === null) return "";
+    const records = await gitRecords(root, ["status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=normal"]);
+    if (records === null) return "";
+    const lines = records.filter((r) => r.startsWith("!! ")).map((r) => r.slice(3));
     const paths = lines.map((l) => l.replace(/\/$/, "")).filter((p) => p !== "" && suggestable(p));
     const env = paths.filter((p) => /(^|\/)\.env(\.|$)/.test(p));
     const rest = paths.filter((p) => !env.includes(p));

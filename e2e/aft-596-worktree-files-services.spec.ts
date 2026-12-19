@@ -75,6 +75,15 @@ const closedPort = () =>
     });
   });
 
+/** The board card's badge and the start of its note, as `badge|note` (as aft-564's spec reads it). */
+const badgeOf = async (e: P13Env, title: string): Promise<string | null> => {
+  const snap = (await boardSnapshot(e.page, e.projectId)) as unknown as {
+    cards: Array<{ title: string; badge: string | null; attentionNote?: string | null }>;
+  };
+  const found = snap.cards.find((x) => x.title === title);
+  return found === undefined ? null : `${found.badge}|${found.attentionNote ?? ""}`;
+};
+
 /** The board card's wait reason, as the snapshot says. */
 const waitingOf = async (e: P13Env, title: string): Promise<string | null> => {
   const snap = (await boardSnapshot(e.page, e.projectId)) as unknown as { cards: Array<{ title: string; waitingFor?: string | null }> };
@@ -105,8 +114,8 @@ test("declared-gitignored-files-are-copied-into-a-new-card-worktree", async () =
   expect(wt).not.toBe(e.repo);
   expect(readFileSync(join(wt!, ".env"), "utf8")).toBe("DATABASE_URL=postgres://localhost:5437/app\n");
   expect(existsSync(join(wt!, "apps/ios/Icons.xcassets/a.imageset/Contents.json"))).toBe(true);
-  // No harness error on the card.
-  await expect(card(e.page, "echo-options aft596 worktree files").getByTestId("card-badge")).not.toHaveAttribute("data-kind", "harness-error");
+  // No harness error on the card (an idle card shows no badge at all: read the board's snapshot).
+  expect(await badgeOf(e, "echo-options aft596 worktree files")).not.toMatch(/^harness-error/);
 
   evidence("declared-gitignored-files-are-copied-into-a-new-card-worktree", { worktree: wt });
 });

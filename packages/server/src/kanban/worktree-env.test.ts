@@ -198,4 +198,22 @@ describe("suggestions (a project like Rovenue)", () => {
     expect(await run(suggestedServices(root))).toBe("Postgres 127.0.0.1:5437\nRedis 127.0.0.1:6381");
     expect(await run(suggestedServices(""))).toBe("");
   });
+
+  // The e2e's case: `apps/` tracks nothing and holds only the ignored `apps/ios/Generated/`, ignored
+  // through `.git/info/exclude`. The ignored folder is suggested, never the whole `apps/` around it.
+  test("an untracked folder holding only an ignored one: the ignored folder is suggested, not its parent", async () => {
+    const root = fresh();
+    git(root, "init", "-q");
+    writeFileSync(join(root, "README.md"), "x\n");
+    git(root, "add", ".");
+    git(root, "commit", "-qm", "init");
+    writeFileSync(join(root, ".git", "info", "exclude"), ".env\napps/ios/Generated/\nnode_modules/\n");
+    writeFileSync(join(root, ".env"), "A=1\n");
+    mkdirSync(join(root, "apps/ios/Generated"), { recursive: true });
+    writeFileSync(join(root, "apps/ios/Generated/Icons.swift"), "");
+    mkdirSync(join(root, "node_modules/x"), { recursive: true });
+    writeFileSync(join(root, "node_modules/x/index.js"), "");
+    writeFileSync(join(root, "notes with space.txt"), "untracked, not ignored\n");
+    expect(await run(suggestedWorktreeFiles(root))).toBe(".env\napps/ios/Generated");
+  });
 });
