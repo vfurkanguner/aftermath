@@ -29,6 +29,7 @@ import {
   packageManagerLine,
   parseChecks,
   proposalDraft,
+  withEnvironment,
   proposedManager,
   rowWarnings,
   scanWarning,
@@ -61,6 +62,8 @@ const COPY = {
   rows: {
     packageManager: "Package manager",
     worktreeSetup: "Worktree setup",
+    worktreeFiles: "Worktree files",
+    services: "Services",
     mergeChecks: "Merge checks",
     e2e: "E2E tests",
     merge: "Merge",
@@ -70,6 +73,12 @@ const COPY = {
   noE2e: "None: cards skip the suite",
   noSetup: "None",
   setupDetail: "Runs once in each card worktree",
+  filesDetail: "Gitignored files copied from the checkout into each card worktree and the merge tree",
+  noFiles: "None",
+  filesHint: "One path per line (.env, apps/ios/Generated)",
+  servicesDetail: "Checked before each Test run and merge check; a card waits while one is down",
+  noServices: "None",
+  servicesHint: "One per line: Postgres 127.0.0.1:5437, or Docker",
   noChecks: "None: cards merge unchecked",
   autoMerge: "Automatically",
   autoMergeOff: "A Merge button on each card",
@@ -202,6 +211,10 @@ export function BoardSetupSheet({ projectId, template }: { readonly projectId: s
   useEffect(() => {
     if (phase.kind === "fallback" && draft === null && setup !== null) setDraft(setupDraft(setup));
   }, [phase.kind, draft, setup]);
+  // AFT-596: a proposal's draft takes the detection's worktree files and services once it is read.
+  useEffect(() => {
+    if (draft !== null && setup !== null && (draft.worktreeFiles === null || draft.services === null)) setDraft(withEnvironment(draft, setup));
+  }, [draft, setup]);
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1_000);
@@ -472,6 +485,8 @@ function Proposal({
         reasons={{
           packageManager: proposal.packageManager.reason,
           worktreeSetup: proposal.worktreeSetup.reason,
+          worktreeFiles: COPY.filesDetail,
+          services: COPY.servicesDetail,
           mergeChecks: checkReasons,
           e2e: proposal.e2eCommand.reason,
           merge: proposal.autoMerge.reason,
@@ -531,6 +546,8 @@ function Fallback({
           reasons={{
             packageManager: warnings.packageManager ?? packageManagerLine(setup).detail,
             worktreeSetup: COPY.setupDetail,
+            worktreeFiles: COPY.filesDetail,
+            services: COPY.servicesDetail,
             mergeChecks: warnings.mergeChecks ?? COPY.checksFound,
             e2e: warnings.e2e ?? setup.e2e.configFile ?? undefined,
           }}
@@ -650,6 +667,54 @@ function SetupRows({
       >
         {draft.worktreeSetup.trim() === "" ? <span className="text-s3-muted">{COPY.noSetup}</span> : <Code>{draft.worktreeSetup}</Code>}
       </Row>
+      {draft.worktreeFiles === null ? null : (
+        <Row
+          id="worktreeFiles"
+          reason={reasons.worktreeFiles}
+          {...editable("worktreeFiles")}
+          editor={
+            <Textarea
+              data-testid="board-setup-files-input"
+              autoFocus
+              rows={Math.max(3, draft.worktreeFiles.split("\n").length + 1)}
+              className="font-mono text-ui-sm"
+              value={draft.worktreeFiles}
+              placeholder={COPY.filesHint}
+              onChange={(e) => onDraft({ worktreeFiles: e.target.value })}
+            />
+          }
+        >
+          {draft.worktreeFiles.trim() === "" ? (
+            <span className="text-s3-muted">{COPY.noFiles}</span>
+          ) : (
+            <Code>{draft.worktreeFiles.trim().split("\n").join(", ")}</Code>
+          )}
+        </Row>
+      )}
+      {draft.services === null ? null : (
+        <Row
+          id="services"
+          reason={reasons.services}
+          {...editable("services")}
+          editor={
+            <Textarea
+              data-testid="board-setup-services-input"
+              autoFocus
+              rows={Math.max(3, draft.services.split("\n").length + 1)}
+              className="font-mono text-ui-sm"
+              value={draft.services}
+              placeholder={COPY.servicesHint}
+              onChange={(e) => onDraft({ services: e.target.value })}
+            />
+          }
+        >
+          {draft.services.trim() === "" ? (
+            <span className="text-s3-muted">{COPY.noServices}</span>
+          ) : (
+            <Code>{draft.services.trim().split("\n").join(", ")}</Code>
+          )}
+        </Row>
+      )}
       <Row
         id="mergeChecks"
         reason={reasons.mergeChecks}

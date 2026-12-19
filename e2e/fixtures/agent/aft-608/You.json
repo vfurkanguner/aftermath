@@ -1,0 +1,17 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "fixed.txt", "content": "fixed after the checks\n" },
+      "output": "Wrote fixed.txt",
+      "apply": [{ "op": "write", "path": "fixed.txt", "text": "fixed after the checks\n" }]
+    },
+    {
+      "type": "exec",
+      "command": "/bin/sh",
+      "args": ["-c", "git add -A && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m 'fix the checks' || true"]
+    },
+    { "type": "text", "text": "FIX-608: fixed what the checks reported and committed." }
+  ]
+}

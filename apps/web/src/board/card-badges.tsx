@@ -13,6 +13,7 @@ import {
   WAITING_FOR_AGENT_SLOT_COPY,
   WAITING_FOR_APP_URL_COPY,
   WAITING_FOR_CARD_COLUMN_COPY,
+  WAITING_FOR_SERVICE_COPY,
   WAITING_FOR_DISPATCH_HOLD_COPY,
   WAITING_FOR_DISPATCHER_COPY,
   WAITING_FOR_THREAD_COPY,
@@ -210,6 +211,10 @@ export const CardStatusRow = memo(function CardStatusRow({ card, maxRounds }: { 
   if (badge === "queued" && waitingFor === "thread-busy") waiting(waitingFor, WAITING_FOR_THREAD_COPY);
   if (badge === "queued" && waitingFor === "card-moved") waiting(waitingFor, WAITING_FOR_CARD_COLUMN_COPY);
   if (badge === "queued" && waitingFor === "dispatcher") waiting(waitingFor, WAITING_FOR_DISPATCHER_COPY);
+  // AFT-596: a Test run held because a service its tests need is down: which one, as a warning.
+  if (badge === "queued" && waitingFor === "service") {
+    waiting(waitingFor, card.serviceDown !== undefined && card.serviceDown !== "" ? card.serviceDown : WAITING_FOR_SERVICE_COPY, true);
+  }
   if (retrying !== null) waiting(waitingFor ?? "retry", retrying);
   if (badge === "failed" && failureReason === "account-login-required") {
     segments.push({
