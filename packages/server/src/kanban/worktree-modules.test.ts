@@ -553,6 +553,15 @@ describe("AFT-600 review: no unsandboxed install of a local spec leading out of 
       "    resolution: &r {directory: inside, type: directory}\n  other@1.0.0:\n    resolution: *r\n",
       "    resolution: !!map {directory: ../secret}\n",
       "    resolution: {directory: inside,\n      type: directory}\n",
+      // Review 4: the reviewer's exact lockfile (YAML folds the `- ` line in: "inside - /../../secret"),
+      // the same past a blank or comment line, a less-but-still-further indent, and a `directory:` list.
+      "    resolution:\n      directory: inside\n        - /../../secret\n      type: directory\n",
+      "    resolution:\n      directory: inside\n\n        - /../../secret\n      type: directory\n",
+      "    resolution:\n      directory: inside\n      # c\n         /../../secret\n      type: directory\n",
+      "    resolution:\n      directory: inside\n       - /../../secret\n      type: directory\n",
+      "    resolution: {directory: inside, type: directory}\n      - /../../secret\n",
+      "    resolution:\n      directory:\n        - ../secret\n      type: directory\n",
+      "    resolution:\n      directory:\n      - ../secret\n      type: directory\n",
       // A block deprecation message is skipped only for `deprecated`, and only its own lines.
       "    deprecated: |-\n      free text \"quoted\" \\x2e\n    resolution: {directory: ../secret, type: directory}\n",
     ];

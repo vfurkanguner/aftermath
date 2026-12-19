@@ -795,10 +795,24 @@ const oneLockfileOutside = async (worktree: string, base: string, rel: string, t
   let section = "";
   let importer = "";
   const lines = text.split("\n");
+  /**
+   * AFT-600 review 4: YAML folds a more-indented line into the plain scalar above it, `- ` lines
+   * included (`directory: inside` / `  - /../../secret` is "inside - /../../secret"). After a line
+   * that completes a value, no line may be indented past that value's key (or list dash) column:
+   * this, kept across blank and comment lines, is what makes every value one line.
+   */
+  let limit: number | null = null;
+  /** The keys still open for nested content (`key:` with nothing after), by key column. */
+  const open: Array<{ readonly col: number; readonly key: string }> = [];
   for (let i = 0; i < lines.length; i++) {
     const line = (lines[i] ?? "").replace(/\r$/, "").replace(/ +$/, "");
     const n = i + 1;
-    if (line === "" || line === "---" || /^ *#/.test(line)) continue;
+    if (line === "---") {
+      limit = null;
+      open.length = 0;
+      continue;
+    }
+    if (line === "" || /^ *#/.test(line)) continue;
     if (line.includes("\t")) return lockfileFormReason(rel, n, "a tab");
     // Inside a single-quoted scalar every character is literal (`''` aside): a deprecation
     // message may quote a name. Outside one, a double quote starts an escaping scalar.
@@ -807,6 +821,13 @@ const oneLockfileOutside = async (worktree: string, base: string, rel: string, t
     const m = /^( *)(- +)?(.*)$/.exec(line);
     const indent = m?.[1]?.length ?? 0;
     const body = m?.[3] ?? "";
+    if (limit !== null && indent > limit) return lockfileFormReason(rel, n, "a value continued over lines");
+    const isItem = m?.[2] !== undefined;
+    // The open keys this line is not nested in: a key ends at a line at or left of its column; a
+    // list may sit at its key's own column (`cpu:` / `- x64`), so an item ends only one further left.
+    while (open.length > 0 && (isItem ? (open.at(-1)?.col ?? 0) > indent : (open.at(-1)?.col ?? 0) >= indent)) open.pop();
+    const parentKey = open.at(-1)?.key ?? "";
+    const keyCol = indent + (m?.[2]?.length ?? 0);
     // `key:` or `key: value` (the key never holds `: `), or a sequence item's bare value.
     const at = body.search(/:(?: |$)/);
     let pairs: Array<readonly [string, string]>;
@@ -825,18 +846,25 @@ const oneLockfileOutside = async (worktree: string, base: string, rel: string, t
           if (next.trim() !== "" && (/^ */.exec(next)?.[0].length ?? 0) <= own) break;
           i += 1;
         }
+        limit = null;
         continue;
       }
-      if (rest === "") pairs = [];
-      else {
+      if (rest === "") {
+        pairs = [];
+        open.push({ col: keyCol, key });
+        limit = null;
+      } else {
         const vp = valuePairs(rest);
         if (vp === null) return lockfileFormReason(rel, n, "a value pnpm does not write");
         pairs = vp.map(([k, v]) => [k === "" ? key : k, v] as const);
+        limit = keyCol;
       }
-    } else if (m?.[2] !== undefined) {
+    } else if (isItem) {
       const vp = valuePairs(body);
       if (vp === null) return lockfileFormReason(rel, n, "a list item pnpm does not write");
-      pairs = vp;
+      // An item of `directory:` (a list) is checked as the key it sits under.
+      pairs = vp.map(([k, v]) => [k === "" ? parentKey : k, v] as const);
+      limit = indent;
     } else {
       // A plain scalar continued from the line above (YAML folds it in): never pnpm's.
       return lockfileFormReason(rel, n, "a value continued over lines");
