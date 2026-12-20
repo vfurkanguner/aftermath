@@ -192,6 +192,7 @@ export const RESUME_WORKTREE_COPY = "The card's worktree could not be read, so i
 const QUEUED_WAIT_WORDS: Readonly<Record<NonNullable<BoardCard["waitingFor"]>, string>> = {
   "account-login": "its account's login",
   "test-run": "a test slot",
+  "machine-load": "the machine (memory pressure or load holds new suites)",
   "app-url": "the App URL (another test run uses it)",
   "agent-slot": "an agent slot (every one is taken)",
   retry: "its retry time",

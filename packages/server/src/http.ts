@@ -118,6 +118,7 @@ import { makeScheduler, Scheduler, SCHEDULER_TICK_MS } from "./scheduled/schedul
 import { startMergeQueue } from "./kanban/merge-queue-boot.js";
 import { onTestRunEnded } from "./kanban/run-ended.js";
 import { ALL_PROJECTS, KanbanEngine, kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
+import { machineMemoryBytes, machineTestRunsDefault, startMachineSampler } from "./kanban/machine-load.js";
 import { transientMergeWait } from "./kanban/merge-queue.js";
 import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
@@ -595,6 +596,14 @@ export const startServer = (
       scope,
     ).pipe(Effect.onError(() => close));
 
+    // AFT-632: the test slots follow this machine: its default from its memory, and its memory
+    // pressure, swap and load before each suite. A scripted-agent (e2e) server keeps the fixed
+    // default and no machine check: the host running the suite is not the board under test.
+    const machine =
+      opts.scriptedAgentDir === undefined
+        ? { testRunsDefault: machineTestRunsDefault(machineMemoryBytes()), load: startMachineSampler() }
+        : undefined;
+    if (machine !== undefined) yield* Scope.addFinalizer(scope, Effect.sync(machine.load.stop));
     // The kanban engine, forked into the server scope after the chat engine (it reacts to its
     // turns), and the board service on top of it (it reads open terminals before a removal).
     const kanban = yield* Layer.buildWithScope(
@@ -612,6 +621,7 @@ export const startServer = (
           suiteIdleMs: opts.testSuiteIdleMs,
           dataDir: opts.dataDir,
           pipelineDefault: opts.testPipelineDefault,
+          machine,
         })),
         Layer.provideMerge(testReportCapsLayer(join(opts.dataDir, TEST_REPORTS_DIR), join(opts.dataDir, REMOTE_TEST_REPORT_COPY_DIR))),
         Layer.provide(Layer.succeedContext(terminals)),
