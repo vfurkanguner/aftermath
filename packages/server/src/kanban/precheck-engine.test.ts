@@ -795,9 +795,11 @@ gitTest(
     hangingPrecheck({
       prefix: "precheck-hang-",
       hang: "1",
-      // The turn leaves 8.1 s: the run's deadline is 8 s; its suite must stop itself 6 s before (the stop, its kill and the report read take the rest).
+      // The turn leaves 20.1 s: the run's deadline is 20 s; its suite must stop itself 6 s before (the stop, its kill and the report read take the rest).
+      // (AFT-629: it left 8.1 s, so 2 s for the fake suite to start, pass a test and hang: too short
+      // under the whole server suite's load, where it only got as far as "planned"; the merge check failed on it.)
       engine: { precheckTimes: { marginMs: 100, minRunMs: 300, suiteStopMs: 6_000 } },
-      turnLeftMs: 8_100,
+      turnLeftMs: 20_100,
       check: (out, { repo, log, running }) => {
         if ("refused" in out) throw new Error(`refused: ${out.refused}`);
         expect(readFileSync(log, "utf8")).toContain('"ev":"hanging"');
@@ -813,14 +815,15 @@ gitTest(
   "review of AFT-524 (cutAtDeadline): a suite stopped on its own shorter budget is its own error, not the turn's deadline stop",
   { timeout: 60_000 },
   () =>
-    // The suite's own budget (0.5 s) is far shorter than the cap (the run's 8 s deadline less 6 s:
-    // 2 s): it stops on that budget with no report. It used to read as "did not end within the
+    // The suite's own budget (5 s) is far shorter than the cap (the run's 20 s deadline less 6 s:
+    // 14 s): it stops on that budget with no report. (AFT-594/AFT-629: the budget was 0.5 s, too
+    // short under the whole server suite's load for the fake suite to start and reach its hang.) It used to read as "did not end within the
     // 0 min this turn had left … running" (not counted), though the turn had most of its time left.
     hangingPrecheck({
       prefix: "precheck-own-budget-",
       hang: "2",
-      engine: { suiteTimeoutMs: 500, precheckTimes: { marginMs: 100, minRunMs: 300, suiteStopMs: 6_000 } },
-      turnLeftMs: 8_100,
+      engine: { suiteTimeoutMs: 5_000, precheckTimes: { marginMs: 100, minRunMs: 300, suiteStopMs: 6_000 } },
+      turnLeftMs: 20_100,
       check: (out, { log, running }) => {
         if ("refused" in out) throw new Error(`refused: ${out.refused}`);
         expect(readFileSync(log, "utf8")).toContain('"ev":"hanging"');
