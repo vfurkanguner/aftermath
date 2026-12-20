@@ -58,6 +58,7 @@
 // that use what changed, up to the budget (owner 2026-12-09: affected tests only).
 // A change to e2e/quarantine.json runs the tests it puts on or takes off the list.
 
+import { platformSkipReason } from "../../e2e/helpers/platforms.mjs";
 import { QUARANTINE_FILE } from "./quarantine.mjs";
 
 /** At most this many specs run for one card. */
@@ -770,8 +771,14 @@ export const SKIP_REASONS = {
   captureBrowser: "needs the capture browser in e2e/.browsers",
 };
 
-/** Why the dev build cannot run this spec here, or null when it can. */
-export function unrunnableReason(name, source, { captureBrowserInstalled }) {
+/**
+ * Why the dev build cannot run this spec here, or null when it can. `os`: the machine's
+ * (`process.platform`); a spec that needs another OS (`e2e/helpers/platforms.mjs`, AFT-631: on a
+ * Linux runner, every Electron app spec and every Mac tool's) is never run there.
+ */
+export function unrunnableReason(name, source, { captureBrowserInstalled, os = process.platform }) {
+  const platform = platformSkipReason(name, os);
+  if (platform !== null) return platform;
   if (name.startsWith("live-")) return SKIP_REASONS.live;
   if (/-perf\.spec\.ts$/.test(name)) return SKIP_REASONS.perf;
   if (DEVICE_SPEC.test(name)) return SKIP_REASONS.device;

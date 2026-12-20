@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
+import { needsMac } from "./helpers/platform";
 import { repoRoot } from "./helpers/target";
 
 type Check = {
@@ -226,7 +227,8 @@ test("outside-checks-the-iphone-app-builds-for-the-simulator-with-the-release-id
   // to 20 min for nothing the change touched.
   const planned = (process.env.AFTERMATH_E2E_OUTSIDE_CHECKS ?? "").split(",");
   test.skip(!planned.includes(check.id), "this run's change did not call for the iPhone check (nothing under apps/ios changed)");
-  test.skip(process.platform !== "darwin" || !m.toolAvailable(check.needs), "needs macOS with Xcode's iphonesimulator SDK");
+  needsMac("iosSimulatorBuild");
+  test.skip(!m.toolAvailable(check.needs), "needs Xcode's iphonesimulator SDK");
   test.setTimeout(check.limitMs + 60_000);
   const scratch = mkdtempSync(join(tmpdir(), "e2e-outside-ios-"));
   try {

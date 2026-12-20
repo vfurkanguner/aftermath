@@ -21,7 +21,9 @@
     "test:e2e-helpers": "node --test e2e/helpers/",
     "test:signing": "node --test scripts/signing.test.mjs scripts/release-mac.test.mjs scripts/app-identity.test.mjs",
     "test:externals": "node --test scripts/check-externals.test.mjs",
-    "test:vite-config": "node --test scripts/vite-config.test.mjs"
+    "test:vite-config": "node --test scripts/vite-config.test.mjs",
+    "checks": "node scripts/checks.mjs",
+    "test:checks": "node --test scripts/checks.test.mjs"
   },
   "devDependencies": {
     "@electron/asar": "4.3.4",

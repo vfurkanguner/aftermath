@@ -162,6 +162,14 @@ Playwright has no way to let the running tests finish while starting no new ones
 - For phase 14's sign-in specs (and every spec that uses the capture browser): Playwright's headless Chromium shell in `e2e/.browsers`. That folder is git-ignored, so a card worktree never has it. The adapter copies it from the main checkout before it selects tests. If neither has it, those specs are skipped ("needs the capture browser in e2e/.browsers"). Install it once in the main checkout with `PLAYWRIGHT_BROWSERS_PATH=e2e/.browsers pnpm exec playwright install chromium-headless-shell`.
 - The Electron binary the dev specs launch (`apps/desktop`'s `electron`). Electron 45 downloads it on first use, so a fresh worktree's parallel lanes all tried at once and most failed. The adapter copies it from the main checkout's same version once, before any spec runs (offline: a card's sandbox may block the download), or runs Electron's own `install.js` with a 10-minute limit. If neither works, the run ends at once with an `ERROR board-e2e:` line.
 
+## macOS or Linux: what each check and spec needs (AFT-631)
+
+Runner machines may be Macs or Linux boxes. A Linux run of a Mac-only path proves nothing about the Mac app, so every check states the OSes it runs on, and nothing is run on an OS it does not list:
+
+- **e2e specs**: `e2e/helpers/platforms.mjs` is the one place. A spec is macOS only unless it is listed in `LINUX_SPECS` with why (in-process server, contract or Worker code, the headless server and cloud host, the e2e harness itself). Every spec that launches the Electron app, and the iOS, AftermathKit and Mac release specs (`MAC_SPECS`), are macOS only. A Mac-only test inside a Linux-capable spec calls `needsMac(key)` (`e2e/helpers/platform.ts`); a whole Mac-only spec calls `macOnlySpec(name)`. No spec checks `process.platform` itself (`e2e/helpers/platforms.test.mjs` holds that). On Linux the Playwright config leaves the Mac specs out, and the board's selection lists each as not run, with its reason.
+- **outside checks** (`outside-checks.mjs`): each has `os`. The iPhone simulator build and AftermathKit's `swift test` are macOS only; the cloud host smoke and actionlint run on either.
+- **the repo's checks**: `scripts/checks.mjs`. `node scripts/checks.mjs --list --os linux` prints the Linux set (tsc, lint, unit tests, the scripts' tests, plus the smoke and actionlint) and what is left to a Mac (Mac signing and release tests, the Swift device helper, packaging, the Xcode checks). `node scripts/checks.mjs` runs this machine's set. Unit tests of a Mac mechanism (seatbelt, Keychain, keep-awake) skip themselves off macOS; the bubblewrap sandbox tests run only on Linux.
+
 ## e2e/artifacts
 
 A run wipes and rewrites the committed `e2e/artifacts` (~2,000 files, ~240 MB). The adapter puts the tree back afterwards, including when the run is stopped or killed:
