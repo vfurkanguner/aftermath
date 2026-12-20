@@ -9,6 +9,7 @@
 // packages/server/src/kanban/merge-runner.test.ts and machines/runner-checks.test.ts.
 import { expect, test } from "@playwright/test";
 import { closeBoardSettings, openBoardSettings } from "./helpers/board-settings";
+import { rawRpc } from "./helpers/observe";
 import { disposeP13, newP13Tracker, p13, setupP13, UI_MS } from "./helpers/phase13";
 
 const { screenshot, record, writeReport } = p13;
@@ -28,6 +29,8 @@ const TITLE = "merge-check-placed-on-its-own-is-stored-and-cleared";
 test(TITLE, async () => {
   test.setTimeout(180_000);
   const e = await setupP13(tr);
+  // The fixture project has no merge checks of its own: two, so the list shows them.
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, checks: ["pnpm typecheck", "node scripts/package.mjs"] })).ok).toBe(true);
   const sheet = await openBoardSettings(e.page, "advanced");
   const group = sheet.getByTestId("board-runner-machines");
   await group.scrollIntoViewIfNeeded();
