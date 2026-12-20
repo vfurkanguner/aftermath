@@ -173,6 +173,7 @@ export const boot = (
       testTailscaleCli: config.testTailscaleCli,
       testRemoteVerifyDelayMs: config.testRemoteVerifyDelayMs,
       testPairingWindowMs: config.testPairingWindowMs,
+      testRunner: config.testRunner,
       testDeviceName: config.testDeviceName,
       secrets,
       shellPort,
