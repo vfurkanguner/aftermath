@@ -830,6 +830,12 @@ export interface ChatServiceShape {
      * turn) until the owner's own message in it is accepted (`sendMessage`). Start it with `ownerChat` false: sandboxed.
      */
     readonly scheduled?: { readonly taskId: string; readonly maxTurns: number | null } | undefined;
+    /**
+     * AFT-630: a runner machine's chat for another Mac's card run: unattended from its insert (the
+     * card-turn profile: the allowlisted env, rule files guarded, questions never wait), no task.
+     * Start it with `ownerChat` false: sandboxed.
+     */
+    readonly unattended?: boolean | undefined;
   }) => Effect.Effect<Thread, NotFound | AccountNotFound | AccountInvalid>;
   /**
    * Scheduled tasks (internal): the scheduler's message to a run's chat. Unlike `sendMessage`
@@ -2279,6 +2285,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           hidden: p.hidden ?? false,
           ...(sandbox === undefined ? {} : { sandbox }),
           ...(p.scheduled === undefined ? {} : { scheduled: p.scheduled }),
+          ...(p.unattended === true ? { unattended: true } : {}),
         }).pipe(withDb);
         yield* hub.workspaceChanged;
         return toThread(row, hub.status(row.id), !usage.computing() && !usage.partial());

@@ -165,7 +165,9 @@ export const makeRunnerHost = (deps: RunnerHostDeps) => {
       const existing = runs.get(b.runId);
       if (existing !== undefined) return { status: 200, body: statusOf(existing, 0) };
       if (!(yield* deps.hasAccount(b.agent))) return refuse("no-account");
-      if (b.sandboxed && !deps.sandboxWorks()) return refuse("sandbox-unavailable");
+      // A runner turn always runs in this machine's sandbox (whatever the card thread's setting on
+      // its Mac): one that cannot run here is refused up front, with its own explanation.
+      if (!deps.sandboxWorks()) return refuse("sandbox-unavailable");
       if (live() >= deps.maxRuns()) return refuse("busy");
       const checkout = yield* deps.findCheckout(b.repo);
       if (Option.isNone(checkout)) return refuse("no-checkout");

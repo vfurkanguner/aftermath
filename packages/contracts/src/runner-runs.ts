@@ -150,7 +150,10 @@ export const RunnerRunBegin = Schema.Struct({
   branch: RunnerBranch,
   /** The turn's whole prompt, as this Mac would send it. */
   prompt: Schema.String.check(Schema.isMaxLength(2_000_000)),
-  /** Whether the run is sandboxed (the runner's own platform sandbox: seatbelt or bubblewrap). */
+  /**
+   * Whether the card thread is sandboxed on its Mac (informational: a runner always runs the turn in
+   * its own platform sandbox, seatbelt or bubblewrap, and refuses `sandbox-unavailable` without one).
+   */
   sandboxed: Schema.Boolean,
   /** The board tools the card's turn gets (relayed: they run here, for this card's run). */
   tools: Schema.Array(RunnerRunTool).check(Schema.isMaxLength(200)),

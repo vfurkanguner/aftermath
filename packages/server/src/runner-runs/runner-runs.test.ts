@@ -251,6 +251,10 @@ test("a Linux runner whose sandbox cannot run refuses a sandboxed run", async ()
   const h = host(implementTurn, { sandboxWorks: () => false });
   const result = await Effect.runPromise(runOnRunner(deps(slug, tree, link(h), []), beginFor("run-nosbx-1", slug)));
   expect(result._tag === "refused" && result.reason).toBe("sandbox-unavailable");
+  // A card thread unsandboxed on its Mac is refused the same: a runner turn always runs sandboxed.
+  const tree2 = cardWorktree("no-sandbox-off");
+  const off = await Effect.runPromise(runOnRunner(deps("no-sandbox-off", tree2, link(h), []), { ...beginFor("run-nosbx-2", "no-sandbox-off"), sandboxed: false }));
+  expect(off._tag === "refused" && off.reason).toBe("sandbox-unavailable");
 });
 
 test("a runner lost mid-run: a lost outcome, the card's worktree kept as it was, the runner keeping the work for later", async () => {
