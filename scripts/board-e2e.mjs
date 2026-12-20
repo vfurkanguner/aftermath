@@ -513,10 +513,14 @@ function writeReport(
   // No lane report: a harness error, unless a check beside the suite failed (follow-ups B): then
   // the report keeps that failure (the packaging externals check), with the missing report as one.
   // A run the time budget cut before any lane started reports what it has (marked incomplete).
-  const laneless = budgetCut && lanes.length === 0 ? checks : withoutLaneReports(lanes, checks, runExit);
-  if (laneless === null) fail(noLaneReportCopy(runExit));
   // A flaky card runs the suite twice (its selection, then its test repeated): both runs' records.
   const records = [...earlier, ...readRecords()];
+  // AFT-624: a lane that died before Playwright's end left no report, but its tests' own records
+  // still say which failed; and run.mjs's lanes.json says how each lane ended.
+  const runLanes = lanes.length === 0 ? readRunLanes(suiteStartedAt) : null;
+  const laneless =
+    budgetCut && lanes.length === 0 ? checks : withoutLaneReports(lanes, checks, runExit, { records, runLanes });
+  if (laneless === null) fail(noLaneReportCopy(runExit, runLanes));
   const own = ownScreenshots(records);
   const translated = toReportDocument(lanes, {
     skipped: selection.skipped,

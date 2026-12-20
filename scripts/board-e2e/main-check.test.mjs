@@ -399,6 +399,44 @@ test("no lane report: a harness error, unless a check failed, whose result the r
   assert.deepEqual(withoutLaneReports(lanes, [failed], 0), [failed]);
 });
 
+test("AFT-624: no lane report, but a test's own record says it failed: reported as that test's failure", () => {
+  // AFT-622's run: the functional lane ran and phase-13-git-sync failed, yet Playwright's JSON report
+  // was never written, so the board called it a harness error ("wrote no Playwright report").
+  const records = [
+    { test: "git-sync-ok", status: "passed", durationMs: 100, orderFile: "phase-13-git-sync.spec.ts", screenshots: [] },
+    { test: "git-sync-stale-base", status: "failed", durationMs: 36838, orderFile: "phase-13-git-sync.spec.ts", screenshots: [] },
+    { test: "slow", status: "timedOut", durationMs: 90000, orderFile: "phase-14-git-panel.spec.ts", screenshots: [] },
+  ];
+  const runLanes = {
+    lanes: {
+      functional: { status: "failed", exitCode: 1, signal: "SIGKILL" },
+      device: { status: "skipped", exitCode: 0 },
+    },
+  };
+  const kept = withoutLaneReports([], [], 1, { records, runLanes });
+  assert.notEqual(kept, null);
+  const { doc: report } = toReportDocument([], { checks: kept ?? [] });
+  assert.equal(report.run.summary.failed, 2);
+  assert.deepEqual(
+    report.run.results.map((r) => [r.file, r.titlePath.join(" › "), r.status]),
+    [
+      ["phase-13-git-sync.spec.ts", "git-sync-stale-base", "failed"],
+      ["phase-14-git-panel.spec.ts", "slow", "timed-out"],
+    ],
+  );
+  // Re-runnable by name (the flaky retry and the main check judge it like any failure).
+  assert.deepEqual(failedTests(report).length, 2);
+  assert.match(report.run.results[0].attempts[0].error.message, /functional lane killed by SIGKILL/);
+  // No recorded failure: still a harness error, now naming how the lanes ended.
+  assert.equal(withoutLaneReports([], [], 1, { records: records.slice(0, 1), runLanes }), null);
+  assert.equal(noLaneReportCopy(1, runLanes), "e2e/run.mjs wrote no Playwright report (exit 1; functional lane killed by SIGKILL)");
+  assert.equal(
+    noLaneReportCopy(1, { lanes: { functional: { status: "failed", exitCode: 1 } } }),
+    "e2e/run.mjs wrote no Playwright report (exit 1; functional lane exit 1)",
+  );
+  assert.equal(noLaneReportCopy(1), "e2e/run.mjs wrote no Playwright report (exit 1)");
+});
+
 const gitRepo = () => {
   const repo = mkdtempSync(join(tmpdir(), "main-check-repo-"));
   const g = (...args) =>
