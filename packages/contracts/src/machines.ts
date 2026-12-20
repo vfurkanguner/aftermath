@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AgentAuthSummary } from "./agent-credentials.js";
 import { DbError, NotFound } from "./errors.js";
+import { ColumnPlacement, MachineCapabilities, PlacementColumn, ProjectPlacement } from "./runner-machines.js";
 
 /*
  * Machines (Cloud 2, spec 2026-12-11 "UX decisions" 1 and 3): one list of every machine Aftermath can
@@ -160,6 +161,8 @@ export const Machine = Schema.Struct({
   connected: Schema.Boolean,
   /** A cloud host: its lifecycle from the control plane (null for other machines, or when unknown). */
   cloud: Schema.optional(Schema.NullOr(CloudHostStatus)),
+  /** AFT-627: what it last said it can run (kept while it is offline); absent: never said. */
+  capabilities: Schema.optionalKey(MachineCapabilities),
 });
 export type Machine = typeof Machine.Type;
 
@@ -332,6 +335,8 @@ export const MACHINES_COPY = {
   connect: "Connect",
   diagnose: "Diagnose",
   forget: "Forget",
+  /** AFT-627: probes what the machine can run again. */
+  refreshCapabilities: "Check what it can run",
   notConnectedYet: "Signed in to your account · not connected from this Mac yet",
   addOptions: {
     cloud: { label: "Cloud host", note: "A managed machine that keeps working while this Mac is closed." },
@@ -438,4 +443,16 @@ export const MachineRpcs = RpcGroup.make(
   Rpc.make("AddServer", { payload: { link: Schema.String }, success: Schema.Struct({ machineId: Schema.String }), error: Schema.Union([MachineConnectFailed, DbError]) }),
   /** Any signed device (`open`): this machine's memory, disk and load. */
   Rpc.make("GetHostHealth", { payload: {}, success: HostHealth, error: DbError }),
+  /** AFT-627, any signed device (`open`): what this machine can run (cached; free test slots read now). */
+  Rpc.make("GetHostCapabilities", { payload: {}, success: MachineCapabilities, error: DbError }),
+  /** AFT-627: probes a machine's capabilities again (this Mac's at once; another's over its live link). */
+  Rpc.make("RefreshMachineCapabilities", { payload: { machineId: Schema.String }, error: Schema.Union([NotFound, DbError]) }),
+  /** AFT-627: which machines may run each of a project's columns (the default: this Mac for all). */
+  Rpc.make("GetProjectPlacement", { payload: { projectId: Schema.String }, success: ProjectPlacement, error: Schema.Union([NotFound, DbError]) }),
+  /** AFT-627: sets one column's placement; answers the project's placement. */
+  Rpc.make("SetProjectPlacement", {
+    payload: { projectId: Schema.String, column: PlacementColumn, placement: ColumnPlacement },
+    success: ProjectPlacement,
+    error: Schema.Union([NotFound, DbError]),
+  }),
 );

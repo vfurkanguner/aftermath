@@ -411,6 +411,7 @@ describe("remote health notices", () => {
       via: () => (online ? "direct" : undefined),
       activity: () => (online ? { running: 1, waiting: 0 } : undefined),
       health: () => (online ? health : undefined),
+      capabilities: () => undefined,
     } as unknown as HostLink;
     const client = await startClient(host.issuer, [], () => link);
     const link0 = serverPairLinkText({ hostId: HOST_ID, noisePub: host.noisePub, address: "127.0.0.1", port: host.route.port, code });

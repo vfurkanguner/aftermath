@@ -30,6 +30,8 @@ import {
   type RemoteLinkHint,
   type RemoteLinkState,
   type HostHealth,
+  type MachineCapabilities,
+  CAPABILITIES_REFRESH_MS,
   AGENT_AUTH_METHODS,
   AGENT_SIGN_IN_STATES,
   type AgentAuthSummary,
@@ -109,6 +111,40 @@ const HOST_ROUTES_REQUEST_ID = "3";
 /** Cloud 2: the host's memory, disk and load (`GetHostHealth`), asked when online and every `LINK_HEALTH_MS`. */
 const HOST_HEALTH_REQUEST_ID = "4";
 export const LINK_HEALTH_MS = 30 * 1000;
+/** AFT-627: what the host can run (`GetHostCapabilities`), asked when online and every `CAPABILITIES_REFRESH_MS`. */
+const HOST_CAPABILITIES_REQUEST_ID = "5";
+
+/** A `GetHostCapabilities` answer, checked loosely (an older host answers an error: none). */
+export const capabilitiesOf = (value: unknown): MachineCapabilities | undefined => {
+  const v = value as Partial<Record<keyof MachineCapabilities, unknown>> | null;
+  if (v === null || typeof v !== "object") return undefined;
+  const str = (x: unknown): x is string => typeof x === "string";
+  const strOrNull = (x: unknown): string | null => (str(x) ? x.slice(0, 200) : null);
+  const num = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && x >= 0;
+  if (!str(v.os) || !str(v.arch) || !num(v.cores) || !num(v.memTotal) || !str(v.probedAt)) return undefined;
+  const slots = v.testSlots as { total?: unknown; free?: unknown } | null | undefined;
+  const managers = Array.isArray(v.packageManagers) ? v.packageManagers : [];
+  return {
+    os: v.os.slice(0, 40),
+    arch: v.arch.slice(0, 40),
+    osVersion: strOrNull(v.osVersion),
+    cpuModel: strOrNull(v.cpuModel),
+    cores: v.cores,
+    memTotal: v.memTotal,
+    testSlots: slots !== null && typeof slots === "object" && num(slots.total) && num(slots.free) ? { total: slots.total, free: slots.free } : null,
+    xcode: strOrNull(v.xcode),
+    simulators: num(v.simulators) ? v.simulators : null,
+    docker: strOrNull(v.docker),
+    display: v.display === true,
+    node: strOrNull(v.node),
+    packageManagers: managers
+      .filter((m): m is { name: string; version: unknown } => m !== null && typeof m === "object" && str((m as { name?: unknown }).name))
+      .slice(0, 16)
+      .map((m) => ({ name: m.name.slice(0, 40), version: strOrNull(m.version) })),
+    services: (Array.isArray(v.services) ? v.services : []).filter(str).slice(0, 32).map((x) => x.slice(0, 40)),
+    probedAt: v.probedAt.slice(0, 40),
+  };
+};
 
 /** A `GetHostHealth` answer, checked (an older host answers an error: no health). */
 export const healthOf = (value: unknown): HostHealth | undefined => {
@@ -266,6 +302,10 @@ export interface HostLink {
   readonly activity: () => ObservedActivity | undefined;
   /** The host's health as last answered on the online control socket; undefined otherwise. */
   readonly health: () => HostHealth | undefined;
+  /** AFT-627: what the host last said it can run (kept while it is offline); undefined: never said. */
+  readonly capabilities: () => MachineCapabilities | undefined;
+  /** AFT-627: asks the host again now (no-op while it is not online). */
+  readonly refreshCapabilities: () => void;
   readonly failingRoutes: () => ReadonlySet<string>;
 }
 
@@ -333,6 +373,10 @@ const HTTP_OK = 200;
 const NOISE_ANSWER_MAX = 1024;
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+const askCapabilities = (ws: WebSocket): void => {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Request", id: HOST_CAPABILITIES_REQUEST_ID, tag: "GetHostCapabilities", payload: {}, headers: [] }));
+};
 /** `ms` spread by up to `RECONNECT_JITTER` either way. */
 const jittered = (ms: number): number => Math.round(ms * (1 + (Math.random() * 2 - 1) * RECONNECT_JITTER));
 
@@ -367,6 +411,7 @@ const makeLink = (
   /** The workspace as last seen on the online control socket (Machines' honest state). */
   let observed: ObservedActivity | undefined;
   let hostHealth: HostHealth | undefined;
+  let hostCapabilities: MachineCapabilities | undefined;
   /** The Bonjour lookup in flight, if any (one at a time; its answer lands in `discovered`). */
   let discovering: Promise<void> | undefined;
   const discover = (): Promise<void> => {
@@ -644,6 +689,7 @@ const makeLink = (
       // Liveness: a ping every `LINK_PING_MS`; nothing back for `LINK_DEAD_AFTER_MS` ends the socket.
       let pinger: ReturnType<typeof setInterval> | undefined;
       let healthPoll: ReturnType<typeof setInterval> | undefined;
+      let capabilitiesPoll: ReturnType<typeof setInterval> | undefined;
       const askHealth = () => {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ _tag: "Request", id: HOST_HEALTH_REQUEST_ID, tag: "GetHostHealth", payload: {}, headers: [] }));
       };
@@ -659,6 +705,7 @@ const makeLink = (
         settled = true;
         if (pinger !== undefined) clearInterval(pinger);
         if (healthPoll !== undefined) clearInterval(healthPoll);
+        if (capabilitiesPoll !== undefined) clearInterval(capabilitiesPoll);
         if (dead !== undefined) clearTimeout(dead);
         if (control === ws) control = undefined;
         observed = undefined;
@@ -703,6 +750,11 @@ const makeLink = (
             hostHealth = m.exit?._tag === "Success" ? healthOf(m.exit.value) : undefined;
             continue;
           }
+          if (m._tag === "Exit" && m.requestId === HOST_CAPABILITIES_REQUEST_ID) {
+            // An error (an older host) keeps what it said before, if anything.
+            if (m.exit?._tag === "Success") hostCapabilities = capabilitiesOf(m.exit.value) ?? hostCapabilities;
+            continue;
+          }
           if (m._tag === "Exit" && m.requestId === HOST_ROUTES_REQUEST_ID) {
             if (m.exit?._tag === "Success") learn(learnedOf(m.exit.value));
             continue;
@@ -717,6 +769,9 @@ const makeLink = (
             // Cloud 2: the Machines list's health notices for this host.
             askHealth();
             healthPoll = setInterval(askHealth, LINK_HEALTH_MS);
+            // AFT-627: what it can run, for runner placement.
+            askCapabilities(ws);
+            capabilitiesPoll = setInterval(() => askCapabilities(ws), CAPABILITIES_REFRESH_MS);
             if (config.onHostActivity !== undefined)
               ws.send(JSON.stringify({ _tag: "Request", id: WORKSPACE_REQUEST_ID, tag: "WatchWorkspace", payload: {}, headers: [] }));
           } else {
@@ -847,6 +902,10 @@ const makeLink = (
     via: () => (state === "online" ? via : undefined),
     activity: () => (state === "online" ? observed : undefined),
     health: () => (state === "online" ? hostHealth : undefined),
+    capabilities: () => hostCapabilities,
+    refreshCapabilities: () => {
+      if (state === "online" && control !== undefined) askCapabilities(control);
+    },
     failingRoutes: () => failover.failing(),
     stop,
   };

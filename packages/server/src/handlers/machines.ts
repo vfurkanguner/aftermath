@@ -1,6 +1,7 @@
 import { type AgentAuthSummary, MachineRpcs } from "@aftermath/contracts";
 import { Context, Effect } from "effect";
 import { measureHealth } from "../machines/health.js";
+import type { CapabilitiesProbe } from "../machines/capabilities.js";
 import type { MachinesService } from "../machines/machines-service.js";
 import { dbBoundary, dbBoundaryStream } from "./chat.js";
 
@@ -12,7 +13,7 @@ export class Machines extends Context.Service<Machines, MachinesService>()("afte
  * `host-only`: this Mac's own renderer); `GetHostHealth` is `open` to any signed device, so a client
  * can show this machine's health notices.
  */
-export const machineHandlersLayer = (dataDir: string, agentAuth?: () => Promise<AgentAuthSummary | undefined>) =>
+export const machineHandlersLayer = (dataDir: string, agentAuth: (() => Promise<AgentAuthSummary | undefined>) | undefined, capabilities: CapabilitiesProbe) =>
   MachineRpcs.toLayer(
     Effect.gen(function* () {
       const machines = yield* Machines;
@@ -28,6 +29,11 @@ export const machineHandlersLayer = (dataDir: string, agentAuth?: () => Promise<
         AddServer: ({ link }) => machines.addServer(link).pipe(dbBoundary("AddServer")),
         // Settings › Agent account: the method and whether it works (never a key or an email).
         GetHostHealth: () => Effect.promise(() => measureHealth(dataDir, agentAuth)).pipe(dbBoundary("GetHostHealth")),
+        // AFT-627: what this machine can run (another Mac asks it over its link, for runner placement).
+        GetHostCapabilities: () => Effect.promise(() => capabilities.get()).pipe(dbBoundary("GetHostCapabilities")),
+        RefreshMachineCapabilities: ({ machineId }) => machines.refreshCapabilities(machineId).pipe(dbBoundary("RefreshMachineCapabilities")),
+        GetProjectPlacement: ({ projectId }) => machines.placement(projectId).pipe(dbBoundary("GetProjectPlacement")),
+        SetProjectPlacement: ({ projectId, column, placement }) => machines.setPlacement(projectId, column, placement).pipe(dbBoundary("SetProjectPlacement")),
       };
     }),
   );

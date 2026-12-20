@@ -23,6 +23,7 @@ import { teamHandlersLayer } from "./handlers/teams.js";
 import { boardSharingHandlersLayer } from "./handlers/board-sharing.js";
 import { remoteHandlersLayer } from "./handlers/remote.js";
 import { machineHandlersLayer, Machines } from "./handlers/machines.js";
+import { makeCapabilitiesProbe, systemProbeDeps } from "./machines/capabilities.js";
 import { SshHosts, sshHostHandlersLayer } from "./handlers/ssh-hosts.js";
 import { followLocalActivity, makeMachinesService } from "./machines/machines-service.js";
 import { makeSshHostsService } from "./ssh/ssh-hosts-service.js";
@@ -1092,8 +1093,16 @@ export const startServer = (
         moveMe = { name: s.hostName, hostId: s.hostId ?? moveMe.hostId };
       }),
     ).pipe(Effect.forkIn(scope));
+    // AFT-627: what this machine can run (its test slots are the board's, across every project).
+    const capabilities = makeCapabilitiesProbe(
+      systemProbeDeps(() => {
+        const slots = Context.get(kanban, KanbanEngine).slotState();
+        return { total: slots.limit, free: Math.max(0, slots.limit - slots.holders.length) };
+      }),
+    );
     // Machines (Cloud 2): every machine this Mac can use, its honest state and the staged check.
     const machines = makeMachinesService({
+      capabilities,
       sql: Context.get(db, SqlClient.SqlClient),
       links: Context.get(links, LinkManager),
       sealer: opts.secrets?.sealer,
@@ -1363,7 +1372,7 @@ export const startServer = (
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
       teamHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(links))),
       boardSharingHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
-      machineHandlersLayer(opts.dataDir, () => Effect.runPromise(agentCredentials.summary)).pipe(Layer.provide(Layer.succeed(Machines, machines))),
+      machineHandlersLayer(opts.dataDir, () => Effect.runPromise(agentCredentials.summary), capabilities).pipe(Layer.provide(Layer.succeed(Machines, machines))),
       sshHostHandlersLayer.pipe(Layer.provide(Layer.succeed(SshHosts, sshHosts))),
       remoteHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(kanban)),

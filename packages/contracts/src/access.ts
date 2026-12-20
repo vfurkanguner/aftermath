@@ -564,6 +564,12 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetCloudLimit: HOST_ONLY,
   AddServer: HOST_ONLY,
   GetHostHealth: OPEN,
+  // AFT-627: what a machine can run is open like its health; re-probing and the list stay this Mac's.
+  GetHostCapabilities: OPEN,
+  RefreshMachineCapabilities: HOST_ONLY,
+  // AFT-627: which machines run a project's columns: readable with the project, set by the owner.
+  GetProjectPlacement: project("project"),
+  SetProjectPlacement: OWNER_REMOTE,
   // SSH hosts (AFT-525): this Mac's own SSH setup; only its own renderer lists or connects them.
   WatchSshHosts: HOST_ONLY,
   ConnectSshHost: HOST_ONLY,

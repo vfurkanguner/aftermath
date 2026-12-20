@@ -8,6 +8,13 @@ import {
   type Diagnosis,
   type HostHealth,
   type LocalNetworkState,
+  BOARD_PLACEMENT_KEY_PREFIX,
+  type ColumnPlacement,
+  type MachineCapabilities,
+  parseProjectPlacement,
+  type PlacementColumn,
+  type ProjectPlacement,
+  projectPlacementText,
   MACHINE_ROUTES,
   type Machine,
   MachineConnectFailed,
@@ -29,6 +36,8 @@ import { routesOf } from "../remote/link-manager.js";
 import { initiate, NoiseRefused, noisePrologue } from "../remote/noise-duplex.js";
 import { noisePubBytes, noiseStaticOf } from "../remote/noise-keys.js";
 import { AdmitFailed, admitToHost } from "./admit.js";
+import * as Settings from "../db/settings.js";
+import type { CapabilitiesProbe } from "./capabilities.js";
 import type { CloudGate } from "./cloud-gate.js";
 import { diagnose, type NetworkProbe, type Probes } from "./diagnosis.js";
 import { makeFailover } from "./failover.js";
@@ -110,6 +119,8 @@ export interface MachinesDeps {
         readonly teamPolicy?: (teamId: string) => Effect.Effect<TeamPolicy | null>;
       }
     | undefined;
+  /** AFT-627: this machine's capabilities (absent: none shown for this Mac). */
+  readonly capabilities?: CapabilitiesProbe | undefined;
   readonly now?: () => number;
 }
 
@@ -140,6 +151,8 @@ const directEntryOf = (routes: readonly string[]): { route: RemoteRoute; kind: "
 };
 const directOf = (routes: readonly string[]): RemoteRoute | undefined => directEntryOf(routes)?.route;
 
+const withCapabilities = (c: MachineCapabilities | undefined): { capabilities?: MachineCapabilities } => (c === undefined ? {} : { capabilities: c });
+
 export const makeMachinesService = (deps: MachinesDeps) => {
   const now = deps.now ?? Date.now;
   const withSql = <A, E>(e: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(e, SqlClient.SqlClient, deps.sql);
@@ -159,6 +172,16 @@ export const makeMachinesService = (deps: MachinesDeps) => {
   let localHealth: { value: HostHealth; at: number } | undefined;
   let directory: { rows: readonly DirectoryEntry[]; at: number } | undefined;
   const seenWritten = new Map<string, number>();
+  /** AFT-627: what each paired machine last said it can run, kept while its link is down or gone. */
+  const lastCapabilities = new Map<string, MachineCapabilities>();
+  const localCapabilities = (): MachineCapabilities | undefined => {
+    const probe = deps.capabilities;
+    if (probe === undefined) return undefined;
+    const last = probe.last();
+    // The first probe runs in the background: the list shows it from its next read.
+    if (last === undefined) void probe.get().catch(() => undefined);
+    return last;
+  };
 
   const health = Effect.promise(async () => {
     if (localHealth === undefined || now() - localHealth.at >= HEALTH_EVERY_MS) localHealth = { value: await measureHealth(deps.dataDir), at: now() };
@@ -201,6 +224,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       problem: null,
       lastSeenAt: new Date(now()).toISOString(),
       connected: true,
+      ...withCapabilities(localCapabilities()),
     };
     const paired = rows.map((row): Machine => {
       const link = deps.links.existing(row.hostId);
@@ -211,6 +235,8 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       const via = link?.via();
       const health = link?.health();
       const control = cloud.get(row.hostId);
+      const said = link?.capabilities();
+      if (said !== undefined) lastCapabilities.set(row.hostId, said);
       return {
         id: row.hostId,
         kind: row.kind,
@@ -231,6 +257,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
         lastSeenAt: online ? new Date(now()).toISOString() : row.lastSeenAt,
         connected: true,
         cloud: cloudStatusOf(control),
+        ...withCapabilities(lastCapabilities.get(row.hostId)),
       };
     });
     const known = new Set([self.hostId, ...rows.map((r) => r.hostId)]);
@@ -552,10 +579,60 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       return { machineId, at, stages: diagnose(probes), identity } satisfies Diagnosis;
     });
 
+  // ---- runner machines (AFT-627)
+
+  /** Probes a machine's capabilities again: this Mac's now, another's over its live link. */
+  const refreshCapabilities = (machineId: string) =>
+    Effect.gen(function* () {
+      const self = yield* deps.self;
+      if (machineId === THIS_MAC || machineId === self.hostId) {
+        if (deps.capabilities !== undefined) yield* Effect.promise(() => deps.capabilities!.refresh().catch(() => undefined));
+        return;
+      }
+      if (!(yield* readPaired).some((r) => r.hostId === machineId)) return yield* Effect.fail(new NotFound({ what: "machine", id: machineId }));
+      deps.links.existing(machineId)?.refreshCapabilities();
+    });
+
+  const requireProject = (projectId: string) =>
+    withSql(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sql<{ found: number }>`SELECT 1 AS found FROM projects WHERE id = ${projectId}`;
+        return rows.length > 0;
+      }),
+    ).pipe(
+      Effect.orDie,
+      Effect.flatMap((found) => (found ? Effect.void : Effect.fail(new NotFound({ what: "project", id: projectId })))),
+    );
+
+  const placementKey = (projectId: string) => `${BOARD_PLACEMENT_KEY_PREFIX}.${projectId}`;
+
+  /** A project's placement per column (the default: this Mac for every column). */
+  const placement = (projectId: string): Effect.Effect<ProjectPlacement, NotFound> =>
+    requireProject(projectId).pipe(
+      Effect.andThen(withSql(Settings.get(placementKey(projectId))).pipe(Effect.orDie)),
+      Effect.map((raw) => parseProjectPlacement(projectId, Option.getOrUndefined(raw))),
+    );
+
+  /** Sets one column's placement (`chosen` keeps its machine ids, any other scope drops them). */
+  const setPlacement = (projectId: string, column: PlacementColumn, next: ColumnPlacement) =>
+    Effect.gen(function* () {
+      const current = yield* placement(projectId);
+      const clean: ColumnPlacement = {
+        scope: next.scope,
+        machineIds: next.scope === "chosen" ? [...new Set(next.machineIds)] : [],
+        os: [...new Set(next.os)],
+        needs: [...new Set(next.needs)],
+      };
+      const updated: ProjectPlacement = { ...current, [column]: clean };
+      yield* withSql(Settings.set(placementKey(projectId), projectPlacementText(updated))).pipe(Effect.orDie);
+      return updated;
+    });
+
   /** Whether `hostId` is still a paired machine here (SSH hosts: a forgotten one is not re-tunnelled). */
   const isPaired = (hostId: string): Promise<boolean> => Effect.runPromise(readPaired.pipe(Effect.map((rows) => rows.some((r) => r.hostId === hostId))));
 
-  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, cloudUsage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
+  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, cloudUsage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;

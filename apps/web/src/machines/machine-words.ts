@@ -1,4 +1,4 @@
-import { type CloudUsage, type Machine, MACHINES_COPY, type MachineState, type StageResult } from "@aftermath/contracts";
+import { type CloudUsage, type Machine, type MachineCapabilities, MACHINES_COPY, type MachineState, type StageResult } from "@aftermath/contracts";
 import type { StatusTone } from "@/components/ui/status";
 
 /*
@@ -135,4 +135,22 @@ export const parseLimit = (text: string): number | null | undefined => {
   if (t === "") return null;
   const n = Number(t);
   return Number.isFinite(n) && n >= 0 && n <= 1_000_000 ? Math.round(n * 100) / 100 : undefined;
+};
+
+/**
+ * AFT-627: what a machine can run, in one line: "macOS 26.1 · arm64 · 10 cores · 32 GB · 2 of 3
+ * test slots free · Xcode 26.1 · 4 simulators · Docker 27.3 · display · Node 24.1.0 · pnpm, npm ·
+ * postgres". Only what it has is named (no "no Docker").
+ */
+export const capabilitiesLine = (c: MachineCapabilities): string => {
+  const parts: string[] = [c.osVersion ?? c.os, c.arch, `${c.cores} cores`, `${Math.round(c.memTotal / 1024 ** 3)} GB`];
+  if (c.testSlots !== null) parts.push(`${c.testSlots.free} of ${c.testSlots.total} test slots free`);
+  if (c.xcode !== null) parts.push(`Xcode ${c.xcode}`);
+  if (c.simulators !== null) parts.push(`${c.simulators} simulator${c.simulators === 1 ? "" : "s"}`);
+  if (c.docker !== null) parts.push(`Docker ${c.docker}`);
+  if (c.display) parts.push("display");
+  if (c.node !== null) parts.push(`Node ${c.node}`);
+  if (c.packageManagers.length > 0) parts.push(c.packageManagers.map((m) => m.name).join(", "));
+  if (c.services.length > 0) parts.push(c.services.join(", "));
+  return parts.join(" · ");
 };

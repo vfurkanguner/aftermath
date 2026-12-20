@@ -1,0 +1,100 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { defaultProjectPlacement, type MachineCapabilities, NotFound } from "@aftermath/contracts";
+import { Effect, Layer, ManagedRuntime, Stream } from "effect";
+import { SqlClient } from "effect/sql";
+import { afterEach, describe, expect, test } from "vite-plus/test";
+import { dbLayer } from "../db/client.js";
+import type { CapabilitiesProbe } from "./capabilities.js";
+import { makeMachinesService } from "./machines-service.js";
+
+/*
+ * AFT-627: a project's runner placement per column (stored, defaulting to this Mac) and this Mac's
+ * capabilities in the Machines list.
+ */
+
+const closers: Array<() => unknown> = [];
+afterEach(async () => {
+  for (const close of closers.splice(0).reverse()) await close();
+});
+
+const CAPS: MachineCapabilities = {
+  os: "darwin",
+  arch: "arm64",
+  osVersion: "macOS 26.1",
+  cpuModel: "Apple M4",
+  cores: 10,
+  memTotal: 32e9,
+  testSlots: { total: 3, free: 3 },
+  xcode: "26.1",
+  simulators: 2,
+  docker: null,
+  display: true,
+  node: "24.1.0",
+  packageManagers: [],
+  services: [],
+  probedAt: "2026-12-19T00:00:00.000Z",
+};
+
+const start = async () => {
+  const dir = mkdtempSync(join(tmpdir(), "placement-"));
+  closers.push(() => rmSync(dir, { recursive: true, force: true }));
+  const runtime = ManagedRuntime.make(dbLayer(dir) as Layer.Layer<SqlClient.SqlClient>);
+  closers.push(() => runtime.dispose());
+  const sql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
+  await runtime.runPromise(sql`INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', ${join(dir, "p")}, '2026-01-01T00:00:00Z')`);
+  let refreshed = 0;
+  let probed: MachineCapabilities | undefined;
+  const capabilities: CapabilitiesProbe = {
+    get: async () => (probed = CAPS),
+    refresh: async () => {
+      refreshed += 1;
+      return (probed = CAPS);
+    },
+    last: () => probed,
+  };
+  const service = makeMachinesService({
+    sql,
+    links: { existing: () => undefined, link: (id) => Effect.fail(new NotFound({ what: "paired-host", id })), watch: () => Stream.empty, forget: () => Effect.void },
+    sealer: undefined,
+    dataDir: dir,
+    self: Effect.succeed({ hostId: null, name: "Studio" }),
+    workspace: () => Stream.empty,
+    localNetwork: Stream.empty,
+    auth: { machineHostToken: () => Effect.succeed(undefined), directoryMachines: Effect.succeed([]) },
+    cloud: undefined,
+    capabilities,
+  });
+  return { service, refreshed: () => refreshed };
+};
+
+describe("project placement", () => {
+  test("defaults to this Mac for every column, stores one column at a time, and refuses an unknown project", async () => {
+    const { service } = await start();
+    expect(await Effect.runPromise(service.placement("p"))).toEqual(defaultProjectPlacement("p"));
+    const updated = await Effect.runPromise(service.setPlacement("p", "test", { scope: "any", machineIds: ["dropped"], os: ["linux", "darwin", "linux"], needs: ["docker"] }));
+    expect(updated.test).toEqual({ scope: "any", machineIds: [], os: ["linux", "darwin"], needs: ["docker"] });
+    expect(updated.implement).toEqual(defaultProjectPlacement("p").implement);
+    expect(await Effect.runPromise(service.placement("p"))).toEqual(updated);
+    const chosen = await Effect.runPromise(service.setPlacement("p", "review", { scope: "chosen", machineIds: ["box", "box"], os: [], needs: [] }));
+    expect(chosen.review.machineIds).toEqual(["box"]);
+    expect(chosen.test).toEqual(updated.test);
+    const missing = await Effect.runPromise(Effect.flip(service.placement("nope")));
+    expect(missing).toBeInstanceOf(NotFound);
+  });
+});
+
+describe("this Mac's capabilities in the list", () => {
+  test("are probed in the background, shown from the next read, and refreshed on request", async () => {
+    const { service, refreshed } = await start();
+    const first = await Effect.runPromise(service.snapshot);
+    expect(first[0]!.capabilities).toBeUndefined();
+    await new Promise((r) => setTimeout(r, 0));
+    const second = await Effect.runPromise(service.snapshot);
+    expect(second[0]!.capabilities).toEqual(CAPS);
+    await Effect.runPromise(service.refreshCapabilities("this-mac"));
+    expect(refreshed()).toBe(1);
+    expect(await Effect.runPromise(Effect.flip(service.refreshCapabilities("unknown-host")))).toBeInstanceOf(NotFound);
+  });
+});
