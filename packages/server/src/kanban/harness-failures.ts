@@ -32,6 +32,9 @@ export const HARNESS_REASONS = [
   "worktree-setup",
   // AFT-605: the host slept during a Test run (`host-sleep.ts`).
   "host-sleep",
+  // AFT-629: the runner machine a merge check ran on went away (its link dropped) or could not set it up.
+  "runner-lost",
+  "runner-unavailable",
 ] as const;
 export type HarnessReason = (typeof HARNESS_REASONS)[number];
 
@@ -50,6 +53,8 @@ export const HARNESS_REASON_COPY: Readonly<Record<HarnessReason, string>> = {
   hung: "the test runner hung (no output, no CPU use)",
   "worktree-setup": "the worktree setup command failed",
   "host-sleep": "the computer slept during the test run",
+  "runner-lost": "the runner machine was lost during the check",
+  "runner-unavailable": "the runner machine could not run the check",
 };
 
 export type Classified =

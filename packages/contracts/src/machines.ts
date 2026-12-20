@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AgentAuthSummary } from "./agent-credentials.js";
 import { DbError, NotFound } from "./errors.js";
-import { ColumnPlacement, MachineCapabilities, PlacementColumn, ProjectPlacement } from "./runner-machines.js";
+import { ColumnPlacement, MachineCapabilities, MERGE_CHECK_KEY_MAX, PlacementColumn, ProjectPlacement, RunnerCheckResult } from "./runner-machines.js";
 
 /*
  * Machines (Cloud 2, spec 2026-12-11 "UX decisions" 1 and 3): one list of every machine Aftermath can
@@ -454,5 +454,30 @@ export const MachineRpcs = RpcGroup.make(
     payload: { projectId: Schema.String, column: PlacementColumn, placement: ColumnPlacement },
     success: ProjectPlacement,
     error: Schema.Union([NotFound, DbError]),
+  }),
+  /** AFT-629: places one merge check (its `merge.checks` entry) on its own; null: it follows the Merge column again. */
+  Rpc.make("SetMergeCheckPlacement", {
+    payload: { projectId: Schema.String, check: Schema.String.check(Schema.isMaxLength(MERGE_CHECK_KEY_MAX)), placement: Schema.NullOr(ColumnPlacement) },
+    success: ProjectPlacement,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * AFT-629, the owner's own devices: runs one merge check on this machine as a runner, in a scratch
+   * tree of the commit `sha` (from its cache of `repoKey`, or the `bundle` sent: base64 of a git
+   * bundle of `sha`'s HEAD). The project's machine keeps the merge; only the outcome comes back.
+   */
+  Rpc.make("RunMergeCheck", {
+    payload: {
+      repoKey: Schema.String.check(Schema.isMaxLength(128)),
+      sha: Schema.String.check(Schema.isMaxLength(64)),
+      bundle: Schema.NullOr(Schema.String),
+      dir: Schema.String.check(Schema.isMaxLength(512)),
+      command: Schema.String.check(Schema.isMaxLength(MERGE_CHECK_KEY_MAX * 2)),
+      env: Schema.Record(Schema.String, Schema.String),
+      packageManager: Schema.String.check(Schema.isMaxLength(16)),
+      timeoutMs: Schema.Number,
+    },
+    success: RunnerCheckResult,
+    error: DbError,
   }),
 );

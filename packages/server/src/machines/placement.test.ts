@@ -85,6 +85,36 @@ describe("project placement", () => {
   });
 });
 
+describe("AFT-629: merge checks placed on their own", () => {
+  test("a check's own placement is stored beside the columns and cleared with null; the check then follows Merge", async () => {
+    const { service } = await start();
+    const linux = { scope: "any", machineIds: ["dropped"], os: ["linux", "linux"], needs: [] } as const;
+    const placed = await Effect.runPromise(service.setMergeCheckPlacement("p", " pnpm typecheck ", linux));
+    expect(placed.mergeChecks).toEqual({ "pnpm typecheck": { scope: "any", machineIds: [], os: ["linux"], needs: [] } });
+    // A column's change keeps the checks' placements.
+    const merge = await Effect.runPromise(service.setPlacement("p", "merge", { scope: "this-mac", machineIds: [], os: [], needs: ["xcode"] }));
+    expect(merge.mergeChecks).toEqual(placed.mergeChecks);
+    expect(await Effect.runPromise(service.placement("p"))).toEqual(merge);
+    const cleared = await Effect.runPromise(service.setMergeCheckPlacement("p", "pnpm typecheck", null));
+    expect(cleared.mergeChecks).toBeUndefined();
+    expect(await Effect.runPromise(Effect.flip(service.setMergeCheckPlacement("nope", "x", null)))).toBeInstanceOf(NotFound);
+  });
+
+  test("mergeRunnerFor: the default is this Mac without reading machines; a check needing Linux with only this Mac runs nowhere", async () => {
+    const { service } = await start();
+    expect(await Effect.runPromise(service.mergeRunnerFor("p", "pnpm typecheck"))).toEqual({ kind: "this-mac" });
+    await Effect.runPromise(service.snapshot); // this Mac's capabilities probed in the background
+    await new Promise((r) => setTimeout(r, 0));
+    await Effect.runPromise(service.setMergeCheckPlacement("p", "pnpm typecheck", { scope: "any", machineIds: [], os: ["linux"], needs: [] }));
+    const none = await Effect.runPromise(service.mergeRunnerFor("p", "pnpm typecheck"));
+    expect(none).toEqual({ kind: "none", why: "Studio: Runs macOS; needs Linux" });
+    // Another check still follows the Merge column (this Mac).
+    expect(await Effect.runPromise(service.mergeRunnerFor("p", "affected-unit-tests"))).toEqual({ kind: "this-mac" });
+    // An unknown project runs its checks here, as before.
+    expect(await Effect.runPromise(service.mergeRunnerFor("nope", "x"))).toEqual({ kind: "this-mac" });
+  });
+});
+
 describe("this Mac's capabilities in the list", () => {
   test("are probed in the background, shown from the next read, and refreshed on request", async () => {
     const { service, refreshed } = await start();

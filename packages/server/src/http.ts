@@ -24,6 +24,8 @@ import { boardSharingHandlersLayer } from "./handlers/board-sharing.js";
 import { remoteHandlersLayer } from "./handlers/remote.js";
 import { machineHandlersLayer, Machines } from "./handlers/machines.js";
 import { makeCapabilitiesProbe, systemProbeDeps } from "./machines/capabilities.js";
+import { callRunnerOverLink, gitBundle, makeRunnerCheckHost, runRemoteCheck } from "./machines/runner-checks.js";
+import { harnessCheckPolicy } from "./sandbox/harness-policy.js";
 import { SshHosts, sshHostHandlersLayer } from "./handlers/ssh-hosts.js";
 import { followLocalActivity, makeMachinesService } from "./machines/machines-service.js";
 import { makeSshHostsService } from "./ssh/ssh-hosts-service.js";
@@ -1100,6 +1102,20 @@ export const startServer = (
         return { total: slots.limit, free: Math.max(0, slots.limit - slots.holders.length) };
       }),
     );
+    // AFT-629: this machine as a runner of another Mac's merge checks (its own sandbox, its own tools).
+    const runnerChecks = makeRunnerCheckHost({
+      dataDir: opts.dataDir,
+      policy: async (tree, cwd) =>
+        harnessCheckPolicy({
+          projectRoot: tree,
+          cwd,
+          prefs: Context.get(engine, SettingsService).get().sandbox,
+          home: homedir(),
+          accountConfigDirs: Context.get(engine, AccountService).configDirs(),
+          dataDir: opts.dataDir,
+          heldPaths: [],
+        }),
+    });
     // Machines (Cloud 2): every machine this Mac can use, its honest state and the staged check.
     const machines = makeMachinesService({
       capabilities,
@@ -1372,7 +1388,7 @@ export const startServer = (
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
       teamHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(links))),
       boardSharingHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
-      machineHandlersLayer(opts.dataDir, () => Effect.runPromise(agentCredentials.summary), capabilities).pipe(Layer.provide(Layer.succeed(Machines, machines))),
+      machineHandlersLayer(opts.dataDir, () => Effect.runPromise(agentCredentials.summary), capabilities, runnerChecks).pipe(Layer.provide(Layer.succeed(Machines, machines))),
       sshHostHandlersLayer.pipe(Layer.provide(Layer.succeed(SshHosts, sshHosts))),
       remoteHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(kanban)),
@@ -1505,7 +1521,20 @@ export const startServer = (
       const mergeQueue =
         opts.testMergeQueue === false
           ? null
-          : yield* startMergeQueue(db, board, Context.get(kanban, BoardService), Context.get(engine, ChatService), scope);
+          : yield* startMergeQueue(db, board, Context.get(kanban, BoardService), Context.get(engine, ChatService), scope, {
+              // AFT-629: each merge check where its placement says; the merge itself stays here.
+              choose: machines.mergeRunnerFor,
+              run: (machineId, spec) =>
+                Effect.promise((signal) =>
+                  runRemoteCheck(
+                    callRunnerOverLink((id) => Effect.runPromise(Effect.option(Context.get(links, LinkManager).link(id))).then(Option.getOrUndefined)),
+                    gitBundle,
+                    machineId,
+                    spec,
+                    signal,
+                  ),
+                ),
+            });
       if (opts.appLaunch !== undefined) {
         yield* startReleaseUpdate({
           launch: opts.appLaunch,

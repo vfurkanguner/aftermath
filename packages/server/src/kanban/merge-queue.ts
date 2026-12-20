@@ -1,4 +1,4 @@
-import { maskSecretsDeep, NO_RUN_ENV, type ProjectRunEnv } from "../environments/environment.js";
+import { maskSecrets, maskSecretsDeep, NO_RUN_ENV, type ProjectRunEnv } from "../environments/environment.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -8,6 +8,7 @@ import {
   type MergeState,
   type ProjectPackageManager,
   type ProjectProfile,
+  type RunnerChoice,
   type SandboxPolicy,
   type SandboxSkips,
 } from "@aftermath/contracts";
@@ -31,7 +32,8 @@ import {
 import { baseHolds } from "../git/already-on-main.js";
 import { mergeFastForward, type RefMoveLog, readHeads } from "../git/sync.js";
 import { type ChangedFile, type HarnessGit, harnessGit } from "../git/worktree.js";
-import { type CheckOutcome, checkCacheEnv, runCheck } from "./merge-checks.js";
+import { type CheckOutcome, checkCacheEnv, MERGE_CHECK_TIMEOUT_MS, runCheck } from "./merge-checks.js";
+import { type RemoteCheckOutcome, type RemoteCheckSpec, runnerRepoKey } from "../machines/runner-checks.js";
 import { copyWorktreeFiles, parseWorktreeFiles, type Service, servicesDown, servicesDownReason } from "./worktree-env.js";
 import { DEPS_STEP_LABEL, type DepsOutcome, type DepsSpec, isInstallCheck, prepareDependencies } from "./merge-deps.js";
 import { resolveProjectManager, sandboxedPinnedEnv } from "./package-manager-pin.js";
@@ -337,8 +339,18 @@ export interface ResolvedCheck {
   readonly skip?: string;
 }
 
+/**
+ * AFT-629: `resolveChecks`, each check with the `merge.checks` entry it came from (its placement's
+ * key: a check placed on its own is placed by that entry).
+ */
+export const resolveCheckEntries = (
+  checks: ReadonlyArray<string>,
+  ...rest: Parameters<typeof resolveChecks> extends [unknown, ...infer R] ? R : never
+): ReadonlyArray<ResolvedCheck & { readonly configured: string }> =>
+  checks.flatMap((configured) => resolveChecks([configured], ...rest).map((c) => ({ ...c, configured })));
+
 /** The checks of a resolved list that run (the skipped ones left out). */
-export const runnableChecks = (checks: ReadonlyArray<ResolvedCheck>): ReadonlyArray<ResolvedCheck> =>
+export const runnableChecks = <C extends ResolvedCheck>(checks: ReadonlyArray<C>): ReadonlyArray<C> =>
   checks.filter((c) => c.skip === undefined);
 
 /** AFT-562: a configured check skipped because the merged tree lacks its script (`script`). */
@@ -473,6 +485,11 @@ export const TARGET_MOVING_REASON = "target kept moving";
 export const LOCAL_CHANGES_REASON = "local changes in the checkout";
 export const GIT_BUSY_REASON = "git is busy in the checkout";
 export const SANDBOX_UNAVAILABLE_REASON = "the check sandbox is unavailable";
+/** AFT-629: no machine may run a check now (its placement): the card waits. */
+export const noRunnerReason = (label: string, why: string): string => `no machine may run ${label} now (${why})`;
+/** AFT-629: the badge of a check running on a runner machine. */
+export const runnerCheckLabel = (label: string, machine: string): string => `${label} (on ${machine})`;
+const ON_THIS_MAC: RunnerChoice = { kind: "this-mac" };
 export const RUN_LIVE_REASON = "a run of the card is live";
 export const CARD_MERGE_FAILED_REASON = "git failed (merge into the card)";
 /**
@@ -639,6 +656,15 @@ export interface MergeDeps {
   readonly projectEnv?: (projectId: string) => Effect.Effect<ProjectRunEnv>;
   /** The suite sandbox policy for a check in `cwd`; undefined: unavailable (the card waits). */
   readonly sandbox: (projectId: string, cwd: string) => Effect.Effect<SandboxPolicy | null | undefined>;
+  /**
+   * AFT-629: where each merge check runs, by its `merge.checks` entry (its placement: this Mac, a
+   * runner machine, or no machine now), and a check's run on a runner. The merge itself (the merge
+   * worktree, the merge commit, main and the queue) never leaves this machine. Absent: this Mac.
+   */
+  readonly runner?: {
+    readonly choose: (projectId: string, configured: string) => Effect.Effect<RunnerChoice>;
+    readonly run: (machineId: string, spec: RemoteCheckSpec) => Effect.Effect<RemoteCheckOutcome>;
+  };
   /** TEST seam: defaults to `runCheck`. */
   readonly runCheck?: (spec: {
     readonly cwd: string;
@@ -1251,7 +1277,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         if (files.length > 0) yield* copyWorktreeFiles({ root: git.realRoot, tree: path, files });
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, merged).pipe(Effect.option), () => [] as string[]);
         const profile = deps.profile === undefined ? null : yield* deps.profile(projectId);
-        const all = resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha, unitTestSourceAt(profile, path));
+        const all = resolveCheckEntries(commands, paths, (rel) => existsSync(join(path, rel)), targetSha, unitTestSourceAt(profile, path));
         for (const check of all) {
           if (check.skip === undefined) continue;
           yield* log(`merge ${cardId}: ${check.skip}`);
@@ -1259,6 +1285,28 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         }
         const resolved = runnableChecks(all);
         const packageManager = deps.packageManager === undefined ? undefined : yield* deps.packageManager(projectId);
+        // AFT-629: where each check runs, chosen before anything is installed (a check no machine
+        // may run now waits, like a service that is down: retried on the sync cycle).
+        const placements: RunnerChoice[] = [];
+        for (const check of resolved) placements.push(deps.runner === undefined ? ON_THIS_MAC : yield* deps.runner.choose(projectId, check.configured));
+        const unplaced = placements.findIndex((p) => p.kind === "none");
+        if (unplaced >= 0) {
+          const none = placements[unplaced] as Extract<RunnerChoice, { kind: "none" }>;
+          return yield* waiting(noRunnerReason(resolved[unplaced]!.label, none.why));
+        }
+        const anyHere = placements.some((p) => p.kind === "this-mac");
+        /** AFT-629: one check on a runner machine, of the tree `treePath` checked out at `sha`. */
+        const onRunner = (machineId: string, check: ResolvedCheck, treePath: string, sha: string, env: Readonly<Record<string, string>>) =>
+          deps.runner!.run(machineId, {
+            repoKey: runnerRepoKey(projectId),
+            sha,
+            treePath,
+            dir: check.dir,
+            command: check.command,
+            env,
+            packageManager: packageManager ?? "pnpm",
+            timeoutMs: MERGE_CHECK_TIMEOUT_MS,
+          });
         /** 5. Back to work with the note; the round is counted. */
         const failCheck = (label: string, note: string) =>
           Effect.gen(function* () {
@@ -1337,7 +1385,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
          * null. Main's tree that cannot be prepared or installed tells nothing: null (the card's
          * failure stands).
          */
-        const mainRedWhy = (check: { readonly label: string; readonly dir: string; readonly command: string }) =>
+        const mainRedWhy = (check: ResolvedCheck, placed: RunnerChoice = ON_THIS_MAC) =>
           Effect.gen(function* () {
             const nightly = deps.mainRed === undefined ? null : yield* deps.mainRed(projectId, cardId);
             if (nightly !== null) return { why: nightly.startsWith(BOARD_WHY) ? nightly : `${NIGHTLY_WHY}${nightly}`, errors: [] };
@@ -1346,24 +1394,31 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
             if (fails === undefined) {
               const mainPath = Option.getOrNull(yield* prepareMergeWorktree(git, projectId, targetSha).pipe(Effect.option));
               if (mainPath === null) return null;
-              const installed = yield* installInto(mainPath);
-              if (installed.kind === "failed") return null;
-              const mainPin = yield* Effect.promise(() => (deps.pinnedCheckEnv ?? defaultPinnedCheckEnv)(git.realRoot, mainPath));
-              if (!mainPin.ok) return null;
-              const policy = yield* deps.sandbox(projectId, mainPath);
-              if (policy === undefined) return null;
               // AFT-610: the same env the card's tree ran with (its output masked), so a check that
               // needs a project secret never blames main for the secret it lacked.
               const mainEnv = deps.projectEnv === undefined ? NO_RUN_ENV : yield* deps.projectEnv(projectId);
-              const onMain = maskSecretsDeep(
-                yield* (deps.runCheck ?? runCheck)({
+              let ran: CheckOutcome;
+              if (placed.kind === "machine") {
+                // AFT-629: on the runner the card's check ran on (its setup, its tools), main's tree sent.
+                const remote = yield* onRunner(placed.machineId, check, mainPath, targetSha, mainEnv.env);
+                // A runner lost or unable tells nothing about main: the card's failure stands.
+                if (remote.kind === "lost" || remote.kind === "unavailable") return null;
+                ran = remote;
+              } else {
+                const installed = yield* installInto(mainPath);
+                if (installed.kind === "failed") return null;
+                const mainPin = yield* Effect.promise(() => (deps.pinnedCheckEnv ?? defaultPinnedCheckEnv)(git.realRoot, mainPath));
+                if (!mainPin.ok) return null;
+                const policy = yield* deps.sandbox(projectId, mainPath);
+                if (policy === undefined) return null;
+                ran = yield* (deps.runCheck ?? runCheck)({
                   cwd: check.dir === "" ? mainPath : join(mainPath, check.dir),
                   command: check.command,
                   sandbox: policy,
                   env: { ...mainEnv.env, ...checkCacheEnv(mainPath), ...mainPin.env },
-                }),
-                mainEnv.secretValues,
-              );
+                });
+              }
+              const onMain = maskSecretsDeep(ran, mainEnv.secretValues);
               fails =
                 onMain.kind === "failed" &&
                 classifyCheckFailure({ label: check.label, exitCode: onMain.exitCode, tail: onMain.tail, timedOut: onMain.timedOut }).origin ===
@@ -1409,7 +1464,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
             yield* deps.changed(projectId);
             return result;
           });
-        if (resolved.length > 0) {
+        if (anyHere) {
           // The dependencies: the harness's step, outside the sandbox, running no card code. Its
           // failure is the harness's: the card waits (retried on the sync cycle), never sent back,
           // no round spent; unless the card's own change is at fault (an out-of-date lockfile).
@@ -1433,27 +1488,46 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         }
         const run = deps.runCheck ?? runCheck;
         let skips: SandboxSkips | null = null;
-        for (const check of resolved) {
-          if (!(yield* mark("merging", check.label))) return { kind: "skipped", reason: "left Merge" } as const;
-          const cwd = check.dir === "" ? path : join(path, check.dir);
-          const policy = yield* deps.sandbox(projectId, path);
-          if (policy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
+        for (const [index, check] of resolved.entries()) {
+          const placed = placements[index]!;
+          if (!(yield* mark("merging", placed.kind === "machine" ? runnerCheckLabel(check.label, placed.name) : check.label)))
+            return { kind: "skipped", reason: "left Merge" } as const;
           // AFT-610: the project's vars and secrets first, so the cache and the pin win.
           const projectEnv = deps.projectEnv === undefined ? NO_RUN_ENV : yield* deps.projectEnv(projectId);
+          let ran: CheckOutcome;
+          /** Whether the check ran sandboxed (a runner always sandboxes its checks). */
+          let sandboxed = true;
+          if (placed.kind === "machine") {
+            const remote = yield* onRunner(placed.machineId, check, path, merged, projectEnv.env);
+            // AFT-629: the runner's own failure (its link lost, or it could not set the check up) is
+            // the harness's: no round, never the card's, never "main is red".
+            if (remote.kind === "lost" || remote.kind === "unavailable")
+              return yield* harnessCheck({
+                origin: "harness",
+                where: check.label,
+                reason: remote.kind === "lost" ? "runner-lost" : "runner-unavailable",
+                detail: maskSecrets(`${placed.name}: ${remote.detail}`, projectEnv.secretValues),
+                retried: true,
+              });
+            ran = remote;
+          } else {
+            const cwd = check.dir === "" ? path : join(path, check.dir);
+            const policy = yield* deps.sandbox(projectId, path);
+            if (policy === undefined) return yield* waiting(SANDBOX_UNAVAILABLE_REASON);
+            sandboxed = policy !== null;
+            ran = yield* run({ cwd, command: check.command, sandbox: policy, env: { ...projectEnv.env, ...checkCacheEnv(path), ...pinEnv } });
+          }
           // Its output is masked of the secrets before it reaches the card's note or a fix agent.
-          const outcome = maskSecretsDeep(
-            yield* run({ cwd, command: check.command, sandbox: policy, env: { ...projectEnv.env, ...checkCacheEnv(path), ...pinEnv } }),
-            projectEnv.secretValues,
-          );
+          const outcome = maskSecretsDeep(ran, projectEnv.secretValues);
           if (outcome.kind === "failed") {
             const failure = { label: check.label, exitCode: outcome.exitCode, tail: outcome.tail, timedOut: outcome.timedOut };
             const cls = classifyCheckFailure(failure);
             // AFT-580: in the sandbox a failed name lookup is the check downloading something (npx
             // fetching a bin): no retry clears it, so it is the owner's at once, never transient.
-            const download = policy === null || cls.origin === "harness" ? null : downloadAttemptLine(failure);
+            const download = !sandboxed || cls.origin === "harness" ? null : downloadAttemptLine(failure);
             if (download !== null) return yield* refuseForOwner(downloadAttemptReason(check.label, check.command, download));
             if (cls.origin === "card") {
-              const red = yield* mainRedWhy(check);
+              const red = yield* mainRedWhy(check, placed);
               if (red !== null) return yield* holdForMain(red);
               return yield* failCheck(check.label, checkFailedNote(check.label, outcome));
             }
@@ -1463,8 +1537,9 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
             return yield* harnessCheck({ origin: "harness", where: check.label, reason: cls.reason, detail: cls.detail, retried: true });
           }
           skips = mergeSandboxSkips(skips, outcome.skips ?? null);
-          // Harness 2026-12-14: the affected e2e check's per-test results, for main's baseline.
-          if (check.command.includes(MERGE_E2E_OUTPUT)) {
+          // Harness 2026-12-14: the affected e2e check's per-test results, for main's baseline (a
+          // runner's report stays on the runner: none then).
+          if (placed.kind === "this-mac" && check.command.includes(MERGE_E2E_OUTPUT)) {
             const names = yield* Effect.promise(() => reportResultNames(join(path, MERGE_E2E_OUTPUT)));
             if (names !== null)
               e2eResults = [...names.passed.map((name) => ({ name, failed: false })), ...names.failed.map((name) => ({ name, failed: true }))];
