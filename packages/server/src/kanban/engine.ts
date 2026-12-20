@@ -4402,6 +4402,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     projectId: run.projectId,
                     root: setup.root,
                     baseSha: setup.baseSha,
+                    byChange: run.cardId !== null,
                     spec: suiteSpec,
                     before: () => {
                       releaseTest(run);
@@ -5845,6 +5846,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       /** The tree's root (its repository) and its base commit. */
       readonly root: string;
       readonly baseSha: string;
+      /**
+       * AFT-631: a card's own run, whose change decides the OS it needs (`osFor`). Main's whole
+       * suite and its probes never: they run everything, so the project's fixed OS stands.
+       */
+      readonly byChange?: boolean;
       readonly spec: SuiteSpec;
       readonly before?: () => void;
     }): Effect.Effect<SuiteOutcome | null> =>
@@ -5853,7 +5859,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (router === null) return null;
         const project = yield* Projects.get(p.projectId).pipe(withDb, Effect.option, Effect.map(Option.flatten));
         if (Option.isNone(project)) return null;
-        const route = yield* router.route(p.projectId, project.value.path);
+        // AFT-631: what this change's run needs (its selected specs and checks), not only the project's fixed OS.
+        const route = yield* router.route(p.projectId, project.value.path, p.byChange === true ? { tree: p.root, baseSha: p.baseSha } : undefined);
         if (route.kind === "this-mac") return null;
         const note = (line: string) =>
           p.cardId === null

@@ -5,7 +5,8 @@
   "type": "module",
   "aftermath": {
     "runner": {
-      "os": ["darwin"]
+      "os": ["darwin"],
+      "osFor": ["node", "scripts/board-e2e/needs-os.mjs"]
     }
   },
   "scripts": {
