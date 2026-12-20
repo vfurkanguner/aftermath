@@ -207,16 +207,25 @@ function runLane(lane, laneArgs) {
   ];
   console.log(`\n=== ${lane} lane${laneArgs.length > 0 ? ` (${laneArgs.join(" ")})` : ""} ===`);
   const startedAt = Date.now();
+  const laneEnv = {
+    ...process.env,
+    AFTERMATH_E2E_TARGET: target,
+    [LANE_ENV]: lane,
+    [SETUP_HEAD_FILE_ENV]: setupHeadFileOf(lane),
+    [RESET_MARKER_ENV]: RESET_MARKER,
+  };
+  // Playwright gives PLAYWRIGHT_JSON_OUTPUT_* precedence over the config's `outputFile`: when
+  // board-e2e expects per-lane JSON files in AFTERMATH_E2E_JSON_DIR, drop the board's generic
+  // projectReportEnv (AFT-591) so each lane writes `<jsonDir>/<lane>.json`.
+  if (laneEnv.AFTERMATH_E2E_JSON_DIR) {
+    delete laneEnv.PLAYWRIGHT_JSON_OUTPUT_FILE;
+    delete laneEnv.PLAYWRIGHT_JSON_OUTPUT_DIR;
+    delete laneEnv.PLAYWRIGHT_JSON_OUTPUT_NAME;
+  }
   const result = spawnSync(playwright, playwrightArgs, {
     cwd: root,
     stdio: "inherit",
-    env: {
-      ...process.env,
-      AFTERMATH_E2E_TARGET: target,
-      [LANE_ENV]: lane,
-      [SETUP_HEAD_FILE_ENV]: setupHeadFileOf(lane),
-      [RESET_MARKER_ENV]: RESET_MARKER,
-    },
+    env: laneEnv,
   });
   const finishedAt = Date.now();
   const exitCode = result.status ?? 1;

@@ -63,6 +63,11 @@ const liveIgnore = process.env.AFTERMATH_LIVE_CLAUDE === "1" ? [] : ["live-*.spe
 function jsonReporter(): ReporterDescription[] {
   const dir = process.env[JSON_DIR_ENV];
   if (dir === undefined || dir === "") return [];
+  // Playwright lets PLAYWRIGHT_JSON_OUTPUT_* override `outputFile` in config; drop them so
+  // per-lane reports always land under AFTERMATH_E2E_JSON_DIR (AFT-591 sets them for other repos).
+  delete process.env.PLAYWRIGHT_JSON_OUTPUT_FILE;
+  delete process.env.PLAYWRIGHT_JSON_OUTPUT_DIR;
+  delete process.env.PLAYWRIGHT_JSON_OUTPUT_NAME;
   return [["json", { outputFile: join(dir, `${lane ?? "serial"}.json`) }]];
 }
 
