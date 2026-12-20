@@ -163,3 +163,33 @@ test("aft-628-a-runner-that-cannot-prepare-the-tree-is-a-harness-error-not-a-rou
   await screenshot(e.page, "aft-628-a-runner-that-cannot-prepare-the-tree-is-a-harness-error-not-a-round", "harness-error");
   evidence("aft-628-a-runner-that-cannot-prepare-the-tree-is-a-harness-error-not-a-round", { lastError: d.lastError });
 });
+
+/** The fixture's own suite, passing here with 3 tests (as aft-610's spec runs it). */
+const PASSES_HERE = "node tools/playwright-shaped.mjs no-report";
+
+test("aft-628-a-runner-that-cannot-prepare-the-tree-falls-back-to-this-mac-when-it-qualifies", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const runner = await standInRunner(() => ({ kind: "refused", stage: "install", message: "pnpm: command not found" }));
+  // A macOS runner, any machine may run Test: this Mac qualifies too, so the run comes back here.
+  const e = await setupP13E2e(tr, { AFTERMATH_TEST_RUNNER_PORT: String(runner.port), AFTERMATH_TEST_RUNNER_OS: "darwin" });
+  const settings = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, e2eCommand: PASSES_HERE, testTurn: "never" });
+  expect(settings.ok, `SetTestSettings ${JSON.stringify(settings)}`).toBe(true);
+  await placeTest(e, { scope: "any" });
+  const title = "aft628 falls back here";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "test", 0);
+  // The runner was asked first, could not install, and this Mac's own suite then passed it.
+  await waitColumn(e.page, title, "done", TEST_RUN_MS);
+  const d = await detailOf(e, c.id);
+  expect(d.card.badge).toBeNull();
+  expect(d.testReport).toMatchObject({ passed: 3, failed: 0 });
+  expect(runner.seen).toHaveLength(1);
+  expect(runner.seen[0]!.hadCommit).toBe(true);
+  const activity = activityOf(e, c.id);
+  expect(activity).toContain("Test (e2e): runs on Stand-in runner");
+  expect(activity).toContain(
+    "Test (e2e): the runner could not install the dependencies (Stand-in runner); runs on this Mac instead",
+  );
+  await screenshot(e.page, "aft-628-a-runner-that-cannot-prepare-the-tree-falls-back-to-this-mac-when-it-qualifies", "done");
+  evidence("aft-628-a-runner-that-cannot-prepare-the-tree-falls-back-to-this-mac-when-it-qualifies", { activity });
+});
