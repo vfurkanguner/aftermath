@@ -104,6 +104,7 @@ const decodeLost = Schema.decodeUnknownOption(
     worktreePath: Schema.String,
     sent: RunnerBranch,
     readOnly: Schema.Boolean,
+    savedAt: Schema.Number,
   }),
 );
 

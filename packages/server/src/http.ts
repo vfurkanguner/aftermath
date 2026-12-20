@@ -1245,6 +1245,7 @@ export const startServer = (
     const runnerRouter = makeRunnerRouter({
       dataDir: opts.dataDir,
       lost: lostRunStore(Context.get(db, SqlClient.SqlClient)),
+      note: cardNote(Context.get(db, SqlClient.SqlClient)),
       peer: (hostId) =>
         Context.get(links, LinkManager)
           .link(hostId)
@@ -1260,7 +1261,6 @@ export const startServer = (
         machines: machines.snapshot,
         router: runnerRouter,
         context: runContextOf(Context.get(db, SqlClient.SqlClient)),
-        note: cardNote(Context.get(db, SqlClient.SqlClient)),
       }),
     );
 

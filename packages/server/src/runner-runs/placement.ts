@@ -50,16 +50,18 @@ export const makeRunPlacement = (deps: {
   readonly machines: Effect.Effect<readonly Machine[]>;
   readonly router: RunnerRouter;
   readonly context: (p: { readonly projectId: string; readonly cardId: string }) => Effect.Effect<Option.Option<RunContext>>;
-  /** A line for the card's activity (a lost run's work taken back). */
-  readonly note?: (cardId: string, line: string) => Effect.Effect<void>;
 }) =>
   (p: { readonly projectId: string; readonly cardId: string; readonly kind: CardRunKind; readonly threadId: string }): Effect.Effect<RunPlacementAnswer> =>
     Effect.gen(function* () {
       // A runner that holds this card's work from a lost run gives it back before any run starts
-      // here or there (else this run would start from a branch missing that work).
-      const held = yield* deps.router.recover(p.cardId);
+      // here or there (else this run would start from a branch missing that work). Only read here
+      // (this runs under the board's lock): the taking back runs in the background.
+      const machineIds = yield* deps.machines.pipe(
+        Effect.map((ms) => new Set(ms.map((m) => m.id))),
+        Effect.orElseSucceed(() => null),
+      );
+      const held = yield* deps.router.held(p.cardId, machineIds);
       if (held._tag === "held") return { where: "wait", text: held.text } as const;
-      if (held.line !== null && deps.note !== undefined) yield* deps.note(p.cardId, held.line);
       const column = placementColumnForRun(p.kind);
       if (column === null || column === "test" || column === "merge") return { where: "local" } as const;
       const placement = yield* deps.placement(p.projectId).pipe(Effect.option);

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { type AgentAdapter, type AgentEvent, defaultProjectPlacement, type Machine, type RunnerRunBegin, type RunnerRunEvent, type TurnContext, type TurnToolServer } from "@aftermath/contracts";
 import { Effect, Option, Stream } from "effect";
 import { afterAll, beforeAll, describe, expect } from "vite-plus/test";
-import { type LostRun, type LostRunStore, makeRunnerRouter, type RunnerAssignment } from "./adapter.js";
+import { LOST_HOLD_MS, type LostRun, type LostRunStore, makeRunnerRouter, type RunnerAssignment } from "./adapter.js";
 import { makeRunPlacement, type RunContext } from "./placement.js";
 import { RUNNER_TROUBLE_PREFIX } from "./trouble.js";
 import { applyBundle, captureWorktree } from "../git/move.js";
@@ -426,26 +426,88 @@ test("a lost run's work is kept on the runner and taken back before the card's n
     save: (id, r) => Effect.sync(() => void saved.set(id, r)),
     clear: (id) => Effect.sync(() => void saved.delete(id)),
   };
-  const router = makeRunnerRouter({ dataDir: join(base, "mac-data"), peer: link(h, () => online), pollMs: 5, lostAfterMs: 50, lost: store });
+  const notes: [string, string][] = [];
+  const router = makeRunnerRouter({ dataDir: join(base, "mac-data"), peer: link(h, () => online), pollMs: 5, lostAfterMs: 50, lost: store, note: (c, l) => Effect.sync(() => void notes.push([c, l])) });
   const a = { ...assignment(slug), column: "implement" as const };
   router.assign("thread-3", a);
   const ctx = { threadId: "thread-3", turnId: "turn-3", cwd: tree, model: "default", input: { text: "Do it", attachments: [] }, sandbox: null } as unknown as TurnContext;
   const events = [...(await Effect.runPromise(Stream.runCollect(router.route("thread-3", baseAdapter()).startTurn(ctx))))];
   expect(events[events.length - 1]?.type).toBe("turn-failed");
   expect(saved.get(a.cardId)?.machineId).toBe("h1");
-  // Still offline: the card's next run waits for that work.
-  const held = await Effect.runPromise(router.recover(a.cardId));
+  // Still offline: the card's next run waits for that work (the board only reads the record; the
+  // taking back runs in the background, and finds the runner offline).
+  const held = await Effect.runPromise(router.held(a.cardId, new Set(["h1"])));
   expect(held._tag).toBe("held");
+  expect(await router.recovering(a.cardId)).toMatchObject({ _tag: "held" });
+  expect(saved.size).toBe(1);
   // The runner never sweeps work nobody took back.
   await Effect.runPromise(h.sweep());
-  // Back online: the work comes back into the card's worktree, and the record goes.
+  // Back online: the next start still waits, and its background recovery brings the work back.
   online = true;
-  const back = await Effect.runPromise(router.recover(a.cardId));
+  expect((await Effect.runPromise(router.held(a.cardId, new Set(["h1"]))))._tag).toBe("held");
+  const back = await router.recovering(a.cardId);
   expect(back).toEqual({ _tag: "clear", line: "Took back this card's work from a lost run on runner." });
+  expect(notes).toEqual([[a.cardId, "Took back this card's work from a lost run on runner."]]);
   expect(readFileSync(join(tree, "done-there.txt"), "utf8")).toBe("work from the lost run\n");
   expect(out(tree, "log", "-1", "--format=%s")).toBe("lost run commit");
   expect(saved.size).toBe(0);
-  expect(await Effect.runPromise(router.recover(a.cardId))).toEqual({ _tag: "clear", line: null });
+  expect(await Effect.runPromise(router.held(a.cardId, new Set(["h1"])))).toEqual({ _tag: "clear", line: null });
+});
+
+test("a lost review leaves nothing to wait for: it is not recorded", async () => {
+  const slug = "adapter-lost-review";
+  const tree = cardWorktree(slug);
+  let online = true;
+  const h = host(() =>
+    Effect.gen(function* () {
+      online = false;
+      yield* Effect.sleep("10 millis");
+      return { outcome: "completed" as const, message: null };
+    }),
+  );
+  const saved = new Map<string, LostRun>();
+  const store: LostRunStore = {
+    load: (id) => Effect.sync(() => saved.get(id) ?? null),
+    save: (id, r) => Effect.sync(() => void saved.set(id, r)),
+    clear: (id) => Effect.sync(() => void saved.delete(id)),
+  };
+  const router = makeRunnerRouter({ dataDir: join(base, "mac-data"), peer: link(h, () => online), pollMs: 5, lostAfterMs: 50, lost: store });
+  router.assign("thread-4", assignment(slug));
+  const ctx = { threadId: "thread-4", turnId: "turn-4", cwd: tree, model: "default", input: { text: "Review", attachments: [] }, sandbox: null } as unknown as TurnContext;
+  const events = [...(await Effect.runPromise(Stream.runCollect(router.route("thread-4", baseAdapter()).startTurn(ctx))))];
+  expect(events[events.length - 1]?.type).toBe("turn-failed");
+  expect(saved.size).toBe(0);
+});
+
+test("a lost run's record has a way out: a day old, or its machine no longer paired, the card runs without it", async () => {
+  const rec = (savedAt: number): LostRun => ({
+    runId: "RUN-8",
+    machineId: "h1",
+    machineName: "linux-box",
+    projectRoot: "/p",
+    slug: "s",
+    worktreePath: "/p/w",
+    sent: { baseSha: "b", tipSha: "b", wipSha: null, hasBundle: false },
+    readOnly: false,
+    savedAt,
+  });
+  const saved = new Map<string, LostRun>();
+  const store: LostRunStore = {
+    load: (id) => Effect.sync(() => saved.get(id) ?? null),
+    save: (id, r) => Effect.sync(() => void saved.set(id, r)),
+    clear: (id) => Effect.sync(() => void saved.delete(id)),
+  };
+  const lines: string[] = [];
+  const nowMs = 10 * LOST_HOLD_MS;
+  const router = makeRunnerRouter({ dataDir: base, peer: () => Effect.succeed(null), lost: store, now: () => nowMs, note: (_c, l) => Effect.sync(() => void lines.push(l)) });
+  saved.set("old", rec(nowMs - LOST_HOLD_MS - 1));
+  expect(await Effect.runPromise(router.held("old", new Set(["h1"])))).toMatchObject({ _tag: "clear" });
+  expect(saved.has("old")).toBe(false);
+  expect(lines[0]).toContain("work stays there on branch aftermath/rr-run-8");
+  saved.set("unpaired", rec(nowMs));
+  expect(await Effect.runPromise(router.held("unpaired", new Set(["h2"])))).toMatchObject({ _tag: "clear" });
+  expect(saved.has("unpaired")).toBe(false);
+  expect(lines[1]).toContain("no longer one of this Mac's machines");
 });
 
 describe("the board's placement hook", () => {
@@ -500,7 +562,7 @@ describe("the board's placement hook", () => {
 
   test("a card whose work a lost runner still holds waits for it, whatever runs next", async () => {
     const held: LostRunStore = {
-      load: () => Effect.succeed({ runId: "RUN-7", machineId: "h1", machineName: "linux-box", projectRoot: "/p", slug: "card-9", worktreePath: "/p/w", sent: { baseSha: "b", tipSha: "b", wipSha: null, hasBundle: false }, readOnly: false }),
+      load: () => Effect.succeed({ runId: "RUN-7", machineId: "h1", machineName: "linux-box", projectRoot: "/p", slug: "card-9", worktreePath: "/p/w", sent: { baseSha: "b", tipSha: "b", wipSha: null, hasBundle: false }, readOnly: false, savedAt: Date.now() }),
       save: () => Effect.void,
       clear: () => Effect.void,
     };

@@ -48,7 +48,12 @@ export interface LostRun {
   readonly worktreePath: string;
   readonly sent: RunnerBranch;
   readonly readOnly: boolean;
+  /** When it was lost (ms): the card waits for it at most `LOST_HOLD_MS`. */
+  readonly savedAt: number;
 }
+
+/** How long a card waits for a runner holding its work; after that it runs without it (the work stays on the runner's branch). */
+export const LOST_HOLD_MS = 24 * 60 * 60_000;
 
 /** Where lost runs are kept (the board's settings), by card. */
 export interface LostRunStore {
@@ -60,11 +65,13 @@ export interface LostRunStore {
 export type RecoverState =
   /** Nothing held elsewhere: the card's run may start. */
   | { readonly _tag: "clear"; readonly line: string | null }
-  /** A runner holds the card's work and cannot be reached now: the run waits for it. */
+  /** A runner holds the card's work and it is not back yet: the run waits for it. */
   | { readonly _tag: "held"; readonly text: string };
 
 export const RECOVER_COPY = {
-  held: "{machine} holds this card's work from a lost run (branch aftermath/rr-{run}). It comes back once {machine} is reachable; the card's run starts after that.",
+  held: "{machine} holds this card's work from a lost run (branch aftermath/rr-{run}). It is taken back as soon as {machine} is reachable; start the card again after that.",
+  expired: "Stopped waiting for {machine} (a day since the lost run): its work stays there on branch aftermath/rr-{run}.",
+  removed: "{machine} is no longer one of this Mac's machines: the work of this card's lost run is not taken back.",
   back: "Took back this card's work from a lost run on {machine}.",
   gone: "{machine} no longer had the work of this card's lost run.",
   conflict: "The work of this card's lost run on {machine} did not follow this card's branch any more; it stays there on branch aftermath/rr-{run}.",
@@ -79,6 +86,9 @@ export interface RunnerRouterDeps {
   readonly pollMs?: number;
   /** Absent: a lost run's work is not tracked (tests). */
   readonly lost?: LostRunStore;
+  /** A line on the card's activity (a lost run's work taken back, or given up). */
+  readonly note?: (cardId: string, line: string) => Effect.Effect<void>;
+  readonly now?: () => number;
 }
 
 
@@ -161,7 +171,8 @@ export const makeRunnerRouter = (deps: RunnerRouterDeps) => {
                     if (outcome.outcome === "completed") yield* offer({ type: "turn-completed" });
                     else yield* offer({ type: "turn-failed", message: outcome.message ?? `The turn on ${a.machineName} ${outcome.outcome === "interrupted" ? "was interrupted" : "failed"}` });
                   } else {
-                    if (outcome._tag === "lost" && outcome.runId !== null && outcome.sent !== null && deps.lost !== undefined) {
+                    // A review's result is never taken back: a lost review leaves nothing to wait for.
+                    if (outcome._tag === "lost" && outcome.runId !== null && outcome.sent !== null && deps.lost !== undefined && a.column !== "review") {
                       yield* deps.lost
                         .save(a.cardId, {
                           runId: outcome.runId,
@@ -171,7 +182,8 @@ export const makeRunnerRouter = (deps: RunnerRouterDeps) => {
                           slug: a.slug,
                           worktreePath: ctx.cwd,
                           sent: outcome.sent,
-                          readOnly: a.column === "review",
+                          readOnly: false,
+                          savedAt: (deps.now ?? Date.now)(),
                         })
                         .pipe(Effect.catchCause(() => Effect.void));
                     }
@@ -207,7 +219,11 @@ export const makeRunnerRouter = (deps: RunnerRouterDeps) => {
     },
   });
 
-  /** A lost run of the card taken back from its runner, if any (before any run of the card starts). */
+  /**
+   * A lost run of the card taken back from its runner now (network: the link, a cancel of a turn
+   * still running there, the bundle). Never under the board's lock: `held` starts it in the
+   * background. The record is cleared only once the work is back (or cannot come back).
+   */
   const recover = (cardId: string): Effect.Effect<RecoverState> =>
     Effect.gen(function* () {
       const store = deps.lost;
@@ -231,13 +247,48 @@ export const makeRunnerRouter = (deps: RunnerRouterDeps) => {
       ).pipe(Effect.ensuring(Effect.promise(() => rm(staging, { recursive: true, force: true }))));
       if (out._tag === "offline" || out._tag === "lost") return { _tag: "held", text: say(RECOVER_COPY.held) } as const;
       yield* store.clear(cardId);
-      if (out._tag === "gone") return { _tag: "clear", line: say(RECOVER_COPY.gone) } as const;
-      if (out._tag === "ended") return { _tag: "clear", line: say(RECOVER_COPY.back) } as const;
-      return { _tag: "clear", line: say(RECOVER_COPY.conflict) } as const;
+      const line = say(out._tag === "gone" ? RECOVER_COPY.gone : out._tag === "ended" ? RECOVER_COPY.back : RECOVER_COPY.conflict);
+      if (deps.note !== undefined) yield* deps.note(cardId, line).pipe(Effect.catchCause(() => Effect.void));
+      return { _tag: "clear", line } as const;
+    });
+
+  /** Cards whose lost run is being taken back now (one recovery per card at a time). */
+  const recovering = new Map<string, Promise<RecoverState>>();
+
+  /**
+   * Whether a runner holds the card's work (the board's start reads this under its lock: a settings
+   * read, no network). Held: its recovery starts in the background if it is not running yet. A
+   * record a day old, or for a machine no longer among this Mac's (`machineIds`), is dropped: the
+   * card runs without that work, which stays on the runner's branch.
+   */
+  const held = (cardId: string, machineIds: ReadonlySet<string> | null): Effect.Effect<RecoverState> =>
+    Effect.gen(function* () {
+      const store = deps.lost;
+      if (store === undefined) return { _tag: "clear", line: null } as const;
+      const rec = yield* store.load(cardId);
+      if (rec === null) return { _tag: "clear", line: null } as const;
+      const say = (t: string) => t.replaceAll("{machine}", rec.machineName).replaceAll("{run}", rec.runId.toLowerCase());
+      const expired = (deps.now ?? Date.now)() - rec.savedAt > LOST_HOLD_MS;
+      const removed = machineIds !== null && !machineIds.has(rec.machineId);
+      if ((expired || removed) && !recovering.has(cardId)) {
+        yield* store.clear(cardId);
+        const line = say(removed ? RECOVER_COPY.removed : RECOVER_COPY.expired);
+        if (deps.note !== undefined) yield* deps.note(cardId, line).pipe(Effect.catchCause(() => Effect.void));
+        return { _tag: "clear", line } as const;
+      }
+      if (!recovering.has(cardId)) {
+        const job = Effect.runPromise(recover(cardId).pipe(Effect.catchCause(() => Effect.succeed({ _tag: "held", text: say(RECOVER_COPY.held) } as const))));
+        recovering.set(cardId, job);
+        void job.finally(() => recovering.delete(cardId));
+      }
+      return { _tag: "held", text: say(RECOVER_COPY.held) } as const;
     });
 
   return {
     recover,
+    held,
+    /** The background recovery of `cardId`, while one runs (tests). */
+    recovering: (cardId: string): Promise<RecoverState> | undefined => recovering.get(cardId),
     /** The board placed the next turn of `threadId` on a runner. */
     assign: (threadId: string, a: RunnerAssignment) => void assigned.set(threadId, a),
     clear: (threadId: string) => void assigned.delete(threadId),
