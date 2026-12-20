@@ -107,6 +107,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
     const boardSettingsOf = (projectId: string | undefined) => ({
       maxRunning: engine.maxRunning(),
       maxTestRuns: engine.maxTestRuns(),
+      machineTestRuns: engine.machineTestRuns(),
       ...engine.agentSettings(projectId),
       ...(projectId === undefined ? {} : { projectId, overridden: [...engine.projectOverridden(projectId)] }),
     });
@@ -597,7 +598,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
         requireProject(projectId).pipe(Effect.andThen(setupAgent.get(projectId)), dbBoundary("GetBoardSetupAgent")),
       CancelBoardSetupAgent: ({ projectId }) =>
         requireProject(projectId).pipe(Effect.andThen(setupAgent.cancel(projectId)), dbBoundary("CancelBoardSetupAgent")),
-      SetBoardSettings: ({ maxRunning, maxTestRuns, agentsManageCards, agentRunDepth, autoPipeline, updateFromMain, autoRounds, watchdog, projectId, reset }) =>
+      SetBoardSettings: ({ maxRunning, maxTestRuns, resetMaxTestRuns, agentsManageCards, agentRunDepth, autoPipeline, updateFromMain, autoRounds, watchdog, projectId, reset }) =>
         Effect.gen(function* () {
           // Every field is checked before any is written: one bad field writes nothing.
           const invalid = boardSettingsInvalid({ maxRunning, maxTestRuns, agentRunDepth, autoRounds });
@@ -606,6 +607,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           if (projectId !== undefined) yield* requireProject(projectId);
           if (maxRunning !== undefined) yield* engine.setMaxRunning(maxRunning);
           if (maxTestRuns !== undefined) yield* engine.setMaxTestRuns(maxTestRuns);
+          else if (resetMaxTestRuns === true) yield* engine.resetMaxTestRuns;
           if (projectId !== undefined) {
             // P7a: the board's own values; the slot pools above stay machine-wide.
             yield* engine.setProjectBoardSettings(

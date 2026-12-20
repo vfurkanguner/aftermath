@@ -118,10 +118,14 @@ export const MAX_TEST_RUNS_DEFAULT = 3;
 export const MAX_TEST_RUNS_MIN = 1;
 export const MAX_TEST_RUNS_MAX = 8;
 export const BOARD_MAX_TEST_RUNS_KEY = "board.maxTestRuns";
-/** `board.maxTestRuns` as stored: an integer in range, else the default. */
-export const parseMaxTestRuns = (raw: string | null | undefined): number => {
+/**
+ * `board.maxTestRuns` as stored: an integer in range (the owner's override), else `fallback`: the
+ * machine's own default from its memory (AFT-632, the server's `machineTestRunsDefault`), or
+ * `MAX_TEST_RUNS_DEFAULT` where none is known.
+ */
+export const parseMaxTestRuns = (raw: string | null | undefined, fallback: number = MAX_TEST_RUNS_DEFAULT): number => {
   const n = raw === null || raw === undefined ? Number.NaN : Number(raw);
-  return Number.isInteger(n) && n >= MAX_TEST_RUNS_MIN && n <= MAX_TEST_RUNS_MAX ? n : MAX_TEST_RUNS_DEFAULT;
+  return Number.isInteger(n) && n >= MAX_TEST_RUNS_MIN && n <= MAX_TEST_RUNS_MAX ? n : fallback;
 };
 /**
  * 2026-12-13 (owner): a card's Test stage runs its affected tests only; the whole suite runs on main
@@ -537,6 +541,9 @@ export const WAITING_FOR_DISPATCHER_COPY = "Starting at the next dispatch";
 /** A Test card waiting for a test slot, with how many test runs hold one now. */
 export const waitingForTestSlotCopy = (running: number | null): string =>
   running === null ? WAITING_FOR_TEST_RUN_COPY : `${WAITING_FOR_TEST_RUN_COPY} (${running} running)`;
+/** AFT-632: a Test card held because the machine cannot carry one more suite: "Waiting: memory pressure (…)". */
+export const waitingForMachineCopy = (why: string | null | undefined): string =>
+  why === null || why === undefined || why === "" ? "Waiting: the machine is under load" : `Waiting: ${why}`;
 /** A Test card whose whole-suite run waits for the one whole-suite slot (owner 2026-12-08). */
 export const WAITING_FOR_WHOLE_SUITE_COPY = "Waiting for the whole-suite slot";
 export const waitingForWholeSuiteCopy = (running: number | null): string =>
@@ -1481,8 +1488,12 @@ export const BoardCard = Schema.Struct({
       "dispatcher",
       /** AFT-596: a Test run held because a service its tests need does not answer (`serviceDown` says which). */
       "service",
+      /** AFT-632: a Test run held because the machine cannot carry one more suite (`machineLoad` says why). */
+      "machine-load",
     ]),
   ),
+  /** AFT-632: with `waitingFor: "machine-load"` only: why, in words ("memory pressure (swap 16.7 of 17.4 GB used)"). */
+  machineLoad: Schema.optionalKey(Schema.String),
   /** AFT-596: with `waitingFor: "service"` only: which service is down ("Postgres at 127.0.0.1:5437 is not reachable…"). */
   serviceDown: Schema.optionalKey(Schema.String),
   /** With `waitingFor: "whole-suite"` only: the whole-suite runs running now (0 or 1). */
@@ -1864,8 +1875,10 @@ export type AllowedFolder = typeof AllowedFolder.Type;
 
 export const BoardSettings = Schema.Struct({
   maxRunning: Schema.Int,
-  /** "Test runs at once" (`MAX_TEST_RUNS_MIN..MAX_TEST_RUNS_MAX`, default 3). */
+  /** "Test runs at once" (`MAX_TEST_RUNS_MIN..MAX_TEST_RUNS_MAX`; unset: `machineTestRuns`). */
   maxTestRuns: Schema.optionalKey(Schema.Int),
+  /** AFT-632: this machine's own default from its memory, what `maxTestRuns` is while the owner set none. */
+  machineTestRuns: Schema.optionalKey(Schema.Int),
   /** "Let agents manage cards": off → no turn gets the `aftermath-board` server. */
   agentsManageCards: Schema.Boolean,
   /** "Agent-started run depth": an agent move that would start a deeper run is refused. */
@@ -3698,6 +3711,11 @@ export const BoardRpcs = RpcGroup.make(
       maxRunning: Schema.optionalKey(Schema.Int),
       /** Out of `MAX_TEST_RUNS_MIN..MAX_TEST_RUNS_MAX` fails `CardInvalid("max-test-runs")`. */
       maxTestRuns: Schema.optionalKey(Schema.Int),
+      /**
+       * AFT-632: true drops the owner's "Test runs at once": the machine's own default (one per 8 GB
+       * of memory, `BoardSettings.machineTestRuns`) applies again. Ignored with `maxTestRuns`.
+       */
+      resetMaxTestRuns: Schema.optionalKey(Schema.Boolean),
       agentsManageCards: Schema.optionalKey(Schema.Boolean),
       agentRunDepth: Schema.optionalKey(Schema.Int),
       autoPipeline: Schema.optionalKey(Schema.Boolean),

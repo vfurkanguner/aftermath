@@ -592,6 +592,8 @@ export const boardServiceLayer = (
         ...(waiting === "whole-suite" ? { wholeSuiteRunning: engine.wholeSuiteRunning() } : {}),
         retryAt: badge === "queued" ? engine.retryAtOf(card.id) : null,
         ...(badge === "queued" && waiting === "service" ? { serviceDown: engine.serviceDownOf(card.id) ?? "" } : {}),
+        // AFT-632: the machine holds its suite: why ("memory pressure (swap 16.7 of 17.4 GB used)").
+        ...(badge === "queued" && waiting === "machine-load" ? { machineLoad: engine.machineLoadOf() ?? "" } : {}),
         queuePosition: state.queuePosition,
         ...(badge === "queued" && live !== undefined && live.kind === "test" && live.phase === "queued"
           ? // Whole minutes: a board read does not change the card every millisecond.
