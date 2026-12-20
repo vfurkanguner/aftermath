@@ -430,9 +430,15 @@ const defaultInstall: NonNullable<RunnerCheckHostDeps["install"]> = async (tree,
  * Keeps the newest `RUNNER_KEEP_COMMITS` commits the runner was sent (`refs/runner/*`, by commit
  * date) and drops the rest; git then collects what nothing reaches any more (`gc --auto`).
  */
-export const pruneCache = async (cache: string, keep: number = RUNNER_KEEP_COMMITS): Promise<void> => {
+export const pruneCache = async (cache: string, keep: number = RUNNER_KEEP_COMMITS, spare?: string): Promise<void> => {
   const refs = await git(cache, ["for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/runner"]);
-  const old = refs.out.split("\n").filter((r) => r.startsWith("refs/runner/")).slice(keep);
+  // `spare`: the ref just fetched (main's head, for the red-main check, is often older than the
+  // merge commits held): never dropped before its check ran.
+  const old = refs.out
+    .split("\n")
+    .filter((r) => r.startsWith("refs/runner/"))
+    .slice(keep)
+    .filter((r) => r !== spare);
   if (old.length === 0) return;
   for (const ref of old) await git(cache, ["update-ref", "-d", ref]);
   await git(cache, ["gc", "--auto", "--quiet"], 10 * 60_000);
@@ -472,7 +478,7 @@ export const makeRunnerCheckHost = (deps: RunnerCheckHostDeps) => {
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
-      await pruneCache(cache);
+      await pruneCache(cache, RUNNER_KEEP_COMMITS, `refs/runner/${p.sha}`);
     }
     if (!(await git(cache, ["cat-file", "-e", `${p.sha}^{commit}`])).ok) {
       const refs = await git(cache, [

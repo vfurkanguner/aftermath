@@ -833,6 +833,8 @@ const installTree = (
   git: HarnessGit,
   dir: string,
   packageManager: ProjectPackageManager | undefined,
+  /** AFT-629: the guards only (every check runs on a runner, which installs there). */
+  guardOnly = false,
 ): Effect.Effect<DepsOutcome> =>
   Effect.gen(function* () {
     const list = (at: string, args: ReadonlyArray<string>) =>
@@ -854,6 +856,7 @@ const installTree = (
       mergedSymlinks: symlinks,
       rootPackages: yield* list(git.realRoot, packageJsons),
       ...(packageManager === undefined ? {} : { packageManager }),
+      ...(guardOnly ? { guardOnly: true } : {}),
     });
   });
 
@@ -1377,7 +1380,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         /** AFT-576: the pinned manager's env for the sandboxed checks (none: unpinned). */
         let pinEnv: Record<string, string> = {};
         /** The dependency step for the tree checked out in `dir` (the merge worktree). */
-        const installInto = (dir: string) => installTree(deps, git, dir, packageManager);
+        const installInto = (dir: string, guardOnly = false) => installTree(deps, git, dir, packageManager, guardOnly);
         /**
          * Board steward: why main is red for this failed check (the nightly, or the check fails on
          * main alone too: run once per main commit in the merge worktree, reset to main, with its
@@ -1464,12 +1467,15 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
             yield* deps.changed(projectId);
             return result;
           });
-        if (anyHere) {
+        if (resolved.length > 0) {
           // The dependencies: the harness's step, outside the sandbox, running no card code. Its
           // failure is the harness's: the card waits (retried on the sync cycle), never sent back,
           // no round spent; unless the card's own change is at fault (an out-of-date lockfile).
+          // AFT-629: with every check on a runner nothing is installed here, but the guards still
+          // run here (a changed package-manager config or pin, a symlink out of the tree): the
+          // runner's install is unsandboxed too, so it never gets a card's install config.
           if (!(yield* mark("merging", DEPS_STEP_LABEL))) return { kind: "skipped", reason: "left Merge" } as const;
-          const installed = yield* installInto(path);
+          const installed = yield* installInto(path, !anyHere);
           if (installed.kind === "failed") {
             if (installed.blame === "card") return yield* failCheck(DEPS_STEP_LABEL, installed.reason);
             // No retry clears it: failed with an attention, never sent back (no round spent).
@@ -1482,9 +1488,11 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
           }
           // AFT-576: the checks run the project's pinned manager too: fetched outside the sandbox,
           // copied into the merge worktree, run offline in it. A pin that cannot run: the owner's.
-          const pinned = yield* Effect.promise(() => (deps.pinnedCheckEnv ?? defaultPinnedCheckEnv)(git.realRoot, path));
-          if (!pinned.ok) return yield* refuseForOwner(pinned.reason);
-          pinEnv = pinned.env;
+          if (anyHere) {
+            const pinned = yield* Effect.promise(() => (deps.pinnedCheckEnv ?? defaultPinnedCheckEnv)(git.realRoot, path));
+            if (!pinned.ok) return yield* refuseForOwner(pinned.reason);
+            pinEnv = pinned.env;
+          }
         }
         const run = deps.runCheck ?? runCheck;
         let skips: SandboxSkips | null = null;

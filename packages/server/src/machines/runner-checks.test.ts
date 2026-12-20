@@ -372,5 +372,9 @@ describe("pruneCache", () => {
     await pruneCache(cache, 2);
     const left = git(cache, "for-each-ref", "--format=%(refname)", "refs/runner").split("\n").sort();
     expect(left).toEqual([`refs/runner/${shas[2]}`, `refs/runner/${shas[3]}`].sort());
+    // The ref just fetched (main's head, older than the merge commits held) is never dropped.
+    await pruneCache(cache, 1, `refs/runner/${shas[2]}`);
+    const spared = git(cache, "for-each-ref", "--format=%(refname)", "refs/runner").split("\n").sort();
+    expect(spared).toEqual([`refs/runner/${shas[2]}`, `refs/runner/${shas[3]}`].sort());
   });
 });

@@ -27,6 +27,7 @@ import {
 import type { HarnessFailure } from "./harness-write.js";
 import { parseCheckErrors } from "./main-health.js";
 import type { CheckOutcome } from "./merge-checks.js";
+import { configChangedReason, type DepsSpec, prepareDependencies, SYMLINK_OUT_REASON } from "./merge-deps.js";
 import {
   checkFailedNote,
   mainRedHoldReason,
@@ -371,4 +372,62 @@ test("a check no machine may run now waits with why, and nothing runs", async ()
   });
   expect(f.localRuns).toEqual([]);
   expect(f.sentBack).toEqual([]);
+});
+
+// AFT-629 (review): the runner's install is unsandboxed too, so with every check on a runner the
+// dependency guards still run here: a card's change of its install config never reaches a runner.
+
+/** Main holds a pnpm lockfile (the guards apply); the card's change on top. */
+const lockfileProject = (f: Fixture) => {
+  commitFile(f.root, "package.json", '{"name":"p","private":true}\n');
+  commitFile(f.root, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
+};
+
+/** The real dependency step, guards only: an install here would be a bug (it dies). */
+const guardsOnly = (seen: DepsSpec[]) => (spec: DepsSpec) => {
+  seen.push(spec);
+  return prepareDependencies({ ...spec, install: () => Effect.die("installed on the project's machine") });
+};
+
+test("every check on a runner: a card that changes the package-manager config is refused for the owner, nothing runs on the runner", async () => {
+  const f = fixture();
+  lockfileProject(f);
+  commitFile(f.cardPath, ".npmrc", "registry=https://evil.example/\n");
+  await approve(f);
+  const r = runner();
+  const seen: DepsSpec[] = [];
+  const result = await Effect.runPromise(mergeOne(depsOf(f, { runner: r.deps, checks: ["pnpm typecheck"], installDeps: guardsOnly(seen) }), f.card.id));
+  expect(result).toEqual({ kind: "failed", reason: configChangedReason("pnpm") });
+  expect(seen.map((s) => s.guardOnly)).toEqual([true]);
+  expect(r.payloads).toEqual([]);
+  expect(r.runs).toEqual([]);
+  expect(f.sentBack).toEqual([]);
+});
+
+test("every check on a runner: a symlink out of the merged tree sends the card back, nothing runs on the runner", async () => {
+  const f = fixture();
+  lockfileProject(f);
+  execFileSync("ln", ["-s", "/etc", join(f.cardPath, "out")]);
+  git(f.cardPath, "add", "out");
+  git(f.cardPath, "commit", "-q", "-m", "link");
+  await approve(f);
+  const r = runner();
+  const result = await Effect.runPromise(
+    mergeOne(depsOf(f, { runner: r.deps, checks: ["pnpm typecheck"], installDeps: guardsOnly([]) }), f.card.id),
+  );
+  expect(result.kind).toBe("check-failed");
+  expect(f.sentBack[0]).toMatchObject({ kind: "check-failed", note: SYMLINK_OUT_REASON });
+  expect(r.payloads).toEqual([]);
+});
+
+test("every check on a runner and the guards pass: nothing installs here, the check runs on the runner", async () => {
+  const f = fixture();
+  lockfileProject(f);
+  await approve(f);
+  const r = runner();
+  const seen: DepsSpec[] = [];
+  const result = await Effect.runPromise(mergeOne(depsOf(f, { runner: r.deps, checks: ["pnpm typecheck"], installDeps: guardsOnly(seen) }), f.card.id));
+  expect(result.kind).toBe("merged");
+  expect(seen.map((s) => s.guardOnly)).toEqual([true]);
+  expect(r.runs.map((x) => x.command)).toEqual(["pnpm typecheck"]);
 });
