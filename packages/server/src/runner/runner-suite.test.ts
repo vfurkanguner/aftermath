@@ -94,7 +94,7 @@ const standIn = async (over: Partial<RunnerDeps> = {}) => {
       }),
     ...over,
   };
-  const server = createServer((req, res) => void handleRunnerSuite(req, res, deps));
+  const server = createServer((req, res) => handleRunnerSuite(req, res, deps));
   servers.push(server);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const port = (server.address() as AddressInfo).port;

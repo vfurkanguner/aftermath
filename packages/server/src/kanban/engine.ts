@@ -935,8 +935,12 @@ export const cappedTimeoutMs = (holder: Pick<SuiteHolder, "stopByMs" | "limitCap
  * 2026-12-11: also a card's pre-review e2e run (`runPrecheck`, kind `precheck`): the same slots,
  * the same line for a test slot.
  */
+/** AFT-628: the project a runner job's slot holder names (the job's project is another board's). */
+const RUNNER_JOB_PROJECT = "runner-job";
+
 interface MainSuiteHolder extends SuiteHolder {
-  readonly kind: "main" | "precheck";
+  /** `runner` (AFT-628): another board's Test job this machine runs as a runner. */
+  readonly kind: "main" | "precheck" | "runner";
   readonly appKey: string | null;
   /** Set while it waits for a test slot: called once one is taken for it (`grantMainWaiting`). */
   slotGo?: () => void;
@@ -1472,6 +1476,12 @@ export interface KanbanEngineShape {
     /** The turn's time left before its watchdog limit (absent or null: no limit, no deadline). */
     readonly turnLeftMs?: number | null;
   }) => Effect.Effect<{ readonly refused: string } | { readonly result: PrecheckResult }>;
+  /**
+   * AFT-628: one of this machine's own test slots for a job another board sent it (this machine
+   * runs that card's suite as a runner): taken now or in line with every other suite here;
+   * resolves with its release, or null when none came free within `maxMs`.
+   */
+  readonly holdRunnerSlot: (p: { readonly runId: string; readonly maxMs: number }) => Promise<(() => void) | null>;
   readonly runMainSuite: (p: {
     readonly projectId: string;
     readonly id: string;
@@ -7872,6 +7882,37 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         Effect.orElseSucceed((): FlakyRepeat | undefined => undefined),
       );
 
+    const holdRunnerSlot: KanbanEngineShape["holdRunnerSlot"] = (p) =>
+      new Promise((resolve) => {
+        const holder: MainSuiteHolder = { kind: "runner", id: `runner-${p.runId}`, projectId: RUNNER_JOB_PROJECT, appKey: null };
+        mainSuites.set(holder.id, holder);
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          releaseMain(holder);
+          Effect.runFork(changed(ALL_PROJECTS).pipe(Effect.andThen(Effect.forkIn(promote, scope))));
+        };
+        if (!dispatchHeld && takeMainSlot(holder)) {
+          Effect.runFork(changed(ALL_PROJECTS));
+          return resolve(release);
+        }
+        slotEvent("wait", holder, slotWaitWhy(holder));
+        const timer = setTimeout(() => {
+          if (activeTests.has(holder)) return;
+          release();
+          resolve(null);
+        }, p.maxMs);
+        holder.slotGo = () => {
+          holder.slotGo = undefined;
+          clearTimeout(timer);
+          resolve(release);
+        };
+        holder.waitingSinceMs = Date.now();
+        joinSlotLine(mainWaiting, holder);
+        Effect.runFork(changed(ALL_PROJECTS));
+      });
+
     const runMainSuite: KanbanEngineShape["runMainSuite"] = (p) =>
       Effect.gen(function* () {
         const error = (message: string): SuiteOutcome => ({ kind: "error", message });
@@ -9836,6 +9877,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       reportMainRed,
       reportMainQuarantine,
       runMainSuite,
+      holdRunnerSlot,
       runPrecheck,
       runPrecheckFor,
       stopForOwner,

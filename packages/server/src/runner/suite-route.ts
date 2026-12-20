@@ -2,23 +2,20 @@ import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { decodeRunnerJob, RUNNER_BUNDLE_MAX_BYTES, RUNNER_HEARTBEAT_MS, RUNNER_JOB_MAX_BYTES, type RunnerSuiteAnswer } from "@aftermath/contracts";
 import { Effect, Fiber } from "effect";
 import { type RunnerDeps, runRunnerJob } from "./suite-host.js";
 
 /*
  * AFT-628: the runner's `POST /runner/suite` (`RUNNER_SUITE_PATH`), reached only over a paired,
- * signed link (the access guard admits this Mac's own owner devices: `access.ts`). The body is the
- * job's JSON line, then the git bundle (written to a temp file). The answer is NDJSON: a beat
- * every `RUNNER_HEARTBEAT_MS`, then the answer line. The board closing the connection stops the
- * job (its suite's process tree is killed by `runSuite`'s interrupt).
+ * signed link, from one of the owner's own devices (the LAN app's route checks `isOwner`). The
+ * body is the job's JSON line, then the git bundle (written to a temp file). The answer is NDJSON:
+ * a beat every `RUNNER_HEARTBEAT_MS`, then the answer line. The board closing the connection stops
+ * the job (its suite's process tree is killed by `runSuite`'s interrupt).
  */
 
-const send = (res: ServerResponse, line: unknown) => {
-  if (!res.writableEnded) res.write(`${JSON.stringify(line)}\n`);
-};
-
-/** Reads the job line, then streams the rest into `file`; null with why when the body is bad. */
+/** Reads the job line, then streams the rest into `file`. */
 const readBody = (req: IncomingMessage, file: string): Promise<{ job: unknown } | { error: string }> =>
   new Promise((resolve) => {
     let head = Buffer.alloc(0);
@@ -69,34 +66,53 @@ const readBody = (req: IncomingMessage, file: string): Promise<{ job: unknown } 
     req.once("error", () => settle({ error: "the connection was lost" }));
   });
 
-export const handleRunnerSuite = async (req: IncomingMessage, res: ServerResponse, deps: RunnerDeps): Promise<void> => {
+/**
+ * Serves one job: the answer's NDJSON lines go to the returned stream (beats, then the answer),
+ * which ends after it. `incoming`'s socket closing stops the job.
+ */
+export const serveRunnerSuite = (incoming: IncomingMessage, deps: RunnerDeps): PassThrough => {
+  const out = new PassThrough();
+  const send = (line: unknown) => {
+    if (!out.writableEnded) out.write(`${JSON.stringify(line)}\n`);
+  };
+  void (async () => {
+    const beat = setInterval(() => send({ _: "beat" }), RUNNER_HEARTBEAT_MS);
+    let dir: string | null = null;
+    try {
+      await mkdir(join(deps.root, "incoming"), { recursive: true });
+      dir = await mkdtemp(join(deps.root, "incoming", "job-"));
+      const bundle = join(dir, "job.bundle");
+      const body = await readBody(incoming, bundle);
+      const answerOf = async (): Promise<RunnerSuiteAnswer> => {
+        if ("error" in body) return { kind: "refused", runner: deps.name, stage: "fetch", message: body.error };
+        const job = decodeRunnerJob(body.job);
+        if (job === null) return { kind: "refused", runner: deps.name, stage: "fetch", message: "the job could not be read" };
+        const fiber = Effect.runFork(runRunnerJob(deps, job, bundle));
+        // The board went away: the job stops (and its suite's tree with it).
+        const stop = () => void Effect.runFork(Fiber.interrupt(fiber));
+        incoming.socket.once("close", stop);
+        const exit = await Effect.runPromiseExit(Fiber.join(fiber));
+        incoming.socket.off("close", stop);
+        return exit._tag === "Success" ? exit.value : { kind: "refused", runner: deps.name, stage: "run", message: "stopped" };
+      };
+      send({ _: "answer", ...(await answerOf()) });
+    } catch {
+      send({ _: "answer", kind: "refused", runner: deps.name, stage: "fetch", message: "the runner could not take the job" });
+    } finally {
+      clearInterval(beat);
+      out.end();
+      if (dir !== null) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  })();
+  return out;
+};
+
+/** The route on a plain Node server (a stand-in runner host in tests). */
+export const handleRunnerSuite = (req: IncomingMessage, res: ServerResponse, deps: RunnerDeps): void => {
   if (req.method !== "POST") {
     res.writeHead(405).end();
     return;
   }
-  await mkdir(join(deps.root, "incoming"), { recursive: true });
-  const dir = await mkdtemp(join(deps.root, "incoming", "job-"));
-  const bundle = join(dir, "job.bundle");
   res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store" });
-  const beat = setInterval(() => send(res, { _: "beat" }), RUNNER_HEARTBEAT_MS);
-  try {
-    const body = await readBody(req, bundle);
-    const answerOf = async (): Promise<RunnerSuiteAnswer> => {
-      if ("error" in body) return { kind: "refused", runner: deps.name, stage: "fetch", message: body.error };
-      const job = decodeRunnerJob(body.job);
-      if (job === null) return { kind: "refused", runner: deps.name, stage: "fetch", message: "the job could not be read" };
-      const fiber = Effect.runFork(runRunnerJob(deps, job, bundle));
-      // The board went away: the job stops (and its suite's tree with it).
-      const stop = () => void Effect.runFork(Fiber.interrupt(fiber));
-      res.once("close", stop);
-      const exit = await Effect.runPromiseExit(Fiber.join(fiber));
-      res.off("close", stop);
-      return exit._tag === "Success" ? exit.value : { kind: "refused", runner: deps.name, stage: "run", message: "stopped" };
-    };
-    send(res, { _: "answer", ...(await answerOf()) });
-  } finally {
-    clearInterval(beat);
-    if (!res.writableEnded) res.end();
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }
+  serveRunnerSuite(req, deps).pipe(res);
 };
