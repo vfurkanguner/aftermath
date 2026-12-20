@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LINUX, MAC } from "../e2e/helpers/platforms.mjs";
 import { OUTSIDE_CHECKS, runOutsideCheck, wrongOsReason } from "./board-e2e/outside-checks.mjs";
-import { unrunnableReason } from "./board-e2e/select.mjs";
+import { selectSpecs, unrunnableReason, wrongOsResult } from "./board-e2e/select.mjs";
 import { CHECKS, checksFor } from "./checks.mjs";
 
 const ids = (list) => list.map((c) => c.id).sort();
@@ -39,8 +39,36 @@ test("an Xcode outside check is never run on Linux: it is listed as not run, wit
       return true;
     },
   });
-  assert.deepEqual(r, { skipped: "needs macOS; not run on this Linux machine" });
+  assert.deepEqual(r, { skipped: "needs macOS; not run on this Linux machine", wrongOs: true });
   assert.equal(probed, false);
+});
+
+const SPECS = [
+  { name: "phase-1.spec.ts", source: `test("boots", () => {});` },
+  { name: "phase-6.spec.ts", source: `test("host", () => { getByTestId("toast-host"); });` },
+  { name: "e2e-artifacts-untracked.spec.ts", source: `test("ignored", () => {});` },
+];
+const appChange = { path: "apps/web/src/shell/toast-host.tsx", source: `export const X = () => <div data-testid="toast-host" />;`, patch: null };
+
+test("an all-Mac selection on Linux smokes with a Linux spec, never the Electron smoke set", () => {
+  const linux = selectSpecs({ changed: [appChange], specs: SPECS, captureBrowserInstalled: true, os: LINUX });
+  assert.deepEqual(linux.run.map((r) => r.name), ["e2e-artifacts-untracked.spec.ts"]);
+  assert.deepEqual(linux.skipped.map((s) => [s.name, s.wrongOs]), [["phase-6.spec.ts", true]]);
+  // On macOS nothing changes: the app's spec runs.
+  const mac = selectSpecs({ changed: [appChange], specs: SPECS, captureBrowserInstalled: true, os: MAC });
+  assert.deepEqual(mac.run.map((r) => r.name), ["phase-6.spec.ts"]);
+  assert.deepEqual(mac.skipped, []);
+});
+
+test("a Linux run that skipped Mac work fails, naming it; nothing skipped for its OS adds nothing", () => {
+  const linux = selectSpecs({ changed: [appChange], specs: SPECS, captureBrowserInstalled: true, os: LINUX });
+  const r = wrongOsResult(linux, [outside("ios-simulator-build")], LINUX);
+  assert.equal(r.status, "failed");
+  assert.match(r.attempts[0].error.message, /cannot pass: run the Test column on a Mac/);
+  assert.match(r.attempts[0].error.message, /- phase-6\.spec\.ts: needs macOS: launches the Electron app/);
+  assert.match(r.attempts[0].error.message, /- iPhone app builds for the simulator \(xcodebuild\): needs macOS/);
+  const mac = selectSpecs({ changed: [appChange], specs: SPECS, captureBrowserInstalled: true, os: MAC });
+  assert.equal(wrongOsResult(mac, [], MAC), null);
 });
 
 test("the board's selection never runs a Mac-only spec on Linux", () => {

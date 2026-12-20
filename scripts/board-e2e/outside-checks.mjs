@@ -308,7 +308,8 @@ export function runOutsideCheck(
   },
 ) {
   const wrongOs = wrongOsReason(check, platform);
-  if (wrongOs !== null) return Promise.resolve({ skipped: wrongOs });
+  // Listed as not run; the run then fails on it (`wrongOsResult` in select.mjs), never passes.
+  if (wrongOs !== null) return Promise.resolve({ skipped: wrongOs, wrongOs: true });
   if (!available(check.needs)) return Promise.resolve({ skipped: MISSING[check.needs] });
   const scratch = mkdtempSync(join(tmpdir(), `board-e2e-${check.id}-`));
   const [command, args] = check.command(scratch);
