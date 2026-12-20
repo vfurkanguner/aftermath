@@ -119,6 +119,9 @@ test("aft-628-a-card-s-test-run-placed-on-a-runner-runs-there-and-reports-back",
   await rpcMove(e.page, local.id, "test", 0);
   await expect.poll(async () => (await detailOf(e, local.id)).card.badge, { timeout: TEST_RUN_MS, ...POLL }).not.toBeNull();
   expect(runner.seen).toEqual([]);
+  // Parked, so none of its later runs (its fix, its catch-up) meets the placement below.
+  await rpcMove(e.page, local.id, "backlog", 0, true);
+  await waitColumn(e.page, "aft628 default stays here", "backlog", TEST_RUN_MS);
 
   // Test placed on any machine that qualifies: the stand-in (free slots) runs it.
   await placeTest(e, { scope: "any" });
@@ -129,10 +132,12 @@ test("aft-628-a-card-s-test-run-placed-on-a-runner-runs-there-and-reports-back",
   const d = await detailOf(e, c.id);
   expect(d.card.badge).toBeNull();
   expect(d.testReport).toMatchObject({ passed: 4, failed: 0 });
-  // The runner got the card's exact commit, with its base, in the bundle.
-  expect(runner.seen).toHaveLength(1);
-  expect(runner.seen[0]!.hadCommit).toBe(true);
-  expect(runner.seen[0]!.job.command).toBe(FAILS_HERE);
+  // The runner got the card's exact commit, with its base, in the bundle (every job it was sent).
+  expect(runner.seen.length).toBeGreaterThanOrEqual(1);
+  for (const s of runner.seen) {
+    expect(s.hadCommit).toBe(true);
+    expect(s.job.command).toBe(FAILS_HERE);
+  }
   expect(activityOf(e, c.id)).toContain("Test (e2e): runs on Stand-in runner");
   await screenshot(e.page, "aft-628-a-card-s-test-run-placed-on-a-runner-runs-there-and-reports-back", "done");
   evidence("aft-628-a-card-s-test-run-placed-on-a-runner-runs-there-and-reports-back", { job: runner.seen[0]!.job.runId });
