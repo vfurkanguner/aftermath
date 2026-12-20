@@ -58,6 +58,7 @@ const standIn = async (seen: SuiteSpec[]) => {
   const deps: RunnerDeps = {
     root: temp("runner-root-"),
     name: "Mac mini",
+    sandbox: { home: temp("runner-home-"), dataDir: temp("runner-data-"), accountConfigDirs: () => [] },
     takeSlot: async () => () => undefined,
     runSuite: (spec) =>
       Effect.sync((): SuiteOutcome => {

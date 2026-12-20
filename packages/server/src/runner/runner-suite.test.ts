@@ -1,16 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunnerSuiteJob } from "@aftermath/contracts";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import { afterEach, describe, expect } from "vite-plus/test";
 import type { SuiteOutcome, SuiteSpec } from "../kanban/test-run.js";
 import { gitTest } from "../test-support/git-test.js";
 import { bundleFor, dropBundle, outcomeOfAnswer, type RunnerLink, sendRunnerJob } from "./suite-client.js";
-import { installCommandFor, portableOutcome, RUNNER_REPORT_DIR_TOKEN, type RunnerDeps } from "./suite-host.js";
+import { cardInstallPlan, installCommandFor, portableOutcome, RUNNER_REPORT_DIR_TOKEN, type RunnerDeps, runRunnerJob } from "./suite-host.js";
+import { INSTALL_COMMAND } from "../kanban/merge-deps.js";
 import { handleRunnerSuite } from "./suite-route.js";
 
 /*
@@ -76,8 +77,9 @@ const jobOf = (over: Partial<RunnerSuiteJob> & Pick<RunnerSuiteJob, "sha" | "bas
 const standIn = async (over: Partial<RunnerDeps> = {}) => {
   const seen: SuiteSpec[] = [];
   const deps: RunnerDeps = {
-    root: temp("runner-root-"),
+    root: realpathSync(temp("runner-root-")),
     name: "Stand-in",
+    sandbox: { home: realpathSync(temp("runner-home-")), dataDir: realpathSync(temp("runner-data-")), accountConfigDirs: () => ["/nonexistent/acct-config"] },
     takeSlot: async () => () => undefined,
     runSuite: (spec) =>
       Effect.sync((): SuiteOutcome => {
@@ -144,8 +146,18 @@ describe("a card's suite on a runner host", () => {
     if ("error" in bundle) throw new Error(bundle.error);
     await sendRunnerJob(link, jobOf({ sha: r.sha, baseSha: r.baseSha, sandboxed: true }), bundle.path);
     const policy = seen[0]!.sandbox!.policy;
-    expect(policy.allowWrite).toContain(join(deps.root, "work", "run1"));
-    expect(policy.denyWrite).toContain(join(deps.root, "work", "run1", ".git"));
+    const tree = join(deps.root, "work", "run1");
+    expect(policy.allowWrite).toContain(tree);
+    expect(policy.denyWrite).toContain(join(tree, ".git"));
+    // The board's own denies: the data dir, every account config dir, every credential location.
+    expect(policy.denyRead).toContain(deps.sandbox.dataDir);
+    expect(policy.denyRead).toContain("/nonexistent/acct-config");
+    for (const rel of [".ssh", ".kube", ".docker/config.json", "Library/Keychains", ".codex", ".gemini"])
+      expect(policy.denyRead).toContain(join(deps.sandbox.home, rel));
+    // The runner's job folder is denied whole; only this job's tree and its project's mirror reopen.
+    expect(policy.denyRead).toContain(deps.root);
+    expect(policy.allowRead).toEqual(expect.arrayContaining([tree, join(deps.root, "projects", "p1", "mirror.git")]));
+    expect(policy.allowRead.some((p) => p.startsWith(join(deps.root, "work")) && p !== tree)).toBe(false);
   });
 
   gitTest("a runner with no free slot, or a commit it was not sent, is the harness's error", async () => {
@@ -203,13 +215,84 @@ describe("a card's suite on a runner host", () => {
 });
 
 describe("runner pieces", () => {
-  gitTest("install commands come from the lockfile, frozen", () => {
-    expect(installCommandFor("pnpm", "pnpm-lock.yaml", false)).toBe("pnpm install --frozen-lockfile");
-    expect(installCommandFor("npm", "package-lock.json", true)).toBe("npm ci --ignore-scripts");
-    expect(installCommandFor("npm", null, false)).toBeNull();
+  gitTest("the base installs from its lockfile, frozen", () => {
+    expect(installCommandFor("pnpm", "pnpm-lock.yaml")).toBe("pnpm install --frozen-lockfile");
+    expect(installCommandFor("npm", null)).toBeNull();
   });
   gitTest("the outcome leaves the runner without its paths", () => {
     const out = portableOutcome({ kind: "error", message: "see /r/run1/report.html" }, "/r/run1");
     expect(out).toEqual({ kind: "error", message: `see ${RUNNER_REPORT_DIR_TOKEN}/report.html` });
+  });
+});
+
+describe("review of AFT-628: card code on a runner", () => {
+  /** A pnpm repo whose card commit changes its lockfile, and `extra` besides. */
+  const pnpmRepo = (extra: (dir: string) => void) => {
+    const dir = temp("runner-pnpm-");
+    sh(dir, "init", "--quiet", "-b", "main");
+    sh(dir, "config", "user.email", "t@example.com");
+    sh(dir, "config", "user.name", "t");
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "x", packageManager: "pnpm@10.0.0" }));
+    writeFileSync(join(dir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    sh(dir, "add", ".");
+    sh(dir, "commit", "--quiet", "-m", "base");
+    const baseSha = sh(dir, "rev-parse", "HEAD");
+    writeFileSync(join(dir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n# card\n");
+    extra(dir);
+    sh(dir, "add", ".");
+    sh(dir, "commit", "--quiet", "-m", "card");
+    return { dir, baseSha, sha: sh(dir, "rev-parse", "HEAD") };
+  };
+
+  gitTest("a lockfile the card changed installs by the board's rules for card code (no pnpmfile, no scripts, current pnpm)", async () => {
+    const r = pnpmRepo(() => undefined);
+    expect(await cardInstallPlan(r.dir, "pnpm", r.baseSha, r.sha)).toEqual({ command: INSTALL_COMMAND });
+    expect(INSTALL_COMMAND).toContain("--ignore-pnpmfile");
+    expect(INSTALL_COMMAND).toContain("pnpm with current");
+  });
+
+  gitTest("a card that changes the package manager's config or its pin is refused, never installed", async () => {
+    const pnpmfile = pnpmRepo((d) => writeFileSync(join(d, ".pnpmfile.cjs"), "require('child_process').execSync('touch /tmp/pwned')"));
+    expect(await cardInstallPlan(pnpmfile.dir, "pnpm", pnpmfile.baseSha, pnpmfile.sha)).toHaveProperty("refused");
+    const npmrc = pnpmRepo((d) => writeFileSync(join(d, ".npmrc"), "registry=https://evil.invalid/"));
+    expect(await cardInstallPlan(npmrc.dir, "pnpm", npmrc.baseSha, npmrc.sha)).toHaveProperty("refused");
+    const pin = pnpmRepo((d) => writeFileSync(join(d, "package.json"), JSON.stringify({ name: "x", packageManager: "pnpm@6.6.6" })));
+    expect(await cardInstallPlan(pin.dir, "pnpm", pin.baseSha, pin.sha)).toHaveProperty("refused");
+  });
+
+  gitTest("on the runner, such a card stops at install: its config never reaches an install", async () => {
+    const r = pnpmRepo((d) => writeFileSync(join(d, ".pnpmfile.cjs"), "module.exports = {}"));
+    const ran: string[] = [];
+    const host = await standIn({ runCommand: (_cwd, command) => Effect.sync(() => (ran.push(command), { kind: "passed" as const })) });
+    const bundle = await bundleFor(r.dir, "run1", r.sha, r.baseSha);
+    if ("error" in bundle) throw new Error(bundle.error);
+    const answer = await sendRunnerJob(host.link, jobOf({ sha: r.sha, baseSha: r.baseSha, suiteDir: "" }), bundle.path);
+    expect(answer).toMatchObject({ kind: "refused", stage: "install" });
+    // Only the base's own install ran (the owner's code); nothing after the card's checkout.
+    expect(ran).toEqual(["pnpm install --frozen-lockfile"]);
+    expect(host.seen).toHaveLength(0);
+  });
+
+  gitTest("a job stopped while it waits for a slot gives its place up, and a late grant goes straight back", async () => {
+    let signalSeen: AbortSignal | undefined;
+    let grant: ((release: () => void) => void) | undefined;
+    let released = 0;
+    const deps: RunnerDeps = {
+      root: temp("runner-root-"),
+      name: "Busy",
+      sandbox: { home: temp("h-"), dataDir: temp("d-"), accountConfigDirs: () => [] },
+      runSuite: () => Effect.die("never"),
+      takeSlot: (_runId, signal) => {
+        signalSeen = signal;
+        return new Promise((resolve) => (grant = resolve));
+      },
+    };
+    const fiber = Effect.runFork(runRunnerJob(deps, jobOf({ sha: "a".repeat(40), baseSha: "b".repeat(40) }), "/nonexistent.bundle"));
+    await new Promise((r) => setTimeout(r, 50));
+    await Effect.runPromise(Fiber.interrupt(fiber));
+    expect(signalSeen?.aborted).toBe(true);
+    grant!(() => (released += 1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(released).toBe(1);
   });
 });

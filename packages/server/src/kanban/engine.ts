@@ -950,6 +950,10 @@ export const cappedTimeoutMs = (holder: Pick<SuiteHolder, "stopByMs" | "limitCap
  * 2026-12-11: also a card's pre-review e2e run (`runPrecheck`, kind `precheck`): the same slots,
  * the same line for a test slot.
  */
+/** AFT-628 review: a runner fallback's wait for this Mac's test slot is checked this often. */
+const RUNNER_FALLBACK_POLL_MS = 2_000;
+const RUNNER_FALLBACK_WAIT_LINE = "Test (e2e): waits for a test slot on this Mac";
+
 /** AFT-628: the project a runner job's slot holder names (the job's project is another board's). */
 const RUNNER_JOB_PROJECT = "runner-job";
 
@@ -1502,7 +1506,7 @@ export interface KanbanEngineShape {
    * runs that card's suite as a runner): taken now or in line with every other suite here;
    * resolves with its release, or null when none came free within `maxMs`.
    */
-  readonly holdRunnerSlot: (p: { readonly runId: string; readonly maxMs: number }) => Promise<(() => void) | null>;
+  readonly holdRunnerSlot: (p: { readonly runId: string; readonly maxMs: number; readonly signal?: AbortSignal }) => Promise<(() => void) | null>;
   readonly runMainSuite: (p: {
     readonly projectId: string;
     readonly id: string;
@@ -4265,6 +4269,29 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       });
 
     /**
+     * Review of AFT-628 (finding 4): a card's run a runner handed back (it gave this Mac's test slot
+     * up as it left) takes one again before its suite runs here, waiting while every slot is held
+     * (the board's leaked-slot sweep runs meanwhile), never running over the cap. Its card says it
+     * waits. Interruptible: a move out of Test or a Stop ends the wait with the run.
+     */
+    const waitLocalSlot = (run: LiveRun): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        if (activeTests.has(run)) return;
+        if (!dispatchHeld && activeTests.take(run)) {
+          slotEvent("grant", run);
+          return;
+        }
+        yield* CardActivity.add(run.cardId, RUNNER_FALLBACK_WAIT_LINE).pipe(withDb, Effect.ignore, Effect.andThen(changed(run.projectId)));
+        yield* log(`card run ${run.id} waits for a test slot here (runner fallback)`);
+        while (dispatchHeld || !activeTests.take(run)) {
+          yield* Effect.sleep(Duration.millis(RUNNER_FALLBACK_POLL_MS));
+          sweepLeakedSlots();
+        }
+        slotEvent("grant", run);
+        yield* changed(run.projectId);
+      });
+
+    /**
      * The suite phase of a test run whose agent turn completed: runs the suite (no agent slot)
      * and writes the outcome. Forked into the engine's fiber set; interrupting it (a move out of
      * Test, Stop, the app quitting) kills the suite's process tree.
@@ -4380,13 +4407,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                       releaseTest(run);
                       Effect.runFork(changed(run.projectId).pipe(Effect.andThen(promote)));
                     },
-                  })) ?? (yield* Effect.suspend(() => {
-                    // A runner that could not run it hands it back here: the run takes this Mac's
-                    // test slot again when one is free; when none is, it runs beside them (a
-                    // harness fallback, rare: logged) rather than waiting a second time.
-                    if (!activeTests.has(run) && !activeTests.take(run)) Effect.runFork(log(`card run ${run.id} runs here over the test slots (runner fallback)`));
-                    return runSuite(suiteSpec);
-                  })));
+                  })) ?? (yield* waitLocalSlot(run).pipe(Effect.andThen(runSuite(suiteSpec)))));
             // AFT-610: no secret value in what reaches the card's note, the board or a fix agent.
             const suiteRan = maskSecretsDeep(suiteUnmasked, runEnv.secretValues);
             // AFT-605: a suite that did not pass while the host slept is the harness's, not the card's.
@@ -8011,19 +8032,35 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           releaseMain(holder);
           Effect.runFork(changed(ALL_PROJECTS).pipe(Effect.andThen(Effect.forkIn(promote, scope))));
         };
+        if (p.signal?.aborted === true) {
+          release();
+          return resolve(null);
+        }
         if (!dispatchHeld && takeMainSlot(holder)) {
           Effect.runFork(changed(ALL_PROJECTS));
           return resolve(release);
         }
         slotEvent("wait", holder, slotWaitWhy(holder));
-        const timer = setTimeout(() => {
+        // Review of AFT-628 (finding 3): the board went away, or no slot came in time: its place in
+        // line and its `mainSuites` entry go (`releaseMain`), so no slot is ever granted to nobody.
+        const giveUp = () => {
+          clearTimeout(timer);
+          p.signal?.removeEventListener("abort", giveUp);
           if (activeTests.has(holder)) return;
           release();
           resolve(null);
-        }, p.maxMs);
+        };
+        const timer = setTimeout(giveUp, p.maxMs);
+        p.signal?.addEventListener("abort", giveUp);
         holder.slotGo = () => {
           holder.slotGo = undefined;
           clearTimeout(timer);
+          p.signal?.removeEventListener("abort", giveUp);
+          // Aborted as it was granted: the slot goes straight back.
+          if (p.signal?.aborted === true) {
+            release();
+            return resolve(null);
+          }
           resolve(release);
         };
         holder.waitingSinceMs = Date.now();

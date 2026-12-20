@@ -9,6 +9,7 @@ import {
   type RunnerStage,
   type RunnerSuiteAnswer,
   type RunnerSuiteJob,
+  type ProjectPackageManager,
   type SandboxPolicy,
 } from "@aftermath/contracts";
 import { Effect } from "effect";
@@ -17,6 +18,8 @@ import { type CheckOutcome, runGroup, tailLines } from "../kanban/merge-checks.j
 import { childEnv, KEEP_ALL_SCREENSHOTS, type SuiteOutcome, type SuiteSpec } from "../kanban/test-run.js";
 import { servicesDown, servicesDownReason } from "../kanban/worktree-env.js";
 import { runWorktreeSetup } from "../kanban/worktree-setup.js";
+import { configChangedReason, PACKAGE_MANAGER_INSTALLS } from "../kanban/merge-deps.js";
+import { realpathOrSelf, sandboxPolicyFor } from "../sandbox/policy.js";
 
 /*
  * AFT-628, the runner's side: one job from a board (`RunnerSuiteJob`, contracts/runner-test.ts).
@@ -45,13 +48,26 @@ const OUTPUT_REL = ".aftermath-runner";
 export const RUNNER_REF_PREFIX = "refs/aftermath/runner";
 
 export interface RunnerDeps {
-  /** The runner's data folder for jobs (`<dataDir>/runner`). */
+  /**
+   * The runner's folder for jobs: OUTSIDE its data dir (`<dataDir>-runner`, as card worktrees sit
+   * in `Aftermath-worktrees`), since the sandbox denies the data dir whole. A sandboxed suite can
+   * read only its own job's tree and its project's mirror in it (`runnerSandboxPolicy`).
+   */
   readonly root: string;
+  /** What the board's own sandbox denies on this machine (`sandboxPolicyFor`'s inputs). */
+  readonly sandbox: {
+    readonly home: string;
+    readonly dataDir: string;
+    readonly accountConfigDirs: () => ReadonlyArray<string>;
+  };
   /** This machine's name, as the board shows it. */
   readonly name: string;
   readonly runSuite: (spec: SuiteSpec) => Effect.Effect<SuiteOutcome>;
-  /** One of this machine's own test slots; resolves with its release, or null when none came free in time. */
-  readonly takeSlot: (runId: string) => Promise<(() => void) | null>;
+  /**
+   * One of this machine's own test slots; resolves with its release, or null when none came free in
+   * time or `signal` aborted (the board went away: its place in line is given up, nothing held).
+   */
+  readonly takeSlot: (runId: string, signal: AbortSignal) => Promise<(() => void) | null>;
   /** TEST seam: a command in the tree (setup and install); defaults to `/bin/sh -c` with the runner's env. */
   readonly runCommand?: (cwd: string, command: string, timeoutMs: number) => Effect.Effect<CheckOutcome>;
   readonly platform?: NodeJS.Platform;
@@ -73,29 +89,98 @@ class Refused {
 
 const refuse = (stage: RunnerStage, message: string) => Effect.fail(new Refused(stage, tailLines(message, 30)));
 
-/** The install a lockfile asks for (frozen: never a lockfile the run changes), or null without one. */
-export const installCommandFor = (manager: string, lockfile: string | null, ignoreScripts: boolean): string | null => {
+/** The install a lockfile asks for at the base (the owner's code, as main's install), or null without one. */
+export const installCommandFor = (manager: string, lockfile: string | null): string | null => {
   if (lockfile === null) return null;
-  const scripts = ignoreScripts ? " --ignore-scripts" : "";
   switch (manager) {
     case "pnpm":
-      return `pnpm install --frozen-lockfile${scripts}`;
+      return "pnpm install --frozen-lockfile";
     case "yarn":
-      return `yarn install --frozen-lockfile${scripts}`;
+      return "yarn install --frozen-lockfile";
     case "bun":
-      return `bun install --frozen-lockfile${scripts}`;
+      return "bun install --frozen-lockfile";
     default:
-      return `npm ci${scripts}`;
+      return "npm ci";
   }
 };
 
-/** The suite's sandbox on the runner: its own tree and temp folders writable, nothing else. */
-export const runnerSandboxPolicy = (worktree: string, home: string): SandboxPolicy => ({
-  allowWrite: [worktree, tmpdir(), "/tmp", "/private/tmp", join(home, ".cache"), join(home, "Library", "Caches")],
-  denyWrite: [join(worktree, ".git")],
-  denyRead: [join(home, ".ssh"), join(home, ".aws"), join(home, ".gnupg"), join(home, ".config", "gh"), join(home, ".netrc"), join(home, ".npmrc")],
-  allowRead: [],
-});
+/** The package manager's install rules (merge-deps.ts), by the detected name. */
+const installRulesOf = (manager: string): { readonly pm: ProjectPackageManager; readonly rules: (typeof PACKAGE_MANAGER_INSTALLS)[ProjectPackageManager] } => {
+  const pm: ProjectPackageManager = manager === "pnpm" || manager === "yarn" || manager === "bun" ? manager : "npm";
+  return { pm, rules: PACKAGE_MANAGER_INSTALLS[pm] };
+};
+
+/** The root package.json's `packageManager` and `devEngines.packageManager` pins at a commit (as merge-deps reads them). */
+const pinsAt = async (worktree: string, sha: string): Promise<string | null> => {
+  const r = await git(worktree, ["show", `${sha}:package.json`]);
+  if (!r.ok) return null;
+  try {
+    const v = JSON.parse(r.out) as { packageManager?: unknown; devEngines?: { packageManager?: unknown } };
+    return JSON.stringify([v.packageManager ?? null, v.devEngines?.packageManager ?? null]);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Review of AFT-628 (finding 1): a lockfile the card changed is installed by the board's own
+ * rules for card code (merge-deps.ts), never the card's config: the same fixed command (pnpm:
+ * `pnpm with current … --ignore-scripts --ignore-pnpmfile`; npm/yarn/bun: no lifecycle scripts),
+ * and only when the card left the package manager's config (its config files and folders, and the
+ * package.json pins) as the base has it. Otherwise the refusal merge-deps gives, at `install`.
+ */
+export const cardInstallPlan = async (
+  worktree: string,
+  manager: string,
+  baseSha: string,
+  sha: string,
+): Promise<{ readonly command: string } | { readonly refused: string }> => {
+  const { pm, rules } = installRulesOf(manager);
+  const paths = [...rules.configFiles, ...rules.configDirs];
+  const same = await git(worktree, ["diff", "--quiet", baseSha, sha, "--", ...paths]);
+  if (!same.ok || (await pinsAt(worktree, baseSha)) !== (await pinsAt(worktree, sha))) return { refused: configChangedReason(pm) };
+  const berry = await stat(join(worktree, ".yarnrc.yml")).then(() => true, () => false);
+  return { command: rules.command({ berry }) };
+};
+
+/**
+ * Review of AFT-628 (finding 2): the suite's sandbox on the runner is the board's own policy
+ * (`sandboxPolicyFor`: every credential location of `readDeniedHomePathsFor(platform)`, the data
+ * dir and every account config dir denied, the temp roots and caches writable), with the job's
+ * tree as its cwd. The runner's job folder is denied whole besides, and only this job's tree and
+ * its project's mirror (git reads the objects there) are re-opened: never another job's tree (its
+ * project's worktree files) or another project's mirror. Null when the policy fails its checks.
+ */
+export const runnerSandboxPolicy = (p: {
+  readonly root: string;
+  readonly worktree: string;
+  readonly mirror: string;
+  readonly home: string;
+  readonly dataDir: string;
+  readonly accountConfigDirs: ReadonlyArray<string>;
+}): SandboxPolicy | null => {
+  const worktree = realpathOrSelf(p.worktree);
+  const mirror = realpathOrSelf(p.mirror);
+  const policy = sandboxPolicyFor({
+    cwd: worktree,
+    worktreeGitCommonDir: null,
+    excluded: [join(worktree, ".git"), mirror],
+    prefs: { extraWritePaths: [] } as never,
+    home: p.home,
+    accountConfigDirs: p.accountConfigDirs,
+    dataDir: p.dataDir,
+    turnConfigDir: null,
+    threadId: null,
+    projectRoots: [worktree],
+  });
+  if (!policy.ok) return null;
+  const root = realpathOrSelf(p.root);
+  return {
+    ...policy.policy,
+    denyRead: [...policy.policy.denyRead, root],
+    allowRead: [...policy.policy.allowRead, worktree, mirror],
+  };
+};
 
 /** Every file under `dir` (relative, `/`-separated), the largest left out past the caps. */
 export const reportFilesOf = async (dir: string): Promise<RunnerFile[]> => {
@@ -167,7 +252,7 @@ export const runRunnerJob = (deps: RunnerDeps, job: RunnerSuiteJob, bundle: stri
     // 3. The install from the lockfile, then the owner's setup, on the base commit. (The declared
     // files are gitignored, as node_modules is: the tree still reads as its base's to the setup.)
     const pm = yield* detectPackageManager(worktree);
-    const install = installCommandFor(pm.name, pm.lockfile, false);
+    const install = installCommandFor(pm.name, pm.lockfile);
     if (install !== null) yield* commandOrRefuse("install", worktree, install);
     const setup = yield* runWorktreeSetup({
       worktree,
@@ -177,18 +262,34 @@ export const runRunnerJob = (deps: RunnerDeps, job: RunnerSuiteJob, bundle: stri
       timeoutMs: INSTALL_TIMEOUT_MS,
     });
     if (setup.kind === "failed") return yield* refuse("setup", setup.reason);
-    // 4. The card's commit; its own lockfile installed again with no scripts.
+    // 4. The card's commit; a lockfile it changed installed by the board's rules for card code.
     yield* gitOrRefuse("checkout", worktree, ["checkout", "--quiet", "--detach", job.sha]);
     if (pm.lockfile !== null) {
       const same = yield* Effect.promise(() => git(worktree, ["diff", "--quiet", job.baseSha, job.sha, "--", pm.lockfile!]));
-      if (!same.ok) yield* commandOrRefuse("install", worktree, installCommandFor(pm.name, pm.lockfile, true)!);
+      if (!same.ok) {
+        const plan = yield* Effect.promise(() => cardInstallPlan(worktree, pm.name, job.baseSha, job.sha));
+        if ("refused" in plan) return yield* refuse("install", plan.refused);
+        yield* commandOrRefuse("install", worktree, plan.command);
+      }
     }
     // 5. The project's services (AFT-596) must answer here, as on the board's Mac.
     const down = yield* servicesDown(job.services);
     if (down.length > 0) return yield* refuse("services", servicesDownReason(down));
     // 6. The suite, under this machine's sandbox when the job is sandboxed.
     const cwd = job.suiteDir === "" ? worktree : join(worktree, ...job.suiteDir.split("/"));
-    const home = process.env["HOME"] ?? tmpdir();
+    let sandbox: SuiteSpec["sandbox"] = null;
+    if (job.sandboxed) {
+      const policy = runnerSandboxPolicy({
+        root: deps.root,
+        worktree,
+        mirror,
+        home: deps.sandbox.home,
+        dataDir: deps.sandbox.dataDir,
+        accountConfigDirs: deps.sandbox.accountConfigDirs(),
+      });
+      if (policy === null) return yield* refuse("run", "the runner's sandbox policy could not be built for this tree");
+      sandbox = { policy, doctorCommand: yield* doctorCommand(cwd) };
+    }
     const spec: SuiteSpec = {
       cwd,
       command: job.command,
@@ -196,7 +297,7 @@ export const runRunnerJob = (deps: RunnerDeps, job: RunnerSuiteJob, bundle: stri
       reportDir,
       timeoutMs: job.timeoutMs,
       app: job.app,
-      sandbox: job.sandboxed ? { policy: runnerSandboxPolicy(worktree, home), doctorCommand: yield* doctorCommand(cwd) } : null,
+      sandbox,
       extraEnv: job.extraEnv,
       projectEnv: job.projectEnv,
       ...(job.idleMs === null ? {} : { idleMs: job.idleMs }),
@@ -210,7 +311,17 @@ export const runRunnerJob = (deps: RunnerDeps, job: RunnerSuiteJob, bundle: stri
   });
 
   return Effect.gen(function* () {
-    const release = yield* Effect.promise(() => deps.takeSlot(job.runId));
+    // Review of AFT-628 (finding 3): the wait is interruptible; a slot granted after the board went
+    // away is given straight back, so a cancelled job never keeps one.
+    const release = yield* Effect.callback<(() => void) | null>((resume, signal) => {
+      deps.takeSlot(job.runId, signal).then(
+        (r) => {
+          if (signal.aborted) r?.();
+          else resume(Effect.succeed(r));
+        },
+        () => resume(Effect.succeed(null)),
+      );
+    });
     if (release === null) return { kind: "refused", runner: deps.name, stage: "slot", message: "" } satisfies RunnerSuiteAnswer;
     return yield* body.pipe(
       Effect.catch((e: Refused) => Effect.succeed<RunnerSuiteAnswer>({ kind: "refused", runner: deps.name, stage: e.stage, message: e.message })),

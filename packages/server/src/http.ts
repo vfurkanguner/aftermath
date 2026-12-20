@@ -1264,12 +1264,14 @@ export const startServer = (
         }),
       );
       runnerDeps = {
-        root: join(opts.dataDir, "runner"),
+        // Outside the data dir (the sandbox denies it whole), as card worktrees are.
+        root: `${opts.dataDir}-runner`,
+        sandbox: { home: homedir(), dataDir: opts.dataDir, accountConfigDirs: () => accountService.configDirs() },
         get name() {
           return moveMe.name;
         },
         runSuite: runRunnerSuite,
-        takeSlot: (runId) => board.holdRunnerSlot({ runId, maxMs: RUNNER_SLOT_WAIT_MS }),
+        takeSlot: (runId, signal) => board.holdRunnerSlot({ runId, maxMs: RUNNER_SLOT_WAIT_MS, signal }),
       };
     }
 

@@ -127,6 +127,7 @@ gitTest("a pre-review run placed on a runner runs on the second host, on its slo
       const deps: RunnerDeps = {
         root: runnerRoot,
         name: "Mac mini",
+        sandbox: { home: join(root, "runner-home"), dataDir: root, accountConfigDirs: () => [] },
         takeSlot: async () => () => undefined,
         runSuite: (spec: SuiteSpec) =>
           Effect.suspend(() => {
@@ -186,6 +187,26 @@ gitTest("a pre-review run placed on a runner runs on the second host, on its slo
       expect(last.at(-1)).toBe(repo);
       const after = yield* CardActivity.list("card-1", 20);
       expect(after.some((a) => a.text.includes("runs on this Mac instead"))).toBe(true);
+
+      // Review of AFT-628 (finding 3): this machine as a runner. With its one slot held, a job
+      // that waits and is cancelled leaves its place: no slot is held for nobody afterwards.
+      const held: Array<() => void> = [];
+      for (let i = 0; i < engine.slotState().limit; i++) {
+        const r = yield* Effect.promise(() => engine.holdRunnerSlot({ runId: `job-a${i}`, maxMs: 60_000 }));
+        expect(r).not.toBeNull();
+        held.push(r!);
+      }
+      const cancel = new AbortController();
+      const waiting = engine.holdRunnerSlot({ runId: "job-b", maxMs: 60_000, signal: cancel.signal });
+      yield* Effect.sleep(50);
+      cancel.abort();
+      expect(yield* Effect.promise(() => waiting)).toBeNull();
+      for (const r of held) r();
+      yield* Effect.sleep(50);
+      expect(engine.testRunsRunning()).toBe(0);
+      const next = yield* Effect.promise(() => engine.holdRunnerSlot({ runId: "job-c", maxMs: 1_000 }));
+      expect(next).not.toBeNull();
+      next!();
     }).pipe(Effect.provide(dbLayer(root)), Effect.scoped, Effect.orDie),
   );
 });
