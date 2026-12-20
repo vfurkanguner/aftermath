@@ -46,7 +46,7 @@ import { runnerRoutes } from "./runner/routes.js";
 import type { RunnerDeps } from "./runner/suite-host.js";
 import { runSuite as runRunnerSuite } from "./kanban/test-run.js";
 import { DEFAULT_COLUMN_PLACEMENT, RUNNER_SLOT_WAIT_MS } from "@aftermath/contracts";
-import { makeTestRunnerRouter } from "./runner/test-router.js";
+import { makeTestRunnerRouter, STAND_IN_RUNNER_ID, standInRunnerLink, standInRunnerMachine } from "./runner/test-router.js";
 import { type MoveRoutes, ThreadMoveService, threadMoveLayer } from "./thread-move/service.js";
 import { threadMoveHandlersLayer } from "./handlers/thread-move.js";
 import { proxyRoute } from "./remote/proxy-route.js";
@@ -292,6 +292,8 @@ export interface StartServerOptions {
   readonly testRemoteVerifyDelayMs?: number | undefined;
   /** E2E only: the pairing window lasts this long. */
   readonly testPairingWindowMs?: number | undefined;
+  /** E2E only (AFT-628): a stand-in runner machine on loopback (`Config.testRunner`). */
+  readonly testRunner?: { readonly port: number; readonly os: string } | undefined;
   /** E2E (`AFTERMATH_TEST_DEVICE_NAME`): the name this Mac gives itself when it pairs. */
   readonly testDeviceName?: string | undefined;
   /** The data key's sealer and the in-memory Google client (absent: nothing sealed, no Google). */
@@ -1241,8 +1243,14 @@ export const startServer = (
               Effect.map((p) => p.test),
               Effect.orElseSucceed(() => DEFAULT_COLUMN_PLACEMENT),
             ),
-          machines: machines.snapshot,
-          link: (machineId) => linkManager.link(machineId).pipe(Effect.option, Effect.map(Option.getOrUndefined)),
+          machines:
+            opts.testRunner === undefined
+              ? machines.snapshot
+              : Effect.map(machines.snapshot, (list) => [...list, standInRunnerMachine(opts.testRunner!)]),
+          link: (machineId) =>
+            opts.testRunner !== undefined && machineId === STAND_IN_RUNNER_ID
+              ? Effect.succeed(standInRunnerLink(opts.testRunner.port))
+              : linkManager.link(machineId).pipe(Effect.option, Effect.map(Option.getOrUndefined)),
         }),
       );
       runnerDeps = {

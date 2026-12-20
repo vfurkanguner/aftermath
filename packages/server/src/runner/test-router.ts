@@ -1,4 +1,6 @@
 import { readFile } from "node:fs/promises";
+import { connect } from "node:net";
+import { availableParallelism, totalmem } from "node:os";
 import { join } from "node:path";
 import {
   type ColumnPlacement,
@@ -106,4 +108,45 @@ export const makeTestRunnerRouter = (deps: {
         },
       } as const;
     }).pipe(Effect.catchCause(() => Effect.succeed<TestRoute>({ kind: "this-mac" }))),
+});
+
+// ---------------------------------------------------------------- E2E stand-in runner
+
+/** AFT-628 E2E: the stand-in runner's machine id. */
+export const STAND_IN_RUNNER_ID = "test-stand-in-runner";
+
+/** AFT-628 E2E: a stand-in runner as the Machines list would show a connected paired machine. */
+export const standInRunnerMachine = (runner: { readonly os: string }): Machine =>
+  ({
+    id: STAND_IN_RUNNER_ID,
+    kind: "paired",
+    name: "Stand-in runner",
+    route: { kind: "lan", address: "127.0.0.1", port: 0 },
+    connected: true,
+    capabilities: {
+      os: runner.os,
+      arch: process.arch,
+      osVersion: null,
+      cpuModel: null,
+      cores: availableParallelism(),
+      memTotal: totalmem(),
+      testSlots: { total: 2, free: 2 },
+      xcode: null,
+      simulators: null,
+      docker: null,
+      display: runner.os === "darwin",
+      node: process.versions.node,
+      packageManagers: [],
+      services: [],
+      probedAt: new Date().toISOString(),
+    },
+  }) as unknown as Machine;
+
+/** AFT-628 E2E: plain loopback HTTP to the stand-in (no Noise, nothing signed). */
+export const standInRunnerLink = (port: number): HeldLink => ({
+  hostName: "Stand-in runner",
+  verifiedSocket: async () => ({ socket: connect(port, "127.0.0.1") }),
+  signedHeaders: () => ({}),
+  acquire: () => () => undefined,
+  settled: async () => "online",
 });

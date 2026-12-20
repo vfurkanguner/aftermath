@@ -196,7 +196,7 @@ export const runnerFallsBack = (placement: ColumnPlacement, thisMac: PlacementCa
   // "this-mac" never sends a job; "chosen" without this Mac still may fall back: the harness
   // failed, the card's suite is better run here than not at all, unless this Mac cannot (OS).
   const asAny: ColumnPlacement = { ...placement, scope: "any" };
-  return qualifyMachine(asAny, { ...thisMac, reachable: true }).qualifies || thisMac.capabilities === undefined;
+  return qualifyMachine(asAny, { ...thisMac, reachable: true }).qualifies;
 };
 
 /** A path a job or answer names: relative, `/`-separated, no `..`, no empty or absolute part. */
