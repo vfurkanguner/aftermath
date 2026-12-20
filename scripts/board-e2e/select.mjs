@@ -58,7 +58,7 @@
 // that use what changed, up to the budget (owner 2026-12-09: affected tests only).
 // A change to e2e/quarantine.json runs the tests it puts on or takes off the list.
 
-import { OS_NAMES, platformSkipReason } from "../../e2e/helpers/platforms.mjs";
+import { OS_NAMES, platformSkipReason, specPlatform } from "../../e2e/helpers/platforms.mjs";
 import { QUARANTINE_FILE } from "./quarantine.mjs";
 
 /** At most this many specs run for one card. */
@@ -799,13 +799,15 @@ export function unrunnableReason(name, source, { captureBrowserInstalled, os = p
  */
 export function wrongOsResult(selection, wrongOsChecks, os) {
   const specs = selection.skipped.filter((s) => s.wrongOs === true).map((s) => s.name);
-  const checks = wrongOsChecks.map((c) => c.title);
-  if (specs.length === 0 && checks.length === 0) return null;
+  if (specs.length === 0 && wrongOsChecks.length === 0) return null;
   const osName = OS_NAMES[os] ?? os;
+  const words = (oses) => oses.map((o) => OS_NAMES[o] ?? o).join(" or ");
+  // Where the run must go instead: every OS a skipped spec or check names (review: never assume macOS).
+  const wanted = [...new Set([...specs.flatMap((name) => specPlatform(name).os), ...wrongOsChecks.flatMap((c) => c.os)])].filter((o) => o !== os);
   const lines = [
-    `This change needs tests this ${osName} machine cannot run, so this run cannot pass: run the Test column on a Mac (Board settings → Runner machines).`,
+    `This change needs tests this ${osName} machine cannot run, so this run cannot pass: run the Test column on a ${words(wanted)} machine (Board settings → Runner machines).`,
     ...specs.map((name) => `- ${name}: ${platformSkipReason(name, os)}`),
-    ...checks.map((title) => `- ${title}: needs macOS`),
+    ...wrongOsChecks.map((c) => `- ${c.title}: needs ${words(c.os)}`),
   ];
   return {
     titlePath: [`Needs another OS than ${osName}`],

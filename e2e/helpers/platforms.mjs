@@ -47,6 +47,7 @@ export const LINUX_SPECS = {
   "board-e2e-lane-died.spec.ts": "the e2e runner's lanes (Node only)",
   "e2e-artifacts-untracked.spec.ts": "the e2e artifacts' git ignores",
   "e2e-device-lock-wait.spec.ts": "the e2e runner's device lock (Node only)",
+  "aft-631-platform-needs.spec.ts": "the platform declarations, the checks CLI and the board's selection (Node only)",
   "e2e-power-log.spec.ts": "the e2e runner's sleep check (its real power log test is macOS only: MAC_ONLY_TESTS)",
 };
 

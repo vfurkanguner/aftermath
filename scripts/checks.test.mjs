@@ -64,7 +64,7 @@ test("a Linux run that skipped Mac work fails, naming it; nothing skipped for it
   const linux = selectSpecs({ changed: [appChange], specs: SPECS, captureBrowserInstalled: true, os: LINUX });
   const r = wrongOsResult(linux, [outside("ios-simulator-build")], LINUX);
   assert.equal(r.status, "failed");
-  assert.match(r.attempts[0].error.message, /cannot pass: run the Test column on a Mac/);
+  assert.match(r.attempts[0].error.message, /cannot pass: run the Test column on a macOS machine/);
   assert.match(r.attempts[0].error.message, /- phase-6\.spec\.ts: needs macOS: launches the Electron app/);
   assert.match(r.attempts[0].error.message, /- iPhone app builds for the simulator \(xcodebuild\): needs macOS/);
   const mac = selectSpecs({ changed: [appChange], specs: SPECS, captureBrowserInstalled: true, os: MAC });
