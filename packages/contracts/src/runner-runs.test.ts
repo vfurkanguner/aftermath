@@ -32,8 +32,10 @@ const box = (id: string, over: Partial<PlacementCandidate> = {}, c: Partial<Mach
 });
 
 describe("placementColumnForRun", () => {
-  test("implement, fix and resume runs use Implement's placement; review its own; tests and set-up stay here", () => {
-    for (const k of ["first", "continue", "resume", "reply", "fix"] as const) expect(placementColumnForRun(k)).toBe("implement");
+  test("first and fix runs use Implement's placement; review its own; tests and set-up stay here", () => {
+    for (const k of ["first", "fix"] as const) expect(placementColumnForRun(k)).toBe("implement");
+    // They continue the thread's own conversation (its session lives on this Mac).
+    for (const k of ["continue", "resume", "reply"] as const) expect(placementColumnForRun(k)).toBeNull();
     expect(placementColumnForRun("review")).toBe("review");
     expect(placementColumnForRun("test")).toBeNull();
     expect(placementColumnForRun("setup")).toBeNull();
@@ -73,5 +75,6 @@ describe("pickRunPlace", () => {
 
 test("refusal and lost copy name the machine", () => {
   expect(runnerRefusalText("no-account", "vps")).toContain("No agent account is signed in on vps");
-  expect(runnerLostText("vps")).toContain("Lost vps");
+  expect(runnerLostText("vps", "RUN-1")).toContain("Lost vps");
+  expect(runnerLostText("vps", "RUN-1")).toContain("aftermath/rr-run-1");
 });

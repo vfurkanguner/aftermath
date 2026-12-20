@@ -44,7 +44,7 @@ import { peerOverLink } from "./thread-move/client.js";
 import { threadMoveRoutes } from "./thread-move/routes.js";
 import type { RunnerHost } from "./runner-runs/host.js";
 import { runnerRunRoutes } from "./runner-runs/routes.js";
-import { makeRunnerHostLive, runContextOf } from "./runner-runs/wire.js";
+import { cardNote, lostRunStore, makeRunnerHostLive, runContextOf } from "./runner-runs/wire.js";
 import { makeRunnerRouter } from "./runner-runs/adapter.js";
 import { makeRunPlacement } from "./runner-runs/placement.js";
 import { type MoveRoutes, ThreadMoveService, threadMoveLayer } from "./thread-move/service.js";
@@ -1244,6 +1244,7 @@ export const startServer = (
     // AFT-630: this Mac's card runs placed on a runner machine (the project's column placement).
     const runnerRouter = makeRunnerRouter({
       dataDir: opts.dataDir,
+      lost: lostRunStore(Context.get(db, SqlClient.SqlClient)),
       peer: (hostId) =>
         Context.get(links, LinkManager)
           .link(hostId)
@@ -1259,6 +1260,7 @@ export const startServer = (
         machines: machines.snapshot,
         router: runnerRouter,
         context: runContextOf(Context.get(db, SqlClient.SqlClient)),
+        note: cardNote(Context.get(db, SqlClient.SqlClient)),
       }),
     );
 

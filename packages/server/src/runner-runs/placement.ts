@@ -34,12 +34,14 @@ export interface RunContext {
   readonly projectName: string;
   readonly cardKey: string;
   readonly title: string;
+  readonly description: string;
   readonly worktreeBranch: string;
   readonly baseSha: string | null;
   readonly repo: { readonly rootCommits: readonly string[]; readonly originUrl: string | null };
 }
 
 export const RUN_PLACEMENT_COPY = {
+  briefing: "This run continues a card whose earlier conversation is on another machine. The card's task:",
   wait: "No machine can run the {column} column now. {reasons}",
 } as const;
 
@@ -48,9 +50,16 @@ export const makeRunPlacement = (deps: {
   readonly machines: Effect.Effect<readonly Machine[]>;
   readonly router: RunnerRouter;
   readonly context: (p: { readonly projectId: string; readonly cardId: string }) => Effect.Effect<Option.Option<RunContext>>;
+  /** A line for the card's activity (a lost run's work taken back). */
+  readonly note?: (cardId: string, line: string) => Effect.Effect<void>;
 }) =>
   (p: { readonly projectId: string; readonly cardId: string; readonly kind: CardRunKind; readonly threadId: string }): Effect.Effect<RunPlacementAnswer> =>
     Effect.gen(function* () {
+      // A runner that holds this card's work from a lost run gives it back before any run starts
+      // here or there (else this run would start from a branch missing that work).
+      const held = yield* deps.router.recover(p.cardId);
+      if (held._tag === "held") return { where: "wait", text: held.text } as const;
+      if (held.line !== null && deps.note !== undefined) yield* deps.note(p.cardId, held.line);
       const column = placementColumnForRun(p.kind);
       if (column === null || column === "test" || column === "merge") return { where: "local" } as const;
       const placement = yield* deps.placement(p.projectId).pipe(Effect.option);
@@ -69,6 +78,9 @@ export const makeRunPlacement = (deps: {
       if (Option.isNone(ctx) || !ctx.value.worktreeBranch.startsWith(BRANCH_PREFIX)) return { where: "local" } as const;
       const c = ctx.value;
       const assignment: RunnerAssignment = {
+        cardId: p.cardId,
+        // A fix's prompt is the findings: the card's task goes with it (the conversation stays here).
+        briefing: p.kind === "fix" ? `${RUN_PLACEMENT_COPY.briefing}\n\n# ${c.title}\n\n${c.description}` : null,
         machineId: place.machineId,
         machineName: place.name,
         column,

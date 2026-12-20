@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import type { AgentAdapter, AgentEvent, AgentError, RunnerRunTool, TurnContext, TurnToolResult, TurnToolServer } from "@aftermath/contracts";
+import type { AgentAdapter, AgentEvent, AgentError, RunnerBranch, RunnerRunTool, TurnContext, TurnToolResult, TurnToolServer } from "@aftermath/contracts";
 import { Effect, Queue, Stream } from "effect";
 import { captureWorktree } from "../git/move.js";
 import type { PeerHttp } from "../thread-move/client.js";
-import { runOnRunner, type RunnerRunOutcome } from "./client.js";
+import { recoverFromRunner, runOnRunner, type RunnerRunOutcome } from "./client.js";
 import { returnToWorktree } from "./git.js";
 import { RUNNER_TROUBLE_PREFIX } from "./trouble.js";
 
@@ -20,6 +20,12 @@ import { RUNNER_TROUBLE_PREFIX } from "./trouble.js";
 
 /** Where the board placed a card turn (set before the turn's send, cleared at its end). */
 export interface RunnerAssignment {
+  readonly cardId: string;
+  /**
+   * Put before the turn's prompt there: the card's task, for a run whose prompt is not the whole
+   * task (a fix: the review's findings) since the card thread's conversation stays here.
+   */
+  readonly briefing: string | null;
   readonly machineId: string;
   readonly machineName: string;
   readonly column: "implement" | "review";
@@ -32,6 +38,38 @@ export interface RunnerAssignment {
   readonly repo: { readonly name: string; readonly rootCommits: readonly string[]; readonly originUrl: string | null };
 }
 
+/** A run lost while the runner held the card's branch: taken back before the card's next run. */
+export interface LostRun {
+  readonly runId: string;
+  readonly machineId: string;
+  readonly machineName: string;
+  readonly projectRoot: string;
+  readonly slug: string;
+  readonly worktreePath: string;
+  readonly sent: RunnerBranch;
+  readonly readOnly: boolean;
+}
+
+/** Where lost runs are kept (the board's settings), by card. */
+export interface LostRunStore {
+  readonly load: (cardId: string) => Effect.Effect<LostRun | null>;
+  readonly save: (cardId: string, run: LostRun) => Effect.Effect<void>;
+  readonly clear: (cardId: string) => Effect.Effect<void>;
+}
+
+export type RecoverState =
+  /** Nothing held elsewhere: the card's run may start. */
+  | { readonly _tag: "clear"; readonly line: string | null }
+  /** A runner holds the card's work and cannot be reached now: the run waits for it. */
+  | { readonly _tag: "held"; readonly text: string };
+
+export const RECOVER_COPY = {
+  held: "{machine} holds this card's work from a lost run (branch aftermath/rr-{run}). It comes back once {machine} is reachable; the card's run starts after that.",
+  back: "Took back this card's work from a lost run on {machine}.",
+  gone: "{machine} no longer had the work of this card's lost run.",
+  conflict: "The work of this card's lost run on {machine} did not follow this card's branch any more; it stays there on branch aftermath/rr-{run}.",
+} as const;
+
 export interface RunnerRouterDeps {
   readonly peer: (machineId: string) => Effect.Effect<PeerHttp | null>;
   readonly dataDir: string;
@@ -39,6 +77,8 @@ export interface RunnerRouterDeps {
   readonly onTrouble?: (p: { readonly threadId: string; readonly machineName: string; readonly outcome: Exclude<RunnerRunOutcome, { _tag: "ended" }> }) => Effect.Effect<void>;
   readonly lostAfterMs?: number;
   readonly pollMs?: number;
+  /** Absent: a lost run's work is not tracked (tests). */
+  readonly lost?: LostRunStore;
 }
 
 
@@ -79,6 +119,7 @@ export const makeRunnerRouter = (deps: RunnerRouterDeps) => {
               peer: () => deps.peer(a.machineId),
               capture: (s) => captureWorktree({ root: a.projectRoot, worktreePath: ctx.cwd, slug: a.slug, storedBaseSha: a.baseSha, staging: s, moveId: runId }),
               returnBack: (p) => returnToWorktree({ root: a.projectRoot, worktreePath: ctx.cwd, slug: a.slug, runId, ...p }),
+              readOnly: a.column === "review",
               callTool,
               onEvents: (events) =>
                 Effect.forEach(events, (e) => {
@@ -103,9 +144,13 @@ export const makeRunnerRouter = (deps: RunnerRouterDeps) => {
               title: a.title,
               repo: { name: a.repo.name, rootCommits: [...a.repo.rootCommits], originUrl: a.repo.originUrl },
               slug: a.slug,
-              prompt: ctx.input.text,
+              prompt: a.briefing === null ? ctx.input.text : `${a.briefing}\n\n${ctx.input.text}`,
               sandboxed: ctx.sandbox !== null,
               tools: toolsOf(servers),
+              agent: base.info.id,
+              model: ctx.model,
+              systemPromptAppend: ctx.systemPromptAppend ?? null,
+              disallowedTools: [...(ctx.disallowedTools ?? [])],
             },
           );
           const fiber = yield* Effect.forkScoped(
@@ -116,6 +161,20 @@ export const makeRunnerRouter = (deps: RunnerRouterDeps) => {
                     if (outcome.outcome === "completed") yield* offer({ type: "turn-completed" });
                     else yield* offer({ type: "turn-failed", message: outcome.message ?? `The turn on ${a.machineName} ${outcome.outcome === "interrupted" ? "was interrupted" : "failed"}` });
                   } else {
+                    if (outcome._tag === "lost" && outcome.runId !== null && outcome.sent !== null && deps.lost !== undefined) {
+                      yield* deps.lost
+                        .save(a.cardId, {
+                          runId: outcome.runId,
+                          machineId: a.machineId,
+                          machineName: a.machineName,
+                          projectRoot: a.projectRoot,
+                          slug: a.slug,
+                          worktreePath: ctx.cwd,
+                          sent: outcome.sent,
+                          readOnly: a.column === "review",
+                        })
+                        .pipe(Effect.catchCause(() => Effect.void));
+                    }
                     if (deps.onTrouble !== undefined) yield* deps.onTrouble({ threadId: ctx.threadId, machineName: a.machineName, outcome }).pipe(Effect.catchCause(() => Effect.void));
                     yield* offer({ type: "turn-failed", message: `${RUNNER_TROUBLE_PREFIX}${outcome.text}` });
                   }
@@ -148,7 +207,37 @@ export const makeRunnerRouter = (deps: RunnerRouterDeps) => {
     },
   });
 
+  /** A lost run of the card taken back from its runner, if any (before any run of the card starts). */
+  const recover = (cardId: string): Effect.Effect<RecoverState> =>
+    Effect.gen(function* () {
+      const store = deps.lost;
+      if (store === undefined) return { _tag: "clear", line: null } as const;
+      const rec = yield* store.load(cardId);
+      if (rec === null) return { _tag: "clear", line: null } as const;
+      const say = (t: string) => t.replaceAll("{machine}", rec.machineName).replaceAll("{run}", rec.runId.toLowerCase());
+      const staging = join(deps.dataDir, "runner-runs-out", `recover-${rec.runId}`);
+      yield* Effect.promise(() => mkdir(staging, { recursive: true }));
+      const out = yield* recoverFromRunner(
+        {
+          machineName: rec.machineName,
+          peer: () => deps.peer(rec.machineId),
+          returnBack: (p) => returnToWorktree({ root: rec.projectRoot, worktreePath: rec.worktreePath, slug: rec.slug, runId: rec.runId, ...p }),
+          staging,
+          readOnly: rec.readOnly,
+          ...(deps.pollMs === undefined ? {} : { pollMs: deps.pollMs }),
+        },
+        rec.runId,
+        rec.sent,
+      ).pipe(Effect.ensuring(Effect.promise(() => rm(staging, { recursive: true, force: true }))));
+      if (out._tag === "offline" || out._tag === "lost") return { _tag: "held", text: say(RECOVER_COPY.held) } as const;
+      yield* store.clear(cardId);
+      if (out._tag === "gone") return { _tag: "clear", line: say(RECOVER_COPY.gone) } as const;
+      if (out._tag === "ended") return { _tag: "clear", line: say(RECOVER_COPY.back) } as const;
+      return { _tag: "clear", line: say(RECOVER_COPY.conflict) } as const;
+    });
+
   return {
+    recover,
     /** The board placed the next turn of `threadId` on a runner. */
     assign: (threadId: string, a: RunnerAssignment) => void assigned.set(threadId, a),
     clear: (threadId: string) => void assigned.delete(threadId),

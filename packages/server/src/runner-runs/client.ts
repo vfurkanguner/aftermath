@@ -25,7 +25,9 @@ import type { PeerHttp } from "../thread-move/client.js";
  * back into the card's worktree. The card, its board and its account stay here; the runner uses
  * its own signed-in account and its own agent sandbox. A runner that cannot be reached for
  * `lostAfterMs` is lost: a harness failure, with the card's worktree left exactly as it was sent
- * (nothing is ever reset here) and the runner keeping its copy until it is fetched (`fetchLater`).
+ * (nothing is ever reset here) and the runner keeping its copy: the board records the run and takes
+ * it back before the card's next run, once the runner is reachable (`recoverFromRunner`). A review
+ * never changes the card's branch: whatever its turn left on the runner is not taken back.
  */
 
 export type RunnerRunOutcome =
@@ -37,22 +39,29 @@ export type RunnerRunOutcome =
       readonly changed: boolean;
     }
   | { readonly _tag: "refused"; readonly reason: RunnerRefusal; readonly text: string }
-  | { readonly _tag: "lost"; readonly text: string }
+  /** `runId`/`sent`: what the runner may still hold (null: nothing to take back). */
+  | { readonly _tag: "lost"; readonly text: string; readonly runId: string | null; readonly sent: RunnerBranch | null }
   | { readonly _tag: "return-failed"; readonly text: string };
 
-export interface RunnerRunDeps {
+/** What taking a run's branch back needs (a run, or a later recovery). */
+export interface RunnerTakeBackDeps {
   readonly machineName: string;
   /** The HTTP to the runner once its link is online; null: offline now. */
   readonly peer: () => Effect.Effect<PeerHttp | null>;
-  /** The card's worktree into `staging` (`captureWorktree`). */
-  readonly capture: (staging: string) => Effect.Effect<Captured, MoveGitRefused>;
   /** The runner's result into the card's worktree (`returnToWorktree`). */
   readonly returnBack: (p: { readonly sent: RunnerBranch; readonly result: RunnerBranch; readonly bundleFile: string | null; readonly staging: string }) => Effect.Effect<{ readonly changed: boolean }, MoveGitRefused>;
+  readonly staging: string;
+  /** A review's run: its result is never taken back (a reviewer does not change what it reviews). */
+  readonly readOnly?: boolean;
+}
+
+export interface RunnerRunDeps extends RunnerTakeBackDeps {
+  /** The card's worktree into `staging` (`captureWorktree`). */
+  readonly capture: (staging: string) => Effect.Effect<Captured, MoveGitRefused>;
   /** A relayed board tool call, run here for the card's run. */
   readonly callTool: (server: string, name: string, input: Readonly<Record<string, unknown>>) => Effect.Effect<TurnToolResult>;
   /** The runner's turn, as it comes (mirrored into the card's thread here). */
   readonly onEvents: (events: readonly RunnerRunEvent[]) => Effect.Effect<void>;
-  readonly staging: string;
   readonly now?: () => number;
   readonly pollMs?: number;
   readonly lostAfterMs?: number;
@@ -74,7 +83,7 @@ class Unreachable {
 }
 
 /** One request over a fresh-or-held link; Unreachable when offline or the transport failed. */
-const call = <A>(deps: RunnerRunDeps, f: (peer: PeerHttp) => Promise<A>): Effect.Effect<A, Unreachable> =>
+const call = <A>(deps: RunnerTakeBackDeps, f: (peer: PeerHttp) => Promise<A>): Effect.Effect<A, Unreachable> =>
   Effect.gen(function* () {
     const peer = yield* deps.peer();
     if (peer === null) return yield* Effect.fail(new Unreachable());
@@ -86,7 +95,6 @@ export const runOnRunner = (deps: RunnerRunDeps, begin: Omit<RunnerRunBegin, "br
     const now = deps.now ?? Date.now;
     const pollMs = deps.pollMs ?? RUNNER_POLL_MS;
     const lostAfterMs = deps.lostAfterMs ?? RUNNER_LOST_AFTER_MS;
-    const lost: RunnerRunOutcome = { _tag: "lost", text: runnerLostText(deps.machineName) };
     const base = `${RUNNER_RUN_PATH}/${begin.runId}`;
 
     const captured = yield* deps.capture(deps.staging).pipe(Effect.result);
@@ -97,6 +105,9 @@ export const runOnRunner = (deps: RunnerRunDeps, begin: Omit<RunnerRunBegin, "br
       wipSha: captured.success.wipSha,
       hasBundle: captured.success.bundleFile !== null,
     };
+    // Lost before the runner took the branch: nothing of this run is there. After: it may hold work.
+    const lostEarly: RunnerRunOutcome = { _tag: "lost", text: runnerLostText(deps.machineName, begin.runId), runId: null, sent: null };
+    const lost: RunnerRunOutcome = { _tag: "lost", text: runnerLostText(deps.machineName, begin.runId), runId: begin.runId, sent };
 
     // Retries a request while the runner is unreachable, up to `lostAfterMs` since it was last reached.
     let lastReached = now();
@@ -114,7 +125,7 @@ export const runOnRunner = (deps: RunnerRunDeps, begin: Omit<RunnerRunBegin, "br
       });
 
     const begun = yield* reach((p) => p.json("POST", `${RUNNER_RUN_PATH}/begin`, { ...begin, branch: sent }));
-    if (begun === null) return lost;
+    if (begun === null) return lostEarly;
     if (begun.status === 409) {
       const reason = reasonOf(begun.body);
       return { _tag: "refused", reason, text: runnerRefusalText(reason, deps.machineName) } as const;
@@ -125,7 +136,7 @@ export const runOnRunner = (deps: RunnerRunDeps, begin: Omit<RunnerRunBegin, "br
     if (bundleFile !== null) {
       const size = yield* Effect.promise(() => stat(bundleFile).then((s) => s.size));
       const up = yield* reach((p) => p.upload(`${base}/bundle`, bundleFile, 0, size));
-      if (up === null) return lost;
+      if (up === null) return lostEarly;
       if (up.status === 409) {
         const reason = reasonOf(up.body);
         return { _tag: "refused", reason, text: runnerRefusalText(reason, deps.machineName) } as const;
@@ -149,7 +160,7 @@ export const runOnRunner = (deps: RunnerRunDeps, begin: Omit<RunnerRunBegin, "br
       const status = got.status === 200 ? decodeStatus(got.body) : undefined;
       if (status === undefined || status._tag === "None") {
         // The runner forgot the run (it restarted without it): nothing to take back.
-        if (got.status === 404) return lost;
+        if (got.status === 404) return lostEarly;
       } else {
         const events = status.value.events.filter((e) => e.seq > after);
         if (events.length > 0) {
@@ -168,24 +179,80 @@ export const runOnRunner = (deps: RunnerRunDeps, begin: Omit<RunnerRunBegin, "br
       if (ended === null) yield* Effect.sleep(`${pollMs} millis`);
     }
 
-    // The branch back. A result the runner has but cannot hand over now stays there (lost).
-    const result = ended.result ?? sent;
-    let resultFile: string | null = null;
-    if (ended.result !== null && ended.result.hasBundle) {
-      const file = join(deps.staging, "result.bundle");
-      const code = yield* reach((p) => p.download(`${base}/result`, (res) => pipeline(res, createWriteStream(file))));
-      if (code !== 200) return lost;
-      resultFile = file;
+    return yield* takeBack(deps, begin.runId, sent, ended, reach, lost);
+  });
+
+/** The run's branch from the runner into the card's worktree (a review's: never), then `done` there. */
+const takeBack = (
+  deps: RunnerTakeBackDeps,
+  runId: string,
+  sent: RunnerBranch,
+  ended: RunnerRunStatus,
+  reach: <A>(f: (peer: PeerHttp) => Promise<A>) => Effect.Effect<A | null>,
+  lost: RunnerRunOutcome,
+): Effect.Effect<RunnerRunOutcome> =>
+  Effect.gen(function* () {
+    const base = `${RUNNER_RUN_PATH}/${runId}`;
+    let changed = false;
+    if (deps.readOnly !== true) {
+      // A result the runner has but cannot hand over now stays there (lost: taken back later).
+      const result = ended.result ?? sent;
+      let resultFile: string | null = null;
+      if (ended.result !== null && ended.result.hasBundle) {
+        const file = join(deps.staging, "result.bundle");
+        const code = yield* reach((p) => p.download(`${base}/result`, (res) => pipeline(res, createWriteStream(file))));
+        if (code !== 200) return lost;
+        resultFile = file;
+      }
+      const back = yield* deps.returnBack({ sent, result, bundleFile: resultFile, staging: deps.staging }).pipe(Effect.result);
+      if (back._tag === "Failure") {
+        const text =
+          back.failure.reason === "branch-conflict"
+            ? RUNNER_RUN_COPY.returnConflict.replaceAll("{machine}", deps.machineName)
+            : `The branch ${deps.machineName} handed back could not be applied here (${back.failure.reason}).`;
+        return { _tag: "return-failed", text } as const;
+      }
+      changed = back.success.changed;
     }
-    const back = yield* deps.returnBack({ sent, result, bundleFile: resultFile, staging: deps.staging }).pipe(Effect.result);
-    if (back._tag === "Failure") {
-      const text =
-        back.failure.reason === "branch-conflict"
-          ? RUNNER_RUN_COPY.returnConflict.replaceAll("{machine}", deps.machineName)
-          : `The branch ${deps.machineName} handed back could not be applied here (${back.failure.reason}).`;
-      return { _tag: "return-failed", text } as const;
-    }
-    // Taken back: the runner may drop its copy (best effort; it sweeps old runs itself).
+    // Taken back: the runner may drop its copy.
     yield* call(deps, (p) => p.json("POST", `${base}/done`)).pipe(Effect.ignore);
-    return { _tag: "ended", outcome: ended.outcome ?? "failed", message: ended.message, changed: back.success.changed } as const;
+    return { _tag: "ended", outcome: ended.outcome ?? "failed", message: ended.message, changed } as const;
+  });
+
+export type RecoverOutcome =
+  /** The runner is not reachable now: try again later. */
+  | { readonly _tag: "offline" }
+  /** The runner no longer has the run (nothing to take back). */
+  | { readonly _tag: "gone" }
+  | RunnerRunOutcome;
+
+/**
+ * A run lost earlier: its work taken back from the runner now. A turn still running there is
+ * stopped first (its work so far is captured), then its branch comes back as at a run's end.
+ */
+export const recoverFromRunner = (deps: RunnerTakeBackDeps & { readonly pollMs?: number }, runId: string, sent: RunnerBranch): Effect.Effect<RecoverOutcome> =>
+  Effect.gen(function* () {
+    const base = `${RUNNER_RUN_PATH}/${runId}`;
+    const pollMs = deps.pollMs ?? RUNNER_POLL_MS;
+    const once = <A>(f: (peer: PeerHttp) => Promise<A>): Effect.Effect<A | null> => call(deps, f).pipe(Effect.orElseSucceed(() => null));
+    const statusNow = Effect.gen(function* () {
+      const got = yield* once((p) => p.json("GET", `${base}?after=${Number.MAX_SAFE_INTEGER}`));
+      if (got === null) return "offline" as const;
+      if (got.status === 404) return "gone" as const;
+      const status = got.status === 200 ? decodeStatus(got.body) : undefined;
+      return status === undefined || status._tag === "None" ? ("offline" as const) : status.value;
+    });
+    let status = yield* statusNow;
+    if (status !== "offline" && status !== "gone" && status.state !== "ended") {
+      yield* once((p) => p.json("POST", `${base}/cancel`));
+      for (let i = 0; i < 600 && status !== "offline" && status !== "gone" && status.state !== "ended"; i++) {
+        yield* Effect.sleep(`${pollMs} millis`);
+        status = yield* statusNow;
+      }
+    }
+    if (status === "offline") return { _tag: "offline" } as const;
+    if (status === "gone") return { _tag: "gone" } as const;
+    if (status.state !== "ended") return { _tag: "offline" } as const;
+    const lost: RunnerRunOutcome = { _tag: "lost", text: runnerLostText(deps.machineName, runId), runId, sent };
+    return yield* takeBack(deps, runId, sent, status, once, lost);
   });

@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import type { CardRunKind } from "./board.js";
+import { AgentId } from "./domain.js";
 import { type ColumnPlacement, type PlacementCandidate, type PlacementColumn, qualifyMachines } from "./runner-machines.js";
 
 /*
@@ -18,12 +19,16 @@ export const placementColumnForRun = (kind: CardRunKind): PlacementColumn | null
   switch (kind) {
     case "review":
       return "review";
+    // A first run's prompt is the whole task, a fix's the findings (with the card's task and its
+    // progress note): both stand on their own, so they may run on a runner.
     case "first":
+    case "fix":
+      return "implement";
+    // These continue the card thread's conversation (its agent session lives here): always here.
     case "continue":
     case "resume":
     case "reply":
-    case "fix":
-      return "implement";
+      return null;
     case "test":
     case "setup":
       return null;
@@ -149,6 +154,13 @@ export const RunnerRunBegin = Schema.Struct({
   sandboxed: Schema.Boolean,
   /** The board tools the card's turn gets (relayed: they run here, for this card's run). */
   tools: Schema.Array(RunnerRunTool).check(Schema.isMaxLength(200)),
+  /** The card thread's agent and model (the runner's turn uses them, on its own account). */
+  agent: AgentId,
+  model: Schema.String.check(Schema.isMaxLength(200)),
+  /** The board's instructions for this turn (its column preset), appended to the agent's system prompt there. */
+  systemPromptAppend: Schema.NullOr(Schema.String.check(Schema.isMaxLength(200_000))),
+  /** Tools the turn may not use there (a review's write tools). */
+  disallowedTools: Schema.Array(Schema.String.check(Schema.isMaxLength(200))).check(Schema.isMaxLength(200)),
 });
 export type RunnerRunBegin = typeof RunnerRunBegin.Type;
 
@@ -189,9 +201,9 @@ export const RUNNER_RUN_COPY = {
     busy: "{machine} is already running as many card runs as it can.",
     refused: "{machine} refused the run.",
   } satisfies Record<RunnerRefusal, string>,
-  lost: "Lost {machine} during the run. The work so far is kept: this card's branch has what came back, and {machine} keeps its copy until it is fetched.",
+  lost: "Lost {machine} during the run. The work so far is kept: {machine} keeps it (branch aftermath/rr-{run}), and it comes back to this card before its next run, once {machine} is reachable.",
   returnConflict: "The branch {machine} handed back does not follow this card's branch (it changed here meanwhile).",
 } as const;
 
 export const runnerRefusalText = (reason: RunnerRefusal, machine: string): string => RUNNER_RUN_COPY.refusals[reason].replaceAll("{machine}", machine);
-export const runnerLostText = (machine: string): string => RUNNER_RUN_COPY.lost.replaceAll("{machine}", machine);
+export const runnerLostText = (machine: string, runId: string): string => RUNNER_RUN_COPY.lost.replaceAll("{machine}", machine).replaceAll("{run}", runId.toLowerCase());

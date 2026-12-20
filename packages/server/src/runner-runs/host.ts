@@ -36,6 +36,11 @@ export interface RunnerTurn {
   readonly cardKey: string;
   readonly column: "implement" | "review";
   readonly sandboxed: boolean;
+  /** The card thread's agent and model, the board's instructions for the turn and the tools it may not use. */
+  readonly agent: RunnerRunBegin["agent"];
+  readonly model: string;
+  readonly systemPromptAppend: string | null;
+  readonly disallowedTools: readonly string[];
   /** A line of the turn (text, tool use, status) for the Mac to mirror. */
   readonly emit: (kind: RunnerRunEvent["kind"], text: string) => void;
   /** The card's board tools, each call relayed to the Mac (which runs it for the card's run). */
@@ -53,7 +58,7 @@ export interface RunnerHostDeps {
   /** This machine's checkout of the repository; none: refused `no-checkout`. */
   readonly findCheckout: (repo: RunnerRunBegin["repo"]) => Effect.Effect<Option.Option<{ readonly root: string; readonly projectId: string }>>;
   /** An agent account is signed in here (credentials never cross machines). */
-  readonly hasAccount: () => Effect.Effect<boolean>;
+  readonly hasAccount: (agent: RunnerRunBegin["agent"]) => Effect.Effect<boolean>;
   /** This machine's agent sandbox can run (seatbelt on macOS, bubblewrap on Linux). */
   readonly sandboxWorks: () => boolean;
   readonly maxRuns: () => number;
@@ -137,10 +142,17 @@ export const makeRunnerHost = (deps: RunnerHostDeps) => {
       r.state = "ended";
     });
 
-  /** Runs nobody took back for a day (their Mac never came back). */
+  /** Whether the run holds work its Mac has not taken back (a result past what was sent). */
+  const holdsWork = (r: HostRun) =>
+    r.result !== null && (r.result.tipSha !== r.begin.branch.tipSha || r.result.wipSha !== r.begin.branch.wipSha);
+
+  /**
+   * Runs a day old that hold nothing (never started, or ended with no change). A run holding work
+   * its Mac has not taken back is never swept: the Mac takes it back before the card's next run.
+   */
   const sweep = (): Effect.Effect<void> =>
     Effect.gen(function* () {
-      for (const r of [...runs.values()]) if (now() - r.createdAt > RUNNER_RUN_STALE_MS) yield* drop(r);
+      for (const r of [...runs.values()]) if (now() - r.createdAt > RUNNER_RUN_STALE_MS && (r.state === "receiving" || (r.state === "ended" && !holdsWork(r)))) yield* drop(r);
     });
 
   const begin = (body: unknown): Effect.Effect<RouteAnswer> =>
@@ -152,7 +164,7 @@ export const makeRunnerHost = (deps: RunnerHostDeps) => {
       yield* sweep();
       const existing = runs.get(b.runId);
       if (existing !== undefined) return { status: 200, body: statusOf(existing, 0) };
-      if (!(yield* deps.hasAccount())) return refuse("no-account");
+      if (!(yield* deps.hasAccount(b.agent))) return refuse("no-account");
       if (b.sandboxed && !deps.sandboxWorks()) return refuse("sandbox-unavailable");
       if (live() >= deps.maxRuns()) return refuse("busy");
       const checkout = yield* deps.findCheckout(b.repo);
@@ -232,7 +244,7 @@ export const makeRunnerHost = (deps: RunnerHostDeps) => {
       }
       const tools: TurnToolServer[] = [...byServer].map(([name, list]) => ({ name, tools: list }));
       const turn = deps
-        .runTurn({ worktreePath: applied.success.path, prompt: r.begin.prompt, title: r.begin.title, cardKey: r.begin.cardKey, column: r.begin.column, sandboxed: r.begin.sandboxed, emit, tools, projectId: r.projectId, root: r.root, branch: applied.success.branch, baseSha: r.begin.branch.baseSha })
+        .runTurn({ worktreePath: applied.success.path, prompt: r.begin.prompt, title: r.begin.title, cardKey: r.begin.cardKey, column: r.begin.column, sandboxed: r.begin.sandboxed, agent: r.begin.agent, model: r.begin.model, systemPromptAppend: r.begin.systemPromptAppend, disallowedTools: r.begin.disallowedTools, emit, tools, projectId: r.projectId, root: r.root, branch: applied.success.branch, baseSha: r.begin.branch.baseSha })
         .pipe(
           Effect.catchCause(() => Effect.succeed({ outcome: "failed" as const, message: "The runner's turn failed to run" })),
           Effect.flatMap((t) => end(r, t.outcome, t.message)),

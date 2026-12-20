@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { DEFAULT_MODEL_ID, type ThreadEvent, type TurnToolServer } from "@aftermath/contracts";
+import { type AgentId, DEFAULT_MODEL_ID, type ThreadEvent, type TurnToolServer } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import type { AccountServiceShape } from "../accounts/account-service.js";
-import type { ChatServiceShape } from "../chat/chat-service.js";
+import type { ChatServiceShape, TurnPromptOptions } from "../chat/chat-service.js";
 import * as Worktrees from "../db/worktrees.js";
 import type { RunnerTurn } from "./host.js";
 
@@ -18,20 +18,37 @@ import type { RunnerTurn } from "./host.js";
 /** Relayed tools per runner chat, handed to the chat's turn by the provider `registerRunnerTools` adds. */
 const relayed = new Map<string, ReadonlyArray<TurnToolServer>>();
 
-/** The worktree rows the runner's turns made, by path (marked removed once the run is dropped). */
-const rows = new Map<string, string>();
+/** The board's instructions and the tools it may not use, per runner chat (the Mac's, for the card's turn). */
+const instructed = new Map<string, TurnPromptOptions>();
 
-/** The run's worktree is gone: its row too (so no chat or terminal reaches for it). */
-export const forgetRunnerWorktree = (path: string, sql: SqlClient.SqlClient): Effect.Effect<void> =>
+/** The worktree row and hidden chat each runner turn made, by worktree path (both go with the run). */
+const rows = new Map<string, { readonly worktreeId: string; threadId: string | null }>();
+
+/** The run's worktree is gone: its row too (so no chat or terminal reaches for it), and its hidden chat. */
+export const forgetRunnerWorktree = (path: string, sql: SqlClient.SqlClient, chat: ChatServiceShape): Effect.Effect<void> =>
   Effect.suspend(() => {
-    const id = rows.get(path);
-    if (id === undefined) return Effect.void;
+    const row = rows.get(path);
+    if (row === undefined) return Effect.void;
     rows.delete(path);
-    return Worktrees.setState(id, ["active", "creating", "stale"], "removed").pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.ignore);
+    return Effect.all([
+      row.threadId === null ? Effect.void : chat.deleteThread(row.threadId).pipe(Effect.ignore),
+      Worktrees.setState(row.worktreeId, ["active", "creating", "stale"], "removed").pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.ignore),
+    ]).pipe(Effect.asVoid);
   });
 
-/** Once per chat service: the runner chats' turns get their relayed board tools. */
-export const registerRunnerTools = (chat: ChatServiceShape) => chat.addTurnTools((t) => relayed.get(t.threadId) ?? []);
+/**
+ * Once per chat service: the runner chats' turns get their relayed board tools, and the board's
+ * instructions for the turn (its column preset) and its disallowed tools (a review's write tools),
+ * as the card's turn gets them on the Mac.
+ */
+export const registerRunnerTools = (chat: ChatServiceShape) => {
+  chat.addTurnTools((t) => relayed.get(t.threadId) ?? []);
+  chat.addTurnPrompt((t) => Effect.succeed(instructed.get(t.threadId) ?? {}));
+};
+
+/** The model to run: the card's, when this machine's agent offers it; else the agent's default. */
+export const runnerModel = (chat: ChatServiceShape, agent: AgentId, model: string): string =>
+  chat.getAgents().find((a) => a.id === agent)?.models.some((m) => m.id === model) === true ? model : DEFAULT_MODEL_ID;
 
 const endOf = (e: ThreadEvent): { outcome: "completed" | "failed" | "interrupted"; message: string | null } | null => {
   switch (e.body.type) {
@@ -49,7 +66,7 @@ const endOf = (e: ThreadEvent): { outcome: "completed" | "failed" | "interrupted
 export const makeRunnerTurn = (deps: { readonly chat: ChatServiceShape; readonly accounts: AccountServiceShape; readonly sql: SqlClient.SqlClient }) =>
   (t: RunnerTurn) =>
     Effect.gen(function* () {
-      const account = yield* deps.accounts.defaultFor("claude");
+      const account = yield* deps.accounts.defaultFor(t.agent);
       const worktreeId = randomUUID();
       yield* Worktrees.insert({
         id: worktreeId,
@@ -63,11 +80,12 @@ export const makeRunnerTurn = (deps: { readonly chat: ChatServiceShape; readonly
         baseDirty: false,
         origin: "chat",
       }).pipe(Effect.provideService(SqlClient.SqlClient, deps.sql));
-      rows.set(t.worktreePath, worktreeId);
+      const row = { worktreeId, threadId: null as string | null };
+      rows.set(t.worktreePath, row);
       const thread = yield* deps.chat.createThreadInternal({
         projectId: t.projectId,
-        agent: "claude",
-        model: DEFAULT_MODEL_ID,
+        agent: t.agent,
+        model: runnerModel(deps.chat, t.agent, t.model),
         permissionMode: "auto",
         title: `${t.cardKey} ${t.column === "review" ? "review" : "run"}: ${t.title}`.slice(0, 200),
         accountId: account.id,
@@ -75,7 +93,12 @@ export const makeRunnerTurn = (deps: { readonly chat: ChatServiceShape; readonly
         hidden: true,
         ownerChat: false,
       });
+      row.threadId = thread.id;
       relayed.set(thread.id, t.tools);
+      instructed.set(thread.id, {
+        ...(t.systemPromptAppend === null ? {} : { systemPromptAppend: t.systemPromptAppend }),
+        ...(t.disallowedTools.length === 0 ? {} : { disallowedTools: t.disallowedTools }),
+      });
       const events = yield* deps.chat.subscribeThread(thread.id, 0);
       const { turnId } = yield* deps.chat.sendFromBoard(thread.id, t.prompt, []);
       let text = "";
@@ -108,6 +131,7 @@ export const makeRunnerTurn = (deps: { readonly chat: ChatServiceShape; readonly
         ),
       );
       relayed.delete(thread.id);
+      instructed.delete(thread.id);
       return ended ?? { outcome: "failed" as const, message: "The runner's turn ended without an outcome" };
     }).pipe(
       Effect.catch((e) => Effect.succeed({ outcome: "failed" as const, message: `The runner could not run the turn (${(e as { _tag?: string })._tag ?? "error"})` })),

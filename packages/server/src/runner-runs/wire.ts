@@ -1,9 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { Effect, Option } from "effect";
+import { RunnerBranch } from "@aftermath/contracts";
+import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { AccountServiceShape } from "../accounts/account-service.js";
 import type { ChatServiceShape } from "../chat/chat-service.js";
+import * as CardActivity from "../db/card-activity.js";
 import * as Cards from "../db/cards.js";
+import * as Settings from "../db/settings.js";
 import * as Projects from "../db/projects.js";
 import * as Worktrees from "../db/worktrees.js";
 import { applyBundle, captureWorktree, repoIdentity } from "../git/move.js";
@@ -11,6 +14,7 @@ import { harnessGit } from "../git/worktree.js";
 import { bwrapWorks } from "../sandbox/suite-sandbox.js";
 import { findProject } from "../thread-move/target.js";
 import { dropRunWorktree } from "./git.js";
+import type { LostRunStore } from "./adapter.js";
 import { makeRunnerHost, type RunnerHost } from "./host.js";
 import type { RunContext } from "./placement.js";
 import { forgetRunnerWorktree, makeRunnerTurn, registerRunnerTools } from "./turn.js";
@@ -43,7 +47,7 @@ export const makeRunnerHostLive = (p: {
         Effect.map(Option.map((m) => ({ root: m.path, projectId: m.id }))),
         Effect.orElseSucceed(() => Option.none()),
       ),
-    hasAccount: () => p.accounts.defaultFor("claude").pipe(Effect.map((a) => a.status !== "needs-login")),
+    hasAccount: (agent) => p.accounts.defaultFor(agent).pipe(Effect.map((a) => a.status !== "needs-login")),
     sandboxWorks: () => {
       if ((p.platform ?? process.platform) !== "linux") return true;
       sandbox ??= bwrapWorks((file, args) => spawnSync(file, [...args], { stdio: "ignore", timeout: 10_000 }));
@@ -58,7 +62,7 @@ export const makeRunnerHostLive = (p: {
       ),
     apply: (a) => applyBundle({ root: a.root, slug: a.slug, baseSha: a.branch.baseSha, tipSha: a.branch.tipSha, wipSha: a.branch.wipSha, bundleFile: a.bundleFile }),
     capture: (c) => captureWorktree({ root: c.root, worktreePath: c.worktreePath, slug: c.slug, storedBaseSha: c.baseSha, staging: c.staging, moveId: c.runId }),
-    removeWorktree: (root, applied) => dropRunWorktree(root, applied).pipe(Effect.andThen(forgetRunnerWorktree(applied.path, p.sql))),
+    removeWorktree: (root, applied) => dropRunWorktree(root, applied).pipe(Effect.andThen(forgetRunnerWorktree(applied.path, p.sql, p.chat))),
     runTurn: makeRunnerTurn({ chat: p.chat, accounts: p.accounts, sql: p.sql }),
   });
 };
@@ -79,6 +83,7 @@ export const runContextOf =
         projectName: project.value.name,
         cardKey: card.value.key,
         title: card.value.title,
+        description: card.value.description,
         worktreeBranch: worktree.value.branch,
         baseSha: worktree.value.baseSha === "" ? null : worktree.value.baseSha,
         repo: repo.value,
@@ -87,3 +92,43 @@ export const runContextOf =
       Effect.provideService(SqlClient.SqlClient, sql),
       Effect.orElseSucceed(() => Option.none()),
     );
+
+const LOST_KEY = (cardId: string) => `runner.lost.${cardId}`;
+const decodeLost = Schema.decodeUnknownOption(
+  Schema.Struct({
+    runId: Schema.String,
+    machineId: Schema.String,
+    machineName: Schema.String,
+    projectRoot: Schema.String,
+    slug: Schema.String,
+    worktreePath: Schema.String,
+    sent: RunnerBranch,
+    readOnly: Schema.Boolean,
+  }),
+);
+
+/** This Mac's lost runner runs, by card, in the board's settings (they survive a restart). */
+export const lostRunStore = (sql: SqlClient.SqlClient): LostRunStore => {
+  const withSql = Effect.provideService(SqlClient.SqlClient, sql);
+  return {
+    load: (cardId) =>
+      Settings.get(LOST_KEY(cardId)).pipe(
+        withSql,
+        Effect.map((raw) => {
+          if (Option.isNone(raw)) return null;
+          try {
+            return Option.getOrNull(decodeLost(JSON.parse(raw.value)));
+          } catch {
+            return null;
+          }
+        }),
+        Effect.orElseSucceed(() => null),
+      ),
+    save: (cardId, run) => Settings.set(LOST_KEY(cardId), JSON.stringify(run)).pipe(withSql, Effect.ignore),
+    clear: (cardId) => Settings.remove(LOST_KEY(cardId)).pipe(withSql, Effect.ignore),
+  };
+};
+
+/** A line on the card's activity. */
+export const cardNote = (sql: SqlClient.SqlClient) => (cardId: string, line: string) =>
+  CardActivity.add(cardId, line).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.ignore);

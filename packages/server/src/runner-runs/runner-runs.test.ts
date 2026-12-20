@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { type AgentAdapter, type AgentEvent, defaultProjectPlacement, type Machine, type RunnerRunBegin, type RunnerRunEvent, type TurnContext, type TurnToolServer } from "@aftermath/contracts";
 import { Effect, Option, Stream } from "effect";
 import { afterAll, beforeAll, describe, expect } from "vite-plus/test";
-import { makeRunnerRouter, type RunnerAssignment } from "./adapter.js";
+import { type LostRun, type LostRunStore, makeRunnerRouter, type RunnerAssignment } from "./adapter.js";
 import { makeRunPlacement, type RunContext } from "./placement.js";
 import { RUNNER_TROUBLE_PREFIX } from "./trouble.js";
 import { applyBundle, captureWorktree } from "../git/move.js";
@@ -136,6 +136,10 @@ const beginFor = (runId: string, slug: string, column: "implement" | "review" = 
   slug,
   prompt: "Do the card",
   sandboxed: true,
+  agent: "claude",
+  model: "default",
+  systemPromptAppend: null,
+  disallowedTools: [],
   tools: [{ server: "aftermath-board", name: "board_submit_review", description: "Submit the review", params: [{ name: "verdict", description: "approve or changes", required: true }] }],
 });
 
@@ -302,6 +306,8 @@ const baseAdapter = (): AgentAdapter =>
   }) as unknown as AgentAdapter;
 
 const assignment = (slug: string): RunnerAssignment => ({
+  cardId: `card-${slug}`,
+  briefing: null,
   machineId: "h1",
   machineName: "runner",
   column: "review",
@@ -316,8 +322,12 @@ const assignment = (slug: string): RunnerAssignment => ({
 test("a placed review turn runs through the runner adapter: live lines, the verdict tool run here, then turn-completed", async () => {
   const slug = "adapter-review";
   const tree = cardWorktree(slug);
+  let seen: Pick<RunnerTurn, "agent" | "model" | "systemPromptAppend" | "disallowedTools" | "prompt"> | null = null;
   const h = host((t) =>
     Effect.gen(function* () {
+      seen = { agent: t.agent, model: t.model, systemPromptAppend: t.systemPromptAppend, disallowedTools: t.disallowedTools, prompt: t.prompt };
+      // A reviewer that edits the code anyway: its edit never comes back to the card's branch.
+      writeFileSync(join(t.worktreePath, "sneaky.txt"), "reviewer edit\n");
       t.emit("text", "Looks good");
       const tool = t.tools.flatMap((s) => s.tools).find((x) => x.name === "board_submit_review");
       const answer = tool === undefined ? "no tool" : (yield* tool.call({ verdict: "approve" })).text;
@@ -344,7 +354,17 @@ test("a placed review turn runs through the runner adapter: live lines, the verd
   router.assign("thread-1", assignment(slug));
   expect(router.busy().get("h1")).toBe(1);
   const adapter = router.route("thread-1", baseAdapter());
-  const ctx = { threadId: "thread-1", turnId: "turn-1", cwd: tree, input: { text: "Review the card", attachments: [] }, sandbox: {}, turnToolServers: servers } as unknown as TurnContext;
+  const ctx = {
+    threadId: "thread-1",
+    turnId: "turn-1",
+    cwd: tree,
+    model: "claude-opus",
+    input: { text: "Review the card", attachments: [] },
+    sandbox: {},
+    turnToolServers: servers,
+    systemPromptAppend: "You are the card's reviewer.",
+    disallowedTools: ["Write", "Edit"],
+  } as unknown as TurnContext;
   const events = await Effect.runPromise(Stream.runCollect(adapter.startTurn(ctx)));
   const types = [...events].map((e) => e.type);
   expect(types[0]).toBe("notice");
@@ -353,6 +373,10 @@ test("a placed review turn runs through the runner adapter: live lines, the verd
   expect(text).toContain("Looks good");
   expect(text).toContain("Review recorded for this run");
   expect(verdicts).toEqual([{ verdict: "approve" }]);
+  // The turn there got the card thread's agent and model, the board's instructions and the review's disallowed tools.
+  expect(seen).toEqual({ agent: "claude", model: "claude-opus", systemPromptAppend: "You are the card's reviewer.", disallowedTools: ["Write", "Edit"], prompt: "Review the card" });
+  expect(existsSync(join(tree, "sneaky.txt"))).toBe(false);
+  expect(out(tree, "rev-parse", "HEAD")).toBe(baseSha);
   // One turn per placement: the thread's next turn runs here.
   expect(router.assignedTo("thread-1")).toBeUndefined();
   expect(router.route("thread-1", baseAdapter()).startTurn).not.toBe(adapter.startTurn);
@@ -371,7 +395,7 @@ test("a lost runner ends the turn failed with the runner-trouble prefix (the boa
   );
   const router = makeRunnerRouter({ dataDir: join(base, "mac-data"), peer: link(h, () => online), pollMs: 5, lostAfterMs: 50 });
   router.assign("thread-2", { ...assignment(slug), column: "implement" });
-  const ctx = { threadId: "thread-2", turnId: "turn-2", cwd: tree, input: { text: "Do it", attachments: [] }, sandbox: null } as unknown as TurnContext;
+  const ctx = { threadId: "thread-2", turnId: "turn-2", cwd: tree, model: "default", input: { text: "Do it", attachments: [] }, sandbox: null } as unknown as TurnContext;
   const events = [...(await Effect.runPromise(Stream.runCollect(router.route("thread-2", baseAdapter()).startTurn(ctx))))];
   const last = events[events.length - 1];
   expect(last?.type).toBe("turn-failed");
@@ -380,6 +404,48 @@ test("a lost runner ends the turn failed with the runner-trouble prefix (the boa
     expect(last.message).toContain("work so far is kept");
   }
   expect(out(tree, "rev-parse", "HEAD")).toBe(baseSha);
+});
+
+test("a lost run's work is kept on the runner and taken back before the card's next run, once the runner is back", async () => {
+  const slug = "adapter-recover";
+  const tree = cardWorktree(slug);
+  let online = true;
+  const h = host((t) =>
+    Effect.gen(function* () {
+      writeFileSync(join(t.worktreePath, "done-there.txt"), "work from the lost run\n");
+      git(t.worktreePath, "add", "done-there.txt");
+      git(t.worktreePath, "commit", "-q", "-m", "lost run commit");
+      online = false;
+      yield* Effect.sleep("10 millis");
+      return { outcome: "completed" as const, message: null };
+    }),
+  );
+  const saved = new Map<string, LostRun>();
+  const store: LostRunStore = {
+    load: (id) => Effect.sync(() => saved.get(id) ?? null),
+    save: (id, r) => Effect.sync(() => void saved.set(id, r)),
+    clear: (id) => Effect.sync(() => void saved.delete(id)),
+  };
+  const router = makeRunnerRouter({ dataDir: join(base, "mac-data"), peer: link(h, () => online), pollMs: 5, lostAfterMs: 50, lost: store });
+  const a = { ...assignment(slug), column: "implement" as const };
+  router.assign("thread-3", a);
+  const ctx = { threadId: "thread-3", turnId: "turn-3", cwd: tree, model: "default", input: { text: "Do it", attachments: [] }, sandbox: null } as unknown as TurnContext;
+  const events = [...(await Effect.runPromise(Stream.runCollect(router.route("thread-3", baseAdapter()).startTurn(ctx))))];
+  expect(events[events.length - 1]?.type).toBe("turn-failed");
+  expect(saved.get(a.cardId)?.machineId).toBe("h1");
+  // Still offline: the card's next run waits for that work.
+  const held = await Effect.runPromise(router.recover(a.cardId));
+  expect(held._tag).toBe("held");
+  // The runner never sweeps work nobody took back.
+  await Effect.runPromise(h.sweep());
+  // Back online: the work comes back into the card's worktree, and the record goes.
+  online = true;
+  const back = await Effect.runPromise(router.recover(a.cardId));
+  expect(back).toEqual({ _tag: "clear", line: "Took back this card's work from a lost run on runner." });
+  expect(readFileSync(join(tree, "done-there.txt"), "utf8")).toBe("work from the lost run\n");
+  expect(out(tree, "log", "-1", "--format=%s")).toBe("lost run commit");
+  expect(saved.size).toBe(0);
+  expect(await Effect.runPromise(router.recover(a.cardId))).toEqual({ _tag: "clear", line: null });
 });
 
 describe("the board's placement hook", () => {
@@ -395,7 +461,7 @@ describe("the board's placement hook", () => {
         capabilities: { os: "linux", arch: "x64", osVersion: null, cpuModel: null, cores: 4, memTotal: 1, testSlots: { total: 2, free: 2 }, xcode: null, simulators: null, docker: null, display: false, node: "24", packageManagers: [], services: [], probedAt: "x" },
       },
     ] as unknown as Machine[];
-  const ctx: RunContext = { projectRoot: "/p", projectName: "p", cardKey: "AFT-9", title: "T", worktreeBranch: "aftermath/card-9", baseSha: "b", repo: { rootCommits: ["r"], originUrl: null } };
+  const ctx: RunContext = { projectRoot: "/p", projectName: "p", cardKey: "AFT-9", title: "T", description: "Make the export CSV", worktreeBranch: "aftermath/card-9", baseSha: "b", repo: { rootCommits: ["r"], originUrl: null } };
   const hookWith = (scope: "this-mac" | "any", reachable: boolean, router = makeRunnerRouter({ dataDir: base, peer: () => Effect.succeed(null) })) => ({
     router,
     hook: makeRunPlacement({
@@ -421,8 +487,27 @@ describe("the board's placement hook", () => {
     const placed = await Effect.runPromise(hook({ projectId: "p", cardId: "c", kind: "fix", threadId: "t-fix" }));
     expect(placed.where).toBe("runner");
     expect(router.assignedTo("t-fix")).toMatchObject({ machineId: "h1", slug: "card-9", column: "implement", cardKey: "AFT-9" });
+    // A fix's prompt is the findings: the card's task goes with it.
+    expect(router.assignedTo("t-fix")?.briefing).toContain("Make the export CSV");
     if (placed.where === "runner") placed.release();
     expect(router.assignedTo("t-fix")).toBeUndefined();
+  });
+
+  test("runs that continue the card thread's conversation stay here", async () => {
+    const { hook } = hookWith("any", true);
+    for (const kind of ["continue", "resume", "reply"] as const) expect(await Effect.runPromise(hook({ projectId: "p", cardId: "c", kind, threadId: "t" }))).toEqual({ where: "local" });
+  });
+
+  test("a card whose work a lost runner still holds waits for it, whatever runs next", async () => {
+    const held: LostRunStore = {
+      load: () => Effect.succeed({ runId: "RUN-7", machineId: "h1", machineName: "linux-box", projectRoot: "/p", slug: "card-9", worktreePath: "/p/w", sent: { baseSha: "b", tipSha: "b", wipSha: null, hasBundle: false }, readOnly: false }),
+      save: () => Effect.void,
+      clear: () => Effect.void,
+    };
+    const { hook } = hookWith("this-mac", true, makeRunnerRouter({ dataDir: base, peer: () => Effect.succeed(null), lost: held }));
+    const placed = await Effect.runPromise(hook({ projectId: "p", cardId: "c", kind: "resume", threadId: "t" }));
+    expect(placed.where).toBe("wait");
+    if (placed.where === "wait") expect(placed.text).toContain("linux-box holds this card's work");
   });
 
   test("no Linux machine connected: the run waits, saying why", async () => {
