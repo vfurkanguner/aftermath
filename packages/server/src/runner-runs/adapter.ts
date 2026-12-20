@@ -83,7 +83,13 @@ export const makeRunnerRouter = (deps: RunnerRouterDeps) => {
               onEvents: (events) =>
                 Effect.forEach(events, (e) => {
                   part += 1;
-                  if (e.kind === "tool") return offer({ type: "tool-call", toolCallId: `runner-${runId}-${e.seq}`, name: e.text, input: {} });
+                  // A tool the runner's agent used: shown as a call that already ran (its output stays there).
+                  if (e.kind === "tool") {
+                    const toolCallId = `runner-${runId}-${e.seq}`;
+                    return offer({ type: "tool-call", toolCallId, name: e.text, input: {} }).pipe(
+                      Effect.andThen(offer({ type: "tool-result", toolCallId, output: `Ran on ${a.machineName}`, isError: false })),
+                    );
+                  }
                   return offer({ type: "text-delta", partId: `runner-${runId}-${part}`, text: `${e.text}\n\n` });
                 }).pipe(Effect.asVoid),
               staging,

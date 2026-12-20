@@ -28,6 +28,8 @@ import { RUNNER_TROUBLE_PREFIX } from "../runner-runs/trouble.js";
  */
 
 const dirs: string[] = [];
+/** The threads the board sent a turn to (the chat stub's `sendFromBoard`). */
+const sends: string[] = [];
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -39,7 +41,7 @@ const git = (cwd: string, ...args: string[]) =>
   }).trim();
 
 const quiet = <T>(): T =>
-  new Proxy({}, { get: (_t, key) => (key === "then" ? undefined : key === "status" ? () => "idle" : () => Effect.void) }) as T;
+  new Proxy({}, { get: (_t, key) => (key === "then" ? undefined : key === "workspaceChanged" ? Effect.void : key === "status" ? () => "idle" : () => Effect.void) }) as T;
 
 interface Setup {
   readonly worktree: string;
@@ -77,6 +79,8 @@ const withCard = (body: (s: Setup) => Effect.Effect<void, unknown, SqlClient.Sql
                   ? () => "idle"
                   : key === "turnActivity"
                     ? () => null
+                    : key === "sendFromBoard"
+                      ? (threadId: string) => Effect.sync(() => (sends.push(threadId), { turnId: `turn-sent-${sends.length}` }))
                     : key === "addTurnTools" || key === "addTurnPrompt" || key === "shiftTurnClocks"
                       ? () => undefined
                       : () => Effect.void,
@@ -185,6 +189,45 @@ gitTest("a turn that failed on the runner itself is the card's failure, as a loc
       yield* emit(failed("turn-1", "The agent crashed on linux-box"));
       const card = yield* cardWhen((c) => c.attention !== null);
       expect(card?.attention).toBe("failed");
+    }),
+  ),
+);
+
+type Placed = Parameters<Parameters<KanbanEngine["Service"]["setRunPlacement"]>[0]>[0];
+
+gitTest("the run placement is asked right before the send; a column no machine can run now fails the start with why", { timeout: 60_000 }, () =>
+  withCard(({ engine }) =>
+    Effect.gen(function* () {
+      sends.length = 0;
+      const asked: Placed[] = [];
+      engine.setRunPlacement((p) => Effect.sync(() => (asked.push(p), { where: "wait" as const, text: "No machine can run the Implement column now. linux-box: Not connected now" })));
+      // Resume needs a card that stopped: an interrupted one.
+      yield* Cards.setAttention("card-1", "interrupted", null);
+      yield* engine.resume("card-1", "local");
+      const card = yield* cardWhen((c) => c.attention !== null && c.attention !== "interrupted");
+      expect(asked.map((p) => [p.cardId, p.kind, p.threadId])).toEqual([["card-1", "resume", "thread-1"]]);
+      expect(sends).toEqual([]);
+      expect(card?.lastError ?? "").toContain("No machine can run the Implement column now");
+    }),
+  ),
+);
+
+gitTest("a run placed on a runner is sent as usual (the chat routes the turn); its end is handled as a local one", { timeout: 60_000 }, () =>
+  withCard(({ engine, emit }) =>
+    Effect.gen(function* () {
+      sends.length = 0;
+      let released = false;
+      engine.setRunPlacement(() => Effect.succeed({ where: "runner" as const, release: () => void (released = true) }));
+      // Resume needs a card that stopped: an interrupted one.
+      yield* Cards.setAttention("card-1", "interrupted", null);
+      yield* engine.resume("card-1", "local");
+      for (let i = 0; i < 100 && sends.length === 0; i++) yield* Effect.sleep(20);
+      expect(sends).toEqual(["thread-1"]);
+      expect(released).toBe(false);
+      yield* emit({ type: "turn-ended", threadId: "thread-1", turnId: "turn-sent-1", outcome: "failed", message: `${RUNNER_TROUBLE_PREFIX}linux-box refused the run.`, origin: "board", at: Date.now() } as ThreadActivity);
+      const card = yield* cardWhen((c) => c.attention === "harness-error");
+      expect(card?.attention).toBe("harness-error");
+      expect(yield* runStates).toEqual(["resume:failed"]);
     }),
   ),
 );
