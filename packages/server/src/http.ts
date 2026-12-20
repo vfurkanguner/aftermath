@@ -42,6 +42,9 @@ import { hostActive } from "./cloud-host/activity.js";
 import { remotePresence } from "./remote/remote-stats.js";
 import { peerOverLink } from "./thread-move/client.js";
 import { threadMoveRoutes } from "./thread-move/routes.js";
+import type { RunnerHost } from "./runner-runs/host.js";
+import { runnerRunRoutes } from "./runner-runs/routes.js";
+import { makeRunnerHostLive } from "./runner-runs/wire.js";
 import { type MoveRoutes, ThreadMoveService, threadMoveLayer } from "./thread-move/service.js";
 import { threadMoveHandlersLayer } from "./handlers/thread-move.js";
 import { proxyRoute } from "./remote/proxy-route.js";
@@ -914,6 +917,8 @@ export const startServer = (
 
     // Thread move: its LAN routes are mounted now, its service is made once the links exist.
     let moveRoutes: MoveRoutes | undefined;
+    /** AFT-630: this machine as a runner for card runs of the Macs that own the cards. */
+    let runnerHost: RunnerHost | undefined;
     // Cloud 2: an own server nobody signed in to is claimed by its pair link's one-time code.
     const directClaim = opts.direct?.machineKind === "server" ? makeServerClaim(Context.get(db, SqlClient.SqlClient)) : undefined;
     // AFT-551: the direct path's sockets and public STUN (an E2E run stays on its fake routes).
@@ -942,6 +947,8 @@ export const startServer = (
           deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess))),
           // Thread move (spec 2026-12-07): the other machine's half of a move, owner devices only.
           threadMoveRoutes(() => moveRoutes),
+          // AFT-630: card runs sent here by the Mac that owns the card, owner devices only.
+          runnerRunRoutes(() => runnerHost),
           // Cloud 4c: a guest's browser on the network (no device key: the link and cookie are its proof).
           guestRoute,
         ),
@@ -1221,6 +1228,7 @@ export const startServer = (
       scope,
     ).pipe(Effect.onError(() => close));
     moveRoutes = Context.get(threadMove, ThreadMoveService).routes;
+    runnerHost = makeRunnerHostLive({ dataDir: opts.dataDir, chat: chatService, accounts: accountService, sql: Context.get(db, SqlClient.SqlClient) });
 
     // Scheduled tasks (spec 2026-12-06-scheduled-tasks-design.md): the schedule lives in the DB; this
     // claims due slots on a tick, on boot and on wake, and runs them on the board's slots. Started

@@ -43,6 +43,9 @@ export interface RunnerTurn {
   /** This machine's project holding the checkout. */
   readonly projectId: string;
   readonly root: string;
+  /** The run's own branch here (`aftermath/rr-<run>`) and the card's base. */
+  readonly branch: string;
+  readonly baseSha: string;
 }
 
 export interface RunnerHostDeps {
@@ -221,7 +224,7 @@ export const makeRunnerHost = (deps: RunnerHostDeps) => {
       }
       const tools: TurnToolServer[] = [...byServer].map(([name, list]) => ({ name, tools: list }));
       const turn = deps
-        .runTurn({ worktreePath: applied.success.path, prompt: r.begin.prompt, title: r.begin.title, cardKey: r.begin.cardKey, column: r.begin.column, sandboxed: r.begin.sandboxed, emit, tools, projectId: r.projectId, root: r.root })
+        .runTurn({ worktreePath: applied.success.path, prompt: r.begin.prompt, title: r.begin.title, cardKey: r.begin.cardKey, column: r.begin.column, sandboxed: r.begin.sandboxed, emit, tools, projectId: r.projectId, root: r.root, branch: applied.success.branch, baseSha: r.begin.branch.baseSha })
         .pipe(
           Effect.catchCause(() => Effect.succeed({ outcome: "failed" as const, message: "The runner's turn failed to run" })),
           Effect.flatMap((t) => end(r, t.outcome, t.message)),
