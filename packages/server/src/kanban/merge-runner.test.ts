@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { MergeState, RunnerChoice } from "@aftermath/contracts";
+import type { MergeState, MergeRunnerChoice } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { afterAll, beforeAll, expect, vi } from "vite-plus/test";
 import { gitTest as test } from "../test-support/git-test.js";
@@ -175,7 +175,7 @@ const runner = (
   };
   const deps: NonNullable<MergeDeps["runner"]> = {
     choose: () =>
-      Effect.succeed<RunnerChoice>({ kind: "machine", machineId: "box", name: "Linux box" }),
+      Effect.succeed<MergeRunnerChoice>({ kind: "machine", machineId: "box", name: "Linux box" }),
     run: (machineId, spec) =>
       Effect.promise(() => runRemoteCheck(call, gitBundle, machineId, spec)),
   };
@@ -339,7 +339,7 @@ test("checks split across machines: each runs where its placement says", async (
   const r = runner();
   const placed: NonNullable<MergeDeps["runner"]> = {
     choose: (_p, configured) =>
-      Effect.succeed<RunnerChoice>(
+      Effect.succeed<MergeRunnerChoice>(
         configured === "pnpm typecheck"
           ? { kind: "machine", machineId: "box", name: "Linux box" }
           : { kind: "this-mac" },
@@ -362,7 +362,7 @@ test("a check no machine may run now waits with why, and nothing runs", async ()
   await approve(f);
   const none: NonNullable<MergeDeps["runner"]> = {
     choose: () =>
-      Effect.succeed<RunnerChoice>({ kind: "none", why: "Studio: Runs macOS; needs Linux" }),
+      Effect.succeed<MergeRunnerChoice>({ kind: "none", why: "Studio: Runs macOS; needs Linux" }),
     run: () => Effect.die("never"),
   };
   const result = await Effect.runPromise(mergeOne(depsOf(f, { runner: none }), f.card.id));

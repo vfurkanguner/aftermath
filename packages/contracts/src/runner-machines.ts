@@ -176,7 +176,7 @@ export const projectPlacementText = (p: ProjectPlacement): string =>
 
 // ---------------------------------------------------------------- choosing a runner (AFT-629)
 
-export type RunnerChoice =
+export type MergeRunnerChoice =
   | { readonly kind: "this-mac" }
   | { readonly kind: "machine"; readonly machineId: string; readonly name: string }
   /** No machine may run it now: why (ready to show), from each machine's reasons. */
@@ -188,7 +188,7 @@ export type RunnerChoice =
  * free test slots; this Mac only when no other one qualifies. None qualifies: `none`, with each
  * machine's reasons.
  */
-export const chooseRunner = (placement: ColumnPlacement, machines: readonly PlacementCandidate[]): RunnerChoice => {
+export const chooseRunner = (placement: ColumnPlacement, machines: readonly PlacementCandidate[]): MergeRunnerChoice => {
   const results = machines.map((m) => ({ m, q: qualifyMachine(placement, m) }));
   const others = results
     .filter((r) => r.q.qualifies && !r.m.isThisMac)
@@ -213,7 +213,7 @@ export const RunnerCheckResult = Schema.Union([
 export type RunnerCheckResult = typeof RunnerCheckResult.Type;
 
 /** The bundle a `RunMergeCheck` carries at most (base64 of a git bundle). */
-export const RUNNER_BUNDLE_MAX_BYTES = 90 * 1024 * 1024;
+export const MERGE_CHECK_BUNDLE_MAX_BYTES = 90 * 1024 * 1024;
 
 // ---------------------------------------------------------------- matching
 

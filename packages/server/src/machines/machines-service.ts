@@ -16,7 +16,7 @@ import {
   mergeCheckPlacement,
   type PlacementCandidate,
   type PlacementColumn,
-  type RunnerChoice,
+  type MergeRunnerChoice,
   type ProjectPlacement,
   projectPlacementText,
   MACHINE_ROUTES,
@@ -680,15 +680,15 @@ export const makeMachinesService = (deps: MachinesDeps) => {
    * Mac, nothing required) never reads the machines; a project whose placement cannot be read runs
    * its checks on this Mac, as before.
    */
-  const mergeRunnerFor = (projectId: string, configured: string): Effect.Effect<RunnerChoice> =>
+  const mergeRunnerFor = (projectId: string, configured: string): Effect.Effect<MergeRunnerChoice> =>
     placement(projectId).pipe(
       Effect.map((p) => mergeCheckPlacement(p, configured)),
       Effect.flatMap((p) =>
         p.scope === "this-mac" && p.os.length === 0 && p.needs.length === 0
-          ? Effect.succeed<RunnerChoice>({ kind: "this-mac" })
+          ? Effect.succeed<MergeRunnerChoice>({ kind: "this-mac" })
           : runnerCandidates.pipe(Effect.map((machines) => chooseRunner(p, machines))),
       ),
-      Effect.orElseSucceed((): RunnerChoice => ({ kind: "this-mac" })),
+      Effect.orElseSucceed((): MergeRunnerChoice => ({ kind: "this-mac" })),
     );
 
   /** Whether `hostId` is still a paired machine here (SSH hosts: a forgotten one is not re-tunnelled). */

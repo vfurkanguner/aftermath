@@ -8,7 +8,7 @@ import {
   type MergeState,
   type ProjectPackageManager,
   type ProjectProfile,
-  type RunnerChoice,
+  type MergeRunnerChoice,
   type SandboxPolicy,
   type SandboxSkips,
 } from "@aftermath/contracts";
@@ -489,7 +489,7 @@ export const SANDBOX_UNAVAILABLE_REASON = "the check sandbox is unavailable";
 export const noRunnerReason = (label: string, why: string): string => `no machine may run ${label} now (${why})`;
 /** AFT-629: the badge of a check running on a runner machine. */
 export const runnerCheckLabel = (label: string, machine: string): string => `${label} (on ${machine})`;
-const ON_THIS_MAC: RunnerChoice = { kind: "this-mac" };
+const ON_THIS_MAC: MergeRunnerChoice = { kind: "this-mac" };
 export const RUN_LIVE_REASON = "a run of the card is live";
 export const CARD_MERGE_FAILED_REASON = "git failed (merge into the card)";
 /**
@@ -662,7 +662,7 @@ export interface MergeDeps {
    * worktree, the merge commit, main and the queue) never leaves this machine. Absent: this Mac.
    */
   readonly runner?: {
-    readonly choose: (projectId: string, configured: string) => Effect.Effect<RunnerChoice>;
+    readonly choose: (projectId: string, configured: string) => Effect.Effect<MergeRunnerChoice>;
     readonly run: (machineId: string, spec: RemoteCheckSpec) => Effect.Effect<RemoteCheckOutcome>;
   };
   /** TEST seam: defaults to `runCheck`. */
@@ -1290,11 +1290,11 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         const packageManager = deps.packageManager === undefined ? undefined : yield* deps.packageManager(projectId);
         // AFT-629: where each check runs, chosen before anything is installed (a check no machine
         // may run now waits, like a service that is down: retried on the sync cycle).
-        const placements: RunnerChoice[] = [];
+        const placements: MergeRunnerChoice[] = [];
         for (const check of resolved) placements.push(deps.runner === undefined ? ON_THIS_MAC : yield* deps.runner.choose(projectId, check.configured));
         const unplaced = placements.findIndex((p) => p.kind === "none");
         if (unplaced >= 0) {
-          const none = placements[unplaced] as Extract<RunnerChoice, { kind: "none" }>;
+          const none = placements[unplaced] as Extract<MergeRunnerChoice, { kind: "none" }>;
           return yield* waiting(noRunnerReason(resolved[unplaced]!.label, none.why));
         }
         const anyHere = placements.some((p) => p.kind === "this-mac");
@@ -1388,7 +1388,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
          * null. Main's tree that cannot be prepared or installed tells nothing: null (the card's
          * failure stands).
          */
-        const mainRedWhy = (check: ResolvedCheck, placed: RunnerChoice = ON_THIS_MAC) =>
+        const mainRedWhy = (check: ResolvedCheck, placed: MergeRunnerChoice = ON_THIS_MAC) =>
           Effect.gen(function* () {
             const nightly = deps.mainRed === undefined ? null : yield* deps.mainRed(projectId, cardId);
             if (nightly !== null) return { why: nightly.startsWith(BOARD_WHY) ? nightly : `${NIGHTLY_WHY}${nightly}`, errors: [] };

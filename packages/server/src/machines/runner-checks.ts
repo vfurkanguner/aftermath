@@ -7,7 +7,7 @@ import { isAbsolute, join, normalize } from "node:path";
 import {
   REMOTE_WS_MAX_PAYLOAD_BYTES,
   RPC_PATH,
-  RUNNER_BUNDLE_MAX_BYTES,
+  MERGE_CHECK_BUNDLE_MAX_BYTES,
   type ProjectPackageManager,
   type RunnerCheckResult,
   type SandboxPolicy,
@@ -186,7 +186,7 @@ export const gitBundle: MakeBundle = async (tree, haves) => {
     );
     if (!made.ok) return { ok: false, why: made.err.split("\n").pop() ?? "git bundle failed" };
     const size = (await stat(file)).size;
-    if (Math.ceil(size / 3) * 4 > RUNNER_BUNDLE_MAX_BYTES)
+    if (Math.ceil(size / 3) * 4 > MERGE_CHECK_BUNDLE_MAX_BYTES)
       return { ok: false, why: `the bundle is too big (${Math.round(size / 1e6)} MB)` };
     return { ok: true, base64: (await readFile(file)).toString("base64") };
   } finally {
