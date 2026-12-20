@@ -13,6 +13,7 @@ import {
   RunnerRunStatus,
   runnerLostText,
   runnerRefusalText,
+  type TurnToolResult,
 } from "@aftermath/contracts";
 import { Effect, Schema } from "effect";
 import type { Captured, MoveGitRefused } from "../git/move.js";
@@ -47,6 +48,8 @@ export interface RunnerRunDeps {
   readonly capture: (staging: string) => Effect.Effect<Captured, MoveGitRefused>;
   /** The runner's result into the card's worktree (`returnToWorktree`). */
   readonly returnBack: (p: { readonly sent: RunnerBranch; readonly result: RunnerBranch; readonly bundleFile: string | null; readonly staging: string }) => Effect.Effect<{ readonly changed: boolean }, MoveGitRefused>;
+  /** A relayed board tool call, run here for the card's run. */
+  readonly callTool: (server: string, name: string, input: Readonly<Record<string, unknown>>) => Effect.Effect<TurnToolResult>;
   /** The runner's turn, as it comes (mirrored into the card's thread here). */
   readonly onEvents: (events: readonly RunnerRunEvent[]) => Effect.Effect<void>;
   readonly staging: string;
@@ -139,6 +142,7 @@ export const runOnRunner = (deps: RunnerRunDeps, begin: Omit<RunnerRunBegin, "br
     // The turn: its events mirrored here until it ends.
     let after = 0;
     let ended: RunnerRunStatus | null = null;
+    const answered = new Set<string>();
     while (ended === null) {
       const got = yield* reach((p) => p.json("GET", `${base}?after=${after}`));
       if (got === null) return lost;
@@ -151,6 +155,13 @@ export const runOnRunner = (deps: RunnerRunDeps, begin: Omit<RunnerRunBegin, "br
         if (events.length > 0) {
           yield* deps.onEvents(events);
           after = events[events.length - 1]?.seq ?? after;
+        }
+        for (const c of status.value.toolCalls) {
+          if (answered.has(c.callId)) continue;
+          const res = yield* deps.callTool(c.server, c.name, c.input);
+          const posted = yield* reach((p) => p.json("POST", `${base}/tool/${c.callId}`, res));
+          if (posted === null) return lost;
+          answered.add(c.callId);
         }
         if (status.value.state === "ended") ended = status.value;
       }

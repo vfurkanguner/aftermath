@@ -97,6 +97,42 @@ export const RunnerBranch = Schema.Struct({
 });
 export type RunnerBranch = typeof RunnerBranch.Type;
 
+/** A board tool the turn gets on the runner; its calls are relayed to this Mac, which runs them for the card's run. */
+export const RunnerRunTool = Schema.Struct({
+  server: Schema.String.check(Schema.isMaxLength(64)),
+  name: Schema.String.check(Schema.isMaxLength(128)),
+  description: Schema.String,
+  params: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      description: Schema.String,
+      required: Schema.Boolean,
+      values: Schema.optionalKey(Schema.Array(Schema.String)),
+      type: Schema.optionalKey(Schema.Literals(["string", "number"])),
+    }),
+  ),
+});
+export type RunnerRunTool = typeof RunnerRunTool.Type;
+
+/** A relayed tool call waiting for this Mac's answer (`POST /runner-run/<id>/tool/<callId>`). */
+export const RunnerToolCall = Schema.Struct({
+  callId: Schema.String,
+  server: Schema.String,
+  name: Schema.String,
+  input: Schema.Record(Schema.String, Schema.Unknown),
+});
+export type RunnerToolCall = typeof RunnerToolCall.Type;
+
+export const RunnerToolAnswer = Schema.Struct({
+  text: Schema.String,
+  isError: Schema.Boolean,
+  image: Schema.optionalKey(Schema.Struct({ data: Schema.String, mimeType: Schema.Literal("image/png") })),
+});
+export type RunnerToolAnswer = typeof RunnerToolAnswer.Type;
+
+/** How long a relayed tool call waits for this Mac before the agent gets an error. */
+export const RUNNER_TOOL_TIMEOUT_MS = 10 * 60_000;
+
 export const RunnerRunBegin = Schema.Struct({
   runId: Schema.String.check(Schema.isPattern(RUNNER_RUN_ID)),
   column: Schema.Literals(["implement", "review"]),
@@ -111,6 +147,8 @@ export const RunnerRunBegin = Schema.Struct({
   prompt: Schema.String.check(Schema.isMaxLength(2_000_000)),
   /** Whether the run is sandboxed (the runner's own platform sandbox: seatbelt or bubblewrap). */
   sandboxed: Schema.Boolean,
+  /** The board tools the card's turn gets (relayed: they run here, for this card's run). */
+  tools: Schema.Array(RunnerRunTool).check(Schema.isMaxLength(200)),
 });
 export type RunnerRunBegin = typeof RunnerRunBegin.Type;
 
@@ -135,6 +173,8 @@ export const RunnerRunStatus = Schema.Struct({
   events: Schema.Array(RunnerRunEvent),
   /** The branch as the turn left it, once ended (its bundle at `/runner-run/<id>/result`). */
   result: Schema.NullOr(RunnerBranch),
+  /** Board tool calls waiting for this Mac's answer. */
+  toolCalls: Schema.Array(RunnerToolCall),
 });
 export type RunnerRunStatus = typeof RunnerRunStatus.Type;
 

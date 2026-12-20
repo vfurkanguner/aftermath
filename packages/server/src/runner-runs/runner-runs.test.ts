@@ -64,7 +64,7 @@ const staging = () => {
 const host = (turn: (t: RunnerTurn) => Effect.Effect<{ outcome: "completed" | "failed" | "interrupted"; message: string | null }>, over: Partial<RunnerHostDeps> = {}) =>
   makeRunnerHost({
     dataDir: join(base, "runner-data"),
-    findCheckout: () => Effect.succeed(Option.some({ root: runner })),
+    findCheckout: () => Effect.succeed(Option.some({ root: runner, projectId: "p-runner" })),
     hasAccount: () => Effect.succeed(true),
     sandboxWorks: () => true,
     maxRuns: () => 2,
@@ -94,6 +94,7 @@ const link = (h: RunnerHost, online: () => boolean = () => true): (() => Effect.
     if (method === "POST" && sub === "start") return h.start(id);
     if (method === "POST" && sub === "done") return h.done(id);
     if (method === "POST" && sub === "cancel") return h.cancel(id);
+    if (method === "POST" && sub === "tool") return h.toolAnswer(id, parts[3] ?? "", body);
     if (method === "GET" && sub === undefined) return h.status(id, Number(new URLSearchParams(q ?? "").get("after") ?? 0));
     return Effect.succeed({ status: 404 } as { status: number; body?: unknown });
   };
@@ -132,9 +133,17 @@ const beginFor = (runId: string, slug: string, column: "implement" | "review" = 
   slug,
   prompt: "Do the card",
   sandboxed: true,
+  tools: [{ server: "aftermath-board", name: "board_submit_review", description: "Submit the review", params: [{ name: "verdict", description: "approve or changes", required: true }] }],
 });
 
-const deps = (slug: string, tree: string, peer: () => Effect.Effect<PeerHttp | null>, events: RunnerRunEvent[], over: { lostAfterMs?: number } = {}): RunnerRunDeps => ({
+const deps = (
+  slug: string,
+  tree: string,
+  peer: () => Effect.Effect<PeerHttp | null>,
+  events: RunnerRunEvent[],
+  over: { lostAfterMs?: number; callTool?: RunnerRunDeps["callTool"] } = {},
+): RunnerRunDeps => ({
+  callTool: () => Effect.succeed({ text: "ok", isError: false }),
   machineName: "runner",
   peer,
   capture: (s: string) => captureWorktree({ root: mac, worktreePath: tree, slug, storedBaseSha: baseSha, staging: s, moveId: `c-${slug}` }),
@@ -188,17 +197,30 @@ test("a review run completes on the runner and changes nothing here when it comm
   git(tree, "commit", "-q", "-m", "implemented");
   const tip = out(tree, "rev-parse", "HEAD");
   let seen = "";
+  let toolAnswer = "";
   const h = host((t) =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
       seen = readFileSync(join(t.worktreePath, "x.txt"), "utf8");
       t.emit("text", "Verdict: approve");
+      // The board tool runs on the Mac, for the card's run there.
+      const tool = t.tools.find((s) => s.name === "aftermath-board")?.tools.find((x) => x.name === "board_submit_review");
+      if (tool === undefined) return { outcome: "failed" as const, message: "no tool" };
+      toolAnswer = (yield* tool.call({ verdict: "approve" })).text;
       return { outcome: "completed" as const, message: null };
     }),
   );
   const events: RunnerRunEvent[] = [];
-  const result = await Effect.runPromise(runOnRunner(deps(slug, tree, link(h), events), beginFor("run-review-a1", slug, "review")));
+  const calls: unknown[] = [];
+  const callTool: RunnerRunDeps["callTool"] = (server, name, input) =>
+    Effect.sync(() => {
+      calls.push({ server, name, input });
+      return { text: "Review recorded", isError: false };
+    });
+  const result = await Effect.runPromise(runOnRunner(deps(slug, tree, link(h), events, { callTool }), beginFor("run-review-a1", slug, "review")));
   expect(result).toEqual({ _tag: "ended", outcome: "completed", message: null, changed: false });
   expect(seen).toBe("x\n");
+  expect(calls).toEqual([{ server: "aftermath-board", name: "board_submit_review", input: { verdict: "approve" } }]);
+  expect(toolAnswer).toBe("Review recorded");
   expect(out(tree, "rev-parse", "HEAD")).toBe(tip);
   expect(events.map((e) => e.text)).toEqual(["Verdict: approve"]);
 });

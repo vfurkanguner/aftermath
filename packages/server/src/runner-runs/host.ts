@@ -4,13 +4,19 @@ import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
+  RUNNER_TOOL_TIMEOUT_MS,
   type RunnerBranch,
   type RunnerRefusal,
   RunnerRunBegin,
   type RunnerRunEvent,
   type RunnerRunStatus,
+  type RunnerToolAnswer,
+  RunnerToolAnswer as RunnerToolAnswerSchema,
+  type RunnerToolCall,
+  type TurnToolResult,
+  type TurnToolServer,
 } from "@aftermath/contracts";
-import { Effect, Fiber, Option, Schema } from "effect";
+import { Deferred, Effect, Fiber, Option, Schema } from "effect";
 import type { Applied, Captured, MoveGitRefused } from "../git/move.js";
 
 /*
@@ -32,12 +38,17 @@ export interface RunnerTurn {
   readonly sandboxed: boolean;
   /** A line of the turn (text, tool use, status) for the Mac to mirror. */
   readonly emit: (kind: RunnerRunEvent["kind"], text: string) => void;
+  /** The card's board tools, each call relayed to the Mac (which runs it for the card's run). */
+  readonly tools: ReadonlyArray<TurnToolServer>;
+  /** This machine's project holding the checkout. */
+  readonly projectId: string;
+  readonly root: string;
 }
 
 export interface RunnerHostDeps {
   readonly dataDir: string;
   /** This machine's checkout of the repository; none: refused `no-checkout`. */
-  readonly findCheckout: (repo: RunnerRunBegin["repo"]) => Effect.Effect<Option.Option<{ readonly root: string }>>;
+  readonly findCheckout: (repo: RunnerRunBegin["repo"]) => Effect.Effect<Option.Option<{ readonly root: string; readonly projectId: string }>>;
   /** An agent account is signed in here (credentials never cross machines). */
   readonly hasAccount: () => Effect.Effect<boolean>;
   /** This machine's agent sandbox can run (seatbelt on macOS, bubblewrap on Linux). */
@@ -61,8 +72,11 @@ export interface RouteAnswer {
 interface HostRun {
   readonly begin: RunnerRunBegin;
   readonly root: string;
+  readonly projectId: string;
   readonly staging: string;
   readonly slug: string;
+  /** Relayed tool calls not answered yet. */
+  readonly pending: Map<string, { readonly call: RunnerToolCall; readonly answer: Deferred.Deferred<RunnerToolAnswer> }>;
   bundleFile: string | null;
   state: RunnerRunStatus["state"];
   outcome: RunnerRunStatus["outcome"];
@@ -81,6 +95,7 @@ const EVENTS_MAX = 5_000;
 export const RUNNER_RUN_STALE_MS = 24 * 60 * 60_000;
 
 const decodeBegin = Schema.decodeUnknownOption(RunnerRunBegin);
+const decodeAnswer = Schema.decodeUnknownOption(RunnerToolAnswerSchema);
 const refuse = (reason: RunnerRefusal): RouteAnswer => ({ status: 409, body: { reason } });
 const NOT_FOUND: RouteAnswer = { status: 404, body: { error: "not-found" } };
 
@@ -96,6 +111,7 @@ export const makeRunnerHost = (deps: RunnerHostDeps) => {
     message: r.message,
     events: r.events.filter((e) => e.seq > after),
     result: r.result,
+    toolCalls: [...r.pending.values()].map((p) => p.call),
   });
 
   const end = (r: HostRun, outcome: "completed" | "failed" | "interrupted", message: string | null) =>
@@ -136,6 +152,8 @@ export const makeRunnerHost = (deps: RunnerHostDeps) => {
       runs.set(b.runId, {
         begin: b,
         root: checkout.value.root,
+        projectId: checkout.value.projectId,
+        pending: new Map(),
         staging,
         // Its own branch here: `aftermath/rr-<run>` (a card's earlier run may still be kept).
         slug: `rr-${b.runId.toLowerCase()}`,
@@ -181,8 +199,29 @@ export const makeRunnerHost = (deps: RunnerHostDeps) => {
         r.events.push({ seq, at: now(), kind, text });
         if (r.events.length > EVENTS_MAX) r.events.splice(0, r.events.length - EVENTS_MAX);
       };
+      let calls = 0;
+      // Each relayed call waits for the Mac's answer (a Mac that never answers: an error result).
+      const relay = (server: string, name: string) => (input: Readonly<Record<string, unknown>>): Effect.Effect<TurnToolResult> =>
+        Effect.gen(function* () {
+          calls += 1;
+          const callId = `c${calls}`;
+          const answer = yield* Deferred.make<RunnerToolAnswer>();
+          r.pending.set(callId, { call: { callId, server, name, input: { ...input } }, answer });
+          const got = yield* Deferred.await(answer).pipe(
+            Effect.timeoutOption(`${RUNNER_TOOL_TIMEOUT_MS} millis`),
+            Effect.ensuring(Effect.sync(() => r.pending.delete(callId))),
+          );
+          return Option.isSome(got) ? got.value : { text: "The Mac that owns this card did not answer the tool call in time.", isError: true };
+        });
+      const byServer = new Map<string, TurnToolServer["tools"][number][]>();
+      for (const t of r.begin.tools) {
+        const list = byServer.get(t.server) ?? [];
+        list.push({ name: t.name, description: t.description, params: t.params, call: relay(t.server, t.name) });
+        byServer.set(t.server, list);
+      }
+      const tools: TurnToolServer[] = [...byServer].map(([name, list]) => ({ name, tools: list }));
       const turn = deps
-        .runTurn({ worktreePath: applied.success.path, prompt: r.begin.prompt, title: r.begin.title, cardKey: r.begin.cardKey, column: r.begin.column, sandboxed: r.begin.sandboxed, emit })
+        .runTurn({ worktreePath: applied.success.path, prompt: r.begin.prompt, title: r.begin.title, cardKey: r.begin.cardKey, column: r.begin.column, sandboxed: r.begin.sandboxed, emit, tools, projectId: r.projectId, root: r.root })
         .pipe(
           Effect.catchCause(() => Effect.succeed({ outcome: "failed" as const, message: "The runner's turn failed to run" })),
           Effect.flatMap((t) => end(r, t.outcome, t.message)),
@@ -212,6 +251,18 @@ export const makeRunnerHost = (deps: RunnerHostDeps) => {
       runs.delete(r.begin.runId);
     });
 
+  /** The Mac's answer to a relayed tool call. */
+  const toolAnswer = (runId: string, callId: string, body: unknown): Effect.Effect<RouteAnswer> =>
+    Effect.gen(function* () {
+      const r = runs.get(runId);
+      const p = r?.pending.get(callId);
+      if (p === undefined) return NOT_FOUND;
+      const answer = decodeAnswer(body);
+      if (Option.isNone(answer)) return { status: 400, body: { error: "bad-request" } };
+      yield* Deferred.succeed(p.answer, answer.value);
+      return { status: 200, body: { ok: true } };
+    });
+
   /** The Mac took the branch back (or gave the run up): the worktree and staging go. */
   const done = (runId: string): Effect.Effect<RouteAnswer> =>
     Effect.gen(function* () {
@@ -239,7 +290,7 @@ export const makeRunnerHost = (deps: RunnerHostDeps) => {
       for (const r of [...runs.values()]) if (now() - r.createdAt > RUNNER_RUN_STALE_MS) yield* drop(r);
     });
 
-  return { begin, putBundle, start, status, result, done, cancel, sweep, runningCount: live };
+  return { begin, putBundle, start, status, result, toolAnswer, done, cancel, sweep, runningCount: live };
 };
 
 export type RunnerHost = ReturnType<typeof makeRunnerHost>;
