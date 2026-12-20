@@ -256,7 +256,8 @@ export const precheckResultOf = (outcome: SuiteOutcome | null, runsLeft: number)
   const base = { runsLeftThisRound: Math.max(0, runsLeft), note: NOTE };
   if (outcome === null) return { result: "stopped", summary: PRECHECK_STOPPED, ...base };
   if (outcome.kind === "error") {
-    const why = outcome.harness ?? outcome.message;
+    // AFT-628: a runner's refusal says it all in its message (its harness detail is only the stage).
+    const why = outcome.harness === undefined || outcome.harness.startsWith("runner ") ? outcome.message : outcome.harness;
     return { result: "error", summary: `The e2e run could not judge the change: ${why}`, ...base };
   }
   const r = outcome.report;
