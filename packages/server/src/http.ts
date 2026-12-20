@@ -47,6 +47,11 @@ import { runnerRunRoutes } from "./runner-runs/routes.js";
 import { cardNote, lostRunStore, makeRunnerHostLive, runContextOf } from "./runner-runs/wire.js";
 import { makeRunnerRouter } from "./runner-runs/adapter.js";
 import { makeRunPlacement } from "./runner-runs/placement.js";
+import { runnerRoutes } from "./runner/routes.js";
+import type { RunnerDeps } from "./runner/suite-host.js";
+import { runSuite as runRunnerSuite } from "./kanban/test-run.js";
+import { DEFAULT_COLUMN_PLACEMENT, RUNNER_SLOT_WAIT_MS } from "@aftermath/contracts";
+import { makeTestRunnerRouter, STAND_IN_RUNNER_ID, standInRunnerLink, standInRunnerMachine } from "./runner/test-router.js";
 import { type MoveRoutes, ThreadMoveService, threadMoveLayer } from "./thread-move/service.js";
 import { threadMoveHandlersLayer } from "./handlers/thread-move.js";
 import { proxyRoute } from "./remote/proxy-route.js";
@@ -293,6 +298,8 @@ export interface StartServerOptions {
   readonly testRemoteVerifyDelayMs?: number | undefined;
   /** E2E only: the pairing window lasts this long. */
   readonly testPairingWindowMs?: number | undefined;
+  /** E2E only (AFT-628): a stand-in runner machine on loopback (`Config.testRunner`). */
+  readonly testRunner?: { readonly port: number; readonly os: string } | undefined;
   /** E2E (`AFTERMATH_TEST_DEVICE_NAME`): the name this Mac gives itself when it pairs. */
   readonly testDeviceName?: string | undefined;
   /** The data key's sealer and the in-memory Google client (absent: nothing sealed, no Google). */
@@ -931,6 +938,8 @@ export const startServer = (
     let moveRoutes: MoveRoutes | undefined;
     /** AFT-630: this machine as a runner for card runs of the Macs that own the cards. */
     let runnerHost: RunnerHost | undefined;
+    // AFT-628: this machine as another board's Test runner (its own slots, its own tree).
+    let runnerDeps: RunnerDeps | undefined;
     // Cloud 2: an own server nobody signed in to is claimed by its pair link's one-time code.
     const directClaim = opts.direct?.machineKind === "server" ? makeServerClaim(Context.get(db, SqlClient.SqlClient)) : undefined;
     // AFT-551: the direct path's sockets and public STUN (an E2E run stays on its fake routes).
@@ -961,6 +970,8 @@ export const startServer = (
           threadMoveRoutes(() => moveRoutes),
           // AFT-630: card runs sent here by the Mac that owns the card, owner devices only.
           runnerRunRoutes(() => runnerHost),
+          // AFT-628: a card's suite sent here by another of the owner's machines.
+          runnerRoutes(() => runnerDeps),
           // Cloud 4c: a guest's browser on the network (no device key: the link and cookie are its proof).
           guestRoute,
         ),
@@ -1263,6 +1274,38 @@ export const startServer = (
         context: runContextOf(Context.get(db, SqlClient.SqlClient)),
       }),
     );
+    {
+      const board = Context.get(kanban, KanbanEngine);
+      // AFT-628: the project's Test placement sends its suites to runner machines.
+      const linkManager = Context.get(links, LinkManager);
+      board.setTestRunner(
+        makeTestRunnerRouter({
+          placement: (projectId) =>
+            machines.placement(projectId).pipe(
+              Effect.map((p) => p.test),
+              Effect.orElseSucceed(() => DEFAULT_COLUMN_PLACEMENT),
+            ),
+          machines:
+            opts.testRunner === undefined
+              ? machines.snapshot
+              : Effect.map(machines.snapshot, (list) => [...list, standInRunnerMachine(opts.testRunner!)]),
+          link: (machineId) =>
+            opts.testRunner !== undefined && machineId === STAND_IN_RUNNER_ID
+              ? Effect.succeed(standInRunnerLink(opts.testRunner.port))
+              : linkManager.link(machineId).pipe(Effect.option, Effect.map(Option.getOrUndefined)),
+        }),
+      );
+      runnerDeps = {
+        // Outside the data dir (the sandbox denies it whole), as card worktrees are.
+        root: `${opts.dataDir}-runner`,
+        sandbox: { home: homedir(), dataDir: opts.dataDir, accountConfigDirs: () => accountService.configDirs() },
+        get name() {
+          return moveMe.name;
+        },
+        runSuite: runRunnerSuite,
+        takeSlot: (runId, signal) => board.holdRunnerSlot({ runId, maxMs: RUNNER_SLOT_WAIT_MS, signal }),
+      };
+    }
 
     // Scheduled tasks (spec 2026-12-06-scheduled-tasks-design.md): the schedule lives in the DB; this
     // claims due slots on a tick, on boot and on wake, and runs them on the board's slots. Started

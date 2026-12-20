@@ -33,6 +33,7 @@ export * from "./remote.js";
 export * from "./machines.js";
 export * from "./runner-machines.js";
 export * from "./runner-runs.js";
+export * from "./runner-test.js";
 export * from "./ssh-hosts.js";
 export * from "./access.js";
 export * from "./team-permissions.js";

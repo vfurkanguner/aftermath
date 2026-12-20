@@ -305,6 +305,12 @@ export interface ServerConfig {
   readonly testRemoteVerifyDelayMs: number | undefined;
   /** E2E only (`AFTERMATH_TEST_PAIRING_WINDOW_MS`, 1..`PAIRING_WINDOW_MS`): the pairing window lasts this long. */
   readonly testPairingWindowMs: number | undefined;
+  /**
+   * E2E only (AFT-628, `AFTERMATH_TEST_RUNNER_PORT` and `AFTERMATH_TEST_RUNNER_OS`): a stand-in
+   * runner machine on 127.0.0.1 at that port, spoken to over plain HTTP (no paired link), listed
+   * to the Test placement as "Stand-in runner" on that OS (`darwin` when absent).
+   */
+  readonly testRunner: { readonly port: number; readonly os: string } | undefined;
   /** E2E only (`AFTERMATH_TEST_DEVICE_NAME`, 1..`PAIR_NAME_MAX` chars): the name this Mac gives itself when it pairs. */
   readonly testDeviceName: string | undefined;
   /** E2E only (`AFTERMATH_TEST_DROP_ACCESS_TAG`, an RPC tag): removed from the access table before the boot check. */
@@ -415,6 +421,7 @@ export const readConfig = (
       testTailscaleCli: undefined,
       testRemoteVerifyDelayMs: undefined,
       testPairingWindowMs: undefined,
+      testRunner: undefined,
       testDeviceName: undefined,
       testDropAccessTag: undefined,
       testAccessCheckDelayMs: undefined,
@@ -477,6 +484,7 @@ export const readConfig = (
     testTailscaleCli: testAbsolutePath(env.AFTERMATH_TEST_TAILSCALE_CLI),
     testRemoteVerifyDelayMs: testVerifyDelay(env.AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS),
     testPairingWindowMs: testPairingWindow(env.AFTERMATH_TEST_PAIRING_WINDOW_MS),
+    testRunner: testRunnerOf(env.AFTERMATH_TEST_RUNNER_PORT, env.AFTERMATH_TEST_RUNNER_OS),
     testDeviceName: testDeviceName(env.AFTERMATH_TEST_DEVICE_NAME),
     testDropAccessTag: RPC_TAG.test(env.AFTERMATH_TEST_DROP_ACCESS_TAG ?? "") ? env.AFTERMATH_TEST_DROP_ACCESS_TAG : undefined,
     testAccessCheckDelayMs: testAccessCheckDelay(env.AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS),
@@ -530,6 +538,12 @@ const testVerifyDelay = (raw: string | undefined): number | undefined => {
 };
 
 /** `AFTERMATH_TEST_PAIRING_WINDOW_MS`: 1..`PAIRING_WINDOW_MS` (a test only ever shortens the window). */
+/** AFT-628: a stand-in runner's loopback port (1..65535) and OS (`darwin` or `linux`). */
+const testRunnerOf = (port: string | undefined, os: string | undefined): { port: number; os: string } | undefined => {
+  if (port === undefined || !/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65_535) return undefined;
+  return { port: Number(port), os: os === "linux" ? "linux" : "darwin" };
+};
+
 const testPairingWindow = (raw: string | undefined): number | undefined => {
   if (raw === undefined || !/^[1-9][0-9]*$/.test(raw)) return undefined;
   const n = Number(raw);

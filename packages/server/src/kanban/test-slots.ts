@@ -123,7 +123,7 @@ export const leakedSlotHolders = <T>(p: {
 
 /** What holds a test slot, as a waiting `board_run_e2e` reads it. */
 export interface SlotHolderView {
-  readonly kind: "test" | "main" | "probe" | "precheck" | "unknown";
+  readonly kind: "test" | "main" | "probe" | "precheck" | "runner" | "unknown";
   readonly id: string;
   /** Its card (a Test run's, a pre-review run's). */
   readonly card?: string | undefined;
@@ -148,7 +148,9 @@ export const holderViewOf = (h: {
   const kind: SlotHolderView["kind"] =
     h.kind === "precheck"
       ? "precheck"
-      : h.kind === "main"
+      : h.kind === "runner"
+        ? "runner"
+        : h.kind === "main"
         ? h.id.includes("-bisect-")
           ? "probe"
           : "main"
@@ -217,7 +219,9 @@ export const slotHolderLabel = (h: SlotHolderView, nowMs: number): string => {
           ? `main's whole-suite run ${h.id}`
           : h.kind === "probe"
             ? `main's bisection probe ${h.id}`
-            : `run ${h.id}`;
+            : h.kind === "runner"
+              ? `another machine's Test job ${h.id}`
+              : `run ${h.id}`;
   if (h.sinceMs === undefined) return what;
   const min = Math.max(0, Math.floor((nowMs - h.sinceMs) / 60_000));
   return `${what} (for ${min} min)`;
