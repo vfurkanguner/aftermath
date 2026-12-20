@@ -14,9 +14,18 @@
  * specs wait, never a whole run.
  */
 
+import { type MachinePressure, pressureHolds } from "./machine-load.js";
+
 export class TestSlots<T> {
   private readonly held = new Set<T>();
-  constructor(private max: number) {}
+  /**
+   * AFT-632: `pressure` is the machine's own reading (`machine-load.ts`): while it says why the
+   * machine cannot carry one more suite, no slot past the first is granted, below the limit too.
+   */
+  constructor(
+    private max: number,
+    private readonly pressure: () => MachinePressure | null = () => null,
+  ) {}
 
   /** Runs holding a slot now. */
   get size(): number {
@@ -33,7 +42,15 @@ export class TestSlots<T> {
   }
 
   free(): boolean {
-    return this.held.size < this.max;
+    return this.held.size < this.max && this.heldByMachine() === null;
+  }
+
+  /**
+   * AFT-632: what holds the next claim although the limit has room (memory pressure, swapping, an
+   * overloaded machine), or null. Never while no run holds a slot: the first suite always goes.
+   */
+  heldByMachine(): MachinePressure | null {
+    return this.held.size < this.max ? pressureHolds(this.held.size, this.pressure()) : null;
   }
 
   has(run: T): boolean {
@@ -173,7 +190,14 @@ export const slotLogLine = (p: {
 
 /** The test slots now, as `board_slots` answers (owner 2026-12-16). */
 export interface SlotState {
+  /** The test runs allowed at once: the owner's "Test runs at once", else `machineDefault`. */
   readonly limit: number;
+  /** AFT-632: this machine's own default from its memory (one per 8 GB), used while the owner set none. */
+  readonly machineDefault: number;
+  /** AFT-632: the machine's pressure now (memory pressure, swapping, a full swap, load), or null. */
+  readonly machineLoad: string | null;
+  /** AFT-632: why a free slot is not granted now ("memory pressure (…)"): the next suite waits; null: it would go. */
+  readonly heldByMachine: string | null;
   readonly holders: ReadonlyArray<SlotHolderView & { readonly label: string }>;
   /** Suites outside the Test stage waiting for a test slot, in line order. */
   readonly waiting: ReadonlyArray<SlotHolderView & { readonly label: string }>;
@@ -259,7 +283,8 @@ export const testClaimable = (p: {
 
 /**
  * Why a waiting test run is not started (the engine's `waitingForOf`, shown on its card), in this
- * order: every test slot is taken ("Waiting for a test slot (N running)"); another test run of the
+ * order: every test slot is taken ("Waiting for a test slot (N running)"), or the machine holds the
+ * next one although the limit has room (AFT-632: "Waiting: memory pressure"); another test run of the
  * project serves its App URL; its account is rate limited; its test-writing turn waits for an agent
  * slot. Null: nothing holds it (it starts with the next promotion, or waits for its thread).
  */
@@ -269,8 +294,10 @@ export const testWaitingFor = (p: {
   readonly accountLimited: boolean;
   readonly wantsTurn: boolean;
   readonly agentSlotFree: boolean;
-}): "test-run" | "app-url" | "rate-limit" | "agent-slot" | null => {
-  if (!p.testSlotFree) return "test-run";
+  /** AFT-632: the slot limit has room but the machine holds the next suite (`TestSlots.heldByMachine`). */
+  readonly machineHeld?: boolean;
+}): "test-run" | "machine-load" | "app-url" | "rate-limit" | "agent-slot" | null => {
+  if (!p.testSlotFree) return p.machineHeld === true ? "machine-load" : "test-run";
   if (p.keyHeld) return "app-url";
   if (p.accountLimited) return "rate-limit";
   return p.wantsTurn && !p.agentSlotFree ? "agent-slot" : null;

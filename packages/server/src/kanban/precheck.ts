@@ -140,9 +140,12 @@ export const precheckSlotWhy = (p: {
   readonly appUrlHeldBy: string | null;
   /** Other suites waiting before it in the line. */
   readonly ahead: number;
+  /** AFT-632: why the machine holds the next suite although a slot is free (memory pressure, load), or none. */
+  readonly machine?: string | null;
 }): string => {
   const parts: string[] = [];
   if (p.dispatchHeld) parts.push("the board holds every new start while an app update installs");
+  if (p.machine !== undefined && p.machine !== null) parts.push(`the machine cannot carry another suite now: ${p.machine}`);
   if (p.holders.length >= p.limit) {
     parts.push(
       p.holders.length === 0
