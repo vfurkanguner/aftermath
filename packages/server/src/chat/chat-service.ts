@@ -67,6 +67,7 @@ import {
   type Timing,
   type Workspace,
   modelNotAllowedNotice,
+  type AgentAdapter,
 } from "@aftermath/contracts";
 import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, type Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
@@ -695,6 +696,11 @@ export interface ChatServiceShape {
    */
   readonly addTurnTools: (provider: TurnToolsProvider) => void;
   /**
+   * Internal (AFT-630 runner runs): the adapter a thread's turn runs through, given the agent's
+   * own; the board routes a card turn it placed on a runner machine through the runner's. One.
+   */
+  readonly routeTurns: (route: (threadId: string, adapter: AgentAdapter) => AgentAdapter) => void;
+  /**
    * Internal (kanban agent pipeline: column presets): a provider of what every turn adds to its
    * agent's system prompt and which tools it may not use, asked when its adapter starts (each
    * attempt). With several, the appends are joined by a blank line and the lists concatenated,
@@ -938,6 +944,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     /** Thread move: threads frozen for a move, arriving from one, or moved away (read-only). */
     const moveHeld = new Map<string, ThreadMoveState>();
     const turnToolsProviders: TurnToolsProvider[] = [];
+    /** AFT-630: the adapter a thread's turn runs through (a runner's for a card turn placed there). */
+    let routeTurn: (threadId: string, adapter: AgentAdapter) => AgentAdapter = (_threadId, adapter) => adapter;
     /** Ruling K-R13: each thread's newest turn and the sandbox policy it ran under (one entry per thread). */
     const turnSandboxes = new Map<string, { readonly turnId: string; readonly policy: SandboxPolicy | null }>();
     /**
@@ -1498,7 +1506,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           writableRoots: thread.permissionMode === "auto" ? writableRoots : [],
         });
 
-        const adapter = registry.get(thread.agent);
+        const adapter = routeTurn(threadId, registry.get(thread.agent));
         /**
          * C0 trust §2: a sandboxed card or review turn (and a remote non-owner's) inherits an
          * allowlisted env plus the project's `agentEnvAllow`; an owner chat keeps the denylist.
@@ -2193,7 +2201,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               Effect.interruptible(
                 Effect.suspend(() =>
                   turns.get(threadId) === turn && !turn.ending
-                    ? registry.get(turn.agent).interrupt(threadId)
+                    ? routeTurn(threadId, registry.get(turn.agent)).interrupt(threadId)
                     : Effect.void,
                 ),
               ),
@@ -2700,6 +2708,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       activity: Stream.fromPubSub(activityHub),
       addTurnTools: (provider) => {
         turnToolsProviders.push(provider);
+      },
+      routeTurns: (route) => {
+        routeTurn = route;
       },
       addTurnPrompt: (provider) => {
         turnPromptProviders.push(provider);

@@ -1216,6 +1216,12 @@ export const alreadyMergedRefusal = (base: string): string =>
 /** AFT-561: the owner's "Mark merged and close" was refused: why, and what to do instead. */
 export const closeMergedRefusedCopy = (reason: string): string => `Not closed as merged: ${reason}.`;
 
+/** AFT-630: what the run placement hook answered (`setRunPlacement`). */
+export type RunPlacementAnswer =
+  | { readonly where: "local" }
+  | { readonly where: "runner"; readonly release: () => void }
+  | { readonly where: "wait"; readonly text: string };
+
 export interface KanbanEngineShape {
   /** Runs `effect` under the project's card lock (every card mutation of that project). */
   readonly withProject: <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
@@ -1654,6 +1660,15 @@ export interface KanbanEngineShape {
    * sync: fetch, then fast-forward under `withGit`). Set once at boot; a failure never stops a start.
    */
   readonly setBeforeDispatchStart: (hook: (projectId: string) => Effect.Effect<void>) => void;
+  /**
+   * AFT-630: where a card run's turn runs (its column's runner placement), asked right before its
+   * send. `local`: here. `runner`: the hook routed the thread's turn to a runner; `release` undoes
+   * that when the send does not happen. `wait`: no machine qualifies now (the start fails with
+   * `text`). Set once at boot; until then every turn runs here.
+   */
+  readonly setRunPlacement: (
+    hook: (p: { readonly projectId: string; readonly cardId: string; readonly kind: CardRunKind; readonly threadId: string }) => Effect.Effect<RunPlacementAnswer>,
+  ) => void;
   /**
    * AFT-610: the project environment's vars and secrets (`EnvironmentsService.runEnv`) the
    * harness's own runs get: the Test stage's suite, main's runs and the merge checks. Agents never
@@ -3608,7 +3623,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* forget(run);
             return "gone" as const;
           }
+          // AFT-630: its column may run on a runner machine (the chat then routes this turn there).
+          const placed = yield* runPlacement({ projectId: run.projectId, cardId: run.cardId, kind: run.kind, threadId }).pipe(
+            Effect.catchCause(() => Effect.succeed<RunPlacementAnswer>({ where: "local" })),
+          );
+          if (placed.where === "wait") return yield* Effect.fail(placed.text);
           const sent = yield* chat.sendFromBoard(threadId, sentText, images, mcp, run.caller, run.starterAccountId).pipe(Effect.result);
+          if (sent._tag === "Failure" && placed.where === "runner") placed.release();
           if (sent._tag === "Failure") {
             const error = sent.failure;
             if (error._tag === "ThreadBusy") {
@@ -5741,6 +5762,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const heldFromDispatch = new Set<string>();
     /** C2 §3: the git sync's pre-start hook (`setBeforeDispatchStart`); none until boot sets it. */
     let beforeDispatchStart: (projectId: string) => Effect.Effect<void> = () => Effect.void;
+    let runPlacement: Parameters<KanbanEngineShape["setRunPlacement"]>[0] = () => Effect.succeed({ where: "local" });
     /** AFT-610: the project env's vars and secrets for the harness's runs (`setProjectRunEnv`). */
     let projectRunEnvOf: (projectId: string) => Effect.Effect<ProjectRunEnv> = () => Effect.succeed(NO_RUN_ENV);
     const projectRunEnv = (projectId: string): Effect.Effect<ProjectRunEnv> =>
@@ -9924,6 +9946,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause as Cause.Cause<never>) : Effect.void)),
           Effect.andThen(changed(projectId)),
         ),
+      setRunPlacement: (hook) => {
+        runPlacement = hook;
+      },
       setBeforeDispatchStart: (hook) => {
         beforeDispatchStart = hook;
       },
