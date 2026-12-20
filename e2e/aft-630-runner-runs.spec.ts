@@ -48,6 +48,12 @@ test(TITLE, async () => {
   await expect(group.getByTestId("runner-scope-review")).toHaveValue("this-mac");
   await screenshot(e.page, TITLE, "placement");
   await closeBoardSettings(e.page);
+  // Stored before the card starts: the sheet reads the same once opened again.
+  const again = (await openBoardSettings(e.page, "advanced")).getByTestId("board-runner-machines");
+  await again.scrollIntoViewIfNeeded();
+  await expect(again.getByTestId("runner-scope-implement")).toHaveValue("any", { timeout: UI_MS });
+  await expect(again.locator('[data-testid="runner-os-implement"][data-value="linux"]')).toBeChecked({ timeout: UI_MS });
+  await closeBoardSettings(e.page);
 
   // A card started now cannot run anywhere: it fails to start, saying why, and never runs here.
   const title = "runner placed implement run";
