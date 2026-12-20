@@ -24,8 +24,7 @@ import { boardSharingHandlersLayer } from "./handlers/board-sharing.js";
 import { remoteHandlersLayer } from "./handlers/remote.js";
 import { machineHandlersLayer, Machines } from "./handlers/machines.js";
 import { makeCapabilitiesProbe, systemProbeDeps } from "./machines/capabilities.js";
-import { callRunnerOverLink, gitBundle, makeRunnerCheckHost, runRemoteCheck } from "./machines/runner-checks.js";
-import { harnessCheckPolicy } from "./sandbox/harness-policy.js";
+import { callRunnerOverLink, gitBundle, makeRunnerCheckHost, runnerCheckPolicy, runnerRootFor, runRemoteCheck } from "./machines/runner-checks.js";
 import { SshHosts, sshHostHandlersLayer } from "./handlers/ssh-hosts.js";
 import { followLocalActivity, makeMachinesService } from "./machines/machines-service.js";
 import { makeSshHostsService } from "./ssh/ssh-hosts-service.js";
@@ -1114,16 +1113,16 @@ export const startServer = (
     );
     // AFT-629: this machine as a runner of another Mac's merge checks (its own sandbox, its own tools).
     const runnerChecks = makeRunnerCheckHost({
-      dataDir: opts.dataDir,
+      // Beside the data dir, never in it: every check sandbox denies reading the data dir.
+      root: runnerRootFor(opts.dataDir),
       policy: async (tree, cwd) =>
-        harnessCheckPolicy({
-          projectRoot: tree,
+        runnerCheckPolicy({
+          tree,
           cwd,
           prefs: Context.get(engine, SettingsService).get().sandbox,
           home: homedir(),
           accountConfigDirs: Context.get(engine, AccountService).configDirs(),
           dataDir: opts.dataDir,
-          heldPaths: [],
         }),
     });
     // Machines (Cloud 2): every machine this Mac can use, its honest state and the staged check.

@@ -11,12 +11,14 @@ import {
   type ProjectPackageManager,
   type RunnerCheckResult,
   type SandboxPolicy,
+  type SandboxPrefs,
   type SandboxSkips,
 } from "@aftermath/contracts";
 import { Effect } from "effect";
 import WebSocket from "ws";
 import { type CheckOutcome, checkCacheEnv, runCheck, runGroup } from "../kanban/merge-checks.js";
 import { PACKAGE_MANAGER_INSTALLS } from "../kanban/merge-deps.js";
+import { harnessCheckPolicy } from "../sandbox/harness-policy.js";
 import type { HostLink } from "../remote/link-manager.js";
 
 /*
@@ -348,8 +350,12 @@ export const runnerResultOf = (value: unknown): RunnerCheckResult | undefined =>
 // ---------------------------------------------------------------- the runner (host side)
 
 export interface RunnerCheckHostDeps {
-  /** The runner's data dir: its cache of each project's history and the scratch trees live under it. */
-  readonly dataDir: string;
+  /**
+   * Where the runner keeps each project's history (`merge/<repoKey>`, bare) and the scratch trees
+   * (`trees/`): `runnerRootFor(dataDir)`, never inside the data dir (every check sandbox denies
+   * reading the data dir, so a tree there could not read its own sources).
+   */
+  readonly root: string;
   /** The check sandbox for a tree on this machine (undefined: unavailable, the check is not run; null only in tests: unsandboxed). */
   readonly policy: (tree: string, cwd: string) => Promise<SandboxPolicy | null | undefined>;
   /** TEST seam: the check's run; defaults to `runCheck`. Null policy only in tests. */
@@ -364,6 +370,34 @@ export interface RunnerCheckHostDeps {
 }
 
 const REPO_KEY = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** The runner's folder for `dataDir`: beside it (as the worktrees folder is), never inside it. */
+export const runnerRootFor = (dataDir: string): string => `${dataDir.replace(/[\\/]+$/, "")}-runner`;
+
+/** The commits a runner's cache keeps per project (the newest by commit date); older ones are dropped. */
+export const RUNNER_KEEP_COMMITS = 64;
+
+/**
+ * The check sandbox for a runner's tree: the harness's check policy with the tree as the project
+ * (a plain clone with its own `.git` folder, as `projectGitDir` requires), no held worktrees.
+ */
+export const runnerCheckPolicy = (input: {
+  readonly tree: string;
+  readonly cwd: string;
+  readonly prefs: SandboxPrefs;
+  readonly home: string;
+  readonly accountConfigDirs: ReadonlyArray<string>;
+  readonly dataDir: string;
+}): SandboxPolicy | undefined =>
+  harnessCheckPolicy({
+    projectRoot: input.tree,
+    cwd: input.cwd,
+    prefs: input.prefs,
+    home: input.home,
+    accountConfigDirs: input.accountConfigDirs,
+    dataDir: input.dataDir,
+    heldPaths: [],
+  });
 
 /** A check's folder inside the tree: relative, and never out of it. */
 const safeDir = (dir: string): boolean =>
@@ -392,6 +426,18 @@ const defaultInstall: NonNullable<RunnerCheckHostDeps["install"]> = async (tree,
     : { ok: false, tail: outcome.tail, card: manager.outdated.test(outcome.tail) };
 };
 
+/**
+ * Keeps the newest `RUNNER_KEEP_COMMITS` commits the runner was sent (`refs/runner/*`, by commit
+ * date) and drops the rest; git then collects what nothing reaches any more (`gc --auto`).
+ */
+export const pruneCache = async (cache: string, keep: number = RUNNER_KEEP_COMMITS): Promise<void> => {
+  const refs = await git(cache, ["for-each-ref", "--sort=-committerdate", "--format=%(refname)", "refs/runner"]);
+  const old = refs.out.split("\n").filter((r) => r.startsWith("refs/runner/")).slice(keep);
+  if (old.length === 0) return;
+  for (const ref of old) await git(cache, ["update-ref", "-d", ref]);
+  await git(cache, ["gc", "--auto", "--quiet"], 10 * 60_000);
+};
+
 /** `RunMergeCheck` on this machine as a runner. Never fails: what went wrong is the answer. */
 export const makeRunnerCheckHost = (deps: RunnerCheckHostDeps) => {
   const unavailable = (detail: string): RunnerCheckResult => ({ kind: "unavailable", detail });
@@ -403,7 +449,7 @@ export const makeRunnerCheckHost = (deps: RunnerCheckHostDeps) => {
       !MANAGERS.has(p.packageManager)
     )
       return unavailable("the request is malformed");
-    const cache = join(deps.dataDir, "runner", "merge", p.repoKey);
+    const cache = join(deps.root, "merge", p.repoKey);
     if (!existsSync(join(cache, "HEAD"))) {
       await mkdir(cache, { recursive: true });
       const init = await git(cache, ["init", "--bare", "-q"]);
@@ -426,6 +472,7 @@ export const makeRunnerCheckHost = (deps: RunnerCheckHostDeps) => {
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
+      await pruneCache(cache);
     }
     if (!(await git(cache, ["cat-file", "-e", `${p.sha}^{commit}`])).ok) {
       const refs = await git(cache, [
@@ -437,18 +484,17 @@ export const makeRunnerCheckHost = (deps: RunnerCheckHostDeps) => {
       ]);
       return { kind: "missing", haves: refs.out.split("\n").filter((h) => SHA.test(h)) };
     }
-    const trees = join(deps.dataDir, "runner", "trees");
+    const trees = join(deps.root, "trees");
     await mkdir(trees, { recursive: true });
     const tree = await mkdtemp(join(trees, "merge-"));
     try {
-      const added = await git(
-        cache,
-        ["worktree", "add", "-q", "--force", "--detach", tree, p.sha],
-        5 * 60_000,
-      );
-      if (!added.ok)
+      // A plain clone (its objects hard-linked from the cache), never a linked worktree: the check
+      // sandbox takes only a tree whose `.git` is its own folder (`projectGitDir`).
+      const cloned = await git(tree, ["clone", "-q", "--local", "--no-checkout", cache, "."], 5 * 60_000);
+      const checkedOut = cloned.ok ? await git(tree, ["checkout", "-q", "--detach", p.sha], 5 * 60_000) : cloned;
+      if (!checkedOut.ok)
         return unavailable(
-          `the commit could not be checked out: ${added.err.split("\n").pop() ?? "git worktree add failed"}`,
+          `the commit could not be checked out: ${checkedOut.err.split("\n").pop() ?? "git clone failed"}`,
         );
       const installed = await (deps.install ?? defaultInstall)(
         tree,
@@ -482,9 +528,7 @@ export const makeRunnerCheckHost = (deps: RunnerCheckHostDeps) => {
           }
         : outcome;
     } finally {
-      await git(cache, ["worktree", "remove", "--force", tree]);
       await rm(tree, { recursive: true, force: true });
-      await git(cache, ["worktree", "prune"]);
     }
   };
   return {

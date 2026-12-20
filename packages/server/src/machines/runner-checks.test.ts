@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { WebSocketServer } from "ws";
@@ -13,6 +13,9 @@ import {
   gitBundle,
   makeRunnerCheckHost,
   outcomeOfResult,
+  pruneCache,
+  runnerCheckPolicy,
+  runnerRootFor,
   type RunMergeCheckPayload,
   runnerRepoKey,
   runnerResultOf,
@@ -208,7 +211,7 @@ describe("makeRunnerCheckHost", () => {
     const first = git(root, "rev-parse", "HEAD");
     const seen: string[] = [];
     const host = makeRunnerCheckHost({
-      dataDir: mkdtempSync(join(dir, "runner-")),
+      root: mkdtempSync(join(dir, "runner-")),
       policy: async () => null,
       install: async () => ({ ok: true }),
       runCheck: (spec) =>
@@ -262,7 +265,7 @@ describe("makeRunnerCheckHost", () => {
     const sha = git(root, "rev-parse", "HEAD");
     const ran: string[] = [];
     const host = makeRunnerCheckHost({
-      dataDir: mkdtempSync(join(dir, "runner-")),
+      root: mkdtempSync(join(dir, "runner-")),
       policy: async () => undefined,
       install: async () => ({ ok: true }),
       runCheck: (spec) => Effect.sync(() => (ran.push(spec.command), { kind: "passed" as const })),
@@ -295,7 +298,7 @@ describe("makeRunnerCheckHost", () => {
     if (!bundle.ok) throw new Error(bundle.why);
     const hostWith = (card: boolean) =>
       makeRunnerCheckHost({
-        dataDir: mkdtempSync(join(dir, "runner-")),
+        root: mkdtempSync(join(dir, "runner-")),
         policy: async () => null,
         install: async () => ({ ok: false, tail: "ERR_PNPM_OUTDATED_LOCKFILE", card }),
       });
@@ -308,5 +311,66 @@ describe("makeRunnerCheckHost", () => {
     expect((await hostWith(false).run(payload({ sha, bundle: bundle.base64 }))).kind).toBe(
       "unavailable",
     );
+  });
+});
+
+describe("the runner's real check sandbox", () => {
+  test("is built for a tree the runner made (beside the data dir, a clone with its own .git), and the tree is readable under it", async () => {
+    const root = realpathSync(mkdtempSync(join(dir, "proj-real-")));
+    git(root, "init", "-q", "-b", "main");
+    writeFileSync(join(root, "a.txt"), "a\n");
+    git(root, "add", "a.txt");
+    git(root, "commit", "-q", "-m", "a");
+    const sha = git(root, "rev-parse", "HEAD");
+    const dataDir = join(dir, `data-${Date.now()}`);
+    mkdirSync(dataDir);
+    const runnerRoot = runnerRootFor(dataDir);
+    expect(runnerRoot.startsWith(`${dataDir}/`)).toBe(false);
+    const seen: Array<{ policy: unknown; cwd: string; gitIsDir: boolean }> = [];
+    const host = makeRunnerCheckHost({
+      root: runnerRoot,
+      // The very factory http.ts uses.
+      policy: async (tree, cwd) =>
+        runnerCheckPolicy({ tree, cwd, prefs: { extraWritePaths: [] }, home: homedir(), accountConfigDirs: [], dataDir }),
+      install: async () => ({ ok: true }),
+      runCheck: (spec) =>
+        Effect.sync(() => {
+          seen.push({ policy: spec.sandbox, cwd: realpathSync(spec.cwd), gitIsDir: statSync(join(spec.cwd, ".git")).isDirectory() });
+          return { kind: "passed" as const };
+        }),
+    });
+    const bundle = await gitBundle(root, []);
+    if (!bundle.ok) throw new Error(bundle.why);
+    expect(await host.run(payload({ sha, bundle: bundle.base64 }))).toEqual({ kind: "passed", skipsText: "" });
+    expect(seen).toHaveLength(1);
+    const policy = seen[0]!.policy as { denyRead: ReadonlyArray<string>; allowWrite: ReadonlyArray<string> } | undefined;
+    expect(policy).toBeDefined();
+    expect(seen[0]!.gitIsDir).toBe(true);
+    const tree = seen[0]!.cwd;
+    // The check can read and write its own tree: no denied folder holds it.
+    expect(policy!.denyRead.some((d) => tree === d || tree.startsWith(`${d}/`))).toBe(false);
+    expect(policy!.allowWrite).toContain(tree);
+  });
+});
+
+describe("pruneCache", () => {
+  test("keeps the newest commits the runner was sent and drops the older refs", async () => {
+    const cache = mkdtempSync(join(dir, "cache-"));
+    git(cache, "init", "-q", "-b", "main");
+    const shas: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      writeFileSync(join(cache, "f.txt"), `${i}\n`);
+      git(cache, "add", "f.txt");
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", `c${i}`], {
+        cwd: cache,
+        env: { ...process.env, GIT_COMMITTER_DATE: `2026-01-0${i + 1}T00:00:00Z` },
+      });
+      const sha = git(cache, "rev-parse", "HEAD");
+      git(cache, "update-ref", `refs/runner/${sha}`, sha);
+      shas.push(sha);
+    }
+    await pruneCache(cache, 2);
+    const left = git(cache, "for-each-ref", "--format=%(refname)", "refs/runner").split("\n").sort();
+    expect(left).toEqual([`refs/runner/${shas[2]}`, `refs/runner/${shas[3]}`].sort());
   });
 });

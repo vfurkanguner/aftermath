@@ -151,7 +151,7 @@ const runner = (
   const runs: RunnerRun[] = [];
   const payloads: RunMergeCheckPayload[] = [];
   const host = makeRunnerCheckHost({
-    dataDir: data,
+    root: data,
     policy: async () => null,
     install: async () => ({ ok: true }),
     runCheck: (spec) =>
