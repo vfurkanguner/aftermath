@@ -52,6 +52,7 @@ import {
   BOARD_COLUMN_LABELS,
   BOARD_MAX_RUNNING_KEY,
   BOARD_MAX_TEST_RUNS_KEY,
+  MAX_TEST_RUNS_DEFAULT,
   MAX_TEST_RUNS_MAX,
   MAX_TEST_RUNS_MIN,
   parseMaxTestRuns,
@@ -488,6 +489,7 @@ import {
   slotLogLine,
   type SlotState,
 } from "./test-slots.js";
+import { type MachineLoad, NO_MACHINE_LOAD } from "./machine-load.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import {
   childrenOf,
@@ -773,6 +775,13 @@ export interface KanbanEngineOptions {
     | undefined;
   /** Tests only: replaces `SLOT_LEAK_GRACE_MS` (harness 2026-12-16). */
   readonly slotLeakGraceMs?: number | undefined;
+  /**
+   * AFT-632: this machine, as the test slots see it. `testRunsDefault`: the test runs it allows while
+   * the owner has set none (`machineTestRunsDefault`, from its memory); `load`: its memory pressure,
+   * swap and load, read before a suite takes a slot. Absent (tests, e2e): `MAX_TEST_RUNS_DEFAULT`
+   * and no machine check, as before.
+   */
+  readonly machine?: { readonly testRunsDefault: number; readonly load: MachineLoad } | undefined;
 }
 
 /** A review run's own state (pipeline), set when its start made its thread. */
@@ -1257,6 +1266,8 @@ export interface KanbanEngineShape {
   readonly retryAtOf: (cardId: string) => string | null;
   /** AFT-596: why the card's Test run is held (a service its tests need is down; also while it checks again), or null. */
   readonly serviceDownOf: (cardId: string) => string | null;
+  /** AFT-632: why the machine holds the next test slot (memory pressure, swapping, load), or null. */
+  readonly machineLoadOf: () => string | null;
   /**
    * Harness 2026-12-15: while its project's main is red, the card's e2e run waiting for a test slot:
    * `first` (the red card's own Test run or `board_run_e2e`), `held` (another card's Test run, held
@@ -1278,9 +1289,13 @@ export interface KanbanEngineShape {
   readonly slotState: () => SlotState;
   /** Runs holding the one whole-suite slot now (0 or 1, owner 2026-12-08). */
   readonly wholeSuiteRunning: () => number;
-  /** `board.maxTestRuns`: test runs at once (default 3). */
+  /** `board.maxTestRuns`: test runs at once (the owner's, else this machine's default from its memory, AFT-632). */
   readonly maxTestRuns: () => number;
   readonly setMaxTestRuns: (n: number) => Effect.Effect<number, CardInvalid>;
+  /** AFT-632: drops the owner's "Test runs at once": the machine's own default applies again; the limit now. */
+  readonly resetMaxTestRuns: Effect.Effect<number>;
+  /** AFT-632: this machine's own default from its memory (`MAX_TEST_RUNS_DEFAULT` without a machine: tests, e2e). */
+  readonly machineTestRuns: () => number;
   readonly maxRunning: () => number;
   /**
    * Scheduled tasks §3: a run slot for work outside the board (a scheduled chat run), by `key`.
@@ -2388,8 +2403,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * suite's own isolation); what can truly run only once (a device) is the suite's own named
      * lock, not a whole-run slot.
      */
+    const machineLoad = opts.machine?.load ?? NO_MACHINE_LOAD;
     const activeTests = new TestSlots<SuiteHolder>(
-      parseMaxTestRuns(Option.getOrNull(yield* Settings.get(BOARD_MAX_TEST_RUNS_KEY).pipe(withDb))),
+      parseMaxTestRuns(Option.getOrNull(yield* Settings.get(BOARD_MAX_TEST_RUNS_KEY).pipe(withDb)), opts.machine?.testRunsDefault),
+      machineLoad.pressure,
     );
     const testSlotFree = () => activeTests.free();
     /** Review finding 1: a project's one App URL serves one test run at a time. */
@@ -2551,6 +2568,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         holders: activeTests.holders().map(label),
         limit: activeTests.limit,
         dispatchHeld,
+        machine: activeTests.heldByMachine()?.text ?? null,
         appUrlHeldBy: keyHolder === undefined || keyHolder === h ? null : label(keyHolder),
         ahead: at === -1 ? mainWaiting.length : at,
       });
@@ -8475,6 +8493,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return n;
       });
 
+    const machineTestRuns = opts.machine?.testRunsDefault ?? MAX_TEST_RUNS_DEFAULT;
+    const resetMaxTestRuns: KanbanEngineShape["resetMaxTestRuns"] = Effect.gen(function* () {
+      yield* Settings.remove(BOARD_MAX_TEST_RUNS_KEY).pipe(withDb, Effect.orDie);
+      activeTests.setLimit(machineTestRuns);
+      yield* PubSub.publish(signals, ALL_PROJECTS);
+      yield* promote;
+      return machineTestRuns;
+    });
+
     const setMaxTestRuns: KanbanEngineShape["setMaxTestRuns"] = (n) =>
       Effect.gen(function* () {
         if (!Number.isInteger(n) || n < MAX_TEST_RUNS_MIN || n > MAX_TEST_RUNS_MAX) {
@@ -9694,6 +9721,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       ),
     );
 
+    // AFT-632: the machine's pressure came or cleared: every waiting card says so, and a suite the
+    // machine held starts once it can carry one.
+    const offMachine = machineLoad.onChange(() => {
+      Effect.runFork(changed(ALL_PROJECTS).pipe(Effect.andThen(promote), Effect.forkIn(scope), Effect.asVoid));
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(offMachine));
+
     return KanbanEngine.of({
       withProject,
       withGit,
@@ -9724,6 +9758,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (run.kind === "test") {
           return testWaitingFor({
             testSlotFree: testSlotFree(),
+            machineHeld: activeTests.heldByMachine() !== null,
             keyHeld: appKeyHeld(run),
             accountLimited: runLimited(run),
             wantsTurn: run.wantsTurn === true,
@@ -9735,6 +9770,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       },
       // Also while a held run checks again (it is starting then): cleared once its services answer.
       serviceDownOf: (cardId) => liveRunOf(cardId)?.serviceDown ?? null,
+      machineLoadOf: () => activeTests.heldByMachine()?.text ?? null,
       retryAtOf: (cardId) => {
         const run = liveRunOf(cardId);
         if (run === undefined || run.phase !== "queued") return null;
@@ -9774,6 +9810,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const whole = wholeSuite.current();
         return {
           limit: activeTests.limit,
+          machineDefault: machineTestRuns,
+          machineLoad: machineLoad.pressure()?.text ?? null,
+          heldByMachine: activeTests.heldByMachine()?.text ?? null,
           holders: activeTests.holders().map(view),
           waiting: mainWaiting.map(view),
           testRunsQueued: [...runs.values()].filter((r) => r.kind === "test" && r.phase === "queued").length,
@@ -9784,6 +9823,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       wholeSuiteRunning: () => wholeSuite.running,
       maxTestRuns: () => activeTests.limit,
       setMaxTestRuns,
+      resetMaxTestRuns,
+      machineTestRuns: () => machineTestRuns,
       liveRunCount,
       setDispatchHold: (on: boolean) =>
         Effect.suspend(() => {

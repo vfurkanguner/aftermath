@@ -17,6 +17,7 @@ import {
   WAITING_FOR_DISPATCH_HOLD_COPY,
   WAITING_FOR_DISPATCHER_COPY,
   WAITING_FOR_THREAD_COPY,
+  waitingForMachineCopy,
   waitingForTestSlotCopy,
 } from "@aftermath/contracts";
 import { Fragment, memo, type ReactNode, useCallback, useState } from "react";
@@ -199,6 +200,8 @@ export const CardStatusRow = memo(function CardStatusRow({ card, maxRounds }: { 
   };
   if (badge === "queued" && waitingFor === "account-login") waiting("account-login", WAITING_FOR_LOGIN, true);
   if (badge === "queued" && waitingFor === "test-run") waiting("test-run", waitingForTestSlotCopy(card.testRunsRunning ?? null));
+  // AFT-632: the machine holds its suite (memory pressure, swapping, load): why, as a warning.
+  if (badge === "queued" && waitingFor === "machine-load") waiting(waitingFor, waitingForMachineCopy(card.machineLoad), true);
   if (waitingFor === "whole-suite") {
     const w = wholeSuiteWaitingText(card.wholeSuiteRunning ?? null, card.testRunsRunning ?? null);
     waiting(w.kind, w.text);

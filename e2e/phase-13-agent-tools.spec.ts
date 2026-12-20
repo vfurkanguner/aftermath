@@ -979,9 +979,15 @@ test("agent-board-slots", async () => {
     testRunsQueued: number;
     wholeSuite: { holder: string | null; queued: number };
     dispatchHeld: boolean;
+    machineDefault: number;
+    machineLoad: string | null;
+    heldByMachine: string | null;
   };
   expect(slots.limit).toBeGreaterThanOrEqual(1);
   expect(slots).toMatchObject({ holders: [], waiting: [], testRunsQueued: 0, wholeSuite: { holder: null, queued: 0 }, dispatchHeld: false });
+  // AFT-632: it also says the machine's own default and whether the machine holds the next suite.
+  // An e2e server reads no machine: the default stays 3, and nothing holds a suite.
+  expect(slots).toMatchObject({ machineDefault: 3, machineLoad: null, heldByMachine: null });
   // The chat shows the turn's answer after the tool's.
   await openThreadById(e.page, chat.id);
   await expect(e.page.locator(`[data-testid="chat-panel"][data-thread-id="${chat.id}"]`)).toContainText("Slots read.", { timeout: UI_MS });
