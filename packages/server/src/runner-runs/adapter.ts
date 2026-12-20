@@ -7,6 +7,7 @@ import { captureWorktree } from "../git/move.js";
 import type { PeerHttp } from "../thread-move/client.js";
 import { runOnRunner, type RunnerRunOutcome } from "./client.js";
 import { returnToWorktree } from "./git.js";
+import { RUNNER_TROUBLE_PREFIX } from "./trouble.js";
 
 /*
  * Runner runs (AFT-630), this Mac's side in the chat: a card turn the board placed on a runner
@@ -40,8 +41,6 @@ export interface RunnerRouterDeps {
   readonly pollMs?: number;
 }
 
-/** The text a failed turn carries when the runner was lost or refused (the board classifies it). */
-export const RUNNER_FAILURE_PREFIX = "Runner: ";
 
 const toolsOf = (servers: ReadonlyArray<TurnToolServer> | undefined): RunnerRunTool[] =>
   (servers ?? []).flatMap((s) =>
@@ -109,10 +108,10 @@ export const makeRunnerRouter = (deps: RunnerRouterDeps) => {
                 Effect.gen(function* () {
                   if (outcome._tag === "ended") {
                     if (outcome.outcome === "completed") yield* offer({ type: "turn-completed" });
-                    else yield* offer({ type: "turn-failed", message: `${RUNNER_FAILURE_PREFIX}${outcome.message ?? `the turn on ${a.machineName} ${outcome.outcome === "interrupted" ? "was interrupted" : "failed"}`}` });
+                    else yield* offer({ type: "turn-failed", message: outcome.message ?? `The turn on ${a.machineName} ${outcome.outcome === "interrupted" ? "was interrupted" : "failed"}` });
                   } else {
                     if (deps.onTrouble !== undefined) yield* deps.onTrouble({ threadId: ctx.threadId, machineName: a.machineName, outcome }).pipe(Effect.catchCause(() => Effect.void));
-                    yield* offer({ type: "turn-failed", message: `${RUNNER_FAILURE_PREFIX}${outcome.text}` });
+                    yield* offer({ type: "turn-failed", message: `${RUNNER_TROUBLE_PREFIX}${outcome.text}` });
                   }
                 }),
               ),

@@ -44,7 +44,9 @@ import { peerOverLink } from "./thread-move/client.js";
 import { threadMoveRoutes } from "./thread-move/routes.js";
 import type { RunnerHost } from "./runner-runs/host.js";
 import { runnerRunRoutes } from "./runner-runs/routes.js";
-import { makeRunnerHostLive } from "./runner-runs/wire.js";
+import { makeRunnerHostLive, runContextOf } from "./runner-runs/wire.js";
+import { makeRunnerRouter } from "./runner-runs/adapter.js";
+import { makeRunPlacement } from "./runner-runs/placement.js";
 import { type MoveRoutes, ThreadMoveService, threadMoveLayer } from "./thread-move/service.js";
 import { threadMoveHandlersLayer } from "./handlers/thread-move.js";
 import { proxyRoute } from "./remote/proxy-route.js";
@@ -1229,6 +1231,26 @@ export const startServer = (
     ).pipe(Effect.onError(() => close));
     moveRoutes = Context.get(threadMove, ThreadMoveService).routes;
     runnerHost = makeRunnerHostLive({ dataDir: opts.dataDir, chat: chatService, accounts: accountService, sql: Context.get(db, SqlClient.SqlClient) });
+    // AFT-630: this Mac's card runs placed on a runner machine (the project's column placement).
+    const runnerRouter = makeRunnerRouter({
+      dataDir: opts.dataDir,
+      peer: (hostId) =>
+        Context.get(links, LinkManager)
+          .link(hostId)
+          .pipe(
+            Effect.flatMap(peerOverLink),
+            Effect.orElseSucceed(() => null),
+          ),
+    });
+    chatService.routeTurns(runnerRouter.route);
+    Context.get(kanban, KanbanEngine).setRunPlacement(
+      makeRunPlacement({
+        placement: machines.placement,
+        machines: machines.snapshot,
+        router: runnerRouter,
+        context: runContextOf(Context.get(db, SqlClient.SqlClient)),
+      }),
+    );
 
     // Scheduled tasks (spec 2026-12-06-scheduled-tasks-design.md): the schedule lives in the DB; this
     // claims due slots on a tick, on boot and on wake, and runs them on the board's slots. Started

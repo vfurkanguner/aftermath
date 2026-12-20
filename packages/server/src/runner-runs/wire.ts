@@ -3,12 +3,16 @@ import { Effect, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import type { AccountServiceShape } from "../accounts/account-service.js";
 import type { ChatServiceShape } from "../chat/chat-service.js";
-import { applyBundle, captureWorktree } from "../git/move.js";
+import * as Cards from "../db/cards.js";
+import * as Projects from "../db/projects.js";
+import * as Worktrees from "../db/worktrees.js";
+import { applyBundle, captureWorktree, repoIdentity } from "../git/move.js";
 import { harnessGit } from "../git/worktree.js";
 import { bwrapWorks } from "../sandbox/suite-sandbox.js";
 import { findProject } from "../thread-move/target.js";
 import { dropRunWorktree } from "./git.js";
 import { makeRunnerHost, type RunnerHost } from "./host.js";
+import type { RunContext } from "./placement.js";
 import { makeRunnerTurn, registerRunnerTools } from "./turn.js";
 
 /*
@@ -58,3 +62,28 @@ export const makeRunnerHostLive = (p: {
     runTurn: makeRunnerTurn({ chat: p.chat, accounts: p.accounts, sql: p.sql }),
   });
 };
+
+/** This Mac's side: what a card's run needs to go to a runner (its project, worktree and repository). */
+export const runContextOf =
+  (sql: SqlClient.SqlClient) =>
+  (p: { readonly projectId: string; readonly cardId: string }): Effect.Effect<Option.Option<RunContext>> =>
+    Effect.gen(function* () {
+      const card = yield* Cards.get(p.cardId);
+      const project = yield* Projects.get(p.projectId).pipe(Effect.option, Effect.map(Option.flatten));
+      const worktree = yield* Worktrees.byCard(p.cardId);
+      if (Option.isNone(card) || Option.isNone(project) || Option.isNone(worktree) || worktree.value.state !== "active") return Option.none();
+      const repo = yield* repoIdentity(project.value.path).pipe(Effect.option);
+      if (Option.isNone(repo)) return Option.none();
+      return Option.some({
+        projectRoot: project.value.path,
+        projectName: project.value.name,
+        cardKey: card.value.key,
+        title: card.value.title,
+        worktreeBranch: worktree.value.branch,
+        baseSha: worktree.value.baseSha === "" ? null : worktree.value.baseSha,
+        repo: repo.value,
+      });
+    }).pipe(
+      Effect.provideService(SqlClient.SqlClient, sql),
+      Effect.orElseSucceed(() => Option.none()),
+    );

@@ -501,6 +501,7 @@ import {
 import { goalContextSection } from "./goal-plan.js";
 import { slugify } from "./slug.js";
 import { type HarnessFailure, harnessFailureWrite } from "./harness-write.js";
+import { RUNNER_HARNESS_WHERE, RUNNER_TROUBLE_PREFIX } from "../runner-runs/trouble.js";
 import {
   markMissingDeps,
   missingDependencyFailure,
@@ -3156,6 +3157,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         });
         yield* recheck.pipe(Effect.forkIn(scope));
         yield* promote;
+      });
+
+    /** AFT-630: a run on a runner machine that was lost or refused: the card's harness error. */
+    const runnerTrouble = (card: CardRow, message: string) =>
+      Effect.gen(function* () {
+        const out = yield* harnessFailureWrite(card, {
+          origin: "harness",
+          where: RUNNER_HARNESS_WHERE,
+          reason: "runner-lost",
+          detail: message.slice(RUNNER_TROUBLE_PREFIX.length),
+          retried: false,
+        });
+        if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
       });
 
     /**
@@ -8833,6 +8847,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* CardActivity.add(run.cardId, roundsExhaustedLine());
           yield* logRun(run.id, "rounds-exhausted");
           return null;
+        } else if (decision.kind === "error" && decision.message.startsWith(RUNNER_TROUBLE_PREFIX)) {
+          // AFT-630: the runner was lost or refused the review: the harness's, never a round.
+          const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: decision.message, failureClass: NOT_RETRIED, endedAt });
+          if (!ok) return null;
+          if (Option.isSome(current)) yield* runnerTrouble(current.value, decision.message);
+          yield* logRun(run.id, "failed:runner");
+          return null;
         } else if (decision.kind === "error") {
           // A failed turn is classified by its own message; a turn that ended with no verdict
           // (decision.message is the review copy) has no reason and classifies permanent.
@@ -8963,6 +8984,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             activity.reason === "account-login-required"
               ? ACCOUNT_LOGIN_LAST_ERROR
               : (activity.message ?? GENERIC_START_FAILURE);
+          // AFT-630: the runner machine was lost, refused the run, or its work could not come back:
+          // the harness's (the work so far is kept), never retried by itself, never a round.
+          if (message.startsWith(RUNNER_TROUBLE_PREFIX)) {
+            const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, failureClass: NOT_RETRIED, endedAt });
+            if (!ok) return null;
+            if (Option.isSome(current)) yield* runnerTrouble(current.value, message);
+            yield* logRun(run.id, "failed:runner");
+            return null;
+          }
           const failureClass = yield* failureClassOf(run.accountId, message, activity.reason ?? null);
           const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, failureClass, endedAt });
           if (!ok) return null;

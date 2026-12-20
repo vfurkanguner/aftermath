@@ -3,9 +3,12 @@ import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rea
 import type { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RunnerRunBegin, RunnerRunEvent } from "@aftermath/contracts";
-import { Effect, Option } from "effect";
-import { afterAll, beforeAll, expect } from "vite-plus/test";
+import { type AgentAdapter, type AgentEvent, defaultProjectPlacement, type Machine, type RunnerRunBegin, type RunnerRunEvent, type TurnContext, type TurnToolServer } from "@aftermath/contracts";
+import { Effect, Option, Stream } from "effect";
+import { afterAll, beforeAll, describe, expect } from "vite-plus/test";
+import { makeRunnerRouter, type RunnerAssignment } from "./adapter.js";
+import { makeRunPlacement, type RunContext } from "./placement.js";
+import { RUNNER_TROUBLE_PREFIX } from "./trouble.js";
 import { applyBundle, captureWorktree } from "../git/move.js";
 import { gitTest as test } from "../test-support/git-test.js";
 import type { PeerHttp } from "../thread-move/client.js";
@@ -287,4 +290,145 @@ test("a branch that changed here during the run is not overwritten", async () =>
   expect(result._tag).toBe("return-failed");
   expect(readFileSync(join(tree, "local.txt"), "utf8")).toBe("local edit\n");
   expect(existsSync(join(tree, "r.txt"))).toBe(false);
+});
+
+// ---------------------------------------------------------------- the chat's side: the adapter and the board's placement
+
+const baseAdapter = (): AgentAdapter =>
+  ({
+    info: { id: "claude" },
+    startTurn: () => Stream.make({ type: "turn-completed" } as AgentEvent),
+    interrupt: () => Effect.void,
+  }) as unknown as AgentAdapter;
+
+const assignment = (slug: string): RunnerAssignment => ({
+  machineId: "h1",
+  machineName: "runner",
+  column: "review",
+  cardKey: "AFT-1",
+  title: "Card",
+  projectRoot: mac,
+  slug,
+  baseSha,
+  repo: { name: "mac", rootCommits: [baseSha], originUrl: null },
+});
+
+test("a placed review turn runs through the runner adapter: live lines, the verdict tool run here, then turn-completed", async () => {
+  const slug = "adapter-review";
+  const tree = cardWorktree(slug);
+  const h = host((t) =>
+    Effect.gen(function* () {
+      t.emit("text", "Looks good");
+      const tool = t.tools.flatMap((s) => s.tools).find((x) => x.name === "board_submit_review");
+      const answer = tool === undefined ? "no tool" : (yield* tool.call({ verdict: "approve" })).text;
+      t.emit("text", answer);
+      return { outcome: "completed" as const, message: null };
+    }),
+  );
+  const peer = link(h);
+  const router = makeRunnerRouter({ dataDir: join(base, "mac-data"), peer: () => peer(), pollMs: 5 });
+  const verdicts: unknown[] = [];
+  const servers: TurnToolServer[] = [
+    {
+      name: "aftermath-board",
+      tools: [
+        {
+          name: "board_submit_review",
+          description: "Submit the review",
+          params: [{ name: "verdict", description: "approve or changes", required: true }],
+          call: (input) => Effect.sync(() => (verdicts.push(input), { text: "Review recorded for this run", isError: false })),
+        },
+      ],
+    },
+  ];
+  router.assign("thread-1", assignment(slug));
+  expect(router.busy().get("h1")).toBe(1);
+  const adapter = router.route("thread-1", baseAdapter());
+  const ctx = { threadId: "thread-1", turnId: "turn-1", cwd: tree, input: { text: "Review the card", attachments: [] }, sandbox: {}, turnToolServers: servers } as unknown as TurnContext;
+  const events = await Effect.runPromise(Stream.runCollect(adapter.startTurn(ctx)));
+  const types = [...events].map((e) => e.type);
+  expect(types[0]).toBe("notice");
+  expect(types[types.length - 1]).toBe("turn-completed");
+  const text = [...events].flatMap((e) => (e.type === "text-delta" ? [e.text] : [])).join("");
+  expect(text).toContain("Looks good");
+  expect(text).toContain("Review recorded for this run");
+  expect(verdicts).toEqual([{ verdict: "approve" }]);
+  // One turn per placement: the thread's next turn runs here.
+  expect(router.assignedTo("thread-1")).toBeUndefined();
+  expect(router.route("thread-1", baseAdapter()).startTurn).not.toBe(adapter.startTurn);
+});
+
+test("a lost runner ends the turn failed with the runner-trouble prefix (the board's harness error)", async () => {
+  const slug = "adapter-lost";
+  const tree = cardWorktree(slug);
+  let online = true;
+  const h = host(() =>
+    Effect.gen(function* () {
+      online = false;
+      yield* Effect.sleep("10 millis");
+      return { outcome: "completed" as const, message: null };
+    }),
+  );
+  const router = makeRunnerRouter({ dataDir: join(base, "mac-data"), peer: link(h, () => online), pollMs: 5, lostAfterMs: 50 });
+  router.assign("thread-2", { ...assignment(slug), column: "implement" });
+  const ctx = { threadId: "thread-2", turnId: "turn-2", cwd: tree, input: { text: "Do it", attachments: [] }, sandbox: null } as unknown as TurnContext;
+  const events = [...(await Effect.runPromise(Stream.runCollect(router.route("thread-2", baseAdapter()).startTurn(ctx))))];
+  const last = events[events.length - 1];
+  expect(last?.type).toBe("turn-failed");
+  if (last?.type === "turn-failed") {
+    expect(last.message.startsWith(RUNNER_TROUBLE_PREFIX)).toBe(true);
+    expect(last.message).toContain("work so far is kept");
+  }
+  expect(out(tree, "rev-parse", "HEAD")).toBe(baseSha);
+});
+
+describe("the board's placement hook", () => {
+  const machinesOf = (reachable: boolean): Machine[] =>
+    [
+      { id: "mac", kind: "this-mac", name: "This Mac", route: null, connected: true, capabilities: undefined },
+      {
+        id: "h1",
+        kind: "host",
+        name: "linux-box",
+        route: reachable ? "lan" : null,
+        connected: true,
+        capabilities: { os: "linux", arch: "x64", osVersion: null, cpuModel: null, cores: 4, memTotal: 1, testSlots: { total: 2, free: 2 }, xcode: null, simulators: null, docker: null, display: false, node: "24", packageManagers: [], services: [], probedAt: "x" },
+      },
+    ] as unknown as Machine[];
+  const ctx: RunContext = { projectRoot: "/p", projectName: "p", cardKey: "AFT-9", title: "T", worktreeBranch: "aftermath/card-9", baseSha: "b", repo: { rootCommits: ["r"], originUrl: null } };
+  const hookWith = (scope: "this-mac" | "any", reachable: boolean, router = makeRunnerRouter({ dataDir: base, peer: () => Effect.succeed(null) })) => ({
+    router,
+    hook: makeRunPlacement({
+      placement: (projectId) => {
+        const p = defaultProjectPlacement(projectId);
+        return Effect.succeed({ ...p, implement: { ...p.implement, scope, os: scope === "any" ? ["linux" as const] : [] }, review: { ...p.review, scope } });
+      },
+      machines: Effect.succeed(machinesOf(reachable)),
+      router,
+      context: () => Effect.succeed(Option.some(ctx)),
+    }),
+  });
+
+  test("the default runs here; tests always run here", async () => {
+    const { hook } = hookWith("this-mac", true);
+    expect(await Effect.runPromise(hook({ projectId: "p", cardId: "c", kind: "first", threadId: "t" }))).toEqual({ where: "local" });
+    const any = hookWith("any", true);
+    expect(await Effect.runPromise(any.hook({ projectId: "p", cardId: "c", kind: "test", threadId: "t" }))).toEqual({ where: "local" });
+  });
+
+  test("Implement on any Linux machine: a fix run is placed on the runner, and release undoes it", async () => {
+    const { hook, router } = hookWith("any", true);
+    const placed = await Effect.runPromise(hook({ projectId: "p", cardId: "c", kind: "fix", threadId: "t-fix" }));
+    expect(placed.where).toBe("runner");
+    expect(router.assignedTo("t-fix")).toMatchObject({ machineId: "h1", slug: "card-9", column: "implement", cardKey: "AFT-9" });
+    if (placed.where === "runner") placed.release();
+    expect(router.assignedTo("t-fix")).toBeUndefined();
+  });
+
+  test("no Linux machine connected: the run waits, saying why", async () => {
+    const { hook } = hookWith("any", false);
+    const placed = await Effect.runPromise(hook({ projectId: "p", cardId: "c", kind: "first", threadId: "t" }));
+    expect(placed.where).toBe("wait");
+    if (placed.where === "wait") expect(placed.text).toContain("No machine can run the Implement column now");
+  });
 });
