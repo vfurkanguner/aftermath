@@ -48,6 +48,8 @@ export const startMergeQueue = (
   boardService: BoardServiceShape,
   chat: Pick<ChatServiceShape, "harnessSandbox">,
   scope: Scope.Scope,
+  /** AFT-629: where each merge check runs (its placement) and its run on a runner. Absent: this Mac. */
+  runner?: MergeQueueDeps["runner"],
 ): Effect.Effect<MergeQueue> =>
   Effect.gen(function* () {
     const withDb = Effect.provideContext(db);
@@ -195,6 +197,7 @@ export const startMergeQueue = (
         ),
       checkSkipped: (cardId, note) => CardActivity.add(cardId, note).pipe(withDb, Effect.asVoid, orElse<void>(undefined)),
       sandbox: (projectId, cwd) => chat.harnessSandbox(projectId, cwd),
+      ...(runner === undefined ? {} : { runner }),
       moves: {
         record: (move) => GitRefMoves.record(move).pipe(withDb),
         discard: (id) => GitRefMoves.discard(id).pipe(withDb),

@@ -2,6 +2,7 @@ import { type AgentAuthSummary, MachineRpcs } from "@aftermath/contracts";
 import { Context, Effect } from "effect";
 import { measureHealth } from "../machines/health.js";
 import type { CapabilitiesProbe } from "../machines/capabilities.js";
+import type { RunnerCheckHost } from "../machines/runner-checks.js";
 import type { MachinesService } from "../machines/machines-service.js";
 import { dbBoundary, dbBoundaryStream } from "./chat.js";
 
@@ -13,7 +14,7 @@ export class Machines extends Context.Service<Machines, MachinesService>()("afte
  * `host-only`: this Mac's own renderer); `GetHostHealth` is `open` to any signed device, so a client
  * can show this machine's health notices.
  */
-export const machineHandlersLayer = (dataDir: string, agentAuth: (() => Promise<AgentAuthSummary | undefined>) | undefined, capabilities: CapabilitiesProbe) =>
+export const machineHandlersLayer = (dataDir: string, agentAuth: (() => Promise<AgentAuthSummary | undefined>) | undefined, capabilities: CapabilitiesProbe, runnerChecks: RunnerCheckHost) =>
   MachineRpcs.toLayer(
     Effect.gen(function* () {
       const machines = yield* Machines;
@@ -34,6 +35,11 @@ export const machineHandlersLayer = (dataDir: string, agentAuth: (() => Promise<
         RefreshMachineCapabilities: ({ machineId }) => machines.refreshCapabilities(machineId).pipe(dbBoundary("RefreshMachineCapabilities")),
         GetProjectPlacement: ({ projectId }) => machines.placement(projectId).pipe(dbBoundary("GetProjectPlacement")),
         SetProjectPlacement: ({ projectId, column, placement }) => machines.setPlacement(projectId, column, placement).pipe(dbBoundary("SetProjectPlacement")),
+        // AFT-629: one merge check placed on its own; and this machine running another Mac's check
+        // (the asking Mac going away stops it).
+        SetMergeCheckPlacement: ({ projectId, check, placement }) =>
+          machines.setMergeCheckPlacement(projectId, check, placement).pipe(dbBoundary("SetMergeCheckPlacement")),
+        RunMergeCheck: (payload) => Effect.promise((signal) => runnerChecks.run(payload, signal)).pipe(dbBoundary("RunMergeCheck")),
       };
     }),
   );

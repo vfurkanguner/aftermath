@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  chooseRunner,
   type ColumnPlacement,
   DEFAULT_COLUMN_PLACEMENT,
   defaultProjectPlacement,
   type MachineCapabilities,
+  mergeCheckPlacement,
   parseProjectPlacement,
   type PlacementCandidate,
   placementSatisfiable,
@@ -101,5 +103,51 @@ describe("matching a column's requirement", () => {
     const docker = col({ scope: "any", needs: ["docker"] });
     expect(placementSatisfiable(docker, [thisMac, { ...linux, reachable: false }])).toBe(true);
     expect(placementSatisfiable(DEFAULT_COLUMN_PLACEMENT, [thisMac])).toBe(true);
+  });
+});
+
+describe("AFT-629: merge checks placed on their own", () => {
+  const linux: ColumnPlacement = { scope: "any", machineIds: [], os: ["linux"], needs: [] };
+  it("a check with its own placement uses it; any other follows the Merge column; it survives a store and read", () => {
+    const p = { ...defaultProjectPlacement("p"), mergeChecks: { "pnpm typecheck": linux } };
+    expect(mergeCheckPlacement(p, "pnpm typecheck")).toEqual(linux);
+    expect(mergeCheckPlacement(p, "node scripts/check-packaging-externals.mjs")).toEqual(DEFAULT_COLUMN_PLACEMENT);
+    expect(mergeCheckPlacement(p, "constructor")).toEqual(DEFAULT_COLUMN_PLACEMENT);
+    expect(parseProjectPlacement("p", projectPlacementText(p))).toEqual(p);
+    // None placed: nothing stored for them, and none read back.
+    expect(projectPlacementText(defaultProjectPlacement("p"))).not.toContain("mergeChecks");
+    expect(parseProjectPlacement("p", projectPlacementText(defaultProjectPlacement("p")))).toEqual(defaultProjectPlacement("p"));
+  });
+
+  it("a broken check entry is dropped alone", () => {
+    const raw = JSON.stringify({ mergeChecks: { good: linux, bad: { scope: "nowhere" }, "": linux } });
+    expect(parseProjectPlacement("p", raw).mergeChecks).toEqual({ good: linux });
+  });
+});
+
+describe("AFT-629: chooseRunner", () => {
+  const mac: PlacementCandidate = { id: "this-mac", name: "Studio", isThisMac: true, reachable: true, capabilities: caps() };
+  const box = (id: string, free: number, over: Partial<PlacementCandidate> = {}): PlacementCandidate => ({
+    id,
+    name: id,
+    isThisMac: false,
+    reachable: true,
+    capabilities: caps({ os: "linux", xcode: null, simulators: null, display: false, testSlots: { total: 4, free } }),
+    ...over,
+  });
+  it("this Mac only: this Mac, even when another machine qualifies", () => {
+    expect(chooseRunner(DEFAULT_COLUMN_PLACEMENT, [mac, box("a", 4)])).toEqual({ kind: "this-mac" });
+  });
+  it("any: another machine that qualifies first (the most free slots), this Mac only when none does", () => {
+    const any: ColumnPlacement = { scope: "any", machineIds: [], os: [], needs: [] };
+    expect(chooseRunner(any, [mac, box("a", 1), box("b", 3)])).toEqual({ kind: "machine", machineId: "b", name: "b" });
+    expect(chooseRunner(any, [mac, box("a", 4, { reachable: false })])).toEqual({ kind: "this-mac" });
+  });
+  it("a macOS-only check stays on a Mac; a Linux-only one with no Linux machine connected runs nowhere, saying why", () => {
+    const xcode: ColumnPlacement = { scope: "any", machineIds: [], os: ["darwin"], needs: ["xcode"] };
+    expect(chooseRunner(xcode, [mac, box("a", 4)])).toEqual({ kind: "this-mac" });
+    const linux: ColumnPlacement = { scope: "chosen", machineIds: ["a"], os: ["linux"], needs: [] };
+    const none = chooseRunner(linux, [mac, box("a", 4, { reachable: false })]);
+    expect(none).toEqual({ kind: "none", why: "Studio: Not one of the chosen machines, Runs macOS; needs Linux; a: Not connected now" });
   });
 });
