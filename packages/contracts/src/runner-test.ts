@@ -71,6 +71,8 @@ export interface RunnerSuiteJob {
   /** The project's worktree setup command ("" none). */
   readonly setupCommand: string;
   readonly worktreeFiles: ReadonlyArray<RunnerWorktreeFile>;
+  /** The project's declared services (AFT-596, one per line), checked on the runner before the suite. */
+  readonly services: string;
   /** Extra env for the suite (`SuiteSpec.extraEnv` and `projectEnv`). */
   readonly extraEnv: Readonly<Record<string, string>>;
   readonly projectEnv: Readonly<Record<string, string>>;
@@ -101,7 +103,7 @@ export type RunnerSuiteAnswer =
   | { readonly kind: "refused"; readonly runner: string; readonly stage: RunnerStage; readonly message: string };
 
 /** Where a runner job stopped short of running the suite. */
-export const RUNNER_STAGES = ["link", "slot", "fetch", "checkout", "files", "setup", "install", "run"] as const;
+export const RUNNER_STAGES = ["link", "slot", "fetch", "checkout", "files", "setup", "install", "services", "run"] as const;
 export type RunnerStage = (typeof RUNNER_STAGES)[number];
 
 export const RUNNER_STAGE_COPY: Readonly<Record<RunnerStage, string>> = {
@@ -112,6 +114,7 @@ export const RUNNER_STAGE_COPY: Readonly<Record<RunnerStage, string>> = {
   files: "the runner could not write the project's worktree files",
   setup: "the project's worktree setup failed on the runner",
   install: "the runner could not install the dependencies",
+  services: "the project's services are not reachable on the runner",
   run: "the runner could not start the suite",
 };
 
@@ -126,6 +129,11 @@ export const runnerStartLine = (runner: string): string => `Test (e2e): runs on 
 /** …and when a runner could not run it and this Mac runs it instead. */
 export const runnerFallbackLine = (runner: string, stage: RunnerStage): string =>
   `Test (e2e): ${RUNNER_STAGE_COPY[stage]} (${runner}); runs on this Mac instead`;
+
+/** No machine of the placement qualifies now, and this Mac runs it instead. */
+export const runnerNoneLine = (why: string): string => `Test (e2e): no runner machine qualifies now (${why}); runs on this Mac instead`;
+/** …and this Mac may not run it either: the harness's error. */
+export const runnerNoneCopy = (why: string): string => `Test: no runner machine qualifies now and this Mac may not run it: ${why}`;
 
 // ---------------------------------------------------------------- choosing a runner
 
@@ -254,6 +262,7 @@ export const decodeRunnerJob = (value: unknown): RunnerSuiteJob | null => {
     sandboxed: v["sandboxed"] === true,
     setupCommand,
     worktreeFiles,
+    services: typeof v["services"] === "string" ? (v["services"] as string).slice(0, 16_000) : "",
     extraEnv,
     projectEnv,
     idleMs: typeof idle === "number" && Number.isFinite(idle) && idle > 0 ? idle : null,

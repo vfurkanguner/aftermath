@@ -96,6 +96,7 @@ describe("wire", () => {
     sandboxed: true,
     setupCommand: "",
     worktreeFiles: [{ path: ".env", content: "QT0x", mode: 0o600 }],
+    services: "",
     extraEnv: { E2E_PARALLEL_RUNS: "1" },
     projectEnv: {},
     idleMs: null,

@@ -45,7 +45,8 @@ import { threadMoveRoutes } from "./thread-move/routes.js";
 import { runnerRoutes } from "./runner/routes.js";
 import type { RunnerDeps } from "./runner/suite-host.js";
 import { runSuite as runRunnerSuite } from "./kanban/test-run.js";
-import { RUNNER_SLOT_WAIT_MS } from "@aftermath/contracts";
+import { DEFAULT_COLUMN_PLACEMENT, RUNNER_SLOT_WAIT_MS } from "@aftermath/contracts";
+import { makeTestRunnerRouter } from "./runner/test-router.js";
 import { type MoveRoutes, ThreadMoveService, threadMoveLayer } from "./thread-move/service.js";
 import { threadMoveHandlersLayer } from "./handlers/thread-move.js";
 import { proxyRoute } from "./remote/proxy-route.js";
@@ -1231,6 +1232,19 @@ export const startServer = (
     moveRoutes = Context.get(threadMove, ThreadMoveService).routes;
     {
       const board = Context.get(kanban, KanbanEngine);
+      // AFT-628: the project's Test placement sends its suites to runner machines.
+      const linkManager = Context.get(links, LinkManager);
+      board.setTestRunner(
+        makeTestRunnerRouter({
+          placement: (projectId) =>
+            machines.placement(projectId).pipe(
+              Effect.map((p) => p.test),
+              Effect.orElseSucceed(() => DEFAULT_COLUMN_PLACEMENT),
+            ),
+          machines: machines.snapshot,
+          link: (machineId) => linkManager.link(machineId).pipe(Effect.option, Effect.map(Option.getOrUndefined)),
+        }),
+      );
       runnerDeps = {
         root: join(opts.dataDir, "runner"),
         get name() {

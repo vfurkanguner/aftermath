@@ -720,13 +720,17 @@ export const markMissingDeps = (outcome: SuiteOutcome, detail: string | null): S
   outcome.kind === "error" && detail !== null ? { kind: "error", message: outcome.message, harness: detail } : outcome;
 
 /** The harness failure a suite outcome marked by `markMissingDeps` writes (no round), or null. */
+/** AFT-628: a runner job's harness detail starts so (`outcomeOfAnswer`: `runner <stage>`). */
+export const RUNNER_HARNESS_PREFIX = "runner ";
+
 export const suiteHarnessFailure = (outcome: SuiteOutcome): HarnessFailure | null =>
   outcome.kind === "error" && outcome.harness !== undefined
     ? {
         origin: "harness",
         where: SUITE_HARNESS_WHERE,
-        reason: "deps-install",
-        detail: `${outcome.message} (${outcome.harness})`,
+        // AFT-628: a runner's refusal (`runner <stage>`) is the runner's, not an install's.
+        reason: outcome.harness.startsWith(RUNNER_HARNESS_PREFIX) ? "runner" : "deps-install",
+        detail: outcome.harness.startsWith(RUNNER_HARNESS_PREFIX) ? outcome.message : `${outcome.message} (${outcome.harness})`,
         retried: false,
       }
     : null;

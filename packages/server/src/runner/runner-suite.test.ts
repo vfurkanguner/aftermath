@@ -62,6 +62,7 @@ const jobOf = (over: Partial<RunnerSuiteJob> & Pick<RunnerSuiteJob, "sha" | "bas
   sandboxed: false,
   setupCommand: "",
   worktreeFiles: [{ path: ".env", content: Buffer.from("TOKEN=1\n").toString("base64"), mode: 0o600 }],
+  services: "",
   extraEnv: { E2E_PARALLEL_RUNS: "1" },
   projectEnv: {},
   idleMs: null,

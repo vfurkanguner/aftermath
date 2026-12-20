@@ -93,6 +93,10 @@ import {
   DEFAULT_MODEL_ID,
   type BugProof,
   MERGE_CHECKS_KEY_PREFIX,
+  runnerFallbackLine,
+  runnerNoneCopy,
+  runnerNoneLine,
+  runnerStartLine,
 } from "@aftermath/contracts";
 import { readBoardAgents, reviewAgentFor } from "./board-agents.js";
 import {
@@ -518,6 +522,8 @@ import {
   SERVICES_UP_LINE,
   servicesHeldLine,
 } from "./worktree-env.js";
+import { runSuiteRemotely } from "../runner/remote-suite.js";
+import type { TestRunnerRouter } from "../runner/test-router.js";
 import { runWorktreeSetup, worktreeSetupHarnessFailure } from "./worktree-setup.js";
 import { clockMark, sleptMs, withHostSleep } from "./host-sleep.js";
 import { flakyLedgerWrite } from "./flaky-tests.js";
@@ -1670,6 +1676,11 @@ export interface KanbanEngineShape {
    * get the secrets in their env. Set once at boot; until then none. Never fails.
    */
   readonly setProjectRunEnv: (provider: (projectId: string) => Effect.Effect<ProjectRunEnv>) => void;
+  /**
+   * AFT-628: where a project's suites run (its Test placement); none until boot sets it (every
+   * suite on this Mac).
+   */
+  readonly setTestRunner: (router: TestRunnerRouter) => void;
   /**
    * AFT-610: the env `setProjectRunEnv` gives a project's harness runs (none before boot sets it),
    * and the secret values masked out of the run's outcome before a card or an agent sees it.
@@ -4281,10 +4292,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const asleepFrom = clockMark();
             // AFT-610: the project's vars and secrets for the suite; its outcome is masked of them.
             const runEnv = yield* projectRunEnv(run.projectId);
-            const suiteUnmasked: SuiteOutcome =
+            const suiteSpec: SuiteSpec | null =
               policy === undefined
-                ? { kind: "error", message: SUITE_SANDBOX_UNKNOWN_COPY }
-                : yield* runSuite({
+                ? null
+                : {
               cwd: setup.worktree,
               command: setup.command,
               outputRel: `${SUITE_OUTPUT_DIR}/${run.id}`,
@@ -4334,7 +4345,30 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     },
                   }
                 : {}),
-            });
+            };
+            // AFT-628: the project's Test placement may send the suite to a runner machine (its
+            // own slots run it: this Mac's test slot goes back as it leaves), else it runs here.
+            const suiteUnmasked: SuiteOutcome =
+              suiteSpec === null
+                ? { kind: "error", message: SUITE_SANDBOX_UNKNOWN_COPY }
+                : ((yield* placedSuite({
+                    runId: run.id,
+                    cardId: run.cardId,
+                    projectId: run.projectId,
+                    root: setup.root,
+                    baseSha: setup.baseSha,
+                    spec: suiteSpec,
+                    before: () => {
+                      releaseTest(run);
+                      Effect.runFork(changed(run.projectId).pipe(Effect.andThen(promote)));
+                    },
+                  })) ?? (yield* Effect.suspend(() => {
+                    // A runner that could not run it hands it back here: the run takes this Mac's
+                    // test slot again when one is free; when none is, it runs beside them (a
+                    // harness fallback, rare: logged) rather than waiting a second time.
+                    if (!activeTests.has(run) && !activeTests.take(run)) Effect.runFork(log(`card run ${run.id} runs here over the test slots (runner fallback)`));
+                    return runSuite(suiteSpec);
+                  })));
             // AFT-610: no secret value in what reaches the card's note, the board or a fix agent.
             const suiteRan = maskSecretsDeep(suiteUnmasked, runEnv.secretValues);
             // AFT-605: a suite that did not pass while the host slept is the harness's, not the card's.
@@ -5755,6 +5789,72 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     let projectRunEnvOf: (projectId: string) => Effect.Effect<ProjectRunEnv> = () => Effect.succeed(NO_RUN_ENV);
     const projectRunEnv = (projectId: string): Effect.Effect<ProjectRunEnv> =>
       projectRunEnvOf(projectId).pipe(Effect.orElseSucceed((): ProjectRunEnv => NO_RUN_ENV));
+    /** AFT-628: where a project's suites run (`setTestRunner`); none: this Mac. */
+    let testRunner: TestRunnerRouter | null = null;
+    /**
+     * AFT-628: a suite the project's Test placement sends to a runner machine: its outcome there
+     * (the report kept in `spec.reportDir`, as a local run's), or null to run it on this Mac (this
+     * Mac is the placement's, or the runner could not run it and this Mac may: the card says so).
+     * A runner that could not run it when this Mac may not is the harness's error (no round).
+     * `before` runs once the suite is known to go to a runner (the caller gives back its local
+     * test slot there: the runner's own slots run it).
+     */
+    const placedSuite = (p: {
+      readonly runId: string;
+      readonly cardId: string | null;
+      readonly projectId: string;
+      /** The tree's root (its repository) and its base commit. */
+      readonly root: string;
+      readonly baseSha: string;
+      readonly spec: SuiteSpec;
+      readonly before?: () => void;
+    }): Effect.Effect<SuiteOutcome | null> =>
+      Effect.gen(function* () {
+        const router = testRunner;
+        if (router === null) return null;
+        const project = yield* Projects.get(p.projectId).pipe(withDb, Effect.option, Effect.map(Option.flatten));
+        if (Option.isNone(project)) return null;
+        const route = yield* router.route(p.projectId, project.value.path);
+        if (route.kind === "this-mac") return null;
+        const note = (line: string) =>
+          p.cardId === null
+            ? log(`run ${p.runId}: ${line}`)
+            : CardActivity.add(p.cardId, line).pipe(withDb, Effect.ignore, Effect.andThen(changed(p.projectId)));
+        if (route.kind === "none") {
+          if (route.fallsBack) {
+            yield* note(runnerNoneLine(route.why));
+            return null;
+          }
+          return { kind: "error", message: runnerNoneCopy(route.why), harness: "runner slot" } satisfies SuiteOutcome;
+        }
+        const settings = yield* readTestSettings(p.projectId).pipe(
+          withDb,
+          Effect.map((s) => ({ setup: s.worktreeSetup, files: s.worktreeFiles, services: s.services })),
+          Effect.orElseSucceed(() => ({ setup: "", files: "", services: "" })),
+        );
+        p.before?.();
+        yield* note(runnerStartLine(route.name));
+        yield* log(`run ${p.runId} suite on runner ${route.machineId}`);
+        const result = yield* runSuiteRemotely({
+          route,
+          worktree: p.root,
+          runId: p.runId,
+          projectId: p.projectId,
+          projectName: project.value.name,
+          baseSha: p.baseSha,
+          projectRoot: project.value.path,
+          worktreeFiles: parseWorktreeFiles(settings.files),
+          services: settings.services,
+          setupCommand: settings.setup,
+          spec: p.spec,
+        });
+        yield* log(`run ${p.runId} runner ${route.machineId}: ${result.refused === null ? result.outcome.kind : `refused at ${result.refused}`}`);
+        if (result.refused !== null && route.fallsBack) {
+          yield* note(runnerFallbackLine(route.name, result.refused));
+          return null;
+        }
+        return result.outcome;
+      });
     /** AFT-581: the base sync before a card is read against its base (`setSyncBase`); none until boot sets it. */
     let syncBaseHook: (projectId: string) => Effect.Effect<void> = () => Effect.void;
     /** P7f: the rules' watch's baseline on a save (`setRulesBaseline`); none until boot sets it. */
@@ -7962,6 +8062,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // The whole suite: its plan takes the one whole-suite slot (or waits for it). A probe
           // runs affected tests only: a test slot, like a card's run.
           onWaiting: p.onWaiting,
+          // AFT-628: main's runs may use the same runner (at main's commit, its own base).
+          ...(p.sha === undefined ? {} : { placed: { root: p.dir, baseSha: p.sha, cardId: null } }),
         }).pipe(
           Effect.map((outcome) => maskSecretsDeep(outcome, mainRunEnv.secretValues)),
           Effect.tap(() => log(`nightly suite ${p.id} ran on main (project ${p.projectId})`)),
@@ -8015,10 +8117,38 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           readonly onWait: (why: string) => Effect.Effect<void>;
           readonly onGiveUp: (why: string) => void;
         };
+        /**
+         * AFT-628: the tree's repository and base, so the project's Test placement may send the
+         * suite to a runner machine (its slots, not this Mac's). Absent: always this Mac.
+         */
+        readonly placed?: { readonly root: string; readonly baseSha: string; readonly cardId: string | null };
       },
     ): Effect.Effect<SuiteOutcome> =>
       Effect.gen(function* () {
         mainSuites.set(holder.id, holder);
+        if (p.placed !== undefined) {
+          const remote = yield* placedSuite({
+            runId: holder.id,
+            cardId: p.placed.cardId,
+            projectId: holder.projectId,
+            root: p.placed.root,
+            baseSha: p.placed.baseSha,
+            spec: {
+              cwd: p.dir,
+              command: p.command,
+              outputRel: p.outputRel,
+              reportDir: p.reportDir,
+              timeoutMs: cappedTimeoutMs(holder, suiteTimeoutOf(p.baseMs, 1, true), Date.now()),
+              app: p.app,
+              sandbox: null,
+              extraEnv: { [E2E_PARALLEL_RUNS_ENV]: "1", ...p.extraEnv },
+              ...(p.projectEnv === undefined ? {} : { projectEnv: p.projectEnv }),
+              idleMs: watchdogLimits(holder.projectId).suiteIdleMs,
+              ...(p.keepScreenshots === undefined ? {} : { keepScreenshots: p.keepScreenshots }),
+            },
+          });
+          if (remote !== null) return remote;
+        }
         // A slot leaked by a run that is gone is given back before this one asks.
         if (p.slotWait !== undefined) sweepLeakedSlots();
         if (dispatchHeld || !takeMainSlot(holder)) {
@@ -8240,6 +8370,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // The agent reads its tests' screenshots, passing ones included (not the Test stage's).
               keepScreenshots: KEEP_ALL_SCREENSHOTS,
               slotWait,
+              // AFT-628: on a runner when the project's Test column is placed there.
+              placed: { root: w.path, baseSha: w.baseSha, cardId: run.cardId },
             }),
           );
           entry.fiber = fiber;
@@ -9971,6 +10103,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       },
       setProjectRunEnv: (provider) => {
         projectRunEnvOf = provider;
+      },
+      setTestRunner: (router) => {
+        testRunner = router;
       },
       projectRunEnv,
       setGitHooks: (hooks) => {

@@ -15,6 +15,7 @@ import { Effect } from "effect";
 import { detectPackageManager, doctorCommand } from "../kanban/e2e-config.js";
 import { type CheckOutcome, runGroup, tailLines } from "../kanban/merge-checks.js";
 import { childEnv, KEEP_ALL_SCREENSHOTS, type SuiteOutcome, type SuiteSpec } from "../kanban/test-run.js";
+import { servicesDown, servicesDownReason } from "../kanban/worktree-env.js";
 import { runWorktreeSetup } from "../kanban/worktree-setup.js";
 
 /*
@@ -182,7 +183,10 @@ export const runRunnerJob = (deps: RunnerDeps, job: RunnerSuiteJob, bundle: stri
       const same = yield* Effect.promise(() => git(worktree, ["diff", "--quiet", job.baseSha, job.sha, "--", pm.lockfile!]));
       if (!same.ok) yield* commandOrRefuse("install", worktree, installCommandFor(pm.name, pm.lockfile, true)!);
     }
-    // 5. The suite, under this machine's sandbox when the job is sandboxed.
+    // 5. The project's services (AFT-596) must answer here, as on the board's Mac.
+    const down = yield* servicesDown(job.services);
+    if (down.length > 0) return yield* refuse("services", servicesDownReason(down));
+    // 6. The suite, under this machine's sandbox when the job is sandboxed.
     const cwd = job.suiteDir === "" ? worktree : join(worktree, ...job.suiteDir.split("/"));
     const home = process.env["HOME"] ?? tmpdir();
     const spec: SuiteSpec = {
