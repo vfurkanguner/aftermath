@@ -13,7 +13,7 @@ import { findProject } from "../thread-move/target.js";
 import { dropRunWorktree } from "./git.js";
 import { makeRunnerHost, type RunnerHost } from "./host.js";
 import type { RunContext } from "./placement.js";
-import { makeRunnerTurn, registerRunnerTools } from "./turn.js";
+import { forgetRunnerWorktree, makeRunnerTurn, registerRunnerTools } from "./turn.js";
 
 /*
  * Runner runs (AFT-630): this machine as a runner, with its real parts: its checkouts (found as a
@@ -58,7 +58,7 @@ export const makeRunnerHostLive = (p: {
       ),
     apply: (a) => applyBundle({ root: a.root, slug: a.slug, baseSha: a.branch.baseSha, tipSha: a.branch.tipSha, wipSha: a.branch.wipSha, bundleFile: a.bundleFile }),
     capture: (c) => captureWorktree({ root: c.root, worktreePath: c.worktreePath, slug: c.slug, storedBaseSha: c.baseSha, staging: c.staging, moveId: c.runId }),
-    removeWorktree: dropRunWorktree,
+    removeWorktree: (root, applied) => dropRunWorktree(root, applied).pipe(Effect.andThen(forgetRunnerWorktree(applied.path, p.sql))),
     runTurn: makeRunnerTurn({ chat: p.chat, accounts: p.accounts, sql: p.sql }),
   });
 };

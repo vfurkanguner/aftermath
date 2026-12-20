@@ -18,6 +18,18 @@ import type { RunnerTurn } from "./host.js";
 /** Relayed tools per runner chat, handed to the chat's turn by the provider `registerRunnerTools` adds. */
 const relayed = new Map<string, ReadonlyArray<TurnToolServer>>();
 
+/** The worktree rows the runner's turns made, by path (marked removed once the run is dropped). */
+const rows = new Map<string, string>();
+
+/** The run's worktree is gone: its row too (so no chat or terminal reaches for it). */
+export const forgetRunnerWorktree = (path: string, sql: SqlClient.SqlClient): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    const id = rows.get(path);
+    if (id === undefined) return Effect.void;
+    rows.delete(path);
+    return Worktrees.setState(id, ["active", "creating", "stale"], "removed").pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.ignore);
+  });
+
 /** Once per chat service: the runner chats' turns get their relayed board tools. */
 export const registerRunnerTools = (chat: ChatServiceShape) => chat.addTurnTools((t) => relayed.get(t.threadId) ?? []);
 
@@ -51,6 +63,7 @@ export const makeRunnerTurn = (deps: { readonly chat: ChatServiceShape; readonly
         baseDirty: false,
         origin: "chat",
       }).pipe(Effect.provideService(SqlClient.SqlClient, deps.sql));
+      rows.set(t.worktreePath, worktreeId);
       const thread = yield* deps.chat.createThreadInternal({
         projectId: t.projectId,
         agent: "claude",

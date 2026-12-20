@@ -137,11 +137,19 @@ export const makeRunnerHost = (deps: RunnerHostDeps) => {
       r.state = "ended";
     });
 
+  /** Runs nobody took back for a day (their Mac never came back). */
+  const sweep = (): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      for (const r of [...runs.values()]) if (now() - r.createdAt > RUNNER_RUN_STALE_MS) yield* drop(r);
+    });
+
   const begin = (body: unknown): Effect.Effect<RouteAnswer> =>
     Effect.gen(function* () {
       const decoded = decodeBegin(body);
       if (Option.isNone(decoded)) return { status: 400, body: { error: "bad-request" } };
       const b = decoded.value;
+      // Runs a Mac never took back (it never came back) go once they are a day old.
+      yield* sweep();
       const existing = runs.get(b.runId);
       if (existing !== undefined) return { status: 200, body: statusOf(existing, 0) };
       if (!(yield* deps.hasAccount())) return refuse("no-account");
@@ -285,12 +293,6 @@ export const makeRunnerHost = (deps: RunnerHostDeps) => {
         yield* end(r, "interrupted", "Stopped by the Mac that owns the card");
       }
       return { status: 200, body: statusOf(r, 0) };
-    });
-
-  /** Runs nobody took back for a day (their Mac never came back). */
-  const sweep = (): Effect.Effect<void> =>
-    Effect.gen(function* () {
-      for (const r of [...runs.values()]) if (now() - r.createdAt > RUNNER_RUN_STALE_MS) yield* drop(r);
     });
 
   return { begin, putBundle, start, status, result, toolAnswer, done, cancel, sweep, runningCount: live };
