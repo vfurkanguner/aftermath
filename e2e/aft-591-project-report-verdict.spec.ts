@@ -101,6 +101,25 @@ test("aft-591-exit-zero-no-report", async () => {
   evidence("aft-591-exit-zero-no-report", { column: "done", passed: 3 });
 });
 
+test("aft-613-undecodable-e2e-report-is-a-test-error-not-a-pass", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13E2e(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  await useRunner(e, "report-drift");
+  const title = "e2e report schema drifted";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "test", 0);
+  // e2e's report.json is there but the board cannot read it: Test error naming that, never Done.
+  await expect(card(e.page, title)).toHaveAttribute("data-badge", "test-error", { timeout: TEST_RUN_MS });
+  const d = await detailOf(e, c.id);
+  expect(d.card.column).toBe("test");
+  expect(d.lastError).toContain("report.json is there but the board cannot read it");
+  const drawer = await drawerOf(e, title);
+  await expect(drawer.getByTestId("drawer-last-error")).toContainText("the board cannot read it", { timeout: UI_MS });
+  await screenshot(e.page, "aft-613-undecodable-e2e-report-is-a-test-error-not-a-pass", "drawer");
+  evidence("aft-613-undecodable-e2e-report-is-a-test-error-not-a-pass", { column: "test", badge: "test-error" });
+});
+
 test("aft-591-runner-error-reason", async () => {
   test.setTimeout(TEST_RUN_MS * 2);
   const e = await setupP13E2e(tr);

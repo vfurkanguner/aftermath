@@ -120,6 +120,43 @@ test("aft-609-gate-on-the-agent-records-tests-the-card-waits-and-approve-resumes
   evidence("aft-609-gate-on-the-agent-records-tests-the-card-waits-and-approve-resumes-it", { cardId: c.id, runs: await runsOf(e, c.id) });
 });
 
+// AFT-613: the owner turns the gate off while the card waits on the gate's question, then approves:
+// the wait is still the gate's, so the OK resumes the agent (before, nothing started and the card
+// stayed on the gate's question with nothing telling the owner to press Resume).
+test("aft-613-gate-turned-off-while-waiting-then-approve-still-resumes-the-agent", async () => {
+  test.setTimeout(240_000);
+  const e = await setupP13(tr, ENV);
+  const title = "accept report columns";
+  const c = await featureCard(e, title);
+
+  let drawer = await openDrawer(e, title, c.id);
+  const gate = drawer.getByTestId("drawer-meta-acceptance").getByTestId("drawer-acceptance-gate");
+  await gate.click();
+  await expect(gate).toHaveAttribute("data-state", "checked", { timeout: UI_MS });
+  await e.page.keyboard.press("Escape");
+
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await expect(card(e.page, title)).toHaveAttribute("data-badge", "needs-decision", { timeout: RUN_MS });
+  await expect(card(e.page, title).getByTestId("card-badge")).toHaveAttribute("title", GATE_QUESTION);
+
+  // The owner turns the gate off: the card still waits on the gate's question.
+  drawer = await openDrawer(e, title, c.id);
+  const off = drawer.getByTestId("drawer-meta-acceptance").getByTestId("drawer-acceptance-gate");
+  await off.click();
+  await expect(off).toHaveAttribute("data-state", "unchecked", { timeout: UI_MS });
+  await expect(drawer.getByTestId("drawer-acceptance-test")).toHaveCount(2, { timeout: UI_MS });
+
+  // "Approve tests": recorded, and the agent resumes.
+  await drawer.getByTestId("drawer-acceptance-approve").click();
+  await expect(drawer.getByTestId("drawer-acceptance-state")).toHaveText("Approved", { timeout: UI_MS });
+  await expect.poll(() => activityOf(e, c.id), { timeout: UI_MS, ...POLL }).toContain(APPROVED_LINE);
+  await expect
+    .poll(async () => (await runsOf(e, c.id)).some((r) => r.startsWith("resume:")), { timeout: RUN_MS, ...POLL })
+    .toBe(true);
+  await screenshot(e.page, "aft-613-gate-turned-off-while-waiting-then-approve-still-resumes-the-agent", "resumed");
+  evidence("aft-613-gate-turned-off-while-waiting-then-approve-still-resumes-the-agent", { cardId: c.id, runs: await runsOf(e, c.id) });
+});
+
 test("aft-609-gate-off-the-tests-show-and-approve-only-records-the-ok", async () => {
   test.setTimeout(180_000);
   const e = await setupP13(tr, ENV);
