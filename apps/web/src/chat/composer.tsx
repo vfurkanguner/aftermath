@@ -841,7 +841,14 @@ export function Composer({
       case "ArrowUp":
         setCommandPick({ text, active: (activeCommand - 1 + n) % n, dismissed: false });
         break;
-      case "Enter":
+      case "Enter": {
+        const c = commandMatches[activeCommand];
+        // AFT-620: when the text already exactly matches a no-argument command (e.g. `/compact`),
+        // Enter sends it immediately instead of only appending a space.
+        if (c !== undefined && c.argumentHint === "" && text.trim() === `/${c.name}`) return false;
+        if (c !== undefined) chooseCommand(c);
+        break;
+      }
       case "Tab": {
         const c = commandMatches[activeCommand];
         if (c !== undefined) chooseCommand(c);

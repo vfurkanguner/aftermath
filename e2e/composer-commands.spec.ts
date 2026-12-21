@@ -79,4 +79,22 @@ test("composer-commands-slash-menu-runs-a-project-command", async () => {
   await expect(sent.getByTestId("message-command")).toHaveText("/deploy");
   await expect(sent.getByTestId("message-user-text")).toHaveText("/deploystaging");
   await screenshot(e.page, "composer-commands-slash-menu-runs-a-project-command", "sent");
+
+  // AFT-620: plain text starting with a slash-word not in the catalog renders as plain text (no chip).
+  await input.click();
+  await e.page.keyboard.type("/tmp is full, clean it");
+  await e.page.keyboard.press("Enter");
+  await expect(assistantMessages(panel).last()).toHaveText("You said: /tmp is full, clean it", { timeout: UI_MS });
+  const plainSent = panel.getByTestId("message-user").last();
+  await expect(plainSent.getByTestId("message-command")).toHaveCount(0);
+  await expect(plainSent.getByTestId("message-user-text")).toHaveText("/tmp is full, clean it");
+
+  // AFT-620: typing a no-argument command in full and pressing Enter sends it immediately.
+  await input.click();
+  await e.page.keyboard.type("/release-notes");
+  await expect(menu).toBeVisible({ timeout: UI_MS });
+  await e.page.keyboard.press("Enter");
+  await expect(assistantMessages(panel).last()).toHaveText("You said: /release-notes", { timeout: UI_MS });
+  const exactSent = panel.getByTestId("message-user").last();
+  await expect(exactSent.getByTestId("message-command")).toHaveText("/release-notes");
 });

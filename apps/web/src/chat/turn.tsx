@@ -414,9 +414,11 @@ interface TurnProps {
   showAgent?: boolean;
   /** The account changed since the turn before: the message names it. */
   showAccount?: boolean;
+  /** AFT-620: the thread's known command names; only these show as a command chip. */
+  knownCommands?: ReadonlySet<string>;
 }
 
-function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, showAccount = false }: TurnProps) {
+function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, showAccount = false, knownCommands }: TurnProps) {
   if (DIAGNOSTICS_ENABLED) turnRenders.set(turn.turnId, (turnRenders.get(turn.turnId) ?? 0) + 1);
   const running = turn.state === "running";
   const lastIndex = turn.parts.length - 1;
@@ -482,8 +484,12 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   }, [running, turn.turnId]);
   // Derived, never stored: the composer compacted the tags to the attachments' order on send.
   const tags = useMemo(() => sentTags(turn.userAttachments), [turn.userAttachments]);
-  // AFT-587: a message that is a command shows it as a chip, its arguments after it.
-  const userCommand = useMemo(() => parseCommand(turn.userText), [turn.userText]);
+  // AFT-587 / AFT-620: a message that is a known command shows it as a chip, its arguments after it.
+  // Plain text like `/tmp is full` is not in the thread's catalog and stays plain text.
+  const userCommand = useMemo(() => {
+    const parsed = parseCommand(turn.userText);
+    return parsed !== null && knownCommands !== undefined && knownCommands.has(parsed.name) ? parsed : null;
+  }, [turn.userText, knownCommands]);
   const userSegments = useMemo(
     () => splitTags(userCommand === null ? turn.userText : turn.userText.trim().slice(userCommand.name.length + 1).trimStart(), tags),
     [turn.userText, tags, userCommand],

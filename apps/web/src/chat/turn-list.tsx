@@ -1,4 +1,6 @@
+import { parseCommand } from "@aftermath/contracts";
 import type { TurnView } from "@/data/thread-view";
+import { useThreadCommandNames } from "@/data/composer-commands";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { useThread } from "@/data/use-thread";
 import { cn } from "@/lib/utils";
@@ -85,6 +87,7 @@ function LiveTurn({
   flashed,
   retryable,
   labels,
+  knownCommands,
 }: {
   threadId: string;
   turn: TurnView;
@@ -94,6 +97,8 @@ function LiveTurn({
   retryable: boolean;
   /** Which of the agent's and the account's labels the turn shows (`turnLabels`). */
   labels: { agent: boolean; account: boolean };
+  /** AFT-620: the thread's catalog names; only these render as command chips. */
+  knownCommands: ReadonlySet<string>;
 }) {
   const born = useBornLive(turn.turnId);
   return (
@@ -108,6 +113,7 @@ function LiveTurn({
         retryable={retryable}
         showAgent={labels.agent}
         showAccount={labels.account}
+        knownCommands={knownCommands}
       />
     </div>
   );
@@ -229,6 +235,7 @@ type ListProps = {
   visible: boolean;
   ctx: StickContext;
   kept: RefObject<KeptScroll | null>;
+  knownCommands: ReadonlySet<string>;
 };
 
 /**
@@ -290,7 +297,7 @@ function useLibraryWritesGate(ctx: StickContext, held: () => boolean): (top: num
   );
 }
 
-function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: ListProps) {
+function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, knownCommands }: ListProps) {
   // Before any turn renders: which of them are born live (see `use-born-live.ts`).
   trackTurns(threadId, turns);
   // A reveal in progress (Spotlight or the turn rail asked for a turn): the bottom pin yields
@@ -804,7 +811,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
                   ref={virtualizer.measureElement}
                   className={cn("w-full", index < turns.length - 1 && "pb-10")}
                 >
-                  <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, index === turns.length - 1)} labels={turnLabels(turns, index)} />
+                  <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, index === turns.length - 1)} labels={turnLabels(turns, index)} knownCommands={knownCommands} />
                 </div>
               );
             }
@@ -826,7 +833,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
                   <div className="mt-4 flex flex-col gap-10 border-l border-sidebar-line pl-4">
                     {item.turns.map(({ turn, index }) => (
                       <div key={turn.turnId} data-turn-key={turn.turnId} data-index={index} ref={virtualizer.measureElement} className="w-full">
-                        <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, index === turns.length - 1)} labels={turnLabels(turns, index)} />
+                        <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, index === turns.length - 1)} labels={turnLabels(turns, index)} knownCommands={knownCommands} />
                       </div>
                     ))}
                   </div>
@@ -836,7 +843,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
           })}
         </>
       ),
-    [virtual, turns, threadId, agentLabel, flashed, virtualizer.measureElement, expandedGroups, toggleGroup],
+    [virtual, turns, threadId, agentLabel, flashed, virtualizer.measureElement, expandedGroups, toggleGroup, knownCommands],
   );
   return (
     <div
@@ -865,7 +872,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
                 className={cn("absolute top-0 left-0 w-full", item.index < count - 1 && "pb-10")}
                 style={{ transform: `translateY(${item.start}px)` }}
               >
-                <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, item.index === count - 1)} labels={turnLabels(turns, item.index)} />
+                <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, item.index === count - 1)} labels={turnLabels(turns, item.index)} knownCommands={knownCommands} />
               </div>
             );
           })
@@ -931,6 +938,8 @@ export function TurnList({
       }),
     [threadId, ctx, kept, visible],
   );
+  const hasSlashCommand = useMemo(() => turns.some((t) => parseCommand(t.userText) !== null), [turns]);
+  const knownCommands = useThreadCommandNames(threadId, visible && hasSlashCommand);
   const props: ListProps = {
     threadId,
     agentLabel,
@@ -939,6 +948,7 @@ export function TurnList({
     visible,
     ctx,
     kept,
+    knownCommands,
   };
   return (
     <>
