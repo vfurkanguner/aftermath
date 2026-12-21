@@ -38,7 +38,7 @@ import {
   type TurnToolServer,
   ticketPlainText,
 } from "@aftermath/contracts";
-import { PRECHECK_SLOT_WAIT_MS, PRECHECK_SUITE_STOP_MS, PRECHECK_TURN_MARGIN_MS } from "./precheck.js";
+import { PRECHECK_RUN_LABELS, PRECHECK_SLOT_WAIT_MS, PRECHECK_SUITE_STOP_MS, PRECHECK_TURN_MARGIN_MS } from "./precheck.js";
 import { depsToolAnswer } from "./worktree-modules.js";
 
 const PRECHECK_TURN_MARGIN_MIN = PRECHECK_TURN_MARGIN_MS / 60_000;
@@ -1597,11 +1597,11 @@ export const agentToolsLayer = Layer.effectDiscard(
       });
 
     /** 2026-12-11: `board_run_e2e`, the engine's pre-review run for the turn's own card run. */
-    const runE2e = (turn: TurnState) =>
+    const runE2e = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
       Effect.gen(function* () {
         const caller = yield* callerOf(turn.threadId);
         const label = caller === null ? "the card's agent" : caller.label;
-        const out = yield* engine.runPrecheck({ threadId: turn.threadId, turnId: turn.turnId, agentLabel: label });
+        const out = yield* engine.runPrecheck({ threadId: turn.threadId, turnId: turn.turnId, agentLabel: label, runLabel: input["run"] });
         return "refused" in out ? refused(out.refused) : { text: JSON.stringify(out.result), isError: out.result.result === "error" };
       });
 
@@ -1726,9 +1726,16 @@ export const agentToolsLayer = Layer.effectDiscard(
         },
         {
           name: PRECHECK_TOOL_NAME,
-          description: `Asks Aftermath to run the e2e tests this card's current changes affect (the same selection the Test stage makes, uncommitted changes included) in this card's worktree, outside the sandbox, where the app and its browser can start. Use it when you changed UI or app behaviour you could not run here and want to see it pass before review, or when the sandbox blocked a check your change needs that the project's E2E command runs beside the tests (in Aftermath's own repo: the iPhone app's simulator build and AftermathKit's swift test for apps/ios changes, the cloud host's Docker smoke for infra/cloud-host, the server CLI or the headless server); skip it for changes no e2e test or check covers. It waits for a free test slot (shared with every card's Test stage; the whole suite runs only when the change touches the e2e harness or the app's boot path) and returns when the run ends, often 5 to 25 minutes: passed or failed, the failing tests with their messages, where the report is (under .aftermath/e2e-precheck in this worktree), and the screenshots the tests saved, passing ones included (at most ${PRECHECK_SCREENSHOTS_KEPT_MAX}, each named with its test and its file there, to Read). It always returns before this turn's time limit: a run not over ${PRECHECK_TURN_MARGIN_MIN} min before that limit (still waiting for a slot or still running) is stopped and answers timed-out (saying whether it was still waiting for a slot or running); a suite still running ${PRECHECK_SUITE_STOP_MIN} min before that limit stops itself and answers incomplete with the tests it ran; and it is refused when too little time is left. It waits at most ${PRECHECK_SLOT_WAIT_MIN} min for a test slot: when none came free by then it answers no-slot at once, naming what holds the slots (main's whole-suite run, another card's Test run, a paused board), and that does not count either. At most ${PRECHECK_RUNS_PER_ROUND} runs per round (a bug card: ${PRECHECK_BUG_RUNS_PER_ROUND}, for its regression test failing without the fix and passing with it), one at a time; a run that timed out, found no slot or was stopped does not count, nor do up to ${PRECHECK_ERRORED_RUNS_PER_ROUND} that errored (after that it is refused for the round). It never moves the card, and the Test stage still runs after review. Needs "Run the test suite outside the sandbox" on for the project.`,
-          params: [],
-          call: guardedHere(PRECHECK_TOOL_NAME, () => runE2e(turn), true),
+          description: `Asks Aftermath to run the e2e tests this card's current changes affect (the same selection the Test stage makes, uncommitted changes included) in this card's worktree, outside the sandbox, where the app and its browser can start. Use it when you changed UI or app behaviour you could not run here and want to see it pass before review, or when the sandbox blocked a check your change needs that the project's E2E command runs beside the tests (in Aftermath's own repo: the iPhone app's simulator build and AftermathKit's swift test for apps/ios changes, the cloud host's Docker smoke for infra/cloud-host, the server CLI or the headless server); skip it for changes no e2e test or check covers. It waits for a free test slot (shared with every card's Test stage; the whole suite runs only when the change touches the e2e harness or the app's boot path) and returns when the run ends, often 5 to 25 minutes: passed or failed, the failing tests with their messages, where the report is (under .aftermath/e2e-precheck in this worktree), and the screenshots the tests saved, passing ones included (at most ${PRECHECK_SCREENSHOTS_KEPT_MAX}, each named with its test and its file there, to Read). It always returns before this turn's time limit: a run not over ${PRECHECK_TURN_MARGIN_MIN} min before that limit (still waiting for a slot or still running) is stopped and answers timed-out (saying whether it was still waiting for a slot or running); a suite still running ${PRECHECK_SUITE_STOP_MIN} min before that limit stops itself and answers incomplete with the tests it ran; and it is refused when too little time is left. It waits at most ${PRECHECK_SLOT_WAIT_MIN} min for a test slot: when none came free by then it answers no-slot at once, naming what holds the slots (main's whole-suite run, another card's Test run, a paused board), and that does not count either. At most ${PRECHECK_RUNS_PER_ROUND} runs per round (a bug card: ${PRECHECK_BUG_RUNS_PER_ROUND}, for its regression test failing without the fix and passing with it), one at a time; a run that timed out, found no slot or was stopped does not count, nor do up to ${PRECHECK_ERRORED_RUNS_PER_ROUND} that errored (after that it is refused for the round). It never moves the card, and the Test stage still runs after review. Needs "Run the test suite outside the sandbox" on for the project. Say what the run is with "run" (shown on the card and in the answer, so a run with the fix undone is never read as the card's result): without-fix (a bug's control run, your fix undone: its regression test should fail), with-fix (the card's change as it is) or rerun; on a bug card always say it.`,
+          params: [
+            {
+              name: "run",
+              description: `What this run is: ${PRECHECK_RUN_LABELS.join(", ")}. Unsaid: the round's first run is the card's run, a later one a rerun (a bug card's shows as not labelled).`,
+              values: PRECHECK_RUN_LABELS,
+              required: false,
+            },
+          ],
+          call: guardedHere(PRECHECK_TOOL_NAME, (input) => runE2e(turn, input), true),
         },
         {
           name: DEPS_TOOL_NAME,

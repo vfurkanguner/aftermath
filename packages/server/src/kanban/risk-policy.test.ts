@@ -9,6 +9,7 @@ import {
   changeRisk,
   changeRiskFrom,
   effectiveRisk,
+  isArtifactPath,
   isRiskPolicyFile,
   matchesPattern,
   parseRiskPolicy,
@@ -132,6 +133,52 @@ describe("defaults without a policy", () => {
 
   it.each(["src/author.ts", "src/tokenizer.ts", "src/authoring/x.ts"])("%s is not sensitive", (path) => {
     expect(strictFloorOf(path)).toBeNull();
+  });
+});
+
+describe("AFT-595: images and run artifacts never raise the level", () => {
+  it.each([
+    "e2e/screenshots/billing-paywall.png",
+    "apps/web/src/billing/icons/card.svg",
+    "e2e/artifacts/auth-flow/trace.zip",
+    "e2e/artifacts/billing/report.json",
+    "test-results/payments-checkout/video.webm",
+    "playwright-report/auth/index.html",
+    "e2e/reports/security-summary.html",
+  ])("%s: no strict floor, light by default", (path) => {
+    expect(isArtifactPath(path)).toBe(true);
+    expect(strictFloorOf(path)).toBeNull();
+    expect(pathRisk([], path, 10).level).toBe("light");
+  });
+
+  it.each([
+    "src/reports/billing.ts",
+    "apps/web/src/billing/plan.tsx",
+    "src/auth/session.ts",
+    // Review of AFT-595: an artifact folder's name alone never makes code an artifact.
+    "src/auth/screenshots/capture.ts",
+    "packages/server/src/auth/screenshots/capture.ts",
+    "apps/web/src/billing/artifacts/invoice.ts",
+    "src/security/test-results/parse.ts",
+    "src/payments/.aftermath/hook.mjs",
+    "e2e/artifacts/auth/setup.swift",
+  ])("%s is source: still strict", (path) => {
+    expect(isArtifactPath(path)).toBe(false);
+    expect(pathRisk([], path, 10).level).toBe("strict");
+  });
+
+  it("a change with a source file and a sensitive screenshot takes the source's level", () => {
+    const r = changeRisk({
+      policies: [],
+      errors: [],
+      paths: ["packages/server/src/kanban/engine.ts", "e2e/artifacts/billing-plan-selected.png"],
+      changedLines: 20,
+    });
+    expect(r.level).toBe("normal");
+  });
+
+  it("a rule file stays strict, whatever folder it is in", () => {
+    expect(strictFloorOf("artifacts/CLAUDE.md")).toBe("a rule file");
   });
 });
 

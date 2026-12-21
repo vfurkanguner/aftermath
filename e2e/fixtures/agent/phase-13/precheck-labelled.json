@@ -1,0 +1,20 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_run_e2e",
+      "input": { "run": "without-fix" }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_run_e2e",
+      "input": { "run": "with-fix" }
+    },
+    {
+      "type": "text",
+      "text": "Ran the control run without the fix, then the card's run."
+    }
+  ]
+}

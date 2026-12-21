@@ -356,11 +356,14 @@ test.each([
   "sub/.mcp.json",
   ".github/workflows/ci.yml",
   "CLAUDE.local.md",
+  // AFT-594: the merge environment decides which packages' tests the merge check skips.
+  "aftermath.merge.json",
+  "Aftermath.Merge.JSON",
 ])("isRuleFile: %s is a rule file", (path) => {
   expect(isRuleFile(path)).toBe(true);
 });
 
-test.each(["src/claude.ts", "README.md", ".claude-notes/a.md", "docs/CLAUDE.md.bak", ".github/dependabot.yml", ""])(
+test.each(["src/claude.ts", "README.md", "aftermath.merge.json.bak", ".claude-notes/a.md", "docs/CLAUDE.md.bak", ".github/dependabot.yml", ""])(
   "isRuleFile: %s is not a rule file",
   (path) => {
     expect(isRuleFile(path)).toBe(false);

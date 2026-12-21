@@ -123,12 +123,12 @@ test("board-steward-red-main-holds-the-merge-then-merges-once-main-is-green", as
     .poll(async () => (await mergeOf(e.page, e.projectId, title))?.state ?? null, { timeout: MERGE_MS, ...POLL })
     .toBe("waiting");
   const held = (await mergeOf(e.page, e.projectId, title))!;
-  expect(held.reason).toBe(`Main is red at ${s.base.slice(0, 12)} (${check} fails on main too): waiting for main to go green`);
+  expect(held.reason).toBe(`Main is red at ${s.base.slice(0, 12)} (${check} fails on main too: main's code is red): waiting for main to go green`);
   await expect(column(e.page, "merge").getByText(title)).toBeVisible({ timeout: UI_MS });
   await expect(column(e.page, "in_progress").getByText(title)).toHaveCount(0);
   await expect(card(e.page, title).getByTestId("card-merge-badge")).toContainText("Main is red", { timeout: UI_MS });
   expect(git(repo, "rev-parse", "HEAD")).toBe(s.base);
-  expect(activityOf(e.dataDir, created.id)).toContain(`Merge held: main is red (${check} fails on main too) → waits, no round spent`);
+  expect(activityOf(e.dataDir, created.id)).toContain(`Merge held: main is red (${check} fails on main too: main's code is red) → waits, no round spent`);
   // Metrics: a main-red stall, still open, not the owner's.
   const open = (await stallsOf(e.page, e.projectId, title)).filter((st) => st.reason === "main-red");
   expect(open).toEqual([expect.objectContaining({ reason: "main-red", clearedAt: null, ownerActed: false })]);

@@ -28,7 +28,10 @@ const TOOL = "mcp__aftermath-board__board_run_e2e";
 /** `kanban/precheck.ts` copy. */
 const COPY_SANDBOXED =
   "Pre-review e2e runs need “Run the test suite outside the sandbox” on for this project (Board → Tests): the owner's choice. The Test stage runs the tests after review.";
-const ACTIVITY_PREFIX = "Ran its affected e2e tests before review (asked by Claude): ";
+/** AFT-595: every run says what it was; the round's first unlabelled run is the card's run. */
+const ACTIVITY_PREFIX = "Card's run: ran its affected e2e tests before review (asked by Claude): ";
+/** A bug card's unlabelled run (with or without its fix is not said). */
+const RUN_UNSAID = "Run not labelled (with or without the fix not said)";
 
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
@@ -84,6 +87,7 @@ test("precheck-card-run-gets-result", async () => {
   const ran = await runCard(e, "precheck the affected tests");
   expect(ran.isError, ran.output).toBe(false);
   const result = JSON.parse(ran.output) as {
+    run?: string;
     result: string;
     passed: number;
     failed: number;
@@ -91,7 +95,7 @@ test("precheck-card-run-gets-result", async () => {
     runsLeftThisRound: number;
     note: string;
   };
-  expect(result).toMatchObject({ result: "passed", failed: 0, runsLeftThisRound: 1 });
+  expect(result).toMatchObject({ run: "Card's run", result: "passed", failed: 0, runsLeftThisRound: 1 });
   expect(result.passed).toBeGreaterThan(0);
   expect(result.note).toContain("Test stage still runs");
   // The report sits in the card's own worktree, where its agent can read it.
@@ -125,8 +129,9 @@ test("precheck-bug-card-gets-a-third-run", async () => {
   await setTestSettings(e, { suiteUnsandboxed: true });
   const ran = await runCard(e, "precheck a bug fix", "bug");
   expect(ran.isError, ran.output).toBe(false);
-  const result = JSON.parse(ran.output) as { result: string; failed: number; runsLeftThisRound: number };
-  expect(result).toMatchObject({ result: "passed", failed: 0, runsLeftThisRound: 2 });
+  const result = JSON.parse(ran.output) as { run?: string; result: string; failed: number; runsLeftThisRound: number };
+  // AFT-595: the fixture says nothing about its fix, so a bug card's run says it is not labelled.
+  expect(result).toMatchObject({ run: RUN_UNSAID, result: "passed", failed: 0, runsLeftThisRound: 2 });
   const d = await detailOf(e, ran.cardId);
   expect(d.card.column).not.toBe("test");
   evidence("precheck-bug-card-gets-a-third-run", { result: result.result, runsLeftThisRound: result.runsLeftThisRound });

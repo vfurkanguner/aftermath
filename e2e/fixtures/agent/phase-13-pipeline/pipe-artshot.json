@@ -1,0 +1,30 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "screenshots/billing-paywall.png" },
+      "output": "Wrote screenshots/billing-paywall.png",
+      "apply": [{ "op": "write", "path": "screenshots/billing-paywall.png", "text": "screenshot of the billing paywall\n" }]
+    },
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "playwright-report/auth-flow/report.json" },
+      "output": "Wrote playwright-report/auth-flow/report.json",
+      "apply": [{ "op": "write", "path": "playwright-report/auth-flow/report.json", "text": "{ \"passed\": 1 }\n" }]
+    },
+    {
+      "type": "exec",
+      "command": "/bin/sh",
+      "args": ["-c", "git add -A && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m 'the card' || true"]
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-review",
+      "tool": "board_submit_review",
+      "input": { "verdict": "approve", "summary": "Looks right.", "findings": "[]" }
+    },
+    { "type": "text", "text": "Reviewed." }
+  ]
+}

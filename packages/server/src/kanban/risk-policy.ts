@@ -26,7 +26,8 @@ import { isTestPath } from "./test-paths.js";
  *
  * Always strict, whatever a policy says (a floor no rule lowers): rule files (C0 §1, the policy
  * file itself included) and paths with an auth, credential, secret, billing, payment, security,
- * keychain, password, privacy or user-data segment. The card's level is the strictest of its
+ * keychain, password, privacy or user-data segment (source paths only: images and run artifacts,
+ * `isArtifactPath`, never raise the level). The card's level is the strictest of its
  * paths', and the owner's raise on top (never lower).
  *
  * The policy files are read at the card's BASE (main as the card started), never from its own
@@ -203,10 +204,45 @@ export const isDocPath = (path: string): boolean => {
 const SENSITIVE_SEGMENT =
   /^(?:auth|oauth|authn|authz|credentials?|secrets?|billing|payments?|security|keychain|passwords?|privacy|user[-_]?data|pii)(?:$|[._-])/i;
 
+/**
+ * AFT-595: images and run artifacts are not source. A screenshot named `billing-….png` or a report
+ * under `e2e/artifacts/` made a card strict through the sensitive floor; such a path never raises
+ * the level (built-in: light). Images, videos and traces by extension anywhere; and run output
+ * (HTML, JSON, XML, text, logs, archives) under an artifact folder (`artifacts`, `screenshots`,
+ * `test-results`, `playwright-report`, `reports`, …). A folder's name alone never makes a file an
+ * artifact: code there (`src/auth/screenshots/capture.ts`) is source and keeps the floor.
+ */
+const ARTIFACT_FILE = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|svg|tiff?|heic|mp4|webm|mov|trace|har)$/i;
+const ARTIFACT_DIRS = new Set([
+  "artifacts",
+  "e2e-artifacts",
+  "screenshots",
+  "test-results",
+  "playwright-report",
+  "blob-report",
+  "test-report",
+  "test-reports",
+  "e2e-report",
+  "e2e-reports",
+  ".aftermath",
+  "report",
+  "reports",
+]);
+/** Run output a test or report writes: never code (review of AFT-595: the folder rule matched source too). */
+const RUN_OUTPUT_FILE = /\.(?:html?|json|xml|log|txt|zip|gz|csv)$/i;
+export const isArtifactPath = (path: string): boolean => {
+  const parts = path.split("/");
+  const name = parts.at(-1) ?? "";
+  if (ARTIFACT_FILE.test(name)) return true;
+  return RUN_OUTPUT_FILE.test(name) && parts.slice(0, -1).some((d) => ARTIFACT_DIRS.has(d.toLowerCase()));
+};
+
 /** Why `path` is strict whatever the policy says, or null. */
 export const strictFloorOf = (path: string): string | null => {
   if (isRiskPolicyFile(path)) return "the risk policy itself";
   if (isRuleFile(path)) return "a rule file";
+  // AFT-595: the sensitive segments are read from source paths only, never an artifact's name.
+  if (isArtifactPath(path)) return null;
   const hit = path.split("/").find((s) => SENSITIVE_SEGMENT.test(s));
   return hit === undefined ? null : `auth, credentials, billing, user data or security (${hit})`;
 };
@@ -255,7 +291,9 @@ export const pathRisk = (policies: ReadonlyArray<RiskPolicy>, path: string, chan
       ? { level: "light", why: "tests only" }
       : isDocPath(path)
         ? { level: "light", why: "docs only" }
-        : { level: "normal", why: "default" };
+        : isArtifactPath(path)
+          ? { level: "light", why: "images and run artifacts" }
+          : { level: "normal", why: "default" };
   }
   return { path, ...decided, ownerApproval: decided.level === "strict" && ownerSays };
 };

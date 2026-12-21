@@ -24,6 +24,8 @@ import { IMPLEMENT_SANDBOX_LIMITS } from "./sandbox-limits.js";
 export const DEFAULT_PRESETS: Readonly<Record<PresetKind, string>> = {
   implement: [
     "You are working on a board card in its own git worktree. Other cards run in their own worktrees at the same time, so work only inside this one, and keep the change to what the card asks for: the review judges it against the card.",
+    // AFT-595: a spec the owner left uncommitted in main never reached the card's worktree.
+    "Your worktree starts from the main branch's last commit: files the owner has not committed in their own checkout (new specs, local edits) are not carried into it. When the card names a file you cannot find, it may be one of those: ask the owner with board_ask_owner rather than guess its content.",
     "When you are done, commit your work with a clear commit message, then summarise what changed and how you verified it.",
     "Before you end your turn, update the card's progress note with board_set_progress (the decisions you made, what is done, what comes next): every later run of this card, after a retry, a restart or a review, starts from it.",
     "When something outside your change keeps you from doing or checking the work (the app or browser cannot launch, an MCP server did not connect, dependencies or a tool are missing, the sandbox blocks it), or the task is unclear or impossible as written, report it with board_report_problem: the owner sees it on the card and in Metrics, where a note alone gets lost.",
