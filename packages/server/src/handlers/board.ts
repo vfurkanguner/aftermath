@@ -16,6 +16,7 @@ import {
   ProjectKeyRefused,
   OwnerOnlySetting,
   touchesOwnerOnlyTestSettings,
+  HARNESS_DENY_RULES,
 } from "@aftermath/contracts";
 import * as Cards from "../db/cards.js";
 import * as CardKeys from "../db/card-keys.js";
@@ -44,6 +45,7 @@ import * as CardActivity from "../db/card-activity.js";
 import * as Projects from "../db/projects.js";
 import { DEFAULT_PRESETS, readPresets, writePresets } from "../kanban/presets.js";
 import { readAgentEnvAllow, writeAgentEnvAllow } from "../kanban/agent-env-allow.js";
+import { readAgentDenyRules, writeAgentDenyRules } from "../kanban/agent-deny.js";
 import { claudeConfigDirOf, readBoardPlugins, writeBoardPlugins } from "../kanban/board-plugins.js";
 import { boardRunCatalog } from "../skills/service.js";
 import * as RemoteActivity from "../db/remote-activity.js";
@@ -747,6 +749,19 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.andThen(writeAgentEnvAllow(projectId, value).pipe(Effect.provideContext(db))),
           Effect.map((names) => ({ names: [...names] })),
           dbBoundary("SetAgentEnvAllow"),
+        ),
+      // AFT-611: the project's own deny rules on top of the built-in ones (owner-only by access class).
+      GetAgentDenyRules: ({ projectId }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(readAgentDenyRules(projectId).pipe(Effect.provideContext(db))),
+          Effect.map((rules) => ({ rules: [...rules], builtIn: [...HARNESS_DENY_RULES] })),
+          dbBoundary("GetAgentDenyRules"),
+        ),
+      SetAgentDenyRules: ({ projectId, value }) =>
+        requireProject(projectId).pipe(
+          Effect.andThen(writeAgentDenyRules(projectId, value).pipe(Effect.provideContext(db))),
+          Effect.map((rules) => ({ rules: [...rules], builtIn: [...HARNESS_DENY_RULES] })),
+          dbBoundary("SetAgentDenyRules"),
         ),
       // AFT-612: which of the owner's plugins board runs load (the default account's install).
       GetBoardRunSetup: ({ projectId }) =>
