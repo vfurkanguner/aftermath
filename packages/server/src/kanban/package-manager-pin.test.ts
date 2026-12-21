@@ -12,6 +12,7 @@ import {
   managerCommand,
   mismatchReason,
   parsePinnedManager,
+  pinnedEnv,
   resolveManager,
   resolveProjectManager,
   SANDBOX_COREPACK_DIR,
@@ -20,6 +21,7 @@ import {
   shimPath,
 } from "./package-manager-pin.js";
 import { pinnedManagerView } from "./project-profile-store.js";
+import { PIN_CHANGED_REASON, pinnedPnpmInstall } from "./worktree-modules.js";
 
 /** AFT-576: the board installs with the project's own package manager (its pin, through corepack). */
 
@@ -69,7 +71,7 @@ describe("resolveManager", () => {
     expect(await resolveManager(null, corepackAt("/x/corepack"))).toEqual({ kind: "unpinned" });
     expect(await resolveManager(pin, corepackAt("/x/corepack"))).toEqual({ kind: "corepack", pin, corepack: "/x/corepack" });
     expect(await resolveManager(pin, noCorepack("10.18.2"))).toEqual({ kind: "on-path", pin });
-    expect(await resolveManager(pin, noCorepack("11.2.0"))).toEqual({ kind: "unavailable", pin, found: "11.2.0" });
+    expect(await resolveManager(pin, noCorepack("9.15.0"))).toEqual({ kind: "unavailable", pin, found: "9.15.0" });
   });
 
   test("a mismatch is named as such, and nothing runs", async () => {
@@ -92,6 +94,104 @@ describe("resolveManager", () => {
     expect(readFileSync(join(shimDir, "pnpm"), "utf8")).toBe('#!/bin/sh\nexec /x/corepack pnpm@10.18.2 "$@"\n');
     expect(statSync(join(shimDir, "pnpm")).mode & 0o111).toBe(0o111);
     expect(await shimPath({ kind: "unpinned" }, "/usr/bin")).toEqual({});
+  });
+});
+
+describe("AFT-598: no corepack dead end; the message names the project and card", () => {
+  const pin = { name: "pnpm", version: "10.18.2", source: "packageManager" } as const;
+
+  test("pnpm 10 or later on PATH runs a packageManager pin itself, without corepack", async () => {
+    // broworks: pnpm@10.18.2 pinned, pnpm 12.6.0 on the board, no corepack.
+    const res = await resolveManager(pin, noCorepack("12.6.0"));
+    expect(res).toEqual({ kind: "self-switch", pin, found: "12.6.0" });
+    expect(managerCommand(res, "pnpm", "install")).toBe("pnpm install");
+    expect(pinnedEnv(res)).toEqual({ npm_config_manage_package_manager_versions: "true" });
+    // A devEngines pin is not one pnpm switches to; a pnpm older than 10 does not switch.
+    expect((await resolveManager({ ...pin, source: "devEngines" }, noCorepack("12.6.0"))).kind).toBe("unavailable");
+    expect((await resolveManager(pin, noCorepack("9.15.0"))).kind).toBe("unavailable");
+  });
+
+  test("a pin that cannot run re-reads the login-shell PATH and probes again (corepack installed since)", async () => {
+    let installed = false;
+    let refreshes = 0;
+    const probe: ManagerProbe = {
+      corepack: async () => (installed ? "/home/me/.local/bin/corepack" : null),
+      version: async () => "9.15.0",
+      refresh: async () => {
+        refreshes += 1;
+        installed = true;
+        return true;
+      },
+    };
+    expect(await resolveManager(pin, probe)).toEqual({ kind: "corepack", pin, corepack: "/home/me/.local/bin/corepack" });
+    expect(refreshes).toBe(1);
+    // A PATH that did not change: one probe, the mismatch stands.
+    const unchanged: ManagerProbe = { ...noCorepack("9.15.0"), refresh: async () => false };
+    expect(await resolveManager(pin, unchanged)).toEqual({ kind: "unavailable", pin, found: "9.15.0" });
+  });
+
+  test("the mismatch names the project and card, and its fix never collides with a global pnpm", async () => {
+    const reason = await ensurePinnedManager({ kind: "unavailable", pin, found: "9.15.0" }, undefined, {
+      project: "broworks",
+      card: 'BRO-12 "Billing"',
+    });
+    expect(reason).toContain('in project broworks (card BRO-12 "Billing")');
+    expect(reason).toContain("the project wants pnpm@10.18.2, the board has pnpm 9.15.0");
+    expect(reason).toContain("`pnpm self-update`");
+    expect(reason).not.toContain("npm install -g corepack");
+    expect(mismatchReason(pin, null)).toContain("`npm install --global pnpm@latest`");
+    const yarn = mismatchReason({ name: "yarn", version: "4.5.0", source: "packageManager" }, "1.22.0", { project: "p" });
+    expect(yarn).toContain("`npm install --global --prefix ~/.local/corepack corepack`");
+    expect(yarn).not.toContain("npm install -g corepack");
+  });
+
+  test("the merge checks of a self-switching pin get pnpm's switch on, nothing copied", async () => {
+    const out = await sandboxedPinnedEnv({ kind: "self-switch", pin, found: "12.6.0" }, "/root", join(dir, "nowhere"), "/usr/bin", {
+      ensure: async () => null,
+      home: () => null,
+    });
+    expect(out).toEqual({ ok: true, env: { npm_config_manage_package_manager_versions: "true" } });
+  });
+});
+
+describe("AFT-598 (review): a card's tree never picks the pnpm a self-switching install runs", () => {
+  const pin = { name: "pnpm", version: "10.18.2", source: "packageManager" } as const;
+  const selfSwitch = () => Promise.resolve({ kind: "self-switch", pin, found: "12.6.0" } as const);
+  const trees = (cardPin: string) => {
+    n += 1;
+    const root = join(dir, `ss-main${n}`);
+    const cwd = join(dir, `ss-card${n}`);
+    write(join(root, "package.json"), '{"packageManager":"pnpm@10.18.2"}\n');
+    write(join(cwd, "package.json"), `{"packageManager":"${cardPin}"}\n`);
+    return { root, cwd };
+  };
+
+  test("a card that changes packageManager: refused, nothing run outside the sandbox", async () => {
+    const { root, cwd } = trees("pnpm@9.0.0");
+    const runs: string[] = [];
+    const out = await pinnedPnpmInstall({
+      root,
+      cwd,
+      unpinned: "pnpm with current install",
+      pinnedArgs: "install",
+      resolveManager: selfSwitch,
+      run: (_cwd, command) => Effect.sync(() => (runs.push(command), { kind: "passed" }) as CheckOutcome),
+    });
+    expect(out).toEqual({ kind: "failed", exitCode: null, tail: PIN_CHANGED_REASON, timedOut: false });
+    expect(runs).toEqual([]);
+  });
+
+  test("a mismatch in a card's install names the project and card it was given", async () => {
+    const { root, cwd } = trees("pnpm@10.18.2");
+    const out = await pinnedPnpmInstall({
+      root,
+      cwd,
+      unpinned: "pnpm with current install",
+      pinnedArgs: "install",
+      resolveManager: () => Promise.resolve({ kind: "unavailable", pin, found: "9.15.0" } as const),
+      where: { project: "broworks", card: 'BRO-12 "Billing"' },
+    });
+    expect(out.kind === "failed" ? out.tail : "").toContain('in project broworks (card BRO-12 "Billing")');
   });
 });
 
@@ -216,12 +316,12 @@ describe("the merge's dependency step follows the pin", () => {
         mergedPackages: ["package.json"],
         mergedSymlinks: [],
         rootPackages: ["package.json"],
-        resolveManager: (root) => resolveProjectManager(root, noCorepack("11.2.0")),
+        resolveManager: (root) => resolveProjectManager(root, noCorepack("9.15.0")),
         install: (_cwd, command, env) => Effect.sync(() => (runs.push({ command, env }), { kind: "passed" }) as CheckOutcome),
       }),
     );
     expect(out).toMatchObject({ kind: "failed", blame: "install" });
-    expect(out.kind === "failed" ? out.reason : "").toContain("the project wants pnpm@10.18.2, the board has pnpm 11.2.0");
+    expect(out.kind === "failed" ? out.reason : "").toContain("the project wants pnpm@10.18.2, the board has pnpm 9.15.0");
     expect(runs).toEqual([]);
   });
 });
@@ -237,7 +337,7 @@ describe("(d) the profile shows the manager and version the board runs", () => {
       source: "packageManager",
       runner: "corepack",
     });
-    expect(await pinnedManagerView(root, noCorepack("11.2.0"))).toMatchObject({ runner: "unavailable" });
+    expect(await pinnedManagerView(root, noCorepack("9.15.0"))).toMatchObject({ runner: "unavailable" });
     write(join(root, "package.json"), '{"name":"x"}\n');
     expect(await pinnedManagerView(root, corepackAt("/opt/corepack"))).toBeNull();
   });

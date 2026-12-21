@@ -190,6 +190,35 @@ export const resolveLoginPath = (signal: AbortSignal): Promise<ReadonlyArray<str
   });
 };
 
+/** `refreshLoginPath`'s floor between two fresh lookups. */
+const REFRESH_MIN_MS = 10_000;
+let refreshedAt: number | undefined;
+let refreshing: Promise<boolean> | undefined;
+
+/**
+ * AFT-598: a fresh login-shell lookup, even after one succeeded: a tool the owner installed since
+ * (corepack in `~/.local/bin`, a newer pnpm) is found on the next try, not only after a restart.
+ * True when the PATH changed. At most one per `REFRESH_MIN_MS`, shared by concurrent callers; a
+ * failed lookup keeps the PATH as it is. For a step that found a tool missing (a Retry re-probes).
+ */
+export const refreshLoginPath = (): Promise<boolean> => {
+  if (refreshing !== undefined) return refreshing;
+  if (refreshedAt !== undefined && Date.now() - refreshedAt < REFRESH_MIN_MS) return Promise.resolve(false);
+  refreshedAt = Date.now();
+  refreshing = lookup()
+    .then((dirs) => {
+      if (dirs === null) return false;
+      const before = childPath();
+      resolved = dirs;
+      process.env.PATH = childPath();
+      return process.env.PATH !== before;
+    })
+    .finally(() => {
+      refreshing = undefined;
+    });
+  return refreshing;
+};
+
 /** `loginPathReady`'s own bound: the shell's timeout plus a margin for the spawn. */
 const READY_DEADLINE_MS = SHELL_TIMEOUT_MS + 1_000;
 let ready: Promise<void> | undefined;

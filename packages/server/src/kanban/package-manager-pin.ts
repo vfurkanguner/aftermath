@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { access, chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { delimiter, dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { basename, delimiter, dirname, join } from "node:path";
 import type { ProjectPackageManager } from "@aftermath/contracts";
+import { refreshLoginPath } from "../login-path.js";
 
 /*
  * AFT-576: the board installs with the project's own package manager. An owner's repo said
@@ -20,6 +22,11 @@ import type { ProjectPackageManager } from "@aftermath/contracts";
  * - Fetching: the board's installs run outside the sandbox, so corepack fetches a version it does
  *   not have on first use (`ensurePinnedManager`); a step that runs offline gets
  *   `COREPACK_ENABLE_NETWORK=0` once that fetch is done (`pinnedEnv({ offline: true })`).
+ * - AFT-598: with no corepack, a pnpm 10 or later on PATH runs a `packageManager` pin itself
+ *   (pnpm's `manage-package-manager-versions` switches to the field's version): `self-switch`.
+ *   A pin that still cannot run re-reads the owner's login-shell PATH once (`refreshLoginPath`):
+ *   corepack installed since is found on Retry. The mismatch's words name the project and card
+ *   (`PinContext`) and a fix that does not collide with a global pnpm or yarn.
  * - Only the checkout's pin is read: a card's change of it is the owner's to merge (the merge's
  *   dependency step refuses it, `prepareDependencies`), so a card never picks the binary the
  *   harness runs.
@@ -100,9 +107,16 @@ const isExecutable = (path: string) =>
     () => false,
   );
 
-/** The corepack binary: on PATH, else beside the running node. Null when there is none. */
+/**
+ * AFT-598: where the mismatch's fix puts corepack (`npm install --global --prefix <it> corepack`):
+ * off PATH, so its pnpm and yarn shims never collide with a global pnpm or yarn.
+ */
+export const PRIVATE_COREPACK_PREFIX = join("~", ".local", "corepack");
+const privateCorepackBin = () => join(homedir(), ".local", "corepack", "bin");
+
+/** The corepack binary: on PATH, else beside the running node, else the private prefix. Null when there is none. */
 export const findCorepack = async (env: NodeJS.ProcessEnv = process.env): Promise<string | null> => {
-  const dirs = [...(env["PATH"] ?? "").split(delimiter).filter((d) => d !== ""), dirname(process.execPath)];
+  const dirs = [...(env["PATH"] ?? "").split(delimiter).filter((d) => d !== ""), dirname(process.execPath), privateCorepackBin()];
   for (const dir of dirs) {
     const candidate = join(dir, "corepack");
     if (await isExecutable(candidate)) return candidate;
@@ -136,6 +150,8 @@ export type ManagerResolution =
   | { readonly kind: "corepack"; readonly pin: PinnedManager; readonly corepack: string }
   /** No corepack, but the PATH's manager is exactly the pin. */
   | { readonly kind: "on-path"; readonly pin: PinnedManager }
+  /** AFT-598: no corepack, but the PATH's pnpm (`found`, 10 or later) switches itself to the pin. */
+  | { readonly kind: "self-switch"; readonly pin: PinnedManager; readonly found: string }
   /** No corepack, and the PATH's manager is another version (or none): nothing runs. */
   | { readonly kind: "unavailable"; readonly pin: PinnedManager; readonly found: string | null };
 
@@ -143,17 +159,41 @@ export type ManagerResolution =
 export interface ManagerProbe {
   readonly corepack: () => Promise<string | null>;
   readonly version: (name: CorepackManager) => Promise<string | null>;
+  /** Re-reads the owner's login-shell PATH; true when it changed (then the probe runs again). */
+  readonly refresh?: () => Promise<boolean>;
 }
 
-const defaultProbe = (cwd?: string): ManagerProbe => ({ corepack: () => findCorepack(), version: (name) => pathVersion(name, cwd) });
+const defaultProbe = (cwd?: string): ManagerProbe => ({
+  corepack: () => findCorepack(),
+  version: (name) => pathVersion(name, cwd),
+  refresh: refreshLoginPath,
+});
 
-/** How to run the checkout's pinned manager (above). */
-export const resolveManager = async (pin: PinnedManager | null, probe: ManagerProbe = defaultProbe()): Promise<ManagerResolution> => {
-  if (pin === null) return { kind: "unpinned" };
+/** The first pnpm that switches itself to a `packageManager` pin. */
+export const PNPM_SELF_SWITCH_MAJOR = 10;
+
+/** AFT-598: whether `found` (the PATH's version of the pinned manager) runs the pin itself. */
+export const selfSwitches = (pin: PinnedManager, found: string | null): found is string =>
+  pin.name === "pnpm" && pin.source === "packageManager" && found !== null && Number(found.split(".")[0]) >= PNPM_SELF_SWITCH_MAJOR;
+
+const probeOnce = async (pin: PinnedManager, probe: ManagerProbe): Promise<ManagerResolution> => {
   const corepack = await probe.corepack();
   if (corepack !== null) return { kind: "corepack", pin, corepack };
   const found = await probe.version(pin.name);
-  return found === pin.version ? { kind: "on-path", pin } : { kind: "unavailable", pin, found };
+  if (found === pin.version) return { kind: "on-path", pin };
+  if (selfSwitches(pin, found)) return { kind: "self-switch", pin, found };
+  return { kind: "unavailable", pin, found };
+};
+
+/**
+ * How to run the checkout's pinned manager (above). One that cannot run re-reads the login-shell
+ * PATH and probes again when it changed (a corepack or pnpm installed since).
+ */
+export const resolveManager = async (pin: PinnedManager | null, probe: ManagerProbe = defaultProbe()): Promise<ManagerResolution> => {
+  if (pin === null) return { kind: "unpinned" };
+  const first = await probeOnce(pin, probe);
+  if (first.kind !== "unavailable" || probe.refresh === undefined) return first;
+  return (await probe.refresh().catch(() => false)) ? probeOnce(pin, probe) : first;
 };
 
 /** The pin and how it runs, for the checkout at `root`. */
@@ -169,29 +209,83 @@ const shellQuote = (s: string) => (/^[\w./@:+-]+$/.test(s) ? s : `'${s.replace(/
 export const managerCommand = (res: ManagerResolution, name: string, args: string): string =>
   res.kind === "corepack" ? `${shellQuote(res.corepack)} ${pinSpec(res.pin)} ${args}` : `${name} ${args}`;
 
-/** The env a run of the resolved manager gets (corepack's; offline once fetched). */
+/** AFT-598: the env that makes pnpm switch itself (on even where the owner's config turned it off). */
+export const SELF_SWITCH_ENV: Readonly<Record<string, string>> = { npm_config_manage_package_manager_versions: "true" };
+
+/** The env a run of the resolved manager gets (corepack's, offline once fetched; pnpm switching itself). */
 export const pinnedEnv = (res: ManagerResolution, p: { readonly offline?: boolean } = {}): Record<string, string> =>
-  res.kind === "corepack" ? corepackEnv(p) : {};
+  res.kind === "corepack" ? corepackEnv(p) : res.kind === "self-switch" ? { ...SELF_SWITCH_ENV } : {};
 
 /** The manager the board runs for a project whose profile names `profilePm`. */
 export const effectiveManager = (res: ManagerResolution, profilePm: ProjectPackageManager): ProjectPackageManager =>
   res.kind === "unpinned" ? profilePm : res.pin.name;
 
-/** The words of a mismatch: what the project wants, what the board has. */
-export const mismatchReason = (pin: PinnedManager, found: string | null): string =>
-  `Package manager mismatch: the project wants ${pinSpec(pin)}, ` +
+/**
+ * AFT-598: which project and card a message is about. Such a message can reach a chat of another
+ * project (a notification, the owner's chat): it names them. `project`: its name (its folder's).
+ */
+export interface PinContext {
+  readonly project?: string;
+  /** `AFT-12 "Title"`, or the key alone. */
+  readonly card?: string;
+}
+
+/** A project's name for `PinContext`: its checkout's folder name. */
+export const projectName = (root: string): string => basename(root);
+
+/** ` in project broworks (card BRO-12 "Title")`, or "" with nothing known. */
+const whereWords = (ctx: PinContext | undefined): string => {
+  const project = ctx?.project === undefined || ctx.project === "" ? null : `project ${ctx.project}`;
+  const card = ctx?.card === undefined || ctx.card === "" ? null : `card ${ctx.card}`;
+  if (project === null && card === null) return "";
+  return project === null ? ` for ${card}` : card === null ? ` in ${project}` : ` in ${project} (${card})`;
+};
+
+/**
+ * AFT-598: the fix a mismatch suggests, one that never collides with what is installed. A global
+ * `npm install -g corepack` fails (or overwrites) where pnpm or yarn is installed globally: its
+ * own pnpm and yarn shims collide. pnpm: 10 or later runs the pin itself; else corepack under a
+ * private prefix, off PATH (`PRIVATE_COREPACK_PREFIX`, which the board looks in).
+ */
+const privateCorepackFix = (pin: PinnedManager) =>
+  `install corepack where it touches no global ${pin.name}: \`npm install --global --prefix ${PRIVATE_COREPACK_PREFIX} corepack\``;
+
+export const mismatchFix = (pin: PinnedManager, found: string | null): string => {
+  const corepack = privateCorepackFix(pin);
+  if (pin.name === "pnpm" && pin.source === "packageManager") {
+    return found === null
+      ? `install pnpm ${PNPM_SELF_SWITCH_MAJOR} or later (\`npm install --global pnpm@latest\`): it runs the project's version itself`
+      : `update pnpm to ${PNPM_SELF_SWITCH_MAJOR} or later (\`pnpm self-update\`): it runs the project's version itself; or ${corepack}`;
+  }
+  if (pin.name === "npm") return `install it (\`npm install --global ${pinSpec(pin)}\`), or ${corepack}`;
+  return corepack;
+};
+
+/** The words of a mismatch: where, what the project wants, what the board has, and the fix. */
+export const mismatchReason = (pin: PinnedManager, found: string | null, ctx?: PinContext): string =>
+  `Package manager mismatch${whereWords(ctx)}: the project wants ${pinSpec(pin)}, ` +
   (found === null ? `the board has no ${pin.name}` : `the board has ${pin.name} ${found}`) +
-  ` and no corepack to run ${pinSpec(pin)} (install corepack: \`npm install -g corepack\`), then Retry`;
+  ` and no corepack to run ${pinSpec(pin)}. To fix it, ${mismatchFix(pin, found)}; then Retry`;
 
 /**
  * Before a step that may run offline: corepack fetches the pinned version once, outside the
- * sandbox (`<corepack> pnpm@x --version`). Null when it is there; else the failure's words.
+ * sandbox (`<corepack> pnpm@x --version`); a self-switching pnpm likewise (`pnpm --version` in the
+ * checkout, which must answer the pin). Null when it is there; else the failure's words.
  */
-export const ensurePinnedManager = async (res: ManagerResolution, cwd?: string): Promise<string | null> => {
-  if (res.kind === "unavailable") return mismatchReason(res.pin, res.found);
+export const ensurePinnedManager = async (res: ManagerResolution, cwd?: string, ctx?: PinContext): Promise<string | null> => {
+  if (res.kind === "unavailable") return mismatchReason(res.pin, res.found, ctx);
+  if (res.kind === "self-switch") {
+    const r = await run(res.pin.name, ["--version"], { ...SELF_SWITCH_ENV, COREPACK_ENABLE_STRICT: "0" }, cwd);
+    const v = r.out.split("\n").pop()?.trim() ?? "";
+    if (r.ok && v === res.pin.version) return null;
+    return (
+      `pnpm ${res.found} could not switch to ${pinSpec(res.pin)}${whereWords(ctx)}:\n\n${r.out.split("\n").slice(-10).join("\n")}\n\n` +
+      `pnpm fetches that version from its registry on first use: check the network, or ${privateCorepackFix(res.pin)}; then Retry`
+    );
+  }
   if (res.kind !== "corepack") return null;
   const r = await run(res.corepack, [pinSpec(res.pin), "--version"], corepackEnv(), cwd);
-  return r.ok ? null : `corepack could not fetch ${pinSpec(res.pin)}:\n\n${r.out.split("\n").slice(-10).join("\n")}`;
+  return r.ok ? null : `corepack could not fetch ${pinSpec(res.pin)}${whereWords(ctx)}:\n\n${r.out.split("\n").slice(-10).join("\n")}`;
 };
 
 /**
@@ -220,7 +314,7 @@ const cloneTree = (from: string, to: string) =>
 
 /** TEST seam for `sandboxedPinnedEnv`. */
 export interface SandboxedPinDeps {
-  readonly ensure: (res: ManagerResolution, root: string) => Promise<string | null>;
+  readonly ensure: (res: ManagerResolution, root: string, ctx?: PinContext) => Promise<string | null>;
   readonly home: () => string | null;
 }
 
@@ -237,10 +331,13 @@ export const sandboxedPinnedEnv = async (
   root: string,
   tree: string,
   basePath: string = process.env["PATH"] ?? "",
-  deps: SandboxedPinDeps = { ensure: (r, at) => ensurePinnedManager(r, at), home: () => corepackHome },
+  deps: SandboxedPinDeps = { ensure: (r, at, c) => ensurePinnedManager(r, at, c), home: () => corepackHome },
+  ctx?: PinContext,
 ): Promise<{ readonly ok: true; readonly env: Record<string, string> } | { readonly ok: false; readonly reason: string }> => {
-  const notReady = await deps.ensure(res, root);
+  const notReady = await deps.ensure(res, root, ctx);
   if (notReady !== null) return { ok: false, reason: notReady };
+  // AFT-598: pnpm switches itself to the version just fetched (its own store, outside the tree).
+  if (res.kind === "self-switch") return { ok: true, env: { ...SELF_SWITCH_ENV } };
   if (res.kind !== "corepack") return { ok: true, env: {} };
   const source = deps.home();
   if (source === null) return { ok: true, env: corepackEnv() };
@@ -274,6 +371,7 @@ export const sandboxedPinnedEnv = async (
 export const ranDescription = async (res: ManagerResolution, name: string, cwd?: string): Promise<string> => {
   if (res.kind === "corepack") return `${pinSpec(res.pin)} (through corepack)`;
   if (res.kind === "on-path") return `${pinSpec(res.pin)} (from PATH)`;
+  if (res.kind === "self-switch") return `${pinSpec(res.pin)} (pnpm ${res.found} from PATH, switching itself)`;
   if (res.kind === "unavailable") return `nothing (${res.found === null ? `no ${name}` : `${name} ${res.found}`} on PATH)`;
   const v = await pathVersion(name, cwd);
   return v === null ? `${name} (from PATH, version unknown)` : `${name} ${v} (from PATH)`;
