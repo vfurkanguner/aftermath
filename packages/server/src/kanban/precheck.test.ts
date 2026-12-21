@@ -17,6 +17,8 @@ import {
   PRECHECK_STOPPED,
   PRECHECK_TURN_MARGIN_MS,
   precheckActivityLine,
+  precheckRunLabelOf,
+  precheckWaitingLine,
   precheckCapCopy,
   precheckCapOf,
   precheckDeadlineMs,
@@ -227,6 +229,23 @@ describe("precheckResultOf", () => {
     expect(precheckActivityLine("Claude", precheckResultOf({ kind: "passed", report: report({ passed: 1 }) }, 1))).toBe(
       "Ran its affected e2e tests before review (asked by Claude): Passed: 1 test (affected tests).",
     );
+  });
+
+  test("AFT-595: every run says what it was (control without the fix, the card's run, a rerun)", () => {
+    const passed = precheckResultOf({ kind: "passed", report: report({ passed: 1 }) }, 1);
+    expect(precheckActivityLine("Claude", passed, "without-fix")).toBe(
+      "Control run without the fix: ran its affected e2e tests before review (asked by Claude): Passed: 1 test (affected tests).",
+    );
+    expect(precheckActivityLine("Claude", passed, "with-fix")).toMatch(/^Card's run: ran /);
+    expect(precheckActivityLine("Claude", passed, "rerun")).toMatch(/^Rerun: ran /);
+    expect(precheckActivityLine("Claude", passed, "unsaid")).toMatch(/^Run not labelled \(with or without the fix not said\): ran /);
+    expect(precheckWaitingLine("Claude", "why", 60_000, "without-fix")).toMatch(/^Control run without the fix: board_run_e2e /);
+    // The agent's word wins; unsaid: first the card's run, then reruns; a bug card's says it is unlabelled.
+    expect(precheckRunLabelOf("without-fix", { used: 0, bug: true })).toBe("without-fix");
+    expect(precheckRunLabelOf(" Rerun ", { used: 0, bug: false })).toBe("rerun");
+    expect(precheckRunLabelOf(undefined, { used: 0, bug: false })).toBe("with-fix");
+    expect(precheckRunLabelOf(undefined, { used: 1, bug: false })).toBe("rerun");
+    expect(precheckRunLabelOf("nonsense", { used: 0, bug: true })).toBe("unsaid");
   });
 });
 

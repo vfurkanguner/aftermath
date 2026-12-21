@@ -156,6 +156,13 @@ describe("run prompts", () => {
     expect(runTypeSection({ type: "feature", kind: null, bugProof: null })).toBeNull();
     expect(runTypeSection({ type: null, kind: "follow-up-batch", bugProof: null })).toBeNull();
   });
+
+  test("AFT-595: an untyped card's first run already says what a bug's done needs (the regression record)", () => {
+    const ask = runTypeSection({ type: null, kind: null, bugProof: null })!;
+    expect(ask).toContain("If it is a bug");
+    expect(ask).toContain("board_record_bug_test");
+    expect(ask).toContain("fails without your fix");
+  });
 });
 
 describe("urgent stalls", () => {

@@ -159,9 +159,33 @@ export const precheckSlotWhy = (p: {
   return parts.join("; ");
 };
 
+/**
+ * AFT-595: what a pre-review run was, said on every line it writes and in its answer. On Rovenue a
+ * bug card's run with its fix undone (meant to fail) read as the card's final result. The agent
+ * says it (`run`): a control run without the fix, the card's run (its change as it is), or a
+ * rerun. Unsaid: the round's first run is the card's run and a later one a rerun; on a bug card,
+ * where a control run is expected, an unsaid run is labelled as not saying whether the fix was in.
+ */
+export const PRECHECK_RUN_LABELS = ["without-fix", "with-fix", "rerun"] as const;
+export type PrecheckRunLabel = (typeof PRECHECK_RUN_LABELS)[number] | "unsaid";
+export const PRECHECK_RUN_LABEL_COPY: Readonly<Record<PrecheckRunLabel, string>> = {
+  "without-fix": "Control run without the fix",
+  "with-fix": "Card's run",
+  rerun: "Rerun",
+  unsaid: "Run not labelled (with or without the fix not said)",
+};
+
+/** The run's label from the tool's `run` input: `used` the round's runs already counted, `bug` a bug card. */
+export const precheckRunLabelOf = (input: unknown, p: { readonly used: number; readonly bug: boolean }): PrecheckRunLabel => {
+  const said = typeof input === "string" ? input.trim().toLowerCase() : "";
+  if ((PRECHECK_RUN_LABELS as readonly string[]).includes(said)) return said as PrecheckRunLabel;
+  if (p.bug) return "unsaid";
+  return p.used > 0 ? "rerun" : "with-fix";
+};
+
 /** The card's activity line when its `board_run_e2e` has to wait for a test slot. */
-export const precheckWaitingLine = (agentLabel: string, why: string, waitMs: number): string =>
-  `board_run_e2e (asked by ${agentLabel}) waits for a test slot, at most ${minutesOf(waitMs)} min: ${why}`;
+export const precheckWaitingLine = (agentLabel: string, why: string, waitMs: number, label?: PrecheckRunLabel): string =>
+  `${label === undefined ? "" : `${PRECHECK_RUN_LABEL_COPY[label]}: `}board_run_e2e (asked by ${agentLabel}) waits for a test slot, at most ${minutesOf(waitMs)} min: ${why}`;
 
 export const precheckNoSlotCopy = (waitMs: number, why: string): string =>
   `No test slot came free within ${minutesOf(waitMs)} min, so the e2e run did not start (${why}). It does not count against this round's runs. Ask again later, or hand the card in: the Test stage runs them after review.`;
@@ -227,6 +251,8 @@ export const PRECHECK_FAILURES_SHOWN = 20;
 
 /** What the agent reads back: pass or fail, the failing tests with their messages, and where the report is. */
 export interface PrecheckResult {
+  /** AFT-595: what this run was (`PRECHECK_RUN_LABEL_COPY`), first so it is read first. */
+  readonly run?: string;
   readonly result: "passed" | "failed" | "incomplete" | "error" | "stopped" | "timed-out" | "no-slot";
   readonly summary: string;
   /** `no-slot`: who held the test slots (`precheckSlotWhy`). */
@@ -310,5 +336,5 @@ export const precheckNoSlotResult = (waitMs: number, why: string, runsLeft: numb
 });
 
 /** The card's activity line for a pre-review run's end. */
-export const precheckActivityLine = (agentLabel: string, result: PrecheckResult): string =>
-  `Ran its affected e2e tests before review (asked by ${agentLabel}): ${result.summary}`;
+export const precheckActivityLine = (agentLabel: string, result: PrecheckResult, label?: PrecheckRunLabel): string =>
+  `${label === undefined ? "Ran" : `${PRECHECK_RUN_LABEL_COPY[label]}: ran`} its affected e2e tests before review (asked by ${agentLabel}): ${result.summary}`;
