@@ -509,8 +509,14 @@ import { goalContextSection } from "./goal-plan.js";
 import { slugify } from "./slug.js";
 import { type HarnessFailure, harnessFailureWrite } from "./harness-write.js";
 import {
+  DEPS_BUSY,
+  DEPS_NO_WORKTREE,
+  DEPS_NOT_A_CARD_RUN,
+  DEPS_REVIEW_RUN,
   markMissingDeps,
   missingDependencyFailure,
+  type ModulesSpec,
+  type ModulesSync,
   modulesHarnessFailure,
   suiteHarnessFailure,
   syncWorktreeModules,
@@ -1518,6 +1524,25 @@ export interface KanbanEngineShape {
    * resolves with its release, or null when none came free within `maxMs`.
    */
   readonly holdRunnerSlot: (p: { readonly runId: string; readonly maxMs: number; readonly signal?: AbortSignal }) => Promise<(() => void) | null>;
+  /**
+   * AFT-600 (`board_install_dependencies`): the card run whose turn `threadId`/`turnId` is running
+   * (implement, fix or test; never a review) has its worktree's `node_modules` synced now, as
+   * before every run (`syncWorktreeModules`), its lockfile updated to its package.json: a card that
+   * added a dependency gets its own install mid-run; one that did not keeps main's mirror.
+   * `installDependenciesFor`: the same for a card run the caller knows (the engine tests' entry).
+   */
+  readonly installDependencies: (p: {
+    readonly threadId: string;
+    readonly turnId: string;
+  }) => Effect.Effect<{ readonly refused: string } | { readonly sync: ModulesSync }>;
+  readonly installDependenciesFor: (p: {
+    readonly runId: string;
+    readonly cardId: string;
+    readonly projectId: string;
+    readonly kind: CardRunKind;
+    /** TEST seam: the card's own install (`ModulesSpec.install`). */
+    readonly install?: ModulesSpec["install"];
+  }) => Effect.Effect<{ readonly refused: string } | { readonly sync: ModulesSync }>;
   readonly runMainSuite: (p: {
     readonly projectId: string;
     readonly id: string;
@@ -2462,6 +2487,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const mainSuites = new Map<string, MainSuiteHolder>();
     /** 2026-12-11: each card's pre-review e2e run (`runPrecheck`), by card: the card run that asked, and its suite's fiber once forked. */
     const prechecks = new Map<string, { readonly runId: string; fiber?: Fiber.Fiber<SuiteOutcome> }>();
+    /**
+     * AFT-600: the cards whose `board_install_dependencies` install is running, by card: settles
+     * when that install ends (not when its tool call does). One at a time per card, and a run's
+     * own sync waits for it, so two installs never write the same node_modules.
+     */
+    const depsInstalls = new Map<string, Promise<void>>();
     const mainWaiting: MainSuiteHolder[] = [];
     /** A slot holder's view from its own fields (`holderViewOf`): a card's Test run or a suite outside the Test stage. */
     const slotHolderView = (h: SuiteHolder): SlotHolderView =>
@@ -5291,6 +5322,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // Main's checkout is read under the git lock: main's post-merge install
           // (`afterMergeInstall`) takes it, so a mirror is never read from a half-installed
           // checkout. A card's own install runs after the lock is released (it reads nothing of main's).
+          // AFT-600 review: a `board_install_dependencies` install of an earlier turn still running
+          // (its turn stopped mid-install) ends first: never two pnpm runs in one node_modules.
+          const pendingDeps = depsInstalls.get(run.cardId);
+          if (pendingDeps !== undefined) {
+            yield* logRun(run.id, "modules:waiting-for-deps-tool");
+            yield* Effect.promise(() => pendingDeps);
+            if (!stillStarting(run)) return;
+          }
           const modules = yield* syncWorktreeModules({
             root: project.value.path,
             worktree: worktree.path,
@@ -8354,6 +8393,47 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         );
       });
 
+    const installDependenciesFor: KanbanEngineShape["installDependenciesFor"] = (p) =>
+      Effect.gen(function* () {
+        if (p.kind === "review") return { refused: DEPS_REVIEW_RUN };
+        // Every card run that works on the card's code (first, continue, resume, reply, fix, test
+        // and setup); a review only reads it.
+        if (depsInstalls.has(p.cardId)) return { refused: DEPS_BUSY };
+        const project = Option.getOrNull(yield* Projects.get(p.projectId).pipe(withDb));
+        const w = Option.getOrNull(yield* Worktrees.byCard(p.cardId).pipe(withDb));
+        if (project === null || w === null) return { refused: DEPS_NO_WORKTREE };
+        if (depsInstalls.has(p.cardId)) return { refused: DEPS_BUSY };
+        // The sync runs on its own, outside this tool call's fiber: a turn stopped mid-install
+        // leaves pnpm running, and the card stays held (the next run's sync waits) until it ends.
+        const running = Effect.runPromise(
+          syncWorktreeModules({
+            root: project.path,
+            worktree: w.path,
+            baseSha: w.baseSha,
+            mainLock: (read) => Effect.runPromise(withGit(p.projectId, Effect.promise(read))),
+            updateLockfile: true,
+            ...(p.install === undefined ? {} : { install: p.install }),
+          }),
+        );
+        // Released in the install's own reaction, registered before this call waits on it: the
+        // card is free again before the call answers.
+        const release = (): void => {
+          if (depsInstalls.get(p.cardId) === held) depsInstalls.delete(p.cardId);
+        };
+        const held: Promise<void> = running.then(release, release);
+        depsInstalls.set(p.cardId, held);
+        const sync = yield* Effect.promise(() => running);
+        yield* logRun(p.runId, `deps-tool:${sync.kind}`);
+        return { sync };
+      });
+
+    const installDependencies: KanbanEngineShape["installDependencies"] = (p) =>
+      Effect.suspend(() => {
+        const live = runOfTurn(p.threadId, p.turnId);
+        if (live === null) return Effect.succeed({ refused: DEPS_NOT_A_CARD_RUN });
+        return installDependenciesFor({ runId: live.id, cardId: live.cardId, projectId: live.projectId, kind: live.kind });
+      });
+
     /**
      * `runPrecheck` once its card run is known: the round's cap, one at a time per card, the
      * project's settings, the worktree and the diff gates, then the suite on the shared slots.
@@ -10125,6 +10205,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       holdRunnerSlot,
       runPrecheck,
       runPrecheckFor,
+      installDependencies,
+      installDependenciesFor,
       stopForOwner,
       resumeNow,
       resumeForOwner,

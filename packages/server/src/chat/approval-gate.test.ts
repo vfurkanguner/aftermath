@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEVICE_INSTALL_TOOL, DEVICE_SANDBOXED_BUILD_COPY, PLAN_TOOL, type PermissionMode, PRECHECK_TOOL, PROGRESS_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
+import { DEPS_TOOL, DEVICE_INSTALL_TOOL, DEVICE_SANDBOXED_BUILD_COPY, PLAN_TOOL, type PermissionMode, PRECHECK_TOOL, PROGRESS_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
 import { afterAll, beforeAll, describe, expect, test } from "vite-plus/test";
 import { planAutoApprovedLine } from "../db/card-activity.js";
 import { physicalPath } from "../fs/physical-path.js";
@@ -659,6 +659,13 @@ describe("decide: no asks in card turns (C1 §6)", () => {
     for (const mode of ["auto", "ask", "plan"] as const) {
       expect(decide(input(PRECHECK_TOOL, {}, { cardTurn: true, mode })), mode).toEqual({ kind: "allow" });
       expect(decide(input(PRECHECK_TOOL, {}, { cardTurn: true, mode, forceAsk: true })).kind, mode).not.toBe("allow");
+    }
+  });
+
+  test("AFT-600: an owner's card turn installs its dependencies without asking; a non-owner's card never does", () => {
+    for (const mode of ["auto", "ask", "plan"] as const) {
+      expect(decide(input(DEPS_TOOL, {}, { cardTurn: true, mode })), mode).toEqual({ kind: "allow" });
+      expect(decide(input(DEPS_TOOL, {}, { cardTurn: true, mode, forceAsk: true })).kind, mode).not.toBe("allow");
     }
   });
 
