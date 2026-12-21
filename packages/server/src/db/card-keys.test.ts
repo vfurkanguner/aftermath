@@ -222,7 +222,7 @@ test("the backfill stays linear on a large project, and a re-run numbers straggl
   expect([out.late.number, out.first.number, out.next.number]).toEqual([N + 1, 1, N + 2]);
   // Boot with the whole migration list (0081 on 20k cards): seconds, not the quadratic minutes.
   expect(out.tookMs).toBeLessThan(10_000);
-});
+}, 30_000);
 
 test("board_propose_plan: card keys in a plan's cardId and dependsOn become uuids; the plan's own handles stay", async () => {
   const out = await boot(
