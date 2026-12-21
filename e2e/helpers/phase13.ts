@@ -394,6 +394,8 @@ export type E2eProbe = {
   argv: string[];
   E2E_TELEMETRY_DISABLED: string | null;
   DO_NOT_TRACK: string | null;
+  /** AFT-599: the board's per-run id the process got (absent from older probes). */
+  AFTERMATH_RUN_ID?: string | null;
   /** K-R13 hardening: the env names (never values) the process got. */
   envKeys?: string[];
 };

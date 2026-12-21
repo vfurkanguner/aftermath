@@ -1364,6 +1364,8 @@ const CREATE_ERROR_COPY: Readonly<Record<string, string>> = {
 export interface CreateOptions {
   readonly kind?: "goal";
   readonly parentId?: string;
+  /** AFT-599: the new card's brief (a "Set up e2e" card made from a Test card's drawer). */
+  readonly description?: string;
 }
 
 /**
@@ -1385,6 +1387,7 @@ export const createCard = async (
       ...(accountId === undefined ? {} : { accountId }),
       ...(opts.kind === undefined ? {} : { kind: opts.kind }),
       ...(opts.parentId === undefined ? {} : { parentId: opts.parentId }),
+      ...(opts.description === undefined ? {} : { description: opts.description }),
     }),
   );
   if (!r.ok) {

@@ -23,6 +23,8 @@ if (probeDir !== undefined && probeDir !== "") {
       argv: process.argv.slice(2),
       E2E_TELEMETRY_DISABLED: process.env.E2E_TELEMETRY_DISABLED ?? null,
       DO_NOT_TRACK: process.env.DO_NOT_TRACK ?? null,
+      // AFT-599: the board's per-run id (its own, never a secret of the server's).
+      AFTERMATH_RUN_ID: process.env.AFTERMATH_RUN_ID ?? null,
       // K-R13 hardening: the names (never the values) of the env this process got.
       envKeys: Object.keys(process.env).sort(),
     }),

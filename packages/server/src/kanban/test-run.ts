@@ -1,9 +1,11 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { copyFile, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  AFTERMATH_RUN_ID_ENV,
   E2E_QUARANTINE_AUTO_ENV,
   E2E_TELEMETRY_ENV,
   NonNegativeInt,
@@ -473,6 +475,12 @@ export interface SuiteMainCheck {
 // nightly's (kanban/main-baseline.ts).
 // `flakyAll`: every flaky test of the run (`reportFlakyAll`; the report keeps at most
 // `TEST_FAILURES_KEPT_MAX`): the flaky ledger's input. Absent: the report's list.
+
+/**
+ * AFT-599: a fresh id for one suite or check run (`AFTERMATH_RUN_ID_ENV`): `r` and 16 hex digits,
+ * so a project can name a per-run database, schema or key prefix with it as it is.
+ */
+export const newRunId = (): string => `r${randomBytes(8).toString("hex")}`;
 
 /** The env of every child: the server's (its login PATH merged), no `AFTERMATH_*`, telemetry off. */
 export const childEnv = (extra: Readonly<Record<string, string>> = {}): Record<string, string> => {
@@ -1628,6 +1636,9 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       // AFT-610: the project's vars and secrets, sandboxed or not; every board key below wins.
       ...spec.projectEnv,
       ...shareEnv,
+      // AFT-599: this run's own id (the app and the suite share it), sandboxed or not: concurrent
+      // runs of one project (a pre-review run, Test, the merge check) keep their state apart.
+      [AFTERMATH_RUN_ID_ENV]: newRunId(),
       ...(spec.app === null ? {} : { APP_URL: spec.app.url }),
       ...(asked === null ? {} : { [E2E_TEST_INSTRUCTIONS_ENV]: JSON.stringify(asked) }),
       // The board's quarantine list (data, like the instructions): a sandboxed suite gets it too.

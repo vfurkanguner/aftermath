@@ -50,6 +50,7 @@ import {
   BOARD_SUITE_UNSANDBOXED_KEY_PREFIX,
   BOARD_REQUIRE_E2E_KEY_PREFIX,
   BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX,
+  BOARD_UNIT_TESTS_STAND_IN_KEY_PREFIX,
   BOARD_TEST_TURN_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
   BOARD_QUARANTINE_RELEASE_KEY_PREFIX,
@@ -86,6 +87,7 @@ import {
   defaultSuiteCommand,
   detectConfig,
   discoverE2eScripts,
+  suiteScriptOf,
   projectKey,
   readTestSettings,
   safeProjectFolder,
@@ -407,6 +409,7 @@ export interface BoardServiceShape {
     readonly suiteUnsandboxed?: boolean;
     readonly requireE2e?: boolean;
     readonly e2eScriptAsked?: boolean;
+    readonly unitTestsStandIn?: boolean;
     readonly testTurn?: TestTurnMode;
     readonly worktreeSetup?: string;
     readonly worktreeFiles?: string;
@@ -1841,11 +1844,16 @@ export const boardServiceLayer = (
         const nightlyOn = yield* ScheduledStore.hasEnabledActionTask(projectId, "main-e2e").pipe(withDb);
         // AFT-563: the package.json e2e scripts (root and workspaces), offered as the project's e2e.
         const scripts = root === "" ? [] : yield* Effect.promise(() => discoverE2eScripts(root).catch(() => []));
+        const detected = yield* detectConfig(dir);
+        // AFT-599: with no E2E command and no config file, Test runs the project's e2e script:
+        // shown as the command used while the E2E command is empty.
+        const suiteScript = detected === null ? suiteScriptOf(values, scripts) : null;
         return {
           ...values,
           mainBatchOn: values.suiteUnsandboxed && nightlyOn,
-          detected: yield* detectConfig(dir),
-          defaultCommand: yield* defaultSuiteCommand(dir),
+          detected,
+          defaultCommand: suiteScript !== null ? suiteScript.command : yield* defaultSuiteCommand(dir),
+          ...(suiteScript === null ? {} : { suiteScript }),
           scripts,
           suggestedWorktreeSetup: yield* suggestedWorktreeSetup(root),
           suggestedWorktreeFiles: yield* suggestedWorktreeFiles(root),
@@ -1915,6 +1923,10 @@ export const boardServiceLayer = (
           yield* Settings.set(projectKey(BOARD_MAIN_BATCH_HOURS_KEY_PREFIX, p.projectId), String(batchHours)).pipe(withDb);
         if (p.requireE2e !== undefined)
           yield* Settings.set(projectKey(BOARD_REQUIRE_E2E_KEY_PREFIX, p.projectId), suiteUnsandboxedValue(p.requireE2e)).pipe(withDb);
+        if (p.unitTestsStandIn !== undefined)
+          yield* Settings.set(projectKey(BOARD_UNIT_TESTS_STAND_IN_KEY_PREFIX, p.projectId), suiteUnsandboxedValue(p.unitTestsStandIn)).pipe(
+            withDb,
+          );
         if (p.e2eScriptAsked !== undefined)
           yield* Settings.set(projectKey(BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX, p.projectId), suiteUnsandboxedValue(p.e2eScriptAsked)).pipe(
             withDb,

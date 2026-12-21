@@ -999,6 +999,8 @@ const SUITE_ENV_ALLOWED = new Set([
   "WATCHMAN_SOCK",
   // AFT-591: where Playwright's JSON and JUnit reporters write (the run's output folder); no secret.
   "PLAYWRIGHT_JSON_OUTPUT_FILE", "PLAYWRIGHT_JUNIT_OUTPUT_FILE",
+  // AFT-599: the board's own id for this run (never the server's env), for per-run test state.
+  "AFTERMATH_RUN_ID",
   // Set by the processes themselves, never taken from the server: /bin/sh's own, the package
   // manager's `.bin` shim (NODE_PATH), and macOS's CoreFoundation text encoding.
   "PWD", "SHLVL", "_", "OLDPWD", "NODE_PATH", "__CF_USER_TEXT_ENCODING",
@@ -1022,8 +1024,16 @@ test("test-run-sandbox-minimal-env", async () => {
     expect(p.envKeys).not.toContain("GH_TOKEN");
     expect(p.envKeys).toContain("FIXTURE_PROBE_DIR");
     expect(p.E2E_TELEMETRY_DISABLED).toBe("1");
+    // AFT-599: the sandboxed suite (and its browser check) get the run's own id.
+    expect(p.envKeys).toContain("AFTERMATH_RUN_ID");
+    expect(p.AFTERMATH_RUN_ID, `run id of ${p.argv[0]}`).toMatch(/^r[0-9a-f]{16}$/);
   }
-  evidence("test-run-sandbox-minimal-env", { roots: roots.map((p) => ({ argv0: p.argv[0], keys: p.envKeys })) });
+  // One test run: the suite and its browser check share one id.
+  expect(new Set(roots.map((p) => p.AFTERMATH_RUN_ID)).size).toBe(1);
+  evidence("test-run-sandbox-minimal-env", {
+    roots: roots.map((p) => ({ argv0: p.argv[0], keys: p.envKeys })),
+    runId: roots[0]?.AFTERMATH_RUN_ID ?? null,
+  });
 });
 
 test("test-run-telemetry-off", async () => {
