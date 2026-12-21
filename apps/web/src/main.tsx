@@ -11,7 +11,6 @@ import { dismissLaunchScreen, installLaunchDiagnostics } from "./launch/launch-s
 import { BOOTED_FLAG } from "./launch/launch-markup";
 import "dockview-react/dist/styles/dockview.css";
 import "./dock/dock.css";
-import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 
 /** The app never got ready: the launch screen goes (an effect, not a side effect of render), the error panel shows. */

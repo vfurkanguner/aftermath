@@ -1,29 +1,18 @@
 import type { OnboardingPrefs, OnboardingStep } from "@aftermath/contracts";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
 import { useAppSettings } from "@/data/accounts";
-import { useProjectsPresence } from "@/data/store";
-import { isRemoteWindow } from "@/remote/remote-config";
 import { useSignIn } from "@/settings/sign-in-section";
-import { advance, dismiss, onboardingView, restart, sameProgress, shownStep, visibleSteps } from "./onboarding-model";
-import { forgetWritten, pauseOnboarding, resumeOnboarding, saveOnboarding, setOffering, showSummary, useOnboardingLocal } from "./onboarding-store";
+import { advance, dismiss, restart, shownStep, visibleSteps } from "./onboarding-model";
+import { pauseOnboarding, resumeOnboarding, saveOnboarding, setOffering, showSummary } from "./onboarding-store";
 import { OnboardingFrame, StepNav, useSignInOptions } from "./onboarding-frame";
 import { MachinesStep, ProjectStep } from "./onboarding-machines-projects";
 import { DoneDialog, PhoneStep, PrefsStep } from "./onboarding-finish";
 import { AgentsStep, SignInStep, STEP_COPY, WelcomeStep, WorkspaceStep } from "./onboarding-steps";
 import { StepBars } from "./onboarding-ui";
-
-/*
- * Desktop onboarding (spec 2026-12-11, "Desktop"; UI v2 order): on first launch, Welcome → Sign in
- * (optional; only with an auth Worker) → workspace → the agents on this Mac → machines → projects →
- * preferences → your phone, then a summary with first things to do. Every step skippable, the
- * whole of it too; where it stands is stored in the server's settings, so a relaunch reopens it at
- * the same step and a finished or skipped setup never comes back unless Settings → "Run setup
- * again" asks. An existing user (projects already there) is offered it once, never forced.
- */
 
 const COPY_SKIP_ALL = "Skip setup";
 const COPY_SKIP = "Skip";
@@ -39,43 +28,17 @@ const COPY_OFFER_DISMISS = "Not now";
 const COPY_PAUSED_TITLE = "Setup is waiting";
 const COPY_PAUSED_BODY = "Finish logging in in the terminal, then pick up where you left off.";
 const COPY_RESUME = "Resume setup";
+const COPY_PROGRESS = (n: number, of: number) => `Step ${n} of ${of}`;
 
-/** Mounted once by the app: the steps, the one-time offer, or the paused card. */
-export function OnboardingHost() {
-  const settings = useAppSettings();
-  const hasProjects = useProjectsPresence();
-  const local = useOnboardingLocal();
-  const stored = settings?.onboarding ?? null;
-  // The snapshot caught up with this window's last write: the snapshot rules again.
-  useEffect(() => {
-    if (stored !== null && local.written !== null && sameProgress(stored, local.written)) forgetWritten();
-  }, [stored, local.written]);
-  const prefs = local.written ?? stored;
-  const view = onboardingView({
-    prefs,
-    hasProjects,
-    remoteWindow: isRemoteWindow(),
-    offering: local.offering,
-  });
+export interface OnboardingViewsProps {
+  readonly kind: "done" | "offer" | "paused" | "dialog";
+  readonly prefs: OnboardingPrefs;
+}
 
-  // Shown for the first time: stored as `open`, so a relaunch mid-way reopens it (projects added
-  // by then or not) instead of turning it into the offer. The offer is stored `done` as it first
-  // shows: it is offered once, answered or ignored, and removing every project later never turns
-  // it into the full setup unasked.
-  useEffect(() => {
-    if (prefs === null || prefs.status !== "new") return;
-    if (view === "open") void saveOnboarding({ ...prefs, status: "open" });
-    else if (view === "offer") {
-      setOffering(true);
-      void saveOnboarding(dismiss(prefs));
-    }
-  }, [view, prefs]);
-
-  // Just finished here: the summary, whatever the stored status says now.
-  if (local.summary && prefs !== null) return <DoneDialog prefs={prefs} />;
-  if (prefs === null || view === "hidden") return null;
-  if (view === "offer") return <OfferCard prefs={prefs} />;
-  if (local.paused) return <PausedCard prefs={prefs} />;
+export function OnboardingViews({ kind, prefs }: OnboardingViewsProps) {
+  if (kind === "done") return <DoneDialog prefs={prefs} />;
+  if (kind === "offer") return <OfferCard prefs={prefs} />;
+  if (kind === "paused") return <PausedCard prefs={prefs} />;
   return <OnboardingDialog prefs={prefs} />;
 }
 
@@ -153,8 +116,6 @@ function PausedCard({ prefs }: { readonly prefs: OnboardingPrefs }) {
     />
   );
 }
-
-const COPY_PROGRESS = (n: number, of: number) => `Step ${n} of ${of}`;
 
 /**
  * The steps in the window-sized frame (UI v3, OnboardingSlack.dc.html): the step list on the

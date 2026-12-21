@@ -1,6 +1,6 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cp, lstat, mkdir, readFile, readdir, realpath } from "node:fs/promises";
+import { cp, lstat, mkdir, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
@@ -76,12 +76,60 @@ export const gitIgnores = (tree: string, path: string, folder: boolean): Promise
   });
 
 /**
- * Whether `dir`'s nearest existing folder resolves inside `tree` (links followed): a missing
+ * Batched `git check-ignore -z --stdin` for multiple paths in one git spawn; returns the set of
+ * query strings that git ignores. Folders are queried with a trailing `/` so `Generated/` matches.
+ */
+const gitIgnoredSet = (tree: string, queries: ReadonlyArray<string>): Promise<ReadonlySet<string>> =>
+  queries.length === 0
+    ? Promise.resolve(new Set())
+    : new Promise((resolve) => {
+        const child = spawn("git", ["-C", tree, "check-ignore", "-z", "--stdin"], {
+          stdio: ["pipe", "pipe", "ignore"],
+        });
+        const chunks: Buffer[] = [];
+        let settled = false;
+        const finish = (out: ReadonlySet<string>) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(out);
+        };
+        const timer = setTimeout(() => {
+          child.kill("SIGKILL");
+          finish(new Set());
+        }, 30_000);
+        child.stdout.on("data", (d: Buffer) => chunks.push(d));
+        child.on("error", () => finish(new Set()));
+        child.on("close", (code) => {
+          if (code !== 0 && code !== 1) return finish(new Set());
+          const raw = Buffer.concat(chunks).toString("utf8");
+          const set = new Set<string>();
+          for (const entry of raw.split("\0")) if (entry !== "") set.add(entry);
+          finish(set);
+        });
+        child.stdin.on("error", () => undefined);
+        child.stdin.end(`${queries.join("\0")}\0`);
+      });
+
+/** CoW clone (`cp -Rc` on macOS, `cp -a --reflink=auto` on Linux) for directories, falling back to `fs.cp`. */
+const copyPathFast = async (from: string, to: string, isDir: boolean): Promise<void> => {
+  if (isDir && (process.platform === "darwin" || process.platform === "linux")) {
+    const args = process.platform === "darwin" ? ["-Rc", from, to] : ["-a", "--reflink=auto", from, to];
+    const cloned = await new Promise<boolean>((resolve) => {
+      execFile("/bin/cp", args, { timeout: 60_000 }, (err) => resolve(err === null));
+    });
+    if (cloned) return;
+    // Remove any partial destination left by a failed `cp` before falling back to `fs.cp` (`force: false`).
+    await rm(to, { recursive: true, force: true }).catch(() => undefined);
+  }
+  await cp(from, to, { recursive: true, errorOnExist: false, force: false, verbatimSymlinks: true });
+};
+
+/**
+ * Whether `dir`'s nearest existing folder resolves inside `root` (links followed): a missing
  * folder is judged by the first parent that exists, which the copy would write under.
  */
-const insideTree = async (tree: string, dir: string): Promise<boolean> => {
-  const root = await realpath(tree).catch(() => null);
-  if (root === null) return false;
+const insideTreeRoot = async (root: string, dir: string): Promise<boolean> => {
   let at = dir;
   for (;;) {
     const real = await realpath(at).catch(() => null);
@@ -108,42 +156,62 @@ export const copyWorktreeFiles = (spec: {
     const missing: string[] = [];
     const notIgnored: string[] = [];
     if (spec.root === "" || spec.tree === "" || normalize(spec.root) === normalize(spec.tree)) return { copied, present, missing, notIgnored };
-    for (const path of spec.files) {
-      if (worktreeFileInvalid(path) !== null) {
-        missing.push(path);
-        continue;
-      }
-      const from = join(spec.root, path);
-      const to = join(spec.tree, path);
-      if (await exists(to)) {
-        present.push(path);
-        continue;
-      }
-      const source = await lstat(from).catch(() => null);
-      if (source === null) {
-        missing.push(path);
-        continue;
-      }
-      // Only what git ignores in this tree: anything else would be committed by the harness.
-      if (!(await gitIgnores(spec.tree, path, source.isDirectory()))) {
-        notIgnored.push(path);
-        continue;
-      }
-      // A folder on the way that the card's agent made a link out of the tree: never written through.
-      if (!(await insideTree(spec.tree, dirname(to)))) {
-        missing.push(path);
-        continue;
-      }
-      const ok = await mkdir(dirname(to), { recursive: true })
-        .then(() => insideTree(spec.tree, dirname(to)))
-        .then((inside) => (inside ? Promise.resolve() : Promise.reject(new Error("outside"))))
-        .then(() => cp(from, to, { recursive: true, errorOnExist: false, force: false, verbatimSymlinks: true }))
-        .then(
-        () => true,
-        () => false,
-      );
-      (ok ? copied : missing).push(path);
+    const realTreeRoot = await realpath(spec.tree).catch(() => null);
+
+    interface Candidate {
+      readonly path: string;
+      readonly from: string;
+      readonly to: string;
+      readonly isDir: boolean;
+      readonly query: string;
     }
+    const candidates: Candidate[] = [];
+    const prelim = await Promise.all(
+      spec.files.map(async (path) => {
+        if (worktreeFileInvalid(path) !== null) return { kind: "missing" as const, path };
+        const from = join(spec.root, path);
+        const to = join(spec.tree, path);
+        const [toExists, source] = await Promise.all([exists(to), lstat(from).catch(() => null)]);
+        if (toExists) return { kind: "present" as const, path };
+        if (source === null) return { kind: "missing" as const, path };
+        const isDir = source.isDirectory();
+        return { kind: "check" as const, path, from, to, isDir, query: isDir ? `${path}/` : path };
+      }),
+    );
+    for (const item of prelim) {
+      if (item.kind === "missing") missing.push(item.path);
+      else if (item.kind === "present") present.push(item.path);
+      else candidates.push(item);
+    }
+    if (candidates.length === 0) return { copied, present, missing, notIgnored };
+
+    const ignored = await gitIgnoredSet(
+      spec.tree,
+      candidates.map((c) => c.query),
+    );
+    const toCopy: Candidate[] = [];
+    for (const c of candidates) {
+      if (!ignored.has(c.query)) notIgnored.push(c.path);
+      else toCopy.push(c);
+    }
+
+    const results = await Promise.all(
+      toCopy.map(async (c) => {
+        if (realTreeRoot === null || !(await insideTreeRoot(realTreeRoot, dirname(c.to)))) {
+          return { path: c.path, ok: false };
+        }
+        const ok = await mkdir(dirname(c.to), { recursive: true })
+          .then(() => insideTreeRoot(realTreeRoot, dirname(c.to)))
+          .then((inside) => (inside ? Promise.resolve() : Promise.reject(new Error("outside"))))
+          .then(() => copyPathFast(c.from, c.to, c.isDir))
+          .then(
+            () => true,
+            () => false,
+          );
+        return { path: c.path, ok };
+      }),
+    );
+    for (const r of results) (r.ok ? copied : missing).push(r.path);
     return { copied, present, missing, notIgnored };
   }).pipe(Effect.catchCause(() => Effect.succeed<CopiedFiles>({ copied: [], present: [], missing: [...spec.files], notIgnored: [] })));
 
@@ -307,16 +375,23 @@ export const dockerEndpoints = (env: NodeJS.ProcessEnv = process.env, home: stri
   ];
 };
 
-/** Whether one service answers now (Docker: any of its endpoints, the active context's first). */
+/** Whether one service answers now (Docker: probes all candidate endpoints concurrently, resolving true on the first hit). */
 export const probeService = (target: ServiceTarget, timeoutMs = SERVICE_PROBE_TIMEOUT_MS): Promise<boolean> =>
   target.kind === "tcp"
     ? probeSocket({ host: target.host, port: target.port }, timeoutMs)
     : (async () => {
         const context = await dockerContextEndpoint();
-        for (const endpoint of [...(context === null ? [] : [context]), ...dockerEndpoints()]) {
-          if (await probeSocket(endpoint, timeoutMs)) return true;
+        const endpoints = [...(context === null ? [] : [context]), ...dockerEndpoints()];
+        if (endpoints.length === 0) return false;
+        try {
+          return await Promise.any(
+            endpoints.map((endpoint) =>
+              probeSocket(endpoint, timeoutMs).then((ok) => (ok ? true : Promise.reject(new Error("no")))),
+            ),
+          );
+        } catch {
+          return false;
         }
-        return false;
       })();
 
 /**

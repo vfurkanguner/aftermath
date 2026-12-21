@@ -970,22 +970,24 @@ function RecentTree({
                 data-state={expanded ? "open" : "closed"}
                 className="am-collapse"
               >
-                <div className="am-collapse-inner flex flex-col">
-                  {children.map((child, i) => (
-                    <Fragment key={child.id}>
-                      <ChildRow
-                        posInSet={i + 1}
-                        setSize={children.length}
-                        thread={child}
-                        active={activeThreadId === child.id}
-                        open={openThreadIds.has(child.id)}
-                        tree={treeItem(child.id)}
-                        hold={hold}
-                      />
-                      <SubagentLines thread={child} nested />
-                    </Fragment>
-                  ))}
-                </div>
+                {expanded ? (
+                  <div className="am-collapse-inner flex flex-col">
+                    {children.map((child, i) => (
+                      <Fragment key={child.id}>
+                        <ChildRow
+                          posInSet={i + 1}
+                          setSize={children.length}
+                          thread={child}
+                          active={activeThreadId === child.id}
+                          open={openThreadIds.has(child.id)}
+                          tree={treeItem(child.id)}
+                          hold={hold}
+                        />
+                        <SubagentLines thread={child} nested />
+                      </Fragment>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             )}
           </div>

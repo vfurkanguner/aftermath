@@ -320,8 +320,14 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
         ScmFileDiff: ({ projectId, target, path, side }) =>
           Effect.gen(function* () {
             const r = yield* repoFor(projectId, target);
-            const status = yield* Scm.readStatus(r.repo);
-            const entry = status.entries.find((e) => e.path === path);
+            // Fast single-path status lookup avoids a full-repo working-tree scan on every click;
+            // only fall back to full `readStatus` when a staged entry looks newly added (`x === "A"`),
+            // since a path-filtered `git status -- <path>` cannot see the deleted source of a staged rename.
+            let entry = yield* Scm.readEntryForPath(r.repo, path);
+            if (side === "staged" && entry?.kind === "ordinary" && entry.x === "A") {
+              const status = yield* Scm.readStatus(r.repo);
+              entry = status.entries.find((e) => e.path === path);
+            }
             return yield* Scm.fileDiffWithHash(r.repo, entry, path, side);
           }).pipe(dbBoundary("ScmFileDiff")),
 
@@ -525,9 +531,10 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             const page = Math.min(Math.max(limit, 1), SCM_LOG_PAGE_MAX);
             const want = Math.min(skip + page + 1, SCM_LOG_MAX);
             if (skip >= SCM_LOG_MAX) return { commits: [], hasMore: false };
-            const entries = yield* Scm.logEntries(r.repo, want, ref);
-            const remotes = yield* Scm.remoteNames(r.repo);
-            const unpushed = yield* Scm.unpushedShas(r.repo, SCM_LOG_MAX);
+            const [entries, remotes, unpushed] = yield* Effect.all(
+              [Scm.logEntries(r.repo, want, ref), Scm.remoteNames(r.repo), Scm.unpushedShas(r.repo, SCM_LOG_MAX)],
+              { concurrency: 3 },
+            );
             // Lanes from the first commit, so this page joins the ones above it.
             const lanes = layoutLanes(entries);
             const commits = entries.slice(skip, skip + page).map((e, i) => {

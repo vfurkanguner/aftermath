@@ -3,7 +3,7 @@ import type { DockviewApi, DockviewGroupPanel, IDockviewPanel } from "dockview-r
 import { useSyncExternalStore } from "react";
 import { getThreadMeta, hasProject } from "@/data/store";
 import { closeTerminal } from "@/terminal/terminal-client";
-import { clearTerminalView } from "@/terminal/xterm-view";
+import { clearTerminalView } from "@/terminal/terminal-clearer";
 import {
   BOARD_COMPONENT,
   PANEL_COMPONENT,

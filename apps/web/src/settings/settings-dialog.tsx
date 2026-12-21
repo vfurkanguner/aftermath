@@ -1,5 +1,5 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
-import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { refreshAccounts, useAccounts, useAppSettings } from "@/data/accounts";
 import { cn } from "@/lib/utils";
@@ -21,13 +21,7 @@ import { AttachmentsSection } from "./attachments-section";
 import { RemoteAccessSection } from "./remote-access-section";
 import { SandboxSection } from "./sandbox-section";
 import { SetupSection } from "./setup-section";
-import {
-  closeSettings,
-  SETTINGS_TABS,
-  type SettingsTabId,
-  selectSettingsTab,
-  useSettingsTab,
-} from "./settings-store";
+import { SETTINGS_TABS, type SettingsTabId, selectSettingsTab } from "./settings-store";
 import { SignInSection } from "./sign-in-section";
 import { ChatSection } from "./chat-section";
 import { OrganizationSection } from "./organization-section";
@@ -68,22 +62,7 @@ const TAB_META: Record<SettingsTabId, TabMeta> = {
 const tabDomId = (tab: SettingsTabId): string => `settings-tab-${tab}`;
 const PANEL_DOM_ID = "settings-tabpanel";
 
-/**
- * The Settings modal (⌘, and the sidebar's gear; UI v3 `SettingsSheetSlack`): a 900 × 640 sheet,
- * a tab list on the left, the chosen tab's sections on the right. Mounted once by the app; open while `settings-store` holds a tab. It holds the shared
- * settings and accounts watches only while open. Never shows credential contents: an account is a
- * name, a status and link states.
- */
-export function SettingsDialog() {
-  const requested = useSettingsTab();
-  return (
-    <Dialog open={requested !== null} onOpenChange={(open) => (open ? undefined : closeSettings())}>
-      {requested === null ? null : <SettingsBody requested={requested} />}
-    </Dialog>
-  );
-}
-
-function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
+export function SettingsBody({ requested }: { readonly requested: SettingsTabId }) {
   const settings = useAppSettings();
   const accounts = useAccounts();
   // The shared accounts list may be older than a file changed on disk: read it afresh on open.

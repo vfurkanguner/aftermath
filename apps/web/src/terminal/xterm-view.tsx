@@ -2,9 +2,11 @@ import { XTERM_SCROLLBACK_LINES } from "@aftermath/contracts";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { motionAllowed, onMotionAllowedChange } from "@/motion/reduced";
 import { attach, resize, write } from "./terminal-client";
+import { clearTerminalView, registerTerminalClearer } from "./terminal-clearer";
 
 /*
  * One xterm on one PTY. The DOM renderer only (no WebGL or canvas addon): the CSP stays as it
@@ -60,16 +62,7 @@ export interface XtermViewProps {
   readonly onInputRefused?: () => void;
 }
 
-/** The mounted views' "clear the screen and scrollback", by terminal id (the dock tab's Clear). */
-const clearers = new Map<string, () => void>();
-
-/** Clears a mounted terminal view's screen and scrollback; `false` when none shows `terminalId`. */
-export const clearTerminalView = (terminalId: string): boolean => {
-  const clear = clearers.get(terminalId);
-  if (clear === undefined) return false;
-  clear();
-  return true;
-};
+export { clearTerminalView };
 
 export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermViewProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -124,8 +117,7 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
     term.loadAddon(links);
     term.open(root);
     // The prompt line stays; everything above it (and the scrollback) goes.
-    const clear = (): void => term.clear();
-    clearers.set(terminalId, clear);
+    const unregisterClearer = registerTerminalClearer(terminalId, () => term.clear());
 
     let disposed = false;
     let pending: string[] = [];
@@ -250,7 +242,7 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
 
     return () => {
       disposed = true;
-      if (clearers.get(terminalId) === clear) clearers.delete(terminalId);
+      unregisterClearer();
       stopMotionWatch();
       cancelFrame();
       dropPending();

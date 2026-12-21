@@ -1,15 +1,9 @@
-import { MotionConfig } from "motion/react";
 import type { ReactNode } from "react";
-import { MOTION_BASE_MS, MOTION_EASING_BEZIER } from "./tokens";
 
-/** The app's motion defaults: every `motion` component honours the owner's "Reduce motion". */
+/**
+ * The app's motion root. Motion preferences live in CSS tokens (`@media (prefers-reduced-motion)`
+ * and `[data-motion="reduced"]`) and `motion/reduced.ts`, so this stays a zero-dependency wrapper.
+ */
 export function MotionRoot({ children }: { children: ReactNode }) {
-  return (
-    <MotionConfig
-      reducedMotion="user"
-      transition={{ duration: MOTION_BASE_MS / 1000, ease: [...MOTION_EASING_BEZIER] }}
-    >
-      {children}
-    </MotionConfig>
-  );
+  return <>{children}</>;
 }

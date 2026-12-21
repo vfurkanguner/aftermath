@@ -46,23 +46,26 @@ import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
 import { sideColumnShortcut } from "@/side/side-keys";
 import { modalDialogOpen } from "@/lib/modal-open";
 import { installTabActions, moveActiveTab, reopenClosedTab } from "./tab-actions";
+import { lazyComponent } from "@/lib/lazy-component";
 import { RenameTabDialogHost } from "./tab-menu";
-import { TerminalPanel } from "./terminal-panel";
 import { TerminalTab } from "./terminal-tab";
 import { DOCK_THEME } from "./theme";
 import { UsageTab } from "./usage-tab";
-import { UsagePanel } from "@/usage/usage-panel";
-import { ScheduledPanel } from "@/shell/scheduled-tasks";
-import { FromTerminalPanel } from "@/shell/from-terminal";
-import { PullRequestsPanel } from "@/shell/pull-requests";
-import { PluginsPanel } from "@/skills/plugins-panel";
-import { SkillsPanel } from "@/skills/skills-panel";
 import { DocsTab, FromTerminalTab, PluginsTab, PullRequestsTab, ScheduledTab, SkillsTab } from "./global-list-tabs";
-import { DocsPanel } from "@/docs/docs-panel";
 import { startPresence } from "@/shell/presence";
-import { AccountTerminalPanel } from "./account-terminal-panel";
 import { AccountTerminalTab } from "./account-terminal-tab";
 import { SettingsTab } from "./settings-tab";
+
+/** Secondary dock panels load on first open so boot only parses Chat and shell chrome. */
+const TerminalPanel = lazyComponent(() => import("./terminal-panel").then((m) => m.TerminalPanel));
+const UsagePanel = lazyComponent(() => import("@/usage/usage-panel").then((m) => m.UsagePanel));
+const ScheduledPanel = lazyComponent(() => import("@/shell/scheduled-tasks").then((m) => m.ScheduledPanel));
+const FromTerminalPanel = lazyComponent(() => import("@/shell/from-terminal").then((m) => m.FromTerminalPanel));
+const DocsPanel = lazyComponent(() => import("@/docs/docs-panel").then((m) => m.DocsPanel));
+const PullRequestsPanel = lazyComponent(() => import("@/shell/pull-requests").then((m) => m.PullRequestsPanel));
+const SkillsPanel = lazyComponent(() => import("@/skills/skills-panel").then((m) => m.SkillsPanel));
+const PluginsPanel = lazyComponent(() => import("@/skills/plugins-panel").then((m) => m.PluginsPanel));
+const AccountTerminalPanel = lazyComponent(() => import("./account-terminal-panel").then((m) => m.AccountTerminalPanel));
 
 /** A retired panel kind: renders nothing until the restore drops it. */
 const RetiredPanel = (): null => null;

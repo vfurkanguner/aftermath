@@ -1514,11 +1514,24 @@
   font-size: var(--font-size-ui-sm);
 }
 
+@keyframes am-shimmer-sweep {
+  from {
+    background-position: 100% center;
+  }
+  to {
+    background-position: 0% center;
+  }
+}
+.am-shimmer-sweep {
+  animation: am-shimmer-sweep var(--shimmer-duration, 2s) linear infinite;
+}
+
 /*
  * Home (UI v3, HomeSlack.dc.html): soft beams of the text colour falling from the top right over
  * a faint wash, a bloom in the corner and a light along the right edge. Every colour is the theme's
  * own text mixed into transparency, so all eleven themes, light ones included, draw it in their
- * palette. The beams drift slowly; reduced motion keeps them still.
+ * palette. Soft gradients/masks replace GPU Gaussian `filter: blur()` so drifting beams stay on
+ * the compositor without per-frame blur rasterization. Reduced motion keeps them still.
  */
 .home-beams-tone {
   position: absolute;
@@ -1527,85 +1540,101 @@
 }
 .home-beams-bloom {
   position: absolute;
-  right: -300px;
-  top: -260px;
-  width: 820px;
-  height: 820px;
+  right: -312px;
+  top: -272px;
+  width: 844px;
+  height: 844px;
   border-radius: 50%;
   background: radial-gradient(
     closest-side,
-    color-mix(in srgb, var(--text) 10.2%, transparent),
-    color-mix(in srgb, var(--text) 3.6%, transparent) 45%,
-    transparent
+    color-mix(in srgb, var(--text) 9.8%, transparent) 0%,
+    color-mix(in srgb, var(--text) 4.4%, transparent) 38%,
+    color-mix(in srgb, var(--text) 1.4%, transparent) 66%,
+    transparent 100%
   );
-  filter: blur(12px);
 }
 .home-beam {
   position: absolute;
   right: -8%;
   width: 175%;
   transform-origin: 100% 50%;
-  -webkit-mask-image: linear-gradient(180deg, transparent, #000 30%, #000 70%, transparent);
-  mask-image: linear-gradient(180deg, transparent, #000 30%, #000 70%, transparent);
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(0, 0, 0, 0.35) 20%,
+    #000 44%,
+    #000 56%,
+    rgba(0, 0, 0, 0.35) 80%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(0, 0, 0, 0.35) 20%,
+    #000 44%,
+    #000 56%,
+    rgba(0, 0, 0, 0.35) 80%,
+    transparent 100%
+  );
 }
 .home-beam-1 {
-  top: -60px;
-  height: 520px;
+  top: -82px;
+  height: 564px;
   transform: rotate(-17deg);
-  filter: blur(22px);
   background: linear-gradient(
     270deg,
-    color-mix(in srgb, var(--text) 9%, transparent) 0%,
-    color-mix(in srgb, var(--text) 4.2%, transparent) 28%,
-    color-mix(in srgb, var(--text) 1.5%, transparent) 60%,
-    transparent 88%
+    color-mix(in srgb, var(--text) 8.4%, transparent) 0%,
+    color-mix(in srgb, var(--text) 4%, transparent) 30%,
+    color-mix(in srgb, var(--text) 1.4%, transparent) 62%,
+    transparent 90%
   );
 }
 .home-beam-2 {
-  top: 250px;
-  height: 240px;
+  top: 234px;
+  height: 272px;
   transform: rotate(-23deg);
-  filter: blur(16px);
   background: linear-gradient(
     270deg,
-    color-mix(in srgb, var(--text) 6.6%, transparent) 0%,
-    color-mix(in srgb, var(--text) 2.4%, transparent) 35%,
-    transparent 80%
+    color-mix(in srgb, var(--text) 6.2%, transparent) 0%,
+    color-mix(in srgb, var(--text) 2.3%, transparent) 36%,
+    transparent 82%
   );
 }
 .home-beam-3 {
-  top: 110px;
-  height: 70px;
+  top: 105px;
+  height: 80px;
   transform: rotate(-13deg);
-  filter: blur(5px);
   background: linear-gradient(
     270deg,
-    color-mix(in srgb, var(--text) 7.8%, transparent) 0%,
-    color-mix(in srgb, var(--text) 2.4%, transparent) 40%,
-    transparent 75%
+    color-mix(in srgb, var(--text) 7.2%, transparent) 0%,
+    color-mix(in srgb, var(--text) 2.2%, transparent) 42%,
+    transparent 78%
   );
 }
 .home-beam-4 {
-  top: 470px;
-  height: 420px;
+  top: 440px;
+  height: 480px;
   transform: rotate(-27deg);
-  filter: blur(30px);
   background: linear-gradient(
     270deg,
-    color-mix(in srgb, var(--text) 3.6%, transparent) 0%,
-    color-mix(in srgb, var(--text) 1.2%, transparent) 45%,
-    transparent 85%
+    color-mix(in srgb, var(--text) 3.4%, transparent) 0%,
+    color-mix(in srgb, var(--text) 1.1%, transparent) 46%,
+    transparent 88%
   );
 }
 .home-beams-pool {
   position: absolute;
   left: -10%;
-  bottom: -180px;
+  bottom: -200px;
   width: 80%;
-  height: 360px;
+  height: 400px;
   border-radius: 50%;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--text) 3%, transparent), transparent);
-  filter: blur(20px);
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--text) 2.8%, transparent) 0%,
+    color-mix(in srgb, var(--text) 1%, transparent) 55%,
+    transparent 100%
+  );
 }
 .home-beams-edge {
   position: absolute;

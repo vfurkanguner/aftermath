@@ -476,9 +476,10 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
     );
     yield* wipe;
 
-    // The clone from the checkout: pnpm only (its record of the last install says it is current).
+    // The clone from the checkout: pnpm (via `.pnpm/lock.yaml`), plus npm when `node_modules/.package-lock.json`
+    // is present and matches `package-lock.json` (and dependencies match main's checkout).
     const same =
-      pm === "pnpm" &&
+      (pm === "pnpm" || pm === "npm") &&
       spec.rootPackages !== null &&
       (yield* Effect.promise(() =>
         sameDependencies({ root: spec.root, mergePath, mergedPackages: spec.mergedPackages ?? [], rootPackages: spec.rootPackages ?? [] }),
@@ -486,25 +487,64 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
     const current =
       same &&
       (yield* Effect.promise(async () => {
-        const [lock, installed] = await Promise.all([
-          readFile(join(spec.root, "pnpm-lock.yaml"), "utf8").catch(() => null),
-          readFile(join(spec.root, "node_modules", ".pnpm", "lock.yaml"), "utf8").catch(() => null),
+        if (pm === "pnpm") {
+          const [lock, installed] = await Promise.all([
+            readFile(join(spec.root, "pnpm-lock.yaml"), "utf8").catch(() => null),
+            readFile(join(spec.root, "node_modules", ".pnpm", "lock.yaml"), "utf8").catch(() => null),
+          ]);
+          return lock !== null && installed !== null && installIsCurrent(lock, installed);
+        }
+        // npm: verify root lockfile exists and `node_modules/.package-lock.json` is at least as fresh & has matching lockfileVersion/packages.
+        const [lockStat, hiddenStat] = await Promise.all([
+          stat(join(spec.root, "package-lock.json")).catch(() => null),
+          stat(join(spec.root, "node_modules", ".package-lock.json")).catch(() => null),
         ]);
-        return lock !== null && installed !== null && installIsCurrent(lock, installed);
+        if (lockStat === null || hiddenStat === null || !lockStat.isFile() || !hiddenStat.isFile()) return false;
+        if (hiddenStat.mtimeMs < lockStat.mtimeMs) return false;
+        const [lockRaw, hiddenRaw] = await Promise.all([
+          readFile(join(spec.root, "package-lock.json"), "utf8").catch(() => null),
+          readFile(join(spec.root, "node_modules", ".package-lock.json"), "utf8").catch(() => null),
+        ]);
+        if (lockRaw === null || hiddenRaw === null) return false;
+        try {
+          type LockPkg = { version?: unknown; integrity?: unknown; resolved?: unknown; link?: unknown };
+          const a = JSON.parse(lockRaw) as { lockfileVersion?: unknown; packages?: Record<string, LockPkg> };
+          const b = JSON.parse(hiddenRaw) as { lockfileVersion?: unknown; packages?: Record<string, LockPkg> };
+          if (a.lockfileVersion !== b.lockfileVersion || typeof a.packages !== "object" || typeof b.packages !== "object" || a.packages === null || b.packages === null) {
+            return false;
+          }
+          const aKeys = Object.keys(a.packages).filter((k) => k !== "");
+          const bKeys = Object.keys(b.packages).filter((k) => k !== "");
+          if (aKeys.length !== bKeys.length) return false;
+          for (const k of aKeys) {
+            if (!Object.prototype.hasOwnProperty.call(b.packages, k)) return false;
+            const ap = a.packages[k];
+            const bp = b.packages[k];
+            if (typeof ap !== "object" || ap === null || typeof bp !== "object" || bp === null) return false;
+            if (ap.version !== bp.version || ap.integrity !== bp.integrity || ap.resolved !== bp.resolved || ap.link !== bp.link) {
+              return false;
+            }
+          }
+          return true;
+        } catch {
+          return false;
+        }
       }));
     if (current && (yield* Effect.promise(() => isRealDir(join(spec.root, "node_modules"))))) {
-      const cloned: string[] = [];
-      let ok = true;
-      for (const dir of dirs) {
-        const from = join(spec.root, dir, "node_modules");
-        if (!(yield* Effect.promise(() => isRealDir(from)))) continue;
-        if (!(yield* Effect.promise(() => cloneDir(from, join(mergePath, dir, "node_modules"))))) {
-          ok = false;
-          break;
-        }
-        cloned.push(dir);
+      // Clone all existing workspace `node_modules` dirs concurrently (preserving `dirs` order).
+      const results = yield* Effect.promise(() =>
+        Promise.all(
+          dirs.map(async (dir) => {
+            const from = join(spec.root, dir, "node_modules");
+            if (!(await isRealDir(from))) return { dir, state: "skip" as const };
+            const copied = await cloneDir(from, join(mergePath, dir, "node_modules"));
+            return { dir, state: copied ? ("ok" as const) : ("fail" as const) };
+          }),
+        ),
+      );
+      if (results.every((r) => r.state !== "fail")) {
+        return { kind: "cloned", dirs: results.filter((r) => r.state === "ok").map((r) => r.dir) } as const;
       }
-      if (ok) return { kind: "cloned", dirs: cloned } as const;
       yield* wipe; // A half clone: install instead.
     }
 

@@ -495,6 +495,34 @@ export const passedTestSummaries = (projectId: string) =>
     return out;
   }).pipe(Effect.orDie);
 
+/** Single-card latest passed test summary (avoids scanning every Merge/Done card in the project for `cardView` / `detail`). */
+export const passedTestSummaryForCard = (cardId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly state: string; readonly passed: unknown; readonly durationMs: unknown }>`
+      SELECT r.state,
+        CASE WHEN r.test_report IS NOT NULL AND json_valid(r.test_report) THEN json_extract(r.test_report, '$.passed') END AS passed,
+        CASE WHEN r.test_report IS NOT NULL AND json_valid(r.test_report) THEN json_extract(r.test_report, '$.durationMs') END AS durationMs
+      FROM card_runs r
+      WHERE r.card_id = ${cardId} AND r.kind = 'test'
+      ORDER BY r.seq DESC LIMIT 1`;
+    const row = rows[0];
+    const out = new Map<string, { readonly passed: number; readonly durationMs: number }>();
+    if (
+      row !== undefined &&
+      row.state === "completed" &&
+      typeof row.passed === "number" &&
+      Number.isInteger(row.passed) &&
+      row.passed >= 0 &&
+      typeof row.durationMs === "number" &&
+      Number.isInteger(row.durationMs) &&
+      row.durationMs >= 0
+    ) {
+      out.set(cardId, { passed: row.passed, durationMs: row.durationMs });
+    }
+    return out;
+  }).pipe(Effect.orDie);
+
 /**
  * The reports of the project's newest whole-suite test runs (newest first, at most `limit`), for
  * the whole-suite time limit's history (`suiteRunSampleOf` picks the measured ones). A row that does

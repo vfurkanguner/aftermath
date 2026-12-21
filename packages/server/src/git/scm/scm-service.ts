@@ -136,6 +136,19 @@ export const readStatus = (repo: ScmRepo): Effect.Effect<ParsedStatus, ScmRefuse
     Effect.mapError(toRefused(repo, "git status failed")),
   );
 
+/** Fast single-path status lookup (`-- <path>`) to avoid scanning the entire working tree on every file click. */
+export const readEntryForPath = (repo: ScmRepo, path: string): Effect.Effect<ScmEntry | undefined, ScmRefused> =>
+  checkPaths([path]).pipe(
+    Effect.andThen(
+      read(repo, ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=dirty", "--", path], {
+        maxBuffer: STATUS_MAX_BUFFER,
+      }).pipe(
+        Effect.map((out) => parsePorcelainV2(out, SCM_MAX_ENTRIES).entries.find((e) => e.path === path)),
+        Effect.mapError(toRefused(repo, "git status failed")),
+      ),
+    ),
+  );
+
 /** Counts `+`/`-` lines of a unified patch (headers excluded). */
 export const countLines = (patch: string): { additions: number; deletions: number } => {
   let additions = 0;
@@ -261,6 +274,9 @@ const fsOk = <A>(f: () => Promise<A>) =>
     ),
   );
 
+/** Whether a repo-relative path can safely travel unquoted over `git hash-object --stdin-paths`. */
+const PLAIN_STDIN_PATH = /^[^\n"\\]+$/;
+
 /** The working file's raw content as a blob (`write`: stored in the object store), or null when absent. */
 const snapshotOf = (repo: ScmRepo, path: string, store: boolean) =>
   Effect.gen(function* () {
@@ -282,6 +298,84 @@ const snapshotOf = (repo: ScmRepo, path: string, store: boolean) =>
       Effect.mapError(toRefused(repo, "git could not snapshot a file")),
     );
     return { sha: sha.trim(), mode: (st.value.mode & 0o111) !== 0 ? "100755" : "100644" };
+  });
+
+/**
+ * Snapshots many working files in one `git hash-object --stdin-paths` spawn for normal regular
+ * files, falling back to `snapshotOf` only for symlinks or paths needing quoting.
+ */
+const snapshotsOf = (
+  repo: ScmRepo,
+  paths: readonly string[],
+  store: boolean,
+  opts: { readonly fallbackOnError?: boolean } = {},
+): Effect.Effect<Map<string, DiscardedFile["before"]>, ScmRefused> =>
+  Effect.gen(function* () {
+    const out = new Map<string, DiscardedFile["before"]>();
+    if (paths.length === 0) return out;
+    const stats = yield* Effect.promise(() =>
+      Promise.all(
+        paths.map(async (path) => {
+          const st = await lstat(join(repo.dir, path)).catch(() => null);
+          return { path, st };
+        }),
+      ),
+    );
+    const batch: Array<{ readonly path: string; readonly mode: string }> = [];
+    const single: string[] = [];
+    for (const { path, st } of stats) {
+      if (st === null) {
+        out.set(path, null);
+      } else if (st.isSymbolicLink()) {
+        single.push(path);
+      } else if (!st.isFile()) {
+        if (opts.fallbackOnError) out.set(path, { sha: "?", mode: "?" });
+        else return yield* Effect.fail(refused("not-allowed", `${path} is not a regular file`));
+      } else if (PLAIN_STDIN_PATH.test(path)) {
+        batch.push({ path, mode: (st.mode & 0o111) !== 0 ? "100755" : "100644" });
+      } else {
+        single.push(path);
+      }
+    }
+    if (batch.length > 0) {
+      const w = store ? ["-w"] : [];
+      const stdin = `${batch.map((b) => b.path).join("\n")}\n`;
+      const hashed = yield* runRemoteGit(repo.dir, ["hash-object", ...w, "--no-filters", "--stdin-paths"], env(), {
+        mode: "local",
+        readOnly: !store,
+        stdin,
+      }).pipe(
+        Effect.mapError(toRefused(repo, "git could not snapshot a file")),
+        Effect.match({
+          onFailure: (error) => ({ ok: false as const, error }),
+          onSuccess: (stdout) => ({ ok: true as const, stdout }),
+        }),
+      );
+      if (hashed.ok) {
+        const lines = hashed.stdout.trim().split("\n").filter((l) => l !== "");
+        if (lines.length === batch.length) {
+          for (let i = 0; i < batch.length; i += 1) {
+            out.set(batch[i]!.path, { sha: lines[i]!.trim(), mode: batch[i]!.mode });
+          }
+        } else {
+          for (const item of batch) single.push(item.path);
+        }
+      } else if (opts.fallbackOnError) {
+        // A file in the batch vanished or became unreadable: check individually so unaffected files succeed.
+        for (const item of batch) single.push(item.path);
+      } else {
+        return yield* Effect.fail(hashed.error);
+      }
+    }
+    for (const path of single) {
+      if (opts.fallbackOnError) {
+        const snap = yield* snapshotOf(repo, path, store).pipe(Effect.catch(() => Effect.succeed({ sha: "?", mode: "?" })));
+        out.set(path, snap);
+      } else {
+        out.set(path, yield* snapshotOf(repo, path, store));
+      }
+    }
+    return out;
   });
 
 const trashDir = (): string => process.env.AFTERMATH_TEST_SCM_TRASH_DIR ?? join(homedir(), ".Trash");
@@ -357,11 +451,14 @@ export const discard = (
     if (untracked.length === 0 && tracked.length === 0) {
       return yield* Effect.fail(refused("changed", "Only staged changes here: unstage them first"));
     }
-    for (const e of [...tracked, ...untracked]) {
-      if (!(yield* parentInside(repo, e.path))) return yield* Effect.fail(refused("bad-path", `${e.path} is not inside the repository`));
+    const targets = [...tracked, ...untracked];
+    const targetPaths = targets.map((e) => e.path);
+    const repoRoot = yield* Effect.promise(() => realpath(repo.dir).catch(() => repo.dir));
+    const insideChecks = yield* Effect.promise(() => Promise.all(targetPaths.map((p) => parentInsideRoot(repoRoot, repo.dir, p))));
+    for (let i = 0; i < targets.length; i += 1) {
+      if (!insideChecks[i]) return yield* Effect.fail(refused("bad-path", `${targets[i]!.path} is not inside the repository`));
     }
-    const before = new Map<string, DiscardedFile["before"]>();
-    for (const e of [...tracked, ...untracked]) before.set(e.path, yield* snapshotOf(repo, e.path, true));
+    const before = yield* snapshotsOf(repo, targetPaths, true);
     const destructive = Effect.gen(function* () {
       if (tracked.length > 0) {
         yield* write(repo, ["restore", "--worktree", "--", ...tracked.map((e) => e.path)]).pipe(
@@ -372,10 +469,12 @@ export const discard = (
     });
     const outcome = yield* Effect.exit(destructive);
     // What each file is now: the record holds only the ones the discard really changed.
+    const afterMap = yield* snapshotsOf(repo, targetPaths, false, { fallbackOnError: true });
     const files: DiscardedFile[] = [];
-    for (const e of [...tracked, ...untracked]) {
+    for (const e of targets) {
       const was = before.get(e.path) ?? null;
-      const now = yield* snapshotOf(repo, e.path, false).pipe(Effect.catch(() => Effect.succeed(was)));
+      const rawNow = afterMap.get(e.path);
+      const now = rawNow === undefined || (rawNow !== null && rawNow.sha === "?") ? was : rawNow;
       if (sameSnapshot(now, was)) continue;
       files.push({ path: e.path, untracked: e.kind === "untracked", before: was, after: now });
     }
@@ -385,22 +484,23 @@ export const discard = (
   });
 
 /**
- * Whether `path`'s parent folder (its nearest existing ancestor) is inside the repo, symlinks
+ * Whether `path`'s parent folder (its nearest existing ancestor) is inside `root`, symlinks
  * resolved: a folder swapped for a symlink since the discard (in a card worktree, by an agent)
  * would otherwise carry the restore outside the repository.
  */
+const parentInsideRoot = async (root: string, repoDir: string, path: string): Promise<boolean> => {
+  let dir = dirname(join(repoDir, path));
+  for (;;) {
+    const real = await realpath(dir).catch(() => null);
+    if (real !== null) return real === root || real.startsWith(`${root}/`);
+    const up = dirname(dir);
+    if (up === dir) return false;
+    dir = up;
+  }
+};
+
 const parentInside = (repo: ScmRepo, path: string) =>
-  Effect.promise(async () => {
-    const root = await realpath(repo.dir).catch(() => repo.dir);
-    let dir = dirname(join(repo.dir, path));
-    for (;;) {
-      const real = await realpath(dir).catch(() => null);
-      if (real !== null) return real === root || real.startsWith(`${root}/`);
-      const up = dirname(dir);
-      if (up === dir) return false;
-      dir = up;
-    }
-  });
+  Effect.promise(async () => parentInsideRoot(await realpath(repo.dir).catch(() => repo.dir), repo.dir, path));
 
 const sameSnapshot = (a: DiscardedFile["after"], b: DiscardedFile["after"]) =>
   a === null || b === null ? a === b : a.sha === b.sha && a.mode === b.mode;
@@ -410,15 +510,27 @@ export const undoDiscard = (repo: ScmRepo, files: ReadonlyArray<DiscardedFile>) 
   Effect.gen(function* () {
     for (const f of files) {
       if (!isSafeRepoPath(f.path) || isAppPath(f.path)) return yield* Effect.fail(refused("bad-path", "The undo record is not valid"));
-      const now = yield* snapshotOf(repo, f.path, false).pipe(Effect.catch(() => Effect.succeed({ sha: "?", mode: "?" })));
+      if (f.stages !== undefined && !f.stages.every((s) => OBJECT_ID.test(s.sha) && INDEX_MODE.test(s.mode) && [1, 2, 3].includes(s.stage))) {
+        return yield* Effect.fail(refused("bad-path", "The undo record is not valid"));
+      }
+    }
+    const filePaths = files.map((f) => f.path);
+    const [currentSnaps, repoRoot] = yield* Effect.all(
+      [
+        snapshotsOf(repo, filePaths, false, { fallbackOnError: true }),
+        Effect.promise(() => realpath(repo.dir).catch(() => repo.dir)),
+      ],
+      { concurrency: 2 },
+    );
+    const insideChecks = yield* Effect.promise(() => Promise.all(filePaths.map((p) => parentInsideRoot(repoRoot, repo.dir, p))));
+    for (let i = 0; i < files.length; i += 1) {
+      const f = files[i]!;
+      const now = currentSnaps.get(f.path) ?? null;
       if (!sameSnapshot(now, f.after)) {
         return yield* Effect.fail(refused("changed", `${f.path} changed since the discard; nothing was restored`));
       }
-      if (!(yield* parentInside(repo, f.path))) {
+      if (!insideChecks[i]) {
         return yield* Effect.fail(refused("changed", `${f.path}'s folder is now a link out of the repository; nothing was restored`));
-      }
-      if (f.stages !== undefined && !f.stages.every((s) => OBJECT_ID.test(s.sha) && INDEX_MODE.test(s.mode) && [1, 2, 3].includes(s.stage))) {
-        return yield* Effect.fail(refused("bad-path", "The undo record is not valid"));
       }
     }
     // Undoing a resolve reopens the conflict: only while its merge/rebase/cherry-pick/revert is
@@ -427,31 +539,36 @@ export const undoDiscard = (repo: ScmRepo, files: ReadonlyArray<DiscardedFile>) 
     if (reopens && (yield* operationInProgress(repo)) === null) {
       return yield* Effect.fail(refused("changed", "The merge is no longer in progress; nothing was restored"));
     }
-    for (const f of files) {
-      const full = join(repo.dir, f.path);
-      if (f.before === null) {
-        yield* Effect.promise(() => rm(full, { force: true }));
-        continue;
-      }
-      // Raw bytes (streamed): a binary file must not pass through a UTF-8 string.
-      const chunks: Buffer[] = [];
-      yield* runRemoteGit(repo.dir, ["cat-file", "blob", f.before.sha], env(), {
-        mode: "local",
-        readOnly: true,
-        onStdout: (chunk) => chunks.push(chunk),
-      }).pipe(Effect.mapError(toRefused(repo, "the snapshot is gone")));
-      const content = Buffer.concat(chunks);
-      const before = f.before;
-      yield* Effect.promise(async () => {
-        await mkdir(dirname(full), { recursive: true });
-        await rm(full, { force: true });
-        if (before.mode === "120000") await symlink(content.toString("utf8"), full);
-        else {
-          await writeFile(full, content);
-          await chmod(full, before.mode === "100755" ? 0o755 : 0o644);
-        }
-      });
-    }
+    yield* Effect.forEach(
+      files,
+      (f) =>
+        Effect.gen(function* () {
+          const full = join(repo.dir, f.path);
+          if (f.before === null) {
+            yield* Effect.promise(() => rm(full, { force: true }));
+            return;
+          }
+          // Raw bytes (streamed): a binary file must not pass through a UTF-8 string.
+          const chunks: Buffer[] = [];
+          yield* runRemoteGit(repo.dir, ["cat-file", "blob", f.before.sha], env(), {
+            mode: "local",
+            readOnly: true,
+            onStdout: (chunk) => chunks.push(chunk),
+          }).pipe(Effect.mapError(toRefused(repo, "the snapshot is gone")));
+          const content = Buffer.concat(chunks);
+          const before = f.before;
+          yield* Effect.promise(async () => {
+            await mkdir(dirname(full), { recursive: true });
+            await rm(full, { force: true });
+            if (before.mode === "120000") await symlink(content.toString("utf8"), full);
+            else {
+              await writeFile(full, content);
+              await chmod(full, before.mode === "100755" ? 0o755 : 0o644);
+            }
+          });
+        }),
+      { concurrency: 8 },
+    );
     // A resolve: the index gets its unmerged stages back (mode 0 first drops the resolved entry).
     for (const f of files) {
       if (f.stages === undefined || f.stages.length === 0) continue;

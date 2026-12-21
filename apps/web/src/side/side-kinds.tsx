@@ -1,10 +1,7 @@
 import { type ComponentType, lazy, type ReactNode, Suspense } from "react";
 import type { ActiveChat } from "@/dock/dock-store";
 import { atCapNote, browserTabCap, canOpenBrowserTab } from "./browser/browser-store";
-import { BROWSER_KIND_TITLE, BrowserTab } from "./browser/browser-tab";
 import { ChangesBadge } from "./changes/changes-badge";
-import { DEVICE_KIND_TITLE, DeviceTab } from "./device/device-tab";
-import { SideTerminal } from "./side-terminal";
 import type { SideTab } from "./side-tabs-store";
 import { TASKS_KIND_TITLE, TasksTab } from "./tasks/tasks-tab";
 import { type IconName } from "@/components/ui/icon";
@@ -17,6 +14,13 @@ import { type IconName } from "@/components/ui/icon";
 export type SideKindId = "new" | "terminal" | "device" | "tasks" | "history" | "browser" | "editor" | "changes" | "notes" | "metrics";
 
 export const NEW_TAB_TITLE = "New tab";
+
+/** Terminal (xterm), Device, and Browser load with their first tab, not with the app. */
+const SideTerminal = lazy(() => import("./side-terminal").then((m) => ({ default: m.SideTerminal })));
+const DEVICE_KIND_TITLE = "Device";
+const DeviceTab = lazy(() => import("./device/device-tab").then((m) => ({ default: m.DeviceTab })));
+const BROWSER_KIND_TITLE = "Browser";
+const BrowserTab = lazy(() => import("./browser/browser-tab").then((m) => ({ default: m.BrowserTab })));
 
 /** The Editor (CodeMirror) loads with its first tab, not with the app. */
 const EDITOR_KIND_TITLE = "Editor";
@@ -55,7 +59,11 @@ export const SIDE_KINDS: readonly SideKind[] = [
     // A worktree draft has no checkout yet: a shell now would run in the wrong one.
     enabled: (chat) => !chat.worktreePending,
     disabledNote: WORKTREE_PENDING_NOTE,
-    render: ({ chat, tab }) => <SideTerminal chat={chat} tab={tab} />,
+    render: ({ chat, tab }) => (
+      <Suspense fallback={null}>
+        <SideTerminal chat={chat} tab={tab} />
+      </Suspense>
+    ),
   },
   {
     id: "device",
@@ -63,7 +71,11 @@ export const SIDE_KINDS: readonly SideKind[] = [
     icon: "phone",
     // A simulator or emulator needs no checkout: any chat, a worktree draft too.
     enabled: () => true,
-    render: ({ chat, tab }) => <DeviceTab chat={chat} tab={tab} />,
+    render: ({ chat, tab }) => (
+      <Suspense fallback={null}>
+        <DeviceTab chat={chat} tab={tab} />
+      </Suspense>
+    ),
   },
   {
     id: "tasks",
@@ -93,7 +105,11 @@ export const SIDE_KINDS: readonly SideKind[] = [
     // Several per chat, up to the cap (Settings › Browser).
     enabled: (chat) => window.aftermathShell?.browser !== undefined && canOpenBrowserTab(chat.key),
     disabledNote: () => (window.aftermathShell?.browser === undefined ? "Available in this Mac's own window" : atCapNote(browserTabCap())),
-    render: ({ chat, tab }) => <BrowserTab chat={chat} tab={tab} />,
+    render: ({ chat, tab }) => (
+      <Suspense fallback={null}>
+        <BrowserTab chat={chat} tab={tab} />
+      </Suspense>
+    ),
   },
   {
     id: "editor",

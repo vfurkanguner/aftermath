@@ -934,26 +934,30 @@ export const boardServiceLayer = (
         ),
       );
 
-    const cardView: BoardServiceShape["cardView"] = (cardId) =>
+    const cardViewWithData = (cardId: string) =>
       Effect.gen(function* () {
         const card = yield* getCard(cardId);
+        const worktreeOpt = yield* Worktrees.byCard(cardId).pipe(withDb);
+        const images = yield* Cards.images(cardId).pipe(withDb);
+        const worktree = Option.getOrUndefined(worktreeOpt);
         // Goals: a goal's column and counts come from its children, as the board shows them.
         if (card.kind === "goal") {
           const shown = (yield* buildBoard(card.projectId, false)).cards.find((c) => c.id === cardId);
-          if (shown !== undefined) return shown;
+          if (shown !== undefined) return { view: shown, card, images, worktree };
         }
-        const worktree = yield* Worktrees.byCard(cardId).pipe(withDb);
-        const images = yield* Cards.images(cardId).pipe(withDb);
         const cards = yield* Cards.listByProject(card.projectId).pipe(withDb);
         const position = queuePositions(cards).get(cardId) ?? null;
         const reasons = yield* failureReasonsOf([card]);
-        const passed = card.column === "done" || card.column === "merge" ? yield* CardRuns.passedTestSummaries(card.projectId).pipe(withDb) : new Map();
+        const passed =
+          card.column === "done" || card.column === "merge"
+            ? yield* CardRuns.passedTestSummaryForCard(cardId).pipe(withDb)
+            : new Map();
         const autoPull = yield* engine.autoPullOf(card.projectId);
         const baseBehind = engine.gitOf(card.projectId)?.baseBehind;
         const finished = card.column === "done" ? yield* Cards.doneSince([cardId]).pipe(withDb) : new Map<string, string>();
-        return toBoardCard(
+        const view = toBoardCard(
           card,
-          Option.getOrUndefined(worktree),
+          worktree,
           images.length,
           position,
           Date.now(),
@@ -965,7 +969,11 @@ export const boardServiceLayer = (
           finished,
           waitedOnIds(cards),
         );
+        return { view, card, images, worktree };
       });
+
+    const cardView: BoardServiceShape["cardView"] = (cardId) =>
+      cardViewWithData(cardId).pipe(Effect.map((d) => d.view));
 
     /**
      * The drawer re-checks an active worktree on disk (M4): `missing` lives in memory only, so
@@ -1029,10 +1037,7 @@ export const boardServiceLayer = (
     const detail: BoardServiceShape["detail"] = (cardId) =>
       Effect.gen(function* () {
         yield* refreshMissing(cardId);
-        const view = yield* cardView(cardId);
-        const card = yield* getCard(cardId);
-        const images = yield* Cards.images(cardId).pipe(withDb);
-        const worktree = Option.getOrUndefined(yield* Worktrees.byCard(cardId).pipe(withDb));
+        const { view, card, images, worktree } = yield* cardViewWithData(cardId);
         const runs = yield* CardRuns.listForCard(cardId, CARD_RUNS_SHOWN).pipe(withDb);
         const starters = yield* CardRuns.startersOf(runs.map((r) => r.id)).pipe(withDb);
         const lastStarted = yield* CardRuns.latestStarted(cardId).pipe(withDb);
