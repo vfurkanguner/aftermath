@@ -148,12 +148,11 @@ function takeOver(path, name, pid, startOf) {
 }
 
 /**
- * Harness 2026-12-16: how often a wait says it is still waiting. The board stops a suite runner
- * with no output and no CPU use for its silence limit (`suiteIdleMin`, default 10 min) as hung; a
- * wait for the device lock (another card's device lane, often longer than that) is both, so it
- * must speak well within the limit.
+ * Harness 2026-12-16 / AFT-556: how often a wait says it is still waiting. The board stops a suite
+ * runner with no output and no CPU use for its silence limit (`suiteIdleMin`, minimum 1 min) as
+ * hung; a wait for the device lock is both, so 20 s keeps it well within even the 1 min floor.
  */
-export const WAIT_HEARTBEAT_MS = 60_000;
+export const WAIT_HEARTBEAT_MS = 20_000;
 
 /**
  * Blocks until this process holds `name`; returns how long it waited (ms). `onWait(owner)` is
