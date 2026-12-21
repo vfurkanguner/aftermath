@@ -95,14 +95,29 @@ export const ColumnPlacement = Schema.Struct({
 });
 export type ColumnPlacement = typeof ColumnPlacement.Type;
 
+/** AFT-629: at most this many merge checks are placed on their own. */
+export const MERGE_CHECK_PLACEMENTS_MAX = 32;
+/** AFT-629: a merge check's key is its entry in `merge.checks` (the command or token), at most this long. */
+export const MERGE_CHECK_KEY_MAX = 2000;
+
 export const ProjectPlacement = Schema.Struct({
   projectId: Schema.String,
   implement: ColumnPlacement,
   review: ColumnPlacement,
   test: ColumnPlacement,
+  /** The merge checks' default placement (the merge commit itself always stays on the project's machine). */
   merge: ColumnPlacement,
+  /**
+   * AFT-629: a merge check placed on its own, keyed by its `merge.checks` entry (`pnpm typecheck`,
+   * `affected-unit-tests`, …); a check not listed follows `merge`. Absent: none.
+   */
+  mergeChecks: Schema.optionalKey(Schema.Record(Schema.String, ColumnPlacement)),
 });
 export type ProjectPlacement = typeof ProjectPlacement.Type;
+
+/** AFT-629: where one merge check (its `merge.checks` entry) may run: its own placement, else the Merge column's. */
+export const mergeCheckPlacement = (p: ProjectPlacement, configured: string): ColumnPlacement =>
+  (p.mergeChecks !== undefined && Object.hasOwn(p.mergeChecks, configured) ? p.mergeChecks[configured] : undefined) ?? p.merge;
 
 /** `board.placement.<projectId>`: the project's placement as JSON (absent: the default). */
 export const BOARD_PLACEMENT_KEY_PREFIX = "board.placement";
@@ -136,12 +151,69 @@ export const parseProjectPlacement = (projectId: string, raw: string | undefined
     const decoded = decodeColumn((json as Record<string, unknown>)[column]);
     if (decoded._tag === "Some") out[column] = decoded.value;
   }
-  return { projectId, ...out };
+  // AFT-629: each merge check's own placement, checked one by one (a broken one is dropped).
+  const rawChecks = (json as Record<string, unknown>).mergeChecks;
+  const mergeChecks: Record<string, ColumnPlacement> = {};
+  if (rawChecks !== null && typeof rawChecks === "object" && !Array.isArray(rawChecks)) {
+    for (const [key, value] of Object.entries(rawChecks).slice(0, MERGE_CHECK_PLACEMENTS_MAX)) {
+      if (key.trim() === "" || key.length > MERGE_CHECK_KEY_MAX) continue;
+      const decoded = decodeColumn(value);
+      if (decoded._tag === "Some") mergeChecks[key] = decoded.value;
+    }
+  }
+  return { projectId, ...out, ...(Object.keys(mergeChecks).length === 0 ? {} : { mergeChecks }) };
 };
 
 /** What is stored: the columns only (the project id is the key's). */
 export const projectPlacementText = (p: ProjectPlacement): string =>
-  JSON.stringify({ implement: p.implement, review: p.review, test: p.test, merge: p.merge });
+  JSON.stringify({
+    implement: p.implement,
+    review: p.review,
+    test: p.test,
+    merge: p.merge,
+    ...(p.mergeChecks === undefined || Object.keys(p.mergeChecks).length === 0 ? {} : { mergeChecks: p.mergeChecks }),
+  });
+
+// ---------------------------------------------------------------- choosing a runner (AFT-629)
+
+export type MergeRunnerChoice =
+  | { readonly kind: "this-mac" }
+  | { readonly kind: "machine"; readonly machineId: string; readonly name: string }
+  /** No machine may run it now: why (ready to show), from each machine's reasons. */
+  | { readonly kind: "none"; readonly why: string };
+
+/**
+ * AFT-629: the machine one step runs on. `this-mac` placement: this Mac. Otherwise another machine
+ * that qualifies comes first (the point is to take the load off this Mac): the one with the most
+ * free test slots; this Mac only when no other one qualifies. None qualifies: `none`, with each
+ * machine's reasons.
+ */
+export const chooseRunner = (placement: ColumnPlacement, machines: readonly PlacementCandidate[]): MergeRunnerChoice => {
+  const results = machines.map((m) => ({ m, q: qualifyMachine(placement, m) }));
+  const others = results
+    .filter((r) => r.q.qualifies && !r.m.isThisMac)
+    .sort((a, b) => (b.m.capabilities?.testSlots?.free ?? 0) - (a.m.capabilities?.testSlots?.free ?? 0));
+  if (placement.scope !== "this-mac" && others.length > 0) return { kind: "machine", machineId: others[0]!.m.id, name: others[0]!.m.name };
+  if (results.some((r) => r.q.qualifies && r.m.isThisMac)) return { kind: "this-mac" };
+  const why = results.length === 0 ? PLACEMENT_COPY.noneQualifies : results.map((r) => `${r.m.name}: ${r.q.reasons.join(", ")}`).join("; ");
+  return { kind: "none", why };
+};
+
+// ---------------------------------------------------------------- a merge check on a runner (AFT-629)
+
+/** What a runner answers for `RunMergeCheck`. */
+export const RunnerCheckResult = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("passed"), skipsText: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("failed"), exitCode: Schema.NullOr(Schema.Number), tail: Schema.String, timedOut: Schema.Boolean }),
+  /** The runner lacks the commit: the commits it holds (the next ask sends a bundle against them). */
+  Schema.Struct({ kind: Schema.Literal("missing"), haves: Schema.Array(Schema.String) }),
+  /** The runner could not set the check up (git, the install, its sandbox): never the card's code. */
+  Schema.Struct({ kind: Schema.Literal("unavailable"), detail: Schema.String }),
+]);
+export type RunnerCheckResult = typeof RunnerCheckResult.Type;
+
+/** The bundle a `RunMergeCheck` carries at most (base64 of a git bundle). */
+export const MERGE_CHECK_BUNDLE_MAX_BYTES = 90 * 1024 * 1024;
 
 // ---------------------------------------------------------------- matching
 
@@ -171,6 +243,12 @@ export const PLACEMENT_COPY = {
   oses: { darwin: "macOS", linux: "Linux" },
   needs: { docker: "Docker", xcode: "Xcode", simulator: "iOS simulator", display: "Display", node: "Node" },
   anyOs: "Any OS",
+  /** AFT-629: each merge check placed on its own. */
+  checks: {
+    title: "Each merge check",
+    note: "A check placed on its own runs where it says; the others follow Merge checks. The merge itself always stays on this Mac.",
+    follow: "Follows Merge checks",
+  },
   qualifies: "Qualifies",
   noneQualifies: "No machine meets this. The column cannot run until one does.",
   reasons: {

@@ -12,7 +12,11 @@ import {
   type ColumnPlacement,
   type MachineCapabilities,
   parseProjectPlacement,
+  chooseRunner,
+  mergeCheckPlacement,
+  type PlacementCandidate,
   type PlacementColumn,
+  type MergeRunnerChoice,
   type ProjectPlacement,
   projectPlacementText,
   MACHINE_ROUTES,
@@ -629,10 +633,68 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       return updated;
     });
 
+  /** AFT-629: places one merge check on its own (null: it follows the Merge column again). */
+  const setMergeCheckPlacement = (projectId: string, check: string, next: ColumnPlacement | null) =>
+    Effect.gen(function* () {
+      const current = yield* placement(projectId);
+      const key = check.trim();
+      const rest = Object.fromEntries(Object.entries(current.mergeChecks ?? {}).filter(([k]) => k !== key));
+      const placed =
+        next === null || key === ""
+          ? rest
+          : {
+              ...rest,
+              [key]: {
+                scope: next.scope,
+                machineIds: next.scope === "chosen" ? [...new Set(next.machineIds)] : [],
+                os: [...new Set(next.os)],
+                needs: [...new Set(next.needs)],
+              } satisfies ColumnPlacement,
+            };
+      const { mergeChecks: _old, ...base } = current;
+      const updated: ProjectPlacement = Object.keys(placed).length === 0 ? base : { ...base, mergeChecks: placed };
+      yield* withSql(Settings.set(placementKey(projectId), projectPlacementText(updated))).pipe(Effect.orDie);
+      return parseProjectPlacement(projectId, projectPlacementText(updated));
+    });
+
+  /** AFT-629: every machine as the runner matcher sees it (this Mac, and each paired one this Mac connected to). */
+  const runnerCandidates: Effect.Effect<PlacementCandidate[]> = snapshot.pipe(
+    Effect.map((machines) =>
+      machines
+        .filter((m) => m.connected)
+        .map(
+          (m): PlacementCandidate => ({
+            id: m.id,
+            name: m.name,
+            isThisMac: m.kind === "this-mac",
+            reachable: m.kind === "this-mac" || m.route !== null,
+            capabilities: m.capabilities,
+          }),
+        ),
+    ),
+    Effect.orElseSucceed((): PlacementCandidate[] => []),
+  );
+
+  /**
+   * AFT-629: where one merge check (its `merge.checks` entry) runs now. The default placement (this
+   * Mac, nothing required) never reads the machines; a project whose placement cannot be read runs
+   * its checks on this Mac, as before.
+   */
+  const mergeRunnerFor = (projectId: string, configured: string): Effect.Effect<MergeRunnerChoice> =>
+    placement(projectId).pipe(
+      Effect.map((p) => mergeCheckPlacement(p, configured)),
+      Effect.flatMap((p) =>
+        p.scope === "this-mac" && p.os.length === 0 && p.needs.length === 0
+          ? Effect.succeed<MergeRunnerChoice>({ kind: "this-mac" })
+          : runnerCandidates.pipe(Effect.map((machines) => chooseRunner(p, machines))),
+      ),
+      Effect.orElseSucceed((): MergeRunnerChoice => ({ kind: "this-mac" })),
+    );
+
   /** Whether `hostId` is still a paired machine here (SSH hosts: a forgotten one is not re-tunnelled). */
   const isPaired = (hostId: string): Promise<boolean> => Effect.runPromise(readPaired.pipe(Effect.map((rows) => rows.some((r) => r.hostId === hostId))));
 
-  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, cloudUsage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
+  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, cloudUsage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;

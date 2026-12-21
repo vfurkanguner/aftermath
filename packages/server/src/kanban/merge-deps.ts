@@ -219,6 +219,8 @@ export type DepsOutcome =
   | { readonly kind: "none" }
   | { readonly kind: "cloned"; readonly dirs: ReadonlyArray<string> }
   | { readonly kind: "installed" }
+  /** AFT-629 (`guardOnly`): every guard passed; nothing was installed here (a runner installs). */
+  | { readonly kind: "guarded" }
   | { readonly kind: "failed"; readonly reason: string; readonly blame: DepsBlame };
 
 /**
@@ -348,6 +350,13 @@ export interface DepsSpec {
   readonly resolveManager?: (root: string) => Promise<ManagerResolution>;
   /** TEST seam: the pinned version fetched before the install (`ensurePinnedManager`). */
   readonly ensureManager?: (res: ManagerResolution, root: string) => Promise<string | null>;
+  /**
+   * AFT-629: only the guards, nothing wiped, cloned or installed: the merged tree's checks all run
+   * on runner machines, which install there. The same refusals as an install here (a changed
+   * package-manager config or pin, a symlinked package folder, a symlink out of the tree), so a
+   * card can never get its install config run on a runner either.
+   */
+  readonly guardOnly?: boolean;
 }
 
 const defaultInstall = (cwd: string, command: string, env: Record<string, string>): Effect.Effect<CheckOutcome> =>
@@ -373,6 +382,35 @@ export const resolvedInstallCommand = (res: ManagerResolution, pm: ProjectPackag
  * removed (the last checks ran card code that could write there), then cloned from the checkout
  * or installed (above).
  */
+/**
+ * The install runs unsandboxed (here, or on a runner): only with the owner's config and pin, and
+ * no symlink out of the tree. The refusal, or null when every guard passes.
+ */
+const installGuards = (spec: DepsSpec, pm: ProjectPackageManager): Effect.Effect<Extract<DepsOutcome, { kind: "failed" }> | null> =>
+  Effect.gen(function* () {
+    const { mergePath } = spec;
+    const manager = PACKAGE_MANAGER_INSTALLS[pm];
+    const owner = (reason: string) => ({ kind: "failed", reason, blame: "owner" }) as const;
+    for (const rel of manager.configFiles) {
+      if (!(yield* Effect.promise(() => sameBytes(join(spec.root, rel), join(mergePath, rel))))) return owner(configChangedReason(pm));
+    }
+    for (const rel of manager.configDirs) {
+      if (!(yield* Effect.promise(() => sameDir(spec.root, mergePath, rel)))) return owner(configChangedReason(pm));
+    }
+    // Unpinned pnpm runs `with current`; a pin, and the others, run what this field names.
+    // AFT-576: whenever either side pins one (a card that adds a pin to an unpinned main too: the
+    // next main refresh and every worktree install would run the version it chose).
+    {
+      const [a, b] = yield* Effect.promise(() => Promise.all([packageManagerField(spec.root), packageManagerField(mergePath)]));
+      if (a !== b) return owner(configChangedReason(pm));
+    }
+    if (spec.mergedSymlinks === null) return { kind: "failed", reason: PACKAGES_UNREADABLE_REASON, blame: "harness" } as const;
+    for (const rel of spec.mergedSymlinks) {
+      if (!(yield* Effect.promise(() => staysInside(mergePath, rel)))) return { kind: "failed", reason: SYMLINK_OUT_REASON, blame: "card" } as const;
+    }
+    return null;
+  });
+
 export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> =>
   Effect.gen(function* () {
     const { mergePath } = spec;
@@ -396,6 +434,10 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
     for (const dir of dirs) {
       const real = yield* Effect.promise(() => realpath(join(mergePath, dir)).catch(() => null));
       if (real !== join(mergePath, dir)) return card(SYMLINKED_PACKAGE_REASON);
+    }
+    if (spec.guardOnly === true) {
+      const refused = yield* installGuards(spec, pm);
+      return refused ?? ({ kind: "guarded" } as const);
     }
     const wipe = Effect.promise(() =>
       Promise.all(dirs.map((dir) => plainRm(join(mergePath, dir, "node_modules")))),
@@ -434,24 +476,8 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
       yield* wipe; // A half clone: install instead.
     }
 
-    // The install runs unsandboxed: only with the owner's config, and no symlink out of the tree.
-    for (const rel of manager.configFiles) {
-      if (!(yield* Effect.promise(() => sameBytes(join(spec.root, rel), join(mergePath, rel))))) return owner(configChangedReason(pm));
-    }
-    for (const rel of manager.configDirs) {
-      if (!(yield* Effect.promise(() => sameDir(spec.root, mergePath, rel)))) return owner(configChangedReason(pm));
-    }
-    // Unpinned pnpm runs `with current`; a pin, and the others, run what this field names.
-    // AFT-576: whenever either side pins one (a card that adds a pin to an unpinned main too: the
-    // next main refresh and every worktree install would run the version it chose).
-    {
-      const [a, b] = yield* Effect.promise(() => Promise.all([packageManagerField(spec.root), packageManagerField(mergePath)]));
-      if (a !== b) return owner(configChangedReason(pm));
-    }
-    if (spec.mergedSymlinks === null) return harness(PACKAGES_UNREADABLE_REASON);
-    for (const rel of spec.mergedSymlinks) {
-      if (!(yield* Effect.promise(() => staysInside(mergePath, rel)))) return card(SYMLINK_OUT_REASON);
-    }
+    const refused = yield* installGuards(spec, pm);
+    if (refused !== null) return refused;
     // The pinned version: fetched once (outside the sandbox), or the mismatch named (no run).
     const notReady = yield* Effect.promise(() => (spec.ensureManager ?? ensurePinnedManager)(res, spec.root));
     if (notReady !== null) return install(notReady);
