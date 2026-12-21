@@ -217,15 +217,17 @@ public final class RelayByteStream: ByteStream, @unchecked Sendable {
     /// (`DirectPunch`, at most `DirectPunch.timeout`): a direct stream when the punch works (the relay
     /// session closes), this relay session otherwise.
     public static func connect(hostId: String, tickets: RelayTickets, timeout: TimeInterval, session: URLSession = .shared, paths: RelayPaths? = nil) async throws -> ByteStream {
+        // AFT-575: capture start before the ticket fetch so `punchBudget` accounts for ticket latency too.
+        let started = Date()
         guard let ticket = try await tickets(hostId), let url = ticket.roomURL(hostId: hostId) else { throw RelayError.noTicket }
-        var request = URLRequest(url: url, timeoutInterval: timeout)
+        let remaining = max(0.5, timeout - Date().timeIntervalSince(started))
+        var request = URLRequest(url: url, timeoutInterval: remaining)
         request.networkServiceType = .responsiveData
         let task = session.webSocketTask(with: request)
         task.maximumMessageSize = 128 * 1024
         task.resume()
-        let started = Date()
         let inbox = RelayInbox(task: task)
-        guard let signalling = await waitForReady(inbox, within: timeout) else {
+        guard let signalling = await waitForReady(inbox, within: remaining) else {
             task.cancel(with: .goingAway, reason: nil)
             throw RelayError.notPaired
         }

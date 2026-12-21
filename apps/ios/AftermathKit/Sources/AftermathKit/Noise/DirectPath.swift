@@ -539,8 +539,29 @@ public final class DirectPunch: @unchecked Sendable {
 
     private func stun(_ servers: [(host: String, port: UInt16)]) async -> DirectCandidate? {
         guard !servers.isEmpty else { return nil }
-        let targets = await Task.detached { servers.compactMap { s in UDPSocket.resolve(s.host).first.map { DirectCandidate(ip: $0, port: s.port) } } }.value
-        guard !targets.isEmpty else { return nil }
+        let deadline = Date().addingTimeInterval(Self.gatherTimeout)
+        // AFT-575: bound blocking getaddrinfo DNS lookups by the gather deadline so a stalled
+        // resolver never hangs DirectPunch.open past DirectPunch.timeout.
+        let targets: [DirectCandidate] = await withCheckedContinuation { (c: CheckedContinuation<[DirectCandidate], Never>) in
+            let lock = NSLock()
+            var resumed = false
+            let finish: ([DirectCandidate]) -> Void = { list in
+                lock.lock()
+                guard !resumed else { return lock.unlock() }
+                resumed = true
+                lock.unlock()
+                c.resume(returning: list)
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let resolved = servers.compactMap { s in UDPSocket.resolve(s.host).first.map { DirectCandidate(ip: $0, port: s.port) } }
+                finish(resolved)
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.gatherTimeout) {
+                finish([])
+            }
+        }
+        let remaining = deadline.timeIntervalSinceNow
+        guard !targets.isEmpty, remaining > 0.05 else { return nil }
         let asks = targets.map { _ in Stun.bindingRequest() }
         return await withCheckedContinuation { (c: CheckedContinuation<DirectCandidate?, Never>) in
             let q = socket.queue
@@ -558,9 +579,9 @@ public final class DirectPunch: @unchecked Sendable {
                 }
                 let send = { for (i, t) in targets.enumerated() { self.socket.send(asks[i].packet, to: t) } }
                 send()
-                q.asyncAfter(deadline: .now() + Self.gatherTimeout / 3) { if !done { send() } }
-                q.asyncAfter(deadline: .now() + 2 * Self.gatherTimeout / 3) { if !done { send() } }
-                q.asyncAfter(deadline: .now() + Self.gatherTimeout) { finish(nil) }
+                q.asyncAfter(deadline: .now() + remaining / 3) { if !done { send() } }
+                q.asyncAfter(deadline: .now() + 2 * remaining / 3) { if !done { send() } }
+                q.asyncAfter(deadline: .now() + remaining) { finish(nil) }
             }
         }
     }

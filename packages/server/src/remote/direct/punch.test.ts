@@ -156,3 +156,27 @@ test("Noise IK runs end to end over the direct path: the host knows the device, 
   secure.destroy();
   hostSide.destroy();
 });
+
+test("parseClientSignal and parseHostSignal drop non-routable and invalid IPv4 candidates", () => {
+  const token = Buffer.alloc(8, 7).toString("base64url");
+  const candidates = [
+    { ip: "127.0.0.1", port: 20000 },
+    { ip: "0.0.0.0", port: 20001 },
+    { ip: "169.254.1.1", port: 20002 },
+    { ip: "224.0.0.1", port: 20003 },
+    { ip: "255.255.255.255", port: 20004 },
+    { ip: "999.1.1.1", port: 20005 },
+    { ip: "192.168.1.2", port: 20006 },
+    { ip: "198.51.100.10", port: 20007 },
+  ];
+  const client = parseClientSignal({ v: 1, token, candidates });
+  const host = parseHostSignal({ v: 1, candidates });
+  expect(client?.candidates).toEqual([
+    { ip: "192.168.1.2", port: 20006 },
+    { ip: "198.51.100.10", port: 20007 },
+  ]);
+  expect(host?.candidates).toEqual([
+    { ip: "192.168.1.2", port: 20006 },
+    { ip: "198.51.100.10", port: 20007 },
+  ]);
+});

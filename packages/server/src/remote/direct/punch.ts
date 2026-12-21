@@ -80,9 +80,28 @@ export interface HostSignal {
 }
 
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+/**
+ * AFT-575: rejects invalid octets and non-peer IPv4 ranges (loopback 127/8, unspecified 0/8,
+ * link-local 169.254/16, multicast/reserved >= 224) so a signal cannot make the host probe itself
+ * or broadcast/multicast addresses.
+ */
+const isRoutableCandidateIpv4 = (ip: string): boolean => {
+  const m = IPV4.exec(ip);
+  if (m === null) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  const c = Number(m[3]);
+  const d = Number(m[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+  if (a === 0 || a === 127 || a >= 224) return false;
+  if (a === 169 && b === 254) return false;
+  return true;
+};
+
 const isCandidate = (x: unknown): x is Candidate => {
   const c = x as Candidate;
-  return typeof c === "object" && c !== null && typeof c.ip === "string" && IPV4.test(c.ip) && Number.isInteger(c.port) && c.port > 0 && c.port < 65536;
+  return typeof c === "object" && c !== null && typeof c.ip === "string" && isRoutableCandidateIpv4(c.ip) && Number.isInteger(c.port) && c.port > 0 && c.port < 65536;
 };
 const candidatesOf = (x: unknown): Candidate[] | null => (Array.isArray(x) ? x.filter(isCandidate).slice(0, MAX_CANDIDATES) : null);
 
