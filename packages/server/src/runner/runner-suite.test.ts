@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import type { SuiteOutcome, SuiteSpec } from "../kanban/test-run.js";
 import { gitTest } from "../test-support/git-test.js";
 import { bundleFor, dropBundle, outcomeOfAnswer, type RunnerLink, sendRunnerJob } from "./suite-client.js";
 import { cardInstallPlan, installCommandFor, portableOutcome, RUNNER_REPORT_DIR_TOKEN, type RunnerDeps, runRunnerJob } from "./suite-host.js";
-import { INSTALL_COMMAND } from "../kanban/merge-deps.js";
+import { INSTALL_COMMAND, SYMLINK_OUT_REASON } from "../kanban/merge-deps.js";
 import { handleRunnerSuite } from "./suite-route.js";
 
 /*
@@ -258,6 +258,20 @@ describe("review of AFT-628: card code on a runner", () => {
     expect(await cardInstallPlan(npmrc.dir, "pnpm", npmrc.baseSha, npmrc.sha)).toHaveProperty("refused");
     const pin = pnpmRepo((d) => writeFileSync(join(d, "package.json"), JSON.stringify({ name: "x", packageManager: "pnpm@6.6.6" })));
     expect(await cardInstallPlan(pin.dir, "pnpm", pin.baseSha, pin.sha)).toHaveProperty("refused");
+  });
+
+  // Review of AFT-628 (follow-up): merge-deps' symlink checks before the unsandboxed install too.
+  gitTest("a card whose package folder is a symlink out of the tree is refused, never installed", async () => {
+    const outside = temp("runner-outside-");
+    writeFileSync(join(outside, "package.json"), JSON.stringify({ name: "foo" }));
+    const r = pnpmRepo((d) => {
+      mkdirSync(join(d, "packages"));
+      symlinkSync(outside, join(d, "packages", "foo"));
+    });
+    expect(await cardInstallPlan(r.dir, "pnpm", r.baseSha, r.sha)).toEqual({ refused: SYMLINK_OUT_REASON });
+    // A symlink that stays inside the tree is fine.
+    const inside = pnpmRepo((d) => symlinkSync("package.json", join(d, "alias.json")));
+    expect(await cardInstallPlan(inside.dir, "pnpm", inside.baseSha, inside.sha)).toEqual({ command: INSTALL_COMMAND });
   });
 
   gitTest("on the runner, such a card stops at install: its config never reaches an install", async () => {

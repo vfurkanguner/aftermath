@@ -420,6 +420,30 @@ test("every check on a runner: a symlink out of the merged tree sends the card b
   expect(r.payloads).toEqual([]);
 });
 
+// Review of AFT-629: the guards check main's pinned manager (over the profile's); the runner must
+// install with that one, or a card's lockfile of the profile's manager (and its config, say a
+// .pnpmfile.cjs) installs there unchecked.
+test("main pins another manager than the profile's: the runner is sent the pinned one the guards checked", async () => {
+  const f = fixture();
+  commitFile(f.root, "package.json", '{"name":"p","private":true,"packageManager":"yarn@4.0.0"}\n');
+  commitFile(f.root, "yarn.lock", "# yarn\n");
+  await approve(f);
+  const r = runner();
+  const result = await Effect.runPromise(
+    mergeOne(
+      depsOf(f, {
+        runner: r.deps,
+        checks: ["yarn typecheck"],
+        packageManager: () => Effect.succeed("pnpm" as const),
+        installDeps: () => Effect.succeed({ kind: "guarded" } as const),
+      }),
+      f.card.id,
+    ),
+  );
+  expect(result.kind).toBe("merged");
+  expect(r.payloads.map((p) => p.packageManager)).toEqual(["yarn", "yarn"]);
+});
+
 test("every check on a runner and the guards pass: nothing installs here, the check runs on the runner", async () => {
   const f = fixture();
   lockfileProject(f);

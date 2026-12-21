@@ -100,6 +100,9 @@ export const makeRunnerTurn = (deps: { readonly chat: ChatServiceShape; readonly
       row.threadId = thread.id;
       relayed.set(thread.id, t.tools);
       instructed.set(thread.id, {
+        // Review of AFT-630: a card's run here loads what it loads on the Mac (AFT-612): the
+        // project's setup and the plugins it allowed, never this account's own hooks or plugins.
+        boardRun: true,
         ...(t.systemPromptAppend === null ? {} : { systemPromptAppend: t.systemPromptAppend }),
         ...(t.disallowedTools.length === 0 ? {} : { disallowedTools: t.disallowedTools }),
       });

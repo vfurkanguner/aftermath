@@ -18,7 +18,7 @@ import { type CheckOutcome, runGroup, tailLines } from "../kanban/merge-checks.j
 import { childEnv, KEEP_ALL_SCREENSHOTS, type SuiteOutcome, type SuiteSpec } from "../kanban/test-run.js";
 import { servicesDown, servicesDownReason } from "../kanban/worktree-env.js";
 import { runWorktreeSetup } from "../kanban/worktree-setup.js";
-import { configChangedReason, PACKAGE_MANAGER_INSTALLS } from "../kanban/merge-deps.js";
+import { configChangedReason, PACKAGE_MANAGER_INSTALLS, PACKAGES_UNREADABLE_REASON, treeSymlinkRefusal } from "../kanban/merge-deps.js";
 import { realpathOrSelf, sandboxPolicyFor } from "../sandbox/policy.js";
 
 /*
@@ -139,6 +139,19 @@ export const cardInstallPlan = async (
   const paths = [...rules.configFiles, ...rules.configDirs];
   const same = await git(worktree, ["diff", "--quiet", baseSha, sha, "--", ...paths]);
   if (!same.ok || (await pinsAt(worktree, baseSha)) !== (await pinsAt(worktree, sha))) return { refused: configChangedReason(pm) };
+  // Review of AFT-628 (follow-up): merge-deps' symlink checks too: the install runs unsandboxed,
+  // so a package folder that is a symlink (or a tracked symlink out of the tree) would have it
+  // write outside the job's tree with the runner's own rights.
+  const tree = realpathOrSelf(worktree);
+  const listed = (out: string) => out.split("\0").filter((x) => x !== "");
+  const [packageJsons, staged] = await Promise.all([
+    git(tree, ["ls-files", "-z", "--", ":(glob)**/package.json"]),
+    git(tree, ["ls-files", "-s", "-z"]),
+  ]);
+  if (!packageJsons.ok || !staged.ok) return { refused: PACKAGES_UNREADABLE_REASON };
+  const symlinks = listed(staged.out).flatMap((row) => (row.startsWith("120000 ") ? [row.slice(row.indexOf("\t") + 1)] : []));
+  const symlinked = await treeSymlinkRefusal(tree, listed(packageJsons.out), symlinks);
+  if (symlinked !== null) return { refused: symlinked };
   const berry = await stat(join(worktree, ".yarnrc.yml")).then(() => true, () => false);
   return { command: rules.command({ berry }) };
 };

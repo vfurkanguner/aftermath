@@ -28,6 +28,7 @@ export const turnPromptAndInput = (p: {
     const appends: string[] = [];
     const disallowed: string[] = [];
     let timeLimitMs: number | undefined;
+    let boardRun = false;
     // AFT-571: long work goes to board_run_job (the same text every turn: the key stays).
     appends.push(RUN_JOB_GUIDANCE);
     disallowed.push(...(p.denyRules ?? []));
@@ -39,6 +40,7 @@ export const turnPromptAndInput = (p: {
       if (got.disallowedTools !== undefined) disallowed.push(...got.disallowedTools);
       // The shortest limit wins (one provider sets it today: the board's watchdog).
       if (got.timeLimitMs !== undefined && got.timeLimitMs > 0) timeLimitMs = Math.min(timeLimitMs ?? Infinity, got.timeLimitMs);
+      if (got.boardRun === true) boardRun = true;
     }
     const note = p.unprompted ? null : yield* p.jobs.turnNote(p.turn.threadId);
     return {
@@ -46,6 +48,7 @@ export const turnPromptAndInput = (p: {
         ...(appends.length === 0 ? {} : { systemPromptAppend: appends.join("\n\n") }),
         ...(disallowed.length === 0 ? {} : { disallowedTools: disallowed }),
         ...(timeLimitMs === undefined ? {} : { timeLimitMs }),
+        ...(boardRun ? { boardRun: true as const } : {}),
       } satisfies TurnPromptOptions,
       input: note === null ? p.input : { ...p.input, text: `${note}\n\n${p.input.text}` },
     };
