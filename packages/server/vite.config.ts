@@ -86,6 +86,7 @@ export default defineConfig({
     target: "node22",
     outDir: "dist",
     emptyOutDir: true,
+    minify: true,
     lib: {
       entry: { main: "src/main.ts", standalone: "src/standalone.ts", headless: "src/headless.ts", cli: "src/cli/entry.ts" },
       formats: ["es"],

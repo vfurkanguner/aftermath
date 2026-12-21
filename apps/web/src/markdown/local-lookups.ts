@@ -1,5 +1,5 @@
 import { CHAT_PATHS_MAX, type ChatPathInfo, type PathScope } from "@aftermath/contracts";
-import { createContext, useEffect, useSyncExternalStore } from "react";
+import { createContext, useCallback, useEffect, useSyncExternalStore } from "react";
 import { Effect } from "effect";
 import { call, onConnected } from "@/data/connection";
 
@@ -25,18 +25,6 @@ interface Entry<V> {
   at: number;
 }
 
-let version = 0;
-const listeners = new Set<() => void>();
-const bump = (): void => {
-  version += 1;
-  for (const l of listeners) l();
-};
-const subscribe = (l: () => void): (() => void) => {
-  listeners.add(l);
-  return () => listeners.delete(l);
-};
-const getVersion = (): number => version;
-
 const fresh = <V>(e: Entry<V> | undefined): e is Entry<V> => e !== undefined && Date.now() - e.at < KEEP_MS;
 
 /** After a failed call (disconnected, refused), its keys wait this long before they are asked again; doubled per failure. */
@@ -49,16 +37,27 @@ export const RETRY_MAX_MS = 60_000;
  * `RETRY_MAX_MS`): a disconnected client or a lasting refusal (a grantee's session, a deleted
  * thread) must not turn every re-render into a new request.
  */
+const NOOP_UNSUB = (): void => {};
+
 export const batcher = <V>(
   ask: (group: string, keys: string[]) => Promise<Map<string, V> | null>,
-  onAnswer: () => void = bump,
+  onAnswer?: () => void,
 ) => {
   const cache = new Map<string, Entry<V>>();
   const inFlight = new Set<string>();
-  const failed = new Map<string, { until: number; wait: number }>();
+  const failed = new Map<string, { readonly group: string; readonly key: string; until: number; wait: number }>();
   const queued = new Map<string, Set<string>>();
+  const keyListeners = new Map<string, Set<() => void>>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   const id = (group: string, key: string) => `${group}\u0000${key}`;
+  const notifyKey = (k: string): void => {
+    const set = keyListeners.get(k);
+    if (set === undefined) return;
+    for (const l of Array.from(set)) l();
+  };
+  const notifyAllKeys = (): void => {
+    for (const set of Array.from(keyListeners.values())) for (const l of Array.from(set)) l();
+  };
   const flush = (): void => {
     timer = null;
     const groups = [...queued];
@@ -71,51 +70,79 @@ export const batcher = <V>(
           .catch(() => null)
           .then((answers) => {
             const at = Date.now();
-            let changed = false;
+            const updated: string[] = [];
             for (const key of chunk) {
               const k = id(group, key);
               inFlight.delete(k);
               if (answers !== null && answers.has(key)) {
                 cache.set(k, { value: answers.get(key)!, at });
                 failed.delete(k);
-                changed = true;
+                updated.push(k);
               } else {
                 // Not answered: nothing kept, and not asked again before the backoff ends.
                 const wait = Math.min(RETRY_MAX_MS, (failed.get(k)?.wait ?? RETRY_FIRST_MS / 2) * 2);
-                failed.set(k, { until: at + wait, wait });
+                failed.set(k, { group, key, until: at + wait, wait });
               }
             }
-            // Only an answer changes what is drawn; a failure re-renders nothing.
-            if (changed) onAnswer();
+            // Notify only the keys whose answer arrived (no app-wide broadcast storm).
+            if (updated.length > 0) {
+              for (const k of updated) notifyKey(k);
+              onAnswer?.();
+            }
           });
       }
     }
   };
+  const want = (group: string, keys: readonly string[]): void => {
+    for (const key of keys) {
+      const k = id(group, key);
+      if (fresh(cache.get(k)) || inFlight.has(k)) continue;
+      const backoff = failed.get(k);
+      if (backoff !== undefined && Date.now() < backoff.until) continue;
+      inFlight.add(k);
+      const set = queued.get(group) ?? new Set<string>();
+      set.add(key);
+      queued.set(group, set);
+    }
+    if (queued.size > 0 && timer === null) timer = setTimeout(flush, BATCH_MS);
+  };
   return {
     /** The last answer, even one kept too long (`want` asks again meanwhile). */
     get: (group: string, key: string): V | undefined => cache.get(id(group, key))?.value,
-    /** Queues `keys` not known (or kept too long) and not already asked. */
-    want: (group: string, keys: readonly string[]): void => {
-      for (const key of keys) {
-        const k = id(group, key);
-        if (fresh(cache.get(k)) || inFlight.has(k)) continue;
-        const backoff = failed.get(k);
-        if (backoff !== undefined && Date.now() < backoff.until) continue;
-        inFlight.add(k);
-        const set = queued.get(group) ?? new Set<string>();
-        set.add(key);
-        queued.set(group, set);
+    /** Subscribes to updates for one `(group, key)` only. */
+    subscribeKey: (group: string, key: string, cb: () => void): (() => void) => {
+      const k = id(group, key);
+      let set = keyListeners.get(k);
+      if (set === undefined) {
+        set = new Set();
+        keyListeners.set(k, set);
       }
-      if (queued.size > 0 && timer === null) timer = setTimeout(flush, BATCH_MS);
+      set.add(cb);
+      return () => {
+        const cur = keyListeners.get(k);
+        if (cur === undefined) return;
+        cur.delete(cb);
+        if (cur.size === 0) keyListeners.delete(k);
+      };
     },
-    /** Forgets every backoff (the connection came back): the next render asks again. */
-    clearFailures: (): void => failed.clear(),
+    /** Queues `keys` not known (or kept too long) and not already asked. */
+    want,
+    /** Forgets every backoff (the connection came back) and directly re-queues any subscribed keys. */
+    clearFailures: (): void => {
+      if (failed.size === 0) return;
+      const retry = [...failed.entries()];
+      failed.clear();
+      for (const [k, entry] of retry) {
+        if (keyListeners.has(k)) want(entry.group, [entry.key]);
+      }
+    },
     /** TEST ONLY. */
     reset: (): void => {
       cache.clear();
       inFlight.clear();
       queued.clear();
       failed.clear();
+      notifyAllKeys();
     },
   };
 };
@@ -140,18 +167,21 @@ onConnected(() =>
   Effect.sync(() => {
     paths.clearFailures();
     commands.clearFailures();
-    bump();
   }),
 );
 
 /** What the server says is at `path` in `scope`; undefined until it answers (or when not asked). */
 export const useChatPath = (scope: PathScope | null, path: string | null): ChatPathInfo | undefined => {
-  useSyncExternalStore(subscribe, getVersion);
   const group = scope === null ? null : scopeKey(scope);
+  const sub = useCallback(
+    (cb: () => void) => (group === null || path === null ? NOOP_UNSUB : paths.subscribeKey(group, path, cb)),
+    [group, path],
+  );
+  const info = useSyncExternalStore(sub, () => (group === null || path === null ? undefined : paths.get(group, path)));
   useEffect(() => {
     if (group !== null && path !== null) paths.want(group, [path]);
-  });
-  return group === null || path === null ? undefined : paths.get(group, path);
+  }, [group, path, info]);
+  return info;
 };
 
 /**
@@ -159,18 +189,32 @@ export const useChatPath = (scope: PathScope | null, path: string | null): ChatP
  * when `names` is null).
  */
 export const useCommandsKnown = (names: readonly string[] | null): boolean | undefined => {
-  useSyncExternalStore(subscribe, getVersion);
-  useEffect(() => {
-    if (names !== null) commands.want("", names);
+  const namesKey = names === null ? null : names.join("\u0000");
+  const sub = useCallback(
+    (cb: () => void) => {
+      if (namesKey === null || namesKey === "") return NOOP_UNSUB;
+      const unsubs = namesKey.split("\u0000").map((name) => commands.subscribeKey("", name, cb));
+      return () => {
+        for (const u of unsubs) u();
+      };
+    },
+    [namesKey],
+  );
+  const result = useSyncExternalStore(sub, () => {
+    if (namesKey === null) return undefined;
+    if (namesKey === "") return true;
+    let all = true;
+    for (const name of namesKey.split("\u0000")) {
+      const known = commands.get("", name);
+      if (known === undefined) return undefined;
+      all &&= known;
+    }
+    return all;
   });
-  if (names === null) return undefined;
-  let all = true;
-  for (const name of names) {
-    const known = commands.get("", name);
-    if (known === undefined) return undefined;
-    all &&= known;
-  }
-  return all;
+  useEffect(() => {
+    if (namesKey !== null && namesKey !== "") commands.want("", namesKey.split("\u0000"));
+  }, [namesKey, result]);
+  return result;
 };
 
 /** Opens or reveals a chat path (checked again on the server). */
@@ -181,5 +225,4 @@ export const openChatPath = (scope: PathScope, path: string, how: "open" | "reve
 export const resetLocalLookups = (): void => {
   paths.reset();
   commands.reset();
-  bump();
 };

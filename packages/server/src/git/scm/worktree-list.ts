@@ -1,5 +1,5 @@
-import { realpath, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { SCM_WORKTREE_IDLE_DAYS, type ScmWorktree } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import type { WorktreeRow } from "../../db/worktrees.js";
@@ -115,19 +115,61 @@ const mtimeOf = (path: string) =>
     () => 0,
   );
 
+/** Resolves a linked worktree's gitdir by reading its 1-line `.git` pointer file (~0.05 ms vs spawning git). */
+const readWorktreeGitDir = async (path: string): Promise<string | null> => {
+  try {
+    const raw = await readFile(join(path, ".git"), "utf8");
+    const m = /^gitdir:\s*(.+)$/m.exec(raw);
+    if (m === null) return null;
+    return resolve(path, m[1]!.trim());
+  } catch {
+    return null;
+  }
+};
+
+/** Single `git log --no-walk` batch lookup of committer timestamps (epoch ms) for all unique commit SHAs. */
+const batchCommitTimes = (repo: ScmRepo, shas: ReadonlyArray<string>) =>
+  shas.length === 0
+    ? Effect.succeed(new Map<string, number>())
+    : scmRead(repo, ["log", "--no-walk", "--format=%H%x09%ct", ...shas]).pipe(
+        Effect.map((out) => {
+          const map = new Map<string, number>();
+          for (const line of out.split("\n")) {
+            const tab = line.indexOf("\t");
+            if (tab === -1) continue;
+            const ms = Number(line.slice(tab + 1).trim()) * 1000;
+            if (Number.isFinite(ms) && ms > 0) map.set(line.slice(0, tab).trim(), ms);
+          }
+          return map;
+        }),
+        Effect.catch(() => Effect.succeed(new Map<string, number>())),
+      );
+
 /** When the worktree at `path` was last used: its HEAD commit, its index or HEAD file, the newest; none when unreadable. */
-const lastUsedAt = (projectId: string, path: string) =>
+const lastUsedAt = (projectId: string, path: string, headSha: string | null, commitTimes: ReadonlyMap<string, number>) =>
   Effect.gen(function* () {
     const repo = { projectId, dir: path, isProject: false };
-    const committed = yield* scmRead(repo, ["log", "-1", "--format=%ct", "HEAD", "--"]).pipe(
-      Effect.map((s) => Number(s.trim()) * 1000 || 0),
-      Effect.catch(() => Effect.succeed(0)),
-    );
-    const gitDir = yield* scmRead(repo, ["rev-parse", "--absolute-git-dir"]).pipe(
-      Effect.map((s) => s.trim()),
-      Effect.catch(() => Effect.succeed("")),
-    );
-    const touched = gitDir === "" ? 0 : Math.max(yield* Effect.promise(() => mtimeOf(join(gitDir, "index"))), yield* Effect.promise(() => mtimeOf(join(gitDir, "HEAD"))));
+    const committed =
+      headSha !== null && commitTimes.has(headSha)
+        ? commitTimes.get(headSha)!
+        : yield* scmRead(repo, ["log", "-1", "--format=%ct", "HEAD", "--"]).pipe(
+            Effect.map((s) => Number(s.trim()) * 1000 || 0),
+            Effect.catch(() => Effect.succeed(0)),
+          );
+    const fastGitDir = yield* Effect.promise(() => readWorktreeGitDir(path));
+    const gitDir =
+      fastGitDir ??
+      (yield* scmRead(repo, ["rev-parse", "--absolute-git-dir"]).pipe(
+        Effect.map((s) => s.trim()),
+        Effect.catch(() => Effect.succeed("")),
+      ));
+    const touched =
+      gitDir === ""
+        ? 0
+        : yield* Effect.promise(async () => {
+            const [indexAt, headAt] = await Promise.all([mtimeOf(join(gitDir, "index")), mtimeOf(join(gitDir, "HEAD"))]);
+            return Math.max(indexAt, headAt);
+          });
     const at = Math.max(committed, touched);
     return at > 0 ? Option.some(at) : Option.none<number>();
   });
@@ -143,16 +185,25 @@ export const worktreeList = (repo: ScmRepo, rows: ReadonlyArray<WorktreeRow>, op
     const resolved = yield* Effect.promise(() => Promise.all(paths.map(async (p) => [p, await physical(p)] as const)));
     const linked = linkWorktrees(listed, rows, new Map(resolved));
     if (!opts.dirty) return linked;
+    const bareByPath = new Set(listed.filter((l) => l.bare).map((l) => l.path));
+    const uniqueHeads = [
+      ...new Set(
+        linked
+          .filter((w) => !w.isMain && !w.prunable && !bareByPath.has(w.path) && typeof w.head === "string" && /^[0-9a-f]{40}$/i.test(w.head))
+          .map((w) => w.head!),
+      ),
+    ];
+    const commitTimes = yield* batchCommitTimes(repo, uniqueHeads);
     return yield* Effect.forEach(
       linked,
       (w) =>
-        w.prunable || listed.find((l) => l.path === w.path)?.bare === true
+        w.prunable || bareByPath.has(w.path)
           ? Effect.succeed(w)
           : Effect.gen(function* () {
               const d = yield* dirtyAt(repo.projectId, w.path);
               const withDirty: ScmWorktree = Option.isSome(d) ? { ...w, dirty: d.value > 0, changed: d.value } : w;
               if (w.isMain) return withDirty;
-              const used = yield* lastUsedAt(repo.projectId, w.path);
+              const used = yield* lastUsedAt(repo.projectId, w.path, w.head, commitTimes);
               const withUsed: ScmWorktree = Option.isSome(used) ? { ...withDirty, lastUsedAt: used.value } : withDirty;
               return { ...withUsed, idle: isIdleWorktree(withUsed, opts.now ?? Date.now()) };
             }),

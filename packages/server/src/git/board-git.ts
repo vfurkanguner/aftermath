@@ -58,21 +58,37 @@ export const boardGitLine = (i: BoardGitInputs): BoardGit => {
   return { status: i.status, note, fetchPaused: i.fetchPaused, canUndo };
 };
 
-/** `git rev-list --count <base>..HEAD` per card (> 0 only); a card git cannot answer for is left out. */
-const baseBehindOf = (realRoot: string, bases: ReadonlyArray<CardBase>) =>
+/** `git rev-list --count <base>..HEAD` per card (> 0 only); skips cards already on `headSha`, dedups shared bases, and runs concurrently. */
+const baseBehindOf = (realRoot: string, headSha: string, bases: ReadonlyArray<CardBase>) =>
   Effect.gen(function* () {
     const out = new Map<string, number>();
-    const env = gitBaseEnv();
+    const uniqueShas = new Set<string>();
     for (const b of bases) {
-      if (!FULL_SHA.test(b.baseSha)) continue;
-      const n = yield* runRemoteGit(realRoot, ["rev-list", "--count", `${b.baseSha}..HEAD`, "--"], env, {
-        mode: "local",
-        readOnly: true,
-      }).pipe(
-        Effect.map((s) => Number.parseInt(s.trim(), 10)),
-        Effect.catch((_: RemoteRunError) => Effect.succeed(0)),
-      );
-      if (Number.isSafeInteger(n) && n > 0) out.set(b.cardId, n);
+      if (FULL_SHA.test(b.baseSha) && b.baseSha !== headSha) uniqueShas.add(b.baseSha);
+    }
+    if (uniqueShas.size === 0) return out;
+    const env = gitBaseEnv();
+    const counts = new Map<string, number>();
+    yield* Effect.forEach(
+      [...uniqueShas],
+      (sha) =>
+        runRemoteGit(realRoot, ["rev-list", "--count", `${sha}..HEAD`, "--"], env, {
+          mode: "local",
+          readOnly: true,
+        }).pipe(
+          Effect.map((s) => Number.parseInt(s.trim(), 10)),
+          Effect.catch((_: RemoteRunError) => Effect.succeed(0)),
+          Effect.tap((n) =>
+            Effect.sync(() => {
+              if (Number.isSafeInteger(n) && n > 0) counts.set(sha, n);
+            }),
+          ),
+        ),
+      { concurrency: 8, discard: true },
+    );
+    for (const b of bases) {
+      const n = counts.get(b.baseSha);
+      if (n !== undefined) out.set(b.cardId, n);
     }
     return out;
   });
@@ -125,7 +141,7 @@ export const readBoardGit = (
     });
     const baseBehind =
       Option.isSome(context) && heads !== null && FULL_SHA.test(heads.head)
-        ? yield* baseBehindOf(context.value.realRoot, opts.bases)
+        ? yield* baseBehindOf(context.value.realRoot, heads.head, opts.bases)
         : new Map<string, number>();
     return { git, baseBehind };
   });

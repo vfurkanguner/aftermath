@@ -29,7 +29,7 @@ export default defineConfig({
     target: "node22",
     outDir: "dist",
     emptyOutDir: entry === "main",
-    minify: false,
+    minify: true,
     lib: {
       entry: { [entry]: `src/${entry}.ts` },
       formats: [entry === "preload" ? "cjs" : "es"],

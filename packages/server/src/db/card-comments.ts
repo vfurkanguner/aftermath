@@ -149,9 +149,12 @@ export const unsent = (cardId: string, target: MentionTarget) =>
 /** Marks the comments sent to `target` (a run that got them started): each run gets them once. */
 export const markSent = (ids: ReadonlyArray<string>, target: MentionTarget, at: string) =>
   Effect.gen(function* () {
+    if (ids.length === 0) return;
     const sql = yield* SqlClient.SqlClient;
-    for (const id of ids) {
-      if (target === "agent") yield* sql`UPDATE card_comments SET agent_sent_at = ${at} WHERE id = ${id}`;
-      else yield* sql`UPDATE card_comments SET reviewer_sent_at = ${at} WHERE id = ${id}`;
+    const encoded = JSON.stringify(ids);
+    if (target === "agent") {
+      yield* sql`UPDATE card_comments SET agent_sent_at = ${at} WHERE id IN (SELECT value FROM json_each(${encoded}))`;
+    } else {
+      yield* sql`UPDATE card_comments SET reviewer_sent_at = ${at} WHERE id IN (SELECT value FROM json_each(${encoded}))`;
     }
   }).pipe(Effect.orDie);

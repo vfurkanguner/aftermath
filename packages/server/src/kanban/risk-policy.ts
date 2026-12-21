@@ -174,9 +174,17 @@ const globBody = (glob: string): string => {
  * with a `/` is anchored at the policy's folder (`src/auth/**`; a leading `/` is dropped). A
  * pattern ending in `/` (or naming a folder) matches everything under it. Case-sensitive, as git.
  */
-export const matchesPattern = (pattern: string, path: string): boolean => {
+const PATTERN_CACHE_MAX = 1_024;
+const patternCache = new Map<string, RegExp | null>();
+
+const compilePattern = (pattern: string): RegExp | null => {
+  const cached = patternCache.get(pattern);
+  if (cached !== undefined) return cached;
   let p = pattern.trim();
-  if (p === "") return false;
+  if (p === "") {
+    patternCache.set(pattern, null);
+    return null;
+  }
   const dirOnly = p.endsWith("/");
   if (dirOnly) p = p.replace(/\/+$/, "");
   const anchored = p.includes("/");
@@ -186,7 +194,14 @@ export const matchesPattern = (pattern: string, path: string): boolean => {
   const re = anchored
     ? new RegExp(`^${body}${dirOnly ? "/.*" : "(?:/.*)?"}$`)
     : new RegExp(`(?:^|/)${body}${dirOnly ? "/.*" : "(?:/.*)?"}$`);
-  return re.test(path);
+  if (patternCache.size >= PATTERN_CACHE_MAX) patternCache.clear();
+  patternCache.set(pattern, re);
+  return re;
+};
+
+export const matchesPattern = (pattern: string, path: string): boolean => {
+  const re = compilePattern(pattern);
+  return re !== null && re.test(path);
 };
 
 /** Docs: Markdown and text files, and anything under a `docs` folder. Rule files excepted (strict). */
@@ -335,12 +350,22 @@ export const changeRisk = (p: {
   }
   if (p.paths === null) return { level: "normal", reasons: ["the change could not be read"], ownerApproval: false };
   if (p.paths.length === 0) return { level: "normal", reasons: ["no change"], ownerApproval: false };
-  const each = p.paths.map((path) => pathRisk(p.policies, path, p.changedLines));
+  const sortedPolicies = [...p.policies].sort(
+    (a, b) => (a.dir === "" ? 0 : a.dir.split("/").length) - (b.dir === "" ? 0 : b.dir.split("/").length),
+  );
+  const each = p.paths.map((path) => pathRisk(sortedPolicies, path, p.changedLines));
   const level = each.reduce<RiskLevel>((acc, r) => stricterRisk(acc, r.level), "light");
   const deciding = each.filter((r) => r.level === level);
   // Grouped by reason, in first-seen order: "docs only (3 files)", "sign-in: src/auth/x.ts".
   const groups = new Map<string, string[]>();
-  for (const r of deciding) groups.set(r.why, [...(groups.get(r.why) ?? []), r.path]);
+  for (const r of deciding) {
+    let list = groups.get(r.why);
+    if (list === undefined) {
+      list = [];
+      groups.set(r.why, list);
+    }
+    list.push(r.path);
+  }
   const reasons = [...groups.entries()]
     .slice(0, RISK_REASONS_MAX)
     .map(([why, paths]) => (paths.length === 1 ? `${why}: ${paths[0]}` : `${why} (${paths.length} files)`));

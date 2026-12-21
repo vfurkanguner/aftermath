@@ -14,7 +14,7 @@ import { currentProjectScope } from "../remote/caller.js";
 import { makeTimingRing } from "../chat/hub.js";
 import { makeFileIndex } from "./file-index.js";
 import { indexChunk, queuePending, skipPoisonChunk } from "./indexer.js";
-import { buildMatchQuery, cardKeyHit, cutQuery, fileHits, textHits, type TextKind } from "./query.js";
+import { buildMatchQuery, cardKeyHit, cutQuery, fileHits, textHitsByKinds, type TextKind } from "./query.js";
 
 /** Projects refreshed at once by an all-projects file search. */
 const FILE_REFRESH_CONCURRENCY = 4;
@@ -190,6 +190,11 @@ export const searchServiceLayer = (options: SearchServiceOptions) =>
           const match = buildMatchQuery(req.query);
           const hits: Array<SearchHit> = [];
           let filesTruncated = false;
+          const wantedTextKinds = SEARCH_KINDS.filter((k): k is TextKind => kinds.has(k) && TEXT_KINDS.includes(k as TextKind));
+          const textByKind =
+            match !== null && wantedTextKinds.length > 0
+              ? yield* textHitsByKinds(wantedTextKinds, match, req.projectId, scope).pipe(withDb)
+              : new Map<TextKind, SearchHit[]>();
           // Hits are returned in `SEARCH_KINDS` order.
           for (const kind of SEARCH_KINDS) {
             if (!kinds.has(kind)) continue;
@@ -198,7 +203,7 @@ export const searchServiceLayer = (options: SearchServiceOptions) =>
               hits.push(...found.hits);
               filesTruncated = found.truncated;
             } else if (match !== null && TEXT_KINDS.includes(kind)) {
-              const text = yield* textHits(kind, match, req.projectId, scope).pipe(withDb);
+              const text = textByKind.get(kind) ?? [];
               // Card keys: "AFT-123" puts that card first (and once).
               const exact = kind === "card" ? yield* cardKeyHit(req.query, req.projectId, scope).pipe(withDb) : null;
               if (exact !== null) hits.push(exact);

@@ -202,9 +202,9 @@ export const byModel = (start: number, end: number, accountId?: string) =>
   Effect.gen(function* () {
     const acct = accountFilter(accountId);
     const rows = yield* query(
-      // The turn id comes from the turn's own row (a primary-key lookup per model row).
-      `SELECT u.agent AS agent, u.model AS model, ${totalsColumns("", "1", "t.turn_id")}
-      FROM usage_models u JOIN usage_turns t ON t.thread_id = u.thread_id AND t.seq = u.seq
+      // 100% index-only covering scan via `usage_models_at` / `usage_models_account_at` (0091 added `turn_id`).
+      `SELECT u.agent AS agent, u.model AS model, ${totalsColumns("", "1", "u.turn_id")}
+      FROM usage_models u
       WHERE u.at_ms >= ? AND u.at_ms < ?${acct.sql}
       GROUP BY u.agent, u.model`,
       [start, end, ...acct.params],
@@ -304,10 +304,9 @@ export const byAccount = (start: number, end: number) =>
 export const byAccountModel = (start: number, end: number) =>
   Effect.gen(function* () {
     const rows = yield* query(
-      `SELECT a.id AS accountId, u.agent AS agent, u.model AS model, ${totalsColumns("", "1", "t.turn_id")}
+      `SELECT a.id AS accountId, u.agent AS agent, u.model AS model, ${totalsColumns("", "1", "u.turn_id")}
       FROM accounts a CROSS JOIN usage_models u INDEXED BY usage_models_account_at
         ON u.account_id = a.id AND u.at_ms >= ? AND u.at_ms < ?
-      JOIN usage_turns t ON t.thread_id = u.thread_id AND t.seq = u.seq
       GROUP BY a.id, u.agent, u.model`,
       [start, end],
     );
@@ -441,8 +440,12 @@ export const dropUnreportedPlanWindows = (accountId: string, reported: ReadonlyA
     const rows = yield* query(`SELECT "window" AS window FROM rate_limits WHERE account_id = ?`, [accountId]);
     const keep = new Set(reported);
     const stale = rows.map((r) => String(r.window)).filter((w) => planCheckCovers(w) && !keep.has(w));
-    for (const w of stale) yield* query(`DELETE FROM rate_limits WHERE account_id = ? AND "window" = ?`, [accountId, w]);
-    return stale.length > 0;
+    if (stale.length === 0) return false;
+    yield* query(
+      `DELETE FROM rate_limits WHERE account_id = ? AND "window" IN (SELECT value FROM json_each(?))`,
+      [accountId, JSON.stringify(stale)],
+    );
+    return true;
   }).pipe(Effect.orDie);
 
 const decodeRateLimit = Schema.decodeUnknownOption(RateLimitStatus);
@@ -474,7 +477,20 @@ export const rateLimits = (accountId?: string) =>
  * whole summary. An append landing between two reads publishes a change, which recomputes the
  * summary, so a watcher always converges on a consistent one.
  */
-export const summaryRows = (
+/** Fast watermark of turn-usage rows so rate-limit-only ticks can skip recomputing heavy usage aggregates. */
+export const usageWatermark = () =>
+  query(
+    `SELECT COALESCE((SELECT MAX(at_ms) FROM usage_turns), 0) AS maxAt,
+      (SELECT COUNT(*) FROM usage_turns) AS rowCount,
+      (SELECT COUNT(*) FROM accounts) AS acctCount`,
+    [],
+  ).pipe(
+    Effect.map((rows) => `${num(rows[0]?.maxAt)}:${num(rows[0]?.rowCount)}:${num(rows[0]?.acctCount)}`),
+    Effect.orDie,
+  );
+
+/** The 7 usage aggregation reads (everything except `rateLimits`), split out so `UsageService` can cache them across rate-limit ticks. */
+export const summaryCoreRows = (
   w: UsageWindows,
   range: UsageRange,
   topLimit: number,
@@ -491,14 +507,25 @@ export const summaryRows = (
       topThreads: topThreads(start, end, topLimit, accountId, scope),
       byAccount: byAccount(start, end),
       accountModels: byAccountModel(start, end),
-      rateLimits: rateLimits(accountId),
     });
     const { accountModels, ...rest } = rows;
     return {
       ...rest,
       byAccount: rest.byAccount.map((a) => ({ ...a, models: accountModels.get(a.accountId) ?? [] })),
     };
-  }) satisfies Effect.Effect<
+  });
+
+export const summaryRows = (
+  w: UsageWindows,
+  range: UsageRange,
+  topLimit: number,
+  accountId?: string,
+  scope?: ReadonlyArray<string>,
+) =>
+  Effect.all({
+    core: summaryCoreRows(w, range, topLimit, accountId, scope),
+    rateLimits: rateLimits(accountId),
+  }).pipe(Effect.map(({ core, rateLimits: rl }) => ({ ...core, rateLimits: rl }))) satisfies Effect.Effect<
     Omit<UsageSummary, "timeZone" | "endDay" | "range" | "queryMs" | "computing">,
     never,
     SqlClient.SqlClient

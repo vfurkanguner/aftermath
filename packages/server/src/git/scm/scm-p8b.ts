@@ -115,23 +115,46 @@ export const parseBranchRefs = (out: string): ParsedRef[] =>
       ];
     });
 
-/** The base the branches are compared to: the remote's HEAD branch, else origin/main…, else main / master. */
-const baseRef = (repo: ScmRepo) =>
+/** The base the branches are compared to: the remote's HEAD branch, else origin/main…, else main / master (checked in memory against `all`). */
+const baseRef = (repo: ScmRepo, all: ReadonlyArray<ParsedRef>) =>
   Effect.gen(function* () {
-    const value = (args: readonly string[]) =>
-      scmReadValue(repo, args).pipe(Effect.catch(() => Effect.succeed("")));
-    const remoteHead = yield* value(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]);
+    const remoteHead = yield* scmReadValue(repo, ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"]).pipe(
+      Effect.catch(() => Effect.succeed("")),
+    );
     if (remoteHead.startsWith("refs/remotes/")) return remoteHead;
+    const known = new Set(all.map((b) => b.ref));
     for (const ref of [
       "refs/remotes/origin/main",
       "refs/remotes/origin/master",
       "refs/heads/main",
       "refs/heads/master",
     ]) {
-      if ((yield* value(["rev-parse", "--verify", "-q", `${ref}^{commit}`])) !== "") return ref;
+      if (known.has(ref)) return ref;
     }
     return null;
   });
+
+/** Single-process ahead/behind for all refs via Git 2.41+ `%(ahead-behind:<base>)`; null when unsupported. */
+const batchAheadBehind = (repo: ScmRepo, base: string) =>
+  scmRead(
+    repo,
+    ["for-each-ref", `--format=%(refname)%00%(ahead-behind:${base})`, "refs/heads/", "refs/remotes/"],
+    { maxBuffer: LIST_MAX_BUFFER },
+  ).pipe(
+    Effect.map((out) => {
+      const map = new Map<string, readonly [number, number]>();
+      for (const line of out.split("\n")) {
+        if (line === "") continue;
+        const nul = line.indexOf("\u0000");
+        if (nul === -1) continue;
+        const ref = line.slice(0, nul);
+        const m = /^(\d+)\s+(\d+)$/.exec(line.slice(nul + 1).trim());
+        if (m !== null) map.set(ref, [Number(m[1]), Number(m[2])]);
+      }
+      return map;
+    }),
+    Effect.catch(() => Effect.succeed<Map<string, readonly [number, number]> | null>(null)),
+  );
 
 const shortRef = (ref: string) => ref.replace(/^refs\/(?:heads|remotes)\//, "");
 
@@ -152,44 +175,61 @@ export const branchDetails = (repo: ScmRepo): Effect.Effect<ScmBranchDetails, Sc
       },
     ).pipe(Effect.mapError(scmToRefused(repo, "git could not list branches")));
     const all = parseBranchRefs(out);
-    const base = yield* baseRef(repo);
-    // The repository's main worktree: the first `git worktree list` names.
-    const mainPath = yield* scmReadValue(repo, ["worktree", "list", "--porcelain"]).pipe(
-      Effect.map((s) => /^worktree (.+)$/m.exec(s)?.[1] ?? null),
-      Effect.catch(() => Effect.succeed(null)),
-    );
+    const [base, mainPath] = yield* Effect.all([
+      baseRef(repo, all),
+      // The repository's main worktree: the first `git worktree list` names.
+      scmReadValue(repo, ["worktree", "list", "--porcelain"]).pipe(
+        Effect.map((s) => /^worktree (.+)$/m.exec(s)?.[1] ?? null),
+        Effect.catch(() => Effect.succeed(null)),
+      ),
+    ]);
     const mainOf = (b: ParsedRef) =>
       b.worktreePath !== undefined && mainPath !== null ? { mainCheckout: b.worktreePath === mainPath } : {};
     // The current branch and the base are always listed, whatever the cap leaves out.
     const pinned = all.filter((b) => b.current || b.ref === base);
     const refs = [...pinned, ...all.filter((b) => !pinned.includes(b)).slice(0, Math.max(0, SCM_BRANCH_DETAIL_MAX - pinned.length))];
-    const branches = yield* Effect.forEach(
-      refs,
-      ({ ref, ...b }) =>
-        base === null || ref === base
-          ? Effect.succeed<ScmBranchDetail>({ ...b, ...mainOf({ ref, ...b }), aheadBase: null, behindBase: null })
-          : scmReadValue(repo, [
-              "rev-list",
-              "--left-right",
-              "--count",
-              `${base}...${ref}`,
-              "--",
-            ]).pipe(
-              Effect.map((s): ScmBranchDetail => {
-                const m = /^(\d+)\s+(\d+)$/.exec(s);
-                return {
-                  ...b,
-                  ...mainOf({ ref, ...b }),
-                  aheadBase: m === null ? null : Number(m[2]),
-                  behindBase: m === null ? null : Number(m[1]),
-                };
-              }),
-              Effect.catch(() =>
-                Effect.succeed<ScmBranchDetail>({ ...b, ...mainOf({ ref, ...b }), aheadBase: null, behindBase: null }),
-              ),
-            ),
-      { concurrency: AB_CONCURRENCY },
-    );
+    const batched = base === null ? null : yield* batchAheadBehind(repo, base);
+    const branches =
+      batched !== null
+        ? refs.map(({ ref, ...b }): ScmBranchDetail => {
+            if (base === null || ref === base) {
+              return { ...b, ...mainOf({ ref, ...b }), aheadBase: null, behindBase: null };
+            }
+            const ab = batched.get(ref);
+            return {
+              ...b,
+              ...mainOf({ ref, ...b }),
+              aheadBase: ab === undefined ? null : ab[0],
+              behindBase: ab === undefined ? null : ab[1],
+            };
+          })
+        : yield* Effect.forEach(
+            refs,
+            ({ ref, ...b }) =>
+              base === null || ref === base
+                ? Effect.succeed<ScmBranchDetail>({ ...b, ...mainOf({ ref, ...b }), aheadBase: null, behindBase: null })
+                : scmReadValue(repo, [
+                    "rev-list",
+                    "--left-right",
+                    "--count",
+                    `${base}...${ref}`,
+                    "--",
+                  ]).pipe(
+                    Effect.map((s): ScmBranchDetail => {
+                      const m = /^(\d+)\s+(\d+)$/.exec(s);
+                      return {
+                        ...b,
+                        ...mainOf({ ref, ...b }),
+                        aheadBase: m === null ? null : Number(m[2]),
+                        behindBase: m === null ? null : Number(m[1]),
+                      };
+                    }),
+                    Effect.catch(() =>
+                      Effect.succeed<ScmBranchDetail>({ ...b, ...mainOf({ ref, ...b }), aheadBase: null, behindBase: null }),
+                    ),
+                  ),
+            { concurrency: AB_CONCURRENCY },
+          );
     return {
       base: base === null ? null : shortRef(base),
       branches,

@@ -1168,15 +1168,52 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const buildWorkspace: Effect.Effect<Workspace> = Effect.gen(function* () {
       const projects = yield* Projects.list().pipe(withDb);
       const queued = yield* queue.snapshot;
-      const entries = yield* Effect.forEach(projects, (project) =>
-        Effect.map(Threads.listByProject(project.id).pipe(withDb), (rows) => ({
+      const allThreads = yield* Threads.listAll().pipe(withDb);
+      const usageReady = !usage.computing() && !usage.partial();
+      const byProject = new Map<string, Thread[]>();
+      for (const row of allThreads) {
+        let list = byProject.get(row.projectId);
+        if (list === undefined) {
+          list = [];
+          byProject.set(row.projectId, list);
+        }
+        list.push(toThread(row, hub.status(row.id), usageReady, queueView(queued, row.id), hub.subagents(row.id), jobs.running(row.id)));
+      }
+      return {
+        projects: projects.map((project) => ({
           project,
-          threads: rows.map((row) =>
-            toThread(row, hub.status(row.id), !usage.computing() && !usage.partial(), queueView(queued, row.id), hub.subagents(row.id), jobs.running(row.id)),
-          ),
+          threads: byProject.get(project.id) ?? [],
         })),
+      };
+    });
+
+    /**
+     * Share one `buildWorkspace` DB read across all `watchWorkspace` subscribers waking on the same
+     * `workspaceChanged` tick; expires immediately after the current microtask turn so a later
+     * connect/reconnect always reads fresh card columns, `lastSeq`, and `thread_usage`.
+     */
+    let cachedWorkspace: { readonly gen: number; readonly usageReady: boolean; readonly value: Workspace } | null = null;
+    const sharedBuildWorkspace: Effect.Effect<Option.Option<Workspace>> = Effect.suspend(() => {
+      const gen = hub.workspaceGeneration();
+      const usageReady = !usage.computing() && !usage.partial();
+      if (cachedWorkspace !== null && cachedWorkspace.gen === gen && cachedWorkspace.usageReady === usageReady) {
+        return Effect.succeed(Option.some(cachedWorkspace.value));
+      }
+      return buildWorkspace.pipe(
+        Effect.map((value) => {
+          if (hub.workspaceGeneration() === gen) {
+            const entry = { gen, usageReady, value };
+            cachedWorkspace = entry;
+            queueMicrotask(() => {
+              if (cachedWorkspace === entry) cachedWorkspace = null;
+            });
+          }
+          return Option.some(value);
+        }),
+        Effect.catchCause(() =>
+          log("workspace build failed (database)").pipe(Effect.as(Option.none<Workspace>())),
+        ),
       );
-      return { projects: entries };
     });
 
     const runTurn = (thread: ThreadRow, project: Project, input: TurnInput, turn: RunningTurn) => {
@@ -2818,12 +2855,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         hub
           .watchWorkspace(
             // A failed build skips that one emission; the stream lives on to the next change.
-            buildWorkspace.pipe(
-              Effect.map(Option.some),
-              Effect.catchCause(() =>
-                log("workspace build failed (database)").pipe(Effect.as(Option.none<Workspace>())),
-              ),
-            ),
+            sharedBuildWorkspace,
           )
           .pipe(
             Stream.filter(Option.isSome),

@@ -1264,12 +1264,15 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const hostOwner = useIsHostOwner();
   const error = useSidebarError();
   const { leftOpen } = useSideLayout();
-  const allProjects = workspace?.projects ?? [];
+  const allProjects = workspace?.projects;
   // The current workspace's boards, every one of them (Workspaces: Personal and organizations).
   // The rail picks no project any more (owner 2026-12-15): projects are the panel's accordions.
   const workspaces = useWorkspaceState();
   const currentWorkspace = currentWorkspaceOf(workspaces);
-  const projects = projectsInWorkspace(allProjects, workspaces, currentWorkspace.id);
+  const projects = useMemo(
+    () => projectsInWorkspace(allProjects ?? [], workspaces, currentWorkspace.id),
+    [allProjects, workspaces, currentWorkspace.id],
+  );
   const accordions = useProjectAccordions();
   const tab = useSidebarTab();
   useEffect(() => {

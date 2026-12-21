@@ -232,10 +232,19 @@ public struct ThreadView: Equatable, Sendable {
             turns[t].parts.append(reasoning ? .reasoning(partId: partId, text: text, parent: parent) : .text(partId: partId, text: text, parent: parent))
             return
         }
-        switch turns[t].parts[i] {
-        case let .text(id, old, p): turns[t].parts[i] = .text(partId: id, text: old + text, parent: p)
-        case let .reasoning(id, old, p): turns[t].parts[i] = .reasoning(partId: id, text: old + text, parent: p)
-        default: break
+        // Move the enum out before appending so Swift CoW keeps the String buffer uniquely
+        // referenced (amortized O(1) append instead of O(N^2) full-string copies per streamed token).
+        let existing = turns[t].parts[i]
+        turns[t].parts[i] = .notice(seq: 0, text: "")
+        switch existing {
+        case var .text(id, old, p):
+            old.append(text)
+            turns[t].parts[i] = .text(partId: id, text: old, parent: p)
+        case var .reasoning(id, old, p):
+            old.append(text)
+            turns[t].parts[i] = .reasoning(partId: id, text: old, parent: p)
+        default:
+            turns[t].parts[i] = existing
         }
     }
 

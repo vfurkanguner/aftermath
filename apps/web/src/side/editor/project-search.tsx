@@ -24,7 +24,14 @@ export function ProjectSearch({ tabId, s, focusSeq }: { tabId: string; s: Editor
   }, [focusSeq]);
   const groups = useMemo(() => {
     const out = new Map<string, EditorMatch[]>();
-    for (const m of q.results ?? []) out.set(m.path, [...(out.get(m.path) ?? []), m]);
+    for (const m of q.results ?? []) {
+      let list = out.get(m.path);
+      if (list === undefined) {
+        list = [];
+        out.set(m.path, list);
+      }
+      list.push(m);
+    }
     return [...out];
   }, [q.results]);
   return (

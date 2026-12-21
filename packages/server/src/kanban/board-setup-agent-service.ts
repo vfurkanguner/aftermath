@@ -431,6 +431,8 @@ export const boardSetupAgentLayer = Layer.effect(
         yield* log(`board setup ${projectId}: ended without a proposal (${a.outcome})`);
       }).pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("board setup activity failed"))));
     yield* Effect.forkScoped(Stream.runForEach(chat.activity, onActivity));
+    // Let the forked fiber attach its `chat.activity` subscription before returning the service.
+    yield* Effect.yieldNow;
 
     return {
       start,

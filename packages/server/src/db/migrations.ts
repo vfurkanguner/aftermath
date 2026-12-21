@@ -1543,6 +1543,113 @@ export const skillUsesMigration = Effect.gen(function* () {
   }
 });
 
+/**
+ * 0091 performance indexes, materialized thread turn state (`last_seq`, `last_turn_errored`), and
+ * `usage_models.turn_id` covering indexes.
+ *
+ * - Adds missing indexes on hot query/join columns (`card_runs`, `threads`, `card_transitions`,
+ *   `cards`, `review_findings`) to eliminate full table scans.
+ * - Materializes `threads.last_seq` and `threads.last_turn_errored` via `messages` triggers so
+ *   `Threads.listByProject`/`listAll` never scan `messages` or run `group_concat` over every
+ *   `text-delta` on every `workspaceChanged` tick.
+ * - Adds `usage_models.turn_id` with covering indexes (`usage_models_at`, `usage_models_account_at`)
+ *   so `byModel` and `byAccountModel` stay 100% index-only with no heap lookups into `usage_turns`.
+ * Idempotent.
+ */
+const LAST_TURN_ERRORED_EXPR = (ref: string) => `CASE
+  WHEN ${ref}.type = 'turn-failed' THEN 1
+  WHEN ${ref}.type = 'turn-interrupted' THEN CASE WHEN COALESCE(json_extract(${ref}.body, '$.reason'), 'user') <> 'user' THEN 1 ELSE 0 END
+  ELSE CASE WHEN EXISTS (SELECT 1 FROM messages u WHERE u.thread_id = ${ref}.thread_id AND u.turn_id = ${ref}.turn_id
+      AND u.type = 'user-message'
+      AND (json_extract(u.body, '$.text') <> '' OR COALESCE(json_array_length(u.body, '$.attachments'), 0) > 0)
+      AND substr(ltrim(json_extract(u.body, '$.text')), 1, 1) <> '/')
+    AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.thread_id = ${ref}.thread_id AND x.turn_id = ${ref}.turn_id
+      AND x.type IN ('tool-call', 'approval-request'))
+    AND NOT EXISTS (SELECT 1 FROM (
+        SELECT group_concat(t, '') AS part FROM (
+          SELECT json_extract(d.body, '$.partId') AS pid, json_extract(d.body, '$.text') AS t
+          FROM messages d WHERE d.thread_id = ${ref}.thread_id AND d.turn_id = ${ref}.turn_id
+            AND d.type = 'text-delta' ORDER BY d.seq)
+        GROUP BY pid)
+      WHERE trim(part, ' ' || char(9, 10, 13)) NOT IN ('', 'No response requested.'))
+  THEN 1 ELSE 0 END
+END`;
+
+const perfIndexesAndThreadStateMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  // 1. Missing hot-path indexes.
+  yield* sql`CREATE INDEX IF NOT EXISTS card_runs_turn_id ON card_runs(turn_id) WHERE turn_id IS NOT NULL`;
+  yield* sql`CREATE INDEX IF NOT EXISTS card_runs_card_kind_seq ON card_runs(card_id, kind, seq)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS card_runs_ended_at ON card_runs(ended_at) WHERE ended_at IS NOT NULL`;
+  yield* sql`CREATE INDEX IF NOT EXISTS threads_agent_session ON threads(agent_session_id) WHERE agent_session_id IS NOT NULL`;
+  yield* sql`CREATE INDEX IF NOT EXISTS card_transitions_card_field_value_at ON card_transitions(card_id, field, value, at)`;
+  yield* sql`CREATE INDEX IF NOT EXISTS cards_created_by_thread ON cards(created_by_thread_id) WHERE created_by_thread_id IS NOT NULL`;
+  yield* sql`CREATE INDEX IF NOT EXISTS cards_created_by_task_run ON cards(created_by_task_run) WHERE created_by_task_run IS NOT NULL`;
+  yield* sql`CREATE INDEX IF NOT EXISTS cards_project_source_url ON cards(project_id, source_url) WHERE source_url IS NOT NULL`;
+  yield* sql`CREATE INDEX IF NOT EXISTS review_findings_source_card ON review_findings(source_card_id, route)`;
+
+  // 2. Materialized `threads.last_seq` and `threads.last_turn_errored`.
+  const threadColumns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('threads')`;
+  const hasLastSeq = threadColumns.some((c) => c.name === "last_seq");
+  const hasLastTurnErrored = threadColumns.some((c) => c.name === "last_turn_errored");
+  if (!hasLastSeq) yield* sql`ALTER TABLE threads ADD COLUMN last_seq INTEGER NOT NULL DEFAULT 0`;
+  if (!hasLastTurnErrored) yield* sql`ALTER TABLE threads ADD COLUMN last_turn_errored INTEGER NOT NULL DEFAULT 0`;
+  if (!hasLastSeq || !hasLastTurnErrored) {
+    yield* sql.unsafe(`UPDATE threads SET
+      last_seq = COALESCE((SELECT MAX(m.seq) FROM messages m WHERE m.thread_id = threads.id), 0),
+      last_turn_errored = COALESCE((SELECT ${LAST_TURN_ERRORED_EXPR("e")}
+        FROM messages e WHERE e.thread_id = threads.id
+          AND e.type IN ('turn-completed', 'turn-failed', 'turn-interrupted')
+        ORDER BY e.seq DESC LIMIT 1), 0)`);
+  }
+  yield* sql.unsafe(`CREATE TRIGGER IF NOT EXISTS messages_thread_last_seq_ai AFTER INSERT ON messages
+    BEGIN
+      UPDATE threads SET last_seq = NEW.seq WHERE id = NEW.thread_id AND last_seq < NEW.seq;
+    END`);
+  yield* sql.unsafe(`CREATE TRIGGER IF NOT EXISTS messages_thread_last_errored_ai AFTER INSERT ON messages
+    WHEN NEW.type IN ('turn-completed', 'turn-failed', 'turn-interrupted')
+    BEGIN
+      UPDATE threads SET last_turn_errored = ${LAST_TURN_ERRORED_EXPR("NEW")}
+      WHERE id = NEW.thread_id
+        AND NOT EXISTS (
+          SELECT 1 FROM messages e
+          WHERE e.thread_id = NEW.thread_id AND e.seq > NEW.seq
+            AND e.type IN ('turn-completed', 'turn-failed', 'turn-interrupted')
+        );
+    END`);
+  yield* sql.unsafe(`CREATE TRIGGER IF NOT EXISTS messages_thread_state_ad AFTER DELETE ON messages
+    BEGIN
+      UPDATE threads SET
+        last_seq = COALESCE((SELECT MAX(m.seq) FROM messages m WHERE m.thread_id = OLD.thread_id), 0),
+        last_turn_errored = COALESCE((SELECT ${LAST_TURN_ERRORED_EXPR("e")}
+          FROM messages e WHERE e.thread_id = OLD.thread_id
+            AND e.type IN ('turn-completed', 'turn-failed', 'turn-interrupted')
+          ORDER BY e.seq DESC LIMIT 1), 0)
+      WHERE id = OLD.thread_id;
+    END`);
+
+  // 3. Covering `usage_models.turn_id` to eliminate heap lookups into `usage_turns`.
+  const usageModelColumns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('usage_models')`;
+  if (!usageModelColumns.some((c) => c.name === "turn_id")) {
+    yield* sql`ALTER TABLE usage_models ADD COLUMN turn_id TEXT`;
+    yield* sql`UPDATE usage_models SET turn_id = (
+      SELECT t.turn_id FROM usage_turns t WHERE t.thread_id = usage_models.thread_id AND t.seq = usage_models.seq
+    ) WHERE turn_id IS NULL`;
+  }
+  yield* sql`CREATE TRIGGER IF NOT EXISTS usage_models_turn_id_ai AFTER INSERT ON usage_models
+    WHEN NEW.turn_id IS NULL
+    BEGIN
+      UPDATE usage_models SET turn_id = (
+        SELECT t.turn_id FROM usage_turns t WHERE t.thread_id = NEW.thread_id AND t.seq = NEW.seq
+      ) WHERE thread_id = NEW.thread_id AND seq = NEW.seq AND model = NEW.model;
+    END`;
+  yield* sql`DROP INDEX IF EXISTS usage_models_at`;
+  yield* sql`CREATE INDEX usage_models_at ON usage_models(at_ms, agent, model, turn_id, input_tokens, output_tokens, cache_read_tokens, cost_usd)`;
+  yield* sql`DROP INDEX IF EXISTS usage_models_account_at`;
+  yield* sql`CREATE INDEX usage_models_account_at ON usage_models(account_id, at_ms, agent, model, turn_id, input_tokens, output_tokens, cache_read_tokens, cost_usd)`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -1634,4 +1741,5 @@ export const migrations = {
   "0088_project_archive_icon": projectArchiveIconMigration,
   "0089_card_acceptance": cardAcceptanceMigration,
   "0090_loops": loopsMigration,
+  "0091_perf_indexes_and_thread_state": perfIndexesAndThreadStateMigration,
 };

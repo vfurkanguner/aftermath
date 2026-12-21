@@ -1,11 +1,34 @@
 import { PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
-import { useEffect, useMemo } from "react";
-import type { PartView } from "@/data/thread-view";
-import { useThreadSnapshot } from "@/data/use-thread";
+import { useEffect } from "react";
+import type { PartView, ThreadView } from "@/data/thread-view";
+import { useThreadSelector } from "@/data/use-thread";
 import { setPendingApprovals } from "@/voice/voice-targets";
 import { ApprovalCard } from "./approval-card";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
+
+const EMPTY_APPROVALS: ApprovalPart[] = [];
+
+const selectPendingApprovals = (view: ThreadView): ApprovalPart[] => {
+  let out: ApprovalPart[] | null = null;
+  for (const turn of view.turns) {
+    // A view's own call (MCP Apps) waits for the owner whether or not its turn still runs.
+    for (const part of turn.parts) {
+      if (part.kind === "approval" && part.decision === null && (turn.state === "running" || part.app === true)) {
+        out ??= [];
+        out.push(part);
+      }
+    }
+  }
+  return out ?? EMPTY_APPROVALS;
+};
+
+const sameApprovals = (a: ApprovalPart[], b: ApprovalPart[]): boolean => {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+  return true;
+};
 
 /**
  * The thread's unanswered approvals, pinned just above its composer, oldest first and stacked.
@@ -18,17 +41,7 @@ type ApprovalPart = Extract<PartView, { kind: "approval" }>;
  * a second lease would count a hidden chat twice against the hidden-tab budget.
  */
 export function PendingApprovals({ threadId, agentLabel }: { threadId: string; agentLabel: string }) {
-  const view = useThreadSnapshot(threadId);
-  const pending = useMemo(() => {
-    const out: ApprovalPart[] = [];
-    for (const turn of view.turns) {
-      // A view's own call (MCP Apps) waits for the owner whether or not its turn still runs.
-      for (const part of turn.parts) {
-        if (part.kind === "approval" && part.decision === null && (turn.state === "running" || part.app === true)) out.push(part);
-      }
-    }
-    return out;
-  }, [view.turns]);
+  const pending = useThreadSelector(threadId, selectPendingApprovals, sameApprovals);
   // Voice "approve" / "deny" answer the oldest of these: permission requests only. A question or a
   // plan (AskUserQuestion, ExitPlanMode) is answered in its card, never by a spoken "approve".
   const requestIds = pending

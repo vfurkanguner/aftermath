@@ -73,22 +73,55 @@ const IN_SCOPE = (column: string) => ` AND ${column} IN (SELECT value FROM json_
  * array: remote access's granted projects, applied before the LIMIT). Served by the FTS index
  * (EXPLAIN in T1's commit).
  */
-const textStatement = (scoped: boolean, inSet = false) => `SELECT e.kind, e.ref_id, e.project_id, e.thread_id, e.turn_id, e.card_id, e.at_ms,
+const textStatement = (scoped: boolean, inSet = false) => `WITH top AS MATERIALIZED (
+    SELECT search_fts.rowid AS rid, bm25(search_fts, ${TITLE_WEIGHT}, ${BODY_WEIGHT}) AS rank, e.at_ms
+    FROM search_fts
+    JOIN search_entries e ON e.rowid = search_fts.rowid
+    WHERE search_fts MATCH ?1 AND e.kind = ?2${scoped ? " AND e.project_id = ?8" : ""}${inSet ? " AND e.project_id IN (SELECT value FROM json_each(?8))" : ""}
+    ORDER BY rank, e.at_ms DESC
+    LIMIT ${SEARCH_GROUP_LIMIT}
+  )
+  SELECT e.kind, e.ref_id, e.project_id, e.thread_id, e.turn_id, e.card_id, e.at_ms,
     e.title AS entry_title, t.title AS thread_title, c.thread_id AS card_thread_id,
-    snippet(search_fts, ${BODY_COLUMN}, ?, ?, ?, ${SEARCH_SNIPPET_TOKENS}) AS snip,
-    highlight(search_fts, ${TITLE_COLUMN}, ?, ?) AS title_marked,
-    bm25(search_fts, ${TITLE_WEIGHT}, ${BODY_WEIGHT}) AS rank
-  FROM search_fts
-  JOIN search_entries e ON e.rowid = search_fts.rowid
+    snippet(search_fts, ${BODY_COLUMN}, ?3, ?4, ?5, ${SEARCH_SNIPPET_TOKENS}) AS snip,
+    highlight(search_fts, ${TITLE_COLUMN}, ?6, ?7) AS title_marked,
+    top.rank
+  FROM top
+  JOIN search_entries e ON e.rowid = top.rid
+  JOIN search_fts ON search_fts.rowid = top.rid AND search_fts MATCH ?1
   LEFT JOIN threads t ON t.id = e.thread_id
   LEFT JOIN cards c ON c.id = e.card_id
-  WHERE search_fts MATCH ? AND e.kind = ?${scoped ? " AND e.project_id = ?" : ""}${inSet ? IN_SCOPE("e.project_id") : ""}
-  ORDER BY rank, e.at_ms DESC
-  LIMIT ${SEARCH_GROUP_LIMIT}`;
+  ORDER BY top.rank, top.at_ms DESC`;
 
 export const TEXT_STATEMENT_ALL = textStatement(false);
 export const TEXT_STATEMENT_PROJECT = textStatement(true);
 export const TEXT_STATEMENT_IN_SCOPE = textStatement(false, true);
+
+const multiKindTextStatement = (kindsSql: string, scoped: boolean, inSet = false) => `WITH ranked AS (
+    SELECT search_fts.rowid AS rid, e.kind AS kind, e.at_ms AS at_ms,
+      bm25(search_fts, ${TITLE_WEIGHT}, ${BODY_WEIGHT}) AS rank
+    FROM search_fts
+    JOIN search_entries e ON e.rowid = search_fts.rowid
+    WHERE search_fts MATCH ?1 AND e.kind IN (${kindsSql})${scoped ? " AND e.project_id = ?7" : ""}${inSet ? " AND e.project_id IN (SELECT value FROM json_each(?7))" : ""}
+  ),
+  top AS MATERIALIZED (
+    SELECT rid, kind, rank, at_ms FROM (
+      SELECT rid, kind, rank, at_ms,
+        ROW_NUMBER() OVER (PARTITION BY kind ORDER BY rank, at_ms DESC) AS rn
+      FROM ranked
+    ) WHERE rn <= ${SEARCH_GROUP_LIMIT}
+  )
+  SELECT e.kind, e.ref_id, e.project_id, e.thread_id, e.turn_id, e.card_id, e.at_ms,
+    e.title AS entry_title, t.title AS thread_title, c.thread_id AS card_thread_id,
+    snippet(search_fts, ${BODY_COLUMN}, ?2, ?3, ?4, ${SEARCH_SNIPPET_TOKENS}) AS snip,
+    highlight(search_fts, ${TITLE_COLUMN}, ?5, ?6) AS title_marked,
+    top.rank
+  FROM top
+  JOIN search_entries e ON e.rowid = top.rid
+  JOIN search_fts ON search_fts.rowid = top.rid AND search_fts MATCH ?1
+  LEFT JOIN threads t ON t.id = e.thread_id
+  LEFT JOIN cards c ON c.id = e.card_id
+  ORDER BY top.kind, top.rank, top.at_ms DESC`;
 
 const textHit = (kind: TextKind, row: Row): SearchHit => {
   const threadId = strOrNull(row.thread_id);
@@ -129,19 +162,60 @@ export const textHits = (kind: TextKind, match: string, projectId: string | null
     if (scope !== undefined && scope.length === 0) return [];
     const sql = yield* SqlClient.SqlClient;
     const params: Array<string> = [
+      match,
+      kind,
       SNIPPET_HIT_OPEN,
       SNIPPET_HIT_CLOSE,
       SNIPPET_ELLIPSIS,
       SNIPPET_HIT_OPEN,
       SNIPPET_HIT_CLOSE,
-      match,
-      kind,
     ];
     if (projectId !== null) params.push(projectId);
     else if (scope !== undefined) params.push(JSON.stringify(scope));
     const statement = projectId !== null ? TEXT_STATEMENT_PROJECT : scope !== undefined ? TEXT_STATEMENT_IN_SCOPE : TEXT_STATEMENT_ALL;
     const rows = yield* sql.unsafe<Row>(statement, params);
     return rows.map((row) => textHit(kind, row));
+  });
+
+/** Multiple text kinds in one FTS5 scan, grouped per kind with at most `SEARCH_GROUP_LIMIT` each. */
+export const textHitsByKinds = (
+  kinds: ReadonlyArray<TextKind>,
+  match: string,
+  projectId: string | null,
+  scope?: ReadonlyArray<string>,
+) =>
+  Effect.gen(function* () {
+    const grouped = new Map<TextKind, SearchHit[]>();
+    if (kinds.length === 0 || (scope !== undefined && scope.length === 0)) return grouped;
+    if (kinds.length === 1) {
+      const only = kinds[0]!;
+      grouped.set(only, [...(yield* textHits(only, match, projectId, scope))]);
+      return grouped;
+    }
+    const sql = yield* SqlClient.SqlClient;
+    const kindsSql = kinds.map((k) => `'${k}'`).join(", ");
+    const params: Array<string> = [
+      match,
+      SNIPPET_HIT_OPEN,
+      SNIPPET_HIT_CLOSE,
+      SNIPPET_ELLIPSIS,
+      SNIPPET_HIT_OPEN,
+      SNIPPET_HIT_CLOSE,
+    ];
+    if (projectId !== null) params.push(projectId);
+    else if (scope !== undefined) params.push(JSON.stringify(scope));
+    const statement = multiKindTextStatement(kindsSql, projectId !== null, projectId === null && scope !== undefined);
+    const rows = yield* sql.unsafe<Row>(statement, params);
+    for (const row of rows) {
+      const kind = str(row.kind) as TextKind;
+      let list = grouped.get(kind);
+      if (list === undefined) {
+        list = [];
+        grouped.set(kind, list);
+      }
+      list.push(textHit(kind, row));
+    }
+    return grouped;
   });
 
 const fileStatement = (scoped: boolean, inSet = false) => `SELECT p.project_id, p.path

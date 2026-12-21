@@ -40,34 +40,52 @@ const OUTSIDE_KINDS = [OUTSIDE_SESSION_KIND, OUTSIDE_TURN_KIND] as const;
 
 const kindList = (kinds: ReadonlyArray<string>) => kinds.map((k) => `'${k}'`).join(", ");
 
-/** The rowids of each session's best-ranked matching row, best sessions first (params: match, [scope]). */
-// bm25() cannot sit inside a window function: the rank is computed one level down.
-const bestPerSession = (kinds: ReadonlyArray<string>, scoped: boolean) => `SELECT rid FROM (
-    SELECT rid, r, at_ms, ROW_NUMBER() OVER (PARTITION BY tid ORDER BY r, at_ms DESC) AS n FROM (
-      SELECT search_fts.rowid AS rid, b.thread_id AS tid, b.at_ms AS at_ms, bm25(search_fts, ${TITLE_WEIGHT}, ${BODY_WEIGHT}) AS r
-      FROM search_fts
-      JOIN search_entries b ON b.rowid = search_fts.rowid
-      WHERE search_fts MATCH ? AND b.kind IN (${kindList(kinds)})${scoped ? " AND b.project_id IN (SELECT value FROM json_each(?))" : ""}
-    )
-  ) WHERE n = 1 ORDER BY r, at_ms DESC LIMIT ${SESSION_ROWS_MAX}`;
-
-/** Params: the five snippet/highlight markers, match, [scope], match, [scope]. */
-export const sessionStatement = (kinds: ReadonlyArray<string>, scoped: boolean) => `SELECT e.kind, e.ref_id, e.project_id, e.thread_id,
-    e.turn_id, e.at_ms, e.title AS entry_title, e.body AS entry_body,
+/**
+ * Single-pass FTS5 query: ranks & picks each session's best row + applies indexed `NOT EXISTS`
+ * dedup and `LIMIT` in a `MATERIALIZED` CTE before evaluating `snippet()` / `highlight()` via
+ * direct `search_fts.rowid = top.rid` lookup, and omits `entry_body` for non-outside-turn rows.
+ * Params: match (?1), 5 snippet/highlight markers (?2..?6), rowLimit (?7), [scope (?8)].
+ */
+export const sessionStatement = (kinds: ReadonlyArray<string>, scoped: boolean) => `WITH ranked AS (
+    SELECT search_fts.rowid AS rid, b.thread_id AS tid, b.kind AS kind, b.at_ms AS at_ms,
+      bm25(search_fts, ${TITLE_WEIGHT}, ${BODY_WEIGHT}) AS r
+    FROM search_fts
+    JOIN search_entries b ON b.rowid = search_fts.rowid
+    WHERE search_fts MATCH ?1 AND b.kind IN (${kindList(kinds)})${scoped ? " AND b.project_id IN (SELECT value FROM json_each(?8))" : ""}
+  ),
+  best AS (
+    SELECT rid, tid, kind, r, at_ms,
+      ROW_NUMBER() OVER (PARTITION BY tid ORDER BY r, at_ms DESC) AS n
+    FROM ranked
+  ),
+  top AS MATERIALIZED (
+    SELECT b.rid, b.r AS rank, b.at_ms
+    FROM best b
+    LEFT JOIN threads t ON t.id = b.tid AND b.kind IN ('thread', 'turn')
+    LEFT JOIN outside_session_index o ON o.key = b.tid AND b.kind IN ('${OUTSIDE_SESSION_KIND}', '${OUTSIDE_TURN_KIND}')
+    WHERE b.n = 1
+      AND (t.id IS NOT NULL OR o.key IS NOT NULL)
+      AND (o.session_id IS NULL OR (
+        NOT EXISTS (SELECT 1 FROM threads c WHERE c.origin_session_id = o.session_id)
+        AND NOT EXISTS (SELECT 1 FROM threads c WHERE c.agent_session_id = o.session_id)
+      ))
+    ORDER BY b.r, b.at_ms DESC
+    LIMIT ?7
+  )
+  SELECT e.kind, e.ref_id, e.project_id, e.thread_id,
+    e.turn_id, e.at_ms, e.title AS entry_title,
+    CASE WHEN e.kind = '${OUTSIDE_TURN_KIND}' THEN e.body ELSE NULL END AS entry_body,
     t.title AS thread_title, t.agent AS thread_agent, ${atMsSql("t.updated_at")} AS thread_at_ms,
     o.source, o.session_id, o.account_id, o.title AS outside_title, o.message_count, o.last_modified,
-    snippet(search_fts, ${BODY_COLUMN}, ?, ?, ?, ${SEARCH_SNIPPET_TOKENS}) AS snip,
-    highlight(search_fts, ${TITLE_COLUMN}, ?, ?) AS title_marked,
-    bm25(search_fts, ${TITLE_WEIGHT}, ${BODY_WEIGHT}) AS rank
-  FROM search_fts
-  JOIN search_entries e ON e.rowid = search_fts.rowid
+    snippet(search_fts, ${BODY_COLUMN}, ?2, ?3, ?4, ${SEARCH_SNIPPET_TOKENS}) AS snip,
+    highlight(search_fts, ${TITLE_COLUMN}, ?5, ?6) AS title_marked,
+    top.rank
+  FROM top
+  JOIN search_entries e ON e.rowid = top.rid
+  JOIN search_fts ON search_fts.rowid = top.rid AND search_fts MATCH ?1
   LEFT JOIN threads t ON t.id = e.thread_id AND e.kind IN ('thread', 'turn')
   LEFT JOIN outside_session_index o ON o.key = e.thread_id AND e.kind IN ('${OUTSIDE_SESSION_KIND}', '${OUTSIDE_TURN_KIND}')
-  WHERE search_fts MATCH ? AND e.kind IN (${kindList(kinds)})${scoped ? " AND e.project_id IN (SELECT value FROM json_each(?))" : ""}
-    AND e.rowid IN (${bestPerSession(kinds, scoped)})
-    AND (o.session_id IS NULL OR NOT EXISTS (
-      SELECT 1 FROM threads c WHERE c.origin_session_id = o.session_id OR c.agent_session_id = o.session_id))
-  ORDER BY rank, e.at_ms DESC`;
+  ORDER BY top.rank, top.at_ms DESC`;
 
 /** A thread's agent column as the panel's logo. */
 export const agentOf = (agent: string): SessionAgent => (agent === "claude" ? "claude" : agent === "codex" ? "codex" : "other");
@@ -109,12 +127,19 @@ export const sessionHits = (q: SessionQuery) =>
     if (q.projectIds !== null && q.projectIds.length === 0) return [] as ReadonlyArray<SessionHit>;
     const sql = yield* SqlClient.SqlClient;
     const kinds = q.includeOutside ? [...AFTERMATH_KINDS, ...OUTSIDE_KINDS] : [...AFTERMATH_KINDS];
-    const params: Array<string> = [SNIPPET_HIT_OPEN, SNIPPET_HIT_CLOSE, SNIPPET_ELLIPSIS, SNIPPET_HIT_OPEN, SNIPPET_HIT_CLOSE, q.match];
-    if (q.projectIds !== null) params.push(JSON.stringify(q.projectIds));
-    params.push(q.match);
+    const limit = q.limit ?? SESSION_SEARCH_LIMIT_DEFAULT;
+    const rowLimit = q.agents.length === 0 ? Math.min(SESSION_ROWS_MAX, limit + 16) : SESSION_ROWS_MAX;
+    const params: Array<string | number> = [
+      q.match,
+      SNIPPET_HIT_OPEN,
+      SNIPPET_HIT_CLOSE,
+      SNIPPET_ELLIPSIS,
+      SNIPPET_HIT_OPEN,
+      SNIPPET_HIT_CLOSE,
+      rowLimit,
+    ];
     if (q.projectIds !== null) params.push(JSON.stringify(q.projectIds));
     const rows = yield* sql.unsafe<Row>(sessionStatement(kinds, q.projectIds !== null), params);
-    const limit = q.limit ?? SESSION_SEARCH_LIMIT_DEFAULT;
     const seen = new Set<string>();
     const hits: Array<SessionHit & { readonly threadKey: string | null }> = [];
     for (const row of rows) {

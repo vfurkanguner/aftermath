@@ -14,6 +14,13 @@ export { DB_FILE };
  */
 export const JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 
+/** 64 MB SQLite page cache (negative = kibibytes). */
+export const CACHE_SIZE_KIB = -64_000;
+/** 256 MB memory-mapped I/O window for SQLite page reads. */
+export const MMAP_SIZE_BYTES = 268_435_456;
+/** Prepared statement cache capacity (avoids thrashing across 80+ distinct queries). */
+export const PREPARE_CACHE_SIZE = 1_000;
+
 // WAL stays on (the client default). Foreign keys are switched on at connect, before
 // the migrator opens any transaction (the pragma is a no-op inside one). `synchronous = NORMAL`
 // under WAL fsyncs at checkpoints, not on every commit: a crash of the app or the process never
@@ -25,6 +32,17 @@ const connectionPragmas = Layer.effectDiscard(
     yield* sql`PRAGMA foreign_keys = ON`;
     yield* sql`PRAGMA synchronous = NORMAL`;
     yield* sql.unsafe(`PRAGMA journal_size_limit = ${JOURNAL_SIZE_LIMIT_BYTES}`);
+    yield* sql.unsafe(`PRAGMA cache_size = ${CACHE_SIZE_KIB}`);
+    yield* sql.unsafe(`PRAGMA mmap_size = ${MMAP_SIZE_BYTES}`);
+    yield* sql`PRAGMA temp_store = MEMORY`;
+  }),
+);
+
+/** Run `PRAGMA optimize = 0x10002` ONLY after `schemaGuard` passes and all migrations finish. */
+const postMigrationOptimize = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`PRAGMA optimize = 0x10002`.pipe(Effect.catchCause(() => Effect.void));
   }),
 );
 
@@ -66,11 +84,12 @@ export const dbLayer = (
 ): Layer.Layer<SqlClient.SqlClient, SqlError | Migrator.MigrationError | ServerStartError> => {
   const connected = Layer.provideMerge(
     connectionPragmas,
-    SqliteClient.layer({ filename: join(dataDir, DB_FILE) }),
+    SqliteClient.layer({ filename: join(dataDir, DB_FILE), prepareCacheSize: PREPARE_CACHE_SIZE }),
   );
   const guarded = Layer.provideMerge(schemaGuard, connected);
-  return Layer.provideMerge(
+  const migrated = Layer.provideMerge(
     SqliteMigrator.layer({ loader: Migrator.fromRecord(migrations) }),
     guarded,
   );
+  return Layer.provideMerge(postMigrationOptimize, migrated);
 };

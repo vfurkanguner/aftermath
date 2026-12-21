@@ -62,16 +62,44 @@ const use = <T>(pick: (s: StoreState) => T): T =>
   useSyncExternalStore(subscribe, () => pick(state));
 
 export const useWorkspace = (): Workspace | null => use((s) => s.workspace);
+/** Non-reactive workspace read for event handlers and effects that should not subscribe to every emit. */
+export const getWorkspace = (): Workspace | null => state.workspace;
+/** Whether the first workspace snapshot has arrived. */
+export const useHasWorkspace = (): boolean => use((s) => s.workspace !== null);
+/** Whether the loaded workspace has any projects (`null` before load). */
+export const useProjectsPresence = (): boolean | null =>
+  use((s) => (s.workspace === null ? null : s.workspace.projects.length > 0));
+/** Stable newline-joined project ids so callers only re-render when the project list changes. */
+export const useProjectIdsKey = (): string =>
+  use((s) => (s.workspace?.projects ?? []).map((e) => e.project.id).join("\n"));
 /** The first project's id (the fallback of every "new chat" with no project in focus). */
 export const useFirstProjectId = (): string | undefined =>
   use((s) => s.workspace?.projects[0]?.project.id);
 
-/** Same keys, and every value `===`: the record did not change for a reader. */
-const fieldsEqual = <T extends object>(a: T, b: T): boolean => {
-  const keys = Object.keys(a) as (keyof T)[];
-  if (keys.length !== Object.keys(b).length) return false;
-  return keys.every((k) => Object.is(a[k], b[k]));
+/** Structural value equality for decoded JSON records (handles nested objects/arrays like `usage`, `worktree`, `card`). */
+const valueEqual = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) if (!valueEqual(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const ao = a as Record<string, unknown>;
+  const bo = b as Record<string, unknown>;
+  const aKeys = Object.keys(ao);
+  const bKeys = Object.keys(bo);
+  if (aKeys.length !== bKeys.length) return false;
+  for (let i = 0; i < aKeys.length; i += 1) {
+    const k = aKeys[i]!;
+    if (!Object.prototype.hasOwnProperty.call(bo, k) || !valueEqual(ao[k], bo[k])) return false;
+  }
+  return true;
 };
+
+/** Same keys and structurally equal values: the record did not change for a reader. */
+const fieldsEqual = <T extends object>(a: T, b: T): boolean => valueEqual(a, b);
 
 interface Picked<T> {
   workspace: Workspace | null | undefined;

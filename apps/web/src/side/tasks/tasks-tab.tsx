@@ -1,7 +1,7 @@
-import { memo, useMemo, useRef } from "react";
+import { memo } from "react";
 import type { ActiveChat } from "@/dock/dock-store";
 import { type AgentTask, latestTaskList, type TaskList, type TaskStatus } from "@/data/task-list";
-import { useThread } from "@/data/use-thread";
+import { useThreadLease, useThreadSelector } from "@/data/use-thread";
 import { cn } from "@/lib/utils";
 import { useWindowShown } from "../device/device-view";
 import { Icon } from "@/components/ui/icon";
@@ -99,19 +99,15 @@ const TaskListView = memo(function TaskListView({ list }: { list: TaskList | nul
   );
 });
 
+const sameTaskList = (a: TaskList | null, b: TaskList | null): boolean => a?.key === b?.key;
+
 /** A thread's list, live: shares the thread's folded view (and stream) with its chat panel. */
 function ThreadTasks({ threadId }: { threadId: string }) {
   // Only the active tab of an open column is mounted, so the window is what can still hide it: a
   // hidden window lets the stream go (after `STREAM_RELEASE_DELAY_MS`) and catches up when shown.
-  const { view } = useThread(threadId, useWindowShown());
-  const shown = useRef<TaskList | null>(null);
-  const list = useMemo(() => {
-    const next = latestTaskList(view);
-    // A streamed text delta changes the view, not the list: an equal list keeps the same object.
-    if (next?.key !== shown.current?.key) shown.current = next;
-    return shown.current;
-  }, [view]);
-  return <TaskListView list={list} />;
+  const dropped = useThreadLease(threadId, useWindowShown());
+  const list = useThreadSelector(threadId, latestTaskList, sameTaskList);
+  return <TaskListView list={dropped ? null : list} />;
 }
 
 export function TasksTab({ chat }: { chat: ActiveChat }) {

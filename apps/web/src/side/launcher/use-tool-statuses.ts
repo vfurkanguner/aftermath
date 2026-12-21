@@ -1,8 +1,8 @@
 import type { DiffTotals } from "@aftermath/contracts";
-import { useMemo, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { useThreadMeta } from "@/data/store";
-import { latestTaskList } from "@/data/task-list";
-import { useThreadSnapshot } from "@/data/use-thread";
+import { latestTaskList, type TaskList } from "@/data/task-list";
+import { useThreadSelector } from "@/data/use-thread";
 import type { ActiveChat } from "@/dock/dock-store";
 import { chatBrowserPage, useBrowserStatesVersion } from "../browser/browser-store";
 import { deviceOf, subscribeDeviceStates } from "../device/device-store";
@@ -55,6 +55,8 @@ const deviceKey = (tabs: readonly SideTab[]): string => {
 const filesOpen = (tabs: readonly SideTab[]): number =>
   ofKind(tabs, "editor").reduce((n, t) => n + (editorTabSnapshot(t.id)?.docs.length ?? 0), 0);
 
+const sameTaskList = (a: TaskList | null, b: TaskList | null): boolean => a?.key === b?.key;
+
 export const useChatTools = (chat: ActiveChat, diff: DiffTotals | null): ChatTools => {
   const { tabs } = useSideTabs(chat.key);
   const device = useSyncExternalStore(subscribeDeviceStates, () => deviceKey(tabs));
@@ -63,8 +65,7 @@ export const useChatTools = (chat: ActiveChat, diff: DiffTotals | null): ChatToo
   const browser = chatBrowserPage(chat.key);
   const pageUrl = browser?.url ?? null;
   const pageTitle = browser?.title ?? "";
-  const view = useThreadSnapshot(chat.threadId ?? "");
-  const tasks = useMemo(() => latestTaskList(view), [view]);
+  const tasks = useThreadSelector(chat.threadId ?? "", latestTaskList, sameTaskList);
   const usage = useThreadMeta(chat.threadId)?.usage;
 
   const terminals = ofKind(tabs, "terminal").filter((t) => t.terminalId !== undefined && t.failed !== true);

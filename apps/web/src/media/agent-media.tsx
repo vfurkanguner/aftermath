@@ -1,4 +1,4 @@
-import type { MediaSource } from "@aftermath/contracts";
+import { MEDIA_PATH_EXTENSIONS, type MediaSource } from "@aftermath/contracts";
 import {
   createContext,
   useContext,
@@ -216,24 +216,29 @@ export const mediaPathsDiagnostics = (): { entries: number; bytes: number } => (
   bytes: cachedTextBytes,
 });
 
+/** Fast pre-check: an inline-code media path requires both a backtick and a known media extension. */
+const MAYBE_MEDIA_EXT = new RegExp(`\\.(?:${MEDIA_PATH_EXTENSIONS.join("|")})`, "i");
+const EMPTY_PATHS: string[] = [];
+
 /** After a text part: one `agent-media` per inline-code media path that grants. */
 export function AgentMediaStrip({ text }: { text: string }) {
   const ctx = useContext(Context);
   const sink = useRef<string[]>([]);
-  const [paths, setPaths] = useState<string[]>([]);
+  const [paths, setPaths] = useState<string[]>(EMPTY_PATHS);
   const [plugins] = useState(() => [collectPaths(sink)]);
   const active = ctx !== null && ctx.resolve;
+  const mayContainMedia = active && text.includes("`") && MAYBE_MEDIA_EXT.test(text);
   // The host Streamdown (a child) renders first and fills `sink`; effects then read it.
-  // Deps `[active, text]`: settled text never changes, so the hidden parse below runs once per
-  // mount, and no effect runs on a render that changed neither.
-  const cached = active ? pathsByText.get(text) : undefined;
+  // Deps `[mayContainMedia, text]`: messages without inline-code media extensions skip the second
+  // markdown parse completely.
+  const cached = !mayContainMedia ? EMPTY_PATHS : pathsByText.get(text);
   useEffect(() => {
-    const next = !active ? [] : (cached ?? sink.current);
-    if (active && cached === undefined) rememberPaths(text, next);
+    const next = !mayContainMedia ? EMPTY_PATHS : (cached ?? sink.current);
+    if (mayContainMedia && cached === undefined) rememberPaths(text, next);
     setPaths((prev) => (sameList(prev, next) ? prev : next));
     // `cached` follows `text`, so it needs no dep of its own.
-  }, [active, text]);
-  if (!active) return null;
+  }, [mayContainMedia, text]);
+  if (!mayContainMedia) return null;
   return (
     <>
       {cached === undefined && (

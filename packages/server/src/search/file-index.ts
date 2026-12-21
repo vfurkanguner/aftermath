@@ -125,22 +125,32 @@ type Row = Readonly<Record<string, unknown>>;
 
 const placeholders = (rows: number, perRow: string) => Array.from({ length: rows }, () => perRow).join(", ");
 
-/** Replaces the project's stored paths with `listing` by difference, and stamps its state; one transaction. */
+/** Replaces the project's stored paths with `listing` by difference, and stamps its state; read/diff runs outside the write lock. */
 const storeListing = (projectId: string, listing: Listing, nowMs: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // Read and diff outside `withTransaction` so SQLite's global `BEGIN IMMEDIATE` write lock is
+    // not held across up to 100k row reads and JS Set diffing when few or zero files changed.
+    const existing = yield* sql.unsafe<Row>(`SELECT rowid, path FROM file_paths WHERE project_id = ?`, [projectId]);
+    const next = new Set(listing.paths);
+    const have = new Set<string>();
+    const gone: Array<number> = [];
+    for (const row of existing) {
+      const path = String(row.path);
+      have.add(path);
+      if (!next.has(path)) gone.push(Number(row.rowid));
+    }
+    const added = listing.paths.filter((path) => !have.has(path));
+    if (gone.length === 0 && added.length === 0) {
+      yield* sql.unsafe(
+        `INSERT INTO file_index_state (project_id, refreshed_ms, truncated) VALUES (?, ?, ?)
+          ON CONFLICT(project_id) DO UPDATE SET refreshed_ms = excluded.refreshed_ms, truncated = excluded.truncated`,
+        [projectId, nowMs, listing.truncated ? 1 : 0],
+      );
+      return;
+    }
     yield* sql.withTransaction(
       Effect.gen(function* () {
-        const existing = yield* sql.unsafe<Row>(`SELECT rowid, path FROM file_paths WHERE project_id = ?`, [projectId]);
-        const next = new Set(listing.paths);
-        const have = new Set<string>();
-        const gone: Array<number> = [];
-        for (const row of existing) {
-          const path = String(row.path);
-          have.add(path);
-          if (!next.has(path)) gone.push(Number(row.rowid));
-        }
-        const added = listing.paths.filter((path) => !have.has(path));
         for (let i = 0; i < gone.length; i += WRITE_BATCH) {
           const batch = gone.slice(i, i + WRITE_BATCH);
           yield* sql.unsafe(`DELETE FROM file_paths WHERE rowid IN (${placeholders(batch.length, "?")})`, batch);

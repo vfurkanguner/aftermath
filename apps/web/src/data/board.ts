@@ -159,6 +159,8 @@ interface Entry {
   server: Record<BoardColumn, readonly string[]>;
   /** The lists on screen: the server's with the placements laid over, unless held. */
   shown: Record<BoardColumn, readonly string[]>;
+  /** O(1) index lookup matching `shown`, rebuilt only when a column's ids change. */
+  shownIndex: Record<BoardColumn, ReadonlyMap<string, number>>;
   /** Moves sent and not yet confirmed by a snapshot, in send order. */
   readonly placements: Map<string, Placement>;
   /** Drags and open confirm dialogs that keep the shown lists as they are. */
@@ -188,6 +190,15 @@ const cardRendersByColumn: Record<BoardColumn, number> = perColumn(() => 0);
 const emptyLists = (): Record<BoardColumn, readonly string[]> => perColumn(() => EMPTY_IDS);
 const EMPTY_LISTS: ColumnLists = Object.freeze(emptyLists());
 
+const EMPTY_INDEX_MAP: ReadonlyMap<string, number> = new Map();
+const emptyIndexMaps = (): Record<BoardColumn, ReadonlyMap<string, number>> => perColumn(() => EMPTY_INDEX_MAP);
+const indexMapOf = (ids: readonly string[]): ReadonlyMap<string, number> => {
+  if (ids.length === 0) return EMPTY_INDEX_MAP;
+  const map = new Map<string, number>();
+  for (let i = 0; i < ids.length; i += 1) map.set(ids[i]!, i);
+  return map;
+};
+
 const entryFor = (projectId: string): Entry => {
   let entry = entries.get(projectId);
   if (entry === undefined) {
@@ -197,6 +208,7 @@ const entryFor = (projectId: string): Entry => {
       cards: new Map(),
       server: emptyLists(),
       shown: emptyLists(),
+      shownIndex: emptyIndexMaps(),
       placements: new Map(),
       holds: 0,
       indicator: null,
@@ -308,11 +320,29 @@ const sameIds = (a: readonly string[], b: readonly string[]): boolean => {
   return true;
 };
 
-const sameCard = (a: BoardCard, b: BoardCard): boolean => {
-  const keys = Object.keys(a) as (keyof BoardCard)[];
-  if (keys.length !== Object.keys(b).length) return false;
-  return keys.every((k) => Object.is(a[k], b[k]));
+/** Structural value equality for decoded JSON cards (arrays + plain objects, zero allocations). */
+const deepEqual = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) if (!deepEqual(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const ao = a as Record<string, unknown>;
+  const bo = b as Record<string, unknown>;
+  const aKeys = Object.keys(ao);
+  const bKeys = Object.keys(bo);
+  if (aKeys.length !== bKeys.length) return false;
+  for (let i = 0; i < aKeys.length; i += 1) {
+    const k = aKeys[i]!;
+    if (!Object.prototype.hasOwnProperty.call(bo, k) || !deepEqual(ao[k], bo[k])) return false;
+  }
+  return true;
 };
+
+const sameCard = (a: BoardCard, b: BoardCard): boolean => deepEqual(a, b);
 
 /** `lists` with `id` taken out and put at `toIndex` of `toColumn`. Untouched columns keep identity. */
 export const placed = (lists: ColumnLists, id: string, toColumn: BoardColumn, toIndex: number): ColumnLists => {
@@ -333,6 +363,7 @@ const showLists = (entry: Entry, next: ColumnLists): void => {
     const ids = next[column];
     if (entry.shown[column] === ids || sameIds(entry.shown[column], ids)) continue;
     entry.shown[column] = ids;
+    entry.shownIndex[column] = indexMapOf(ids);
     changed.push(column);
   }
   for (const column of changed) notifySet(entry.columnListeners.get(column));
@@ -713,11 +744,28 @@ export const useColumnIds = (projectId: string, column: BoardColumn): readonly s
     () => entries.get(projectId)?.shown[column] ?? EMPTY_IDS,
   );
 
-/** A card's index in its shown column: changes only when that column's list does. */
+/** Whether the board's first snapshot has arrived; avoids subscribing callers to unrelated `BoardMeta` changes. */
+export const useBoardReady = (projectId: string): boolean =>
+  useSyncExternalStore(
+    useCallback(
+      (cb: () => void) => {
+        const entry = entryFor(projectId);
+        entry.metaListeners.add(cb);
+        return () => {
+          entry.metaListeners.delete(cb);
+          maybeDrop(entry);
+        };
+      },
+      [projectId],
+    ),
+    () => entries.get(projectId)?.meta.state === "ready",
+  );
+
+/** A card's index in its shown column: O(1) lookup, changes only when that column's list does. */
 export const useCardIndex = (projectId: string, column: BoardColumn, id: string): number =>
   useSyncExternalStore(
     useKeyed(projectId, columnListenersOf, column),
-    () => entries.get(projectId)?.shown[column].indexOf(id) ?? -1,
+    () => entries.get(projectId)?.shownIndex[column].get(id) ?? -1,
   );
 
 /** The drop indicator, when it is in `column`; only the columns it enters or leaves re-render. */

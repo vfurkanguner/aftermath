@@ -84,19 +84,32 @@ export function useVisibleRangePublisher<Item extends Element = Element>(
 
   useEffect(() => () => clearVisibleRange(threadId), [threadId]);
 
-  // Every commit of the list: the virtualizer's range, or the observer's wrappers brought up to date.
+  const lastPublished = useRef<string>("");
+
+  // Sync the virtualizer's range or newly-mounted flow wrappers without forcing layout on every
+  // streaming text delta when neither the range, bottom-stick state, nor turn count changed.
   useLayoutEffect(() => {
     if (virtualizer !== null) {
       const range = virtualizer.range;
       if (range === null) return;
       const scroller = virtualizer.scrollElement ?? ctx.scrollRef.current ?? null;
+      const key = `v:${threadId}:${range.startIndex}:${range.endIndex}:${stuck ? 1 : 0}:${scroller !== null ? 1 : 0}`;
+      if (key === lastPublished.current) return;
+      lastPublished.current = key;
       publishVisibleRange(threadId, range.startIndex, range.endIndex, isAtBottom(scroller), true);
       return;
     }
+    const container = list.current;
+    const childCount = container?.childElementCount ?? 0;
+    const lastTurnKey = container?.lastElementChild?.getAttribute("data-turn-key") ?? "";
     const io = observer.current;
-    if (io !== null) {
+    const scrollerReady = ctx.scrollRef.current != null ? 1 : 0;
+    const key = `f:${threadId}:${childCount}:${lastTurnKey}:${stuck ? 1 : 0}:${io !== null ? 1 : 0}:${scrollerReady}`;
+    if (key === lastPublished.current) return;
+    lastPublished.current = key;
+    if (io !== null && container !== null) {
       // Observe new wrappers (observing one twice is a no-op), forget detached ones.
-      for (const el of list.current?.querySelectorAll(":scope > [data-turn-key]") ?? []) {
+      for (const el of container.querySelectorAll(":scope > [data-turn-key]")) {
         if (seen.current.has(el)) continue;
         seen.current.set(el, false);
         io.observe(el);

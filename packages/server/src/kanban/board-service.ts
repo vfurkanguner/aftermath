@@ -663,18 +663,27 @@ export const boardServiceLayer = (
     ): ReadonlyArray<BoardCard> => {
       if (!cards.some((c) => c.kind === "goal")) return cards;
       const maxRounds = engine.agentSettings(cards[0]?.projectId).autoRounds;
+      // Pre-index children by parentId once (O(N)) instead of filtering all cards per goal (O(G * N)).
+      const childrenByParent = new Map<string, BoardCard[]>();
+      for (const k of cards) {
+        if (k.parentId === undefined || k.parentId === null) continue;
+        let list = childrenByParent.get(k.parentId);
+        if (list === undefined) {
+          list = [];
+          childrenByParent.set(k.parentId, list);
+        }
+        list.push(k);
+      }
       const shown = cards.map((c) => {
         if (c.kind !== "goal") return c;
         // A board card shows an archived card's `cancelled` attention as its badge.
         const status = goalStatusOf(
-          cards
-            .filter((k) => k.parentId === c.id)
-            .map((card) => ({
-              column: card.column,
-              attention: isArchived(card) ? "cancelled" : null,
-              mergeState: card.merge?.state ?? null,
-              card,
-            })),
+          (childrenByParent.get(c.id) ?? []).map((card) => ({
+            column: card.column,
+            attention: isArchived(card) ? "cancelled" : null,
+            mergeState: card.merge?.state ?? null,
+            card,
+          })),
           (k) => needsYouOf(k.card, maxRounds) !== null,
         );
         return {
@@ -685,7 +694,9 @@ export const boardServiceLayer = (
           ...(plans.has(c.id) ? { plan: plans.get(c.id)! } : {}),
         };
       });
-      return BOARD_COLUMNS.flatMap((column) => shown.filter((c) => c.column === column));
+      const byCol = new Map<BoardColumn, BoardCard[]>(BOARD_COLUMNS.map((col) => [col, []]));
+      for (const c of shown) byCol.get(c.column)?.push(c);
+      return BOARD_COLUMNS.flatMap((column) => byCol.get(column) ?? []);
     };
 
     /** Goals 3: the project's goal plans as the board shows them. */
@@ -723,11 +734,14 @@ export const boardServiceLayer = (
      */
     const failureReasonsOf = (cards: ReadonlyArray<CardRow>) =>
       Effect.gen(function* () {
+        const failed = cards.flatMap((c) =>
+          c.threadId !== null && c.attention === "failed" ? [{ cardId: c.id, threadId: c.threadId }] : [],
+        );
         const reasons = new Map<string, TurnFailureReason>();
-        for (const card of cards) {
-          if (card.threadId === null || card.attention !== "failed") continue;
-          const reason = yield* CardRuns.latestFailureReason(card.id, card.threadId).pipe(withDb);
-          if (reason !== null && isTurnFailureReason(reason)) reasons.set(card.id, reason);
+        if (failed.length === 0) return reasons;
+        const found = yield* CardRuns.latestFailureReasons(failed).pipe(withDb);
+        for (const [cardId, reason] of found) {
+          if (isTurnFailureReason(reason)) reasons.set(cardId, reason);
         }
         return reasons;
       });

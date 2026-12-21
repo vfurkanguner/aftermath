@@ -223,18 +223,29 @@ const helperPath = (): string | null => {
   return helperPathCache;
 };
 
-/** The longest tail of `text` that fits in `maxBytes` of UTF-8, never splitting a character. */
+/** The longest tail of `text` that fits in `maxBytes` of UTF-8, never splitting a character (O(N) without per-char slices). */
 const tailWithinBytes = (text: string, maxBytes: number): string => {
   let bytes = 0;
   let i = text.length;
   while (i > 0) {
     let start = i - 1;
     const code = text.charCodeAt(start);
-    if (code >= 0xdc00 && code <= 0xdfff && start > 0) {
+    let size: number;
+    if (code < 0x80) {
+      size = 1;
+    } else if (code < 0x800) {
+      size = 2;
+    } else if (code >= 0xdc00 && code <= 0xdfff && start > 0) {
       const high = text.charCodeAt(start - 1);
-      if (high >= 0xd800 && high <= 0xdbff) start -= 1;
+      if (high >= 0xd800 && high <= 0xdbff) {
+        start -= 1;
+        size = 4;
+      } else {
+        size = 3;
+      }
+    } else {
+      size = 3;
     }
-    const size = Buffer.byteLength(text.slice(start, i));
     if (bytes + size > maxBytes) break;
     bytes += size;
     i = start;

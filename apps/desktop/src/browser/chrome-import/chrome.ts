@@ -171,7 +171,7 @@ const IV = Buffer.alloc(16, 0x20);
 const HASH_BYTES = 32;
 
 /** One `encrypted_value`, opened; `null` when it does not open with `key`. */
-export const decryptValue = (blob: Uint8Array, host: string, key: Buffer): string | null => {
+export const decryptValue = (blob: Uint8Array, host: string, key: Buffer, hostHashCache?: Map<string, Buffer>): string | null => {
   const buf = Buffer.from(blob);
   const prefix = buf.subarray(0, 3).toString("latin1");
   if (prefix !== "v10" && prefix !== "v11") return null;
@@ -183,8 +183,15 @@ export const decryptValue = (blob: Uint8Array, host: string, key: Buffer): strin
     return null;
   }
   // DB version 24+: SHA-256(host_key) first.
-  if (plain.length >= HASH_BYTES && plain.subarray(0, HASH_BYTES).equals(createHash("sha256").update(host).digest())) {
-    plain = plain.subarray(HASH_BYTES);
+  if (plain.length >= HASH_BYTES) {
+    let expected = hostHashCache?.get(host);
+    if (expected === undefined) {
+      expected = createHash("sha256").update(host).digest();
+      hostHashCache?.set(host, expected);
+    }
+    if (plain.subarray(0, HASH_BYTES).equals(expected)) {
+      plain = plain.subarray(HASH_BYTES);
+    }
   }
   return plain.toString("utf8");
 };
@@ -295,6 +302,7 @@ export const readChromeCookies = (
       .all();
     const cookies: ChromeCookie[] = [];
     const skipped = { partitioned: 0, expired: 0, unreadable: 0 };
+    const hostHashCache = new Map<string, Buffer>();
     for (const row of rows) {
       const host = String(row["host_key"]);
       if (sites !== null && !sites.has(siteOf(host))) continue;
@@ -310,7 +318,7 @@ export const readChromeCookies = (
       }
       const plain = typeof row["value"] === "string" ? row["value"] : "";
       const blob = row["encrypted_value"];
-      const value = plain !== "" ? plain : blob instanceof Uint8Array && blob.length > 0 ? decryptValue(blob, host, key) : "";
+      const value = plain !== "" ? plain : blob instanceof Uint8Array && blob.length > 0 ? decryptValue(blob, host, key, hostHashCache) : "";
       if (value === null) {
         skipped.unreadable++;
         continue;

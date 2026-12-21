@@ -138,6 +138,7 @@ public final class NoiseStream: ByteStream, @unchecked Sendable {
     var sendKeyAt: Date
     /// Read side: only `receive` touches it (one reader at a time).
     var buffered: Data
+    var readOffset: Int = 0
     var dead = false
 
     init(inner: ByteStream, session: NoiseSession, leftover: Data, rekey: RekeyPolicy) {
@@ -146,6 +147,25 @@ public final class NoiseStream: ByteStream, @unchecked Sendable {
         self.rekey = rekey
         buffered = leftover
         sendKeyAt = rekey.now()
+    }
+
+    /// Cursor-based frame extraction from `buffered` (amortized O(1) instead of O(K^2) tail copies).
+    private func takeNextFrame() -> Data? {
+        let avail = buffered.count - readOffset
+        guard avail >= 2 else { return nil }
+        let b = buffered.startIndex + readOffset
+        let len = Int(buffered[b]) << 8 | Int(buffered[b + 1])
+        guard avail >= 2 + len else { return nil }
+        let frame = Data(buffered[(b + 2) ..< (b + 2 + len)])
+        readOffset += 2 + len
+        if readOffset == buffered.count {
+            buffered.removeAll(keepingCapacity: buffered.count <= 65_536)
+            readOffset = 0
+        } else if readOffset >= 32_768 {
+            buffered = Data(buffered[(buffered.startIndex + readOffset)...])
+            readOffset = 0
+        }
+        return frame
     }
 
     static func frame(_ body: Data) -> Data {
@@ -275,7 +295,7 @@ public final class NoiseStream: ByteStream, @unchecked Sendable {
     public func receive() async throws -> Data {
         while true {
             if dead { throw StreamError.closed }
-            if let frame = Self.takeFrame(&buffered) {
+            if let frame = takeNextFrame() {
                 let plain: Data
                 do { plain = try session.recv.decrypt(ad: Data(), frame) } catch {
                     fail()
@@ -296,7 +316,7 @@ public final class NoiseStream: ByteStream, @unchecked Sendable {
             let chunk = try await inner.receive()
             if chunk.isEmpty {
                 // A torn frame at the end is an error; a clean end is the end.
-                if !buffered.isEmpty { fail(); throw StreamError.closed }
+                if readOffset < buffered.count { fail(); throw StreamError.closed }
                 return Data()
             }
             buffered.append(chunk)

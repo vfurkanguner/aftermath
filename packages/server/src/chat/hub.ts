@@ -189,6 +189,8 @@ export class ThreadHub extends Context.Service<
     /** Drops the thread's subagent lines (the thread is gone). */
     readonly forgetSubagents: (threadId: string) => Effect.Effect<void>;
     readonly workspaceChanged: Effect.Effect<void>;
+    /** Monotonic generation incremented on every `workspaceChanged` signal. */
+    readonly workspaceGeneration: () => number;
     /** Emits `build` at once, then again after every workspace change. */
     readonly watchWorkspace: <A>(build: Effect.Effect<A>) => Stream.Stream<A>;
     /** Diagnostics: O(entries), read-only. */
@@ -233,7 +235,12 @@ export const threadHubLayer = Layer.effect(
       Effect.forever,
       Effect.forkScoped,
     );
-    yield* Effect.addFinalizer(() => checkpoint.pipe(Effect.catchCause(() => Effect.void)));
+    yield* Effect.addFinalizer(() =>
+      sql`PRAGMA optimize`.pipe(
+        Effect.catchCause(() => Effect.void),
+        Effect.andThen(checkpoint.pipe(Effect.catchCause(() => Effect.void))),
+      ),
+    );
     let lastReplayEvents = 0;
 
     const prune = (threadId: string) => {
@@ -390,7 +397,11 @@ export const threadHubLayer = Layer.effect(
         }),
       );
 
-    const workspaceChanged = PubSub.publish(workspace, undefined).pipe(Effect.asVoid);
+    let workspaceGen = 0;
+    const workspaceChanged = Effect.suspend(() => {
+      workspaceGen += 1;
+      return PubSub.publish(workspace, undefined).pipe(Effect.asVoid);
+    });
 
     const setStatus = (threadId: string, status: ThreadStatus) =>
       Effect.suspend(() => {
@@ -526,6 +537,7 @@ export const threadHubLayer = Layer.effect(
       forgetSubagents: (threadId) =>
         Effect.suspend(() => (subagentRuns.delete(threadId) ? workspaceChanged : Effect.void)),
       workspaceChanged,
+      workspaceGeneration: () => workspaceGen,
       watchWorkspace,
       stats,
     });

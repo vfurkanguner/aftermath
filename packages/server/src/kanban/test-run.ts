@@ -631,15 +631,27 @@ class ProcessTree {
           for (const pid of gone) this.seen.delete(pid);
           forgetProcs(gone);
         }
+        // Build ppid -> child pids adjacency list once (O(P)) instead of O(depth * P) fixed-point scans.
+        const byParent = new Map<number, number[]>();
+        for (const [pid, row] of table) {
+          let kids = byParent.get(row.ppid);
+          if (kids === undefined) {
+            kids = [];
+            byParent.set(row.ppid, kids);
+          }
+          kids.push(pid);
+        }
         const roots = new Set([...this.seen.values()].map((p) => p.pid));
-        let grew = true;
-        while (grew) {
-          grew = false;
-          for (const [pid, row] of table) {
-            if (roots.has(pid) || !roots.has(row.ppid)) continue;
+        const queue = [...roots];
+        for (let head = 0; head < queue.length; head += 1) {
+          const kids = byParent.get(queue[head]!);
+          if (kids === undefined) continue;
+          for (const pid of kids) {
+            if (roots.has(pid)) continue;
             roots.add(pid);
-            take(pid, row);
-            grew = true;
+            const row = table.get(pid);
+            if (row !== undefined) take(pid, row);
+            queue.push(pid);
           }
         }
         if (fresh.length > 0) recordProcs(fresh);
@@ -1804,7 +1816,8 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     const checkBrowsers = (next: () => void) => {
       if (spec.sandbox === null) return next();
       const doctor = spawnGroup(spec.sandbox.doctorCommand, [], spawnOpts);
-      trees.push(new ProcessTree(doctor, spec.cwd));
+      const doctorTree = new ProcessTree(doctor, spec.cwd);
+      trees.push(doctorTree);
       let out = "";
       doctor.stdout?.on("data", (chunk: Buffer) => {
         if (out.length < DOCTOR_OUTPUT_MAX_BYTES) out += chunk.toString("utf8");
@@ -1813,10 +1826,13 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       const timer = setTimeout(() => settle({ kind: "error", message: DOCTOR_FAILED_COPY }), DOCTOR_TIMEOUT_MS);
       doctor.on("error", () => {
         clearTimeout(timer);
+        void doctorTree.kill();
         settle({ kind: "error", message: DOCTOR_FAILED_COPY });
       });
       doctor.on("close", () => {
         clearTimeout(timer);
+        // Stop doctor's 1 Hz `ps` poller immediately once `e2e doctor` finishes instead of leaking it for the entire suite.
+        void doctorTree.kill();
         if (settled) return;
         // Security review M3 / AFT-597: no browser named fails closed unless every target is
         // engine-less (`sandboxedDoctorVerdict`).

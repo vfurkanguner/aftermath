@@ -29,10 +29,10 @@
  * the ticks near the rail's view (and the tab stop, focused and previewed ticks) are mounted.
  */
 import { flushSync } from "react-dom";
-import { type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type UIEvent, useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type UIEvent, memo, useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { toggleBookmark, useThreadBookmarks } from "@/data/bookmarks";
-import type { TurnView } from "@/data/thread-view";
-import { useThread } from "@/data/use-thread";
+import type { ThreadView, TurnView } from "@/data/thread-view";
+import { getThreadView, useThreadLease, useThreadSelector } from "@/data/use-thread";
 import { requestReveal } from "../reveal";
 import { getActiveTurn, subscribeActiveTurn } from "./active-turn";
 import { TURN_RAIL_HIT_PX, TURN_RAIL_MIN_TURNS, TURN_RAIL_OVERSCAN, TURN_RAIL_PITCH_PX } from "./constants";
@@ -112,14 +112,33 @@ export function TurnRail({ threadId, visible, scrollRef }: { threadId: string; v
   return <RailBody threadId={threadId} scrollRef={scrollRef} />;
 }
 
+const selectRailKey = (view: ThreadView): string => {
+  const last = view.turns.at(-1);
+  return `${view.turns.length}:${last?.turnId ?? ""}:${last?.userText.length ?? 0}`;
+};
+
 function RailBody({ threadId, scrollRef }: { threadId: string; scrollRef: ScrollerRef }) {
-  // The same held view as the turn list's (one entry per thread, shared): no second replay.
-  const { view } = useThread(threadId, true);
-  if (view.turns.length < TURN_RAIL_MIN_TURNS) return null;
-  return <RailNav key={threadId} threadId={threadId} turns={view.turns} scrollRef={scrollRef} />;
+  // Keep the thread lease without re-rendering on streamed text deltas; only turn count / last id
+  // changes the rail's tick list.
+  const dropped = useThreadLease(threadId, true);
+  const railKey = useThreadSelector(threadId, selectRailKey);
+  if (dropped) return null;
+  const turns = getThreadView(threadId).turns;
+  if (turns.length < TURN_RAIL_MIN_TURNS) return null;
+  return <RailNav key={threadId} threadId={threadId} railKey={railKey} turns={turns} scrollRef={scrollRef} />;
 }
 
-function RailNav({ threadId, turns, scrollRef }: { threadId: string; turns: TurnView[]; scrollRef: ScrollerRef }) {
+const RailNav = memo(function RailNav({
+  threadId,
+  railKey: _railKey,
+  turns,
+  scrollRef,
+}: {
+  threadId: string;
+  railKey: string;
+  turns: TurnView[];
+  scrollRef: ScrollerRef;
+}) {
   const renderStart = useRef(performance.now());
   countNavRender();
   const marks = useThreadBookmarks(threadId);
@@ -349,7 +368,9 @@ function RailNav({ threadId, turns, scrollRef }: { threadId: string; turns: Turn
     rerender();
   };
 
-  const turnAt = useCallback((index: number): TurnView | undefined => turnsRef.current[index], []);
+  // Always read the live TurnView from the store so hovering/focusing the latest turn's tick sees
+  // up-to-date streamed parts & finished state even though RailNav does not re-render per delta.
+  const turnAt = useCallback((index: number): TurnView | undefined => getThreadView(threadId).turns[index], [threadId]);
   // `undefined` until the conversation's scroller attaches.
   const scroller = useCallback((): HTMLElement | null => scrollRef.current ?? null, [scrollRef]);
   const onPreviewClosed = useCallback((): void => {
@@ -453,4 +474,4 @@ function RailNav({ threadId, turns, scrollRef }: { threadId: string; turns: Turn
       />
     </nav>
   );
-}
+});

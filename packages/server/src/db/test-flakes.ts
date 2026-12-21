@@ -20,14 +20,20 @@ export interface TestFlake {
   readonly at: string;
 }
 
-/** Appends these rows. */
+/** Appends these rows in one transaction. */
 export const add = (rows: ReadonlyArray<TestFlake>) =>
   Effect.gen(function* () {
+    if (rows.length === 0) return;
     const sql = yield* SqlClient.SqlClient;
-    for (const r of rows) {
-      yield* sql`INSERT INTO test_flakes (project_id, card_id, card_title, run_id, name, message, sha, at)
-        VALUES (${r.projectId}, ${r.cardId}, ${r.cardTitle}, ${r.runId}, ${r.name}, ${r.message}, ${r.sha}, ${r.at})`;
-    }
+    yield* sql.withTransaction(
+      Effect.forEach(
+        rows,
+        (r) =>
+          sql`INSERT INTO test_flakes (project_id, card_id, card_title, run_id, name, message, sha, at)
+            VALUES (${r.projectId}, ${r.cardId}, ${r.cardTitle}, ${r.runId}, ${r.name}, ${r.message}, ${r.sha}, ${r.at})`,
+        { discard: true },
+      ),
+    );
   }).pipe(Effect.orDie);
 
 interface FlakeRow {

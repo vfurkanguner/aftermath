@@ -146,11 +146,25 @@ const loadInputs = (scope: Scope) =>
        FROM cards c WHERE ${cond}`,
       [param],
     );
-    // A run's usage: every row its turn stored on its thread (a review run's own thread, else the card's).
-    const usage = (expr: string) => `(SELECT ${expr} FROM usage_turns u
-        WHERE u.thread_id = COALESCE(r.thread_id, c.thread_id) AND u.turn_id = r.turn_id)`;
+    // A run's usage: pre-aggregated once per (thread_id, turn_id) instead of 5 correlated subqueries per run.
     const runs = yield* query(
-      `SELECT r.card_id AS cardId, r.id, r.kind, r.state, r.requested_at AS requestedAt, r.started_at AS startedAt,
+      `WITH run_keys AS (
+         SELECT DISTINCT COALESCE(r.thread_id, c.thread_id) AS thread_id, r.turn_id
+         FROM card_runs r JOIN cards c ON c.id = r.card_id
+         WHERE ${cond} AND r.turn_id IS NOT NULL
+       ),
+       run_usage AS (
+         SELECT u.thread_id, u.turn_id,
+           COUNT(DISTINCT u.turn_id) AS turns,
+           COALESCE(SUM(u.input_tokens), 0) AS inputTokens,
+           COALESCE(SUM(u.output_tokens), 0) AS outputTokens,
+           SUM(u.cost_usd) AS costUsd,
+           COUNT(DISTINCT CASE WHEN u.cost_usd IS NULL THEN u.turn_id END) AS unknownCostTurns
+         FROM usage_turns u
+         JOIN run_keys k ON k.thread_id = u.thread_id AND k.turn_id = u.turn_id
+         GROUP BY u.thread_id, u.turn_id
+       )
+       SELECT r.card_id AS cardId, r.id, r.kind, r.state, r.requested_at AS requestedAt, r.started_at AS startedAt,
          r.ended_at AS endedAt, r.depth, r.caller, r.rate_limit_streak AS rateLimitStreak,
          ${field("r.review_report", "$.verdict")} AS verdict,
          r.test_report IS NOT NULL AND json_valid(r.test_report) AS hasTest,
@@ -158,14 +172,15 @@ const loadInputs = (scope: Scope) =>
          ${field("r.test_report", "$.runMs")} AS runMs,
          ${field("r.test_report", "$.durationMs")} AS durationMs,
          ${field("r.test_report", "$.failed")} AS failed,
-         ${usage("COUNT(DISTINCT u.turn_id)")} AS turns,
-         ${usage("COALESCE(SUM(u.input_tokens), 0)")} AS inputTokens,
-         ${usage("COALESCE(SUM(u.output_tokens), 0)")} AS outputTokens,
-         ${usage("SUM(u.cost_usd)")} AS costUsd,
-         ${usage("COUNT(DISTINCT CASE WHEN u.cost_usd IS NULL THEN u.turn_id END)")} AS unknownCostTurns
+         COALESCE(u.turns, 0) AS turns,
+         COALESCE(u.inputTokens, 0) AS inputTokens,
+         COALESCE(u.outputTokens, 0) AS outputTokens,
+         u.costUsd AS costUsd,
+         COALESCE(u.unknownCostTurns, 0) AS unknownCostTurns
        FROM card_runs r JOIN cards c ON c.id = r.card_id
+       LEFT JOIN run_usage u ON u.thread_id = COALESCE(r.thread_id, c.thread_id) AND u.turn_id = r.turn_id
        WHERE ${cond} ORDER BY r.card_id, r.seq`,
-      [param],
+      [param, param],
     );
     const transitions = yield* query(
       `SELECT t.card_id AS cardId, t.at, t.field, t.value, t.seeded FROM card_transitions t JOIN cards c ON c.id = t.card_id
@@ -280,13 +295,26 @@ const insertRow = (verb: "INSERT OR IGNORE" | "INSERT OR REPLACE", projectId: st
     encode(m),
   ]);
 
-/** Records each finished card's metrics once per finish (`INSERT OR IGNORE` on card and finish). */
+/** Records each newly finished card's metrics once per finish in a single transaction, skipping already-stored rows. */
 const record = (projectId: string, rows: ReadonlyArray<CardMetrics>, now: string) =>
-  Effect.forEach(
-    rows.filter((m) => m.finishedAt !== null),
-    (m) => insertRow("INSERT OR IGNORE", projectId, m, m.finishedAt!, now),
-    { discard: true },
-  );
+  Effect.gen(function* () {
+    const finished = rows.filter((m) => m.finishedAt !== null);
+    if (finished.length === 0) return;
+    const existingRows = yield* query(
+      `SELECT card_id AS cardId, finished_at AS finishedAt FROM card_metrics WHERE project_id = ?`,
+      [projectId],
+    );
+    const seen = new Set<string>();
+    for (const r of existingRows) seen.add(`${String(r.cardId)}\u0000${String(r.finishedAt)}`);
+    const fresh = finished.filter((m) => !seen.has(`${m.cardId}\u0000${m.finishedAt!}`));
+    if (fresh.length === 0) return;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql.withTransaction(
+      Effect.forEach(fresh, (m) => insertRow("INSERT OR IGNORE", projectId, m, m.finishedAt!, now), {
+        discard: true,
+      }),
+    );
+  });
 
 /**
  * The card's final metrics, appended before it is deleted (keyed on the delete time, so it is the
@@ -333,15 +361,20 @@ export const boardMetrics = (projectId: string, since: number | null, now = Date
     const at = new Date(now).toISOString();
     const live = (yield* loadInputs({ projectId })).map((i) => deriveCardMetrics(i, now));
     yield* record(projectId, live, at);
-    const liveIds = new Set(live.map((m) => m.cardId));
     const stored = yield* query(
-      `SELECT card_id AS cardId, metrics, recorded_at AS recordedAt FROM card_metrics WHERE project_id = ? ORDER BY finished_at, recorded_at`,
-      [projectId],
+      `SELECT card_id AS cardId, metrics, recorded_at AS recordedAt FROM (
+         SELECT cm.card_id, cm.metrics, cm.recorded_at,
+           ROW_NUMBER() OVER (PARTITION BY cm.card_id ORDER BY cm.finished_at DESC, cm.recorded_at DESC) AS rn
+         FROM card_metrics cm
+         WHERE cm.project_id = ? AND NOT EXISTS (
+           SELECT 1 FROM cards c WHERE c.id = cm.card_id AND c.project_id = ?
+         )
+       ) WHERE rn = 1`,
+      [projectId, projectId],
     );
     const gone = new Map<string, { readonly m: CardMetrics; readonly at: string }>();
     for (const row of stored) {
       const id = String(row.cardId);
-      if (liveIds.has(id)) continue;
       const m = decode(row.metrics);
       if (m._tag === "Some") gone.set(id, { m: { ...m.value, recorded: true }, at: String(row.recordedAt) });
     }

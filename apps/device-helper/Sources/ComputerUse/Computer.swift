@@ -186,12 +186,36 @@ private func exposeWebTree(_ app: AXUIElement) -> Bool {
     AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success
 }
 
+/// Leaf AX roles that never contain an `AXWebArea`, so fetching their children is wasted Mach IPC.
+private let axLeafRoles: Set<String> = [
+    "AXStaticText", "AXImage", "AXButton", "AXTextField", "AXTextArea",
+    "AXLink", "AXCheckBox", "AXMenuItem", "AXRadioButton", "AXSlider",
+    "AXMenuBarItem", "AXPopUpButton", "AXHeading", "AXValueIndicator",
+]
+
+/// Maximum AX nodes visited in one empty-web-area check (bounds worst-case Mach IPC).
+private let emptyWebAreaNodeBudget = 250
+
 /// A web area with nothing in it, at or below `element`: a page whose tree is not built (yet).
 private func hasEmptyWebArea(_ element: AXUIElement, depth: Int) -> Bool {
-    let kids = children(element)
-    if (attribute(element, kAXRoleAttribute) as? String) == "AXWebArea" && kids.isEmpty { return true }
+    var remaining = emptyWebAreaNodeBudget
+    return hasEmptyWebArea(element, depth: depth, remaining: &remaining)
+}
+
+private func hasEmptyWebArea(_ element: AXUIElement, depth: Int, remaining: inout Int) -> Bool {
+    guard remaining > 0 else { return false }
+    remaining -= 1
+    let role = attribute(element, kAXRoleAttribute) as? String
+    if role == "AXWebArea" {
+        var count: CFIndex = 0
+        if AXUIElementGetAttributeValueCount(element, kAXChildrenAttribute as CFString, &count) == .success {
+            return count == 0
+        }
+        return children(element).isEmpty
+    }
     guard depth > 0 else { return false }
-    return kids.prefix(50).contains { hasEmptyWebArea($0, depth: depth - 1) }
+    if let role, axLeafRoles.contains(role) { return false }
+    return children(element).prefix(50).contains { hasEmptyWebArea($0, depth: depth - 1, remaining: &remaining) }
 }
 
 /// `element` or one of its parents is a link; `unchecked` when it sits on an empty web area.

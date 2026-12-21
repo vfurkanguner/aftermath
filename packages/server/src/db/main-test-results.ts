@@ -26,21 +26,37 @@ export const mainTestResultsMigration = Effect.gen(function* () {
   for (const statement of MAIN_TEST_RESULTS_DDL) yield* sql.unsafe(statement);
 });
 
-/** Keeps these results, each unless the test has a newer one. */
+const RECORD_BATCH = 100;
+
+/** Keeps these results, each unless the test has a newer one, in a single batched transaction. */
 export const record = (
   projectId: string,
   results: ReadonlyArray<{ readonly name: string; readonly failed: boolean }>,
   run: { readonly sha: string; readonly source: BaselineSource; readonly at: string },
 ) =>
   Effect.gen(function* () {
+    if (results.length === 0) return;
     const sql = yield* SqlClient.SqlClient;
-    for (const r of results) {
-      yield* sql`INSERT INTO main_test_results (project_id, name, failed, sha, source, at)
-        VALUES (${projectId}, ${r.name}, ${r.failed ? 1 : 0}, ${run.sha}, ${run.source}, ${run.at})
-        ON CONFLICT (project_id, name) DO UPDATE SET
-          failed = excluded.failed, sha = excluded.sha, source = excluded.source, at = excluded.at
-        WHERE excluded.at >= main_test_results.at`;
-    }
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        for (let i = 0; i < results.length; i += RECORD_BATCH) {
+          const batch = results.slice(i, i + RECORD_BATCH);
+          const placeholders = batch.map(() => "(?, ?, ?, ?, ?, ?)").join(", ");
+          const params: Array<string | number> = [];
+          for (const r of batch) {
+            params.push(projectId, r.name, r.failed ? 1 : 0, run.sha, run.source, run.at);
+          }
+          yield* sql.unsafe(
+            `INSERT INTO main_test_results (project_id, name, failed, sha, source, at)
+              VALUES ${placeholders}
+              ON CONFLICT (project_id, name) DO UPDATE SET
+                failed = excluded.failed, sha = excluded.sha, source = excluded.source, at = excluded.at
+              WHERE excluded.at >= main_test_results.at`,
+            params,
+          );
+        }
+      }),
+    );
   }).pipe(Effect.orDie);
 
 interface Row {

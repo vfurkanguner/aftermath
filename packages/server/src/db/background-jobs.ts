@@ -113,8 +113,10 @@ export const untold = (threadId: string) =>
 
 export const markTold = (ids: ReadonlyArray<string>) =>
   Effect.gen(function* () {
+    if (ids.length === 0) return;
     const sql = yield* SqlClient.SqlClient;
-    for (const id of ids) yield* sql`UPDATE background_jobs SET told = 1 WHERE id = ${id}`;
+    const encoded = JSON.stringify(ids);
+    yield* sql`UPDATE background_jobs SET told = 1 WHERE id IN (SELECT value FROM json_each(${encoded}))`;
   });
 
 export const setCommand = (id: string, command: string) =>

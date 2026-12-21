@@ -128,18 +128,27 @@ func serverRequest() -> Result<Data, CallerRefusal> {
     guard hello.withCString({ write(handshakeFd, $0, strlen($0)) }) > 0 else {
         return .failure(CallerRefusal(reason: "the handshake failed"))
     }
-    // One line back: `<prefix> REQUEST <this pid> <json>`.
+    // One line back: `<prefix> REQUEST <this pid> <json>`. Read in chunks (16 KB) instead of 1 byte per poll/read.
     var line = Data()
     let deadline = Date().addingTimeInterval(Double(handshakeWaitMs) / 1000)
-    var byte: UInt8 = 0
-    while true {
+    var chunk = [UInt8](repeating: 0, count: 16_384)
+    var done = false
+    while !done {
         let left = Int32(max(0, deadline.timeIntervalSinceNow * 1000))
         var poller = pollfd(fd: handshakeFd, events: Int16(POLLIN), revents: 0)
-        guard left > 0, poll(&poller, 1, left) > 0, read(handshakeFd, &byte, 1) == 1 else {
+        guard left > 0, poll(&poller, 1, left) > 0 else {
             return .failure(CallerRefusal(reason: "no request from the server"))
         }
-        if byte == 0x0A { break }
-        line.append(byte)
+        let n = read(handshakeFd, &chunk, chunk.count)
+        guard n > 0 else {
+            return .failure(CallerRefusal(reason: "no request from the server"))
+        }
+        if let nl = chunk[0..<n].firstIndex(of: 0x0A) {
+            line.append(contentsOf: chunk[0..<nl])
+            done = true
+        } else {
+            line.append(contentsOf: chunk[0..<n])
+        }
         if line.count > requestMax { return .failure(CallerRefusal(reason: "the request is too large")) }
     }
     let head = Data("\(handshakePrefix) REQUEST \(getpid()) ".utf8)

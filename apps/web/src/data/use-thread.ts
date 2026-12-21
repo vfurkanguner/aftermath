@@ -533,6 +533,67 @@ export const lease = (threadId: string, onDropped: (dropped: boolean) => void): 
  * hidden panel's view is held, counted against the hidden-tab budget, and let go once, not once
  * per reader. An unheld thread reads as empty.
  */
+/** Non-reactive read of the thread's current folded view (empty when unheld). */
+export const getThreadView = (threadId: string): ThreadView => entries.get(threadId)?.view ?? emptyThreadView;
+
+/**
+ * Holds a thread's view and stream lease without subscribing the caller to every streamed frame.
+ * Pair with `useThreadSelector` when a component needs to keep a thread live but only re-render on
+ * coarse changes (e.g., turn count or task list key).
+ */
+export function useThreadLease(threadId: string, live = true): boolean {
+  const held = useRef<Lease | null>(null);
+  const [dropped, setDropped] = useState(false);
+  useEffect(() => {
+    const l = lease(threadId, setDropped);
+    held.current = l;
+    return () => {
+      held.current = null;
+      l.close();
+      setDropped(false);
+    };
+  }, [threadId]);
+  useEffect(() => {
+    held.current?.setLive(live);
+  }, [threadId, live]);
+  return dropped;
+}
+
+/**
+ * Subscribes to a derived slice of a thread's view without a lease of its own, re-rendering only
+ * when the selected value changes according to `isEqual` (default `Object.is`).
+ */
+export function useThreadSelector<T>(
+  threadId: string,
+  select: (view: ThreadView) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const subscribe = useCallback(
+    (cb: () => void) => {
+      const listeners = listenersOf(threadId);
+      listeners.add(cb);
+      return () => {
+        listeners.delete(cb);
+        forgetListenersIfUnused(threadId);
+      };
+    },
+    [threadId],
+  );
+  const last = useRef<{ readonly view: ThreadView; readonly select: (v: ThreadView) => T; readonly value: T } | null>(null);
+  return useSyncExternalStore(subscribe, () => {
+    const view = entries.get(threadId)?.view ?? emptyThreadView;
+    const prev = last.current;
+    if (prev !== null && prev.view === view && prev.select === select) return prev.value;
+    const next = select(view);
+    if (prev !== null && isEqual(prev.value, next)) {
+      last.current = { view, select, value: prev.value };
+      return prev.value;
+    }
+    last.current = { view, select, value: next };
+    return next;
+  });
+}
+
 export function useThreadSnapshot(threadId: string): ThreadView {
   const subscribe = useCallback(
     (cb: () => void) => {

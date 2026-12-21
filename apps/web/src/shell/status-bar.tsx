@@ -7,7 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAccounts, useAppSettings } from "@/data/accounts";
 import { call, onConnected } from "@/data/connection";
-import { useWorkspace } from "@/data/store";
+import { useFirstProjectId, useProjectIdsKey } from "@/data/store";
 import { checkPlanUsage, useMinuteNow, usePlanLimits } from "@/data/usage";
 import { openUsage } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
@@ -128,8 +128,7 @@ function useTerminalCount(tick: number, connectedAt: number): number | null {
 
 /** Settings › MCP servers' lists, every project's, asked on connect, on refresh, per workspace and every 30 s. */
 function useMcpCount(tick: number, connectedAt: number): number | null {
-  const workspace = useWorkspace();
-  const ids = (workspace?.projects ?? []).map((e) => e.project.id).join("\n");
+  const ids = useProjectIdsKey();
   const [count, setCount] = useState<number | null>(null);
   useEffect(() => {
     let live = true;
@@ -364,7 +363,7 @@ export function StatusBar() {
   const terminals = useTerminalCount(tick, connectedAt);
   const mcp = useMcpCount(tick, connectedAt);
   const machines = useMachines();
-  const workspace = useWorkspace();
+  const firstProjectId = useFirstProjectId();
 
   const refresh = useCallback((): void => {
     setTick((t) => t + 1);
@@ -439,7 +438,7 @@ export function StatusBar() {
           connectedAt={connectedAt}
           className={BUTTON}
           countClassName={COUNT}
-          fallbackProjectId={workspace?.projects[0]?.project.id}
+          fallbackProjectId={firstProjectId}
         />
       )}
       {mcp === null ? null : <BarButton testId="status-mcp" icon="mcp" hint={mcpHint(mcp)} count={mcp} onClick={() => openSettingsTab("mcp")} />}

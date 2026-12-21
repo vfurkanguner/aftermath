@@ -10,7 +10,7 @@ import {
 } from "@/components/ai-elements/conversation";
 import { useAppSettings } from "@/data/accounts";
 import { useAgents, useProject, useThreadMeta } from "@/data/store";
-import { useThreadSnapshot } from "@/data/use-thread";
+import { useThreadSelector } from "@/data/use-thread";
 import { composerSuggestion } from "./suggestion";
 import { HomeScreen } from "@/shell/home-screen";
 import { ChatDetails } from "./chat-details";
@@ -167,11 +167,23 @@ function ThreadComposer({
   threadId: string;
   suggestNext: boolean;
 }) {
-  const view = useThreadSnapshot(threadId);
   const running = props.target.kind === "thread" && props.target.running;
-  const text = composerSuggestion(view, { enabled: suggestNext, running });
-  const turnId = view.turns.at(-1)?.turnId ?? "";
-  const suggestion = useMemo(() => (text === null ? null : { id: `${threadId}:${turnId}`, text }), [text, threadId, turnId]);
+  const selectSuggestion = useCallback(
+    (view: Parameters<typeof composerSuggestion>[0]): string | null => {
+      const text = composerSuggestion(view, { enabled: suggestNext, running });
+      if (text === null) return null;
+      const turnId = view.turns.at(-1)?.turnId ?? "";
+      return `${turnId}\u0000${text}`;
+    },
+    [suggestNext, running],
+  );
+  // Zero re-renders of `<Composer>` while streaming (`running === true` always selects `null`).
+  const encoded = useThreadSelector(threadId, selectSuggestion);
+  const suggestion = useMemo(() => {
+    if (encoded === null) return null;
+    const sep = encoded.indexOf("\u0000");
+    return { id: `${threadId}:${encoded.slice(0, sep)}`, text: encoded.slice(sep + 1) };
+  }, [encoded, threadId]);
   return <Composer {...props} suggestion={suggestion} />;
 }
 

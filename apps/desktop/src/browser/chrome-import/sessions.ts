@@ -122,11 +122,17 @@ export class ChromeImporter {
   }
 
   private async clear(m: Manifest): Promise<void> {
-    for (const projectId of m.status.projects) {
-      const ses = this.deps.sessionOf(projectId);
-      for (const e of m.entries) await ses.cookies.remove(e.url, e.name).catch(() => undefined);
-      await ses.cookies.flushStore().catch(() => undefined);
-    }
+    const BATCH = 64;
+    await Promise.all(
+      m.status.projects.map(async (projectId) => {
+        const ses = this.deps.sessionOf(projectId);
+        for (let i = 0; i < m.entries.length; i += BATCH) {
+          const chunk = m.entries.slice(i, i + BATCH);
+          await Promise.all(chunk.map((e) => ses.cookies.remove(e.url, e.name).catch(() => undefined)));
+        }
+        await ses.cookies.flushStore().catch(() => undefined);
+      }),
+    );
   }
 
   /** Takes every imported cookie out of every partition it went into. */
@@ -153,21 +159,43 @@ export class ChromeImporter {
         if (read.cookies.length === 0 && read.skipped.unreadable > 0) return { ok: false, reason: "no-key" };
         const previous = this.load();
         await this.clear(previous);
+        const prepared = read.cookies.map((c) => ({
+          details: cookieDetails(c),
+          url: cookieUrl(c),
+          name: c.name,
+        }));
         const entries = new Map<string, Entry>();
+        const succeeded = new Array<boolean>(prepared.length).fill(false);
         let imported = 0;
         let refused = 0;
-        for (const projectId of projectIds) {
-          const ses = this.deps.sessionOf(projectId);
-          for (const c of read.cookies) {
-            try {
-              await ses.cookies.set(cookieDetails(c));
-              entries.set(`${cookieUrl(c)}\n${c.name}`, { url: cookieUrl(c), name: c.name });
-              if (projectId === projectIds[0]) imported++;
-            } catch {
-              if (projectId === projectIds[0]) refused++;
+        const BATCH = 64;
+        const firstProjectId = projectIds[0];
+        await Promise.all(
+          projectIds.map(async (projectId) => {
+            const ses = this.deps.sessionOf(projectId);
+            const isFirst = projectId === firstProjectId;
+            for (let i = 0; i < prepared.length; i += BATCH) {
+              const end = Math.min(i + BATCH, prepared.length);
+              const indices = Array.from({ length: end - i }, (_, k) => i + k);
+              await Promise.all(
+                indices.map(async (idx) => {
+                  try {
+                    await ses.cookies.set(prepared[idx]!.details);
+                    succeeded[idx] = true;
+                    if (isFirst) imported++;
+                  } catch {
+                    if (isFirst) refused++;
+                  }
+                }),
+              );
             }
-          }
-          await ses.cookies.flushStore().catch(() => undefined);
+            await ses.cookies.flushStore().catch(() => undefined);
+          }),
+        );
+        for (let i = 0; i < prepared.length; i += 1) {
+          if (!succeeded[i]) continue;
+          const item = prepared[i]!;
+          entries.set(`${item.url}\n${item.name}`, { url: item.url, name: item.name });
         }
         const status: ChromeImportStatus = {
           lastImport: {

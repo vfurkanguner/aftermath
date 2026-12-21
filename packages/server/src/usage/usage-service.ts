@@ -103,8 +103,17 @@ export const usageServiceLayer = Layer.effect(
     yield* Effect.addFinalizer(() => PubSub.shutdown(changes));
     let watchers = 0;
     let planWatchers = 0;
+    /** Bumped only when turn usage changes (not on rate-limit-only ticks), invalidating cached heavy aggregations. */
+    let usageVersion = 0;
+    type CoreRows = Effect.Success<ReturnType<typeof Usage.summaryCoreRows>>;
+    const coreCache = new Map<string, { readonly stamp: string; readonly value: CoreRows }>();
+    const CORE_CACHE_MAX = 16;
 
-    const changed = PubSub.publish(changes, undefined).pipe(Effect.asVoid);
+    const notifyWatchers = PubSub.publish(changes, undefined).pipe(Effect.asVoid);
+    const changed = Effect.suspend(() => {
+      usageVersion += 1;
+      return notifyWatchers;
+    });
 
     // Usage stored before migration 0005 is projected in the background, in short chunks, so
     // boot never waits for it; summaries say `computing` until it is done. An interrupted
@@ -168,14 +177,36 @@ export const usageServiceLayer = Layer.effect(
       yield* Deferred.succeed(ready, undefined);
     }
 
-    const summary: UsageServiceShape["summary"] = (tz, endDay, range, accountId) =>
+    const summaryWithCache = (
+      tz: string,
+      endDay: DayString,
+      range: UsageRange,
+      accountId: string | undefined,
+      allowCoreCache: boolean,
+    ): Effect.Effect<UsageSummary, InvalidTimeZone> =>
       Effect.gen(function* () {
         const zone = yield* assertTimeZone(tz);
         const started = performance.now();
         const w = windows(zone, endDay);
         // Remote access: a person's top threads come from its granted projects only.
         const scope = yield* currentProjectScope;
-        const rows = yield* Usage.summaryRows(w, range, USAGE_TOP_THREADS, accountId, scope).pipe(withDb);
+        const cacheKey = `${zone}\u0000${endDay}\u0000${range}\u0000${accountId ?? ""}\u0000${scope === undefined ? "*" : scope.join(",")}`;
+        const stamp = `${usageVersion}:${yield* Usage.usageWatermark().pipe(withDb)}`;
+        const cached = allowCoreCache ? coreCache.get(cacheKey) : undefined;
+        const core =
+          cached !== undefined && cached.stamp === stamp
+            ? cached.value
+            : yield* Usage.summaryCoreRows(w, range, USAGE_TOP_THREADS, accountId, scope).pipe(
+                withDb,
+                Effect.tap((value) =>
+                  Effect.sync(() => {
+                    if (coreCache.size >= CORE_CACHE_MAX) coreCache.clear();
+                    coreCache.set(cacheKey, { stamp, value });
+                  }),
+                ),
+              );
+        const rateLimits = yield* Usage.rateLimits(accountId).pipe(withDb);
+        const rows = { ...core, rateLimits };
         const queryMs = performance.now() - started;
         if (queryMs > SLOW_SUMMARY_MS) {
           const count =
@@ -200,6 +231,10 @@ export const usageServiceLayer = Layer.effect(
         return result;
       });
 
+    // Direct RPC `summary()` always reads fresh metadata (renames/deletes); `watch` reuses `coreCache` across rate-limit-only ticks.
+    const summary: UsageServiceShape["summary"] = (tz, endDay, range, accountId) =>
+      summaryWithCache(tz, endDay, range, accountId, false);
+
     /** Extra usage per account from the last usage check: memory only, never stored. */
     const extras = new Map<string, ExtraUsage>();
     const extrasFor = (accountId?: string): ExtraUsage[] =>
@@ -208,8 +243,8 @@ export const usageServiceLayer = Layer.effect(
     const watch: UsageServiceShape["watch"] = (tz, endDay, range, accountId) =>
       sampled(
         "usage",
-        assertTimeZone(tz).pipe(Effect.andThen(summary(tz, endDay, range, accountId))),
-        () => summary(tz, endDay, range, accountId),
+        assertTimeZone(tz).pipe(Effect.andThen(summaryWithCache(tz, endDay, range, accountId, false))),
+        () => summaryWithCache(tz, endDay, range, accountId, true),
       );
 
     /**
@@ -267,14 +302,14 @@ export const usageServiceLayer = Layer.effect(
         ).pipe(withDb);
         if (report.extraUsage === null) extras.delete(accountId);
         else extras.set(accountId, { accountId, ...report.extraUsage, observedAt });
-        // Always: the panel's "as of" moves even when every value is the same.
-        yield* changed;
+        // Always: the panel's "as of" moves even when every value is the same (rate-limit-only notify keeps usage aggregate cache warm).
+        yield* notifyWatchers;
       });
 
     const recordRateLimit: UsageServiceShape["recordRateLimit"] = (agent, signal, threadId) =>
       Usage.upsertRateLimit(agent, signal, new Date().toISOString(), threadId).pipe(
         withDb,
-        Effect.flatMap((didChange) => (didChange ? changed : Effect.void)),
+        Effect.flatMap((didChange) => (didChange ? notifyWatchers : Effect.void)),
       );
 
     return UsageService.of({

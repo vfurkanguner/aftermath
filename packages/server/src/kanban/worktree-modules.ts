@@ -234,36 +234,63 @@ const gitShow = (cwd: string, sha: string, rel: string): Promise<Buffer | null> 
     );
   });
 
+/** Shared bounded concurrency limiter (prevents nested `@scope` walks from multiplying active FDs past limit). */
+const makeLimiter = (limit: number) => {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  const run = async <R>(fn: () => Promise<R>): Promise<R> => {
+    if (active >= limit) {
+      await new Promise<void>((resolve) => queue.push(resolve));
+    }
+    active += 1;
+    try {
+      return await fn();
+    } finally {
+      active -= 1;
+      queue.shift()?.();
+    }
+  };
+  const map = <T, R>(items: ReadonlyArray<T>, fn: (item: T) => Promise<R>): Promise<R[]> =>
+    Promise.all(items.map((item) => run(() => fn(item))));
+  return { run, map };
+};
+
+const FS_CONCURRENCY = 32;
+const GIT_SHOW_CONCURRENCY = 12;
+
 /** `dependencyInputs` as the card's base commit has them; null when git cannot read it. */
 const baseDependencyInputs = async (worktree: string, baseSha: string, dirs: ReadonlyArray<string>) => {
   const verify = await new Promise<boolean>((ok) =>
     execFile("git", ["-C", worktree, "cat-file", "-e", `${baseSha}^{commit}`], { timeout: 30_000 }, (error) => ok(error === null)),
   );
   if (!verify) return null;
-  const rels = [...["pnpm-lock.yaml", ...PNPM_CONFIG_FILES], ...dirs.map((dir) => join(dir, "package.json"))];
-  const out: Array<readonly [string, Buffer | null]> = [];
-  for (const rel of rels) {
+  const rels = ["pnpm-lock.yaml", ...PNPM_CONFIG_FILES, ...dirs.map((dir) => join(dir, "package.json"))];
+  const gitLimit = makeLimiter(GIT_SHOW_CONCURRENCY);
+  return gitLimit.map(rels, async (rel) => {
     const bytes = await gitShow(worktree, baseSha, rel);
-    out.push([rel, rel.endsWith("package.json") ? packageDependencyBytes(bytes) : bytes] as const);
-  }
-  return out;
+    return [rel, rel.endsWith("package.json") ? packageDependencyBytes(bytes) : bytes] as const;
+  });
 };
 
 const inputsHash = (inputs: ReadonlyArray<readonly [string, Buffer | null]>) => sha(inputs.flatMap(([rel, bytes]) => [rel, bytes]));
 
-/** Every symlink of a mirror folder (and its `@scope` folders) resolves. */
-const linksResolve = async (nm: string): Promise<boolean> => {
-  const top = await readdir(nm, { withFileTypes: true }).catch(() => null);
+/** Every symlink of a mirror folder (and its `@scope` folders) resolves (shared concurrency budget). */
+const linksResolve = async (nm: string, limiter = makeLimiter(FS_CONCURRENCY)): Promise<boolean> => {
+  const top = await limiter.run(() => readdir(nm, { withFileTypes: true }).catch(() => null));
   if (top === null) return false;
-  for (const entry of top) {
-    const path = join(nm, entry.name);
-    if (entry.isSymbolicLink()) {
-      if (!(await stat(path).then(() => true, () => false))) return false;
-    } else if (entry.isDirectory() && entry.name.startsWith("@")) {
-      if (!(await linksResolve(path))) return false;
-    }
-  }
-  return true;
+  let ok = true;
+  await Promise.all(
+    top.map(async (entry) => {
+      if (!ok) return;
+      const path = join(nm, entry.name);
+      if (entry.isSymbolicLink()) {
+        if (!(await limiter.run(() => stat(path).then(() => true, () => false)))) ok = false;
+      } else if (entry.isDirectory() && entry.name.startsWith("@")) {
+        if (!(await linksResolve(path, limiter))) ok = false;
+      }
+    }),
+  );
+  return ok;
 };
 
 /** Removes whatever is at `path` (a link is unlinked, never followed); Electron's `.asar` reading bypassed. */
@@ -339,39 +366,41 @@ const syncMirror = async (root: string, worktree: string, mainNm: string, wtNm: 
   await mkdir(wtNm, { recursive: true });
   const mainNames = (await names(mainNm)).filter(mirrored);
   const keep = new Set(mainNames);
-  for (const name of await names(wtNm)) {
-    if (mirrored(name) && !keep.has(name)) {
-      await clear(join(wtNm, name));
-      counts.removed += 1;
-    }
-  }
-  for (const name of mainNames) {
-    const mainPath = join(mainNm, name);
-    const wtPath = join(wtNm, name);
-    if (name.startsWith("@") && (await isRealDir(mainPath))) {
-      // A scope: a real folder with one link per package (a link to main's scope folder would
-      // carry main's workspace packages, and hides what is missing).
-      const scopeAt = await lstatOrNull(wtPath);
-      if (scopeAt !== null && !scopeAt.isDirectory()) {
-        await clear(wtPath);
-        counts.replaced += 1;
-      }
-      await mkdir(wtPath, { recursive: true });
-      const subs = await names(mainPath);
-      const subSet = new Set(subs);
-      for (const sub of await names(wtPath)) {
-        if (!subSet.has(sub)) {
+  const fsLimit = makeLimiter(FS_CONCURRENCY);
+  const wtExisting = await names(wtNm);
+  const toRemove = wtExisting.filter((name) => mirrored(name) && !keep.has(name));
+  await fsLimit.map(toRemove, async (name) => {
+    await clear(join(wtNm, name));
+    counts.removed += 1;
+  });
+  await Promise.all(
+    mainNames.map(async (name) => {
+      const mainPath = join(mainNm, name);
+      const wtPath = join(wtNm, name);
+      if (name.startsWith("@") && (await fsLimit.run(() => isRealDir(mainPath)))) {
+        // A scope: a real folder with one link per package (a link to main's scope folder would
+        // carry main's workspace packages, and hides what is missing).
+        const scopeAt = await fsLimit.run(() => lstatOrNull(wtPath));
+        if (scopeAt !== null && !scopeAt.isDirectory()) {
+          await fsLimit.run(() => clear(wtPath));
+          counts.replaced += 1;
+        }
+        await fsLimit.run(() => mkdir(wtPath, { recursive: true }));
+        const subs = await fsLimit.run(() => names(mainPath));
+        const subSet = new Set(subs);
+        const staleSubs = (await fsLimit.run(() => names(wtPath))).filter((sub) => !subSet.has(sub));
+        await fsLimit.map(staleSubs, async (sub) => {
           await clear(join(wtPath, sub));
           counts.removed += 1;
-        }
+        });
+        await fsLimit.map(subs, (sub) =>
+          syncEntry({ root, worktree, mainPath: join(mainPath, sub), wtPath: join(wtPath, sub), counts }),
+        );
+        return;
       }
-      for (const sub of subs) {
-        await syncEntry({ root, worktree, mainPath: join(mainPath, sub), wtPath: join(wtPath, sub), counts });
-      }
-      continue;
-    }
-    await syncEntry({ root, worktree, mainPath, wtPath, counts });
-  }
+      await fsLimit.run(() => syncEntry({ root, worktree, mainPath, wtPath, counts }));
+    }),
+  );
 };
 
 interface Stamp {

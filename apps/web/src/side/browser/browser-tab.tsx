@@ -39,8 +39,6 @@ export const downloadNote = (d: BrowserDownload): string => {
   }
 };
 const REVEAL_COPY = "Show in Finder";
-/** How often the placeholder's position is re-read (a column slide moves it without resizing it). */
-const RECT_POLL_MS = 250;
 
 /**
  * Overlays that sit above the page: portaled dialogs, alert dialogs, menus, list boxes, and any
@@ -129,14 +127,18 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
       else b.show(chat.key, tab.id, chat.projectId, rect);
     };
     const observer = new ResizeObserver(report);
-    observer.observe(el);
+    // Observe `el` plus its layout ancestors so sidebar/split slides that only shift x/y still
+    // report immediately without a continuous 4 Hz `setInterval` polling loop.
+    for (let node: HTMLElement | null = el; node !== null && node !== document.documentElement; node = node.parentElement) {
+      observer.observe(node);
+    }
     window.addEventListener("resize", report);
-    const timer = window.setInterval(report, RECT_POLL_MS);
+    window.addEventListener("transitionend", report, true);
     report();
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", report);
-      window.clearInterval(timer);
+      window.removeEventListener("transitionend", report, true);
       b.hide(chat.key, tab.id);
     };
   }, [b, visible, chat.key, tab.id, chat.projectId]);

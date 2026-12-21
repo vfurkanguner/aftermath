@@ -397,6 +397,34 @@ export const latestFailureReason = (cardId: string, threadId: string) =>
     return typeof reason === "string" ? reason : null;
   }).pipe(Effect.orDie);
 
+/** Batched failure-reason lookup for multiple failed `(cardId, threadId)` pairs in one query using `messages_type_thread_turn`. */
+export const latestFailureReasons = (pairs: ReadonlyArray<{ readonly cardId: string; readonly threadId: string }>) =>
+  Effect.gen(function* () {
+    const out = new Map<string, string>();
+    if (pairs.length === 0) return out;
+    const sql = yield* SqlClient.SqlClient;
+    const pairsJson = JSON.stringify(pairs);
+    const rows = yield* sql<{ readonly cardId: string; readonly reason: unknown }>`
+      WITH targets AS (
+        SELECT json_extract(j.value, '$.cardId') AS card_id,
+               json_extract(j.value, '$.threadId') AS thread_id
+        FROM json_each(${pairsJson}) j
+      ),
+      newest AS (
+        SELECT t.card_id, t.thread_id,
+          (SELECT r.turn_id FROM card_runs r WHERE r.card_id = t.card_id ORDER BY r.seq DESC LIMIT 1) AS turn_id
+        FROM targets t
+      )
+      SELECT n.card_id AS cardId, json_extract(m.body, '$.reason') AS reason
+      FROM newest n
+      JOIN messages m ON m.type = 'turn-failed' AND m.thread_id = n.thread_id AND m.turn_id = n.turn_id
+      WHERE n.turn_id IS NOT NULL`;
+    for (const row of rows) {
+      if (typeof row.reason === "string" && !out.has(row.cardId)) out.set(row.cardId, row.reason);
+    }
+    return out;
+  }).pipe(Effect.orDie);
+
 const decodeReport = Schema.decodeUnknownOption(Schema.fromJsonString(TestReport));
 
 /**

@@ -20,34 +20,6 @@ export type ThreadRow = Omit<Thread, "status" | "queue" | "queuePaused"> & {
   readonly alwaysAllowedTools: ReadonlyArray<string>;
 };
 
-/**
- * 1 when the thread's last ended turn ended without a reply because of an error (the sidebar's
- * ⊗), as the chat's `turnEndMarker` reads it: it failed, a restart or the watchdog cut it, or it
- * completed on an owner's message (text or attachments, not a slash command) with no reply from
- * the agent: no tool call, no ask, and no text part other than blank or the CLI's
- * "No response requested." (the whole part, its deltas joined in order). The owner's own
- * Stop (`reason: user`) is not an error. NULL (no ended turn) and 0 read as not errored.
- */
-const LAST_TURN_ERRORED = `(SELECT CASE
-    WHEN e.type = 'turn-failed' THEN 1
-    WHEN e.type = 'turn-interrupted' THEN COALESCE(json_extract(e.body, '$.reason'), 'user') <> 'user'
-    ELSE EXISTS (SELECT 1 FROM messages u WHERE u.thread_id = e.thread_id AND u.turn_id = e.turn_id
-        AND u.type = 'user-message'
-        AND (json_extract(u.body, '$.text') <> '' OR COALESCE(json_array_length(u.body, '$.attachments'), 0) > 0)
-        AND substr(ltrim(json_extract(u.body, '$.text')), 1, 1) <> '/')
-      AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.thread_id = e.thread_id AND x.turn_id = e.turn_id
-        AND x.type IN ('tool-call', 'approval-request'))
-      AND NOT EXISTS (SELECT 1 FROM (
-          SELECT group_concat(t, '') AS part FROM (
-            SELECT json_extract(d.body, '$.partId') AS pid, json_extract(d.body, '$.text') AS t
-            FROM messages d WHERE d.thread_id = e.thread_id AND d.turn_id = e.turn_id
-              AND d.type = 'text-delta' ORDER BY d.seq)
-          GROUP BY pid)
-        WHERE trim(part, ' ' || char(9, 10, 13)) NOT IN ('', 'No response requested.'))
-  END FROM messages e WHERE e.thread_id = threads.id
-    AND e.type IN ('turn-completed', 'turn-failed', 'turn-interrupted')
-  ORDER BY e.seq DESC LIMIT 1)`;
-
 /** With the thread's usage totals (`thread_usage`, kept by migration 0005's triggers); NULL without usage. */
 const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.title AS title,
   threads.agent AS agent, threads.model AS model, threads.permission_mode AS permissionMode,
@@ -56,8 +28,8 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   threads.created_at AS createdAt, threads.updated_at AS updatedAt, threads.pinned_at AS pinnedAt,
   threads.parent_thread_id AS parentThreadId, threads.hidden_at AS hiddenAt, threads.origin AS origin,
   card.id AS cardId, card.title AS cardTitle, card.column_id AS cardColumn, card.attention AS cardAttention,
-  (SELECT COALESCE(MAX(m.seq), 0) FROM messages m WHERE m.thread_id = threads.id) AS lastSeq,
-  ${LAST_TURN_ERRORED} AS lastTurnErrored,
+  threads.last_seq AS lastSeq,
+  threads.last_turn_errored AS lastTurnErrored,
   tu.turns AS usageTurns, tu.input_tokens AS usageInputTokens, tu.output_tokens AS usageOutputTokens,
   tu.cache_read_tokens AS usageCacheReadTokens, tu.cache_known_input_tokens AS usageCacheKnownInputTokens,
   tu.cost_usd AS usageCostUsd, tu.unknown_cost_turns AS usageUnknownCostTurns,
@@ -256,11 +228,24 @@ const byProject = SqlSchema.findAll({
       [projectId],
     ),
 });
+const allRows = SqlSchema.findAll({
+  Request: Schema.Void,
+  Result: StoredRow,
+  execute: () =>
+    query(
+      `SELECT ${COLUMNS} FROM ${FROM}
+        ORDER BY threads.pinned_at IS NULL, threads.updated_at DESC, threads.rowid DESC`,
+      [],
+    ),
+});
 
 export const get = (id: string) => byId(id).pipe(Effect.map(Option.map(toRow)), Effect.orDie);
 
 export const listByProject = (projectId: string) =>
   byProject(projectId).pipe(Effect.map((rows) => rows.map(toRow)), Effect.orDie);
+
+export const listAll = () =>
+  allRows(undefined).pipe(Effect.map((rows) => rows.map(toRow)), Effect.orDie);
 
 export const insert = (t: {
   readonly id: string;

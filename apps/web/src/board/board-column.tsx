@@ -15,8 +15,8 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Icon, type IconName } from "@/components/ui/icon";
 import {
   useArchivedIds,
-  useBoard,
   useBoardFlakyTests,
+  useBoardReady,
   useBoardSelect,
   useColumnIds,
   useDropIndicator,
@@ -233,7 +233,7 @@ export const BoardColumn = memo(function BoardColumn({
   );
   const mounted = useMountedCount(entries.length);
   // UI 9: the whole board is empty (loaded, no card or goal anywhere): Backlog shows the empty board.
-  const loaded = useBoard(projectId, false).state === "ready";
+  const loaded = useBoardReady(projectId);
   const noCards = useBoardSelect(projectId, (lists) => BOARD_COLUMNS.every((c) => lists[c].length === 0));
   const parked = useArchivedIds(projectId).length + useFollowUpIds(projectId).length;
   const boardEmpty = column === "backlog" && firstOfStage && loaded && noCards && parked === 0 && goals.length === 0;

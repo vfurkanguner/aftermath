@@ -208,18 +208,39 @@ enum Transcriber: Sendable {
     }
 
     /// A live recogniser for `wanted` (volatile results on), and the locale it resolved to; nil
-    /// when neither transcriber supports the language.
-    static func make(for wanted: Locale) async -> (Transcriber, Locale)? {
-        if SpeechTranscriber.isAvailable, let locale = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) {
-            let transcriber = SpeechTranscriber(
-                locale: locale,
-                transcriptionOptions: [],
-                reportingOptions: [.volatileResults, .fastResults],
-                attributeOptions: []
-            )
-            return (.speech(transcriber), locale)
+    /// when neither transcriber supports the language. Optional pre-fetched locale maps avoid
+    /// redundant `supportedLocale(equivalentTo:)` XPC calls when probing all locales in bulk.
+    static func make(
+        for wanted: Locale,
+        speechMap: [String: Locale]? = nil,
+        dictationMap: [String: Locale]? = nil
+    ) async -> (Transcriber, Locale)? {
+        let tag = wanted.identifier(.bcp47)
+        if SpeechTranscriber.isAvailable {
+            // Fast path: exact BCP47 hit in pre-fetched map; fall back to system equivalence matching on miss.
+            let resolved: Locale?
+            if let hit = speechMap?[tag] {
+                resolved = hit
+            } else {
+                resolved = await SpeechTranscriber.supportedLocale(equivalentTo: wanted)
+            }
+            if let locale = resolved {
+                let transcriber = SpeechTranscriber(
+                    locale: locale,
+                    transcriptionOptions: [],
+                    reportingOptions: [.volatileResults, .fastResults],
+                    attributeOptions: []
+                )
+                return (.speech(transcriber), locale)
+            }
         }
-        if let locale = await DictationTranscriber.supportedLocale(equivalentTo: wanted) {
+        let dictResolved: Locale?
+        if let hit = dictationMap?[tag] {
+            dictResolved = hit
+        } else {
+            dictResolved = await DictationTranscriber.supportedLocale(equivalentTo: wanted)
+        }
+        if let locale = dictResolved {
             let transcriber = DictationTranscriber(
                 locale: locale,
                 contentHints: [],
@@ -252,17 +273,52 @@ enum Transcriber: Sendable {
     }
 
     /// The languages to report in `ready` (see `reportedLocales`), each judged by the recogniser a
-    /// dictation in it would actually run.
+    /// dictation in it would actually run. Uses already-fetched locale lists + bounded concurrency
+    /// instead of ~300 serial XPC round-trips.
     static func locales() async -> (supported: [String], installed: [String]) {
-        var tags = Set(await DictationTranscriber.supportedLocales.map { $0.identifier(.bcp47) })
+        let dictSupported = await DictationTranscriber.supportedLocales
+        var dictationMap: [String: Locale] = [:]
+        dictationMap.reserveCapacity(dictSupported.count)
+        for loc in dictSupported { dictationMap[loc.identifier(.bcp47)] = loc }
+
+        var speechMap: [String: Locale] = [:]
         if SpeechTranscriber.isAvailable {
-            tags.formUnion(await SpeechTranscriber.supportedLocales.map { $0.identifier(.bcp47) })
+            let speechSupported = await SpeechTranscriber.supportedLocales
+            speechMap.reserveCapacity(speechSupported.count)
+            for loc in speechSupported { speechMap[loc.identifier(.bcp47)] = loc }
         }
+
+        var tags = Set(dictationMap.keys)
+        tags.formUnion(speechMap.keys)
         tags.formUnion(SFSpeechRecognizer.supportedLocales().map { $0.identifier(.bcp47) })
+
+        let allTags = Array(tags)
+        let maxConcurrent = 12
         var offers: [String: LocaleOffer] = [:]
-        for tag in tags {
-            let (offer, _) = await Engine.offer(for: Locale(identifier: tag))
-            offers[tag] = offer
+        offers.reserveCapacity(allTags.count)
+        let sMap = speechMap
+        let dMap = dictationMap
+        await withTaskGroup(of: (String, LocaleOffer).self) { group in
+            var next = 0
+            for _ in 0..<min(maxConcurrent, allTags.count) {
+                let tag = allTags[next]
+                next += 1
+                group.addTask {
+                    let (offer, _) = await Engine.offer(for: Locale(identifier: tag), speechMap: sMap, dictationMap: dMap)
+                    return (tag, offer)
+                }
+            }
+            while let (tag, offer) = await group.next() {
+                offers[tag] = offer
+                if next < allTags.count {
+                    let nextTag = allTags[next]
+                    next += 1
+                    group.addTask {
+                        let (offer, _) = await Engine.offer(for: Locale(identifier: nextTag), speechMap: sMap, dictationMap: dMap)
+                        return (nextTag, offer)
+                    }
+                }
+            }
         }
         return reportedLocales(offers)
     }
@@ -286,8 +342,12 @@ enum Engine {
 
     /// What this Mac offers for `wanted` (see `EnginePlan.choose`), with SpeechAnalyzer's
     /// transcriber for it, if any.
-    static func offer(for wanted: Locale) async -> (LocaleOffer, (Transcriber, Locale)?) {
-        let made = await Transcriber.make(for: wanted)
+    static func offer(
+        for wanted: Locale,
+        speechMap: [String: Locale]? = nil,
+        dictationMap: [String: Locale]? = nil
+    ) async -> (LocaleOffer, (Transcriber, Locale)?) {
+        let made = await Transcriber.make(for: wanted, speechMap: speechMap, dictationMap: dictationMap)
         var offer = LocaleOffer()
         if let (transcriber, _) = made { offer.analyzer = (transcriber.offerKind, await transcriber.asset()) }
         if let recognizer = legacyRecognizer(for: wanted) {

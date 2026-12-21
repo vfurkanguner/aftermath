@@ -160,14 +160,17 @@ export const stdioTransport = (stdout: Readable, stdin: Writable, onExit: (liste
   };
   stdout.setEncoding("utf8");
   stdout.on("data", (chunk: string) => {
+    const searchFrom = buffer.length;
     buffer += chunk;
-    let newline = buffer.indexOf("\n");
+    let start = 0;
+    let newline = buffer.indexOf("\n", searchFrom);
     while (newline !== -1) {
-      const line = buffer.slice(0, newline);
-      buffer = buffer.slice(newline + 1);
+      const line = buffer.slice(start, newline);
+      start = newline + 1;
       for (const listener of lineListeners) listener(line);
-      newline = buffer.indexOf("\n");
+      newline = buffer.indexOf("\n", start);
     }
+    if (start > 0) buffer = start === buffer.length ? "" : buffer.slice(start);
   });
   stdout.on("close", () => close("codex app-server closed its output"));
   stdin.on("error", () => close("codex app-server input closed"));

@@ -47,13 +47,25 @@ const extras = Effect.gen(function* () {
   return new Map(rows.map((r) => [r.id, { archivedAt: r.a, icon: r.i } satisfies Extras] as const));
 }).pipe(Effect.orElseSucceed(() => new Map<string, Extras>()));
 
+/** Cached `cardWorktreesDir(realpathOrSelf(path))` per project path to avoid sync `realpathSync` on every workspace build. */
+const worktreesDirCache = new Map<string, string>();
+const worktreesDirOf = (path: string): string => {
+  const cached = worktreesDirCache.get(path);
+  if (cached !== undefined) return cached;
+  const resolved = cardWorktreesDir(realpathOrSelf(path));
+  // Bound cache size in case temporary test paths accumulate.
+  if (worktreesDirCache.size >= 512) worktreesDirCache.clear();
+  worktreesDirCache.set(path, resolved);
+  return resolved;
+};
+
 const withKey = (p: Project, all: ReadonlyMap<string, string>, more: ReadonlyMap<string, Extras> = new Map()): Project => {
   const key = all.get(p.id);
   const extra = more.get(p.id);
   // AFT-584: where its worktrees are made (outside the project folder).
   const located: Project = {
     ...p,
-    worktreesDir: cardWorktreesDir(realpathOrSelf(p.path)),
+    worktreesDir: worktreesDirOf(p.path),
     ...(extra?.archivedAt === null || extra?.archivedAt === undefined ? {} : { archivedAt: extra.archivedAt }),
     ...(extra?.icon === null || extra?.icon === undefined || !isBoardIcon(extra.icon) ? {} : { icon: extra.icon }),
   };

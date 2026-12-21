@@ -78,32 +78,48 @@ type Op =
  * The worker's whole program (CommonJS, `eval: true`): the SDK module is loaded by URL with a
  * dynamic import. Only data crosses back: plain JSON, or an error's message.
  */
+/** Idle time before a pooled Claude SDK worker is terminated to free memory. */
+const WORKER_IDLE_MS = 30_000;
+
 const WORKER_SOURCE = `
 const { parentPort, workerData } = require("node:worker_threads");
-const run = async () => {
-  const sdk = await import(workerData.sdkUrl);
-  const call = workerData.call;
-  switch (call.op) {
-    case "list":
-      return sdk.listSessions({ dir: call.dir, includeProgrammatic: false, includeWorktrees: true });
-    case "info":
-      return (await sdk.getSessionInfo(call.sessionId, { dir: call.dir })) ?? null;
-    case "messages":
-      return sdk.getSessionMessages(call.sessionId, call.limit > 0 ? { dir: call.dir, limit: call.limit } : { dir: call.dir });
-    case "tail": {
-      const all = await sdk.getSessionMessages(call.sessionId, { dir: call.dir });
-      return { messages: all.length > call.max ? all.slice(-call.max) : all, total: all.length };
+const sdkPromise = import(workerData.sdkUrl);
+sdkPromise.catch(() => {});
+parentPort.on("message", async (msg) => {
+  const { id, call } = msg;
+  try {
+    const sdk = await sdkPromise;
+    let value;
+    switch (call.op) {
+      case "list":
+        value = await sdk.listSessions({ dir: call.dir, includeProgrammatic: false, includeWorktrees: true });
+        break;
+      case "info":
+        value = (await sdk.getSessionInfo(call.sessionId, { dir: call.dir })) ?? null;
+        break;
+      case "messages":
+        value = await sdk.getSessionMessages(call.sessionId, call.limit > 0 ? { dir: call.dir, limit: call.limit } : { dir: call.dir });
+        break;
+      case "tail": {
+        const all = await sdk.getSessionMessages(call.sessionId, { dir: call.dir });
+        value = { messages: all.length > call.max ? all.slice(-call.max) : all, total: all.length };
+        break;
+      }
+      case "fork":
+        value = (await sdk.forkSession(call.sessionId, { dir: call.dir })).sessionId;
+        break;
+      default:
+        throw new Error("unknown op");
     }
-    case "fork":
-      return (await sdk.forkSession(call.sessionId, { dir: call.dir })).sessionId;
-    default:
-      throw new Error("unknown op");
+    try {
+      parentPort.postMessage({ id, ok: true, value: value ?? null });
+    } catch {
+      parentPort.postMessage({ id, ok: true, value: JSON.parse(JSON.stringify(value ?? null)) });
+    }
+  } catch (error) {
+    parentPort.postMessage({ id, ok: false, message: String((error && error.message) || error) });
   }
-};
-run().then(
-  (value) => parentPort.postMessage({ ok: true, value: JSON.parse(JSON.stringify(value ?? null)) }),
-  (error) => parentPort.postMessage({ ok: false, message: String((error && error.message) || error) }),
-);
+});
 `;
 
 let sdkUrlCache: string | undefined;
@@ -117,29 +133,97 @@ const sdkUrl = (): string => {
 export const readerEnv = (account: ReaderAccount): Record<string, string> =>
   account.configDir === null ? {} : { CLAUDE_CONFIG_DIR: account.configDir };
 
+interface PendingCall {
+  readonly resolve: (value: unknown) => void;
+  readonly reject: (err: Error) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+interface PooledWorker {
+  readonly key: string;
+  readonly worker: Worker;
+  readonly pending: Map<number, PendingCall>;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+  dead: boolean;
+}
+
+const pool = new Map<string, PooledWorker>();
+let nextCallId = 1;
+
+const disposePooled = (entry: PooledWorker, reason?: Error): void => {
+  if (entry.dead) return;
+  entry.dead = true;
+  if (entry.idleTimer !== null) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+  if (pool.get(entry.key) === entry) pool.delete(entry.key);
+  const err = reason ?? new Error("session reader worker closed");
+  for (const [, p] of entry.pending) {
+    clearTimeout(p.timer);
+    p.reject(err);
+  }
+  entry.pending.clear();
+  void entry.worker.terminate();
+};
+
+const armIdle = (entry: PooledWorker): void => {
+  if (entry.dead || entry.pending.size > 0) return;
+  if (entry.idleTimer !== null) clearTimeout(entry.idleTimer);
+  entry.idleTimer = setTimeout(() => disposePooled(entry), WORKER_IDLE_MS);
+  entry.idleTimer.unref();
+};
+
+const pooledWorkerFor = (account: ReaderAccount, lane: "fast" | "tail"): PooledWorker => {
+  const key = `${account.configDir ?? ""}\u0000${lane}`;
+  const existing = pool.get(key);
+  if (existing !== undefined && !existing.dead) {
+    if (existing.idleTimer !== null) {
+      clearTimeout(existing.idleTimer);
+      existing.idleTimer = null;
+    }
+    return existing;
+  }
+  const worker = new Worker(WORKER_SOURCE, {
+    eval: true,
+    env: readerEnv(account),
+    workerData: { sdkUrl: sdkUrl() },
+    // A transcript store can be large; the pooled worker serves one account's reads sequentially/concurrently.
+    resourceLimits: { maxOldGenerationSizeMb: 512 },
+  });
+  worker.unref();
+  const entry: PooledWorker = { key, worker, pending: new Map(), idleTimer: null, dead: false };
+  worker.on("message", (msg: { id: number; ok: true; value: unknown } | { id: number; ok: false; message: string }) => {
+    const req = entry.pending.get(msg.id);
+    if (req === undefined) return;
+    entry.pending.delete(msg.id);
+    clearTimeout(req.timer);
+    if (msg.ok) req.resolve(msg.value);
+    else req.reject(new Error(msg.message));
+    armIdle(entry);
+  });
+  worker.on("error", (error) => disposePooled(entry, error instanceof Error ? error : new Error(String(error))));
+  worker.on("exit", (code) => disposePooled(entry, new Error(`session reader exited (${code})`)));
+  pool.set(key, entry);
+  return entry;
+};
+
 const runInWorker = <A>(account: ReaderAccount, call: Op, timeoutMs: number): Promise<A> =>
   new Promise<A>((resolve, reject) => {
-    let settled = false;
-    const worker = new Worker(WORKER_SOURCE, {
-      eval: true,
-      env: readerEnv(account),
-      workerData: { sdkUrl: sdkUrl(), call },
-      // A transcript store can be large; the reader holds one session at a time.
-      resourceLimits: { maxOldGenerationSizeMb: 512 },
+    const entry = pooledWorkerFor(account, call.op === "tail" ? "tail" : "fast");
+    const id = nextCallId++;
+    const timer = setTimeout(() => {
+      if (!entry.pending.delete(id)) return;
+      // A timed-out call may have wedged the worker; evict and terminate so future calls get a clean isolate.
+      disposePooled(entry, new Error("session reader timed out"));
+      reject(new Error("session reader timed out"));
+    }, timeoutMs);
+    entry.pending.set(id, {
+      resolve: (v) => resolve(v as A),
+      reject,
+      timer,
     });
-    const finish = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      void worker.terminate();
-      fn();
-    };
-    const timer = setTimeout(() => finish(() => reject(new Error("session reader timed out"))), timeoutMs);
-    worker.once("message", (msg: { ok: true; value: A } | { ok: false; message: string }) =>
-      finish(() => (msg.ok ? resolve(msg.value) : reject(new Error(msg.message)))),
-    );
-    worker.once("error", (error) => finish(() => reject(error)));
-    worker.once("exit", (code) => finish(() => reject(new Error(`session reader exited (${code})`))));
+    entry.worker.postMessage({ id, call });
   });
 
 export const workerSessionReader = (timeoutMs: number = READER_TIMEOUT_MS, tailTimeoutMs: number = READER_TAIL_TIMEOUT_MS): SessionReader => ({

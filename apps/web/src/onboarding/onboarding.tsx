@@ -5,7 +5,7 @@ import { Card, CardDescription, CardFooter, CardHeader, CardTitle } from "@/comp
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
 import { useAppSettings } from "@/data/accounts";
-import { useWorkspace } from "@/data/store";
+import { useProjectsPresence } from "@/data/store";
 import { isRemoteWindow } from "@/remote/remote-config";
 import { useSignIn } from "@/settings/sign-in-section";
 import { advance, dismiss, onboardingView, restart, sameProgress, shownStep, visibleSteps } from "./onboarding-model";
@@ -43,7 +43,7 @@ const COPY_RESUME = "Resume setup";
 /** Mounted once by the app: the steps, the one-time offer, or the paused card. */
 export function OnboardingHost() {
   const settings = useAppSettings();
-  const workspace = useWorkspace();
+  const hasProjects = useProjectsPresence();
   const local = useOnboardingLocal();
   const stored = settings?.onboarding ?? null;
   // The snapshot caught up with this window's last write: the snapshot rules again.
@@ -53,7 +53,7 @@ export function OnboardingHost() {
   const prefs = local.written ?? stored;
   const view = onboardingView({
     prefs,
-    hasProjects: workspace === null ? null : workspace.projects.length > 0,
+    hasProjects,
     remoteWindow: isRemoteWindow(),
     offering: local.offering,
   });

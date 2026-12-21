@@ -145,7 +145,9 @@ export const makeReachability = (source: ReachabilitySource): ReachabilityShape 
       const byId = new Map(cards.map((c) => [c.id, c]));
       // AFT-606: a goal's card waits on its goal's list too (a phase 2 goal on phase 1).
       const depsOf = new Map(cards.map((c) => [c.id, effectiveDependsOn(c, (id) => byId.get(id))]));
-      const waiting = cards.filter((c) => c.kind !== "goal" && (depsOf.get(c.id)?.length ?? 0) > 0);
+      // Only `todo` cards are ever checked by the dispatcher for dependency satisfaction;
+      // skipping Done/Backlog/In-progress/Review/Merge cards avoids hundreds of wasted git spawns.
+      const waiting = cards.filter((c) => c.column === "todo" && c.kind !== "goal" && (depsOf.get(c.id)?.length ?? 0) > 0);
       if (waiting.length === 0) return { met, complete };
       const root = yield* source.root(projectId);
       const withParent = cards.map((c) => ({ ...c, parentId: c.parentId ?? null, attention: c.attention ?? null }));

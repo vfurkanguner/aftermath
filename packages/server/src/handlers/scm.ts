@@ -31,7 +31,7 @@ import * as Scm from "../git/scm/scm-service.js";
 import * as P8b from "../git/scm/scm-p8b.js";
 import { worktreeList } from "../git/scm/worktree-list.js";
 import { NO_MOVE_LOG, type RefMoveLog } from "../git/sync.js";
-import { addBranchWorktree, projectReadContext } from "../git/worktree.js";
+import { addBranchWorktree } from "../git/worktree.js";
 import { BoardService, type BoardServiceShape } from "../kanban/board-service.js";
 import { callerOf, KanbanEngine, type KanbanEngineShape } from "../kanban/engine.js";
 import { currentActor, currentRemote } from "../remote/caller.js";
@@ -192,11 +192,12 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             if (!(yield* present(join(path, ".git")))) return { kind: "state", state: "no-git" } as const;
             const gitDir = projectGitDir(path);
             if (!gitDir.ok) return { kind: "state", state: "unsafe-repo", detail: gitDir.detail } as const;
-            const context = yield* projectReadContext(path).pipe(Effect.option);
-            if (Option.isNone(context)) return { kind: "state", state: "no-git" } as const;
+            // Empty/uninitialized `.git/` folder has no HEAD: report `no-git` without spawning git.
+            if (!(yield* present(join(path, ".git", "HEAD")))) return { kind: "state", state: "no-git" } as const;
+            const real = yield* Effect.promise(() => realpath(path).catch(() => path));
             return {
               kind: "ok",
-              repo: { projectId, dir: context.value.realRoot, isProject: true, testAllowFileProtocol },
+              repo: { projectId, dir: real, isProject: true, testAllowFileProtocol },
               root: path,
               card,
             } as const;

@@ -4,7 +4,7 @@ import { BoardPanel } from "@/board/board-panel";
 import { ScmPanel } from "@/scm/scm-panel";
 import { ScmTab } from "@/scm/scm-tab";
 import { setBoardHost } from "@/data/board-host";
-import { useWorkspace } from "@/data/store";
+import { getWorkspace, useHasWorkspace } from "@/data/store";
 import { EmptyThread } from "@/shell/empty-thread";
 import { installDictationHotkey } from "@/voice/dictation-hotkey";
 import { VoiceCommandBar } from "@/voice/voice-command-bar";
@@ -101,15 +101,12 @@ const TAB_COMPONENTS = {
 
 /** The main area: every open chat, as dockview tabs in groups. */
 export function DockArea() {
-  const workspace = useWorkspace();
-  const workspaceRef = useRef(workspace);
-  workspaceRef.current = workspace;
+  const hasWorkspace = useHasWorkspace();
   const [api, setApi] = useState<DockviewApi | null>(null);
   /** One restore per dockview instance, even when an effect runs twice. */
   const restoreRef = useRef<{ api: DockviewApi; result: Promise<RestoreResult | null> } | null>(
     null,
   );
-  const hasWorkspace = workspace !== null;
 
   const onReady = useCallback((event: DockviewReadyEvent) => {
     setDockApi(event.api);
@@ -133,7 +130,7 @@ export function DockArea() {
 
   // Restore once the first workspace has arrived, then (and only then) start saving.
   useEffect(() => {
-    const ws = workspaceRef.current;
+    const ws = getWorkspace();
     if (api === null || ws === null) return;
     if (restoreRef.current?.api !== api) {
       // A restore that throws still leads to autosave, with the dock counted as unsaved.
@@ -217,15 +214,15 @@ export function DockArea() {
       }
       if (id === "board") {
         // The active panel's project, else the first project; nothing without a project.
-        boardShortcut(workspaceRef.current?.projects[0]?.project.id);
+        boardShortcut(getWorkspace()?.projects[0]?.project.id);
         return;
       }
       if (id === "terminal") {
         // On an empty dock: the first project's terminal, or nothing without a project.
-        terminalShortcut(workspaceRef.current?.projects[0]?.project.id);
+        terminalShortcut(getWorkspace()?.projects[0]?.project.id);
         return;
       }
-      const projectId = activeProjectId() ?? workspaceRef.current?.projects[0]?.project.id;
+      const projectId = activeProjectId() ?? getWorkspace()?.projects[0]?.project.id;
       // With no project yet, every new-chat key does what the sidebar's New chat does.
       if (projectId === undefined) {
         addLocalProject(true);

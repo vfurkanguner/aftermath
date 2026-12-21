@@ -92,7 +92,8 @@ test("0084 keeps every row that depends on a card, and the cards table's indexes
     Effect.gen(function* () {
       const after = yield* snapshot;
       expect(after.rows).toEqual(before.rows);
-      expect(after.objects).toEqual(before.objects);
+      // Every pre-0084 index and trigger survived the 0084 rebuild (later migrations may add new indexes).
+      for (const obj of before.objects) expect(after.objects).toContain(obj);
       expect(after.objects).toContain("cards_transitions_attention");
       // The new attention is accepted, and the transition trigger still records it.
       yield* Cards.setAttention("card-1", "needs-decision", "Keep the old columns?");

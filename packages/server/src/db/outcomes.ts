@@ -68,11 +68,17 @@ const NOW = () => new Date().toISOString();
 
 export const insertFindings = (rows: ReadonlyArray<NewFinding>, at: string = NOW()) =>
   Effect.gen(function* () {
+    if (rows.length === 0) return;
     const sql = yield* SqlClient.SqlClient;
-    for (const r of rows) {
-      yield* sql`INSERT OR IGNORE INTO review_findings (id, project_id, source_card_id, severity, finding_key, route, holder_card_id, at)
-        VALUES (${r.id}, ${r.projectId}, ${r.sourceCardId}, ${r.severity}, ${r.key}, ${r.route}, ${r.holderCardId}, ${at})`;
-    }
+    yield* sql.withTransaction(
+      Effect.forEach(
+        rows,
+        (r) =>
+          sql`INSERT OR IGNORE INTO review_findings (id, project_id, source_card_id, severity, finding_key, route, holder_card_id, at)
+            VALUES (${r.id}, ${r.projectId}, ${r.sourceCardId}, ${r.severity}, ${r.key}, ${r.route}, ${r.holderCardId}, ${at})`,
+        { discard: true },
+      ),
+    );
   }).pipe(Effect.orDie);
 
 /** The keys of the nits already noted for `sourceCardId` (route `note`): a repeated nit is counted once. */
