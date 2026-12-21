@@ -43,6 +43,8 @@ final class AccountModel {
     /// Set by `AppModel`: where an admitted Mac goes, and routes for Macs it already has.
     @ObservationIgnored var admitted: (PairedHost, SymmetricKey?) -> Void = { _, _ in }
     @ObservationIgnored var learnedRoutes: (String, [String]) -> Void = { _, _ in }
+    @ObservationIgnored var onSignedIn: () -> Void = {}
+    @ObservationIgnored var onSignedOut: () -> Void = {}
 
     init(secrets: SecretStore, config: AccountConfig? = AccountConfig.fromBundle()) {
         self.config = config
@@ -104,6 +106,7 @@ final class AccountModel {
         let session = try await AccountClient(config: config).signInWithApple(idToken: appleToken, nonce: nonce)
         try await service.signedIn(session)
         apply(session)
+        onSignedIn()
         await loadMacs()
     }
 
@@ -122,6 +125,7 @@ final class AccountModel {
         let session = try await AccountClient(config: config).exchange(code: code, request: request)
         try await service.signedIn(session)
         apply(session)
+        onSignedIn()
         await loadMacs()
     }
 
@@ -131,6 +135,7 @@ final class AccountModel {
         // The account's Macs stop reaching this phone: its token leaves the account at the Worker.
         await service?.signOut(pushToken: PushCoordinator.shared.token)
         apply(nil)
+        onSignedOut()
         directory = []
         macsState = .idle
     }
@@ -171,9 +176,10 @@ final class AccountModel {
     }
 
     /// The code the Worker's silent push carried: proves this iPhone holds the token. Best effort.
-    func verifyPush(token: Data, code: String) async {
-        guard let service, signedIn else { return }
-        try? await service.verifyPush(token: token, code: code)
+    @discardableResult
+    func verifyPush(token: Data, code: String) async -> Bool {
+        guard let service, signedIn else { return false }
+        return (try? await service.verifyPush(token: token, code: code)) != nil
     }
 
     // MARK: connecting

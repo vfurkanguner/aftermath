@@ -34,6 +34,8 @@ final class AppModel {
     /// Pushed screens that hide the tab bar (a thread), each by its own token.
     var tabBarHiders: Set<UUID> = []
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var pushVerified = false
+    @ObservationIgnored private var lastPushRegisterAt: Date?
 
     /// A notification tapped (or an action that failed): the thread to open.
     var openThread: OpenThread?
@@ -56,15 +58,26 @@ final class AppModel {
         if hosts.isEmpty { tab = .macs }
         account.admitted = { [weak self] host, pushKey in self?.paired(host, pushKey: pushKey) }
         account.learnedRoutes = { [weak self] hostId, routes in self?.learn(routes: routes, hostId: hostId) }
+        account.onSignedIn = { [weak self] in
+            self?.pushVerified = false
+            self?.registerPushWithAccount()
+        }
+        account.onSignedOut = { [weak self] in
+            self?.pushVerified = false
+            self?.lastPushRegisterAt = nil
+        }
         // First launch: the setup, unless this iPhone already has a Mac (an older build paired it).
         if !Self.onboardingDone, hosts.isEmpty, keyFailure == nil { onboarding = .welcome }
         let push = PushCoordinator.shared
         push.onToken = { [weak self] token in
             for host in self?.hosts ?? [] { host.registerPush(token: token) }
+            self?.pushVerified = false
             self?.registerPushWithAccount()
         }
         push.onChallenge = { [weak self] token, code in
-            await self?.account.verifyPush(token: token, code: code)
+            if await self?.account.verifyPush(token: token, code: code) == true {
+                self?.pushVerified = true
+            }
         }
         push.onOpenThread = { [weak self] hostId, threadId in self?.show(thread: OpenThread(hostId: hostId, threadId: threadId)) }
         if let pending = push.takePendingOpen() { show(thread: OpenThread(hostId: pending.hostId, threadId: pending.threadId)) }
@@ -132,9 +145,18 @@ final class AppModel {
     /// The APNs token with the account's Worker (AFT-552), once iOS handed it over and an account is signed in.
     func registerPushWithAccount() {
         guard let token = PushCoordinator.shared.token else { return }
+        lastPushRegisterAt = Date()
         let hostIds = hosts.map(\.id)
         let account = account
         Task { await account.registerPush(token: token, hostIds: hostIds) }
+    }
+
+    /// AFT-553: if an earlier silent challenge was dropped or failed, retry registration on the next
+    /// foreground once the Worker's 60 s challenge resend window has passed.
+    func refreshPushRegistrationIfNeeded() {
+        guard account.signedIn, !pushVerified else { return }
+        if let last = lastPushRegisterAt, Date().timeIntervalSince(last) < 60 { return }
+        registerPushWithAccount()
     }
 
     /// Pull-to-refresh on the host list: the account's Macs again, and every connection redialed.
@@ -265,6 +287,8 @@ final class AppModel {
         try? store.remove(host.id)
         hosts.removeAll { $0.id == host.id }
         if chosenHostId == host.id { chosenHostId = nil }
+        // AFT-553: shrink the Worker's paired hostIds list promptly when a host is unpaired/removed.
+        registerPushWithAccount()
     }
 
     // MARK: connections

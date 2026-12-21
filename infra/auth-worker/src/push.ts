@@ -117,19 +117,39 @@ export const registerDevice = async (ctx: Ctx): Promise<Response> => {
   // token gets it, and the row counts once this same account posts it back (`/push/devices/verify`).
   // A token learned elsewhere (every paired Mac holds it) therefore never lets another account push.
   if (row?.challenge_sent_at != null && ctx.nowS - row.challenge_sent_at < CHALLENGE_RESEND_S) return json(200, { registered: true, verified: false });
-  if (await limited(ctx.env.PUSH_DEVICE_LIMITER, `push-device:${hash}`)) return tooMany();
+  // AFT-553: key per-device rate limit by (token, account) so another account cannot burn the owner's budget.
+  if (await limited(ctx.env.PUSH_DEVICE_LIMITER, `push-device:${hash}:${who.sub}`)) return tooMany();
+  if (!apnsConfigured(ctx)) return json(200, { registered: true, verified: false });
   const code = randomToken(24);
+  const codeHash = await sha256Hex(code);
+  // AFT-553: store the challenge hash before delivering the silent push so a fast phone
+  // `/push/devices/verify` callback cannot race ahead of the DB update and receive 403.
+  await db
+    .prepare("UPDATE push_devices SET challenge_hash = ?, challenge_sent_at = ? WHERE token_hash = ? AND account_id = ?")
+    .bind(codeHash, ctx.nowS, hash, who.sub)
+    .run();
+  const clearChallenge = () =>
+    db
+      .prepare("UPDATE push_devices SET challenge_hash = NULL, challenge_sent_at = NULL WHERE token_hash = ? AND account_id = ? AND challenge_hash = ?")
+      .bind(hash, who.sub, codeHash)
+      .run();
   const sent = await deliver(ctx, token.toLowerCase(), { pushType: "background", priority: 5 }, JSON.stringify({ aps: { "content-available": 1 }, [CHALLENGE_KEY]: code }));
-  if (sent === "unavailable") return json(200, { registered: true, verified: false });
-  if (sent === "unreachable") return json(502, { error: "apns_unreachable" });
+  if (sent === "unavailable") {
+    await clearChallenge();
+    return json(200, { registered: true, verified: false });
+  }
+  if (sent === "unreachable") {
+    await clearChallenge();
+    return json(502, { error: "apns_unreachable" });
+  }
   if (sent.gone) {
     await db.prepare("DELETE FROM push_devices WHERE token_hash = ?").bind(hash).run();
     return json(410, { error: "token_gone" });
   }
-  await db
-    .prepare("UPDATE push_devices SET challenge_hash = ?, challenge_sent_at = ? WHERE token_hash = ? AND account_id = ?")
-    .bind(await sha256Hex(code), ctx.nowS, hash, who.sub)
-    .run();
+  if (sent.status >= 400) {
+    await clearChallenge();
+    return json(502, { error: "apns_rejected", ...(sent.reason === undefined ? {} : { reason: sent.reason }) });
+  }
   return json(200, { registered: true, verified: false });
 };
 
@@ -270,7 +290,8 @@ export const sendPush = async (ctx: Ctx): Promise<Response> => {
   let device: DeviceRow | undefined;
   for (const row of rows) if (device === undefined && (await mayNotify(ctx, who.sub, hostId, row))) device = row;
   if (device === undefined) return forbidden("this device is not this account's");
-  if (await limited(ctx.env.PUSH_DEVICE_LIMITER, `push-device:${hash}`)) return tooMany();
+  // AFT-553: key per-device rate limit by (token, sender account) so one paired account cannot starve another.
+  if (await limited(ctx.env.PUSH_DEVICE_LIMITER, `push-device:${hash}:${who.sub}`)) return tooMany();
 
   const sent = await deliver(ctx, device.token, { pushType: "alert", priority: priority === 5 ? 5 : 10, collapseId: typeof collapseId === "string" ? collapseId : undefined }, payload);
   if (sent === "unavailable") return json(503, { error: "push_unavailable" });

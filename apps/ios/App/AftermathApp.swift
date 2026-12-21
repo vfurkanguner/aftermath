@@ -44,7 +44,10 @@ struct AftermathApp: App {
             .onOpenURL { model.open($0) }
             .onChange(of: scenePhase) { old, new in
                 // Any background → active transition treats the sockets as dead (spec §7.2).
-                if new == .active, old != .active { model.reconnectAll() }
+                if new == .active, old != .active {
+                    model.reconnectAll()
+                    model.refreshPushRegistrationIfNeeded()
+                }
             }
             .task { model.watchNetwork() }
             // Spec 2026-12-11: the account's tokens refresh on launch, then its Mac list.

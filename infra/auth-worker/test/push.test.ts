@@ -314,4 +314,45 @@ describe("/push", () => {
     await cleanup(w.env, (w.nowS() + 91 * 24 * 60 * 60) * 1000);
     expect(w.sqlite.prepare("SELECT COUNT(*) AS n FROM push_devices").get()).toEqual({ n: 0 });
   });
+
+  it("stores challenge_hash before APNs answers (no verify race), clears it on failure, and scopes device limits per account", async () => {
+    const w = await world();
+    const adaPhone = await phoneToken(w, ADA);
+    const adaMac = await macToken(w, ADA);
+    const bobMac = await macToken(w, BOB);
+    expect((await putMac(w, bobMac, "host-bob-mac")).status).toBe(200);
+
+    // Phone verifies while APNs is still returning the challenge response: must succeed with 200.
+    let raceVerifyStatus = 0;
+    const origApns = w.fakes.apns!;
+    w.fakes.apns = async (url, init) => {
+      const headers = Object.fromEntries(new Headers(init.headers).entries());
+      if (headers["apns-push-type"] === "background" && raceVerifyStatus === 0) {
+        const code = (JSON.parse(String(init.body)) as Record<string, unknown>)[CHALLENGE_KEY] as string;
+        raceVerifyStatus = (await verify(w, adaPhone, PHONE, code)).status;
+      }
+      return origApns(url, init);
+    };
+    expect((await register(w, adaPhone, { token: PHONE, hostIds: ["host-bob-mac"] })).status).toBe(200);
+    expect(raceVerifyStatus).toBe(200);
+
+    // Per-device rate limit key includes sender account so Bob cannot exhaust Ada's device budget.
+    w.limitKeys.length = 0;
+    expect((await send(w, adaMac)).status).toBe(200);
+    expect((await send(w, bobMac, { hostId: "host-bob-mac" })).status).toBe(200);
+    const deviceKeys = w.limitKeys.filter((k) => k.startsWith("push-device:"));
+    expect(deviceKeys).toHaveLength(2);
+    expect(deviceKeys[0]).not.toBe(deviceKeys[1]);
+
+    // If APNs is unreachable during registration, challenge fields are cleared so immediate retry sends a new code.
+    w.fakes.apns = async () => {
+      throw new Error("network down");
+    };
+    expect((await register(w, adaPhone, { token: OTHER_PHONE })).status).toBe(502);
+    const row = w.sqlite.prepare("SELECT challenge_hash, challenge_sent_at FROM push_devices WHERE token = ?").get(OTHER_PHONE) as {
+      challenge_hash: string | null;
+      challenge_sent_at: number | null;
+    };
+    expect(row).toEqual({ challenge_hash: null, challenge_sent_at: null });
+  });
 });
