@@ -50,7 +50,7 @@ export const VERDICT_APPROVE_WITH_BLOCKERS =
 export const VERDICT_CHANGES_WITHOUT_BLOCKERS =
   "changes needs an open blocker or major finding. With only minor and nit findings, approve: the harness puts the minor ones on a follow-up card and keeps the nits in the card's progress note.";
 /** C0 §4 (the engine's check, `approveRefusal`): there is no change to approve. */
-export const VERDICT_APPROVE_EMPTY_DIFF = "nothing to approve: the card has no changes since its base.";
+export const VERDICT_APPROVE_EMPTY_DIFF = "nothing to approve: the card has no changes since its base. If its work is already on main, name main's commit (its sha) in your summary and approve again.";
 /** The severities that block a merge: an approve cannot leave them open; changes needs one. */
 export const BLOCKING_SEVERITIES: ReadonlyArray<ReviewSeverity> = ["blocker", "major"];
 /** Whether `findings` holds a blocker or major one. */

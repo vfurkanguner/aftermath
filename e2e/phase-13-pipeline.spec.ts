@@ -556,7 +556,7 @@ test("pipeline-review-changed-modified-file", async () => {
 });
 
 // C0-2 (trust spec §4): consistent verdicts and a saved approval.
-const VERDICT_APPROVE_EMPTY_DIFF = "nothing to approve: the card has no changes since its base.";
+const VERDICT_APPROVE_EMPTY_DIFF = "nothing to approve: the card has no changes since its base. If its work is already on main, name main's commit (its sha) in your summary and approve again.";
 type SavedApprovalRow = { head: string; treeSha256: string; files: { path: string; sha256: string | null; untracked: boolean }[] };
 /** The approval saved on a run's row (0026 `card_runs.approval`), read with a connection of its own. */
 const savedApproval = (e: { dataDir: string }, runId: string): SavedApprovalRow | null => {

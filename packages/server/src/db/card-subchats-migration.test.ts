@@ -369,10 +369,10 @@ test("threads-creatorFacts", async () => {
     }),
   );
   expect(out).toEqual({
-    chat: { id: "chat", parentThreadId: null, cardish: false },
-    c1: { id: "c1", parentThreadId: "chat", cardish: true },
-    r1: { id: "r1", parentThreadId: "chat", cardish: true },
-    o1: { id: "o1", parentThreadId: null, cardish: true },
+    chat: { id: "chat", parentThreadId: null, projectId: "p", cardish: false },
+    c1: { id: "c1", parentThreadId: "chat", projectId: "p", cardish: true },
+    r1: { id: "r1", parentThreadId: "chat", projectId: "p", cardish: true },
+    o1: { id: "o1", parentThreadId: null, projectId: "p", cardish: true },
     gone: null,
   });
 });

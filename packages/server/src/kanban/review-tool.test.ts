@@ -108,7 +108,7 @@ test("parseReviewInput refuses a verdict its findings contradict", () => {
   expect(VERDICT_CHANGES_WITHOUT_BLOCKERS).toBe(
     "changes needs an open blocker or major finding. With only minor and nit findings, approve: the harness puts the minor ones on a follow-up card and keeps the nits in the card's progress note.",
   );
-  expect(VERDICT_APPROVE_EMPTY_DIFF).toBe("nothing to approve: the card has no changes since its base.");
+  expect(VERDICT_APPROVE_EMPTY_DIFF).toBe("nothing to approve: the card has no changes since its base. If its work is already on main, name main's commit (its sha) in your summary and approve again.");
 });
 
 test("submitRefusal guards the first valid call of the run's own turn", () => {

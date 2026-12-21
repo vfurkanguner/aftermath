@@ -82,8 +82,9 @@ const bugTestMessage = (main: string, proof: BugProof, test: Exclude<BugTestOnMa
  * commits of its own never closes this way by itself (an agent that wrote nothing has done
  * nothing). AFT-605: `reviewerApproved`, the reviewer approved the card on its empty diff: the
  * reviewer judged the card's task done by what main holds, so a branch that adds nothing to main
- * closes even when git cannot tell its own commits (a rebase onto main, a branch reset): the review
- * never ends in review-error and a retry for want of a diff.
+ * closes even when git cannot tell its own commits (a rebase onto main, a branch reset), as long as
+ * a commit main holds is named (AFT-614): the review never ends in review-error and a retry for want
+ * of a diff, and an approve on an agent's empty run never closes the card as merged.
  */
 export const alreadyOnMainOutcome = (
   facts: AlreadyOnMainFacts | null,
@@ -91,7 +92,10 @@ export const alreadyOnMainOutcome = (
   test: BugTestOnMain,
   reviewerApproved = false,
 ): AlreadyOnMainOutcome => {
-  if (facts === null || !facts.netEmpty || (facts.ownCommits === 0 && !reviewerApproved)) return { kind: "no" };
+  if (facts === null || !facts.netEmpty) return { kind: "no" };
+  // AFT-614: with no commits of its own, the reviewer's word alone is not enough: it must also
+  // name a commit main holds (an agent that ended without committing has done nothing).
+  if (facts.ownCommits === 0 && !(reviewerApproved && facts.commits.length > 0)) return { kind: "no" };
   const line = alreadyOnMainLine(facts.main, facts.commits);
   if (proof === null || test.kind === "none" || test.kind === "passed") return { kind: "close", line };
   return { kind: "owner", message: bugTestMessage(facts.main, proof, test), line: alreadyOnMainOwnerLine(facts.main) };

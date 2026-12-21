@@ -196,12 +196,20 @@ export const subjectWords = (text: string): ReadonlySet<string> =>
   );
 
 /**
+ * AFT-614: a word that ties a card's title to the harness rather than to the product: a kind's copy
+ * alone ("the network failed") also fits a product card ("Show an offline banner when the network
+ * failed"), whose Done would then count as the harness's fix.
+ */
+const HARNESS_MARKER = /\b(?:harness|sandbox(?:es|ed)?|agents?|worktrees?|runners?|aftermath)\b/i;
+
+/**
  * AFT-606: the open card a harness card would duplicate (BRO-23 duplicated the owner's own
  * BRO-22), never `reporterId` (the card that failed or reported):
  * - `exact`: an open card titled exactly `title` (the harness card itself, or one the owner
  *   titled so): it gets the evidence in its description, as before.
  * - `similar`: else a card waiting in Backlog or To do that never ran (no chat), not archived, not
- *   a goal, whose title holds every word of `subject` (at least two). Its brief is the owner's:
+ *   a goal, whose title holds every word of `subject` (at least two) and a word that names the
+ *   harness side (`HARNESS_MARKER`: sandbox, agent, worktree...). Its brief is the owner's:
  *   the harness never edits it, it only adds the evidence to its activity (`openHarnessCard`). A
  *   card being worked on is never matched: its brief is what an agent works from.
  * Undefined when there is none.
@@ -230,6 +238,7 @@ export const sameSubjectCard = <
   if (words.size < 2) return undefined;
   const similar = open.find((c) => {
     if ((c.column !== "backlog" && c.column !== "todo") || (c.threadId ?? null) !== null) return false;
+    if (!HARNESS_MARKER.test(c.title)) return false;
     const own = subjectWords(c.title);
     return [...words].every((w) => own.has(w));
   });

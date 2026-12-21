@@ -55,13 +55,18 @@ describe("alreadyOnMainOutcome (pure)", () => {
   });
 
   test("AFT-605: the reviewer's approve on an empty diff closes a branch that adds nothing to main, own commits seen or not", () => {
-    expect(alreadyOnMainOutcome(facts({ ownCommits: 0 }), null, { kind: "none" }, true)).toEqual({
+    expect(alreadyOnMainOutcome(facts({ ownCommits: 0, commits: ["a33f38b4d"] }), null, { kind: "none" }, true)).toEqual({
       kind: "close",
-      line: "Already on main: closed as merged, no merge made",
+      line: "Already on main in a33f38b4d: closed as merged, no merge made",
     });
+    expect(alreadyOnMainOutcome(facts({ commits: [] }), null, { kind: "none" }, true).kind).toBe("close");
     // Still never with a net diff, or with git unreadable.
     expect(alreadyOnMainOutcome(facts({ ownCommits: 0, netEmpty: false }), null, { kind: "none" }, true).kind).toBe("no");
     expect(alreadyOnMainOutcome(null, null, { kind: "none" }, true).kind).toBe("no");
+  });
+
+  test("AFT-614: an approve on a branch with no commits of its own and no main commit named does not close it", () => {
+    expect(alreadyOnMainOutcome(facts({ ownCommits: 0, commits: [] }), null, { kind: "none" }, true).kind).toBe("no");
   });
 
   test("a bug's recorded test: closes only when it passes on main, else the owner is told", () => {

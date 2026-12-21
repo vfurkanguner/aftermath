@@ -4,7 +4,9 @@ import { Effect } from "effect";
  * AFT-602: a card's notice for the chat that created it (`ChatService.creatorNotice`, fed by
  * `CreatorNoticeTracker`). The line is posted in that chat; its agent is woken as a finished
  * `board_run_job` wakes it: a short turn when the chat is idle and is not a card's own chat (whose
- * runs the board starts), else a note on its next turn (told once). A card with no creating chat,
+ * runs the board starts), else a note on its next turn (told once). AFT-614: with Settings › Chat ›
+ * "Report finished jobs" off (`wakes`), no turn is started: the line is posted and the note waits
+ * for the chat's next turn. A card with no creating chat,
  * or whose chat is gone, tells no one.
  */
 
@@ -27,6 +29,8 @@ export interface CreatorNoticeDeps {
   /** The chat runs no turn and holds none (a delete, a move): a turn may start. */
   readonly idle: (threadId: string) => boolean;
   readonly isCardThread: (threadId: string) => Effect.Effect<boolean, unknown>;
+  /** AFT-614: the app may start a turn by itself (Settings › Chat › "Report finished jobs"). */
+  readonly wakes: () => boolean;
   /** Starts the short turn with `message`. */
   readonly wake: (threadId: string, message: string) => Effect.Effect<void, unknown>;
   readonly log: (line: string) => Effect.Effect<void>;
@@ -47,7 +51,7 @@ export const makeCreatorNotices = (deps: CreatorNoticeDeps): CreatorNotices => {
       const line = `${CREATOR_NOTICE_PREFIX} ${text}`;
       yield* deps.post(threadId, line);
       // The woken turn also gets what was waiting (`takeNote`, in its prompt).
-      if (deps.idle(threadId) && !(yield* deps.isCardThread(threadId))) {
+      if (deps.wakes() && deps.idle(threadId) && !(yield* deps.isCardThread(threadId))) {
         yield* deps.wake(threadId, `${CREATOR_REPORT_PREFIX}\n\n${line}`);
         yield* deps.log(`thread ${threadId} card notice turn started (card ${cardId})`);
         return;

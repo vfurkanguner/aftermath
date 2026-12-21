@@ -174,6 +174,9 @@ export const OTHER_PROJECT_BACKLOG_ONLY =
 /** AFT-607: `project` names no board the owner has, or more than one. */
 export const otherProjectNotFound = (asked: string, names: ReadonlyArray<string>): string =>
   `No single project is named “${asked}”. The owner's projects: ${names.length === 0 ? "none" : names.join(", ")}. Nothing was changed.`;
+/** AFT-614: the other board has "Let agents manage cards" off. */
+export const otherProjectToolsOff = (name: string): string =>
+  `The owner turned off Let agents manage cards on ${name}: no card can be made there. Nothing was changed.`;
 /** Metrics 1: `board_metrics` from anywhere but the owner's own chat (it carries costs). */
 export const METRICS_OWNER_ONLY = "Only the owner's own chat reads the board's metrics.";
 const SINCE_INVALID = "since must be a number of days (like 30d) or a date (like 2026-12-01).";
@@ -777,6 +780,8 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (!(yield* isOwnerChat(turn, caller))) return refused(OTHER_PROJECT_OWNER_ONLY);
         const target = matches.length === 1 ? matches[0]! : undefined;
         if (target === undefined) return refused(otherProjectNotFound(asked, projects.map((p) => p.name)));
+        // AFT-614: that board's own "Let agents manage cards" holds there too.
+        if (!engine.agentSettings(target.id).agentsManageCards) return refused(otherProjectToolsOff(target.name));
         const given = (v: unknown) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && v.length === 0);
         if (
           given(input.kind) ||
