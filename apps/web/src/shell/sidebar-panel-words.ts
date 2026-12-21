@@ -133,13 +133,6 @@ export const chatActivity = (thread: Thread): string => {
   return latest === undefined || latest.description.trim() === "" ? "Working" : latest.description.trim();
 };
 
-/**
- * A running row's second line: the chat's activity; in All projects its project before it
- * ("aftermath · Explore: lane drop handler"), as the rows there mix projects.
- */
-export const runningSubline = (thread: Thread, projectName: string | null): string =>
-  projectName === null || projectName === "" ? chatActivity(thread) : `${projectName} · ${chatActivity(thread)}`;
-
 /** The All projects header's subline: "3 projects · 4 running" (the running part only when some run). */
 export const allProjectsText = (projects: number, running: number): string =>
   [`${projects} ${projects === 1 ? "project" : "projects"}`, running > 0 ? `${running} running` : ""].filter((s) => s !== "").join(" · ");

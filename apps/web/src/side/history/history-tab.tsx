@@ -1,4 +1,4 @@
-import { type SessionAgent, type SessionHit, type SessionScope, type SnippetSegment } from "@aftermath/contracts";
+import { type SessionAgent, type SessionHit, type SessionIndexStatus, type SessionScope, type SnippetSegment } from "@aftermath/contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AgentLogoMark } from "@/components/agent-logo";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,9 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { useAppSettings } from "@/data/accounts";
 import {
+  clearSessionIndex,
   compactAge,
+  indexedCopy,
   messagesCopy,
   refreshSessionIndex,
   SESSION_SEARCH_AGENTS_COPY,
@@ -27,6 +29,7 @@ import {
   SESSION_SEARCH_TITLE,
   searchSessions,
   setSessionSearchEnabled,
+  watchSessionIndex,
 } from "@/data/session-search";
 import { useWorkspace } from "@/data/store";
 import type { ActiveChat } from "@/dock/dock-store";
@@ -95,7 +98,6 @@ export const openSessionHit = (hit: SessionHit): void => {
 };
 
 function ResultRow({ hit, projectName, now }: { readonly hit: SessionHit; readonly projectName: string | null; readonly now: number }) {
-  const agentLogo = hit.agent === "codex" ? "codex" : "claude";
   return (
     <li>
       <button
@@ -116,7 +118,12 @@ function ResultRow({ hit, projectName, now }: { readonly hit: SessionHit; readon
           </span>
         ) : null}
         <span className="flex min-w-0 items-center gap-1.5 text-ui-xs text-text-muted">
-          <AgentLogoMark agent={agentLogo} size="sm" />
+          {/* Another agent (Gemini, Antigravity…): a neutral mark, never another agent's logo. */}
+          {hit.agent === "other" ? (
+            <Icon name="agent" size="sm" aria-hidden="true" data-testid="session-hit-other-agent" />
+          ) : (
+            <AgentLogoMark agent={hit.agent} size="sm" />
+          )}
           <span>{AGENT_NAME[hit.agent]}</span>
           {hit.messageCount > 0 ? <span className="tabular-nums">{messagesCopy(hit.messageCount)}</span> : null}
           {hit.atMs !== null ? <span aria-hidden="true">·</span> : null}
@@ -201,8 +208,30 @@ export function HistoryTab({ chat }: { readonly chat: ActiveChat }) {
 
   const prefs = settings?.sessionSearch;
   const showOptIn = prefs !== undefined && !prefs.asked && !optInDismissed;
+
+  // What is indexed, followed while a refresh runs; the search runs again once it ends, so a
+  // session just finished in the terminal shows up without editing the query.
+  const [status, setStatus] = useState<SessionIndexStatus | null>(null);
+  const [watchTick, setWatchTick] = useState(0);
+  const outsideOn = prefs?.enabled === true;
+  useEffect(() => {
+    if (!outsideOn) {
+      setStatus(null);
+      return;
+    }
+    return watchSessionIndex(setStatus, () => setRefreshTick((n) => n + 1));
+  }, [outsideOn, watchTick]);
   const refresh = () => {
-    void refreshSessionIndex().then(() => setRefreshTick((n) => n + 1));
+    void refreshSessionIndex().then((s) => {
+      if (s !== null) setStatus(s);
+      setWatchTick((n) => n + 1);
+    });
+  };
+  const clear = () => {
+    void clearSessionIndex().then((s) => {
+      if (s !== null) setStatus(s);
+      setRefreshTick((n) => n + 1);
+    });
   };
   const now = Date.now();
 
@@ -274,6 +303,24 @@ export function HistoryTab({ chat }: { readonly chat: ActiveChat }) {
             <span className="min-w-0 flex-1">{HISTORY_OUTSIDE_OFF}</span>
             <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => void setSessionSearchEnabled(true)}>
               Enable
+            </Button>
+          </p>
+        ) : null}
+        {outsideOn && status !== null ? (
+          <p data-testid="session-history-status" className="flex items-center gap-2 text-ui-sm text-text-muted">
+            <span className="min-w-0 flex-1 truncate tabular-nums" aria-live="polite">
+              {indexedCopy(status)}
+            </span>
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              className="h-auto p-0"
+              data-testid="session-history-clear-index"
+              disabled={status.claudeCodeSessions + status.codexSessions === 0}
+              onClick={clear}
+            >
+              Clear
             </Button>
           </p>
         ) : null}

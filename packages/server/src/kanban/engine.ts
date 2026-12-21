@@ -545,7 +545,7 @@ import { autoQuarantineJson, flakyFixTests, mainQuarantineWrite, withoutFixedBy 
 import * as TestQuarantine from "../db/test-quarantine.js";
 import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
 import { startNotice } from "./main-health.js";
-import { type MainRedInput, mainRedFromCardsWrite, mainRedWrite, openMainRedCardIds, SAME_FAILURE_WINDOW_HOURS } from "./main-red.js";
+import { holdMainRedWhenAutoPullOff, releaseMainRedAutoPullHold, type MainRedInput, mainRedFromCardsWrite, mainRedWrite, openMainRedCardIds, SAME_FAILURE_WINDOW_HOURS } from "./main-red.js";
 import {
   cardRiskOf,
   cardRiskOfRow,
@@ -4224,8 +4224,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         mainRedReadAt.delete(run.projectId);
         yield* log(`run ${run.id}: ${failures.length} test(s) red on main on ${cards.size} cards → main is red card ${made?.id ?? "(board full)"}`);
         if (made !== null) {
+          // Auto-pull off: nothing would start it, so it waits in Needs you.
+          yield* withProject(run.projectId, holdMainRedWhenAutoPullOff(made.id, yield* autoPullOf(run.projectId)).pipe(Effect.orDie, withDb));
           yield* changed(run.projectId);
-          if (made.opened) yield* requestDispatch();
+          // Opened, or an open one updated (its old `tests-failed` attention cleared): either way it
+          // may start now, as the nightly path does.
+          yield* requestDispatch();
         }
       }).pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)));
 
@@ -6525,6 +6529,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           Effect.orDie,
         );
         autoPullCache.set(projectId, on);
+        // Review 2026-12-21: the red cards parked in Needs you only because auto-pull was off go back
+        // to the dispatcher.
+        if (on) yield* withProject(projectId, releaseMainRedAutoPullHold(projectId).pipe(Effect.orDie, withDb));
         yield* changed(projectId);
         // Off too (AFT-564): the pass works out which Todo cards are ready while auto-pull is off.
         yield* requestDispatch();
@@ -8238,6 +8245,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // A red card opened or updated: the next promotion reads the project's red cards again.
         mainRedReadAt.delete(p.projectId);
         if (made !== null) {
+          // Auto-pull off: nothing would start it, so it waits in Needs you.
+          yield* withProject(p.projectId, holdMainRedWhenAutoPullOff(made.id, yield* autoPullOf(p.projectId)).pipe(Effect.orDie, withDb));
           yield* changed(p.projectId);
           // P7f: a newly opened red card is the rules' "main is red" (an update of an open one is not).
           if (made.opened) yield* PubSub.publish(mainRedSignals, { projectId: p.projectId, cardId: made.id });

@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Session } from "electron";
 import { afterEach, beforeEach, expect, test } from "vite-plus/test";
 import { chromeKey } from "./chrome.js";
-import { ChromeImporter, cookieDetails, KeychainDenied, MANIFEST_FILE } from "./sessions.js";
+import { ChromeImporter, cookieDetails, KeychainDenied, MANIFEST_FILE, SESSION_COOKIE_TTL_S } from "./sessions.js";
 
 /*
  * Chrome session import, the partition side: cookies go into each chosen project's session with
@@ -88,9 +88,10 @@ test("cookieDetails keeps the flags; a host-only cookie names no domain", () => 
     sameSite: "lax",
     expirationDate: 5,
   });
-  const hostOnly = cookieDetails({ host: "localhost", name: "b", value: "v", path: "/app", secure: false, httpOnly: false, sameSite: "strict", expires: null });
+  const hostOnly = cookieDetails({ host: "localhost", name: "b", value: "v", path: "/app", secure: false, httpOnly: false, sameSite: "strict", expires: null }, 1_000);
   expect(hostOnly).not.toHaveProperty("domain");
-  expect(hostOnly).not.toHaveProperty("expirationDate");
+  // Chrome keeps a session cookie across restarts (session restore): it outlives Aftermath's quit too.
+  expect(hostOnly.expirationDate).toBe(1_000 + SESSION_COOKIE_TTL_S);
   expect(hostOnly.url).toBe("http://localhost/app");
 });
 

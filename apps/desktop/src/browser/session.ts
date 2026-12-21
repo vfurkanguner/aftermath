@@ -84,8 +84,42 @@ const emitDownload = (download: BrowserDownload, contents: WebContents | undefin
   }
 };
 
+/**
+ * Downloads a page may start in a burst. Saving needs no click-through (as in a normal browser), so
+ * a hostile or looping page could otherwise fill ~/Downloads while the pane shows only the latest:
+ * past DOWNLOAD_BURST within DOWNLOAD_WINDOW_MS, the extra ones are cancelled (and shown as such).
+ */
+export const DOWNLOAD_BURST = 5;
+export const DOWNLOAD_WINDOW_MS = 10_000;
+
+/** Whether one more download may start now, given the start times of the page's recent ones; prunes `recent`. */
+export const admitDownload = (recent: number[], now: number): boolean => {
+  while (recent.length > 0 && now - recent[0]! >= DOWNLOAD_WINDOW_MS) recent.shift();
+  if (recent.length >= DOWNLOAD_BURST) return false;
+  recent.push(now);
+  return true;
+};
+
+/** Recent download starts per page (`-1`: a download with no page). */
+const recentDownloads = new Map<number, number[]>();
+
 /** Saves `item` into the Downloads folder (set before the handler returns: no save dialog). */
 const saveDownload = (item: DownloadItem, contents: WebContents | undefined): void => {
+  const now = Date.now();
+  // Pages whose last download is out of the window hold no state (closed tabs included).
+  for (const [id, times] of recentDownloads) if (now - (times.at(-1) ?? 0) >= DOWNLOAD_WINDOW_MS) recentDownloads.delete(id);
+  const pageId = contents?.id ?? -1;
+  let recent = recentDownloads.get(pageId);
+  if (recent === undefined) {
+    recent = [];
+    recentDownloads.set(pageId, recent);
+  }
+  if (!admitDownload(recent, now)) {
+    item.cancel();
+    downloadSeq += 1;
+    emitDownload({ id: `download-${downloadSeq}`, name: safeName(item.getFilename()), path: "", state: "cancelled" }, contents);
+    return;
+  }
   const path = freeDownloadPath(app.getPath("downloads"), item.getFilename(), (p) => reserved.has(p) || existsSync(p));
   reserved.add(path);
   item.setSavePath(path);

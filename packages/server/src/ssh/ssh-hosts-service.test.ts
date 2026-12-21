@@ -143,4 +143,57 @@ describe("SSH hosts", () => {
     expect(existsSync(join(dir, "ssh-hosts.json")) && JSON.parse(readFileSync(join(dir, "ssh-hosts.json"), "utf8")).hosts).toEqual({});
     s.stop();
   });
+
+  const STARTED_CLAIMED = ok(`AFTERMATH directPort=41234\nAFTERMATH-PAIR-BEGIN\n${JSON.stringify({ state: "claimed" })}\nAFTERMATH-PAIR-END\n`);
+  const PROBED = ok("AFTERMATH os=Linux\nAFTERMATH arch=x86_64\nAFTERMATH node=/usr/bin/node\nAFTERMATH installed=1.2.3\n");
+
+  test("Forget, then Connect: the stale entry is dropped and the claimed server says how to pair again", async () => {
+    const dir = dataDir();
+    writeFileSync(join(dir, "ssh-hosts.json"), JSON.stringify({ hosts: { build: { machineId: "gone", localPort: 50998 } } }));
+    let step = 0;
+    const s = makeSshHostsService({
+      dataDir: dir,
+      version: "1.2.3",
+      home: HOME,
+      env: {},
+      fs: fsWith(CONFIG),
+      addServer: () => Effect.succeed({ machineId: "x" }),
+      isPaired: async () => false,
+      run: async () => (++step === 1 ? PROBED : STARTED_CLAIMED),
+      spawnTunnel: fakeTunnel,
+    });
+    const exit = await Effect.runPromiseExit(s.connect("build"));
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(s.list().hosts[0]).toMatchObject({ state: "failed", machineId: null, failure: { reason: "start-failed" } });
+    expect(s.list().hosts[0]?.failure?.detail).toContain("aftermath pair --new");
+    expect(s.list().hosts[0]?.failure?.detail).not.toContain("another account or Mac;");
+    s.stop();
+  });
+
+  test("a saved local port another program listens on is not taken for the tunnel", async () => {
+    const foreign = createServer((c) => c.destroy());
+    servers.push(foreign);
+    const port = await new Promise<number>((r) => foreign.listen(0, "127.0.0.1", () => r((foreign.address() as { port: number }).port)));
+    const dir = dataDir();
+    writeFileSync(join(dir, "ssh-hosts.json"), JSON.stringify({ hosts: { build: { machineId: "remotehost", localPort: port } } }));
+    let step = 0;
+    let spawned = 0;
+    const s = makeSshHostsService({
+      dataDir: dir,
+      version: "1.2.3",
+      home: HOME,
+      env: {},
+      fs: fsWith(CONFIG),
+      addServer: () => Effect.succeed({ machineId: "remotehost" }),
+      isPaired: async () => true,
+      run: async () => (++step === 1 ? PROBED : STARTED_CLAIMED),
+      spawnTunnel: (args) => (spawned++, fakeTunnel(args)),
+    });
+    const exit = await Effect.runPromiseExit(s.connect("build"));
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(spawned).toBe(0);
+    expect(s.list().hosts[0]).toMatchObject({ state: "failed", failure: { reason: "unreachable" } });
+    expect(s.list().hosts[0]?.failure?.detail).toContain(`port ${port}`);
+    s.stop();
+  }, 10_000);
 });

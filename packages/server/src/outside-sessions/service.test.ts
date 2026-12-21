@@ -386,6 +386,15 @@ test("Codex: its own listing, filtered to the project (root and folders under it
     }),
   ));
 
+test("Codex: nested projects never list one thread twice: it belongs to the deepest root it ran under", () =>
+  run((svc, { projectId, root }) =>
+    Effect.gen(function* () {
+      const web = yield* Projects.insertOrGet({ name: "web", path: join(root, "web") });
+      expect((yield* svc.codexIndexList(projectId)).map((s) => s.sessionId)).not.toContain(CX_SUB);
+      expect((yield* svc.codexIndexList(web.id)).map((s) => s.sessionId)).toEqual([CX_SUB]);
+    }),
+  ));
+
 test("Codex: the preview is the thread's text as chat events, masked", () =>
   run((svc, { projectId }) =>
     Effect.gen(function* () {

@@ -70,7 +70,7 @@ export const fakeSystem = (o: {
     run: (file, args, options) => {
       calls.push({ file, args, options });
       const a = o.answer?.(file, args);
-      return { status: a?.status === undefined ? 0 : a.status, stdout: a?.stdout ?? "", stderr: a?.stderr ?? "" };
+      return { status: a?.status === undefined ? 0 : a.status, stdout: a?.stdout ?? "", stderr: a?.stderr ?? "", ...(a?.error === undefined ? {} : { error: a.error }) };
     },
     runInteractive: (file, args) => {
       interactive.push({ file, args });

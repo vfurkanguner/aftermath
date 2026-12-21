@@ -7,7 +7,8 @@ import { basename, dirname, isAbsolute, join } from "node:path";
  *
  * - keywords are case-insensitive, `Key value` or `Key=value`, arguments may be "quoted";
  * - `Include` (relative paths are under ~/.ssh, globs in the file name part, `~` expanded) is read
- *   in place, at most 16 deep (ssh's own limit);
+ *   in place, at most 16 deep (ssh's own limit); inside a `Host` block it applies only where that
+ *   block's patterns match, inside a `Match` block it is skipped with the block;
  * - `Host` patterns with `*`, `?` or `!` are not hosts to show, but their settings still apply to the
  *   aliases they match (a `Host *` with `User deploy`);
  * - `Match` blocks are skipped (they depend on the connection; ssh still applies them when it runs);
@@ -57,8 +58,14 @@ export interface SshConfigResult {
 
 interface Block {
   readonly patterns: readonly string[];
+  /** The `Host` lines of the blocks an `Include` sits in: each must match too (ssh reads it under them). */
+  readonly within: ReadonlyArray<readonly string[]>;
   readonly options: ReadonlyArray<readonly [string, string]>;
 }
+
+type OpenBlock = { patterns: string[]; within: ReadonlyArray<readonly string[]>; options: Array<readonly [string, string]> };
+
+const blockMatches = (b: Pick<Block, "patterns" | "within">, alias: string): boolean => hostMatches(b.patterns, alias) && b.within.every((w) => hostMatches(w, alias));
 
 const MAX_INCLUDE_DEPTH = 16;
 const KEPT = new Set(["hostname", "user", "port", "proxyjump", "identityfile"]);
@@ -134,18 +141,18 @@ const includeFiles = (arg: string, home: string, fs: SshConfigFs): string[] => {
  * Reads the config at `path` (default `~/.ssh/config`) into blocks: the leading global options are a
  * block matching every host; `Match` blocks are dropped.
  */
-const readBlocks = (path: string, home: string, fs: SshConfigFs, problems: string[], depth: number, out: Block[]): void => {
+const readBlocks = (path: string, home: string, fs: SshConfigFs, problems: string[], depth: number, out: Block[], within: ReadonlyArray<readonly string[]> = []): void => {
   const text = fs.read(path);
   // A missing config, or an Include whose target is missing, is fine (ssh ignores it too).
   if (text === undefined) return;
-  // Settings before the first Host apply to all; an Include inside a block belongs to that block.
-  let current: { patterns: string[]; options: Array<readonly [string, string]> } | undefined = { patterns: ["*"], options: [] };
+  // Settings before the first Host apply to all the including block matches (everything at the top).
+  let current: OpenBlock | undefined = { patterns: ["*"], within, options: [] };
   out.push(current);
   for (const raw of text.split(/\r?\n/)) {
     const l = lineOf(raw);
     if (l === undefined) continue;
     if (l.key === "host") {
-      current = { patterns: l.args, options: [] };
+      current = { patterns: l.args, within, options: [] };
       out.push(current);
     } else if (l.key === "match") {
       current = undefined; // skipped until the next Host or Match
@@ -154,13 +161,15 @@ const readBlocks = (path: string, home: string, fs: SshConfigFs, problems: strin
         problems.push(`${path}: Include nested too deeply`);
         continue;
       }
-      // Included Host blocks stand on their own; settings of the including block continue after.
-      const resume: { patterns: string[]; options: Array<readonly [string, string]> } | undefined = current;
-      for (const arg of l.args) for (const file of includeFiles(arg, home, fs)) readBlocks(file, home, fs, problems, depth + 1, out);
-      if (resume !== undefined) {
-        current = { patterns: resume.patterns, options: [] };
-        out.push(current);
-      } else current = undefined;
+      // Inside a skipped Match block the included files are skipped too (we cannot tell when it applies).
+      if (current === undefined) continue;
+      // ssh reads the files under the including block: its Host line must match as well, for the
+      // file's leading settings and for its own Host blocks. Settings of the including block continue after.
+      const resume: OpenBlock = current;
+      const inner = resume.patterns.length === 1 && resume.patterns[0] === "*" ? resume.within : [...resume.within, resume.patterns];
+      for (const arg of l.args) for (const file of includeFiles(arg, home, fs)) readBlocks(file, home, fs, problems, depth + 1, out, inner);
+      current = { patterns: resume.patterns, within: resume.within, options: [] };
+      out.push(current);
     } else if (current !== undefined && KEPT.has(l.key) && l.args.length > 0) {
       current.options.push([l.key, l.args.join(" ")]);
     }
@@ -174,12 +183,13 @@ export const parseSshConfig = (opts: { readonly path?: string; readonly home?: s
   const blocks: Block[] = [];
   readBlocks(opts.path ?? join(home, ".ssh", "config"), home, fs, problems, 0, blocks);
   const aliases: string[] = [];
-  for (const b of blocks) for (const p of b.patterns) if (!isWildcard(p) && !aliases.includes(p)) aliases.push(p);
+  // A Host inside an Include under `Host work` is reachable by name only where `work` matches it too.
+  for (const b of blocks) for (const p of b.patterns) if (!isWildcard(p) && !aliases.includes(p) && blockMatches(b, p)) aliases.push(p);
   const hosts = aliases.map((alias): SshConfigHost => {
     const first = new Map<string, string>();
     const identityFiles: string[] = [];
     for (const b of blocks) {
-      if (!hostMatches(b.patterns, alias)) continue;
+      if (!blockMatches(b, alias)) continue;
       for (const [k, v] of b.options) {
         if (k === "identityfile") {
           if (!identityFiles.includes(v)) identityFiles.push(v);

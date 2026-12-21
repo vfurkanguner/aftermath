@@ -6,10 +6,11 @@ import { Section } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
 import {
   clearSessionIndex,
+  indexedCopy,
   SESSION_SEARCH_LEAD,
   SESSION_SEARCH_SAVE_FAILED,
-  sessionIndexStatus,
   setSessionSearchEnabled,
+  watchSessionIndex,
 } from "@/data/session-search";
 import { RowNote } from "./row-note";
 
@@ -19,32 +20,21 @@ const HINT = `${SESSION_SEARCH_LEAD} Your own Aftermath chats are always searcha
 const PRIVACY =
   "Only user and assistant text is indexed, on this Mac: tool output is left out, secret-looking strings (API keys, tokens) are masked first, and nothing is sent anywhere. Turning it off deletes the index of outside sessions.";
 
-/** "12 Claude Code sessions indexed." */
-export const indexedCopy = (status: SessionIndexStatus): string => {
-  const n = status.claudeCodeSessions + status.codexSessions;
-  return `${n} outside ${n === 1 ? "session" : "sessions"} indexed${status.refreshing ? " (indexing…)" : ""}.`;
-};
-
 /** Settings › Agent Session Search: the switch, what is indexed, and Clear. */
 export function SessionSearchSection({ prefs }: { readonly prefs: SessionSearchPrefs }) {
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<SessionIndexStatus | null>(null);
+  const [watchTick, setWatchTick] = useState(0);
 
-  useEffect(() => {
-    let alive = true;
-    void sessionIndexStatus().then((s) => {
-      if (alive) setStatus(s);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [prefs.enabled]);
+  // Followed until it settles: an opt-out's delete lands after the setting is saved, and a
+  // refresh after it starts, so one read would show a stale count.
+  useEffect(() => watchSessionIndex(setStatus), [prefs.enabled, watchTick]);
 
   const toggle = (enabled: boolean): void => {
     setError(null);
     void setSessionSearchEnabled(enabled).then((ok) => {
       if (!ok) setError(SESSION_SEARCH_SAVE_FAILED);
-      else void sessionIndexStatus().then(setStatus);
+      else setWatchTick((n) => n + 1);
     });
   };
 

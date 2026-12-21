@@ -55,6 +55,26 @@ describe("aftermath service", () => {
     expect(launchdPlist(launch, "/l")).toContain("<string>serve</string>");
   });
 
+  it("falls back to the user domain on a Mac with no one logged in at the console (SSH only)", () => {
+    const sys = fakeSystem({
+      home,
+      platform: "darwin",
+      answer: (f, a) => {
+        if (f !== "launchctl") return undefined;
+        if (a[0] === "bootstrap" && String(a[1]).startsWith("gui/")) return { status: 125, stderr: "Bootstrap failed: 125: Domain does not support specified action" };
+        if (a[0] === "print") return String(a[1]).startsWith("user/") ? { stdout: "\tstate = running\n" } : { status: 113, stderr: "Could not find service" };
+        return undefined;
+      },
+    });
+    const m = launchdManager(sys, { ...defaultSettings({}, home), dataDir: join(home, "data") }, launch);
+    m.install();
+    const boots = sys.calls.filter((c) => c.args[0] === "bootstrap").map((c) => String(c.args[1]).split("/")[0]);
+    expect(boots).toEqual(["gui", "user"]);
+    expect(m.state().running).toBe(true);
+    m.restart();
+    expect(sys.calls.at(-1)?.args.join(" ")).toMatch(/^kickstart -k user\/\d+\/ai\.aftermath\.server$/);
+  });
+
   it("runs the Docker container with the image's flags and never a token", () => {
     const s = { ...defaultSettings({}, home), mode: "docker" as const, direct: { port: 8443, public: "box.example.com" } };
     const args = dockerRunArgs(s);

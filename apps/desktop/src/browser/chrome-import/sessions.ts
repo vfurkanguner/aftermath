@@ -65,8 +65,15 @@ export class KeychainDenied extends Error {
 export const cookieUrl = (c: Pick<ChromeCookie, "host" | "path" | "secure">): string =>
   `${c.secure ? "https" : "http"}://${c.host.replace(/^\./, "")}${c.path.startsWith("/") ? c.path : `/${c.path}`}`;
 
+/**
+ * How long an imported Chrome session cookie (no expiry) lasts. Chrome keeps those across restarts
+ * (session restore), so the sign-in survives there; set without an expiry, Electron would drop it at
+ * Aftermath's quit while the manifest and the pane still said "Signed in from Chrome".
+ */
+export const SESSION_COOKIE_TTL_S = 14 * 24 * 60 * 60;
+
 /** Electron's `cookies.set` details for one Chrome cookie (a host-only cookie names no domain). */
-export const cookieDetails = (c: ChromeCookie): Electron.CookiesSetDetails => ({
+export const cookieDetails = (c: ChromeCookie, nowS: number = Date.now() / 1000): Electron.CookiesSetDetails => ({
   url: cookieUrl(c),
   name: c.name,
   value: c.value,
@@ -75,7 +82,7 @@ export const cookieDetails = (c: ChromeCookie): Electron.CookiesSetDetails => ({
   secure: c.secure,
   httpOnly: c.httpOnly,
   sameSite: c.sameSite,
-  ...(c.expires === null ? {} : { expirationDate: c.expires }),
+  expirationDate: c.expires ?? Math.floor(nowS) + SESSION_COOKIE_TTL_S,
 });
 
 export class ChromeImporter {

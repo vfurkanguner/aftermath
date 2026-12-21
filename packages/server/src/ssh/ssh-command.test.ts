@@ -16,6 +16,13 @@ describe("the ssh command line", () => {
     expect(args[args.indexOf("-L") + 1]).toBe("127.0.0.1:50001:127.0.0.1:41234");
     expect(args).not.toContain("ClearAllForwardings=yes");
   });
+  test("the tunnel never joins the owner's ControlMaster (the forward would outlive it)", () => {
+    const args = sshTunnelArgs({ alias: "build" }, 50001, 41234);
+    const opts = args.filter((_, i) => args[i - 1] === "-o");
+    expect(opts).toEqual(expect.arrayContaining(["ControlMaster=no", "ControlPath=none"]));
+    // Before the alias: options after it would be the remote command.
+    expect(args.indexOf("ControlPath=none")).toBeLessThan(args.indexOf("--"));
+  });
   test("aliases that could be an option or shell are refused", () => {
     expect(SAFE_ALIAS.test("build.example")).toBe(true);
     expect(SAFE_ALIAS.test("-oProxyCommand=x")).toBe(false);

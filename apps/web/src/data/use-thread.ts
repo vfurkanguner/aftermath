@@ -195,6 +195,10 @@ export const viewBytes = (view: ThreadView): number => {
   return bytes;
 };
 
+/** The turn has an approval the owner can still answer (as `PendingApprovals` counts them). */
+const holdsPendingApproval = (turn: TurnView): boolean =>
+  turn.parts.some((p) => p.kind === "approval" && p.decision === null && (turn.state === "running" || p.app === true));
+
 const collapseTurn = (turn: TurnView): TurnView => {
   let changed = false;
   const parts = turn.parts.map((part) => {
@@ -208,10 +212,12 @@ const collapseTurn = (turn: TurnView): TurnView => {
 /**
  * A view's tail: its newest `TAIL_TURNS` turns, with tool outputs past `TAIL_TOOL_OUTPUT_CHARS`
  * cut. Light enough to keep for a hidden or closed chat, and enough to paint its last screen at
- * once; the same view when there is nothing to cut.
+ * once; the same view when there is nothing to cut. An older turn still holding an unanswered
+ * approval is kept too, so the composer's pending stack (`PendingApprovals`) never loses it.
  */
 export const tailSnapshot = (view: ThreadView): ThreadView => {
-  const kept = view.turns.length > TAIL_TURNS ? view.turns.slice(-TAIL_TURNS) : view.turns;
+  const from = view.turns.length - TAIL_TURNS;
+  const kept = from > 0 ? view.turns.filter((turn, i) => i >= from || holdsPendingApproval(turn)) : view.turns;
   let changed = kept !== view.turns;
   const turns = kept.map((turn) => {
     const collapsed = collapseTurn(turn);

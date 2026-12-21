@@ -7,13 +7,16 @@ export const sshStateTone = (h: Pick<SshHost, "state">): StatusTone =>
   h.state === "connected" ? "success" : h.state === "connecting" ? "running" : h.state === "failed" ? "danger" : "neutral";
 
 /** The failure in words: the copy for its reason, with the alias and ssh's own detail filled in. */
-export const sshFailureText = (alias: string, failure: { readonly reason: SshConnectFailed["reason"]; readonly detail: string }): string =>
-  SSH_HOSTS_COPY.failures[failure.reason].replace("{alias}", alias).replace("{detail}", failure.detail);
+export const sshFailureText = (alias: string, failure: { readonly reason: SshConnectFailed["reason"]; readonly detail: string }): string => {
+  const copy = SSH_HOSTS_COPY.failures[failure.reason].replace("{alias}", alias);
+  // A copy that ends in " ({detail})" drops the brackets when ssh said nothing.
+  return failure.detail.trim() === "" ? copy.replace(/ ?\(\{detail\}\)/, "").replace("{detail}", "") : copy.replace("{detail}", failure.detail);
+};
 
 /** The error a ConnectSshHost call failed with, when it is not already on the host's row. */
 export const sshCallFailureText = (alias: string, error: unknown): string => {
   const e = error as Partial<SshConnectFailed> | undefined;
-  return e?.reason === undefined ? SSH_HOSTS_COPY.failures.unreachable : sshFailureText(alias, { reason: e.reason, detail: e.detail ?? "" });
+  return sshFailureText(alias, e?.reason === undefined ? { reason: "unreachable", detail: "" } : { reason: e.reason, detail: e.detail ?? "" });
 };
 
 /** The row's button: Connect, Try again after a failure; none while connecting or connected. */

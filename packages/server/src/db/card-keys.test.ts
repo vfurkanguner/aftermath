@@ -248,3 +248,22 @@ test("board_propose_plan: card keys in a plan's cardId and dependsOn become uuid
   ]);
   expect(out.notArray).toBe("nope");
 });
+
+test("a project whose derived key was taken in the meantime retries with fresh keys and is never left keyless", async () => {
+  const dataDir = freshDir();
+  const key = await boot(
+    dataDir,
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO projects (id, name, path, created_at, card_key) VALUES ('a', 'aftermath', '/tmp/a', '2026-01-01T00:00:00.000Z', 'AFT')`;
+      yield* sql`INSERT INTO projects (id, name, path, created_at) VALUES ('b', 'after', '/tmp/b', '2026-01-02T00:00:00.000Z')`;
+      const row = Option.getOrThrow(yield* Projects.get("b"));
+      // A stale snapshot from before 'a' took AFT: the first UPDATE breaks the unique index.
+      yield* Projects.ensureKey(row, new Map());
+      const rows = yield* sql<{ readonly k: string | null }>`SELECT card_key AS k FROM projects WHERE id = 'b'`;
+      return rows[0]?.k ?? null;
+    }),
+  );
+  expect(key).not.toBeNull();
+  expect(key).not.toBe("AFT");
+});

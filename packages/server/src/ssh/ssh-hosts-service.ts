@@ -33,6 +33,8 @@ const PROBE_TIMEOUT_MS = 60_000;
 const INSTALL_TIMEOUT_MS = 5 * 60_000;
 const START_TIMEOUT_MS = 90_000;
 const TUNNEL_READY_MS = 20_000;
+/** How long a stopped tunnel may keep its local port before the port counts as taken. */
+const PORT_FREE_MS = 3_000;
 const POLL_MS = 10_000;
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
 /** Failures retrying cannot fix: the owner acts first. */
@@ -112,6 +114,14 @@ const freeLocalPort = (): Promise<number> =>
       const port = (s.address() as { port: number }).port;
       s.close(() => resolve(port));
     });
+  });
+
+/** Whether nothing listens on this Mac's loopback `port` (so a listener found there later is the tunnel's own). */
+export const portFree = (port: number): Promise<boolean> =>
+  new Promise((resolve) => {
+    const s = createServer();
+    s.once("error", () => resolve(false));
+    s.listen(port, "127.0.0.1", () => s.close(() => resolve(true)));
   });
 
 const portAnswers = (port: number): Promise<boolean> =>
@@ -199,7 +209,10 @@ export const makeSshHostsService = (deps: SshHostsDeps) => {
         };
         emit();
         listeners.add(emit);
-        const timer = setInterval(emit, POLL_MS);
+        const timer = setInterval(() => {
+          void pruneForgotten();
+          emit();
+        }, POLL_MS);
         return () => {
           clearInterval(timer);
           listeners.delete(emit);
@@ -258,12 +271,22 @@ export const makeSshHostsService = (deps: SshHostsDeps) => {
 
   const tunnels = new Map<string, { child: ChildProcess | undefined; wanted: boolean; attempt: number; timer: NodeJS.Timeout | undefined }>();
 
-  const openTunnel = (alias: string, localPort: number, directPort: number): Promise<void> =>
-    new Promise((resolve, reject) => {
-      const tun = tunnels.get(alias) ?? { child: undefined, wanted: true, attempt: 0, timer: undefined };
-      tunnels.set(alias, tun);
-      tun.wanted = true;
-      tun.child?.kill();
+  const openTunnel = async (alias: string, localPort: number, directPort: number): Promise<void> => {
+    const tun = tunnels.get(alias) ?? { child: undefined, wanted: true, attempt: 0, timer: undefined };
+    tunnels.set(alias, tun);
+    tun.wanted = true;
+    const old = tun.child;
+    tun.child = undefined;
+    old?.kill();
+    // Readiness is "something answers on the port", so the port must be free first: another program
+    // listening there would pass for the tunnel while ssh fails to bind (ExitOnForwardFailure). A tunnel
+    // just stopped may hold it for a moment.
+    const until = Date.now() + PORT_FREE_MS;
+    while (!(await portFree(localPort))) {
+      if (Date.now() >= until) throw fail("unreachable", `port ${localPort} on this Mac is in use by another program; quit it, then try again`);
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return new Promise((resolve, reject) => {
       let stderr = "";
       const child = spawnTunnel(sshTunnelArgs(target(alias), localPort, directPort));
       tun.child = child;
@@ -303,6 +326,7 @@ export const makeSshHostsService = (deps: SshHostsDeps) => {
       });
       void check();
     });
+  };
 
   const scheduleReconnect = (alias: string) => {
     const tun = tunnels.get(alias);
@@ -313,22 +337,45 @@ export const makeSshHostsService = (deps: SshHostsDeps) => {
     tun.timer = setTimeout(() => void reconnect(alias), delay);
   };
 
+  /** Whether the saved host's machine was forgotten under Machines (an unknown answer keeps it). */
+  const forgotten = async (alias: string): Promise<boolean> => {
+    const s = saved[alias];
+    return s !== undefined && deps.isPaired !== undefined && !(await deps.isPaired(s.machineId).catch(() => true));
+  };
+
+  /** Drops a forgotten host here too: its tunnel closes and its row offers Connect again. */
+  const dropSaved = (alias: string) => {
+    const { [alias]: _gone, ...rest } = saved;
+    saved = rest;
+    writeSaved();
+    const tun = tunnels.get(alias);
+    if (tun !== undefined) {
+      tun.wanted = false;
+      clearTimeout(tun.timer);
+      tun.child?.kill();
+    }
+    live.delete(alias);
+    changed();
+  };
+
+  /** Notices a Forget while the app runs (the list polls it), not only at the next start. */
+  let pruning = false;
+  const pruneForgotten = async () => {
+    if (pruning || deps.isPaired === undefined) return;
+    pruning = true;
+    try {
+      for (const alias of Object.keys(saved)) if (await forgotten(alias)) dropSaved(alias);
+    } finally {
+      pruning = false;
+    }
+  };
+
   /** Brings a saved host back (app start, or its tunnel dropped): start step, then the tunnel. */
   const reconnect = async (alias: string) => {
     const s = saved[alias];
     if (s === undefined) return;
-    if (deps.isPaired !== undefined && !(await deps.isPaired(s.machineId).catch(() => true))) {
-      // Forgotten under Machines: drop it here too (Connect admits it again).
-      const { [alias]: _gone, ...rest } = saved;
-      saved = rest;
-      writeSaved();
-      const tun = tunnels.get(alias);
-      if (tun !== undefined) {
-        tun.wanted = false;
-        tun.child?.kill();
-      }
-      live.delete(alias);
-      changed();
+    if (await forgotten(alias)) {
+      dropSaved(alias);
       return;
     }
     try {
@@ -348,12 +395,20 @@ export const makeSshHostsService = (deps: SshHostsDeps) => {
   type Prepared = { readonly kind: "known"; readonly machineId: string } | { readonly kind: "pair"; readonly link: string; readonly localPort: number };
 
   const connectPromise = async (alias: string): Promise<Prepared> => {
+    // Forgotten under Machines since: start over as a new host (its old tunnel closes).
+    if (await forgotten(alias)) dropSaved(alias);
     const { directPort, offer } = await prepareRemote(alias);
     const localPort = saved[alias]?.localPort ?? (await freeLocalPort());
     await openTunnel(alias, localPort, directPort);
     if (offer.state === "claimed") {
       const known = saved[alias];
-      if (known === undefined) throw fail("start-failed", "the server there is already paired with another account or Mac; run `aftermath pair --new` there to pair again");
+      // The server there keeps its pairing when this Mac forgets it, and gives no new pair link while
+      // claimed: a fresh one is made there (this Mac cannot tell its own account's claim from another's).
+      if (known === undefined)
+        throw fail(
+          "start-failed",
+          `the server there is already paired (with this Mac before it was forgotten, or with another Mac or account); run \`aftermath pair --new\` there (\`ssh ${alias}\`), then Connect again`,
+        );
       return { kind: "known", machineId: known.machineId };
     }
     const link = offer.link === undefined ? undefined : parseServerPairLink(offer.link);

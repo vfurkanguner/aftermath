@@ -2,10 +2,12 @@
  * Release updates: the detached shell script that swaps the running `.app` for the verified release.
  * The server writes it and starts it in its own session; it outlives the app it quits.
  *
+ *   0. Checks the new bundle's signature again (it waited in a user-writable directory); a failure
+ *      leaves the running app as it is and marks the version bad.
  *   1. Removes the healthy marker, quits the app (Apple Events), waits for its pid to exit
  *      (TERM after the grace; gives up, leaving the app as it is, if it still runs).
  *   2. Moves the running bundle to `<bundle>.old` and `ditto`s the new one in its place
- *      (a failed copy puts `.old` back), then `open`s it.
+ *      (a failed copy, or a copy that fails the signature check, puts `.old` back), then `open`s it.
  *   3. Waits for the new app to write the healthy marker holding the new version. None within the
  *      health timeout: the version is marked bad (never offered again), the new app is quit, `.old`
  *      is restored and opened. Healthy: `.old` and the download are removed.
@@ -31,6 +33,13 @@ export interface SwapScriptInput {
   /** The release's version (`1.2.3`). */
   readonly version: string;
   readonly logFile: string;
+  /**
+   * The code requirement the new bundle must meet (verify.ts DEVELOPER_ID_REQUIREMENT). The bundle
+   * was verified at download, but it then waits in a user-writable directory (for hours, while cards
+   * run) and nothing re-checks it at launch (a fetched app has no quarantine flag): the script checks
+   * it again before quitting the app, and the installed copy once more before opening it.
+   */
+  readonly codesignRequirement: string;
   /** Seconds the new app has to report healthy. */
   readonly healthTimeoutS?: number;
   /** Seconds the running app has to quit before it is sent TERM. */
@@ -70,7 +79,17 @@ PID=${i.appPid}
 VERSION=${shQuote(i.version)}
 MARKER=${shQuote(i.healthyMarker)}
 BAD=${shQuote(i.badVersionsFile)}
+REQ=${shQuote(`=${i.codesignRequirement}`)}
 log() { printf '%s %s\\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" >> "$LOG"; }
+signed() { codesign --verify --deep --strict -R "$REQ" "$1" >> "$LOG" 2>&1; }
+
+# Checked at download, then left in a user-writable directory: check again before anything changes.
+if ! signed "$NEW"; then
+  log "$NEW no longer passes the signature check: update abandoned, $VERSION marked bad"
+  echo "$VERSION" >> "$BAD"
+  rm -rf "$DL"
+  exit 1
+fi
 
 log "update to $VERSION: quitting pid $PID"
 rm -f "$MARKER"
@@ -100,6 +119,15 @@ if ! ditto "$NEW" "$APP"; then
   rm -rf "$APP"
   mv "$OLD" "$APP"
   echo "$VERSION" >> "$BAD"
+  open "$APP"
+  exit 1
+fi
+if ! signed "$APP"; then
+  log "the installed copy fails the signature check: restoring the old app, $VERSION marked bad"
+  rm -rf "$APP"
+  mv "$OLD" "$APP"
+  echo "$VERSION" >> "$BAD"
+  rm -rf "$DL"
   open "$APP"
   exit 1
 fi

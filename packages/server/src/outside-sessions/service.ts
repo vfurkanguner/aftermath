@@ -421,15 +421,19 @@ export const makeOutsideSessions = (opts: OutsideSessionsOptions = {}) =>
           AccountInvalid: () => Effect.fail(new NotFound({ what: "account", id: accountId })),
         }),
       );
+    const codexUnavailable = () => new OutsideSessionsUnavailable({ message: "Codex's sessions could not be read." });
+    /**
+     * Every Codex account, as the reader needs it. One that cannot be resolved right now (a re-login
+     * under way) fails the whole list: its threads are unknown, and nothing is dropped on a guess.
+     */
     const codexAccounts = Effect.flatMap(accounts.list(), (all) =>
       Effect.forEach(all.filter((a) => a.kind === "codex"), (a) =>
         codexAccount(a.id).pipe(
-          Effect.map((ctx) => [{ id: a.id, ctx }]),
-          Effect.orElseSucceed(() => []),
+          Effect.map((ctx) => ({ id: a.id, ctx })),
+          Effect.mapError(() => codexUnavailable()),
         ),
-      ).pipe(Effect.map((rows) => rows.flat())),
+      ),
     );
-    const codexUnavailable = () => new OutsideSessionsUnavailable({ message: "Codex's sessions could not be read." });
     const readCodex = <A>(what: string, run: () => Promise<A>) =>
       Effect.tryPromise({ try: run, catch: (cause) => (logFailure(`codex ${what}`, cause), codexUnavailable()) });
 
@@ -458,10 +462,16 @@ export const makeOutsideSessions = (opts: OutsideSessionsOptions = {}) =>
         const ok = results.flatMap((r) => (r._tag === "Success" ? [r.value] : []));
         if (ok.length < results.length) return yield* Effect.fail(codexUnavailable());
         const linked = yield* Threads.linkedSessionIds().pipe(withDb);
+        // Nested projects (/repo and /repo/packages/app): a thread belongs to the deepest root it ran
+        // under only, so two projects never take the same index row in turn on every refresh.
+        const deeper = (yield* Projects.list().pipe(withDb))
+          .map((p) => p.path)
+          .filter((path) => path !== root && (codexWhere(root, path) ?? "") !== "");
         const byId = new Map<string, IndexableSession>();
         for (const { accountId, threads } of ok) {
           for (const t of threads) {
             if (linked.has(t.id)) continue;
+            if (deeper.some((path) => codexWhere(path, t.cwd) !== null)) continue;
             const prev = byId.get(t.id);
             if (prev !== undefined && prev.lastModified >= t.updatedAtMs) continue;
             byId.set(t.id, { sessionId: t.id, accountId, title: maskSecrets(t.title).text.slice(0, 200) || "Codex session", lastModified: t.updatedAtMs });

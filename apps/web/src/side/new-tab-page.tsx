@@ -116,6 +116,10 @@ function Launcher({ chat, onChoose, diff, branch }: NewTabPageProps & { diff: Di
   const canOpenUrl = bridge() !== undefined && (hasBrowserTab || browserEnabled);
 
   const trimmed = query.trim();
+  // Another chat's paths are never listed for this one, even before its read resolves.
+  useEffect(() => setFiles({ state: "idle" }), [chat.key]);
+  // Asked on every query change: projectFiles reuses its list for 30 s, then reads it again, so a
+  // file made during a long search still shows up.
   useEffect(() => {
     if (trimmed === "" || !editorEnabled) return;
     let stale = false;
@@ -125,7 +129,7 @@ function Launcher({ chat, onChoose, diff, branch }: NewTabPageProps & { diff: Di
     return () => {
       stale = true;
     };
-  }, [trimmed === "", editorEnabled, chat.key, chat.projectId, chat.threadId]);
+  }, [trimmed, editorEnabled, chat.key, chat.projectId, chat.threadId]);
 
   const shownKinds = SIDE_KINDS.filter((k) => toolMatches(k.title, trimmed));
   const fileMatches = useMemo(
@@ -351,7 +355,7 @@ function ToolCard({
           title={pinLabel}
           onClick={() => {
             togglePinned(kind.id);
-            if (!pinned) ensurePinnedTabs(chat, true);
+            if (!pinned) ensurePinnedTabs(chat);
           }}
           className={cn(
             "inline-flex size-5 items-center justify-center rounded-sm text-text-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring",

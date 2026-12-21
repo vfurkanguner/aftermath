@@ -8,6 +8,7 @@ import {
   type TestFailure,
 } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
+import { SqlClient } from "effect/sql";
 import * as CardActivity from "../db/card-activity.js";
 import * as Cards from "../db/cards.js";
 import type { CardRow } from "../db/cards.js";
@@ -36,6 +37,40 @@ import { BOARD_WHY } from "./merge-queue.js";
  * The failing tests stay in its description and activity.
  */
 export const MAIN_RED_ATTENTION = null;
+
+/**
+ * Review 2026-12-21: with the project's auto-pull off, the dispatcher never pulls the red card, and
+ * with no attention it never shows in Needs you either: it would sit unseen while the merge queue
+ * holds every merge for it. So on such a board the card waits in Needs you, with this reason.
+ */
+export const MAIN_RED_AUTO_PULL_OFF =
+  "main is red and auto-pull is off on this board, so nothing starts this card: start it (the merge queue holds every merge until main is green).";
+
+/** Puts a waiting red card with no attention in Needs you when the board's auto-pull is off. */
+export const holdMainRedWhenAutoPullOff = (cardId: string, autoPull: boolean) =>
+  autoPull
+    ? Effect.void
+    : Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE cards SET attention = 'tests-failed', last_error = ${MAIN_RED_AUTO_PULL_OFF},
+          updated_at = ${new Date().toISOString()}
+          WHERE id = ${cardId} AND attention IS NULL AND column_id IN ('backlog', 'todo')`;
+      });
+
+/**
+ * Auto-pull came back on: release the red cards `holdMainRedWhenAutoPullOff` parked (only that hold,
+ * by its reason), so the dispatcher pulls them. Returns how many were released.
+ */
+export const releaseMainRedAutoPullHold = (projectId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ id: string }>`UPDATE cards SET attention = NULL, last_error = NULL,
+      updated_at = ${new Date().toISOString()}
+      WHERE project_id = ${projectId} AND attention = 'tests-failed' AND last_error = ${MAIN_RED_AUTO_PULL_OFF}
+        AND column_id IN ('backlog', 'todo')
+      RETURNING id`;
+    return rows.length;
+  });
 
 export const MAIN_RED_PREFIX = "main is red: ";
 const MESSAGE_MAX = 300;

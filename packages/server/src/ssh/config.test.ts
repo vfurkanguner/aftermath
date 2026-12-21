@@ -47,6 +47,19 @@ Host *.example *
     expect(hosts[1]).toMatchObject({ user: "jump", proxyJump: null, port: null, identityFiles: ["~/.ssh/id_default"] });
   });
 
+  test("Include inside a Host block applies only to that block's hosts; inside a Match it is skipped", () => {
+    const fs = memFs({
+      [`${HOME}/.ssh/config`]: "Host work\n  Include work.conf\n  HostName work.example\nMatch exec true\n  Include matched.conf\nHost other\n  HostName other.example\n",
+      [`${HOME}/.ssh/work.conf`]: "User alice\nHost work\n  Port 2200\nHost hidden\n  User nobody\n",
+      [`${HOME}/.ssh/matched.conf`]: "User mallory\nHost fromMatch\n",
+    });
+    const { hosts } = parseSshConfig({ home: HOME, fs });
+    expect(hosts.map((h) => h.alias)).toEqual(["work", "other"]);
+    expect(hosts.find((h) => h.alias === "work")).toMatchObject({ user: "alice", port: 2200, hostName: "work.example" });
+    // The included file's leading User does not leak to every host.
+    expect(hosts.find((h) => h.alias === "other")).toMatchObject({ user: null, hostName: "other.example" });
+  });
+
   test("Include: relative to ~/.ssh, globs sorted, read in place; a missing file is fine", () => {
     const fs = memFs({
       [`${HOME}/.ssh/config`]: "Include config.d/*.conf\nInclude ~/.ssh/missing\nHost top\n  HostName top.example\n",

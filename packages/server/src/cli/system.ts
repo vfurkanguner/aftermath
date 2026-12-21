@@ -10,6 +10,8 @@ export interface RunResult {
   readonly status: number | null;
   readonly stdout: string;
   readonly stderr: string;
+  /** Why it could not be run or finish (`ENOENT`: no such command; `ETIMEDOUT`: killed at the timeout). */
+  readonly error?: string | undefined;
 }
 
 export interface RunOptions {
@@ -50,7 +52,12 @@ export const realSystem = (): System => ({
       env: options?.env ?? process.env,
       stdio: [options?.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     });
-    return { status: r.error === undefined ? r.status : null, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+    return {
+      status: r.error === undefined ? r.status : null,
+      stdout: r.stdout ?? "",
+      stderr: r.stderr ?? "",
+      ...(r.error === undefined ? {} : { error: (r.error as NodeJS.ErrnoException).code ?? r.error.message }),
+    };
   },
   runInteractive: (file, args) => {
     const r = spawnSync(file, [...args], { stdio: "inherit" });

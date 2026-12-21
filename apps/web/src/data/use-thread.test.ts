@@ -149,6 +149,18 @@ describe("tailSnapshot", () => {
     expect(mod.viewBytes(tail)).toBeLessThan(mod.viewBytes(full));
   });
 
+  test("keeps an older turn whose approval still waits for the owner", () => {
+    seed("t-approval", TAIL_TURNS + 30, 1, 10);
+    const full = foldEvents(emptyThreadView, server.get("t-approval")!);
+    const old = full.turns[5]!;
+    const approval = { kind: "approval", requestId: "r1", decision: null, app: false } as unknown as (typeof old.parts)[number];
+    const turns = full.turns.map((t, i) => (i === 5 ? { ...old, state: "running" as const, parts: [...old.parts, approval] } : t));
+    const tail = tailSnapshot({ ...full, turns });
+    expect(tail.turns).toHaveLength(TAIL_TURNS + 1);
+    expect(tail.turns[0]!.turnId).toBe(old.turnId);
+    expect(tail.turns[1]!.turnId).toBe(full.turns[30]!.turnId);
+  });
+
   test("returns the same view when there is nothing to cut", () => {
     const view = { lastSeq: 3, turns: [], sessionId: null };
     expect(tailSnapshot(view)).toBe(view);

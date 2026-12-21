@@ -70,7 +70,10 @@ tar -xzf "$TMP/aftermath.tar.gz" -C "$ROOT/versions/$VERSION.partial"
 rm -rf "$ROOT/versions/$VERSION"
 mv "$ROOT/versions/$VERSION.partial" "$ROOT/versions/$VERSION"
 ln -sfn "versions/$VERSION" "$ROOT/.current.next"
-mv -f "$ROOT/.current.next" "$ROOT/current" 2>/dev/null || { rm -f "$ROOT/current"; mv "$ROOT/.current.next" "$ROOT/current"; }
+# rename(2) replaces the `current` link itself; `mv` would follow it and move the new link INTO the
+# old version's directory when `current` already exists.
+"$NODE" -e 'require("fs").renameSync(process.argv[1], process.argv[2])' "$ROOT/.current.next" "$ROOT/current" \
+  || fail "could not point $ROOT/current at $VERSION"
 
 # The wrapper: the CLI with this Node, and where it is installed (for `aftermath update`).
 cat > "$TMP/aftermath" <<EOF

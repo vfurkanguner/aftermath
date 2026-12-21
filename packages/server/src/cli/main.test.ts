@@ -62,12 +62,22 @@ describe("aftermath status", () => {
   it("answers JSON with --json, and exit 3 with the server down", async () => {
     const server = fakeServer(TOKEN);
     server.health = "down";
-    const sys = fakeSystem({ home, env: env(), fetch: fakeFetch(server), answer: (f) => (f === "claude" ? { status: null } : undefined) });
+    const sys = fakeSystem({ home, env: env(), fetch: fakeFetch(server), answer: (f) => (f === "claude" ? { status: null, error: "ENOENT" } : undefined) });
     expect(await runCli(["status", "--json"], deps(sys))).toBe(3);
     const report = JSON.parse(sys.stdout.join("\n"));
     expect(report.server.health).toBe("down");
     expect(report.agent).toBe("missing");
     expect(report.reach.loopback).toBe("127.0.0.1:4780");
+  });
+
+  it("a `claude auth status` that times out is not reported as a missing CLI", async () => {
+    const server = fakeServer(TOKEN);
+    server.health = "down";
+    const sys = fakeSystem({ home, env: env(), fetch: fakeFetch(server), answer: (f) => (f === "claude" ? { status: null, error: "ETIMEDOUT" } : undefined) });
+    await runCli(["status"], deps(sys));
+    const text = sys.stdout.join("\n");
+    expect(text).toContain("Claude Code did not answer");
+    expect(text).not.toContain("not found");
   });
 });
 
