@@ -4222,16 +4222,39 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * AFT-592: main commits the board ran main's suite at (`judgeAgainstMain`), per project: once
      * each, so cards on the same base read its results instead of running it again. Bounded.
      */
-    const boardMainChecked = new Set<string>();
-    const claimBoardMainCheck = (projectId: string, sha: string): boolean => {
+    const boardMainChecked = new Map<string, Set<string>>();
+    /** AFT-613: per project and main commit, the tests main's suite there was asked about. */
+    const boardMainCheckedTests = (projectId: string, sha: string): ReadonlySet<string> =>
+      boardMainChecked.get(`${projectId}\0${sha}`) ?? new Set<string>();
+    const markBoardMainChecked = (projectId: string, sha: string, tests: ReadonlyArray<string>): void => {
       const key = `${projectId}\0${sha}`;
-      if (boardMainChecked.has(key)) return true;
-      if (boardMainChecked.size >= 500) {
-        const oldest = boardMainChecked.values().next();
-        if (oldest.done !== true) boardMainChecked.delete(oldest.value);
+      let names = boardMainChecked.get(key);
+      if (names === undefined) {
+        if (boardMainChecked.size >= 500) {
+          const oldest = boardMainChecked.keys().next();
+          if (oldest.done !== true) boardMainChecked.delete(oldest.value);
+        }
+        names = new Set<string>();
+        boardMainChecked.set(key, names);
       }
-      boardMainChecked.add(key);
-      return false;
+      for (const name of tests) names.add(name);
+    };
+    /** AFT-613: the run ids whose main-check tree is in use now (any other tree there is a leftover). */
+    const liveMainTrees = new Set<string>();
+    /** AFT-613: one board main check per project and commit at a time (a later card waits for it). */
+    const boardMainCheckLocks = new Map<string, Semaphore.Semaphore>();
+    const serializeBoardMainCheck = <A>(projectId: string, sha: string, effect: Effect.Effect<A>): Effect.Effect<A> => {
+      const key = `${projectId}\0${sha}`;
+      let lock = boardMainCheckLocks.get(key);
+      if (lock === undefined) {
+        if (boardMainCheckLocks.size >= 500) {
+          const oldest = boardMainCheckLocks.keys().next();
+          if (oldest.done !== true) boardMainCheckLocks.delete(oldest.value);
+        }
+        lock = Semaphore.makeUnsafe(1);
+        boardMainCheckLocks.set(key, lock);
+      }
+      return Semaphore.withPermit(lock, effect);
     };
 
     /**
@@ -4246,8 +4269,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (project === null) return { kind: "error", message: "the project is gone" } as SuiteOutcome;
         const git = yield* harnessGit(project.path).pipe(Effect.mapError(() => "git"));
         const folder = relative(setup.root, setup.worktree);
+        // AFT-613: the trees of main checks running now are kept; any other one there is a leftover.
+        liveMainTrees.add(run.id);
         return yield* Effect.acquireUseRelease(
-          prepareMainTree(git, run.id, sha),
+          prepareMainTree(git, run.id, sha, liveMainTrees),
           (tree) =>
             Effect.gen(function* () {
               const modules = yield* syncWorktreeModules({
@@ -4296,7 +4321,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               return withHostSleep(outcome, sleptMs(asleepFrom, clockMark()));
             }),
           (tree) => removeMainTree(git, tree),
-        );
+        ).pipe(Effect.ensuring(Effect.sync(() => liveMainTrees.delete(run.id))));
       }).pipe(
         Effect.catch(() => Effect.succeed<SuiteOutcome>({ kind: "error", message: "main's worktree could not be made" })),
         Effect.catchDefect(() => Effect.succeed<SuiteOutcome>({ kind: "error", message: "main's suite could not run" })),
@@ -4323,7 +4348,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               withDb,
               Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)),
             ),
-          claim: (sha) => claimBoardMainCheck(run.projectId, sha),
+          serialize: (sha, effect) => serializeBoardMainCheck(run.projectId, sha, effect),
+          checked: (sha) => boardMainCheckedTests(run.projectId, sha),
+          markChecked: (sha, tests) => markBoardMainChecked(run.projectId, sha, tests),
           note: (line) =>
             CardActivity.add(run.cardId, line).pipe(
               withDb,

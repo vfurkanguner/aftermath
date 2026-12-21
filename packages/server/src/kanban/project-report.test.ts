@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "vite-plus/test";
 import { SuiteRuns } from "../test-support/fake-suite.js";
 import { fromJunitXml, runnerErrorLine } from "./project-report.js";
-import { runSuite, type SuiteOutcome } from "./test-run.js";
+import { REPORT_UNREADABLE_COPY, runSuite, type SuiteOutcome } from "./test-run.js";
 
 /*
  * AFT-591: a project whose suite is not e2e (Rovenue: Playwright with its own reporters) is judged
@@ -140,6 +140,18 @@ test("a run the board cannot judge shows the runner's own error, never the API's
   if (outcome.kind !== "error") return;
   expect(outcome.message).toBe("e2e could not run the suite (exit 1): Error: Timed out waiting 240000ms from config.webServer.");
   expect(outcome.message).not.toMatch(/webhook|credential/);
+});
+
+test("AFT-613: a report.json the board cannot decode is an error, never a pass by exit 0 nor replaced by another report", async () => {
+  const doc = playwrightJson([{ title: "pays with a card", status: "expected" }]);
+  const drifted = JSON.stringify({ schemaVersion: "report-2", run: { what: "changed" } });
+  const outcome = await suite(["  1 passed (1.0s)"], { "report.json": drifted, "playwright-report.json": JSON.stringify(doc) }, 0);
+  expect(outcome.kind).toBe("error");
+  if (outcome.kind !== "error") return;
+  expect(outcome.message).toBe(REPORT_UNREADABLE_COPY);
+  // A project's own reporter writing report.json (no e2e schema) is still read as its report.
+  const own = await suite(["  1 passed (1.0s)"], { "report.json": JSON.stringify(doc) }, 0);
+  expect(own.kind).toBe("passed");
 });
 
 test("JUnit XML in the output folder: judged from it", async () => {

@@ -180,6 +180,7 @@ const health = new Map<string, MainHealth>();
 /** Records main's health for its project (replacing the one before). */
 export const recordMainHealth = (h: MainHealth): void => {
   health.set(h.projectId, h);
+  heads.set(h.projectId, h.sha);
 };
 
 /** The project's main health as last checked, or null when it is not known (yet). */
@@ -192,17 +193,28 @@ export const redAt = (projectId: string, sha: string, check?: string): Extract<M
   return check === undefined || h.check === check ? h : null;
 };
 
+/** AFT-613: main's head as last read by the queue, per project (it may be ahead of the record). */
+const heads = new Map<string, string>();
+
+/** AFT-613: main's head as the queue read it now, before judging it (the record may be older). */
+export const noteMainHead = (projectId: string, sha: string): void => {
+  heads.set(projectId, sha);
+};
+
 /** Cards already told main is red at a commit, per run kind (bounded): one notice each. */
 const told = new Set<string>();
 const TOLD_MAX = 512;
 
 /**
- * The notice for a card's run starting now, or null: main is not known to be red, or this card
- * was already told for this main commit and this kind of run.
+ * The notice for a card's run starting now, or null: main is not known to be red, main has moved
+ * past the red record (its new head not judged yet, or not judgeable: AFT-613), or this card was
+ * already told for this main commit and this kind of run.
  */
 export const startNotice = (projectId: string, cardId: string, kind: string): string | null => {
   const h = health.get(projectId);
   if (h === undefined || h.state !== "red") return null;
+  const head = heads.get(projectId);
+  if (head !== undefined && head !== h.sha) return null;
   const key = `${cardId}\0${h.sha}\0${kind}`;
   if (told.has(key)) return null;
   if (told.size >= TOLD_MAX) {
@@ -216,5 +228,6 @@ export const startNotice = (projectId: string, cardId: string, kind: string): st
 /** TEST seam: forgets every record and notice. */
 export const clearMainHealth = (): void => {
   health.clear();
+  heads.clear();
   told.clear();
 };

@@ -1103,6 +1103,26 @@ describe("AFT-593: main's health is known before Merge, with the errors named", 
     expect(startNotice(f.card.projectId, f.card.id, "test")).toBeNull();
   });
 
+  test("AFT-613: a merge whose checks passed makes main green at the merge commit: the next pass does not check it again", async () => {
+    const f = fixture();
+    await approve(f);
+    const deps = depsOf(f, { checks: ["pnpm typecheck", "npm test"] });
+    const result = await run(deps, f.card.id);
+    expect(result.kind).toBe("merged");
+    const merged = headOf(f.root);
+    expect(mainHealthOf(f.card.projectId)).toMatchObject({ state: "green", sha: merged });
+    const before = f.checkRuns.length;
+    expect(await Effect.runPromise(checkMainHealth(deps, f.card.projectId))).toMatchObject({ state: "green", sha: merged });
+    expect(f.checkRuns).toHaveLength(before);
+  });
+
+  test("AFT-613: a merge that ran no static check leaves main's health to the next pass", async () => {
+    const f = fixture();
+    await approve(f);
+    await run(depsOf(f, { checks: ["npm test"] }), f.card.id);
+    expect(mainHealthOf(f.card.projectId)).toBeNull();
+  });
+
   test("no static check configured, or the harness failing: main's health stays unknown", async () => {
     const f = fixture();
     const none = depsOf(f, { checks: ["npm test"] });

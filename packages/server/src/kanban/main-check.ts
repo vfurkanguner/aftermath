@@ -1,4 +1,4 @@
-import { mkdir, realpath, rm } from "node:fs/promises";
+import { mkdir, readdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Effect } from "effect";
 import type { HarnessGit } from "../git/worktree.js";
@@ -82,15 +82,25 @@ export interface BoardMainCheckDeps {
   readonly runOnMain: (sha: string, tests: ReadonlyArray<string>) => Effect.Effect<SuiteOutcome>;
   /** Main's results at `sha` into main's baseline (best effort). */
   readonly record: (sha: string, results: ReadonlyArray<MainRunResult>) => Effect.Effect<void>;
-  /** Whether that main commit was checked already (and marks it checked). */
-  readonly claim: (sha: string) => boolean;
+  /**
+   * AFT-613: one main check of a commit at a time: a second card on the same merge base waits for
+   * the first one's run (then reads its results) instead of judging before they are recorded.
+   */
+  readonly serialize: <A>(sha: string, effect: Effect.Effect<A>) => Effect.Effect<A>;
+  /** AFT-613: the tests main's suite at `sha` was already asked about (and answered or could not tell). */
+  readonly checked: (sha: string) => ReadonlySet<string>;
+  /** AFT-613: marks those tests as asked about at `sha` (only once main's run finished). */
+  readonly markChecked: (sha: string, tests: ReadonlyArray<string>) => void;
   /** A line on the card. */
   readonly note: (line: string) => Effect.Effect<void>;
 }
 
 /**
  * A failed suite's failures against main: main's baseline as it stands, else (`needsBoardMainCheck`)
- * after the board ran main's suite at the merge base and recorded its results.
+ * after the board ran main's suite at the merge base and recorded its results. AFT-613: a commit's
+ * check is per test (a narrowed run of one card's failures says nothing of another card's), a card
+ * waits for a check of the same commit in flight, and a run that ended without finishing (an
+ * error, a timeout, the host asleep, the card stopped) marks nothing, so the next card checks again.
  */
 export const judgeAgainstMain = (
   deps: BoardMainCheckDeps,
@@ -100,13 +110,29 @@ export const judgeAgainstMain = (
     const first = yield* deps.judge();
     const sha = first.mergeBase;
     if (sha === null) return first;
-    if (!needsBoardMainCheck({ ...first, ...p }) || deps.claim(sha)) return first;
-    const unknown = first.verdicts.filter((v) => v.kind === "unknown").map((v) => v.name);
-    const results = mainRunResults(yield* deps.runOnMain(sha, unknown), unknown);
-    yield* deps.note(boardMainCheckLine(sha, results, unknown.length));
-    if (results === null) return first;
-    yield* deps.record(sha, results);
-    return yield* deps.judge();
+    const asked = (v: SuiteVerdicts) => {
+      const done = deps.checked(sha);
+      return v.verdicts.filter((x) => x.kind === "unknown" && !done.has(x.name)).map((x) => x.name);
+    };
+    if (!needsBoardMainCheck({ ...first, ...p }) || asked(first).length === 0) return first;
+    return yield* deps.serialize(
+      sha,
+      Effect.gen(function* () {
+        // Another card's check of this commit may have finished while this one waited.
+        const now = yield* deps.judge();
+        if (now.mergeBase !== sha || !needsBoardMainCheck({ ...now, ...p })) return now;
+        const unknown = asked(now);
+        if (unknown.length === 0) return now;
+        const outcome = yield* deps.runOnMain(sha, unknown);
+        const results = mainRunResults(outcome, unknown);
+        // A run that finished (passed or failed) answered what it could; one that did not, nothing.
+        if (outcome.kind === "passed" || outcome.kind === "failed") deps.markChecked(sha, unknown);
+        yield* deps.note(boardMainCheckLine(sha, results, unknown.length));
+        if (results === null) return now;
+        yield* deps.record(sha, results);
+        return yield* deps.judge();
+      }),
+    );
   });
 
 /** The board's main checks' own folder under the project's `.aftermath/` (never a card's). */
@@ -119,8 +145,17 @@ const message = (e: unknown): string =>
     ? (e as { message: string }).message
     : String(e);
 
-/** A fresh detached worktree of `sha` at `.aftermath/main-check/<id>` (whatever was there deleted first). */
-export const prepareMainTree = (git: HarnessGit, id: string, sha: string): Effect.Effect<string, string> =>
+/**
+ * A fresh detached worktree of `sha` at `.aftermath/main-check/<id>` (whatever was there deleted
+ * first). AFT-613: every other tree there whose id is not in `live` (one a crash or a forced quit
+ * left behind, its node_modules and all) is deleted too, then git forgets them.
+ */
+export const prepareMainTree = (
+  git: HarnessGit,
+  id: string,
+  sha: string,
+  live: ReadonlySet<string> = new Set(),
+): Effect.Effect<string, string> =>
   Effect.gen(function* () {
     if (!SAFE_ID.test(id)) return yield* Effect.fail("unsafe run id");
     const parent = join(git.realRoot, MAIN_CHECK_DIR);
@@ -128,6 +163,11 @@ export const prepareMainTree = (git: HarnessGit, id: string, sha: string): Effec
     // No symlink on the way: the folder is exactly where it should be.
     const real = yield* Effect.promise(() => realpath(parent).catch(() => null));
     if (real !== parent) return yield* Effect.fail("the main check folder is not where it should be");
+    const left = yield* Effect.promise(() => readdir(parent).catch(() => [] as string[]));
+    for (const name of left) {
+      if (name === id || live.has(name)) continue;
+      yield* Effect.promise(() => rm(join(parent, name), { recursive: true, force: true }).catch(() => undefined));
+    }
     const path = join(parent, id);
     yield* Effect.promise(() => rm(path, { recursive: true, force: true }));
     yield* git.run(git.realRoot, ["worktree", "prune"]).pipe(Effect.mapError(message));
