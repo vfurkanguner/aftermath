@@ -17,7 +17,7 @@ import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
 import { configAtCommit, discoverE2eScripts, e2ePresence, isE2eScriptName, projectKey, testSkipOf } from "./e2e-config.js";
-import { skipTestWrite } from "./engine.js";
+import { reviewApproveStep, skipTestWrite } from "./engine.js";
 
 /*
  * AFT-563: a project with no e2e (no e2e.config, no E2E command) used to send every normal-risk
@@ -202,4 +202,28 @@ test("Require e2e and the once-per-project question are the owner's: a paired no
   expect(touchesOwnerOnlyTestSettings({ requireE2e: false })).toBe(true);
   expect(touchesOwnerOnlyTestSettings({ e2eScriptAsked: true })).toBe(true);
   expect(touchesOwnerOnlyTestSettings({ timeoutMin: 20 })).toBe(false);
+});
+
+test("AFT-568: reviewApproveStep chooses noE2e skip, lightDone, or approve (Test) accurately", () => {
+  const noE2e = { level: "normal" as const, line: NO_E2E_TEST_SKIPPED_LINE };
+  // Normal card with lightDone + noE2e matching its level skips Test with the no-e2e line.
+  expect(reviewApproveStep({ lightDone: true, proofFromTest: false, light: false, noE2e, levelNow: "normal" })).toEqual({
+    kind: "light-done",
+    line: NO_E2E_TEST_SKIPPED_LINE,
+  });
+  // Card whose risk was raised to strict since noE2e was read goes to Test (approveStep).
+  expect(reviewApproveStep({ lightDone: true, proofFromTest: false, light: false, noE2e, levelNow: "strict" })).toEqual({
+    kind: "test",
+  });
+  // Light card with lightDone and no noE2e gets lightDoneStep (no custom line).
+  expect(reviewApproveStep({ lightDone: true, proofFromTest: false, light: true, noE2e: null, levelNow: "light" })).toEqual({
+    kind: "light-done",
+  });
+  // Without lightDone or when a red-main bug still needs proof from Test: goes to Test.
+  expect(reviewApproveStep({ lightDone: false, proofFromTest: false, light: false, noE2e, levelNow: "normal" })).toEqual({
+    kind: "test",
+  });
+  expect(reviewApproveStep({ lightDone: true, proofFromTest: true, light: true, noE2e: null, levelNow: "light" })).toEqual({
+    kind: "test",
+  });
 });

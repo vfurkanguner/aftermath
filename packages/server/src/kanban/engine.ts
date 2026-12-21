@@ -2012,6 +2012,24 @@ export const skipTestWrite = (
   });
 
 /**
+ * AFT-563 / AFT-568 / AFT-599: decides the post-approve pipeline step in `reviewEndSteps`.
+ * - Normal card with `lightDone` + `noE2e` matching its current risk level → `{ kind: "light-done", line }` (skips Test).
+ * - Light card with `lightDone` and no `noE2e` → `{ kind: "light-done" }`.
+ * - Card whose risk rose (e.g. became strict), missing `lightDone`, or needing `proofFromTest` → `{ kind: "test" }`.
+ */
+export const reviewApproveStep = (p: {
+  readonly lightDone: boolean;
+  readonly proofFromTest: boolean;
+  readonly light: boolean;
+  readonly noE2e: { readonly level: ReturnType<typeof effectiveRisk>; readonly line: string } | null;
+  readonly levelNow: ReturnType<typeof effectiveRisk> | null;
+}): { readonly kind: "test" } | { readonly kind: "light-done"; readonly line?: string } => {
+  if (!p.lightDone || p.proofFromTest) return { kind: "test" };
+  if (p.light && p.noE2e === null) return { kind: "light-done" };
+  return p.noE2e !== null && p.levelNow === p.noE2e.level ? { kind: "light-done", line: p.noE2e.line } : { kind: "test" };
+};
+
+/**
  * 2026-12-07: the harness's move into Done, once the card's merge landed (`merged_sha` written) or
  * the queue found nothing to merge. Only from Merge (a card that left it meanwhile is left alone);
  * Merge → Done keeps the merge state (`Cards.move`), so Done shows "Merged as …". Under the project
@@ -9404,13 +9422,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }
           }
           if (decision.kind === "approve") {
-            if (run.review?.lightDone !== true || proofFromTest) return approveStep;
-            const noE2e = run.review.noE2e;
-            if (light && noE2e === null) return lightDoneStep;
-            // AFT-563: a normal card of a project with no e2e (read at the turn's end), still at that
-            // level now. AFT-599: or a strict one whose unit tests stand in for e2e.
             const levelNow = Option.isSome(current) ? effectiveRisk(cardRiskOfRow(current.value)) : null;
-            return noE2e !== null && levelNow === noE2e.level ? ({ kind: "light-done", line: noE2e.line } satisfies PipelineStep) : approveStep;
+            return reviewApproveStep({
+              lightDone: run.review?.lightDone === true,
+              proofFromTest,
+              light,
+              noE2e: run.review?.noE2e ?? null,
+              levelNow,
+            });
           }
           const next = nextRound(current.value.autoRounds, autoRounds);
           if (next.kind === "fix") {
@@ -9480,8 +9499,6 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         }
         return null;
       });
-    const approveStep: PipelineStep = { kind: "test" };
-    const lightDoneStep: PipelineStep = { kind: "light-done" };
 
     /**
      * A run's end steps; a review's end returns the pipeline step it decided (null for every
