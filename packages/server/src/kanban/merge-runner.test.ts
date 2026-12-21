@@ -298,9 +298,9 @@ test("a check that fails on the runner on main too holds the card while main is 
   );
   expect(result.kind).toBe("waiting");
   expect((result as { reason: string }).reason).toBe(
-    mainRedHoldReason(f.base, "pnpm typecheck fails on main too", parseCheckErrors(TS_ERROR)),
+    mainRedHoldReason(f.base, "pnpm typecheck fails on main too: main's code is red", parseCheckErrors(TS_ERROR)),
   );
-  expect(f.held).toEqual(["pnpm typecheck fails on main too"]);
+  expect(f.held).toEqual(["pnpm typecheck fails on main too: main's code is red"]);
   expect(f.sentBack).toEqual([]);
 });
 

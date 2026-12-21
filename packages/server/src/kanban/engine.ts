@@ -511,6 +511,7 @@ import {
 import { goalContextSection } from "./goal-plan.js";
 import { slugify } from "./slug.js";
 import { type HarnessFailure, harnessFailureWrite } from "./harness-write.js";
+import { RUNNER_HARNESS_WHERE, RUNNER_TROUBLE_PREFIX } from "../runner-runs/trouble.js";
 import {
   DEPS_BUSY,
   DEPS_NO_WORKTREE,
@@ -1265,6 +1266,12 @@ export const alreadyMergedRefusal = (base: string): string =>
 /** AFT-561: the owner's "Mark merged and close" was refused: why, and what to do instead. */
 export const closeMergedRefusedCopy = (reason: string): string => `Not closed as merged: ${reason}.`;
 
+/** AFT-630: what the run placement hook answered (`setRunPlacement`). */
+export type RunPlacementAnswer =
+  | { readonly where: "local" }
+  | { readonly where: "runner"; readonly release: () => void }
+  | { readonly where: "wait"; readonly text: string };
+
 export interface KanbanEngineShape {
   /** Runs `effect` under the project's card lock (every card mutation of that project). */
   readonly withProject: <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
@@ -1738,6 +1745,15 @@ export interface KanbanEngineShape {
    * sync: fetch, then fast-forward under `withGit`). Set once at boot; a failure never stops a start.
    */
   readonly setBeforeDispatchStart: (hook: (projectId: string) => Effect.Effect<void>) => void;
+  /**
+   * AFT-630: where a card run's turn runs (its column's runner placement), asked right before its
+   * send. `local`: here. `runner`: the hook routed the thread's turn to a runner; `release` undoes
+   * that when the send does not happen. `wait`: no machine qualifies now (the start fails with
+   * `text`). Set once at boot; until then every turn runs here.
+   */
+  readonly setRunPlacement: (
+    hook: (p: { readonly projectId: string; readonly cardId: string; readonly kind: CardRunKind; readonly threadId: string }) => Effect.Effect<RunPlacementAnswer>,
+  ) => void;
   /**
    * AFT-610: the project environment's vars and secrets (`EnvironmentsService.runEnv`) the
    * harness's own runs get: the Test stage's suite, main's runs and the merge checks. Agents never
@@ -3241,6 +3257,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         yield* promote;
       });
 
+    /** AFT-630: a run on a runner machine that was lost or refused: the card's harness error. */
+    const runnerTrouble = (card: CardRow, message: string) =>
+      Effect.gen(function* () {
+        const out = yield* harnessFailureWrite(card, {
+          origin: "harness",
+          where: RUNNER_HARNESS_WHERE,
+          reason: "runner-lost",
+          detail: message.slice(RUNNER_TROUBLE_PREFIX.length),
+          retried: false,
+        });
+        if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
+      });
+
     /**
      * 2026-12-10: a run whose worktree's `node_modules` could not be brought in step with main's
      * (`syncWorktreeModules`): failed before any turn, and the card gets a harness error (its
@@ -3729,7 +3758,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* forget(run);
             return "gone" as const;
           }
+          // AFT-630: its column may run on a runner machine (the chat then routes this turn there).
+          const placed = yield* runPlacement({ projectId: run.projectId, cardId: run.cardId, kind: run.kind, threadId }).pipe(
+            Effect.catchCause(() => Effect.succeed<RunPlacementAnswer>({ where: "local" })),
+          );
+          if (placed.where === "wait") return yield* Effect.fail(placed.text);
           const sent = yield* chat.sendFromBoard(threadId, sentText, images, mcp, run.caller, run.starterAccountId).pipe(Effect.result);
+          if (sent._tag === "Failure" && placed.where === "runner") placed.release();
           if (sent._tag === "Failure") {
             const error = sent.failure;
             if (error._tag === "ThreadBusy") {
@@ -6071,6 +6106,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const heldFromDispatch = new Set<string>();
     /** C2 §3: the git sync's pre-start hook (`setBeforeDispatchStart`); none until boot sets it. */
     let beforeDispatchStart: (projectId: string) => Effect.Effect<void> = () => Effect.void;
+    let runPlacement: Parameters<KanbanEngineShape["setRunPlacement"]>[0] = () => Effect.succeed({ where: "local" });
     /** AFT-610: the project env's vars and secrets for the harness's runs (`setProjectRunEnv`). */
     let projectRunEnvOf: (projectId: string) => Effect.Effect<ProjectRunEnv> = () => Effect.succeed(NO_RUN_ENV);
     const projectRunEnv = (projectId: string): Effect.Effect<ProjectRunEnv> =>
@@ -9362,6 +9398,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           yield* CardActivity.add(run.cardId, roundsExhaustedLine());
           yield* logRun(run.id, "rounds-exhausted");
           return null;
+        } else if (decision.kind === "error" && decision.message.startsWith(RUNNER_TROUBLE_PREFIX)) {
+          // AFT-630: the runner was lost or refused the review: the harness's, never a round.
+          const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: decision.message, failureClass: NOT_RETRIED, endedAt });
+          if (!ok) return null;
+          if (Option.isSome(current)) yield* runnerTrouble(current.value, decision.message);
+          yield* logRun(run.id, "failed:runner");
+          return null;
         } else if (decision.kind === "error") {
           // A failed turn is classified by its own message; a turn that ended with no verdict
           // (decision.message is the review copy) has no reason and classifies permanent.
@@ -9501,6 +9544,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             activity.reason === "account-login-required"
               ? ACCOUNT_LOGIN_LAST_ERROR
               : (activity.message ?? GENERIC_START_FAILURE);
+          // AFT-630: the runner machine was lost, refused the run, or its work could not come back:
+          // the harness's (the work so far is kept), never retried by itself, never a round.
+          if (message.startsWith(RUNNER_TROUBLE_PREFIX)) {
+            const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, failureClass: NOT_RETRIED, endedAt });
+            if (!ok) return null;
+            if (Option.isSome(current)) yield* runnerTrouble(current.value, message);
+            yield* logRun(run.id, "failed:runner");
+            return null;
+          }
           const failureClass = yield* failureClassOf(run.accountId, message, activity.reason ?? null);
           const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, failureClass, endedAt });
           if (!ok) return null;
@@ -10501,6 +10553,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause as Cause.Cause<never>) : Effect.void)),
           Effect.andThen(changed(projectId)),
         ),
+      setRunPlacement: (hook) => {
+        runPlacement = hook;
+      },
       setBeforeDispatchStart: (hook) => {
         beforeDispatchStart = hook;
       },

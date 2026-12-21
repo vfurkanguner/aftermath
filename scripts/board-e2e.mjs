@@ -168,7 +168,11 @@ import {
   runsSandboxed,
   outsideChecksReserveMs,
   runOutsideCheck,
+  NEEDS,
+  SEATBELT_REFUSED,
+  toolAvailable,
 } from "./board-e2e/outside-checks.mjs";
+import { ensureSwiftPackages } from "./board-e2e/swiftpm-cache.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const E2E_DIR = join(root, "e2e");
@@ -796,6 +800,9 @@ for (const { check } of outsideChecks) {
   if (check.env !== undefined) smokeRuns.push(runId);
   const outcome = await runOutsideCheck(check, { root, runId });
   if (outcome.wrongOs === true) wrongOsChecks.push(check);
+  // AFT-623: what the harness could not provide (the iPhone app's Swift packages, with no cache and
+  // no network) is no failure of the card: a harness error, no round spent.
+  if (outcome.harnessError !== undefined) fail(outcome.harnessError);
   if (outcome.skipped == null && outcome.exit !== 0 && suiteSandboxed === null) suiteSandboxed = runsSandboxed();
   const result = outsideCheckResult(check, { ...outcome, sandboxed: suiteSandboxed === true });
   checks.push(result);
@@ -819,6 +826,13 @@ if (outsideChecks.length > 0) steps.push({ step: "the checks beside the suite", 
 if (smokeRuns.length > 0) process.env[SMOKE_RUNS_ENV] = smokeRuns.join(",");
 // Its iPhone build test runs only when this change called for the iPhone check.
 process.env[OUTSIDE_CHECKS_ENV] = outsideChecks.map(({ check }) => check.id).join(",");
+// AFT-623: the iOS specs build the app from the shared Swift package cache too. Filled here, before
+// them, so a missing cache with no network is a harness error, not their failure.
+if (selection.run.some((s) => s.name.startsWith("ios/")) && toolAvailable(NEEDS.xcode)) {
+  const cache = ensureSwiftPackages({ root });
+  if (cache.error !== undefined && !SEATBELT_REFUSED.test(cache.output ?? ""))
+    fail(`the iOS specs' build: ${cache.error}`);
+}
 // Electron fetches its binary on first use: once, here, not in every parallel lane at once.
 const electronMissing = ensureElectron({ root });
 if (electronMissing !== null) fail(electronMissing);
