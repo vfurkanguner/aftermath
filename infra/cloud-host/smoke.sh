@@ -30,9 +30,21 @@ docker build -f infra/cloud-host/Dockerfile -t "$IMAGE" .
 
 echo "== Linux unit tests (platform switches, secrets folder, real bwrap)"
 # As an unprivileged user: bubblewrap without setuid, as on the host.
+# Invoke vitest directly: Vite+ 1.8's `vp test` launcher hits EACCES under uid 1000 against root-owned /src.
 # shellcheck disable=SC2086
 docker run --rm $SECURITY --user 1000:1000 -e HOME=/tmp/home -w /src/packages/server "$IMAGE-build" \
-  sh -c 'mkdir -p "$HOME" && npx vp test run src/sandbox src/headless src/kanban/seatbelt-profile.test.ts src/kanban/harness-failures.test.ts'
+  sh -c 'mkdir -p "$HOME" && node /src/node_modules/.pnpm/vitest@*/node_modules/vitest/vitest.mjs run src/sandbox src/headless src/kanban/seatbelt-profile.test.ts src/kanban/harness-failures.test.ts'
+
+echo "== Linux board lifecycle (card → implement → review → Test → merge, with real git)"
+# AFT-626: the board's own engine on Linux, as a host runs it: dispatch, card runs, review verdicts,
+# the Test stage's turn dispatch, worktree setup and the merge queue (real git repos in temp dirs).
+# The agent is a stand-in here: the headless entry runs the packaged profile, where the e2e scripted
+# agent is inert, so a real turn needs a signed-in `claude` (see README.md, "A card's Test stage").
+# card-agent.test.ts (build-stage node-pty rebuild) and merge-one.test.ts (merge-deps.ts cp -Rc) are
+# tracked as follow-up gap cards from AFT-626.
+# shellcheck disable=SC2086
+docker run --rm $SECURITY --user 1000:1000 -e HOME=/tmp/home -w /src/packages/server "$IMAGE-build" \
+  sh -c 'mkdir -p "$HOME" && git config --global user.email smoke@example.invalid && git config --global user.name smoke && node /src/node_modules/.pnpm/vitest@*/node_modules/vitest/vitest.mjs run src/kanban/dispatcher.test.ts src/kanban/dispatch-pass.test.ts src/kanban/engine-moves.test.ts src/kanban/pipeline.test.ts src/kanban/review-tool.test.ts src/kanban/run-ended.test.ts src/kanban/test-turn-dispatch.test.ts src/kanban/worktree-setup.test.ts src/kanban/merge-queue.test.ts'
 
 echo "== headless boot"
 docker volume create "$VOLUME" >/dev/null
