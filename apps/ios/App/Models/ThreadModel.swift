@@ -17,7 +17,19 @@ final class ThreadModel {
     /// The seq the next subscription resumes after: the last event received, folded or buffered.
     @ObservationIgnored private var received = 0
 
+    /// AFT-587: the chat's "/" menu (`ListComposerCommands`), read each time the menu opens.
+    private(set) var commands: [ComposerCommand] = []
+
     init(threadId: String) { self.threadId = threadId }
+
+    func loadCommands(on connection: HostConnection) {
+        let id = threadId
+        Task { [weak self] in
+            guard let client = try? await connection.connectedClient() else { return }
+            let list = await ComposerCommands.list(threadId: id, via: client)
+            await MainActor.run { self?.commands = list }
+        }
+    }
 
     func follow(_ connection: HostConnection) {
         guard task == nil else { return }

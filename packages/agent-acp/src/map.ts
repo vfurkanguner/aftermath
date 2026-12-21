@@ -3,7 +3,7 @@
  * and a `session/request_permission` becomes the gate's asks (`ToolAsk`), read as Claude's tools
  * so the gate's modes, rules and outside-cwd checks judge an ACP agent's call as Claude's.
  */
-import type { AgentEvent, ApproveOutcome, ToolAsk } from "@aftermath/contracts";
+import type { AgentEvent, ApproveOutcome, CommandsSignal, ToolAsk } from "@aftermath/contracts";
 import type {
   PermissionOption,
   PromptResult,
@@ -181,8 +181,12 @@ export class UpdateMapper {
       case "tool_call_update":
         this.last = null;
         return this.tool(update as ToolCallFields);
+      case "available_commands_update": {
+        const commands = commandsFromAcp(update);
+        return commands === null ? [] : [commands];
+      }
       default:
-        // user_message_chunk (a replay), plan, available_commands_update, mode and config updates.
+        // user_message_chunk (a replay), plan, mode and config updates.
         return [];
     }
   }
@@ -247,4 +251,27 @@ export const usageEvent = (result: PromptResult | undefined, model: string, dura
     ...(model === "default" ? {} : { model: model.slice(0, 100) }),
     durationMs: Math.max(0, Math.round(durationMs)),
   };
+};
+
+/**
+ * AFT-587: an ACP `available_commands_update` as the composer's catalog (name, description, the
+ * input's hint), or null for any other update. The agent's commands are its own built-ins; it runs
+ * one as a prompt that starts with `/name`.
+ */
+export const commandsFromAcp = (update: unknown): CommandsSignal | null => {
+  if (!isRecord(update) || update["sessionUpdate"] !== "available_commands_update") return null;
+  const list = update["availableCommands"];
+  if (!Array.isArray(list)) return null;
+  const commands = list.flatMap((c: unknown) => {
+    if (!isRecord(c) || typeof c["name"] !== "string" || c["name"] === "") return [];
+    const input = c["input"];
+    const hint = isRecord(input) && typeof input["hint"] === "string" ? input["hint"] : "";
+    return [{
+      name: c["name"].replace(/^\//, ""),
+      description: typeof c["description"] === "string" ? c["description"] : "",
+      argumentHint: hint,
+      source: "builtin" as const,
+    }];
+  });
+  return { type: "commands", commands };
 };

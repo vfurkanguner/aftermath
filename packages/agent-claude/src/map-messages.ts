@@ -20,6 +20,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import type { Schema } from "effect";
 import { SANDBOX_UNAVAILABLE_MESSAGE } from "./sandbox-option.js";
+import { commandsFromInit, commandsFromSdk } from "./commands.js";
 import { makeShellTracker, makeTaskTracker, subagentSignalOf, type ShellTracker, type TaskTracker } from "./subagents.js";
 
 /** Tool results longer than this many UTF-8 bytes are cut. */
@@ -72,6 +73,10 @@ export interface MapState {
   readonly tasks: TaskTracker;
   /** AFT-571: the session's background shells (they keep its child alive between turns). */
   readonly shells: ShellTracker;
+  /** AFT-587: the session's skill names (the init frame's), to tell a skill from a command. */
+  skills: ReadonlySet<string>;
+  /** AFT-587: whether the chat's folder defines a command (a project command, not the owner's). */
+  isProjectCommand?: (name: string) => boolean;
   /**
    * Task frames whose signal was already taken as they arrived (a long-lived session tracks
    * tasks then): mapped from here, never read into `tasks` a second time.
@@ -97,6 +102,7 @@ export const makeMapState = (opts: MapStateOptions): MapState => ({
   tasks: makeTaskTracker(),
   shells: makeShellTracker(),
   routed: new WeakMap(),
+  skills: new Set(),
 });
 
 /**
@@ -598,6 +604,15 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
           });
           if (servers.length > 0) events.push({ type: "mcp-status", servers });
         }
+        // AFT-587: the session's command names (the composer's "/" menu); descriptions follow.
+        const commands = commandsFromInit(msg);
+        if (commands !== null) {
+          state.skills = new Set(((msg as { skills?: unknown }).skills as string[] | undefined) ?? []);
+          events.push(commands);
+        }
+      } else if ((msg.subtype as string) === "commands_changed") {
+        const list: unknown = (msg as { commands?: unknown }).commands;
+        if (Array.isArray(list)) events.push(commandsFromSdk(list, state.skills, state.isProjectCommand));
       } else if (msg.subtype === "api_retry") {
         // Task 0's S3: a rejected credential is retried for minutes with no other frame; the
         // first such retry ends the turn (ruling R9-2). Other retries (rate limit, overload) wait.

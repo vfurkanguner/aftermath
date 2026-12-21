@@ -107,6 +107,7 @@ import { htmlRendersLayer } from "./frames/html-renders.js";
 import { mcpAppHandlersLayer } from "./handlers/mcp-apps.js";
 import { mcpServerHandlersLayer } from "./handlers/mcp-servers.js";
 import { makeSkillsHandlers } from "./handlers/skills.js";
+import { makeCommandsHandlers } from "./handlers/commands.js";
 import { claudeCliFile } from "./accounts/account-cli.js";
 import { mcpAppsLayer } from "./mcp-apps/service.js";
 import { makeMcpSecretStore } from "./mcp-servers/secrets.js";
@@ -1372,6 +1373,8 @@ export const startServer = (
       computerHandlersLayer(computerHelper),
       mcpAppHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpApps))),
       mcpServerHandlersLayer.pipe(Layer.provide(Layer.succeedContext(mcpServers))),
+      // AFT-587: a chat's "/" menu.
+      makeCommandsHandlers().pipe(Layer.provide(Layer.succeedContext(engine))),
       // Skills and Plugins (UI v2): what the CLI loads from ~/.claude and the projects' .claude/skills.
       makeSkillsHandlers({
         claudeCli: () =>

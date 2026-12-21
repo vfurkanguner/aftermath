@@ -590,3 +590,61 @@ describe("codexEnv", () => {
     expect(env).toEqual({ PATH: "/bin", DATABASE_URL: "pg://x" });
   });
 });
+
+describe("AFT-587: Codex's custom prompts", () => {
+  test("the account's prompts are the chat's catalog, and /prompts:<name> reaches Codex expanded", async () => {
+    const home = mkdtempSync(join(tmpdir(), "aft-codex-home-"));
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(join(home, "prompts"));
+    writeFileSync(join(home, "prompts", "fix.md"), "---\ndescription: Fix an issue\nargument-hint: <issue>\n---\nFix issue $1 and add a test.\n");
+    try {
+      const server = happyTurn(new FakeAppServer());
+      const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: { PATH: "/bin" } });
+      const events = await collect(
+        adapter.startTurn(ctxOf({ account: { ...account, configDir: home }, input: { text: "/prompts:fix 42", attachments: [] } })),
+      );
+      expect(events.filter((e) => e.type === "commands")).toEqual([
+        { type: "commands", commands: [{ name: "prompts:fix", description: "Fix an issue", argumentHint: "<issue>", source: "personal" }] },
+      ]);
+      expect(server.requests("turn/start")[0]?.params).toMatchObject({ input: [{ type: "text", text: "Fix issue 42 and add a test." }] });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("AFT-587: Codex's own built-ins", () => {
+  /** A command's turn: started by its own request (no turn in its answer), then a normal turn's notifications. */
+  const commandTurn = (server: FakeAppServer, method: string) =>
+    server.on(method, () => {
+      later(() => {
+        server.notify("turn/started", { threadId: "codex-thread-1", turn: { id: "codex-turn-9", status: "inProgress" } });
+        server.notify("item/agentMessage/delta", { threadId: "codex-thread-1", turnId: "codex-turn-9", itemId: "m1", delta: "Done" });
+        server.notify("turn/completed", { threadId: "codex-thread-1", turn: { id: "codex-turn-9", status: "completed" } });
+      });
+      return {};
+    });
+
+  test("/compact is the app-server's compaction, never a prompt", async () => {
+    const server = commandTurn(new FakeAppServer(), "thread/compact/start");
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: { PATH: "/bin" } });
+    const events = await collect(adapter.startTurn(ctxOf({ input: { text: "/compact", attachments: [] } })));
+    expect(server.requests("turn/start")).toHaveLength(0);
+    expect(server.requests("thread/compact/start")[0]?.params).toEqual({ threadId: "codex-thread-1" });
+    expect(events.map((e) => e.type)).toContain("turn-completed");
+  });
+
+  test("/review reviews the uncommitted changes; with text, the text is its instructions", async () => {
+    for (const [text, target] of [
+      ["/review", { type: "uncommittedChanges" }],
+      ["/review focus on the parser", { type: "custom", instructions: "focus on the parser" }],
+    ] as const) {
+      const server = commandTurn(new FakeAppServer(), "review/start");
+      const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: { PATH: "/bin" } });
+      const events = await collect(adapter.startTurn(ctxOf({ input: { text, attachments: [] } })));
+      expect(server.requests("turn/start")).toHaveLength(0);
+      expect(server.requests("review/start")[0]?.params).toEqual({ threadId: "codex-thread-1", target });
+      expect(events.map((e) => e.type)).toContain("turn-completed");
+    }
+  });
+});

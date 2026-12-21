@@ -3,6 +3,7 @@ import { AgentId, NonNegativeInt, PermissionMode, TURN_FAILURE_REASONS } from ".
 import { StoredAttachmentRef } from "./media.js";
 import { BoundedName, CostUsd, UsageModelRow, UsageSnapshot } from "./usage-totals.js";
 import { McpAppEvent, type McpAppResultSignal, type McpAppViewSignal } from "./mcp-apps.js";
+import type { CommandsSignal } from "./commands.js";
 
 /*
  * The stable, append-only thread event schema. Bodies are only ever added,
@@ -319,7 +320,7 @@ export interface McpStatusSignal {
  * `turn-started`, `approval-*` and `turn-interrupted`. An adapter's `notice` is a note the owner
  * must see in the chat (Codex: its own MCP servers run without the gate asking).
  */
-export type AgentEvent = RateLimitSignal | SubagentSignal | HeartbeatSignal | McpStatusSignal | McpAppViewSignal | McpAppResultSignal | Extract<
+export type AgentEvent = RateLimitSignal | SubagentSignal | HeartbeatSignal | McpStatusSignal | CommandsSignal | McpAppViewSignal | McpAppResultSignal | Extract<
   EventBody,
   {
     readonly type:
