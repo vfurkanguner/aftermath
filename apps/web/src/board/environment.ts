@@ -44,7 +44,7 @@ export const ENVIRONMENT_COPY = {
   saved: "Saved.",
   secretsLabel: "Secrets",
   secretsHint:
-    "Stored sealed on this machine. Never in an agent's env or its board jobs: only the setup script, the Test stage and merge checks get them, with each secret masked in what they print, as is and URL-encoded or base64-encoded, and in the report files the Test stage keeps. Files the setup script or a merge check writes are not masked, nor a part of a secret or another encoding of it. Your Anthropic API key runs your agents and is hidden from their commands.",
+    "Never in an agent's env or its board jobs: only the setup script, the Test stage and merge checks get them, with each secret masked in what they print, as is and URL-encoded or base64-encoded, and in the report files the Test stage keeps. Files the setup script or a merge check writes are not masked, nor a part of a secret or another encoding of it. Your Anthropic API key runs your agents and is hidden from their commands.",
   secretsEmpty: "No secrets.",
   byokHint: "Your own Anthropic API key (billed to you).",
   secretSet: "Set",

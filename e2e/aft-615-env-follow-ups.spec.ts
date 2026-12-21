@@ -73,9 +73,14 @@ test("aft-615-secrets-hint-names-jobs-and-what-is-masked", async () => {
   await openBoardSettings(e.page, "advanced", { more: "environment-more" });
   const env = e.page.getByTestId("board-environment");
   await expect(env).toBeVisible({ timeout: UI_MS });
-  await expect(env).toContainText("Never in an agent's env or its board jobs", { timeout: UI_MS });
-  await expect(env).toContainText("as is and URL-encoded or base64-encoded");
-  await expect(env).toContainText("the report files the Test stage keeps");
+  // The short line stays; the hint under it says who gets the secrets and what is masked.
+  await expect(env.getByTestId("environment-secrets")).toContainText("Sealed on this Mac. Never shown again.");
+  const hint = env.getByTestId("environment-secrets-hint");
+  await expect(hint).toBeVisible({ timeout: UI_MS });
+  await expect(hint).toContainText("Never in an agent's env or its board jobs");
+  await expect(hint).toContainText("only the setup script, the Test stage and merge checks get them");
+  await expect(hint).toContainText("as is and URL-encoded or base64-encoded");
+  await expect(hint).toContainText("the report files the Test stage keeps");
   await expect(env).not.toContainText("encoded copies, are not masked");
   await screenshot(e.page, "aft-615-secrets-hint-names-jobs-and-what-is-masked", "environment");
 });

@@ -337,6 +337,10 @@ export function EnvironmentGroup({ projectId }: { projectId: string }) {
             <span className="flex flex-col gap-0.5">
               <span className="text-ui-base text-text">{COPY.secretsLabel}</span>
               <span className={HINT}>Sealed on this Mac. Never shown again.</span>
+              {/* AFT-615: which runs get the secrets (never an agent's env nor its board jobs) and what is masked. */}
+              <span data-testid="environment-secrets-hint" className={HINT}>
+                {COPY.secretsHint}
+              </span>
             </span>
             {env !== null && env.secrets.length === 0 ? (
               <span data-testid="environment-secrets-empty" className={HINT}>
