@@ -34,7 +34,7 @@ export const HARNESS_REASONS = [
   "host-sleep",
   // AFT-628: the runner machine could not run the suite (lost link, no slot, a tree it could not prepare).
   "runner",
-  // AFT-629: the runner machine a merge check ran on went away (its link dropped) or could not set it up.
+  // AFT-629 / AFT-630: the runner machine running a merge check or card run went away (its link dropped) or refused it.
   "runner-lost",
   "runner-unavailable",
 ] as const;

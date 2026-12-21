@@ -43,6 +43,11 @@ import { hostActive } from "./cloud-host/activity.js";
 import { remotePresence } from "./remote/remote-stats.js";
 import { peerOverLink } from "./thread-move/client.js";
 import { threadMoveRoutes } from "./thread-move/routes.js";
+import type { RunnerHost } from "./runner-runs/host.js";
+import { runnerRunRoutes } from "./runner-runs/routes.js";
+import { cardNote, lostRunStore, makeRunnerHostLive, runContextOf } from "./runner-runs/wire.js";
+import { makeRunnerRouter } from "./runner-runs/adapter.js";
+import { makeRunPlacement } from "./runner-runs/placement.js";
 import { runnerRoutes } from "./runner/routes.js";
 import type { RunnerDeps } from "./runner/suite-host.js";
 import { runSuite as runRunnerSuite } from "./kanban/test-run.js";
@@ -933,6 +938,8 @@ export const startServer = (
 
     // Thread move: its LAN routes are mounted now, its service is made once the links exist.
     let moveRoutes: MoveRoutes | undefined;
+    /** AFT-630: this machine as a runner for card runs of the Macs that own the cards. */
+    let runnerHost: RunnerHost | undefined;
     // AFT-628: this machine as another board's Test runner (its own slots, its own tree).
     let runnerDeps: RunnerDeps | undefined;
     // Cloud 2: an own server nobody signed in to is claimed by its pair link's one-time code.
@@ -963,6 +970,8 @@ export const startServer = (
           deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess))),
           // Thread move (spec 2026-12-07): the other machine's half of a move, owner devices only.
           threadMoveRoutes(() => moveRoutes),
+          // AFT-630: card runs sent here by the Mac that owns the card, owner devices only.
+          runnerRunRoutes(() => runnerHost),
           // AFT-628: a card's suite sent here by another of the owner's machines.
           runnerRoutes(() => runnerDeps),
           // Cloud 4c: a guest's browser on the network (no device key: the link and cookie are its proof).
@@ -1258,6 +1267,29 @@ export const startServer = (
       scope,
     ).pipe(Effect.onError(() => close));
     moveRoutes = Context.get(threadMove, ThreadMoveService).routes;
+    runnerHost = makeRunnerHostLive({ dataDir: opts.dataDir, chat: chatService, accounts: accountService, sql: Context.get(db, SqlClient.SqlClient) });
+    // AFT-630: this Mac's card runs placed on a runner machine (the project's column placement).
+    const runnerRouter = makeRunnerRouter({
+      dataDir: opts.dataDir,
+      lost: lostRunStore(Context.get(db, SqlClient.SqlClient)),
+      note: cardNote(Context.get(db, SqlClient.SqlClient)),
+      peer: (hostId) =>
+        Context.get(links, LinkManager)
+          .link(hostId)
+          .pipe(
+            Effect.flatMap(peerOverLink),
+            Effect.orElseSucceed(() => null),
+          ),
+    });
+    chatService.routeTurns(runnerRouter.route);
+    Context.get(kanban, KanbanEngine).setRunPlacement(
+      makeRunPlacement({
+        placement: machines.placement,
+        machines: machines.snapshot,
+        router: runnerRouter,
+        context: runContextOf(Context.get(db, SqlClient.SqlClient)),
+      }),
+    );
     {
       const board = Context.get(kanban, KanbanEngine);
       // AFT-628: the project's Test placement sends its suites to runner machines.
