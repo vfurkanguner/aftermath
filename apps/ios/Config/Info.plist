@@ -37,6 +37,10 @@
 			</array>
 		</dict>
 	</array>
+	<!-- Export compliance (AFT-547): TLS via Apple OS plus Noise_IK (X25519 + ChaCha20-Poly1305)
+	     solely for authentication and private transport between the user's own paired devices. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<!-- iPhone spec §7.2: LAN hosts are plain ws:// (IP literals); a tailnet's MagicDNS name (*.ts.net)
 	     is plain too, encrypted by WireGuard underneath. -->
 	<key>NSAppTransportSecurity</key>

@@ -2,4 +2,5 @@
 .swiftpm/
 xcuserdata/
 DerivedData/
+build/
 Config/Local.xcconfig
