@@ -289,6 +289,11 @@ export const insert = (t: {
    * while unattended). Absent: none of it.
    */
   readonly scheduled?: { readonly taskId: string; readonly maxTurns: number | null } | undefined;
+  /**
+   * AFT-630: unattended from its insert with no scheduled task (a runner machine's chat for another
+   * Mac's card run): its turns get the card-turn profile. Implied by `scheduled`.
+   */
+  readonly unattended?: boolean | undefined;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -300,7 +305,7 @@ export const insert = (t: {
     const write = sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, account_id, created_at, updated_at,
         parent_thread_id, hidden_at, sandbox, scheduled_task_id, unattended, max_turns)
       VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${t.accountId}, ${now}, ${now},
-        ${parent}, ${hiddenAt}, ${sandbox}, ${sched?.taskId ?? null}, ${sched === undefined ? 0 : 1}, ${sched?.maxTurns ?? null})`;
+        ${parent}, ${hiddenAt}, ${sandbox}, ${sched?.taskId ?? null}, ${sched === undefined && t.unattended !== true ? 0 : 1}, ${sched?.maxTurns ?? null})`;
     const worktreeId = t.bindWorktreeId;
     if (worktreeId === undefined) {
       yield* write;
