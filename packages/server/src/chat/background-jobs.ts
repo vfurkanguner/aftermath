@@ -107,6 +107,8 @@ export interface BackgroundJobs {
   readonly shell: (threadId: string, signal: BackgroundShellSignal) => Effect.Effect<void>;
   /** The next end of `threadId`'s session is for `reason` (said before the server ends it). */
   readonly expectEnd: (threadId: string, reason: CutReason) => void;
+  /** AFT-573: clears any unused expected-end reason when a turn finishes without closing its session. */
+  readonly clearExpected: (threadId: string) => void;
   /** The agent's session of `threadId` ended: what it still ran is cut, for the reason expected. */
   readonly sessionEnded: (threadId: string) => Effect.Effect<void>;
   /** Cuts every shell or subagent job still running on `threadId`; how many. */
@@ -327,6 +329,9 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
     shell,
     expectEnd: (threadId, reason) => {
       expected.set(threadId, reason);
+    },
+    clearExpected: (threadId) => {
+      expected.delete(threadId);
     },
     sessionEnded,
     cut,

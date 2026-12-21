@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
@@ -302,5 +302,22 @@ test("at boot, a job gone without the app's quit, or still running, is told as d
         expect(reported).toHaveLength(2);
       }),
     { alive: (pid) => pid === 999_002 },
+  );
+});
+
+test("AFT-573: a symlinked .aftermath/jobs escaping the turn folder is refused (no log created outside)", async () => {
+  const dir = freshDir();
+  const outside = freshDir();
+  mkdirSync(join(dir, ".aftermath"), { recursive: true });
+  symlinkSync(outside, join(dir, ".aftermath", "jobs"));
+  await withJobs(dir, ({ board }) =>
+    Effect.gen(function* () {
+      yield* board.open;
+      const server = board.toolServer({ threadId: "t-escape", cwd: dir, sandbox: undefined, env: { PATH: process.env.PATH } });
+      const tool = server.tools.find((t) => t.name === RUN_JOB_TOOL_NAME)!;
+      const out = yield* tool.call({ command: "echo hi" });
+      expect(out.isError).toBe(true);
+      expect(readdirSync(outside)).toEqual([]);
+    }),
   );
 });

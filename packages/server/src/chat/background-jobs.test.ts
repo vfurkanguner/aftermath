@@ -142,3 +142,18 @@ test("the output file a background Bash result names, and the cut line's wording
   expect(outputFileOf("nothing here")).toBeUndefined();
   expect(cutLine(["a".repeat(200)], "the app quit")).toMatch(/^Background job 'a{79}…' was cut when the app quit\.$/);
 });
+
+test("AFT-573: clearExpected drops a stale expected close reason so a later unrelated close does not inherit it", async () => {
+  const dir = freshDir();
+  const clock = { now: Date.parse("2026-12-17T10:00:00Z") };
+  await run(dir, () =>
+    Effect.gen(function* () {
+      const { jobs, lines } = yield* setup(clock);
+      yield* jobs.observe("t-clear", bash("b1", "sleep 60"));
+      jobs.expectEnd("t-clear", "turn-stopped");
+      jobs.clearExpected("t-clear");
+      yield* jobs.sessionEnded("t-clear");
+      expect(lines).toEqual(["t-clear: Background job 'sleep 60' was cut when the agent's session ended."]);
+    }),
+  );
+});

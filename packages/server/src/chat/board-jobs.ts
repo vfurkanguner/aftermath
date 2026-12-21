@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import type { BackgroundJob, TurnToolResult, TurnToolServer } from "@aftermath/contracts";
 import { Effect } from "effect";
 import type { SqlClient } from "effect/sql";
@@ -118,6 +118,8 @@ export interface BoardJobs {
     readonly env: Readonly<Record<string, string | undefined>>;
     /** Where its log goes: a folder the thread's agent can read (`<cwd>/.aftermath/jobs`). */
     readonly logDir: string;
+    /** AFT-573: root folder `logDir` must resolve within (defaults to `cwd`). */
+    readonly logRoot?: string;
   }) => Effect.Effect<BackgroundJob, unknown>;
   /** Stops a running board job of the thread (its whole process group); false when none runs. */
   readonly stop: (threadId: string, jobId: string) => Effect.Effect<boolean>;
@@ -136,6 +138,32 @@ export interface BoardJobs {
   /** The server is closing: every job's group goes (the next boot sweeps what is left). */
   readonly closeAll: () => void;
 }
+
+const withinRealDir = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
+
+/**
+ * AFT-573: ensures `logDir` does not traverse any symlink escaping `logRoot` before creating it,
+ * then re-checks after `mkdirSync`. Prevents a sandboxed agent from replacing `.aftermath/jobs`
+ * with a symlink outside its write root.
+ */
+const ensureContainedLogDir = (logDir: string, logRoot: string): string => {
+  const realRoot = realpathSync(logRoot);
+  // Walk up to the nearest existing ancestor before creating any directory.
+  let probe = logDir;
+  while (probe !== dirname(probe) && lstatSync(probe, { throwIfNoEntry: false }) === undefined) {
+    probe = dirname(probe);
+  }
+  const existingReal = realpathSync(probe);
+  if (!withinRealDir(existingReal, realRoot)) {
+    throw new Error("board job logDir escapes the turn's folder");
+  }
+  mkdirSync(logDir, { recursive: true });
+  const finalReal = realpathSync(logDir);
+  if (!withinRealDir(finalReal, realRoot)) {
+    throw new Error("board job logDir escapes the turn's folder");
+  }
+  return finalReal;
+};
 
 const killGroup = (pid: number, signal: NodeJS.Signals): boolean => {
   try {
@@ -246,12 +274,12 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
   }, deps.livenessMs ?? JOB_LIVENESS_MS);
   livenessTimer.unref();
 
-  const start: BoardJobs["start"] = ({ threadId, command, cwd, sandbox, env, logDir }) =>
+  const start: BoardJobs["start"] = ({ threadId, command, cwd, sandbox, env, logDir, logRoot }) =>
     Effect.gen(function* () {
       const id = randomUUID();
-      mkdirSync(logDir, { recursive: true });
-      const logFile = join(logDir, `${id}.log`);
-      const fd = openSync(logFile, "a");
+      const safeLogDir = ensureContainedLogDir(logDir, logRoot ?? cwd);
+      const logFile = join(safeLogDir, `${id}.log`);
+      const fd = openSync(logFile, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);
       const startedAtMs = now();
       const startedAt = new Date(startedAtMs).toISOString();
       const named = shortCommand(command);
@@ -338,6 +366,7 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
               sandbox: turn.sandbox,
               env: turn.env,
               logDir: join(turn.cwd, AFTERMATH_DIR, JOBS_DIR),
+              logRoot: turn.cwd,
             });
             const row = yield* deps.withDb(Jobs.get(job.id));
             return result(
