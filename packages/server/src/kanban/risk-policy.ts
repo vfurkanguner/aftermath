@@ -213,6 +213,8 @@ const SENSITIVE_SEGMENT =
  * artifact: code there (`src/auth/screenshots/capture.ts`) is source and keeps the floor.
  */
 const ARTIFACT_FILE = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|svg|tiff?|heic|mp4|webm|mov|trace|har)$/i;
+/** AFT-613: source roots: a report folder under one is source (a template, a config), not run output. */
+const SOURCE_DIRS = new Set(["src", "lib", "source", "app"]);
 const ARTIFACT_DIRS = new Set([
   "artifacts",
   "e2e-artifacts",
@@ -233,8 +235,16 @@ const RUN_OUTPUT_FILE = /\.(?:html?|json|xml|log|txt|zip|gz|csv)$/i;
 export const isArtifactPath = (path: string): boolean => {
   const parts = path.split("/");
   const name = parts.at(-1) ?? "";
+  const dirs = parts.slice(0, -1);
   if (ARTIFACT_FILE.test(name)) return true;
-  return RUN_OUTPUT_FILE.test(name) && parts.slice(0, -1).some((d) => ARTIFACT_DIRS.has(d.toLowerCase()));
+  if (!RUN_OUTPUT_FILE.test(name)) return false;
+  // AFT-613: run output sits in an artifact folder that no source root or sensitive module holds
+  // (`e2e/artifacts/…`, `test-results/…`): `src/billing/reports/invoice.html` is source.
+  for (const d of dirs) {
+    if (ARTIFACT_DIRS.has(d.toLowerCase())) return true;
+    if (SOURCE_DIRS.has(d.toLowerCase()) || SENSITIVE_SEGMENT.test(d)) return false;
+  }
+  return false;
 };
 
 /** Why `path` is strict whatever the policy says, or null. */

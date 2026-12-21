@@ -413,13 +413,15 @@ export const acceptanceWait = (p: {
   p.gate && takesAcceptance(p.type, p.kind) && p.acceptance?.approvedAt == null ? acceptanceGateQuestion(p.acceptance) : null;
 
 /**
- * Whether the owner's OK on the tests also resumes the card's agent: only when the gate is on and
- * the card waits in In progress for the owner (`needs-decision`) with the gate's own question as its
- * message, so the wait is the gate's. Otherwise (the gate off, or the agent's own question, or an
- * empty diff, which wins over the gate's at the run's end) the OK is only recorded, and the owner's
- * answer starts the next run.
+ * Whether the owner's OK on the tests also resumes the card's agent: when the card waits in In
+ * progress for the owner (`needs-decision`) with the gate's own question as its message, so the wait
+ * is the gate's. AFT-613: whatever the gate's setting now (turned off while the card waited, the
+ * wait is still the gate's, and the OK ends it). Otherwise (the agent's own question, which the run's
+ * end puts first, as it does the gate's over uncommitted work or an empty diff) the OK is only
+ * recorded, and the owner's answer starts the next run.
  */
 export const approveResumes = (p: {
+  /** The gate's setting now (not needed to resume: the wait's own message says it is the gate's). */
   readonly gate: boolean;
   readonly column: string;
   readonly attention: string | null;
@@ -428,7 +430,7 @@ export const approveResumes = (p: {
   /** The card's acceptance tests as the gate saw them (before this OK). */
   readonly acceptance: AcceptanceTests | null;
 }): boolean =>
-  p.gate && p.column === "in_progress" && p.attention === "needs-decision" && p.message === acceptanceGateQuestion(p.acceptance);
+  p.column === "in_progress" && p.attention === "needs-decision" && p.message === acceptanceGateQuestion(p.acceptance);
 
 /** The columns past the code change: an agent's move into one waits for the owner's OK when the gate is on. */
 const PAST_GATE_COLUMNS: ReadonlySet<string> = new Set(["review", "test", "merge", "done"]);
