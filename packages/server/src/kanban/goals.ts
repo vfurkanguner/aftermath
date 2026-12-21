@@ -57,13 +57,13 @@ export const goalStatusOf = <
   needsYou: (child: C) => boolean = () => false,
 ): { readonly column: BoardColumn; readonly progress: GoalProgress; readonly childCounts: GoalChildCounts } => {
   const counts = { backlog: 0, todo: 0, in_progress: 0, review: 0, test: 0, merge: 0, done: 0, archived: 0, needsYou: 0 };
-  /** AFT-564: children whose code is on the base branch: Done, or merged while the card is still open (in Merge). */
+  /** AFT-564 / AFT-570: children resolved (Done or archived) or merged while still open in Merge. */
   let merged = 0;
   for (const c of children) {
     if (archived(c)) counts.archived += 1;
     else counts[c.column] += 1;
     if (needsYou(c)) counts.needsYou += 1;
-    if (!archived(c) && (c.column === "done" || c.mergeState === "merged")) merged += 1;
+    if (archived(c) || c.column === "done" || c.mergeState === "merged") merged += 1;
   }
   const resolved = counts.done + counts.archived;
   const total = children.length;

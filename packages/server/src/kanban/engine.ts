@@ -5601,7 +5601,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (run.kind !== "review") {
             const command = env.setup.trim();
             if (command !== "") {
-              const setup = yield* runWorktreeSetup({ worktree: worktree.path, command, baseSha: worktree.baseSha, where: pinWhere });
+              const hadAgentRun = Option.isSome(yield* CardRuns.previousStarted(run.cardId, run.id).pipe(withDb));
+              const setup = yield* runWorktreeSetup({
+                worktree: worktree.path,
+                command,
+                baseSha: worktree.baseSha,
+                hadAgentRun,
+                where: pinWhere,
+              });
               yield* logRun(run.id, `worktree-setup:${setup.kind}`);
               const setupFailure = worktreeSetupHarnessFailure(setup);
               if (setupFailure !== null) {

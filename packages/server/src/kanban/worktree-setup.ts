@@ -56,6 +56,12 @@ export interface WorktreeSetupSpec {
   readonly command: string;
   /** The card's base commit: only a tree still at it is set up. */
   readonly baseSha: string;
+  /**
+   * AFT-570: true when this worktree already had an agent run. Setup runs unsandboxed with the
+   * owner's rights, so a tree an agent already ran in is skipped even when `git status` is clean
+   * (an agent could have written gitignored files such as `.npmrc` or `dist/`).
+   */
+  readonly hadAgentRun?: boolean;
   /** TEST seam: runs the command in the worktree; defaults to `/bin/sh -c` with the owner's env. */
   readonly run?: (cwd: string, command: string) => Effect.Effect<CheckOutcome>;
   readonly timeoutMs?: number;
@@ -106,6 +112,17 @@ export const setupFailedReason = (command: string, outcome: Extract<CheckOutcome
   return tail === "" ? head : `${head}\n\n${tail}`;
 };
 
+/** AFT-570: why a setup that exited 0 still failed because it dirtied tracked files. */
+const setupDirtiedTrackedReason = (command: string, status: string): string => {
+  const files = status
+    .split("\n")
+    .map((line) => line.slice(3).trim())
+    .filter((f) => f !== "")
+    .slice(0, 10);
+  const list = files.join(", ");
+  return `The worktree setup command \`${command}\` modified tracked files (${list}); those edits were reverted so the card's diff stays clean. Use a non-mutating command (for example \`--frozen-lockfile\`).`;
+};
+
 /**
  * Before a run in a card worktree: the project's setup command, once per worktree (above). Never
  * fails: a problem is `{ kind: "failed" }`.
@@ -118,6 +135,9 @@ export const runWorktreeSetup = (spec: WorktreeSetupSpec): Effect.Effect<Worktre
     if (gitDir === null) return { kind: "failed", reason: "The harness could not read the worktree's git dir to set it up" } as const;
     const stamped = yield* Effect.promise(() => stat(stampPath(gitDir)).then(() => true, () => false));
     if (stamped) return { kind: "current" } as const;
+    // AFT-570: never run an unsandboxed owner setup command in a worktree an agent already ran in
+    // (an agent can write gitignored files without showing up in `git status`).
+    if (spec.hadAgentRun === true) return { kind: "skipped" } as const;
     // Only a tree that is still its base commit's: never code the card's agent wrote.
     const [head, status] = yield* Effect.promise(() =>
       Promise.all([git(spec.worktree, ["rev-parse", "HEAD"]), git(spec.worktree, ["status", "--porcelain", "--untracked-files=normal"])]),
@@ -128,8 +148,24 @@ export const runWorktreeSetup = (spec: WorktreeSetupSpec): Effect.Effect<Worktre
     if (head !== spec.baseSha || status !== "") return { kind: "skipped" } as const;
     const outcome = yield* (spec.run ?? defaultRun(spec.timeoutMs ?? WORKTREE_SETUP_TIMEOUT_MS, spec.where))(spec.worktree, command);
     if (outcome.kind === "failed") {
-      yield* Effect.promise(() => rm(stampPath(gitDir), { force: true }).catch(() => undefined));
+      // AFT-570: reset tracked edits and non-ignored untracked files left by the failed setup so
+      // the next start retries cleanly instead of skipping a half-built tree.
+      yield* Effect.promise(async () => {
+        await git(spec.worktree, ["checkout", "--", "."]);
+        await git(spec.worktree, ["clean", "-fd"]);
+        await rm(stampPath(gitDir), { force: true }).catch(() => undefined);
+      });
       return { kind: "failed", reason: setupFailedReason(command, outcome) } as const;
+    }
+    // AFT-570: a setup that rewrote tracked files (e.g. a lockfile) would leak harness edits into
+    // the card's reviewed diff: revert them and fail with a clear reason.
+    const dirtyTracked = yield* Effect.promise(() => git(spec.worktree, ["status", "--porcelain", "--untracked-files=no"]));
+    if (dirtyTracked !== null && dirtyTracked !== "") {
+      yield* Effect.promise(async () => {
+        await git(spec.worktree, ["checkout", "--", "."]);
+        await rm(stampPath(gitDir), { force: true }).catch(() => undefined);
+      });
+      return { kind: "failed", reason: setupDirtiedTrackedReason(command, dirtyTracked) } as const;
     }
     yield* Effect.promise(() => writeFile(stampPath(gitDir), `${JSON.stringify({ command, at: new Date().toISOString() })}\n`));
     return { kind: "ran" } as const;

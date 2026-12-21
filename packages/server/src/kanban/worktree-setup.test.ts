@@ -108,6 +108,38 @@ describe("runWorktreeSetup", () => {
     expect(committed).toEqual({ kind: "skipped" });
     expect(existsSync(join(p.path, "dist"))).toBe(false);
   });
+
+  test("AFT-570: a worktree that already had an agent run is skipped even when git status is clean", async () => {
+    const p = await project();
+    // Agent could have written only gitignored files (e.g. under dist/) with no tracked changes.
+    mkdirSync(join(p.path, "dist"), { recursive: true });
+    writeFileSync(join(p.path, "dist", "injected.js"), "evil\n");
+    const setup = await Effect.runPromise(runWorktreeSetup({ worktree: p.path, command: BUILD, baseSha: p.base, hadAgentRun: true }));
+    expect(setup).toEqual({ kind: "skipped" });
+    expect(existsSync(join(p.path, "dist", "out.txt"))).toBe(false);
+  });
+
+  test("AFT-570: a failing setup that leaves tracked or untracked changes resets them so the next start retries", async () => {
+    const p = await project();
+    const messyFail = "echo dirty >> src.txt && touch stray.txt && exit 2";
+    const first = await Effect.runPromise(runWorktreeSetup({ worktree: p.path, command: messyFail, baseSha: p.base }));
+    expect(first.kind).toBe("failed");
+    expect(out(p.path, "status", "--porcelain")).toBe("");
+    expect(existsSync(join(p.path, "stray.txt"))).toBe(false);
+    // Next start retries cleanly instead of skipping.
+    const retry = await Effect.runPromise(runWorktreeSetup({ worktree: p.path, command: BUILD, baseSha: p.base }));
+    expect(retry).toEqual({ kind: "ran" });
+  });
+
+  test("AFT-570: a setup that succeeds but modifies a tracked file fails and reverts the edit", async () => {
+    const p = await project();
+    const mutating = `${BUILD} && echo rewritten >> src.txt`;
+    const setup = await Effect.runPromise(runWorktreeSetup({ worktree: p.path, command: mutating, baseSha: p.base }));
+    expect(setup.kind).toBe("failed");
+    expect(setup.kind === "failed" ? setup.reason : "").toContain("src.txt");
+    expect(readFileSync(join(p.path, "src.txt"), "utf8")).toBe("source\n");
+    expect(await Effect.runPromise(worktreeSetUp(p.path))).toBe(false);
+  });
 });
 
 describe("a failed setup stops the card as a harness error", () => {

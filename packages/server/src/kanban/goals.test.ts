@@ -81,8 +81,8 @@ describe("derived status: a goal's column follows its cards", () => {
   test("progress counts resolved cards (Done or archived) of all; counts per column; needs-you", () => {
     const children = [kid("done"), ARCHIVED, kid("backlog"), kid("review", "tests-failed"), kid("todo")];
     const status = goalStatusOf(children, (c) => c.attention === "tests-failed");
-    // AFT-564: `merged` counts the Done card only (an archived card's code never merged).
-    expect(status.progress).toEqual({ done: 2, total: 5, merged: 1 });
+    // AFT-564 / AFT-570: `merged` counts archived children like `done` so `merged > done` stays accurate.
+    expect(status.progress).toEqual({ done: 2, total: 5, merged: 2 });
     expect(status.childCounts).toEqual({
       backlog: 1,
       todo: 1,
@@ -108,6 +108,12 @@ describe("derived status: a goal's column follows its cards", () => {
       done: 1,
       total: 3,
       merged: 1,
+    });
+    // AFT-570: archived children do not hide merged-in-Merge cards (`merged` stays > `done`).
+    expect(goalStatusOf([ARCHIVED, ARCHIVED, inMerge("merged")]).progress).toEqual({
+      done: 2,
+      total: 3,
+      merged: 3,
     });
   });
 
@@ -441,7 +447,7 @@ describe("BoardService: goals and their cards", () => {
         yield* Cards.setAttention(b.id, "cancelled", "archived");
         const done = yield* shown();
         expect(done.column).toBe("done");
-        expect(done.progress).toEqual({ done: 2, total: 2, merged: 1 });
+        expect(done.progress).toEqual({ done: 2, total: 2, merged: 2 });
         // The single-card view agrees with the board.
         expect((yield* board.cardView(goal.id)).column).toBe("done");
       }),
