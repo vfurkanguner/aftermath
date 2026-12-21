@@ -15,7 +15,7 @@ import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import { TerminalService } from "../terminal/terminal-service.js";
-import { agentToolsLayer, OTHER_PROJECT_BACKLOG_ONLY, OTHER_PROJECT_OWNER_ONLY } from "./agent-tools.js";
+import { agentToolsLayer, OTHER_PROJECT_BACKLOG_ONLY, OTHER_PROJECT_OWNER_ONLY, otherProjectToolsOff } from "./agent-tools.js";
 import { boardServiceLayer } from "./board-service.js";
 import { boardSetupAgentLayer } from "./board-setup-agent-service.js";
 import { KanbanEngine } from "./engine.js";
@@ -42,6 +42,8 @@ const stub = <T>(overrides: Record<string, unknown> = {}): T =>
   }) as T;
 
 interface Ctx {
+  /** Projects whose "Let agents manage cards" is off. */
+  readonly manageOff: Set<string>;
   readonly homeId: string;
   readonly otherId: string;
   readonly tools: (
@@ -76,6 +78,7 @@ const harness = <A>(body: (h: Ctx) => Effect.Effect<A, unknown, SqlClient.SqlCli
         accountId: "claude-default",
       });
       const toolProviders: TurnToolsProvider[] = [];
+      const manageOff = new Set<string>();
       const chat = stub<ChatService["Service"]>({
         activity: Stream.empty,
         addTurnTools: (p: TurnToolsProvider) => toolProviders.push(p),
@@ -94,7 +97,7 @@ const harness = <A>(body: (h: Ctx) => Effect.Effect<A, unknown, SqlClient.SqlCli
         gitOf: () => undefined,
         mergeHooks: () => null,
         autoPullOf: () => Effect.succeed(false),
-        agentSettings: () => ({ autoRounds: 3, agentRunDepth: 3, agentsManageCards: true }),
+        agentSettings: (projectId?: string) => ({ autoRounds: 3, agentRunDepth: 3, agentsManageCards: projectId === undefined || !manageOff.has(projectId) }),
         maxRunning: () => 3,
         usedSlots: () => 0,
         testRunsRunning: () => 0,
@@ -134,6 +137,7 @@ const harness = <A>(body: (h: Ctx) => Effect.Effect<A, unknown, SqlClient.SqlCli
       );
       let turns = 0;
       const ctx: Ctx = {
+        manageOff,
         homeId: home.id,
         otherId: other.id,
         tools: (threadId, opts = {}) =>
@@ -212,6 +216,17 @@ describe("board_create_card on another project's board", () => {
         const missing = yield* create(h.tools("owner-chat"), { title: "x", project: "Nope" });
         expect(missing.isError).toBe(true);
         expect(missing.text).toContain("Rovenue");
+        expect(yield* Cards.listByProject(h.otherId)).toHaveLength(0);
+      }),
+    ));
+
+  test("AFT-614: the other board's Let agents manage cards off refuses it; nothing is made", () =>
+    harness((h) =>
+      Effect.gen(function* () {
+        h.manageOff.add(h.otherId);
+        const result = yield* create(h.tools("owner-chat"), { title: "Web billing", project: "Rovenue" });
+        expect(result.isError).toBe(true);
+        expect(result.text).toContain(otherProjectToolsOff("Rovenue"));
         expect(yield* Cards.listByProject(h.otherId)).toHaveLength(0);
       }),
     ));

@@ -55,13 +55,18 @@ describe("alreadyOnMainOutcome (pure)", () => {
   });
 
   test("AFT-605: the reviewer's approve on an empty diff closes a branch that adds nothing to main, own commits seen or not", () => {
-    expect(alreadyOnMainOutcome(facts({ ownCommits: 0 }), null, { kind: "none" }, true)).toEqual({
+    expect(alreadyOnMainOutcome(facts({ ownCommits: 0, commits: ["a33f38b4d"] }), null, { kind: "none" }, true)).toEqual({
       kind: "close",
-      line: "Already on main: closed as merged, no merge made",
+      line: "Already on main in a33f38b4d: closed as merged, no merge made",
     });
+    expect(alreadyOnMainOutcome(facts({ commits: [] }), null, { kind: "none" }, true).kind).toBe("close");
     // Still never with a net diff, or with git unreadable.
     expect(alreadyOnMainOutcome(facts({ ownCommits: 0, netEmpty: false }), null, { kind: "none" }, true).kind).toBe("no");
     expect(alreadyOnMainOutcome(null, null, { kind: "none" }, true).kind).toBe("no");
+  });
+
+  test("AFT-614: an approve on a branch with no commits of its own and no main commit named does not close it", () => {
+    expect(alreadyOnMainOutcome(facts({ ownCommits: 0, commits: [] }), null, { kind: "none" }, true).kind).toBe("no");
   });
 
   test("a bug's recorded test: closes only when it passes on main, else the owner is told", () => {
@@ -154,6 +159,37 @@ describe("readAlreadyOnMain / checkBugTestOnMain (git)", () => {
     expect(await read(p)).toMatchObject({ netEmpty: false });
     git(p.path, "commit", "-qam", "own change");
     expect(await read(p)).toMatchObject({ netEmpty: false, ownCommits: 1 });
+  });
+
+  gitTest("AFT-614: a branch with no commits of its own naming its base sha names no main work; a later main commit counts", async () => {
+    const p = project();
+    const base = git(p.path, "rev-parse", "HEAD");
+    const f = await read(p, [base.slice(0, 10)]);
+    expect(f).toMatchObject({ netEmpty: true, ownCommits: 0, commits: [] });
+    expect(alreadyOnMainOutcome(f, null, { kind: "none" }, true).kind).toBe("no");
+    write(p.root, "app.ts", "export const a = 9;\n");
+    git(p.root, "commit", "-qam", "landed elsewhere");
+    const landed = git(p.root, "rev-parse", "HEAD");
+    expect(await read(p, [base.slice(0, 10), landed.slice(0, 10)])).toMatchObject({ ownCommits: 0, commits: [landed.slice(0, 9)] });
+  });
+
+  gitTest("AFT-614: the review's update from main merges the landed commit in: naming it still closes, naming the base does not", async () => {
+    const p = project();
+    const base = git(p.path, "rev-parse", "HEAD");
+    write(p.root, "app.ts", "export const a = 9;\n");
+    git(p.root, "commit", "-qam", "another card: the work");
+    const landed = git(p.root, "rev-parse", "HEAD");
+    // As `updateCardFromMain` does before a review run: a two-parent merge even with nothing of its own.
+    git(p.path, "merge", "-q", "--no-ff", "--no-edit", "main");
+    const f = await read(p, [base.slice(0, 10), landed.slice(0, 10)]);
+    expect(f).toMatchObject({ netEmpty: true, ownCommits: 0, commits: [landed.slice(0, 9)] });
+    expect(alreadyOnMainOutcome(f, null, { kind: "none" }, true)).toEqual({
+      kind: "close",
+      line: `Already on main in ${landed.slice(0, 9)}: closed as merged, no merge made`,
+    });
+    const onlyBase = await read(p, [base.slice(0, 10)]);
+    expect(onlyBase).toMatchObject({ ownCommits: 0, commits: [] });
+    expect(alreadyOnMainOutcome(onlyBase, null, { kind: "none" }, true).kind).toBe("no");
   });
 
   gitTest("the regression test on main: missing, passing, failing, and only ever through the sandboxed runner", async () => {

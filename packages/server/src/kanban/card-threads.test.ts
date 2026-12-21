@@ -132,31 +132,37 @@ test("parent-for-card", () =>
       yield* thread("sub", { parent: "chat" });
       yield* thread("owned");
       yield* card("k-owned", "todo", "owned", null);
-      expect(yield* sync.parentForCard({ createdByThreadId: "chat", column: "in_progress" })).toEqual({
+      expect(yield* sync.parentForCard({ projectId: "p", createdByThreadId: "chat", column: "in_progress" })).toEqual({
         parentThreadId: "chat",
         hidden: false,
       });
       // Made by a sub-chat: hangs under that sub-chat's root.
-      expect(yield* sync.parentForCard({ createdByThreadId: "sub", column: "in_progress" })).toEqual({
+      expect(yield* sync.parentForCard({ projectId: "p", createdByThreadId: "sub", column: "in_progress" })).toEqual({
         parentThreadId: "chat",
         hidden: false,
       });
       // Made by a card's chat (cardish, a root): no parent, hidden.
-      expect(yield* sync.parentForCard({ createdByThreadId: "owned", column: "in_progress" })).toEqual({
+      expect(yield* sync.parentForCard({ projectId: "p", createdByThreadId: "owned", column: "in_progress" })).toEqual({
         parentThreadId: null,
         hidden: true,
       });
       // The owner's card, and a creator that no longer exists.
-      expect(yield* sync.parentForCard({ createdByThreadId: null, column: "todo" })).toEqual({
+      expect(yield* sync.parentForCard({ projectId: "p", createdByThreadId: null, column: "todo" })).toEqual({
         parentThreadId: null,
         hidden: true,
       });
-      expect(yield* sync.parentForCard({ createdByThreadId: "gone", column: "todo" })).toEqual({
+      expect(yield* sync.parentForCard({ projectId: "p", createdByThreadId: "gone", column: "todo" })).toEqual({
+        parentThreadId: null,
+        hidden: true,
+      });
+      // AFT-614: made by a chat on another board: placed as an owner's card (no cross-project parent).
+      yield* thread("elsewhere", { project: "q" });
+      expect(yield* sync.parentForCard({ projectId: "p", createdByThreadId: "elsewhere", column: "backlog" })).toEqual({
         parentThreadId: null,
         hidden: true,
       });
       // Done from the start: hidden under its parent.
-      expect(yield* sync.parentForCard({ createdByThreadId: "chat", column: "done" })).toEqual({
+      expect(yield* sync.parentForCard({ projectId: "p", createdByThreadId: "chat", column: "done" })).toEqual({
         parentThreadId: "chat",
         hidden: true,
       });

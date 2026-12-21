@@ -23,9 +23,12 @@ const ALL_PROJECTS = "*";
 const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
 
 export interface CardThreadSync {
-  /** Where a new card thread goes: under the root of its card's creating chat, hidden by the rules. */
+  /**
+   * Where a new card thread goes: under the root of its card's creating chat (on the same board),
+   * hidden by the rules.
+   */
   readonly parentForCard: (
-    card: Pick<CardRow, "createdByThreadId" | "column">,
+    card: Pick<CardRow, "createdByThreadId" | "column" | "projectId">,
   ) => Effect.Effect<{ readonly parentThreadId: string | null; readonly hidden: boolean }>;
   /** Applies the visibility rules to the project's card threads (`ALL_PROJECTS`: every project). */
   readonly sync: (projectId: string) => Effect.Effect<void>;
@@ -62,7 +65,10 @@ export const makeCardThreadSync = (deps: {
 
   const parentForCard: CardThreadSync["parentForCard"] = (card) =>
     Effect.gen(function* () {
-      const creator = card.createdByThreadId === null ? null : yield* Threads.creatorFacts(card.createdByThreadId);
+      const found = card.createdByThreadId === null ? null : yield* Threads.creatorFacts(card.createdByThreadId);
+      // AFT-614: a chat on another board made it (AFT-607): the sidebar tree never links threads
+      // across projects, so it is placed as an owner's card is (no parent, hidden).
+      const creator = found !== null && found.projectId === card.projectId ? found : null;
       const parentThreadId = parentFor(creator);
       return { parentThreadId, hidden: desiredHidden({ kind: "card", column: card.column, parentThreadId }) };
     }).pipe(withDb);

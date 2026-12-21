@@ -18,6 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { openThreadById } from "./helpers/audit";
+import { rawRpc } from "./helpers/observe";
 import { cardDetail, column, makeBoardRepo, readyBoard, rpcCard, rpcMove } from "./helpers/board";
 import { addProjectRpc, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { disposeP13, newP13Tracker, type P13Env, p13, setupP13, UI_MS } from "./helpers/phase13";
@@ -31,6 +32,9 @@ const ENV = { AFTERMATH_TEST_SCRIPTED_AGENT: resolve(here, "fixtures/agent/aft-6
 const BOARD_SERVER = "aftermath-board";
 /** `OTHER_PROJECT_OWNER_ONLY` (packages/server/src/kanban/agent-tools.ts). */
 const OWNER_ONLY = "Only the owner's own chat can open a card on another project's board.";
+/** AFT-614 `otherProjectToolsOff` (packages/server/src/kanban/agent-tools.ts). */
+const OTHER_BOARD_TOOLS_OFF = (name: string) =>
+  `The owner turned off Let agents manage cards on ${name}: no card can be made there. Nothing was changed.`;
 
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
@@ -110,6 +114,36 @@ test("aft-607-owner-chat-opens-a-card-in-another-projects-backlog", async () => 
   await openBoardOf(e.page, rovenueId);
   await expect(column(e.page, "backlog").locator('[data-testid="card-title"]').getByText("Rovenue web billing", { exact: true })).toBeVisible({ timeout: UI_MS });
   await screenshot(e.page, "aft-607-owner-chat-opens-a-card-in-another-projects-backlog", "rovenue-backlog");
+});
+
+// AFT-614 (review of AFT-607): the other board's own "Let agents manage cards" holds there too.
+// How it could fail: only the chat's board's setting is read, so a card still appears on Rovenue.
+test("aft-614-other-board-with-agent-cards-off-refuses-the-card", async () => {
+  test.setTimeout(TURN_MS * 6);
+  const e = await setupP13(tr, ENV);
+  const rovenueId = await addRovenue(e);
+  const off = await rawRpc(e.page, "SetBoardSettings", { projectId: rovenueId, agentsManageCards: false });
+  expect(off.ok).toBe(true);
+  const chat = await rpcValue<{ id: string }>(e.page, "CreateThread", {
+    projectId: e.projectId,
+    agent: "claude",
+    model: "default",
+    permissionMode: "auto",
+    title: "broworks planning",
+  });
+  await openThreadById(e.page, chat.id);
+  const turn = await sendRpc(e.page, chat.id, "crossboard please");
+  expect((await waitTurnEnd(e.dataDir, chat.id, turn, TURN_MS)).type).toBe("turn-completed");
+
+  // The call is refused naming that board's setting…
+  const [result] = createResults(e, chat.id);
+  expect(result?.isError).toBe(true);
+  expect(result?.output).toContain(OTHER_BOARD_TOOLS_OFF("rovenue"));
+  // …and Rovenue's board stays empty.
+  expect(cardsOf(e, rovenueId)).toEqual([]);
+  await openBoardOf(e.page, rovenueId);
+  await expect(column(e.page, "backlog").locator('[data-testid="card-title"]').getByText("Rovenue web billing", { exact: true })).toHaveCount(0);
+  await screenshot(e.page, "aft-614-other-board-with-agent-cards-off-refuses-the-card", "rovenue-empty");
 });
 
 test("aft-607-a-card-run-cannot-reach-another-projects-board", async () => {

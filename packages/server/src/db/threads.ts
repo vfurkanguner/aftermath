@@ -639,9 +639,11 @@ export const setHidden = (
  * What `parentFor` needs about a thread that creates another: its own parent, and whether it is a
  * card's chat (`isCardThread`'s test) or an orphaned card thread. Null when it does not exist.
  */
-export const creatorFacts = (threadId: string): Effect.Effect<CreatorFacts | null, never, SqlClient.SqlClient> =>
+export const creatorFacts = (
+  threadId: string,
+): Effect.Effect<(CreatorFacts & { readonly projectId: string }) | null, never, SqlClient.SqlClient> =>
   query(
-    `SELECT t.id AS id, t.parent_thread_id AS parentThreadId,
+    `SELECT t.id AS id, t.parent_thread_id AS parentThreadId, t.project_id AS projectId,
        (EXISTS (SELECT 1 FROM cards WHERE thread_id = t.id)
          OR EXISTS (SELECT 1 FROM card_runs WHERE thread_id = t.id)
          OR EXISTS (SELECT 1 FROM worktrees WHERE thread_id = t.id AND origin = 'card')) AS cardish
@@ -649,8 +651,10 @@ export const creatorFacts = (threadId: string): Effect.Effect<CreatorFacts | nul
     [threadId],
   ).pipe(
     Effect.map((rows) => {
-      const row = rows[0] as { readonly id: string; readonly parentThreadId: string | null; readonly cardish: number } | undefined;
-      return row === undefined ? null : { id: row.id, parentThreadId: row.parentThreadId, cardish: row.cardish !== 0 };
+      const row = rows[0] as
+        | { readonly id: string; readonly parentThreadId: string | null; readonly projectId: string; readonly cardish: number }
+        | undefined;
+      return row === undefined ? null : { id: row.id, parentThreadId: row.parentThreadId, projectId: row.projectId, cardish: row.cardish !== 0 };
     }),
     Effect.orDie,
   );

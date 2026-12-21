@@ -264,6 +264,23 @@ test("AFT-606: a card being worked on, or the failing card itself, never absorbs
   );
 });
 
+test("AFT-614: a product card whose title only shares the kind's words never tracks the harness problem", async () => {
+  await boot(
+    Effect.gen(function* () {
+      // In Backlog: the harness card it must not stand in for opens in To do.
+      yield* ownerCard("product-1", "Show an offline banner when the network failed", "backlog");
+      const report = (cardId: string, id: string) =>
+        Effect.gen(function* () {
+          return yield* problemReportWrite(yield* card(cardId), { id, kind: "network", message: "ENOTFOUND registry", nowMs: Date.now() });
+        });
+      yield* report("card-1", "r1");
+      yield* report("card-2", "r2");
+      expect(yield* harnessCards()).toHaveLength(1);
+      expect((yield* activity("product-1")).some((l) => l.startsWith("Harness evidence") || l.startsWith("Tracks the harness"))).toBe(false);
+    }),
+  );
+});
+
 test("AFT-606: repeated agent reports on a subject a waiting owner card tracks add to it; Done, busy or unrelated cards do not count", async () => {
   await boot(
     Effect.gen(function* () {

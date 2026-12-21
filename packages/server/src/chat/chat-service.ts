@@ -2262,6 +2262,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         }),
       idle: (threadId) => !turns.has(threadId) && !held.has(threadId) && !moveHeld.has(threadId) && hub.status(threadId) === "idle",
       isCardThread: (threadId) => Threads.isCardThread(threadId).pipe(withDb),
+      // AFT-614: the same setting as `reportJobEnd`: off, nothing starts a turn by itself.
+      wakes: () => settings.get().chat.reportJobs !== false,
       wake: (threadId, message) => sendMessage(threadId, message, [], "owner"),
       log,
     });

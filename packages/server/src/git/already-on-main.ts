@@ -118,6 +118,22 @@ export const baseHolds = (git: HarnessGit, head: string, base: string, branch?: 
     return (yield* mergesToNothing) ? ({ kind: "patch", holder: base } as const) : null;
   }).pipe(Effect.catch(() => Effect.succeed(null)));
 
+/** How many commits of the branch's first-parent line `forkPoint` looks at. */
+const FORK_LINE_MAX = 200;
+
+/**
+ * AFT-614: the commit the branch was cut from: the newest commit on its first-parent line that main
+ * holds (the updates from main are merge commits on that line, their main side a second parent).
+ * Its head when main already holds the head; null when none is found within `FORK_LINE_MAX`.
+ */
+const forkPoint = (git: HarnessGit, head: string, mainSha: string): Effect.Effect<string | null> =>
+  Effect.gen(function* () {
+    for (const commit of yield* revList(git, ["--first-parent", `--max-count=${FORK_LINE_MAX}`, head])) {
+      if ((yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", commit, mainSha])).ok) return commit;
+    }
+    return null;
+  }).pipe(Effect.orElseSucceed(() => null));
+
 /** Main's commit and tree, then the branch's net change against it. `named`: shas to look up on main. */
 export const readAlreadyOnMain = (input: {
   readonly root: string;
@@ -155,12 +171,19 @@ export const readAlreadyOnMain = (input: {
     const held = dirty ? null : yield* baseHolds(git, head, mainSha, branch);
     const netEmpty = !dirty && ((mergedTree !== null && mergedTree === mainTree) || held !== null);
     const commits: string[] = held === null || !netEmpty ? [] : [shortSha(held.holder)];
+    // AFT-614: a branch with no commits of its own: the commit it was cut from (`forkPoint`).
+    const fork = own.length === 0 ? yield* forkPoint(git, head, mainSha) : null;
     for (const word of input.named) {
       const full = yield* git
         .run(git.realRoot, ["rev-parse", "--verify", "-q", `${word}^{commit}`], ro)
         .pipe(Effect.map(sha), Effect.catch(() => Effect.succeed(null)));
       if (full === null || commits.includes(shortSha(full))) continue;
-      if ((yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", full, mainSha])).ok) commits.push(shortSha(full));
+      if (!(yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", full, mainSha])).ok) continue;
+      // AFT-614: a branch with no commits of its own was cut from `fork`: naming it, or a commit
+      // before it, proves no work landed on main. A main commit an update from main merged in
+      // later (a second parent) still counts: that is where another card's work arrives.
+      if (fork !== null && (yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", full, fork])).ok) continue;
+      commits.push(shortSha(full));
     }
     return {
       main,
