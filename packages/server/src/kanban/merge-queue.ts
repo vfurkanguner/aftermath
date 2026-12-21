@@ -398,8 +398,23 @@ const skippedCheck = (label: string, token: string, script: string): ResolvedChe
 
 /** Aftermath's own package folders (Vite+): `packages/*`, `apps/*`. */
 const PACKAGE_DIR = /^((?:packages|apps)\/[^/]+)\//;
-/** AFT-580: another project's workspace package folder: `<top>/<name>` (any top folder). */
-const WORKSPACE_DIR = /^((?!node_modules\/)[^/.][^/]*\/[^/.][^/]*)\//;
+
+/**
+ * AFT-582: walks up from a touched file path to the nearest directory below repo root that holds a
+ * `package.json` (skipping `node_modules` and dot-directories like `.github`), supporting 1-level
+ * (`web/`), 2-level (`packages/a/`), and 3+-level (`packages/scope/name/`) workspace layouts.
+ */
+const nearestPackageDir = (path: string, exists: (rel: string) => boolean): string | null => {
+  const parts = path.split("/");
+  if (parts.length < 2) return null;
+  if (parts[0] === "node_modules" || parts[0]!.startsWith(".") || parts[0] === "") return null;
+  for (let i = parts.length - 1; i >= 1; i -= 1) {
+    if (parts[i - 1] === "node_modules") continue;
+    const dir = parts.slice(0, i).join("/");
+    if (exists(`${dir}/package.json`)) return dir;
+  }
+  return null;
+};
 
 /**
  * AFT-580: how `affected-unit-tests` resolves for the project: its profile, and its packages'
@@ -463,11 +478,14 @@ export const resolveChecks = (
   workspaceDirs: ReadonlyArray<string> | null = null,
 ): ReadonlyArray<ResolvedCheck> => {
   const profile = unit?.profile ?? AFTERMATH_PROFILE;
-  const packageDir = profile.taskRunner === "vp" ? PACKAGE_DIR : WORKSPACE_DIR;
   const workspace = unit !== null && profile.workspaces && profile.taskRunner !== "vp";
-  const dirs = [...new Set(paths.flatMap((p) => packageDir.exec(p)?.[1] ?? []))]
-    .filter((dir) => exists(`${dir}/package.json`))
-    .sort();
+  const dirs = [
+    ...new Set(
+      profile.taskRunner === "vp"
+        ? paths.flatMap((p) => PACKAGE_DIR.exec(p)?.[1] ?? []).filter((dir) => exists(`${dir}/package.json`))
+        : paths.flatMap((p) => nearestPackageDir(p, exists) ?? []),
+    ),
+  ].sort();
   const packageTests = (of: ReadonlyArray<string>, note: string) =>
     of.map((dir): ResolvedCheck => {
       const label = `unit tests: ${dir}${note}`;

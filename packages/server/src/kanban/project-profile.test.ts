@@ -180,6 +180,22 @@ describe("AFT-580: affected unit tests follow the project profile", () => {
     for (const c of checks) expect(downloads(c.command), c.command).toBe(false);
   });
 
+  test("AFT-582: walks up to the nearest package.json for 1-level (web/) and 3-level (packages/scope/name/) layouts", async () => {
+    const root = repo({
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      "pnpm-workspace.yaml": "packages:\n  - 'web'\n  - 'packages/*/*'\n",
+      "package.json": { name: "x", private: true },
+      "web/package.json": { name: "@x/web", scripts: { test: "vitest" } },
+      "packages/scope/name/package.json": { name: "@scope/name", scripts: { test: "jest" } },
+    });
+    const checks = await unitChecksOf(root, ["web/src/components/App.tsx", "packages/scope/name/src/lib/util.ts"]);
+    expect(commandsOf(checks)).toEqual([
+      { dir: "", command: "pnpm -C packages/scope/name run test" },
+      { dir: "", command: "pnpm -C web run test --run" },
+    ]);
+    expect(checks.map((c) => c.label)).toEqual(["unit tests: packages/scope/name", "unit tests: web"]);
+  });
+
   test("an npm workspace: npm run test -w <dir>; a package without a test script is skipped with a note", async () => {
     const root = repo({
       "package-lock.json": { lockfileVersion: 3 },
