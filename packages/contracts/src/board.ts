@@ -197,6 +197,8 @@ export const BOARD_TOOL_NAMES = [
   // regression test that proves its fix.
   "board_set_type",
   "board_record_bug_test",
+  // AFT-609: a feature or bug card's agent records its acceptance tests before the code change.
+  "board_record_acceptance_tests",
   // 2026-12-13: a card's agent (or its reviewer) comments on the card.
   "board_comment",
   // AFT-565: a card's implement or fix run stops for the owner's decision.
@@ -349,6 +351,41 @@ export const BugProof = Schema.Struct({
   atBase: Schema.optional(BugProofAtBase),
 });
 export type BugProof = typeof BugProof.Type;
+
+/*
+ * AFT-609 acceptance tests first: a feature card (and a bug card's reproduction) starts by writing
+ * short tests that check the result the way a user would (e2e, property or differential where they
+ * fit), recorded on the card before the code change. The owner glances at them on the card; the
+ * reviewer checks the change against them. With the owner's gate on (`acceptanceGate`, meant for
+ * strict cards), the run stops once they are recorded and waits for the owner's OK.
+ */
+export const ACCEPTANCE_TOOL_NAME = "board_record_acceptance_tests";
+export const ACCEPTANCE_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${ACCEPTANCE_TOOL_NAME}`;
+/** At most this many tests per record; each field cut to `ACCEPTANCE_FIELD_MAX` characters. */
+export const ACCEPTANCE_TESTS_MAX = 12;
+export const ACCEPTANCE_FIELD_MAX = 500;
+export const ACCEPTANCE_KINDS = ["e2e", "property", "differential", "unit", "integration"] as const;
+export const AcceptanceKind = Schema.Literals(ACCEPTANCE_KINDS);
+export type AcceptanceKind = typeof AcceptanceKind.Type;
+/** One acceptance test (agent output: render as text only): where it is, its name, and what it checks in a user's words. */
+export const AcceptanceTest = Schema.Struct({
+  file: Schema.String,
+  name: Schema.String,
+  kind: AcceptanceKind,
+  checks: Schema.String,
+});
+export type AcceptanceTest = typeof AcceptanceTest.Type;
+/** A card's recorded acceptance tests; `approvedAt`: the owner's OK (null: not approved; a new record clears it). */
+export const AcceptanceTests = Schema.Struct({
+  tests: Schema.Array(AcceptanceTest),
+  recordedAt: Schema.String,
+  approvedAt: Schema.NullOr(Schema.String),
+});
+export type AcceptanceTests = typeof AcceptanceTests.Type;
+/** The drawer's copy of the owner's gate. */
+export const ACCEPTANCE_GATE_LABEL = "Wait for my OK on the acceptance tests";
+export const ACCEPTANCE_GATE_HINT =
+  "For strict cards: the agent records its acceptance tests first, then stops until you approve them; the code change comes after.";
 
 /** What a reported problem is about: the environment's parts, then the task itself. */
 export const PROBLEM_KINDS = ["browser", "mcp", "dependencies", "sandbox", "tool", "network", "environment", "task"] as const;
@@ -1647,6 +1684,10 @@ export const BoardCard = Schema.Struct({
   type: Schema.optionalKey(CardType),
   /** Card fields: a bug card's recorded regression test (`BugProof`). Absent: none recorded. */
   bugProof: Schema.optionalKey(BugProof),
+  /** AFT-609: a feature or bug card's recorded acceptance tests. Absent: none recorded. */
+  acceptance: Schema.optionalKey(AcceptanceTests),
+  /** AFT-609: the owner's gate: the card's agent stops after recording its acceptance tests until the owner approves them. Absent: off. */
+  acceptanceGate: Schema.optionalKey(Schema.Boolean),
   /**
    * Shared board (UI v2): where the card comes from. Absent: an Aftermath card (every card the
    * board makes itself); a Jira or Linear card is one a tracker brought in.
@@ -2788,6 +2829,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "uncommitted",
     /** AFT-604: a move into Review refused: the card's worktree has uncommitted changes. */
     "uncommitted-review",
+    /** AFT-609: `ApproveAcceptanceTests` on a card with no recorded acceptance tests. */
+    "acceptance",
     /** A move of an archived card (Backlog, `cancelled`) out of Backlog: Restore it first. */
     "archived",
     /** Goals: a goal's own move or run (its column is derived from its children); archive/restore only. */
@@ -3408,6 +3451,22 @@ export const BoardRpcs = RpcGroup.make(
     payload: { cardId: Schema.String, raised: Schema.NullOr(RiskLevel) },
     success: BoardCard,
     error: Schema.Union([CardNotFound, DbError]),
+  }),
+  /** AFT-609 (the owner's only): turns the card's acceptance-test gate on or off. */
+  Rpc.make("SetAcceptanceGate", {
+    payload: { cardId: Schema.String, on: Schema.Boolean },
+    success: BoardCard,
+    error: Schema.Union([CardNotFound, DbError]),
+  }),
+  /**
+   * AFT-609 (the owner's only): approves the card's recorded acceptance tests. A card waiting in In
+   * progress for that OK (`needs-decision`, no live run) resumes its agent; `start` is that run
+   * (null: nothing started). `CardInvalid("acceptance")`: no tests recorded.
+   */
+  Rpc.make("ApproveAcceptanceTests", {
+    payload: { cardId: Schema.String },
+    success: MoveResult,
+    error: Schema.Union([CardNotFound, CardInvalid, CardBusy, WorktreeError, DbError]),
   }),
   /**
    * Card keys (the owner's only, 2026-12-15): sets the project's key ("aft" → AFT; an uppercase

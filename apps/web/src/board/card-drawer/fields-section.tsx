@@ -1,4 +1,6 @@
 import {
+  ACCEPTANCE_GATE_HINT,
+  ACCEPTANCE_GATE_LABEL,
   type BoardCard,
   CARD_PRIORITIES,
   CARD_PRIORITY_LABELS,
@@ -10,11 +12,13 @@ import {
   priorityOf,
 } from "@aftermath/contracts";
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { setCardFields } from "@/data/board";
+import { Switch } from "@/components/ui/switch";
+import { approveAcceptanceTests, setAcceptanceGate, setCardFields } from "@/data/board";
 import { DETAIL_TRIGGER, DETAIL_TRIGGER_BOX, DetailRow } from "./detail-row";
-import { FIELDS_COPY, PRIORITY_ICON, priorityTitle, TYPE_ICON } from "./fields-view";
+import { acceptanceState, FIELDS_COPY, PRIORITY_ICON, priorityTitle, TYPE_ICON } from "./fields-view";
 
 /*
  * Card fields (2026-12-12): the card's priority and type, set by the owner here (and from the
@@ -113,6 +117,78 @@ export function TypeRow({ card }: { card: BoardCard }) {
         </Select>
         </span>
         {type === null ? <span className="text-ui-sm text-text-muted">{FIELDS_COPY.typeUnsetHint}</span> : null}
+      </div>
+    </DetailRow>
+  );
+}
+
+/**
+ * AFT-609: a feature or bug card's acceptance tests (agent output, shown as text only), at a glance:
+ * each test's name and what it checks; the owner's gate (wait for the OK before the code change)
+ * and the OK itself.
+ */
+export function AcceptanceRow({ card }: { card: BoardCard }) {
+  const [busy, setBusy] = useState(false);
+  if (card.type !== "feature" && card.type !== "bug") return null;
+  const acceptance = card.acceptance;
+  const gate = card.acceptanceGate === true;
+  const state = acceptanceState(card);
+  const run = (action: () => Promise<boolean>) => {
+    if (busy) return;
+    setBusy(true);
+    void action().finally(() => setBusy(false));
+  };
+  return (
+    <DetailRow label={FIELDS_COPY.acceptance} data-testid="drawer-meta-acceptance">
+      <div className="flex w-full min-w-0 flex-col gap-1.5 text-ui-sm">
+        {acceptance === undefined ? (
+          <span data-testid="drawer-acceptance-none" className="text-text-muted">
+            {FIELDS_COPY.acceptanceNone}
+          </span>
+        ) : (
+          <>
+            <span data-testid="drawer-acceptance-state" data-approved={acceptance.approvedAt !== null} className="inline-flex items-center gap-2">
+              <Icon
+                name={acceptance.approvedAt !== null ? "check" : "warning"}
+                size="sm"
+                className={acceptance.approvedAt !== null ? "shrink-0 text-status-success" : "shrink-0 text-text-muted"}
+                aria-hidden="true"
+              />
+              {state}
+            </span>
+            <ol data-testid="drawer-acceptance-tests" className="flex list-decimal flex-col gap-1 pl-4">
+              {acceptance.tests.map((t, i) => (
+                <li key={i} data-testid="drawer-acceptance-test" className="min-w-0">
+                  <span className="break-words text-text">{t.name}</span>
+                  <span className="block break-words text-text-muted">{t.checks}</span>
+                  <span className="block break-words font-mono text-ui-xs text-text-muted">{`${t.kind} · ${t.file}`}</span>
+                </li>
+              ))}
+            </ol>
+            {acceptance.approvedAt === null ? (
+              <Button
+                data-testid="drawer-acceptance-approve"
+                size="sm"
+                variant="outline"
+                className="w-fit"
+                disabled={busy}
+                onClick={() => run(() => approveAcceptanceTests(card.id))}
+              >
+                {FIELDS_COPY.acceptanceApprove}
+              </Button>
+            ) : null}
+          </>
+        )}
+        <label className="inline-flex items-center gap-2 text-text-muted" title={ACCEPTANCE_GATE_HINT}>
+          <Switch
+            data-testid="drawer-acceptance-gate"
+            checked={gate}
+            disabled={busy}
+            aria-label={ACCEPTANCE_GATE_LABEL}
+            onCheckedChange={(on) => run(() => setAcceptanceGate(card.id, on))}
+          />
+          {FIELDS_COPY.acceptanceGate}
+        </label>
       </div>
     </DetailRow>
   );

@@ -122,6 +122,12 @@ export const CardRow = Schema.Struct({
   cardType: Schema.NullOr(CardType),
   bugProof: Schema.NullOr(Schema.String),
   /**
+   * AFT-609 (0089): the card's recorded acceptance tests (JSON `AcceptanceTests`; null or absent:
+   * none) and the owner's gate on them (1: the agent stops for the owner's OK; 0 or absent: off).
+   */
+  acceptance: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  acceptanceGate: Schema.optionalKey(Schema.Number),
+  /**
    * Ticket import (0071): where the card came from (null: Aftermath), the ticket's key and its
    * link. One card per (project, source, key).
    */
@@ -175,6 +181,7 @@ const COLUMNS = `id, project_id AS projectId,
   parent_id AS parentId, column_def_id AS columnDefId, risk, risk_raised AS riskRaised,
   COALESCE(priority, CASE WHEN kind IN ('follow-up', 'follow-up-batch') THEN 'low' ELSE 'medium' END) AS priority,
   card_type AS cardType, bug_proof AS bugProof,
+  acceptance, COALESCE(acceptance_gate, 0) AS acceptanceGate,
   source, source_key AS sourceKey, source_url AS sourceUrl,
   created_by_account_id AS createdByAccountId, created_by_account_name AS createdByAccountName, created_at AS createdAt, updated_at AS updatedAt`;
 
@@ -662,6 +669,14 @@ export const setTicket = (
 /** Card fields: a bug card's regression test (JSON `BugProof`; null clears it). */
 export const setBugProof = (id: string, json: string | null) =>
   write((sql, now) => sql`UPDATE cards SET bug_proof = ${json}, updated_at = ${now} WHERE id = ${id}`);
+
+/** AFT-609: the card's acceptance tests (JSON `AcceptanceTests`; null clears them). */
+export const setAcceptance = (id: string, json: string | null) =>
+  write((sql, now) => sql`UPDATE cards SET acceptance = ${json}, updated_at = ${now} WHERE id = ${id}`);
+
+/** AFT-609: the owner's gate on the card's acceptance tests. */
+export const setAcceptanceGate = (id: string, on: boolean) =>
+  write((sql, now) => sql`UPDATE cards SET acceptance_gate = ${on ? 1 : 0}, updated_at = ${now} WHERE id = ${id}`);
 
 /**
  * Card fields (aging): when each of `ids` last entered To do (epoch ms), from its transitions

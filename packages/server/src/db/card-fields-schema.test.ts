@@ -94,6 +94,27 @@ test("existing cards get Medium (a follow-up card Low) and no type; new cards st
   expect([...out.since.keys()].sort()).toEqual(["h", "plain"]);
 });
 
+test("AFT-609: existing cards have no acceptance tests and the gate off; both store and clear", async () => {
+  const dataDir = freshDir();
+  const out = await boot(
+    dataDir,
+    Effect.gen(function* () {
+      const project = yield* Projects.insertOrGet({ name: "p", path: join(dataDir, "proj") });
+      const fresh = yield* Cards.insert(base(project.id, "f"));
+      yield* Cards.setAcceptance("f", '{"tests":[]}');
+      yield* Cards.setAcceptanceGate("f", true);
+      const set = Option.getOrThrow(yield* Cards.get("f"));
+      yield* Cards.setAcceptance("f", null);
+      yield* Cards.setAcceptanceGate("f", false);
+      const cleared = Option.getOrThrow(yield* Cards.get("f"));
+      return { fresh, set, cleared };
+    }),
+  );
+  expect([out.fresh.acceptance, out.fresh.acceptanceGate]).toEqual([null, 0]);
+  expect([out.set.acceptance, out.set.acceptanceGate]).toEqual(['{"tests":[]}', 1]);
+  expect([out.cleared.acceptance, out.cleared.acceptanceGate]).toEqual([null, 0]);
+});
+
 test("doneSince: when each card last moved into Done (the Done column sorts by it)", async () => {
   const out = await boot(
     freshDir(),

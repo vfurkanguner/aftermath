@@ -879,6 +879,7 @@ const MOVE_GATE_COPY: Readonly<Record<string, string>> = {
   "diff-gates": "The card's changes could not be checked for rule files and secrets.",
   uncommitted: "Commit your work before Done: the card's uncommitted changes could not be committed.",
   "uncommitted-review": "Commit your work before Review: the card's worktree has uncommitted changes.",
+  acceptance: "The card has no acceptance tests to approve yet.",
   archived: "The card is archived: restore it to Backlog first.",
   goal: "A goal's column follows its cards: move its cards instead.",
 };
@@ -1119,6 +1120,34 @@ export const resumeCard = async (cardId: string): Promise<boolean> => {
   if (entry !== undefined) {
     upsertCard(entry, r.value.card);
     announceStart(entry, before, r.value);
+  }
+  return true;
+};
+
+/** AFT-609: the owner's gate on the card's acceptance tests (the agent waits for the owner's OK). */
+export const setAcceptanceGate = async (cardId: string, on: boolean): Promise<boolean> => {
+  const r = await call((c) => c.SetAcceptanceGate({ cardId, on }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return false;
+  }
+  const entry = entryOfCard(cardId);
+  if (entry !== undefined) upsertCard(entry, r.value);
+  return true;
+};
+
+/** AFT-609: the owner's OK on the card's acceptance tests; a card waiting for it resumes its agent. */
+export const approveAcceptanceTests = async (cardId: string): Promise<boolean> => {
+  const entry = entryOfCard(cardId);
+  const before = entry?.cards.get(cardId);
+  const r = await call((c) => c.ApproveAcceptanceTests({ cardId }));
+  if (!r.ok) {
+    pushNoticeToast(actionErrorCopy(r.error));
+    return false;
+  }
+  if (entry !== undefined) {
+    upsertCard(entry, r.value.card);
+    if (r.value.start !== null) announceStart(entry, before, r.value);
   }
   return true;
 };
