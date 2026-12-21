@@ -16,7 +16,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LINUX, MAC } from "../../e2e/helpers/platforms.mjs";
+import { LINUX, MAC, platformSkipReason } from "../../e2e/helpers/platforms.mjs";
 import { OUTSIDE_CHECKS, outsideChecksFor } from "./outside-checks.mjs";
 import { packagingTriggers } from "./packaging.mjs";
 import { isRelevantPath, isUiComponentPath, selectSpecs } from "./select.mjs";
@@ -27,9 +27,18 @@ import { isRelevantPath, isUiComponentPath, selectSpecs } from "./select.mjs";
  */
 export function runnerOsFor({ changed, specs, iosSpecs = [], helpers = [], sources = [], outside = OUTSIDE_CHECKS }) {
   const paths = changed.map((c) => c.path);
-  const selection = selectSpecs({ changed, specs, iosSpecs, helpers, sources, captureBrowserInstalled: true, os: LINUX });
+  const input = { changed, specs, iosSpecs, helpers, sources, captureBrowserInstalled: true };
+  const selection = selectSpecs({ ...input, os: LINUX });
   const why = [];
   for (const s of selection.skipped) if (s.wrongOs === true) why.push(`${s.name}: ${s.reason}`);
+  // Review: what a Mac would run for the same change. Linux may swap in other specs (the smoke set:
+  // phase-1 launches the app, so Linux smokes with a git check), never reported as a wrong-OS skip;
+  // any spec the Mac run holds that Linux cannot run makes it the Mac's.
+  const mac = selectSpecs({ ...input, os: MAC });
+  for (const r of mac.run) {
+    const reason = platformSkipReason(r.name, LINUX);
+    if (reason !== null && !why.some((w) => w.startsWith(`${r.name}:`))) why.push(`${r.name}${mac.smoke ? " (the smoke set: nothing else maps)" : ""}: ${reason}`);
+  }
   for (const { check } of outsideChecksFor(paths, outside)) if (!check.os.includes(LINUX)) why.push(`${check.title}: needs macOS`);
   const packaging = packagingTriggers(paths);
   if (packaging.length > 0) why.push(`the packaging externals check (Mac packaging; ${packaging.join(", ")})`);

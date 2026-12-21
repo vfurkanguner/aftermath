@@ -32,8 +32,24 @@ test("a change calling for an Xcode check or the packaging check needs a Mac; th
   const ios = runnerOsFor({ changed: [{ path: "apps/ios/Aftermath/App.swift", source: null, patch: null }], specs: SPECS });
   assert.deepEqual(ios.os, ["darwin"]);
   assert.ok(ios.why.some((w) => /xcodebuild\): needs macOS/.test(w)));
-  const smoke = runnerOsFor({ changed: [{ path: "infra/cloud-host/smoke.sh", source: null, patch: null }], specs: SPECS });
+  const smoke = runnerOsFor({
+    changed: [
+      { path: "infra/cloud-host/smoke.sh", source: null, patch: null },
+      { path: "e2e/own-server-cli.spec.ts", source: SPECS[2].source, patch: null },
+    ],
+    specs: SPECS,
+  });
   assert.deepEqual(smoke.os, ["darwin", "linux"]);
+});
+
+test("a change that maps to no spec needs a Mac: the Mac run smokes with the app (review)", () => {
+  // Electron main-process code, the seatbelt: nothing maps, so a Mac runs phase-1 (the app);
+  // Linux would only run its git-ignore smoke and prove nothing about them.
+  for (const path of ["apps/desktop/src/main.ts", "apps/desktop/src/zz-power.ts", "packages/server/src/sandbox/zz-seatbelt.ts"]) {
+    const r = runnerOsFor({ changed: [{ path, source: "export const zzNewThing = 1;\n", patch: null }], specs: SPECS });
+    assert.deepEqual(r.os, ["darwin"], path);
+    assert.match(r.why.join("\n"), /phase-1\.spec\.ts \(the smoke set: nothing else maps\): needs macOS: launches the Electron app/, path);
+  }
 });
 
 test("the CLI reads a card's tree against its base, and is the Mac's when it cannot tell", () => {
