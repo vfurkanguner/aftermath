@@ -18,6 +18,7 @@ import {
   type SubagentSignal,
   type TurnContext,
   type TurnInput,
+  turnDenyRules,
 } from "@aftermath/contracts";
 import type {
   CanUseTool,
@@ -108,6 +109,7 @@ import { turnToolNamesOf, turnToolsShape, withTurnTools } from "./board-tools-op
 export { turnToolNamesOf, withTurnTools } from "./board-tools-option.js";
 export { buildMcpOption, type SharedMcpServers, withProjectMcp, withTurnMcp } from "./mcp-option.js";
 export {
+  envFileDenyRead,
   SANDBOX_NETWORK,
   SANDBOX_UNAVAILABLE_MESSAGE,
   insideWriteRoot,
@@ -1451,8 +1453,10 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         ...(ctx.systemPromptAppend === undefined ? {} : { append: ctx.systemPromptAppend }),
       },
       tools: { type: "preset", preset: "claude_code" },
-      // A review run's write tools are removed from the model's context.
-      ...(ctx.disallowedTools?.length ? { disallowedTools: [...ctx.disallowedTools] } : {}),
+      // AFT-611: what cannot be undone is denied on every turn (deny rules hold past the account's
+      // allow rules and auto mode), with the project's own rules; a review run's write tools too
+      // (a bare tool name is removed from the model's context).
+      disallowedTools: [...new Set([...turnDenyRules(), ...(ctx.disallowedTools ?? [])])],
       // Scheduled tasks: an unattended scheduled chat's turn cap.
       ...(ctx.maxTurns === undefined ? {} : { maxTurns: ctx.maxTurns }),
       // Plan mode: the CLI keeps the agent to reading and planning until `ExitPlanMode` is approved.
@@ -1486,7 +1490,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       abortController: abort,
       env,
       // Always explicit: `{ enabled: false }` when unsandboxed, so settings.json cannot decide.
-      sandbox: sandboxOption(ctx.sandbox),
+      sandbox: sandboxOption(ctx.sandbox, ctx.cwd),
       // Packaged: the unpacked binary, never the asar's copy. Dev: the file the SDK would find.
       ...(executable === undefined ? {} : { pathToClaudeCodeExecutable: executable }),
       // Every child is recorded (pid, start time) so a server that dies hard leaves it sweepable.

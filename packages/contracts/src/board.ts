@@ -1164,6 +1164,12 @@ export const BOARD_PLUGINS_INPUT_MAX = 256;
 /** The longest `SetAgentEnvAllow` value, in UTF-16 units. */
 export const AGENT_ENV_ALLOW_INPUT_MAX = 4_096;
 
+/** AFT-611: a project's own deny rules (`agentDeny.<projectId>`), parsed; `builtIn`: the fixed ones. */
+export const AgentDenyRules = Schema.Struct({ rules: Schema.Array(Schema.String), builtIn: Schema.Array(Schema.String) });
+export type AgentDenyRules = typeof AgentDenyRules.Type;
+/** The longest `SetAgentDenyRules` value, in UTF-16 units. */
+export const AGENT_DENY_INPUT_MAX = 16_384;
+
 export const CARD_TITLE_MAX = TITLE_MAX;
 export const CARD_DESCRIPTION_MAX_BYTES = 65_536;
 export const CARD_IMAGES_MAX = MAX_ATTACHMENTS_PER_MESSAGE;
@@ -2638,6 +2644,7 @@ export const BOARD_DUPLICATE_KEY_PREFIXES: ReadonlyArray<string> = [
   "project.profile",
   "goals.autoApprove",
   "agentEnvAllow",
+  "agentDeny",
   "boardPlugins",
 ];
 
@@ -2815,6 +2822,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "preset",
     /** `SetAgentEnvAllow`: a name that is not an env name, or more than `AGENT_ENV_ALLOW_MAX`. */
     "agent-env-allow",
+    /** `SetAgentDenyRules`: a line that is not `Tool` or `Tool(specifier)`, or more than `AGENT_DENY_MAX`. */
+    "agent-deny",
     /** `SetBoardRunPlugins`: a key that is not `name@marketplace`, or more than `BOARD_PLUGINS_MAX`. */
     "board-plugins",
     /** `SetMergeSettings`: more than `MERGE_CHECKS_MAX` checks, or one too long. */
@@ -3958,6 +3967,25 @@ export const BoardRpcs = RpcGroup.make(
   Rpc.make("SetAgentEnvAllow", {
     payload: { projectId: Schema.String, value: Schema.String.check(Schema.isMaxLength(AGENT_ENV_ALLOW_INPUT_MAX)) },
     success: AgentEnvAllow,
+    error: Schema.Union([NotFound, CardInvalid, DbError]),
+  }),
+  /**
+   * AFT-611: the project's own deny rules, added on every agent turn to the built-in ones
+   * (`HARNESS_DENY_RULES`, returned as `builtIn`). The owner's only.
+   */
+  Rpc.make("GetAgentDenyRules", {
+    payload: { projectId: Schema.String },
+    success: AgentDenyRules,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * Replaces the project's rules with those in `value` (one per line; duplicates once); empty
+   * deletes the row. A line that is not a rule, or more than `AGENT_DENY_MAX`, fails
+   * `CardInvalid("agent-deny")` and writes nothing. Read afresh at each turn's start.
+   */
+  Rpc.make("SetAgentDenyRules", {
+    payload: { projectId: Schema.String, value: Schema.String.check(Schema.isMaxLength(AGENT_DENY_INPUT_MAX)) },
+    success: AgentDenyRules,
     error: Schema.Union([NotFound, CardInvalid, DbError]),
   }),
   /**
