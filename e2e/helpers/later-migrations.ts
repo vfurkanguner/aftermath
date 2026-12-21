@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0089_card_acceptance: `cards.acceptance`, `cards.acceptance_gate`;
  * - 0088_project_archive_icon: `projects.archived_at`, `projects.icon`;
  * - 0087_skill_uses: the trigger `messages_skill_use_ai`, then `skill_uses` (its index goes with
  *   it; its re-run back-fills only into a table it creates);
@@ -120,8 +121,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0088_project_archive_icon`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 88;
+/** The newest migration this helper undoes (`0089_card_acceptance`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 89;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -153,6 +154,8 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
       dropped.push(`${table}.${column}`);
     }
   };
+  // 0089: two columns of `cards` (acceptance tests and the owner's gate on them).
+  dropColumns([["cards", "acceptance"], ["cards", "acceptance_gate"]]);
   // 0088: two columns of `projects` (board archive and icon).
   dropColumns([["projects", "archived_at"], ["projects", "icon"]]);
   // 0087: the trigger on `messages`, then its table (its index goes with it).

@@ -1,0 +1,13 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_record_acceptance_tests",
+      "input": {
+        "tests": "[{\"file\":\"e2e/export.spec.ts\",\"name\":\"ACC-609 exports the new CSV columns\",\"kind\":\"e2e\",\"checks\":\"the downloaded file starts with the new header\"},{\"file\":\"e2e/export.spec.ts\",\"name\":\"ACC-609 old exports still open\",\"kind\":\"differential\",\"checks\":\"a file exported before the change reads the same\"}]"
+      }
+    },
+    { "type": "text", "text": "ACC-609: recorded the acceptance tests first." }
+  ]
+}

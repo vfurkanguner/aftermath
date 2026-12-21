@@ -21,6 +21,8 @@ export const turnPromptAndInput = (p: {
   readonly providers: ReadonlyArray<TurnPromptProvider>;
   readonly jobs: Pick<BackgroundJobs, "turnNote">;
   readonly log: (line: string) => Effect.Effect<void>;
+  /** AFT-611: the turn's deny rules (`turnDenyRules`: built-in, then the project's), first. */
+  readonly denyRules?: ReadonlyArray<string>;
 }) =>
   Effect.gen(function* () {
     const appends: string[] = [];
@@ -28,6 +30,7 @@ export const turnPromptAndInput = (p: {
     let timeLimitMs: number | undefined;
     // AFT-571: long work goes to board_run_job (the same text every turn: the key stays).
     appends.push(RUN_JOB_GUIDANCE);
+    disallowed.push(...(p.denyRules ?? []));
     for (const provider of p.providers) {
       const got = yield* Effect.suspend(() => provider(p.turn)).pipe(
         Effect.catchCause(() => p.log(`turn ${p.turn.turnId} turn prompt provider failed`).pipe(Effect.as({} as TurnPromptOptions))),

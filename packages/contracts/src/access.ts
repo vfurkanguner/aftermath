@@ -332,6 +332,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ShareMcpServer: HOST_ONLY,
   // Skills and Plugins (UI v2): the owner's ~/.claude and its settings.json; the owner's own window only.
   ListSkills: HOST_ONLY,
+  // AFT-587: a chat's "/" menu (the iPhone composer reads it too).
+  ListComposerCommands: project("thread"),
   SetSkillEnabled: HOST_ONLY,
   CreateSkill: HOST_ONLY,
   ListPlugins: HOST_ONLY,
@@ -381,6 +383,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // 2026-12-07: archiving and restoring a card is the owner's.
   SetCardArchived: OWNER_REMOTE,
   SetCardRisk: OWNER_REMOTE,
+  // AFT-609: the acceptance-test gate and its OK are the owner's.
+  SetAcceptanceGate: OWNER_REMOTE,
+  ApproveAcceptanceTests: OWNER_REMOTE,
   // Comments on cards: anyone the card's project is shared with comments, under their own name.
   AddCardComment: project("card"),
   // Card fields: priority (Urgent included) and type are the owner's to set.
@@ -444,6 +449,8 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // C0 trust §2: which host env reaches sandboxed agents is the owner's alone.
   GetAgentEnvAllow: OWNER_REMOTE,
   SetAgentEnvAllow: OWNER_REMOTE,
+  GetAgentDenyRules: OWNER_REMOTE,
+  SetAgentDenyRules: OWNER_REMOTE,
   // AFT-612: which of the owner's plugins board runs load is the owner's alone.
   GetBoardRunSetup: OWNER_REMOTE,
   SetBoardRunPlugins: OWNER_REMOTE,
