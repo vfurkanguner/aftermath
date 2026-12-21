@@ -1058,6 +1058,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           if (config.registry !== undefined) yield* config.registry.revokeDevice(deviceId);
           control?.closeDevice(deviceId, REMOTE_CLOSE.revoked);
           yield* dropPresence([deviceId]);
+          yield* publish;
           yield* tick;
         });
 
@@ -1069,6 +1070,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           if (config.registry !== undefined) yield* config.registry.revokeAccount(accountId);
           for (const deviceId of devices) control?.closeDevice(deviceId, REMOTE_CLOSE.revoked);
           yield* dropPresence(devices);
+          yield* publish;
           yield* tick;
         });
 

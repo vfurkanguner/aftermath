@@ -48,16 +48,38 @@ export const RELAY_REFUSED_BACKOFF_MS = [30 * 1000, 60 * 1000, 2 * 60 * 1000] as
 /** The `remoteAddress` a relayed device's socket carries (the host's presence shows it as Relayed). */
 export const RELAY_REMOTE_ADDRESS = "relay";
 
+/** AFT-554: pause Duplex writes once the WebSocket send queue exceeds this bound. */
+export const RELAY_HIGH_WATER_BYTES = 256 * 1024;
+
 /** The WebSocket as a byte stream: binary messages in; writes coalesced into binary messages out. */
 export const relayDuplex = (ws: WebSocket, coalesce: { delayMs?: number } = {}): Duplex => {
   const coalescer = makeCoalescer((batch) => {
     if (ws.readyState === ws.OPEN) ws.send(batch);
   }, coalesce);
+  let resumeWrite: (() => void) | undefined;
+  let drainTimer: ReturnType<typeof setInterval> | undefined;
+  const releaseWrite = () => {
+    if (drainTimer !== undefined) {
+      clearInterval(drainTimer);
+      drainTimer = undefined;
+    }
+    const cb = resumeWrite;
+    resumeWrite = undefined;
+    cb?.();
+  };
   const duplex = new Duplex({
     read() {},
     write(chunk: Buffer, _enc, done) {
       coalescer.push(chunk);
-      done();
+      if (ws.readyState !== ws.OPEN || ws.bufferedAmount < RELAY_HIGH_WATER_BYTES) {
+        done();
+        return;
+      }
+      resumeWrite = done;
+      drainTimer = setInterval(() => {
+        if (ws.readyState !== ws.OPEN || ws.bufferedAmount < RELAY_HIGH_WATER_BYTES) releaseWrite();
+      }, 10);
+      drainTimer.unref();
     },
     final(done) {
       coalescer.flush();
@@ -67,6 +89,7 @@ export const relayDuplex = (ws: WebSocket, coalesce: { delayMs?: number } = {}):
     destroy(error, done) {
       coalescer.flush();
       coalescer.stop();
+      releaseWrite();
       if (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING) ws.close(1000);
       done(error);
     },
@@ -77,10 +100,14 @@ export const relayDuplex = (ws: WebSocket, coalesce: { delayMs?: number } = {}):
   });
   ws.once("close", () => {
     coalescer.stop();
+    releaseWrite();
     duplex.push(null);
     duplex.destroy();
   });
-  ws.on("error", () => duplex.destroy());
+  ws.on("error", () => {
+    releaseWrite();
+    duplex.destroy();
+  });
   return duplex;
 };
 

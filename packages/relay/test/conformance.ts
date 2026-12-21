@@ -285,5 +285,20 @@ export const relayConformance = (name: string, start: () => Promise<RelayUnderTe
         await relay.close();
       }
     });
+
+    it("when the Mac's control socket drops, a waiting device is closed with hostOffline", async () => {
+      const relay = await start();
+      try {
+        const control = room(relay, { ticket: await relay.ticket(HOST, "host", "acct-ada") });
+        expect(await control.opened).toBe(true);
+        const client = room(relay, { ticket: await relay.ticket(HOST, "client", "acct-ada") });
+        expect(await client.opened).toBe(true);
+        await control.waitText((t) => t.includes('"open"'));
+        control.ws.close(1000);
+        expect(await client.ended).toBe(RELAY_CLOSE.hostOffline);
+      } finally {
+        await relay.close();
+      }
+    });
   });
 };

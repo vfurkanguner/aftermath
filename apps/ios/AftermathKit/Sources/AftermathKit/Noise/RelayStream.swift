@@ -93,6 +93,15 @@ public final class RelayCoalescer: @unchecked Sendable {
 
     public func flush() { queue.sync { flushLocked() } }
 
+    /// AFT-554: atomically flushes pending bytes and stops accepting further pushes.
+    public func flushAndStop() {
+        queue.sync {
+            flushLocked()
+            stopped = true
+            pending = Data()
+        }
+    }
+
     public func stop() {
         queue.sync {
             stopped = true
@@ -200,7 +209,9 @@ final class RelayInbox: @unchecked Sendable {
 public final class RelayByteStream: ByteStream, @unchecked Sendable {
     private let inbox: RelayInbox
     private let cancel: @Sendable () -> Void
-    private var coalescer: RelayCoalescer?
+    private let coalescer: RelayCoalescer
+    private let closeLock = NSLock()
+    private var closed = false
 
     init(inbox: RelayInbox, sendData: @escaping @Sendable (Data) -> Void, cancel: @escaping @Sendable () -> Void) {
         self.inbox = inbox
@@ -209,7 +220,36 @@ public final class RelayByteStream: ByteStream, @unchecked Sendable {
     }
 
     convenience init(task: URLSessionWebSocketTask, inbox: RelayInbox) {
-        self.init(inbox: inbox, sendData: { task.send(.data($0)) { _ in } }, cancel: { task.cancel(with: .normalClosure, reason: nil) })
+        // AFT-554: wait for in-flight flushed sends to finish (bounded) before cancelling the task
+        // so final Noise frames are not dropped on close.
+        final class CancelOnce: @unchecked Sendable {
+            private let lock = NSLock()
+            private var done = false
+            func run(_ body: () -> Void) {
+                lock.lock()
+                guard !done else { return lock.unlock() }
+                done = true
+                lock.unlock()
+                body()
+            }
+        }
+        let inflight = DispatchGroup()
+        let once = CancelOnce()
+        let cancelTask: @Sendable () -> Void = {
+            once.run { task.cancel(with: .normalClosure, reason: nil) }
+        }
+        self.init(
+            inbox: inbox,
+            sendData: { batch in
+                inflight.enter()
+                task.send(.data(batch)) { _ in inflight.leave() }
+            },
+            cancel: {
+                let q = DispatchQueue.global(qos: .utility)
+                inflight.notify(queue: q) { cancelTask() }
+                q.asyncAfter(deadline: .now() + 1.0) { cancelTask() }
+            }
+        )
     }
 
     /// Opens the room with a fresh ticket and waits for `ready` (at most `timeout`). With `paths`
@@ -302,7 +342,7 @@ public final class RelayByteStream: ByteStream, @unchecked Sendable {
         return stream
     }
 
-    public func send(_ data: Data) { coalescer?.push(data) }
+    public func send(_ data: Data) { coalescer.push(data) }
 
     public func receive() async throws -> Data {
         while true {
@@ -316,9 +356,11 @@ public final class RelayByteStream: ByteStream, @unchecked Sendable {
     }
 
     public func close() {
-        coalescer?.flush()
-        coalescer?.stop()
-        coalescer = nil
+        closeLock.lock()
+        guard !closed else { return closeLock.unlock() }
+        closed = true
+        closeLock.unlock()
+        coalescer.flushAndStop()
         cancel()
     }
 }

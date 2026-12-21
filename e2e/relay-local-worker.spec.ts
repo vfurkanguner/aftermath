@@ -12,7 +12,7 @@
 //   state kept in memory instead of the sockets' attachments);
 // - bytes are altered, reordered or lost through the relay, or the relay sees plaintext;
 // - coalescing merges frames so the Noise stream breaks.
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -160,26 +160,44 @@ test("relay-unit-suites-conformance-admission-coalescing-link", async () => {
   test.setTimeout(360_000);
   // The server's suites run from packages/server: its vite config resolves the app's virtual
   // modules (a root run cannot load remote-service's imports).
-  const vitest = (cwd: string, files: string[]) => {
-    const run = spawnSync(join(ROOT, "node_modules", ".bin", "vp"), ["test", "run", ...files, "--reporter=verbose"], {
+  // AFT-554: use detached async spawn so a hanging vitest/workerd descendant is killed via its
+  // process group instead of blocking the Playwright worker forever on inherited stdio pipes.
+  const vitest = async (cwd: string, files: string[]) => {
+    const child = spawn(join(ROOT, "node_modules", ".bin", "vp"), ["test", "run", ...files, "--reporter=verbose"], {
       cwd,
-      encoding: "utf8",
-      timeout: 110_000,
-      // A hung run is killed, not waited on: it fails this test instead of stalling the suite.
-      killSignal: "SIGKILL",
+      detached: true,
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, CI: "1", NO_COLOR: "1", FORCE_COLOR: "0" },
     });
+    const chunks: Buffer[] = [];
+    child.stdout?.on("data", (d: Buffer) => chunks.push(d));
+    child.stderr?.on("data", (d: Buffer) => chunks.push(d));
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch {
+          child.kill("SIGKILL");
+        }
+      }
+    }, 110_000);
+    const status = await new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (code) => resolve(code));
+    }).finally(() => clearTimeout(timer));
     // eslint-disable-next-line no-control-regex
-    const out = `${run.stdout}\n${run.stderr}`.replace(/\u001b\[[0-9;]*m/g, "");
-    expect(run.status, out.slice(-4000)).toBe(0);
+    const out = Buffer.concat(chunks).toString("utf8").replace(/\u001b\[[0-9;]*m/g, "");
+    expect(timedOut, `vitest timed out after 110s:\n${out.slice(-4000)}`).toBe(false);
+    expect(status, out.slice(-4000)).toBe(0);
     return out;
   };
   const out = [
-    vitest(ROOT, ["packages/relay", "infra/auth-worker/test/relay.test.ts"]),
-    vitest(join(ROOT, "packages", "server"), ["src/remote/relay-link.test.ts", "src/remote/relay-route.test.ts"]),
+    await vitest(ROOT, ["packages/relay", "infra/auth-worker/test/relay.test.ts"]),
+    await vitest(join(ROOT, "packages", "server"), ["src/remote/relay-link.test.ts", "src/remote/relay-route.test.ts"]),
     // The Machines view's route words (its `@/` alias resolves from apps/web).
-    vitest(join(ROOT, "apps", "web"), ["src/machines/machine-words.test.ts"]),
+    await vitest(join(ROOT, "apps", "web"), ["src/machines/machine-words.test.ts"]),
   ].join("\n");
   const passed = (name: string) => out.split("\n").some((line) => line.includes("✓") && line.includes(name));
   const conformance = [

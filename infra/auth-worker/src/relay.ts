@@ -124,6 +124,11 @@ export const relayRoute = async (ctx: Ctx): Promise<Response | null> => {
     const claims = ticketClaims(await verifyJwt(ctx.keys, token, RELAY_TICKET_TYP, ctx.nowS), hostId, ctx.nowS);
     // A stranger never reaches the object (a ticket is only minted for a live Mac's room).
     if (claims === null) return unauthorized();
+    // AFT-554: bound connects per account on upgrade too so one 60 s ticket cannot churn sessions.
+    const limiter = ctx.env.RELAY_LIMITER;
+    if (limiter !== undefined && !(await limiter.limit({ key: `relay-connect:${claims.sub}` })).success) {
+      return json(429, { error: "temporarily_unavailable" }, { "retry-after": "60" });
+    }
     admission = { kind: "ticket", ticket: claims };
   } else {
     // The Mac's data socket carries no ticket (its one-time key came over its admitted control
@@ -158,24 +163,34 @@ export interface RelayObjectState {
   storage: { get<T>(key: string): Promise<T | undefined>; put(key: string, value: unknown): Promise<void> };
 }
 
-const asSocket = (ws: HibernatingSocket): RelaySocket => ({
-  send: (data) => {
-    try {
-      ws.send(data);
-    } catch {
-      // Closed under us: its close event follows.
-    }
-  },
-  close: (code, reason) => {
-    try {
-      ws.close(code, reason);
-    } catch {
-      // Already closed.
-    }
-  },
-  attachment: () => (ws.deserializeAttachment() as Attachment | null | undefined) ?? null,
-  setAttachment: (value) => ws.serializeAttachment(value),
-});
+// AFT-554: memoize wrappers per underlying HibernatingSocket so room.close() compares true
+// socket identity even while the closing socket is still listed in state.getWebSockets().
+const wrappedSockets = new WeakMap<HibernatingSocket, RelaySocket>();
+
+const asSocket = (ws: HibernatingSocket): RelaySocket => {
+  let socket = wrappedSockets.get(ws);
+  if (socket !== undefined) return socket;
+  socket = {
+    send: (data) => {
+      try {
+        ws.send(data);
+      } catch {
+        // Closed under us: its close event follows.
+      }
+    },
+    close: (code, reason) => {
+      try {
+        ws.close(code, reason);
+      } catch {
+        // Already closed.
+      }
+    },
+    attachment: () => (ws.deserializeAttachment() as Attachment | null | undefined) ?? null,
+    setAttachment: (value) => ws.serializeAttachment(value),
+  };
+  wrappedSockets.set(ws, socket);
+  return socket;
+};
 
 export class RelayObject {
   /** Tests swap it: Node's `Response` refuses status 101. */
@@ -205,6 +220,7 @@ export class RelayObject {
         ...stored,
         messages: stored.messages + live.messages,
         bytes: stored.bytes + live.bytes,
+        refused: stored.refused + this.counters.refused,
         ...presence,
         devicesConnected: presence.paired + presence.waiting,
       });
@@ -241,13 +257,15 @@ export class RelayObject {
 
   /** Adds to the stored totals (one storage write per connect and per closed session). */
   private async add(delta: Partial<RelayCounters>): Promise<void> {
+    // AFT-554: fold in-memory refusals into storage on the next write instead of discarding them.
+    const pendingRefused = this.counters.refused;
     Object.assign(this.counters, emptyCounters());
     const stored = (await this.state.storage.get<RelayCounters>("counters")) ?? emptyCounters();
     await this.state.storage.put("counters", {
       messages: stored.messages + (delta.messages ?? 0),
       bytes: stored.bytes + (delta.bytes ?? 0),
       admitted: stored.admitted + (delta.admitted ?? 0),
-      refused: stored.refused + (delta.refused ?? 0),
+      refused: stored.refused + pendingRefused + (delta.refused ?? 0),
     });
   }
 }

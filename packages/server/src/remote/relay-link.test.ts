@@ -160,3 +160,33 @@ test("a refused host ticket is asked for again only after the long backoff, not 
   expect(asked).toBeGreaterThanOrEqual(1);
   expect(asked).toBeLessThanOrEqual(3);
 });
+
+test("relayDuplex pauses writes when ws.bufferedAmount exceeds the high-water mark and resumes once drained", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { relayDuplex, RELAY_HIGH_WATER_BYTES } = await import("./relay-link.js");
+  const ws = Object.assign(new EventEmitter(), {
+    OPEN: 1,
+    CONNECTING: 0,
+    readyState: 1,
+    bufferedAmount: RELAY_HIGH_WATER_BYTES + 1024,
+    sent: [] as unknown[],
+    send(data: unknown) {
+      this.sent.push(data);
+    },
+    close() {
+      this.readyState = 3;
+      ws.emit("close");
+    },
+  });
+  const duplex = relayDuplex(ws as never, { delayMs: 5 });
+  let flushed = false;
+  duplex.write(Buffer.alloc(1024, 1), () => {
+    flushed = true;
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  expect(flushed).toBe(false);
+  ws.bufferedAmount = 0;
+  await new Promise((r) => setTimeout(r, 40));
+  expect(flushed).toBe(true);
+  duplex.destroy();
+});

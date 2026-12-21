@@ -88,6 +88,16 @@ export const startRelayServer = async (o: RelayServerOptions): Promise<RelayServ
     return true;
   };
 
+  const hasPendingSid = (hostId: string, sid: string): boolean => {
+    const set = sockets.get(hostId);
+    if (set === undefined) return false;
+    for (const ws of set) {
+      const a = ws[ATTACHMENT];
+      if (a?.kind === "client" && !a.paired && a.sid === sid) return true;
+    }
+    return false;
+  };
+
   const admissionOf = async (url: URL, hostId: string): Promise<Admission | "busy"> => {
     const ticket = url.searchParams.get("ticket");
     if (ticket !== null) {
@@ -97,7 +107,8 @@ export const startRelayServer = async (o: RelayServerOptions): Promise<RelayServ
     }
     const sid = url.searchParams.get("sid");
     const key = url.searchParams.get("key");
-    return sid !== null && key !== null && RELAY_SID.test(sid) && RELAY_KEY.test(key) ? { kind: "data", sid, key } : { kind: "none" };
+    // AFT-554: reject unknown data-socket sids before upgrading or allocating a room.
+    return sid !== null && key !== null && RELAY_SID.test(sid) && RELAY_KEY.test(key) && hasPendingSid(hostId, sid) ? { kind: "data", sid, key } : { kind: "none" };
   };
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: RELAY_MAX_MESSAGE, perMessageDeflate: false });

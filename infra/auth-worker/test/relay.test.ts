@@ -267,5 +267,30 @@ describe("/relay/ticket", () => {
     w.env.RELAY_LIMITER = { limit: async ({ key: k }) => ({ success: !k.startsWith("relay-data:") }) };
     expect((await up(`/relay/${HOST}?sid=${sid}&key=${key}`)).status).toBe(429);
   });
+
+  it("ticketed upgrades are rate-limited per account and refused sockets are tracked in stats", async () => {
+    const { ns, stateOf } = fakeNamespace();
+    const w = await setup({ RELAY: ns });
+    const ada = await w.tokensFor({ sub: "g-ada", email: "ada@example.com", email_verified: true });
+    await putMac(w, ada.access_token, HOST);
+    const { ticket } = (await (await askTicket(w, ada.access_token, { hostId: HOST, role: "client" })).json()) as { ticket: string };
+    // Per-account connect limit blocks reusing a valid ticket past the budget.
+    w.env.RELAY_LIMITER = { limit: async ({ key: k }) => ({ success: !k.startsWith("relay-connect:") }) };
+    expect((await w.call(`/relay/${HOST}?ticket=${ticket}`, { headers: { upgrade: "websocket" } })).status).toBe(429);
+    // Warm Durable Object instance: a refusal followed by an admission folds refused into stored totals.
+    w.env.RELAY_LIMITER = undefined;
+    const obj = new RelayObject(stateOf(HOST), {});
+    await obj.fetch(new Request("https://relay.internal/room", { headers: { "x-aftermath-relay-admission": JSON.stringify({ kind: "none" }) } }));
+    const warm = (await (await obj.fetch(new Request("https://relay.internal/stats"))).json()) as { refused: number; admitted: number };
+    expect(warm.refused).toBe(1);
+    await obj.fetch(
+      new Request("https://relay.internal/room", {
+        headers: { "x-aftermath-relay-admission": JSON.stringify({ kind: "ticket", ticket: { sub: "acct-ada", role: "host", hostId: HOST, exp: w.nowS() + 60 } }) },
+      }),
+    );
+    const persisted = (await (await new RelayObject(stateOf(HOST), {}).fetch(new Request("https://relay.internal/stats"))).json()) as { refused: number; admitted: number };
+    expect(persisted.refused).toBe(1);
+    expect(persisted.admitted).toBe(1);
+  });
 });
 
