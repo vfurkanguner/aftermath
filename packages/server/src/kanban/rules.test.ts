@@ -347,7 +347,11 @@ describe("loop guard", () => {
           // The owner moves the card into To do.
           stages.a = "todo";
           yield* PubSub.publish(hub, "p");
-          yield* Effect.sleep("150 millis");
+          // AFT-614: wait for the chain's end (the held log line), not a fixed time: under the full
+          // suite's load 150 ms did not always cover its three throttled passes. Then a little more,
+          // so a move the guard failed to hold would still show.
+          for (let i = 0; i < 200 && !logs.some((l) => l.includes("held on card a")); i += 1) yield* Effect.sleep("25 millis");
+          yield* Effect.sleep("100 millis");
         }),
       ),
     );
