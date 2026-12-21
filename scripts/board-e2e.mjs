@@ -120,6 +120,7 @@ import {
   testCount,
   unrunnableReason,
   wholeSuiteSlotReasons,
+  wrongOsResult,
 } from "./board-e2e/select.mjs";
 import {
   formatQuarantine,
@@ -788,10 +789,13 @@ const smokeRuns = [];
 const outsideStartedAt = Date.now();
 /** Whether the suite runs in a sandbox: asked once, and only when a check failed. */
 let suiteSandboxed = null;
+/** Outside checks this machine's OS cannot run (AFT-631). */
+const wrongOsChecks = [];
 for (const { check } of outsideChecks) {
   const runId = newRunId();
   if (check.env !== undefined) smokeRuns.push(runId);
   const outcome = await runOutsideCheck(check, { root, runId });
+  if (outcome.wrongOs === true) wrongOsChecks.push(check);
   if (outcome.skipped == null && outcome.exit !== 0 && suiteSandboxed === null) suiteSandboxed = runsSandboxed();
   const result = outsideCheckResult(check, { ...outcome, sandboxed: suiteSandboxed === true });
   checks.push(result);
@@ -801,6 +805,13 @@ for (const { check } of outsideChecks) {
     notes.push(notRun);
     console.log(`board-e2e: ${notRun}`);
   }
+}
+// AFT-631: work only another OS can prove (a Mac spec or Xcode check on a Linux machine) fails the
+// run instead of leaving it green with that work skipped.
+const wrongOs = wrongOsResult(selection, wrongOsChecks, process.platform);
+if (wrongOs !== null) {
+  checks.push(wrongOs);
+  console.log(`board-e2e: ${wrongOs.attempts[0].error.message}`);
 }
 const outsideChecksMs = outsideChecks.length > 0 ? Date.now() - outsideStartedAt : 0;
 if (outsideChecks.length > 0) steps.push({ step: "the checks beside the suite", ms: outsideChecksMs });

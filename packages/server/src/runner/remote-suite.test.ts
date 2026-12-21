@@ -187,6 +187,55 @@ describe("the Test route", () => {
     expect(route).toEqual({ kind: "none", why: "Linux box: Not connected now", fallsBack: true });
   });
 
+  // AFT-631: what a card's change needs, from the project's `osFor` (Aftermath's platform declarations).
+  const ownPackage = (root: string) =>
+    writeFileSync(join(root, "package.json"), JSON.stringify({ aftermath: { runner: { os: ["darwin"], osFor: ["node", "needs-os.mjs"] } } }));
+  const change = { tree: "/card/tree", baseSha: "abc1234" };
+
+  gitTest("requiredRunnerOs asks osFor about the card's change, in the project's checkout; else the fixed os", async () => {
+    const root = temp("osfor-");
+    ownPackage(root);
+    const asked: unknown[] = [];
+    const answer = (out: string) => async (argv: ReadonlyArray<string>, cwd: string, c: { tree: string; baseSha: string }) => {
+      asked.push([argv, cwd, c]);
+      return out;
+    };
+    expect(await requiredRunnerOs(root, change, answer(`noise\n{"os":["darwin","linux"],"why":[]}\n`))).toEqual(["darwin", "linux"]);
+    expect(asked).toEqual([[["node", "needs-os.mjs"], root, change]]);
+    expect(await requiredRunnerOs(root, change, answer(`{"os":["darwin"],"why":["phase-1.spec.ts"]}`))).toEqual(["darwin"]);
+    // A broken answer, a failing command or no change (main's whole suite): the fixed os.
+    expect(await requiredRunnerOs(root, change, answer("not json"))).toEqual(["darwin"]);
+    expect(await requiredRunnerOs(root, change, async () => Promise.reject(new Error("exit 1")))).toEqual(["darwin"]);
+    asked.length = 0;
+    expect(await requiredRunnerOs(root, undefined, answer(`{"os":["linux"]}`))).toEqual(["darwin"]);
+    expect(asked).toEqual([]);
+  });
+
+  gitTest("a change of only Linux-capable work goes to the Linux runner; one with Mac work stays on the Mac", async () => {
+    const root = temp("own-osfor-");
+    ownPackage(root);
+    const placed = (needs: string[]) =>
+      makeTestRunnerRouter({
+        placement: () => Effect.succeed({ ...DEFAULT_COLUMN_PLACEMENT, scope: "any" }),
+        machines: Effect.succeed([
+          machine({ id: "me", name: "This Mac", kind: "this-mac" as never, capabilities: caps({ os: "darwin", testSlots: { total: 2, free: 0 } }) }),
+          machine({ id: "box", name: "Linux box", route: {} as never, capabilities: caps({ os: "linux", testSlots: { total: 4, free: 4 } }) }),
+        ]),
+        link: () => Effect.succeed(undefined),
+        requiredOs: (r, c) => requiredRunnerOs(r, c, async () => JSON.stringify({ os: needs })),
+      });
+    // Linux-capable only: the Linux box is chosen (its link is down here, so: none, this Mac may take it).
+    expect(await Effect.runPromise(placed(["darwin", "linux"]).route("p", root, change))).toEqual({
+      kind: "none",
+      why: "Linux box: Not connected now",
+      fallsBack: true,
+    });
+    // Any Mac-only spec or check: never the Linux box.
+    expect(await Effect.runPromise(placed(["darwin"]).route("p", root, change))).toEqual({ kind: "this-mac" });
+    // Main's whole suite (no change): the fixed macOS, whatever osFor would say.
+    expect(await Effect.runPromise(placed(["darwin", "linux"]).route("p", root))).toEqual({ kind: "this-mac" });
+  });
+
   gitTest("the default placement never asks the machines", async () => {
     let asked = false;
     const r = makeTestRunnerRouter({

@@ -22,6 +22,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { LINUX, MAC, OS_NAMES } from "../../e2e/helpers/platforms.mjs";
 import { signalPids, treeOf } from "./tree.mjs";
 
 const MIN = 60_000;
@@ -48,12 +49,27 @@ export const NEEDS = {
 };
 
 /**
- * The checks, in the order they run. `triggers`: the changed paths that call for it.
+ * The OSes a check proves something on (AFT-631): Xcode's checks need macOS; the cloud host's
+ * smoke (a Linux image) and actionlint run anywhere their tool does. A check is never run on an OS
+ * it does not list: it is listed as not run, with why (`wrongOsReason`).
+ */
+export const MAC_ONLY = Object.freeze([MAC]);
+export const ANY_OS = Object.freeze([MAC, LINUX]);
+
+/** Why `check` is not run on `os`, or null when it may be. */
+export function wrongOsReason(check, os) {
+  if (check.os.includes(os)) return null;
+  return `needs ${check.os.map((o) => OS_NAMES[o] ?? o).join(" or ")}; not run on this ${OS_NAMES[os] ?? os} machine`;
+}
+
+/**
+ * The checks, in the order they run. `os`: where it may run. `triggers`: the changed paths that call for it.
  * `command(scratch)`: the program and its arguments (`scratch`: a temp dir of its own, removed after).
  */
 export const OUTSIDE_CHECKS = [
   {
     id: "ios-simulator-build",
+    os: MAC_ONLY,
     title: "iPhone app builds for the simulator (xcodebuild)",
     file: IOS_PROJECT,
     needs: NEEDS.xcode,
@@ -80,6 +96,7 @@ export const OUTSIDE_CHECKS = [
   },
   {
     id: "aftermathkit-swift-test",
+    os: MAC_ONLY,
     title: "AftermathKit unit tests (swift test)",
     file: `${KIT_PACKAGE}/Package.swift`,
     needs: NEEDS.xcode,
@@ -89,6 +106,7 @@ export const OUTSIDE_CHECKS = [
   },
   {
     id: "cloud-host-smoke",
+    os: ANY_OS,
     title: "cloud host smoke in Docker (infra/cloud-host/smoke.sh)",
     file: "infra/cloud-host/smoke.sh",
     needs: NEEDS.docker,
@@ -121,6 +139,7 @@ export const OUTSIDE_CHECKS = [
     // Harness 2026-12-15 (the release workflow card): no actionlint in the card's sandbox, and its
     // Docker image refused there. A local actionlint, else the pinned image, outside it.
     id: "actionlint",
+    os: ANY_OS,
     title: "GitHub Actions workflows lint (actionlint)",
     file: ".github/workflows",
     needs: "actionlint",
@@ -278,8 +297,19 @@ function probeCommand(command, args) {
  */
 export function runOutsideCheck(
   check,
-  { root, available = toolAvailable, killGraceMs = KILL_GRACE_MS, drainMs = DRAIN_MS, runId = newRunId(), cleanupRun = runCleanup },
+  {
+    root,
+    available = toolAvailable,
+    killGraceMs = KILL_GRACE_MS,
+    drainMs = DRAIN_MS,
+    runId = newRunId(),
+    cleanupRun = runCleanup,
+    platform = process.platform,
+  },
 ) {
+  const wrongOs = wrongOsReason(check, platform);
+  // Listed as not run; the run then fails on it (`wrongOsResult` in select.mjs), never passes.
+  if (wrongOs !== null) return Promise.resolve({ skipped: wrongOs, wrongOs: true });
   if (!available(check.needs)) return Promise.resolve({ skipped: MISSING[check.needs] });
   const scratch = mkdtempSync(join(tmpdir(), `board-e2e-${check.id}-`));
   const [command, args] = check.command(scratch);

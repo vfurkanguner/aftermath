@@ -1,5 +1,8 @@
-import { join } from "node:path";
+import { readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig, type ReporterDescription } from "@playwright/test";
+import { specsNotFor } from "./helpers/platforms.mjs";
 import { PERF_TAG_GREP } from "./helpers/report";
 import { globalTimeoutOf, stopAtFromEnv } from "./helpers/stop-at.mjs";
 
@@ -60,6 +63,22 @@ const functionalWorkers = Number.isInteger(workersOverride) && workersOverride >
 // The live spec spends real money on the owner's Claude login: opt-in only.
 const liveIgnore = process.env.AFTERMATH_LIVE_CLAUDE === "1" ? [] : ["live-*.spec.ts"];
 
+/**
+ * AFT-631: the specs this OS cannot prove anything on (`helpers/platforms.mjs`, the one place the
+ * suite states platform needs): on Linux, every spec that launches the Electron app or needs a Mac
+ * tool. On macOS, none.
+ */
+const E2E_DIR = dirname(fileURLToPath(import.meta.url));
+const allSpecs = (dir: string, prefix = ""): string[] =>
+  readdirSync(join(dir, prefix), { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() && e.name === "ios"
+      ? allSpecs(dir, `${prefix}${e.name}/`)
+      : e.isFile() && e.name.endsWith(".spec.ts")
+        ? [`${prefix}${e.name}`]
+        : [],
+  );
+const platformIgnore = specsNotFor(allSpecs(E2E_DIR), process.platform);
+
 function jsonReporter(): ReporterDescription[] {
   const dir = process.env[JSON_DIR_ENV];
   if (dir === undefined || dir === "") return [];
@@ -86,7 +105,7 @@ export default defineConfig({
   ...(globalTimeout === undefined ? {} : { globalTimeout }),
   testDir: ".",
   testMatch: lane === DEVICE ? DEVICE_SPECS : "*.spec.ts",
-  testIgnore: functional ? [...liveIgnore, ...DEVICE_SPECS] : liveIgnore,
+  testIgnore: functional ? [...liveIgnore, ...DEVICE_SPECS, ...platformIgnore] : [...liveIgnore, ...platformIgnore],
   globalSetup: "./helpers/global-setup.ts",
   globalTeardown: "./helpers/global-teardown.ts",
   ...(lane === PERF ? { grep: PERF_TAG_GREP } : {}),

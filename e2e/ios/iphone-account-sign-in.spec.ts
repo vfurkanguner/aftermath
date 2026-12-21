@@ -24,13 +24,14 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { macOnlySpec } from "../helpers/platform";
 
 const IOS = resolve(dirname(fileURLToPath(import.meta.url)), "../../apps/ios");
 const KIT = join(IOS, "AftermathKit");
 const BUILD_MS = 15 * 60_000;
 const WORKER_URL = "https://auth.e2e.example";
 
-test.skip(process.platform !== "darwin", "AftermathKit and the iPhone app build on macOS only");
+macOnlySpec("ios/iphone-account-sign-in.spec.ts");
 
 const swiftLog = (args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env) => {
   const run = spawnSync(args[0]!, args.slice(1), { cwd, env, encoding: "utf8", timeout: BUILD_MS, maxBuffer: 256 * 1024 * 1024 });

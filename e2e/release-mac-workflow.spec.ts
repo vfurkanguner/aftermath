@@ -30,7 +30,10 @@ import {
   NOTARY_API_KEY_ID_ENV,
   NOTARY_PROFILE_ENV,
 } from "../apps/desktop/electron-builder.config.mjs";
+import { macOnlySpec } from "./helpers/platform";
 import { repoRoot } from "./helpers/target";
+
+macOnlySpec("release-mac-workflow.spec.ts");
 
 const WORKFLOW = ".github/workflows/release-mac.yml";
 const ACTIONLINT_VERSION = "1.7.12";

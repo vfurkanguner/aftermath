@@ -1,0 +1,15 @@
+export type RunnerOs = "darwin" | "linux";
+export declare const MAC: "darwin";
+export declare const LINUX: "linux";
+export declare const RUNNER_OSES: readonly RunnerOs[];
+export declare const OS_NAMES: Readonly<Record<RunnerOs, string>>;
+export declare const ELECTRON_APP_REASON: string;
+export declare const LINUX_SPECS: Readonly<Record<string, string>>;
+export declare const MAC_SPECS: Readonly<Record<string, string>>;
+export declare const MAC_ONLY_TESTS: { readonly powerLog: string; readonly iosSimulatorBuild: string };
+export type MacOnlyTest = keyof typeof MAC_ONLY_TESTS;
+export declare function specPlatform(spec: string): { os: RunnerOs[]; reason: string };
+export declare function specRunsOn(spec: string, os: string): boolean;
+export declare function platformSkipReason(spec: string, os: string): string | null;
+export declare function specsNotFor(specs: readonly string[], os: string): string[];
+export declare function macOnlyTestSkipReason(key: MacOnlyTest, os: string): string | null;

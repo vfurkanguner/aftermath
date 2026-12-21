@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, test } from "@playwright/test";
+import { needsMac } from "./helpers/platform";
 
 /*
  * 2026-12-15 (Harness: agents report a command or tool is missing or broken): the dev Mac's power
@@ -29,7 +30,7 @@ const loadPowerLog = async (): Promise<PowerLog> =>
 
 test.describe("the run's sleep check reads the power log", () => {
   test("this host's power log is read to its end, so a run with every test passed is not made invalid", async () => {
-    test.skip(process.platform !== "darwin", "the power log check runs on macOS only");
+    needsMac("powerLog");
     // `pmset -g log` alone took ~42 s on the dev Mac at 275 MB.
     test.setTimeout(5 * 60_000);
     const { powerEventsSince } = await loadPowerLog();

@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { availableParallelism, totalmem } from "node:os";
@@ -46,18 +47,63 @@ export interface HeldLink extends RunnerLink {
 /** How long a job waits for the runner's link to come online. */
 export const RUNNER_LINK_WAIT_MS = 30_000;
 
-export interface TestRunnerRouter {
-  readonly route: (projectId: string, projectRoot: string) => Effect.Effect<TestRoute>;
+/** The card's change a suite tests: its tree (worktree root) and base commit. */
+export interface SuiteChange {
+  readonly tree: string;
+  readonly baseSha: string;
 }
 
-/** The OSes a project's suite needs (its root package.json's `aftermath.runner.os`); empty: any. */
-export const requiredRunnerOs = async (root: string): Promise<ReadonlyArray<string>> => {
+export interface TestRunnerRouter {
+  readonly route: (projectId: string, projectRoot: string, change?: SuiteChange) => Effect.Effect<TestRoute>;
+}
+
+/** How long the project's `osFor` command may take before its fixed `os` stands. */
+export const RUNNER_OS_FOR_MS = 60_000;
+
+const stringsOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 8) : []);
+
+/** Runs a project's `osFor` command; its last stdout line's JSON. */
+const runOsFor = (argv: ReadonlyArray<string>, cwd: string, change: SuiteChange): Promise<string> =>
+  new Promise((done, failed) => {
+    // `node` is the node this server runs on (Electron's, as node, in the app).
+    const [cmd, ...args] = argv[0] === "node" ? [process.execPath, ...argv.slice(1)] : argv;
+    execFile(
+      cmd!,
+      [...args, "--tree", change.tree, "--base", change.baseSha],
+      { cwd, timeout: RUNNER_OS_FOR_MS, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } },
+      (error, stdout) => (error ? failed(error) : done(String(stdout))),
+    );
+  });
+
+/**
+ * The OSes a project's suite needs; empty: any. Its root package.json's `aftermath.runner`:
+ * - `os`: the fixed answer (Aftermath's own: `["darwin"]`, its Electron suite needs macOS);
+ * - `osFor` (AFT-631): a command (argv; run in the project's own checkout, never the card's tree)
+ *   that, given `--tree <card worktree> --base <commit>`, prints `{"os":[…]}` for that change: what
+ *   its selected specs and checks need (Aftermath's: `scripts/board-e2e/needs-os.mjs`, from the
+ *   platform declarations). A change of only Linux-capable work may then go to a Linux runner, and
+ *   one with any Mac-only work only to a Mac. No change, no `osFor`, or a failure: `os`.
+ */
+export const requiredRunnerOs = async (
+  root: string,
+  change?: SuiteChange,
+  run: (argv: ReadonlyArray<string>, cwd: string, change: SuiteChange) => Promise<string> = runOsFor,
+): Promise<ReadonlyArray<string>> => {
+  let runner: { os?: unknown; osFor?: unknown } | undefined;
   try {
-    const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { aftermath?: { runner?: { os?: unknown } } };
-    const os = pkg.aftermath?.runner?.os;
-    return Array.isArray(os) ? os.filter((x): x is string => typeof x === "string").slice(0, 8) : [];
+    runner = (JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { aftermath?: { runner?: { os?: unknown; osFor?: unknown } } }).aftermath?.runner;
   } catch {
     return [];
+  }
+  const fixed = stringsOf(runner?.os);
+  const osFor = stringsOf(runner?.osFor);
+  if (change === undefined || osFor.length === 0) return fixed;
+  try {
+    const lines = (await run(osFor, root, change)).trim().split("\n");
+    const os = stringsOf((JSON.parse(lines.at(-1) ?? "") as { os?: unknown }).os);
+    return os.length > 0 ? os : fixed;
+  } catch {
+    return fixed;
   }
 };
 
@@ -76,12 +122,14 @@ export const makeTestRunnerRouter = (deps: {
   readonly machines: Effect.Effect<ReadonlyArray<Machine>>;
   /** The machine's link (a `HostLink`): held for the job's length, online first. */
   readonly link: (machineId: string) => Effect.Effect<HeldLink | undefined>;
+  /** The OSes the suite needs (default `requiredRunnerOs`; tests give their own). */
+  readonly requiredOs?: (projectRoot: string, change?: SuiteChange) => Promise<ReadonlyArray<string>>;
 }): TestRunnerRouter => ({
-  route: (projectId, projectRoot) =>
+  route: (projectId, projectRoot, change) =>
     Effect.gen(function* () {
       const placement = yield* deps.placement(projectId);
       if (placement.scope === "this-mac") return { kind: "this-mac" } as const;
-      const required = yield* Effect.promise(() => requiredRunnerOs(projectRoot));
+      const required = yield* Effect.promise(() => (deps.requiredOs ?? requiredRunnerOs)(projectRoot, change));
       const machines = (yield* deps.machines).filter((m) => m.connected);
       const candidates = machines.map(runnerCandidateOf);
       const thisMac = candidates.find((c) => c.isThisMac);

@@ -19,11 +19,12 @@ import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { macOnlySpec } from "../helpers/platform";
 
 const KIT = resolve(dirname(fileURLToPath(import.meta.url)), "../../apps/ios/AftermathKit");
 const BUILD_MS = 10 * 60_000;
 
-test.skip(process.platform !== "darwin", "AftermathKit's tests use Foundation's file coordination: macOS only");
+macOnlySpec("ios/aftermathkit-anyfile.spec.ts");
 
 test("aftermathkit-anyfile-swift-tests", async () => {
   test.setTimeout(BUILD_MS + 60_000);

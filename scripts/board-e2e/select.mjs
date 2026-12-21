@@ -58,6 +58,7 @@
 // that use what changed, up to the budget (owner 2026-12-09: affected tests only).
 // A change to e2e/quarantine.json runs the tests it puts on or takes off the list.
 
+import { OS_NAMES, platformSkipReason, specPlatform } from "../../e2e/helpers/platforms.mjs";
 import { QUARANTINE_FILE } from "./quarantine.mjs";
 
 /** At most this many specs run for one card. */
@@ -666,6 +667,8 @@ export const isUiComponentPath = (path) => UI_COMPONENT.test(path) && !UNIT_TEST
 
 /** When nothing maps: one quick spec that launches the dev app and checks it connects. */
 export const SMOKE_SPECS = ["phase-1.spec.ts"];
+/** The smoke set on a machine that cannot run `SMOKE_SPECS` (Linux: no Electron app; AFT-631). */
+export const LINUX_SMOKE_SPECS = ["e2e-artifacts-untracked.spec.ts"];
 
 const SOURCE_FILE = /^(apps|packages)\/.+\.(tsx?|mts|mjs|js|css)$/;
 const UNIT_TEST = /\.(test|spec)\.[cm]?[jt]sx?$/;
@@ -770,8 +773,14 @@ export const SKIP_REASONS = {
   captureBrowser: "needs the capture browser in e2e/.browsers",
 };
 
-/** Why the dev build cannot run this spec here, or null when it can. */
-export function unrunnableReason(name, source, { captureBrowserInstalled }) {
+/**
+ * Why the dev build cannot run this spec here, or null when it can. `os`: the machine's
+ * (`process.platform`); a spec that needs another OS (`e2e/helpers/platforms.mjs`, AFT-631: on a
+ * Linux runner, every Electron app spec and every Mac tool's) is never run there.
+ */
+export function unrunnableReason(name, source, { captureBrowserInstalled, os = process.platform }) {
+  const platform = platformSkipReason(name, os);
+  if (platform !== null) return platform;
   if (name.startsWith("live-")) return SKIP_REASONS.live;
   if (/-perf\.spec\.ts$/.test(name)) return SKIP_REASONS.perf;
   if (DEVICE_SPEC.test(name)) return SKIP_REASONS.device;
@@ -779,6 +788,34 @@ export function unrunnableReason(name, source, { captureBrowserInstalled }) {
   if (!captureBrowserInstalled && CAPTURE_BROWSER_USE.test(source))
     return SKIP_REASONS.captureBrowser;
   return null;
+}
+
+/**
+ * The report's result when this machine skipped work only another OS can prove (AFT-631 review): a
+ * selected spec its OS cannot run (`skipped[].wrongOs`) or an outside check for another OS. A Linux
+ * run of a Mac-only path proves nothing about the Mac app, so such a run never passes: this result
+ * fails it, naming what needs a Mac, until the Test column runs on a machine that can. Null when
+ * nothing was skipped for its OS (always on macOS today).
+ */
+export function wrongOsResult(selection, wrongOsChecks, os) {
+  const specs = selection.skipped.filter((s) => s.wrongOs === true).map((s) => s.name);
+  if (specs.length === 0 && wrongOsChecks.length === 0) return null;
+  const osName = OS_NAMES[os] ?? os;
+  const words = (oses) => oses.map((o) => OS_NAMES[o] ?? o).join(" or ");
+  // Where the run must go instead: every OS a skipped spec or check names (review: never assume macOS).
+  const wanted = [...new Set([...specs.flatMap((name) => specPlatform(name).os), ...wrongOsChecks.flatMap((c) => c.os)])].filter((o) => o !== os);
+  const lines = [
+    `This change needs tests this ${osName} machine cannot run, so this run cannot pass: run the Test column on a ${words(wanted)} machine (Board settings → Runner machines).`,
+    ...specs.map((name) => `- ${name}: ${platformSkipReason(name, os)}`),
+    ...wrongOsChecks.map((c) => `- ${c.title}: needs ${words(c.os)}`),
+  ];
+  return {
+    titlePath: [`Needs another OS than ${osName}`],
+    file: "e2e/helpers/platforms.mjs",
+    check: true,
+    status: "failed",
+    attempts: [{ error: { message: lines.join("\n") } }],
+  };
 }
 
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1091,6 +1128,7 @@ export function selectSpecs({
   max = MAX_SPECS,
   budget = CARD_TEST_BUDGET,
   nightly = false,
+  os = process.platform,
 }) {
   const known = new Map([...specs, ...iosSpecs].map((s) => [s.name, s]));
   // 2026-12-13 (owner): a card's run never runs the whole suite. A change to a global input (the
@@ -1322,7 +1360,7 @@ export function selectSpecs({
           const bySpec = new Map();
           for (const u of uses) {
             // Only specs the dev build runs here: a sampled spec that is skipped runs nothing.
-            if (unrunnableReason(u.spec, known.get(u.spec)?.source ?? "", { captureBrowserInstalled }) !== null) continue;
+            if (unrunnableReason(u.spec, known.get(u.spec)?.source ?? "", { captureBrowserInstalled, os }) !== null) continue;
             const seen = bySpec.get(u.spec);
             if (seen === undefined || (u.module === helper[1] && seen.module !== helper[1]) || cost(u) < cost(seen)) bySpec.set(u.spec, u);
           }
@@ -1450,26 +1488,35 @@ export function selectSpecs({
   for (const [name, h] of ranked) {
     const reason = unrunnableReason(name, known.get(name)?.source ?? "", {
       captureBrowserInstalled,
+      os,
     });
     const tests = h.whole
       ? null
       : [...h.tests.entries()].map(([title, why]) => ({ title, why }));
-    if (reason !== null) skipped.push({ name, reason, why: h.reasons });
+    // `wrongOs`: skipped only because this machine's OS cannot prove it (AFT-631): the run must not
+    // pass on that (`wrongOsResult`).
+    if (reason !== null)
+      skipped.push({ name, reason, why: h.reasons, ...(platformSkipReason(name, os) !== null ? { wrongOs: true } : {}) });
     // A spec the change pins by structure always runs; one picked by name fills up to the cap.
     else if (h.pinned || run.length < cap) run.push({ name, why: h.reasons, tests, count: countOf(name, tests) });
     else dropped.push({ name, why: h.reasons });
   }
   /** Every test the dev build can run here: what the selection's share is measured against. */
-  const runnable = specs.filter((s) => unrunnableReason(s.name, s.source, { captureBrowserInstalled }) === null);
+  const runnable = specs.filter((s) => unrunnableReason(s.name, s.source, { captureBrowserInstalled, os }) === null);
+  /**
+   * The smoke set this machine can run (review: on Linux `phase-1` is an Electron spec, never run
+   * there, so a Linux machine smokes with `LINUX_SMOKE_SPECS` instead).
+   */
+  const runsHere = (name) => known.has(name) && unrunnableReason(name, known.get(name).source, { captureBrowserInstalled, os }) === null;
+  const macSmoke = SMOKE_SPECS.filter(runsHere);
+  const smokeHere = macSmoke.length > 0 ? macSmoke : LINUX_SMOKE_SPECS.filter(runsHere);
   const suite = { specs: runnable.length, tests: runnable.reduce((n, s) => n + blocksOf(s.name).blocks.length, 0) };
   // Two tiers (2026-12-15): a card's run over its budget runs a capped, prioritized subset.
   let overBudget = null;
   if (whole.length === 0 && run.reduce((n, r) => n + r.count, 0) > budget) {
     const capped = capToBudget(run, budget, {
       hitOf: (name) => hits.get(name),
-      smoke: SMOKE_SPECS.filter(
-        (name) => known.has(name) && unrunnableReason(name, known.get(name).source, { captureBrowserInstalled }) === null,
-      ).map((name) => ({ name, count: countOf(name, null) })),
+      smoke: smokeHere.map((name) => ({ name, count: countOf(name, null) })),
       titlesOf: (name) => (blocksOf(name).serial ? null : blocksOf(name).blocks.map((b) => b.title)),
     });
     run.splice(0, run.length, ...capped.run);
@@ -1477,8 +1524,7 @@ export function selectSpecs({
   }
   const smoke = run.length === 0;
   if (smoke) {
-    for (const name of SMOKE_SPECS)
-      if (known.has(name))
+    for (const name of smokeHere)
         run.push({
           name,
           why: ["smoke set (nothing else to run)"],

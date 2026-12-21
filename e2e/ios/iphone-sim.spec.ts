@@ -60,6 +60,7 @@ import { iosLogsDir } from "../helpers/ios-devices.mjs";
 import { isNoiseWire, tapConnections, wireConnections } from "../helpers/lan-tap";
 import { createThread, openSettings, rpcDetailed, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "../helpers/phase9";
 import { target } from "../helpers/target";
+import { macOnlySpec } from "../helpers/platform";
 
 const { screenshot, evidence, record, writeReport } = p14;
 
@@ -132,7 +133,7 @@ type Captured = { env: string; path: string; headers: Record<string, string>; bo
 // Serial on purpose: beforeAll builds and boots the iPhone app on one simulator that every test
 // continues with (device lane, one device test at a time).
 test.describe.configure({ mode: "serial" });
-test.skip(process.platform !== "darwin", "the iOS simulator needs macOS");
+macOnlySpec("ios/iphone-sim.spec.ts");
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and call Apple");
 
 let sim: Sim | undefined;
