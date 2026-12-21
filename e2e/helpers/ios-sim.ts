@@ -14,6 +14,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { destroyIosDevice, iosDerivedDataDir, iosDeviceName, newestXctestrun, sweepStaleIosDevices, sweepStaleIosLogs } from "./ios-devices.mjs";
+import { packagesArgs, prepareSwiftPackages } from "../../scripts/board-e2e/swiftpm-cache.mjs";
 import { expectedDefault } from "./phase12-sim-set";
 import { repoRoot } from "./target";
 
@@ -83,9 +84,13 @@ export async function buildForTesting(log: string): Promise<string> {
   const products = join(DERIVED_DATA, "Build", "Products");
   // An earlier Xcode's .xctestrun must never be the one picked: only this build's remain.
   if (existsSync(products)) for (const f of readdirSync(products)) if (f.endsWith(".xctestrun")) rmSync(join(products, f), { force: true });
+  // AFT-623: the Swift packages from the shared cache, never fetched (the Test stage has no DNS).
+  const packages = prepareSwiftPackages({ root: repoRoot, dest: join(DERIVED_DATA, "SourcePackages") });
+  if (packages.error !== undefined) throw new Error(`the Swift packages for the build: ${packages.error}`);
   const build = run(
     XCRUN,
     ["xcodebuild", "build-for-testing", "-project", IOS_PROJECT, "-scheme", IOS_SCHEME, "-configuration", "Debug", "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", DERIVED_DATA,
+      ...packagesArgs(packages.dir),
       // No account sign-in: unset, the app would use the live auth Worker (a command-line setting
       // outranks a developer's Local.xcconfig too).
       "AFTERMATH_AUTH_URL=none"],
