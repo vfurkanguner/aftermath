@@ -35,6 +35,7 @@ import {
   testSkipOf,
 } from "./e2e-config.js";
 import { skipTestWrite } from "./engine.js";
+import { STRICT_OWNER_HOLD_NO_E2E_LINE } from "./risk-policy.js";
 import { runCheck } from "./merge-checks.js";
 import { setupPrompt } from "./prompt.js";
 import { newRunId, runSuite } from "./test-run.js";
@@ -91,8 +92,8 @@ test("the script Test runs: the folder setting's first, else the first found; no
   expect(suiteScriptOf(settingsOf(), scripts)).toEqual(ROOT_SCRIPT);
   expect(suiteScriptOf(settingsOf({ projectFolder: "apps/web" }), scripts)).toEqual(WEB_SCRIPT);
   expect(suiteScriptOf(settingsOf({ projectFolder: "apps/web/" }), scripts)).toEqual(WEB_SCRIPT);
-  // A folder with no script of its own: the first found.
-  expect(suiteScriptOf(settingsOf({ projectFolder: "apps/api" }), scripts)).toEqual(ROOT_SCRIPT);
+  // AFT-615: a folder with no script of its own: none (set up e2e), never another package's.
+  expect(suiteScriptOf(settingsOf({ projectFolder: "apps/api" }), scripts)).toBeNull();
   expect(suiteScriptOf(settingsOf(), [])).toBeNull();
   // The owner's E2E command wins; "Not now" on the banner is the owner's answer too.
   expect(suiteScriptOf(settingsOf({ e2eCommand: "make e2e" }), scripts)).toBeNull();
@@ -108,8 +109,8 @@ test("Test runs only the suite itself (e2e, else test:e2e), never a helper varia
   expect(suiteScriptOf(settingsOf(), [script("", "e2e:install"), script("", "e2e:ui"), script("apps/web", "test:e2e:ci")])).toBeNull();
   // A package with only variants is passed over for the next one with the suite.
   expect(suiteScriptOf(settingsOf(), [script("", "e2e:codegen"), script("apps/web", "e2e")])).toEqual(script("apps/web", "e2e"));
-  // The folder setting's package with only a variant: the first package with the suite.
-  expect(suiteScriptOf(settingsOf({ projectFolder: "apps/web" }), [script("", "e2e"), script("apps/web", "e2e:ui")])).toEqual(script("", "e2e"));
+  // The folder setting's package with only a variant: none (AFT-615: never a package outside it).
+  expect(suiteScriptOf(settingsOf({ projectFolder: "apps/web" }), [script("", "e2e"), script("apps/web", "e2e:ui")])).toBeNull();
 });
 
 test("a suite runs the E2E command, else the config's e2e run, else the package.json e2e script in its folder", async () => {
@@ -210,6 +211,36 @@ test("the folder setting picks the workspace script Test runs; a command set win
       expect(suiteScriptOf(yield* readTestSettings(project.id), [ROOT_SCRIPT, WEB_SCRIPT])).toBeNull();
     }).pipe(Effect.scoped, Effect.provide(dbLayer(root))),
   );
+});
+
+test("AFT-615: a held strict card that skips Test says it waits in Merge for the owner", async () => {
+  const root = tempDir("aft615-hold-");
+  const proj = join(root, "proj");
+  mkdirSync(proj);
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const project = yield* Projects.insertOrGet({ name: "p", path: proj });
+      yield* card("held", project.id);
+      yield* Cards.setRisk("held", JSON.stringify({ level: "strict", reasons: ["auth"], ownerApproval: true }));
+      const held = Option.getOrThrow(yield* Cards.get("held"));
+      expect(yield* skipTestWrite(held, UNIT_TESTS_STAND_IN_LINE, true)).toBe("merge");
+      const after = Option.getOrThrow(yield* Cards.get("held"));
+      expect(after.column).toBe("merge");
+      expect(after.mergeState).toBeNull();
+      const lines = (yield* CardActivity.list("held", 20)).map((l) => l.text);
+      expect(lines).toContain(UNIT_TESTS_STAND_IN_LINE);
+      expect(lines).toContain(STRICT_OWNER_HOLD_NO_E2E_LINE);
+    }).pipe(Effect.scoped, Effect.provide(dbLayer(root))),
+  );
+});
+
+test("AFT-615: with the e2e folder set, a script in another package is never the suite", () => {
+  const settings = { e2eCommand: "", projectFolder: "apps/web", scriptAsked: false };
+  const api = { ...WEB_SCRIPT, folder: "packages/api", command: "pnpm --dir packages/api e2e" };
+  expect(suiteScriptOf(settings, [ROOT_SCRIPT, api])).toBeNull();
+  const nested = { ...WEB_SCRIPT, folder: "apps/web/e2e", command: "pnpm --dir apps/web/e2e e2e" };
+  expect(suiteScriptOf(settings, [ROOT_SCRIPT, api, nested])).toEqual(nested);
+  expect(suiteScriptOf({ ...settings, projectFolder: "" }, [ROOT_SCRIPT, api])).toEqual(ROOT_SCRIPT);
 });
 
 test("unit tests standing in is the owner's setting: a paired non-owner is refused", () => {

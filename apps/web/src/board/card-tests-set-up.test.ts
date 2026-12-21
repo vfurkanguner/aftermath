@@ -8,6 +8,7 @@ import { beforeEach, expect, test, vi } from "vite-plus/test";
  */
 
 const calls: { readonly kind: string; readonly args: unknown }[] = [];
+let openSetUp: { key: string; title: string } | undefined;
 let settingsReply: { ok: true; value: unknown } | { ok: false; error: unknown } = { ok: true, value: {} };
 
 vi.mock("@/data/connection", () => ({
@@ -29,15 +30,17 @@ vi.mock("@/data/board", () => ({
     calls.push({ kind: "moveCard", args });
     return { ok: true };
   },
+  findBoardCardByTitle: (_projectId: string, title: string) => (title === SET_UP_E2E_CARD_TITLE ? openSetUp : undefined),
   openCardThread: () => undefined,
   openTestReport: async () => null,
   setUpE2e: async () => null,
 }));
 
-const { createSetUpE2eCard, letUnitTestsStandIn, setUpCardCreatedCopy } = await import("./card-tests");
+const { createSetUpE2eCard, letUnitTestsStandIn, setUpCardCreatedCopy, setUpCardExistsCopy } = await import("./card-tests");
 
 beforeEach(() => {
   calls.splice(0);
+  openSetUp = undefined;
   settingsReply = { ok: true, value: {} };
 });
 
@@ -49,6 +52,13 @@ test("Create a Set up e2e card: a To do card whose brief names the stopped card 
   expect(opts.description).toContain("BRO-3");
   expect(opts.description).toContain(AFTERMATH_RUN_ID_ENV);
   expect(setUpCardCreatedCopy("BRO-30")).toBe("Created BRO-30 in To do. Run this card's tests again once it is merged.");
+});
+
+test("AFT-615: an open Set up e2e card in the project is named, not made again", async () => {
+  openSetUp = { key: "BRO-30", title: SET_UP_E2E_CARD_TITLE };
+  expect(await createSetUpE2eCard({ projectId: "p1", key: "BRO-4", title: "Billing" })).toEqual({ ok: true, key: "BRO-30", existed: true });
+  expect(calls).toHaveLength(0);
+  expect(setUpCardExistsCopy("BRO-30")).toBe("BRO-30 already sets up e2e for this project. Run this card's tests again once it is merged.");
 });
 
 test("Let unit tests stand in: the project's setting on, then the card on to Merge", async () => {

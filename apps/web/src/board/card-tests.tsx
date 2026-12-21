@@ -19,7 +19,7 @@ import { memo, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { StatusBadge } from "@/components/ui/status";
-import { createCard, moveCard, openCardThread, openTestReport, setUpE2e } from "@/data/board";
+import { createCard, findBoardCardByTitle, moveCard, openCardThread, openTestReport, setUpE2e } from "@/data/board";
 import { ownerOnlyCopy } from "@/data/owner-only-errors";
 import { call } from "@/data/connection";
 import { remoteHost } from "@/remote/remote-config";
@@ -76,14 +76,23 @@ const moreTestsText = (n: number) => `And ${n} more ${n === 1 ? "test" : "tests"
 
 /** AFT-599: the line under the actions once "Create a Set up e2e card" made one. */
 export const setUpCardCreatedCopy = (key: string): string => `Created ${key} in To do. Run this card's tests again once it is merged.`;
+/** AFT-615: the line when the project already has an open Set up e2e card (none is made twice). */
+export const setUpCardExistsCopy = (key: string): string =>
+  `${key} already sets up e2e for this project. Run this card's tests again once it is merged.`;
+
+/** AFT-615: the project's open Set up e2e card (not Done), if the board has one. */
+const openSetUpE2eCard = (projectId: string): BoardCard | undefined => findBoardCardByTitle(projectId, SET_UP_E2E_CARD_TITLE);
 
 /**
  * AFT-599: "Create a Set up e2e card": a To do card whose brief names the blocked card and the
  * per-run database guidance. Null, or why it failed.
  */
 export const createSetUpE2eCard = async (card: Pick<BoardCard, "projectId" | "key" | "title">): Promise<
-  { readonly ok: true; readonly key: string } | { readonly ok: false; readonly error: string }
+  { readonly ok: true; readonly key: string; readonly existed?: true } | { readonly ok: false; readonly error: string }
 > => {
+  // AFT-615: one per project: a reopened drawer or a second blocked card finds the open one.
+  const open = openSetUpE2eCard(card.projectId);
+  if (open !== undefined) return { ok: true, key: open.key ?? open.title, existed: true };
   const r = await createCard(card.projectId, "todo", SET_UP_E2E_CARD_TITLE, undefined, {
     description: setUpE2eCardBrief(card.key ?? `"${card.title}"`),
   });
@@ -316,10 +325,12 @@ export function CardTests({
 }) {
   const [busy, setBusy] = useState(false);
   /** AFT-599: the key of the Set up e2e card this drawer made (one per drawer). */
-  const [setUpCard, setSetUpCard] = useState<string | null>(null);
+  const [setUpCard, setSetUpCard] = useState<{ readonly key: string; readonly existed: boolean } | null>(null);
   const errored = card.badge === "test-error";
   const setUp = errored && lastError === SET_UP_E2E_COPY;
   const missing = useSetUpMissing(card.projectId, setUp);
+  const openSetUp = setUp && setUpCard === null ? openSetUpE2eCard(card.projectId) : undefined;
+  const setUpShown = setUpCard ?? (openSetUp === undefined ? null : { key: openSetUp.key ?? openSetUp.title, existed: true });
   if (report === null && !errored && sandboxSkips === null) return null;
   const result: Result = errored ? "error" : report !== null && report.failed > 0 ? "failed" : "passed";
   const shown = report !== null && !errored ? report : null;
@@ -385,12 +396,12 @@ export function CardTests({
                   size="sm"
                   variant="outline"
                   data-testid="drawer-create-set-up-card"
-                  disabled={busy || setUpCard !== null}
+                  disabled={busy || setUpShown !== null}
                   onClick={() =>
                     void act(async () => {
                       const r = await createSetUpE2eCard(card);
                       if (!r.ok) return r.error;
-                      setSetUpCard(r.key);
+                      setSetUpCard({ key: r.key, existed: r.existed === true });
                       return null;
                     })
                   }
@@ -408,9 +419,9 @@ export function CardTests({
                   {LET_UNIT_TESTS_STAND_IN_COPY}
                 </Button>
               </span>
-              {setUpCard === null ? null : (
+              {setUpShown === null ? null : (
                 <p data-testid="drawer-set-up-card-created" className="text-ui-sm text-text">
-                  {setUpCardCreatedCopy(setUpCard)}
+                  {setUpShown.existed ? setUpCardExistsCopy(setUpShown.key) : setUpCardCreatedCopy(setUpShown.key)}
                 </p>
               )}
             </div>

@@ -66,7 +66,8 @@ export const ScmStatus = Schema.Union([
     queuedMerges: NonNegativeInt,
   }),
   Schema.Struct({ state: Schema.Literal("no-git") }),
-  Schema.Struct({ state: Schema.Literal("unsafe-repo") }),
+  /** AFT-601: which check of the `.git` failed and the command that fixes it. */
+  Schema.Struct({ state: Schema.Literal("unsafe-repo"), detail: Schema.optionalKey(Schema.String) }),
   Schema.Struct({ state: Schema.Literal("missing") }),
 ]);
 export type ScmStatus = typeof ScmStatus.Type;

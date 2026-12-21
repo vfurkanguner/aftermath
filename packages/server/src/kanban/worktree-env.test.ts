@@ -9,6 +9,9 @@ import { afterAll, beforeAll, describe, expect, test, vi } from "vite-plus/test"
 import {
   composeServicePorts,
   copyWorktreeFiles,
+  dockerContextEndpoint,
+  dockerEndpointOf,
+  dockerEndpoints,
   envServiceUrls,
   parseServiceLine,
   parseServices,
@@ -213,7 +216,7 @@ describe("suggestions (a project like Rovenue)", () => {
   test("suggests the gitignored files main has (no build output) and the services it names", async () => {
     const root = fresh();
     git(root, "init", "-q");
-    writeFileSync(join(root, ".gitignore"), ".env\nnode_modules/\ndist/\napps/ios/Generated/\n*.log\n");
+    writeFileSync(join(root, ".gitignore"), ".env\n.env.*\nnode_modules/\ndist/\napps/ios/Generated/\n*.log\n");
     writeFileSync(join(root, "docker-compose.yml"), "services:\n  postgres:\n    image: postgres:16\n    ports:\n      - '5437:5432'\n");
     mkdirSync(join(root, "apps/ios"), { recursive: true });
     writeFileSync(join(root, "apps/ios/App.swift"), "");
@@ -227,7 +230,11 @@ describe("suggestions (a project like Rovenue)", () => {
     mkdirSync(join(root, "apps/ios/Generated"), { recursive: true });
     writeFileSync(join(root, "apps/ios/Generated/Icons.swift"), "");
     writeFileSync(join(root, "debug.log"), "");
-    expect(await run(suggestedWorktreeFiles(root))).toBe(".env\napps/ios/Generated");
+    // AFT-615: production env files hold live credentials: never suggested for every worktree.
+    writeFileSync(join(root, ".env.production"), "STRIPE_KEY=sk_live_x\n");
+    writeFileSync(join(root, ".env.prod.local"), "STRIPE_KEY=sk_live_x\n");
+    writeFileSync(join(root, ".env.test"), "A=1\n");
+    expect(await run(suggestedWorktreeFiles(root))).toBe(".env\n.env.test\napps/ios/Generated");
     expect(await run(suggestedServices(root))).toBe("Postgres 127.0.0.1:5437\nRedis 127.0.0.1:6381");
     expect(await run(suggestedServices(""))).toBe("");
   });
@@ -248,5 +255,35 @@ describe("suggestions (a project like Rovenue)", () => {
     writeFileSync(join(root, "node_modules/x/index.js"), "");
     writeFileSync(join(root, "notes with space.txt"), "untracked, not ignored\n");
     expect(await run(suggestedWorktreeFiles(root))).toBe(".env\napps/ios/Generated");
+  });
+});
+
+describe("AFT-615: where Docker answers", () => {
+  test("DOCKER_HOST unix:// and tcp:// are both probed; ssh:// is not dialled", () => {
+    expect(dockerEndpointOf("unix:///run/user/501/docker.sock")).toEqual({ path: "/run/user/501/docker.sock" });
+    expect(dockerEndpointOf("tcp://192.168.64.2:2376")).toEqual({ host: "192.168.64.2", port: 2376 });
+    expect(dockerEndpointOf("tcp://docker.local")).toEqual({ host: "docker.local", port: 2375 });
+    expect(dockerEndpointOf("ssh://me@box")).toBeNull();
+    const home = "/Users/me";
+    const list = dockerEndpoints({ DOCKER_HOST: "tcp://127.0.0.1:2375" }, home);
+    expect(list[0]).toEqual({ host: "127.0.0.1", port: 2375 });
+    expect(list).toContainEqual({ path: "/Users/me/.rd/docker.sock" });
+  });
+
+  test("the active docker context's endpoint is read from ~/.docker", async () => {
+    const home = fresh();
+    mkdirSync(join(home, ".docker"), { recursive: true });
+    expect(await dockerContextEndpoint(home)).toBeNull();
+    writeFileSync(join(home, ".docker/config.json"), JSON.stringify({ currentContext: "rancher-desktop" }));
+    const { createHash } = await import("node:crypto");
+    const id = createHash("sha256").update("rancher-desktop").digest("hex");
+    mkdirSync(join(home, ".docker/contexts/meta", id), { recursive: true });
+    writeFileSync(
+      join(home, ".docker/contexts/meta", id, "meta.json"),
+      JSON.stringify({ Name: "rancher-desktop", Endpoints: { docker: { Host: "unix:///Users/me/.rd/docker.sock" } } }),
+    );
+    expect(await dockerContextEndpoint(home)).toEqual({ path: "/Users/me/.rd/docker.sock" });
+    writeFileSync(join(home, ".docker/config.json"), JSON.stringify({ currentContext: "default" }));
+    expect(await dockerContextEndpoint(home)).toBeNull();
   });
 });

@@ -108,6 +108,14 @@ export type ProjectGitCheck =
 
 const refused = (issue: ProjectGitIssue, detail: string): ProjectGitCheck => ({ ok: false, issue, detail });
 
+/**
+ * AFT-601: a fixed "not in a shape the app trusts" sentence followed by the failed check's detail
+ * (which file or setting, and the command that fixes it) when there is one, so every view that
+ * refuses the project (push, pull, sync, the Git page) names the cause as a card start does.
+ */
+export const withGitDetail = (sentence: string, detail: string | undefined): string =>
+  detail === undefined || detail === "" ? sentence : `${sentence}. ${detail}`;
+
 /** A value or path quoted in a message: at most this many characters (a planted one can be any length). */
 const SHOWN_MAX = 200;
 const shown = (text: string): string => (text.length > SHOWN_MAX ? `${text.slice(0, SHOWN_MAX)}…` : text);

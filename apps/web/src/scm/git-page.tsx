@@ -677,7 +677,7 @@ export function GitPage({
             status.state === "missing"
               ? "The project's folder is no longer on disk."
               : status.state === "unsafe-repo"
-                ? "Its .git is not in a shape the app trusts, so no git command runs here."
+                ? `Its .git is not in a shape the app trusts, so no git command runs here.${status.detail === undefined ? "" : ` ${status.detail}`}`
                 : "Run git init in the project's folder to track its changes here."
           }
         />

@@ -136,9 +136,41 @@ export const runtimeEnv = (runtimes: Readonly<Record<string, string>>): Record<s
 export const MASK_MIN_CHARS = 4;
 export const MASK = "••••••";
 
-/** `text` with every secret value of at least `MASK_MIN_CHARS` replaced by `MASK` (longest first). */
+/** An encoded copy shorter than this is not masked (a short base64 run matches by chance). */
+const ENCODED_MIN_CHARS = 8;
+
+/**
+ * AFT-615: the forms a secret takes in output besides itself: URL-encoded (a DSN in a URL), and
+ * base64 (standard and URL-safe) at each of the three byte offsets it can sit at inside a longer
+ * encoded string (a basic-auth header is the base64 of `user:secret`). Of each base64 form, only
+ * the characters the secret alone decides are kept, so the run is found wherever the secret sits.
+ * A slice of a secret, or any other encoding, is still not masked.
+ */
+export const secretForms = (value: string): ReadonlyArray<string> => {
+  const forms = new Set<string>([value]);
+  const url = encodeURIComponent(value);
+  if (url !== value) forms.add(url);
+  const bytes = Buffer.from(value, "utf8");
+  for (let offset = 0; offset < 3; offset++) {
+    const n = offset + bytes.length;
+    const b64 = Buffer.concat([Buffer.alloc(offset), bytes]).toString("base64");
+    // Char i holds bits 6i..6i+5: the first ones mix in the padding bytes, the last ones the bytes after.
+    const run = b64.slice(Math.ceil((offset * 8) / 6), Math.floor((n * 8) / 6));
+    if (run.length < ENCODED_MIN_CHARS) continue;
+    forms.add(run);
+    forms.add(run.replace(/\+/g, "-").replace(/\//g, "_"));
+  }
+  return [...forms];
+};
+
+/**
+ * `text` with every secret value of at least `MASK_MIN_CHARS`, and its encoded forms
+ * (`secretForms`), replaced by `MASK` (longest first).
+ */
 export const maskSecrets = (text: string, values: ReadonlyArray<string>): string => {
-  const masked = [...new Set(values.filter((v) => v.length >= MASK_MIN_CHARS))].sort((a, b) => b.length - a.length);
+  const masked = [...new Set(values.filter((v) => v.length >= MASK_MIN_CHARS).flatMap(secretForms))].sort(
+    (a, b) => b.length - a.length,
+  );
   let out = text;
   for (const value of masked) out = out.split(value).join(MASK);
   return out;

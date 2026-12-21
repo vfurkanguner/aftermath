@@ -4,6 +4,7 @@ import type { ProjectGitStatus } from "@aftermath/contracts";
 import { Cause, Duration, Effect, Fiber, Option, type Scope } from "effect";
 import type { GitRefMove, GitRefMoveRow } from "../db/git-ref-moves.js";
 import { gitBaseEnv } from "./env.js";
+import { withGitDetail } from "./project-git-dir.js";
 import { fetchUpstream, type RemoteErrorReason, type RemoteRunError, runRemoteGit } from "./remote.js";
 import { projectGitStatus } from "./status.js";
 import { projectReadContext } from "./worktree.js";
@@ -61,7 +62,7 @@ export const syncDecision = (s: ProjectGitStatus): SyncDecision => {
     case "no-git":
       return { kind: "skip", reason: "not a git checkout" };
     case "unsafe-repo":
-      return { kind: "skip", reason: "the project's .git is not in a shape the app trusts" };
+      return { kind: "skip", reason: withGitDetail("the project's .git is not in a shape the app trusts", s.detail) };
     case "unborn":
       return { kind: "skip", reason: "no commits" };
     case "detached":

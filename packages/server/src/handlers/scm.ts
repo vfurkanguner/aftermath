@@ -24,7 +24,7 @@ import * as GitRefMoves from "../db/git-ref-moves.js";
 import * as Projects from "../db/projects.js";
 import * as ScmUndo from "../db/scm-undo.js";
 import * as Worktrees from "../db/worktrees.js";
-import { projectGitDir, workdirGitCheck } from "../git/project-git-dir.js";
+import { projectGitDir, withGitDetail, workdirGitCheck } from "../git/project-git-dir.js";
 import { layoutLanes } from "../git/scm/graph-lanes.js";
 import * as Pr from "../git/scm/pr.js";
 import * as Scm from "../git/scm/scm-service.js";
@@ -50,7 +50,8 @@ export const AGENT_RUNNING = "An agent is running on this card — stop it to ed
 const QUEUE_STATES = ["queued", "merging", "waiting"] as const;
 
 type Resolved =
-  | { readonly kind: "state"; readonly state: "no-git" | "unsafe-repo" | "missing" }
+  | { readonly kind: "state"; readonly state: "no-git" | "missing" }
+  | { readonly kind: "state"; readonly state: "unsafe-repo"; readonly detail: string }
   | {
       readonly kind: "ok";
       readonly repo: Scm.ScmRepo;
@@ -189,7 +190,8 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             path = project.value.path;
             if (!(yield* exists(path))) return { kind: "state", state: "missing" } as const;
             if (!(yield* present(join(path, ".git")))) return { kind: "state", state: "no-git" } as const;
-            if (!projectGitDir(path).ok) return { kind: "state", state: "unsafe-repo" } as const;
+            const gitDir = projectGitDir(path);
+            if (!gitDir.ok) return { kind: "state", state: "unsafe-repo", detail: gitDir.detail } as const;
             const context = yield* projectReadContext(path).pipe(Effect.option);
             if (Option.isNone(context)) return { kind: "state", state: "no-git" } as const;
             return {
@@ -208,7 +210,8 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
           if (Option.isNone(worktree) || worktree.value.state !== "active") return { kind: "state", state: "missing" } as const;
           path = worktree.value.path;
           if (!(yield* exists(path))) return { kind: "state", state: "missing" } as const;
-          if (!workdirGitCheck(path).ok) return { kind: "state", state: "unsafe-repo" } as const;
+          const gitCheck = workdirGitCheck(path);
+          if (!gitCheck.ok) return { kind: "state", state: "unsafe-repo", detail: gitCheck.detail } as const;
           const real = yield* Effect.promise(() => realpath(path).catch(() => path));
           return { kind: "ok", repo: { projectId, dir: real, isProject: false, testAllowFileProtocol }, root: path, card } as const;
         });
@@ -225,7 +228,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
               : Effect.fail(
                   new ScmRefused({
                     reason: "no-git",
-                    message: r.state === "missing" ? "The folder is gone" : r.state === "unsafe-repo" ? "This repository's .git is not in a shape the app trusts" : "Not a git repository",
+                    message: r.state === "missing" ? "The folder is gone" : r.state === "unsafe-repo" ? withGitDetail("This repository's .git is not in a shape the app trusts", r.detail) : "Not a git repository",
                   }),
                 ),
           ),
@@ -285,7 +288,9 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
         ScmGetStatus: ({ projectId, target }) =>
           Effect.gen(function* () {
             const r = yield* resolve(projectId, target);
-            if (r.kind === "state") return { state: r.state } satisfies ScmStatus;
+            if (r.kind === "state") {
+              return (r.state === "unsafe-repo" ? { state: r.state, detail: r.detail } : { state: r.state }) satisfies ScmStatus;
+            }
             const status = yield* Scm.readStatus(r.repo);
             return {
               state: "ok",

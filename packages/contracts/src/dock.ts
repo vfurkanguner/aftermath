@@ -151,7 +151,8 @@ export type ProjectHead = typeof ProjectHead.Type;
  */
 export const ProjectGitStatus = Schema.Union([
   Schema.Struct({ state: Schema.Literal("no-git") }),
-  Schema.Struct({ state: Schema.Literal("unsafe-repo") }),
+  /** AFT-601: which check of the `.git` failed and the command that fixes it. */
+  Schema.Struct({ state: Schema.Literal("unsafe-repo"), detail: Schema.optionalKey(Schema.String) }),
   Schema.Struct({ state: Schema.Literal("unborn"), branch: Schema.String, dirty: NonNegativeInt }),
   Schema.Struct({
     state: Schema.Literal("detached"),

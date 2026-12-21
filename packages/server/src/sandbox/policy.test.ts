@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { policyIsSound } from "@aftermath/agent-claude";
@@ -24,6 +24,9 @@ beforeAll(() => {
   mkdirSync(join(home, ".claude"), { recursive: true });
   mkdirSync(p("repo/.claude/agents"), { recursive: true });
   mkdirSync(p("repo/src"), { recursive: true });
+  // A linked worktree's `.git` is a file: the cwd the policy tests use is one (a card worktree).
+  writeFileSync(p("repo/src/.git"), "gitdir: /nowhere/.git/worktrees/src\n");
+  mkdirSync(p("checkout/.git"), { recursive: true });
   // AFT-597 review: a project reached through a symlink.
   symlinkSync(p("repo"), p("repo-link"));
 });
@@ -406,12 +409,12 @@ test("unixSocketDirsFor: none on Linux (its sandbox cannot filter sockets by pat
 });
 
 test("unixSocketDirsFor: the worktree and the CLI's temp dir, each only inside a write root", () => {
-  expect(unixSocketDirsFor("darwin", "/work/repo", ["/work/repo", "/private/tmp"], 501)).toEqual([
+  expect(unixSocketDirsFor("darwin", "/work/repo", ["/work/repo", "/private/tmp"], 501, true)).toEqual([
     "/work/repo",
     "/private/tmp/claude-501",
   ]);
   // No `/private/tmp` write root: the CLI's dir is left out, never opened on its own.
-  expect(unixSocketDirsFor("darwin", "/work/repo", ["/work/repo"], 501)).toEqual(["/work/repo"]);
+  expect(unixSocketDirsFor("darwin", "/work/repo", ["/work/repo"], 501, true)).toEqual(["/work/repo"]);
 });
 
 /*
@@ -448,9 +451,16 @@ test("unixSocketDirsFor never offers a symlinked cwd's real path that no write r
   expect(policyIsSound({ allowWrite, denyWrite: [], denyRead: [], allowRead: [], allowUnixSockets: dirs })).toBe(true);
 });
 
+test("AFT-615: the owner's own checkout (a .git folder, or none) is never a socket dir; a linked worktree is", () => {
+  const allowWrite = [p("checkout"), p("repo"), "/private/tmp"];
+  expect(unixSocketDirsFor("darwin", p("checkout"), allowWrite, 501)).toEqual(["/private/tmp/claude-501"]);
+  expect(unixSocketDirsFor("darwin", p("repo"), allowWrite, 501)).toEqual(["/private/tmp/claude-501"]);
+  expect(unixSocketDirsFor("darwin", p("repo/src"), allowWrite, 501)).toEqual([p("repo/src"), "/private/tmp/claude-501"]);
+});
+
 test("unixSocketDirsFor keeps a dir only when a write root holds it as spelled", () => {
   // `/var/folders/...` is `/private/var/folders/...` really: the real spelling is under no root.
-  expect(unixSocketDirsFor("darwin", "/var/folders/x/T/w", ["/var/folders/x/T", "/private/tmp"], 501)).toEqual([
+  expect(unixSocketDirsFor("darwin", "/var/folders/x/T/w", ["/var/folders/x/T", "/private/tmp"], 501, true)).toEqual([
     "/var/folders/x/T/w",
     "/private/tmp/claude-501",
   ]);
