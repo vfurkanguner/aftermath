@@ -1,6 +1,7 @@
 import { MEDIA_PATH_EXTENSIONS, type MediaSource } from "@aftermath/contracts";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -9,7 +10,7 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
-import { Streamdown, defaultRemarkPlugins } from "streamdown";
+import { StaticMarkdownProbe } from "@/markdown/rich-markdown";
 import { inlineCodeMediaPathsOfTree, localMediaPath, type MdNode } from "./detect";
 import { mediaLoadFailed, useMediaGrant } from "./grants";
 import { MediaView } from "./media-view";
@@ -119,8 +120,7 @@ const originalSrc = (src: string): string => {
  * first: a schemeless local media path moves into a placeholder URL harden allows, so
  * `AgentImage` gets the path exactly as the agent wrote it.
  */
-export const agentTextRemarkPlugins = [
-  ...Object.values(defaultRemarkPlugins),
+export const agentTextExtraRemarkPlugins = [
   () => (tree: MdNode) => {
     inlineImageReferences(tree, collectDefinitions(tree, new Map()));
     rewriteLocalImages(tree);
@@ -228,26 +228,25 @@ export function AgentMediaStrip({ text }: { text: string }) {
   const [plugins] = useState(() => [collectPaths(sink)]);
   const active = ctx !== null && ctx.resolve;
   const mayContainMedia = active && text.includes("`") && MAYBE_MEDIA_EXT.test(text);
-  // The host Streamdown (a child) renders first and fills `sink`; effects then read it.
   // Deps `[mayContainMedia, text]`: messages without inline-code media extensions skip the second
   // markdown parse completely.
   const cached = !mayContainMedia ? EMPTY_PATHS : pathsByText.get(text);
-  useEffect(() => {
-    const next = !mayContainMedia ? EMPTY_PATHS : (cached ?? sink.current);
-    if (mayContainMedia && cached === undefined) rememberPaths(text, next);
+  const onParsed = useCallback(() => {
+    const next = sink.current;
+    rememberPaths(text, next);
     setPaths((prev) => (sameList(prev, next) ? prev : next));
-    // `cached` follows `text`, so it needs no dep of its own.
-  }, [mayContainMedia, text]);
+  }, [text]);
+  useEffect(() => {
+    if (!mayContainMedia) {
+      setPaths((prev) => (sameList(prev, EMPTY_PATHS) ? prev : EMPTY_PATHS));
+      return;
+    }
+    if (cached !== undefined) setPaths((prev) => (sameList(prev, cached) ? prev : cached));
+  }, [mayContainMedia, cached]);
   if (!mayContainMedia) return null;
   return (
     <>
-      {cached === undefined && (
-        <div hidden>
-          <Streamdown key={text.length} mode="static" remarkPlugins={plugins}>
-            {text}
-          </Streamdown>
-        </div>
-      )}
+      {cached === undefined && <StaticMarkdownProbe text={text} remarkPlugins={plugins} onParsed={onParsed} />}
       {paths.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2">
           {paths.map((p) => (

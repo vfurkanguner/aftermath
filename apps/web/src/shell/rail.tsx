@@ -14,8 +14,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Icon, type IconName } from "@/components/ui/icon";
 import { RunIcon } from "@/components/run-lamp";
 import { cn } from "@/lib/utils";
+import { lazyComponent } from "@/lib/lazy-component";
 import { needsYouChats, shortAgo } from "./sidebar-details";
-import { CreateOrgDialog } from "@/org/create-org-dialog";
 import type { OrgBoard } from "@/org/create-org-plan";
 import {
   type Workspace,
@@ -94,6 +94,10 @@ function RailButton({
     </Tooltip>
   );
 }
+
+const LazyCreateOrgDialog = lazyComponent(() =>
+  import("@/org/create-org-dialog").then((m) => m.CreateOrgDialog),
+);
 
 const switchWorkspace = (id: string): void => selectWorkspace(id);
 
@@ -207,12 +211,14 @@ function WorkspacePicker({
       onClick={() => setCreating(true)}
       iconSize="md"
     />
-    <CreateOrgDialog
-      open={creating}
-      onOpenChange={setCreating}
-      me={personalName === null ? undefined : { name: personalName, ...(email === null ? {} : { email }) }}
-      boards={localBoards}
-    />
+    {creating ? (
+      <LazyCreateOrgDialog
+        open={creating}
+        onOpenChange={setCreating}
+        me={personalName === null ? undefined : { name: personalName, ...(email === null ? {} : { email }) }}
+        boards={localBoards}
+      />
+    ) : null}
     </>
   );
 }

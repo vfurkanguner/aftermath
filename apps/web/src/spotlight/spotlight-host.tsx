@@ -1,9 +1,31 @@
-import { useEffect, useRef, useState } from "react";
+import { type ComponentType, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { matchShortcut } from "@/dock/shortcuts";
 import { focusLauncherSearch } from "@/side/side-keys";
 import { SPOTLIGHT_SHORTCUT_ID } from "./constants";
-import { SpotlightDialog } from "./spotlight-dialog";
+import type { SpotlightDialog as SpotlightDialogType } from "./spotlight-dialog";
+
+type SpotlightDialogProps = Parameters<typeof SpotlightDialogType>[0];
+let loadedDialog: ComponentType<SpotlightDialogProps> | null = null;
+let loadingDialog: Promise<ComponentType<SpotlightDialogProps>> | null = null;
+const loadSpotlightDialog = (): Promise<ComponentType<SpotlightDialogProps>> => {
+  loadingDialog ??= import("./spotlight-dialog").then(
+    (m) => {
+      loadedDialog = m.SpotlightDialog;
+      return m.SpotlightDialog;
+    },
+    (error: unknown) => {
+      loadingDialog = null;
+      throw error;
+    },
+  );
+  return loadingDialog;
+};
+
+/** Prefetches the Spotlight chunk in idle time after the launch screen clears so ⌘K opens synchronously. */
+export const preloadSpotlightDialog = (): void => {
+  if (loadedDialog === null) void loadSpotlightDialog().catch(() => undefined);
+};
 
 /*
  * The one Spotlight (phase 10). The host is mounted once by the app and owns the `open` state;
@@ -90,8 +112,29 @@ export function SpotlightHost() {
     };
   }, []);
 
+  const [DialogComp, setDialogComp] = useState<ComponentType<SpotlightDialogProps> | null>(() => loadedDialog);
+  useEffect(() => {
+    if (!open || DialogComp !== null) return;
+    let alive = true;
+    void loadSpotlightDialog().then(
+      (comp) => {
+        if (alive) setDialogComp(() => comp);
+      },
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [open, DialogComp]);
+
+  // If ⌘K opened before the idle prefetch finished, focus the input as soon as the dialog mounts.
+  useLayoutEffect(() => {
+    if (open && DialogComp !== null) inputRef.current?.focus();
+  }, [open, DialogComp, bodyKey]);
+
+  if (!open || DialogComp === null) return null;
   return (
-    <SpotlightDialog
+    <DialogComp
       open={open}
       initialQuery={initialQuery}
       bodyKey={bodyKey}

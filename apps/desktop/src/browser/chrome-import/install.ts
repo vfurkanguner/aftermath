@@ -12,7 +12,7 @@ import {
 } from "../../ipc.js";
 import { e2eHidden, isAppPage } from "../../window.js";
 import { browserSession } from "../session.js";
-import { ChromeImportError, chromeUserDataDir, listChromeProfiles, listChromeSites, safeProfileDir } from "./chrome.js";
+import { ChromeImportError, chromeUserDataDir, listChromeProfilesAsync, listChromeSites, safeProfileDir } from "./chrome.js";
 import { ChromeImporter, keychainChromePassword, SITES_MAX } from "./sessions.js";
 
 /*
@@ -68,10 +68,10 @@ export const installChromeImportIpc = (win: BrowserWindow, dataDir: string): voi
   const ipc = win.webContents.ipc;
   const EMPTY: ChromeImportStatus = { lastImport: null, projects: [] };
   ipc.handle(CHROME_IMPORT_STATUS_CHANNEL, (event): ChromeImportStatus => (fromApp(event) ? imp.status() : EMPTY));
-  ipc.handle(CHROME_IMPORT_PROFILES_CHANNEL, (event): ChromeProfilesResult => {
+  ipc.handle(CHROME_IMPORT_PROFILES_CHANNEL, async (event): Promise<ChromeProfilesResult> => {
     if (!fromApp(event)) return { ok: false, reason: "failed" };
     try {
-      return { ok: true, profiles: listChromeProfiles(chromeDir()) };
+      return { ok: true, profiles: await listChromeProfilesAsync(chromeDir()) };
     } catch (error) {
       return { ok: false, reason: error instanceof ChromeImportError ? error.code : "failed" };
     }

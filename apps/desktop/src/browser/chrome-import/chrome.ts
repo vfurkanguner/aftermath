@@ -1,5 +1,6 @@
-import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync } from "node:fs";
+import { createDecipheriv, createHash, pbkdf2, pbkdf2Sync } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { chmod, copyFile, lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -128,6 +129,52 @@ const avatarOf = (folder: string): string | null => {
   }
 };
 
+const avatarOfAsync = async (folder: string): Promise<string | null> => {
+  const file = path.join(folder, "Google Profile Picture.png");
+  try {
+    const st = await lstat(file);
+    if (!st.isFile() || st.size > AVATAR_MAX_BYTES) return null;
+    const bytes = await readFile(file);
+    return `data:image/png;base64,${bytes.toString("base64")}`;
+  } catch {
+    return null;
+  }
+};
+
+/** Non-blocking version of `listChromeProfiles` for IPC handlers so main-thread UI never stalls on avatar PNGs. */
+export const listChromeProfilesAsync = async (root: string): Promise<ChromeProfile[]> => {
+  let state: unknown;
+  try {
+    state = JSON.parse(await readFile(path.join(root, "Local State"), "utf8"));
+  } catch {
+    throw new ChromeImportError("no-chrome");
+  }
+  const profile = (state as { profile?: { info_cache?: unknown; profiles_order?: unknown } } | null)?.profile;
+  const cache = profile?.info_cache;
+  if (typeof cache !== "object" || cache === null) return [];
+  const order = Array.isArray(profile?.profiles_order) ? (profile.profiles_order as unknown[]).filter((d): d is string => typeof d === "string") : [];
+  const keys = [...new Set([...order.filter((d) => Object.hasOwn(cache, d)), ...Object.keys(cache)])];
+  const entries = await Promise.all(
+    keys.map(async (dir): Promise<ChromeProfile | null> => {
+      if (!safeProfileDir(root, dir)) return null;
+      const folder = path.join(root, dir);
+      try {
+        if (!(await lstat(folder)).isDirectory()) return null;
+      } catch {
+        return null;
+      }
+      const info = (cache as Record<string, unknown>)[dir] as Record<string, unknown> | null;
+      return {
+        dir,
+        name: text(info?.["name"]) ?? text(info?.["gaia_name"]) ?? dir,
+        email: text(info?.["user_name"]),
+        avatar: await avatarOfAsync(folder),
+      };
+    }),
+  );
+  return entries.filter((p): p is ChromeProfile => p !== null);
+};
+
 /** The profile's cookie DB: `Network/Cookies` (Chromium 96+), else the old `Cookies`; `null` for none. */
 export const cookieDbPath = (root: string, dir: string): string | null => {
   if (!safeProfileDir(root, dir)) return null;
@@ -166,6 +213,15 @@ export const chromeRunning = (root: string): boolean => {
 
 /** The AES key Chrome derives from its "Chrome Safe Storage" password. */
 export const chromeKey = (password: string): Buffer => pbkdf2Sync(password, "saltysalt", 1003, 16, "sha1");
+
+/** Async PBKDF2 key derivation on libuv's worker pool so Electron's main thread stays responsive. */
+export const chromeKeyAsync = (password: string): Promise<Buffer> =>
+  new Promise((resolve, reject) => {
+    pbkdf2(password, "saltysalt", 1003, 16, "sha1", (err, derived) => {
+      if (err) reject(err);
+      else resolve(derived);
+    });
+  });
 
 const IV = Buffer.alloc(16, 0x20);
 const HASH_BYTES = 32;
@@ -237,16 +293,20 @@ export const checkChromeProfile = (root: string, dir: string): string => {
  * Runs `read` on a private copy of the profile's cookie DB (with its WAL), then removes the copy.
  * Refuses while Chrome runs.
  */
-export const withCookieSnapshot = async <T>(root: string, dir: string, read: (db: SqliteDb) => T): Promise<T> => {
+const yieldEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+export const withCookieSnapshot = async <T>(root: string, dir: string, read: (db: SqliteDb) => T | Promise<T>): Promise<T> => {
   const source = checkChromeProfile(root, dir);
-  const tmp = mkdtempSync(path.join(os.tmpdir(), "aftermath-chrome-"));
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "aftermath-chrome-"));
   try {
-    chmodSync(tmp, 0o700);
+    await chmod(tmp, 0o700);
     const copy = path.join(tmp, "Cookies");
-    copyFileSync(source, copy);
-    for (const suffix of ["-wal", "-journal"]) {
-      if (existsSync(source + suffix)) copyFileSync(source + suffix, copy + suffix);
-    }
+    await copyFile(source, copy);
+    await Promise.all(
+      (["-wal", "-journal"] as const).map(async (suffix) => {
+        if (existsSync(source + suffix)) await copyFile(source + suffix, copy + suffix);
+      }),
+    );
     let db: SqliteDb;
     try {
       db = await openDb(copy);
@@ -254,7 +314,7 @@ export const withCookieSnapshot = async <T>(root: string, dir: string, read: (db
       throw new ChromeImportError("bad-db");
     }
     try {
-      return read(db);
+      return await read(db);
     } catch (error) {
       if (error instanceof ChromeImportError) throw error;
       throw new ChromeImportError("bad-db");
@@ -262,7 +322,7 @@ export const withCookieSnapshot = async <T>(root: string, dir: string, read: (db
       db.close();
     }
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    await rm(tmp, { recursive: true, force: true });
   }
 };
 
@@ -290,7 +350,7 @@ export const readChromeCookies = (
   sites: ReadonlySet<string> | null,
   now: number = Date.now() / 1000,
 ): Promise<ChromeCookieRead> =>
-  withCookieSnapshot(root, dir, (db) => {
+  withCookieSnapshot(root, dir, async (db) => {
     const cols = columns(db);
     const partitionCol = cols.has("top_frame_site_key") ? ", top_frame_site_key" : "";
     const persistentCol = cols.has("has_expires") ? "has_expires" : cols.has("is_persistent") ? "is_persistent" : "1";
@@ -303,7 +363,9 @@ export const readChromeCookies = (
     const cookies: ChromeCookie[] = [];
     const skipped = { partitioned: 0, expired: 0, unreadable: 0 };
     const hostHashCache = new Map<string, Buffer>();
-    for (const row of rows) {
+    for (let i = 0; i < rows.length; i++) {
+      if (i > 0 && (i & 127) === 0) await yieldEventLoop();
+      const row = rows[i]!;
       const host = String(row["host_key"]);
       if (sites !== null && !sites.has(siteOf(host))) continue;
       if (typeof row["top_frame_site_key"] === "string" && row["top_frame_site_key"] !== "") {

@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LINK_COPY, pairingCopy, RPC_PATH } from "@aftermath/contracts";
@@ -30,14 +31,17 @@ const BACKGROUND = "#0d0d0d";
 const BACKGROUND_FILE = "window-background";
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 const backgroundFile = (): string => path.join(app.getPath("userData"), BACKGROUND_FILE);
-/** The saved theme background, else the default dark one; never anything but `#rrggbb`. */
+let cachedBackground: string | null = null;
+/** The saved theme background, else the default dark one; never anything but `#rrggbb`. Cached in memory. */
 const savedBackground = (): string => {
+  if (cachedBackground !== null) return cachedBackground;
   try {
     const value = readFileSync(backgroundFile(), "utf8").trim();
-    return HEX_COLOR.test(value) ? value : BACKGROUND;
+    cachedBackground = HEX_COLOR.test(value) ? value : BACKGROUND;
   } catch {
-    return BACKGROUND;
+    cachedBackground = BACKGROUND;
   }
+  return cachedBackground;
 };
 const WIDTH = 1440;
 const HEIGHT = 900;
@@ -112,14 +116,20 @@ export const isAppPage = (url: string): boolean => {
   }
 };
 
-/** Opens the window. On `{ error }` the server failed to boot: the error page is shown instead. */
-export const openWindow = async (
-  server: ServerEndpoint | { error: string },
+export interface ShellWindowHandle {
+  readonly win: BrowserWindow;
+  /** Binds the server endpoint (or boot error) and loads the app page or error page. */
+  readonly load: (server: ServerEndpoint | { error: string }) => Promise<BrowserWindow>;
+}
+
+/**
+ * Creates the BrowserWindow and wires its IPC/security guards immediately so Chromium initialization
+ * can overlap with server startup (`main.ts`). Call `load(server)` once the server is ready (or failed).
+ */
+export const createShellWindow = (
   /** A paired host's window (remote access): titled with the host's name; its renderer learns only `{ hostId, hostName }`. */
   remote?: RemoteWindowConfig,
-): Promise<BrowserWindow> => {
-  const failure = "error" in server ? server.error : undefined;
-  const endpoint = "error" in server ? undefined : server;
+): ShellWindowHandle => {
   const hidden = e2eHidden();
   // Keeping the Mac awake is the server's call (Settings › Power, `keep-awake`), except for a
   // hidden test app: held for the run, as it also keeps App Nap off (perf runs measure it).
@@ -156,27 +166,23 @@ export const openWindow = async (
   const devUrl = rendererUrl();
   // One rule for the navigation guard and every IPC handler (`isAppPage`).
   const isAllowed = isAppPage;
-  // The preload asks for the endpoint synchronously; only this window's main frame,
-  // showing the app's own page, gets it (never the error page or any other URL;
-  // webContents.ipc never sees other windows' messages).
-  const config: RendererConfig = endpoint
-    ? {
-        serverUrl: `ws://127.0.0.1:${endpoint.port}${RPC_PATH}`,
-        // A host's window gets its own token, scoped to that host (remote access fix round 1, I4).
-        token: remote === undefined ? endpoint.token : remote.token,
-        diagnostics: diagnosticsEnabled(),
-        ...(remote === undefined ? {} : { remote: { hostId: remote.hostId, hostName: remote.hostName } }),
-      }
-    : NO_CONFIG;
+  let config: RendererConfig = NO_CONFIG;
   if (remote !== undefined) {
     // The page's own <title> never replaces the host's name.
     win.setTitle(pairingCopy(LINK_COPY.windowTitle, { hostName: remote.hostName }));
     win.on("page-title-updated", (event) => event.preventDefault());
   }
+  // The renderer learns when the window cannot be seen (a minimise or hide), so the Device tab
+  // stops its stream; a hidden E2E window counts as shown until one of these events fires.
+  let shownNow = hidden ? !win.isMinimized() : win.isVisible() && !win.isMinimized();
+  // The preload asks for the endpoint synchronously; only this window's main frame,
+  // showing the app's own page, gets it (never the error page or any other URL;
+  // webContents.ipc never sees other windows' messages). Bundles `windowShown` to avoid a second
+  // synchronous IPC round-trip during preload.
   win.webContents.ipc.on(CONFIG_CHANNEL, (event) => {
     const frame = event.senderFrame;
     const ownPage = frame !== null && frame.parent === null && isAllowed(frame.url);
-    event.returnValue = ownPage ? config : NO_CONFIG;
+    event.returnValue = ownPage ? { ...config, windowShown: shownNow } : { ...NO_CONFIG, windowShown: shownNow };
   });
   win.webContents.ipc.on(WINDOW_BACKGROUND_CHANNEL, (event, color: unknown) => {
     const frame = event.senderFrame;
@@ -184,11 +190,8 @@ export const openWindow = async (
     if (typeof color !== "string" || !HEX_COLOR.test(color)) return;
     win.setBackgroundColor(color);
     if (color === savedBackground()) return;
-    try {
-      writeFileSync(backgroundFile(), color, { mode: 0o600 });
-    } catch {
-      // Not kept: the next window opens in the default colour, then the theme applies.
-    }
+    cachedBackground = color;
+    void writeFile(backgroundFile(), color, { mode: 0o600 }).catch(() => undefined);
   });
   // `dialog.showOpenDialog` is looked up at call time: E2E replaces it in the main process.
   win.webContents.ipc.handle(PICK_FOLDER_CHANNEL, async (event): Promise<string | null> => {
@@ -220,10 +223,6 @@ export const openWindow = async (
   });
   win.webContents.on("will-navigate", (event) => guard(event, event.url));
   win.webContents.on("will-redirect", (event) => guard(event, event.url));
-  // The renderer learns when the window cannot be seen (a minimise or hide), so the Device tab
-  // stops its stream; a hidden E2E window counts as shown until one of these events fires. The
-  // preload asks the current value once at load (a page loaded while minimised starts hidden).
-  let shownNow = hidden ? !win.isMinimized() : win.isVisible() && !win.isMinimized();
   win.webContents.ipc.on(WINDOW_SHOWN_QUERY_CHANNEL, (event) => {
     event.returnValue = shownNow;
   });
@@ -235,11 +234,35 @@ export const openWindow = async (
   win.on("hide", tellShown(false));
   win.on("restore", tellShown(true));
   win.on("show", tellShown(true));
-  if (failure !== undefined) {
-    await showError(win, BOOT_FAILED_TITLE, failure);
+
+  const load = async (server: ServerEndpoint | { error: string }): Promise<BrowserWindow> => {
+    if (win.isDestroyed()) return win;
+    const failure = "error" in server ? server.error : undefined;
+    const endpoint = "error" in server ? undefined : server;
+    config = endpoint
+      ? {
+          serverUrl: `ws://127.0.0.1:${endpoint.port}${RPC_PATH}`,
+          // A host's window gets its own token, scoped to that host (remote access fix round 1, I4).
+          token: remote === undefined ? endpoint.token : remote.token,
+          diagnostics: diagnosticsEnabled(),
+          ...(remote === undefined ? {} : { remote: { hostId: remote.hostId, hostName: remote.hostName } }),
+        }
+      : NO_CONFIG;
+    if (failure !== undefined) {
+      await showError(win, BOOT_FAILED_TITLE, failure);
+      return win;
+    }
+    if (devUrl) await win.loadURL(devUrl);
+    else await win.loadFile(WEB_INDEX);
     return win;
-  }
-  if (devUrl) await win.loadURL(devUrl);
-  else await win.loadFile(WEB_INDEX);
-  return win;
+  };
+
+  return { win, load };
 };
+
+/** Opens the window. On `{ error }` the server failed to boot: the error page is shown instead. */
+export const openWindow = async (
+  server: ServerEndpoint | { error: string },
+  /** A paired host's window (remote access): titled with the host's name; its renderer learns only `{ hostId, hostName }`. */
+  remote?: RemoteWindowConfig,
+): Promise<BrowserWindow> => createShellWindow(remote).load(server);

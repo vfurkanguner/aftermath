@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Session } from "electron";
 import type { ChromeImportFailure, ChromeImportResult, ChromeImportStatus } from "../../ipc.js";
-import { type ChromeCookie, ChromeImportError, checkChromeProfile, chromeKey, readChromeCookies } from "./chrome.js";
+import { type ChromeCookie, ChromeImportError, checkChromeProfile, chromeKeyAsync, readChromeCookies } from "./chrome.js";
 
 /*
  * Chrome session import (card 2026-12-14), the Electron side: the cookies read from Chrome go into
@@ -155,7 +155,8 @@ export class ChromeImporter {
         // Refuse a locked or missing profile before the Keychain prompt.
         checkChromeProfile(root, profileDir);
         const password = await this.deps.password();
-        const read = await readChromeCookies(root, profileDir, chromeKey(password), sites === null ? null : new Set(sites));
+        const key = await chromeKeyAsync(password);
+        const read = await readChromeCookies(root, profileDir, key, sites === null ? null : new Set(sites));
         if (read.cookies.length === 0 && read.skipped.unreadable > 0) return { ok: false, reason: "no-key" };
         const previous = this.load();
         await this.clear(previous);

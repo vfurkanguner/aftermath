@@ -89,9 +89,13 @@ if (remote !== undefined && typeof remote.hostId === "string" && typeof remote.h
   contextBridge.exposeInMainWorld("aftermathRemote", { hostId: remote.hostId, hostName: remote.hostName });
 }
 
-// Whether the window can be seen: asked once now, then kept by every event, so a view that
-// mounts later (a boot that lands under a minimised window) reads the real value.
-let windowShown = ipcRenderer.sendSync(WINDOW_SHOWN_QUERY_CHANNEL) !== false;
+// Whether the window can be seen: carried in the initial config response (one sync IPC instead of
+// two), falling back to the legacy query channel when omitted, then kept by every event.
+const initialShown =
+  typeof raw === "object" && raw !== null && typeof (raw as RendererConfig).windowShown === "boolean"
+    ? (raw as RendererConfig).windowShown!
+    : ipcRenderer.sendSync(WINDOW_SHOWN_QUERY_CHANNEL) !== false;
+let windowShown = initialShown;
 ipcRenderer.on(WINDOW_SHOWN_CHANNEL, (_event: unknown, shown: unknown) => {
   windowShown = shown === true;
 });

@@ -1,5 +1,10 @@
 import { type ComponentType, type FunctionComponent, useEffect, useState } from "react";
 
+export type LazyComponent<P extends object> = FunctionComponent<P> & {
+  /** Begins loading the chunk ahead of mount (idempotent, swallows errors so later mounts retry). */
+  preload: () => void;
+};
+
 /**
  * Loads a secondary panel or modal body on first mount using a plain dynamic import instead of
  * `React.lazy` + `<Suspense>`, avoiding React 19's ~300 ms Suspense reveal throttle while still
@@ -7,7 +12,7 @@ import { type ComponentType, type FunctionComponent, useEffect, useState } from 
  */
 export function lazyComponent<P extends object>(
   load: () => Promise<ComponentType<P>>,
-): FunctionComponent<P> {
+): LazyComponent<P> {
   let loaded: ComponentType<P> | null = null;
   let pending: Promise<ComponentType<P>> | null = null;
 
@@ -25,7 +30,7 @@ export function lazyComponent<P extends object>(
     return pending;
   };
 
-  return function LazyComponent(props: P) {
+  const Lazy = function LazyComponent(props: P) {
     const [Comp, setComp] = useState<ComponentType<P> | null>(() => loaded);
     useEffect(() => {
       if (Comp !== null) return;
@@ -43,5 +48,11 @@ export function lazyComponent<P extends object>(
       };
     }, [Comp]);
     return Comp === null ? null : <Comp {...props} />;
+  } as LazyComponent<P>;
+
+  Lazy.preload = () => {
+    if (loaded === null) void ensureLoaded().catch(() => undefined);
   };
+
+  return Lazy;
 }

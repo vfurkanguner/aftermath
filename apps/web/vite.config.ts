@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite-plus";
-import { PHOSPHOR_DEFS, stripPhosphorWeights } from "./src/components/ui/icon-weights";
+import { PHOSPHOR_DEFS, stripPhosphorWeightsForGlyph } from "./src/components/ui/icon-weights";
 import { launchFailScript, launchScreenHtml, themeBootScript } from "./src/launch/launch-markup";
 import { THEME_STORAGE_KEY, THEMES } from "./src/settings/theme-list";
 
@@ -76,13 +76,14 @@ const launchScreen = (): Plugin => ({
   }),
 });
 
-/** Only the icon weights the app draws (`src/components/ui/icon-weights.ts`) reach the bundle. */
+/** Only the icon weights each glyph actually draws (`src/components/ui/icon-weights.ts`) reach the bundle. */
 const phosphorWeights = (): Plugin => ({
   name: "aftermath-phosphor-weights",
   apply: "build",
   transform(code, id) {
-    if (!PHOSPHOR_DEFS.test(id)) return null;
-    const out = stripPhosphorWeights(code);
+    const match = PHOSPHOR_DEFS.exec(id);
+    if (match === null) return null;
+    const out = stripPhosphorWeightsForGlyph(code, match[1]!);
     if (out === null) this.warn(`phosphor weights: unexpected shape, kept all weights of ${id}`);
     return out === null ? null : { code: out, map: null };
   },
@@ -99,5 +100,21 @@ export default defineConfig({
   // `AFTERMATH_AUTH_URL` (empty: the step says to install it, with no link). Public, never a secret.
   define: { __AFTERMATH_IPHONE_APP_URL__: JSON.stringify(process.env.AFTERMATH_IPHONE_APP_URL ?? "") },
   server: { port: DEV_PORT, strictPort: true },
-  build: { outDir: "dist", emptyOutDir: true },
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          minSize: 16_000,
+          groups: [
+            { name: "vendor-react", test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/, priority: 30 },
+            { name: "vendor-effect", test: /node_modules[\\/](?:effect|@effect)[\\/]/, priority: 25 },
+            { name: "vendor-radix", test: /node_modules[\\/](?:@radix-ui|radix-ui)[\\/]/, priority: 20 },
+            { name: "vendor-icons", test: /node_modules[\\/]@phosphor-icons[\\/]/, priority: 15 },
+          ],
+        },
+      },
+    },
+  },
 });

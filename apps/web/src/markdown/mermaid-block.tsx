@@ -222,7 +222,9 @@ function LiveCopyButton() {
  * The chat thread a message's shell fences run in (▶ types them into that chat's terminal). Not
  * provided (reasoning, card descriptions): no ▶ is drawn.
  */
-export const CodeRunThreadContext = createContext<string | null>(null);
+import { CodeRunThreadContext } from "./contexts";
+
+export { CodeRunThreadContext };
 
 const RUN_LABEL = "Run in terminal";
 const RUN_FAILED_LABEL = "Could not run in a terminal";

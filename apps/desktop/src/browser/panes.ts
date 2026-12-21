@@ -125,6 +125,8 @@ interface Tab {
   attached: boolean;
   /** Shown by its tab right now (the agent's ops then report nothing to the renderer). */
   shown: boolean;
+  /** Last applied bounds while shown, used to skip redundant `setBounds` and IPC state pushes on resize. */
+  lastBounds?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | undefined;
   error: string | null;
   favicon: string | null;
   faviconUrl: string | null;
@@ -543,6 +545,29 @@ export class BrowserPanes {
     const tab = this.find(chatKey, tabId) ?? this.addTab(chatKey, tabId, projectId);
     const view = this.ensureView(tab, projectId);
     if (view === null) return;
+    const bounds = {
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.max(1, Math.round(rect.width)),
+      height: Math.max(1, Math.round(rect.height)),
+    };
+    // Hot path (resize / sash drag at 60 Hz): the tab is already attached and visible, so only
+    // update bounds when changed and skip detaching scans and redundant `tell(tab)` IPC payloads.
+    if (tab.shown && tab.attached) {
+      tab.lastUsed = Date.now();
+      const prev = tab.lastBounds;
+      if (
+        prev === undefined ||
+        prev.x !== bounds.x ||
+        prev.y !== bounds.y ||
+        prev.width !== bounds.width ||
+        prev.height !== bounds.height
+      ) {
+        view.setBounds(bounds);
+        tab.lastBounds = bounds;
+      }
+      return;
+    }
     // One browser tab on the window at a time.
     for (const chat of this.chats.values()) for (const other of chat.tabs) if (other !== tab && other.attached) this.detach(other);
     if (!tab.attached) {
@@ -553,12 +578,8 @@ export class BrowserPanes {
     tab.shown = true;
     tab.lastUsed = Date.now();
     this.chatOf(chatKey).selected = tabId;
-    view.setBounds({
-      x: Math.round(rect.x),
-      y: Math.round(rect.y),
-      width: Math.max(1, Math.round(rect.width)),
-      height: Math.max(1, Math.round(rect.height)),
-    });
+    view.setBounds(bounds);
+    tab.lastBounds = bounds;
     view.setVisible(true);
     if (!wasShown) this.throttle(tab);
     this.tell(tab);
@@ -567,6 +588,7 @@ export class BrowserPanes {
   private detach(tab: Tab): void {
     if (tab.shown) tab.lastUsed = Date.now();
     tab.shown = false;
+    tab.lastBounds = undefined;
     this.throttle(tab);
     if (!tab.attached) return;
     tab.attached = false;

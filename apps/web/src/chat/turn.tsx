@@ -3,7 +3,7 @@ import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-e
 import { accountLabel, actorLine, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { PartView, TurnState, TurnView } from "@/data/thread-view";
 import { memo, type ReactNode, useEffect, useMemo, useState } from "react";
-import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
+import { AgentImage, agentTextExtraRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
 import { useAccounts } from "@/data/accounts";
@@ -22,8 +22,7 @@ import { isRemoteWindow } from "@/remote/remote-config";
 import { requestSandboxToggle } from "./sandbox-toggle";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { schedulePreloadHighlighter } from "./highlighter-preload";
-import { ReaderJumpContext } from "@/markdown/footnotes";
-import { CodeRunThreadContext } from "@/markdown/mermaid-block";
+import { CodeRunThreadContext, ReaderJumpContext } from "@/markdown/contexts";
 import { PathScopeContext } from "@/markdown/local-lookups";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { announceReaderJump } from "./reveal";
@@ -309,7 +308,7 @@ const Part = memo(function Part({
             holdDiagrams={turnOpen}
             variant="turn"
             components={agentImages}
-            remarkPlugins={agentTextRemarkPlugins}
+            extraRemarkPlugins={agentTextExtraRemarkPlugins}
           />
           </PathScopeContext.Provider>
           </CodeRunThreadContext.Provider>

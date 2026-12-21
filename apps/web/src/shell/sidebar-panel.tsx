@@ -21,10 +21,10 @@ import { useBoard, useBoardSelect } from "@/data/board";
 import { useProjectGit } from "@/data/project-git";
 import { openBoard, openDocs, openPullRequests, openScm } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
+import { lazyComponent } from "@/lib/lazy-component";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSettingsTab } from "@/settings/settings-store";
 import { useSignIn } from "@/settings/sign-in-section";
-import { CreateOrgDialog } from "@/org/create-org-dialog";
 import type { OrgBoard } from "@/org/create-org-plan";
 import { planName } from "@/usage/plan-left";
 import { selectedClaudeAccount } from "@/usage/selected-account";
@@ -54,6 +54,10 @@ import {
   inProgressCount,
   inProgressText,
 } from "./sidebar-panel-words";
+
+const LazyCreateOrgDialog = lazyComponent(() =>
+  import("@/org/create-org-dialog").then((m) => m.CreateOrgDialog),
+);
 
 /*
  * The sidebar panel's parts (UI v3, SidebarSlack.dc.html): the workspace header and its menu, the
@@ -305,12 +309,14 @@ function WorkspaceHeaderView({
         </DropdownMenuContent>
       </DropdownMenu>
       <span className="flex-1" />
-      <CreateOrgDialog
-        open={creating}
-        onOpenChange={setCreating}
-        me={personalName === null ? undefined : { name: personalName, ...(email === null ? {} : { email }) }}
-        boards={localBoards}
-      />
+      {creating ? (
+        <LazyCreateOrgDialog
+          open={creating}
+          onOpenChange={setCreating}
+          me={personalName === null ? undefined : { name: personalName, ...(email === null ? {} : { email }) }}
+          boards={localBoards}
+        />
+      ) : null}
     </div>
   );
 }

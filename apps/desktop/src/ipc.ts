@@ -8,6 +8,8 @@ export interface RendererConfig {
   readonly serverUrl: string;
   readonly token: string;
   readonly diagnostics: boolean;
+  /** Initial visibility of the window, bundled so preload avoids a second sync IPC round-trip. */
+  readonly windowShown?: boolean | undefined;
   /** A paired host's window (remote access): which host. Its own global, never in `window.aftermath`. */
   readonly remote?: Omit<RemoteWindowConfig, "token"> | undefined;
 }

@@ -1,15 +1,73 @@
 /*
  * The weights the app draws (`Icon`'s `weight`): regular by default, fill for a selected/active
  * state, duotone for empty-state illustrations. Each Phosphor glyph module carries all six
- * weights; the build drops the other three (`vite.config.ts`, `stripPhosphorWeights`), which
- * takes about half the icon bytes out of the bundle.
+ * weights; the build strips every weight a glyph never draws (`vite.config.ts`,
+ * `stripPhosphorWeightsForGlyph`), keeping `regular` on every glyph and `fill`/`duotone` only on
+ * the specific glyphs listed below (guarded by `icon-weights.test.ts`).
  */
 export const ICON_WEIGHTS = ["regular", "fill", "duotone"] as const;
 
 export type IconWeightName = (typeof ICON_WEIGHTS)[number];
 
-/** A Phosphor glyph's weights module (`dist/defs/<Name>.es.js`). */
-export const PHOSPHOR_DEFS = /[\\/]@phosphor-icons[\\/]react[\\/]dist[\\/]defs[\\/]\w+\.es\.js$/;
+/** Phosphor glyph def names that ever render with `weight="fill"`. */
+export const FILL_GLYPHS: ReadonlySet<string> = new Set([
+  "AppleLogo",
+  "BookmarkSimple",
+  "CheckCircle",
+  "Circle",
+  "Kanban",
+  "PushPin",
+  "Stop",
+  "Target",
+  "Warning",
+  "XCircle",
+]);
+
+/** Phosphor glyph def names that ever render with `weight="duotone"`. */
+export const DUOTONE_GLYPHS: ReadonlySet<string> = new Set([
+  "BookOpenText",
+  "BookmarkSimple",
+  "CalendarDots",
+  "ChartBar",
+  "Chat",
+  "CheckCircle",
+  "CircleDashed",
+  "ClipboardText",
+  "ClockCounterClockwise",
+  "Code",
+  "DeviceMobile",
+  "EnvelopeSimple",
+  "Eye",
+  "File",
+  "FileLock",
+  "Flask",
+  "FolderDashed",
+  "Funnel",
+  "Gauge",
+  "GitBranch",
+  "GitPullRequest",
+  "Laptop",
+  "Lightning",
+  "ListChecks",
+  "NotePencil",
+  "Plug",
+  "Pulse",
+  "PuzzlePiece",
+  "TerminalWindow",
+  "Tray",
+  "Warning",
+]);
+
+/** Exact weights kept in the build for a given Phosphor glyph def name (`dist/defs/<Name>.es.js`). */
+export const weightsForGlyph = (glyphName: string): readonly IconWeightName[] => {
+  const keep: IconWeightName[] = ["regular"];
+  if (FILL_GLYPHS.has(glyphName)) keep.push("fill");
+  if (DUOTONE_GLYPHS.has(glyphName)) keep.push("duotone");
+  return keep;
+};
+
+/** A Phosphor glyph's weights module (`dist/defs/<Name>.es.js`), capturing `<Name>`. */
+export const PHOSPHOR_DEFS = /[\\/]@phosphor-icons[\\/]react[\\/]dist[\\/]defs[\\/](\w+)\.es\.js$/;
 
 /**
  * Drops the weights the app never draws from a glyph's `new Map([["bold", …], …])`. The entries
@@ -34,3 +92,7 @@ export const stripPhosphorWeights = (code: string, keep: readonly string[] = ICO
   out += kept.join(",") + code.slice(close);
   return out;
 };
+
+/** Per-glyph build transform: keeps only the weights this specific Phosphor glyph draws. */
+export const stripPhosphorWeightsForGlyph = (code: string, glyphName: string): string | null =>
+  stripPhosphorWeights(code, weightsForGlyph(glyphName));

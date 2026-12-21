@@ -9,7 +9,7 @@ import { superviseServer, type SupervisedServer } from "./server-process.js";
 import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
 import { announceWindowState, installNotifier } from "./notify.js";
-import { e2eHidden, isAppPage, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
+import { createShellWindow, e2eHidden, isAppPage, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
 import { APP_LINK_READY_CHANNEL, APP_LINK_TAKE_CHANNEL, OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_MAIL_APP_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL, REMOTE_NOTIFY_CHANNEL, REMOTE_NOTIFY_CLICK_CHANNEL } from "./ipc.js";
 import { LOCAL_NETWORK_SETTINGS_URL, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { resolveAuthUrl } from "./auth-url.js";
@@ -366,6 +366,10 @@ if (!app.requestSingleInstanceLock()) {
     // A packaged app carries its icon in the bundle; dev mode sets the Dock icon by hand.
     else if (!app.isPackaged) app.dock?.setIcon(DEV_DOCK_ICON);
     installAppMenu();
+    // Create the BrowserWindow before awaiting the server so OS window + renderer creation overlap
+    // with server startup. The page itself loads only after the server and render guard are ready.
+    const bootWindow = createShellWindow();
+    window = bootWindow.win;
     try {
       // The server learns the window state after every (re)ready, never before: its first
       // parentPort message must stay the config. A respawn starts blind, so it is told again.
@@ -391,13 +395,15 @@ if (!app.requestSingleInstanceLock()) {
         appOrigins = [];
       }
       installRenderGuard(session.defaultSession, () => server?.endpoint.port, appOrigins);
-      const opened = await openWindow(server.endpoint);
-      installWindow(opened);
-      if (stoppedWith !== undefined) await showError(opened, STOPPED_TITLE, stoppedWith);
+      const opened = await bootWindow.load(server.endpoint);
+      if (!opened.isDestroyed()) {
+        installWindow(opened);
+        if (stoppedWith !== undefined) await showError(opened, STOPPED_TITLE, stoppedWith);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(`[desktop] server failed to start: ${message}`);
-      window = await openWindow({ error: message });
+      window = await bootWindow.load({ error: message });
     }
   });
 }

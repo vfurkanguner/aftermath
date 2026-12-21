@@ -64,7 +64,9 @@ export const useFootnoteScope = (scopeId: string, text: string): FootnoteScope =
  * Supplied by whoever hosts the message (the conversation lets go of its bottom pin); a message
  * outside a conversation has none. Inverts the old markdown -> chat import (T6 review M6).
  */
-export const ReaderJumpContext = createContext<((from: Element) => void) | null>(null);
+import { ReaderJumpContext } from "./contexts";
+
+export { ReaderJumpContext };
 
 const flashTimers = new WeakMap<Element, number>();
 

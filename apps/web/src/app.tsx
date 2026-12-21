@@ -12,7 +12,8 @@ import { Rail } from "@/shell/rail";
 import { Sidebar } from "@/shell/sidebar";
 import { StatusBar } from "@/shell/status-bar";
 import { MotionRoot } from "@/motion/motion-root";
-import { SpotlightHost } from "@/spotlight/spotlight-host";
+import { preloadSpotlightDialog, SpotlightHost } from "@/spotlight/spotlight-host";
+import { preloadRichMarkdown } from "@/markdown/rich-markdown";
 import { OnboardingHost } from "@/onboarding/onboarding-host";
 import { PairingPrompt } from "@/settings/pairing-prompt";
 import { ChromeImportHost } from "@/side/browser/chrome-import-host";
@@ -54,7 +55,20 @@ export function App() {
   // the app behind it then shows its real state (its content, or the connection banner).
   const settled = app.status !== "connecting";
   useEffect(() => {
-    if (settled) dismissLaunchScreen();
+    if (!settled) return;
+    dismissLaunchScreen();
+    // Prefetch RichMarkdown and Spotlight during idle time after first paint so opening a chat
+    // or pressing ⌘K renders without waiting for a chunk fetch.
+    const prefetch = () => {
+      preloadRichMarkdown();
+      preloadSpotlightDialog();
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(prefetch, { timeout: 1_500 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const id = window.setTimeout(prefetch, 250);
+    return () => window.clearTimeout(id);
   }, [settled]);
   // Notification clicks (focus-thread) for the app's life.
   useEffect(startShellEvents, []);
