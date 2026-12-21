@@ -1103,6 +1103,26 @@ test("a default-model card run keeps the owner's model and permission rules from
   adapter.closeThread?.(THREAD);
 });
 
+// AFT-618: changing boardRunPlugins or boardRunSettings replaces a warm session on the next turn.
+test("toggling boardRunPlugins or changing boardRunSettings starts a new child instead of reusing the warm session", async () => {
+  const cli = makeFakeCli((child, msg) => child.emit(result([msg.uuid as string], "ok")));
+  const adapter = makeClaudeAdapter({ query: cli.query });
+  await collect(adapter.startTurn(ctxFor({ cardTurn: true, boardRunPlugins: ["/plugins/a"], boardRunSettings: { model: "sonnet" } })));
+  expect(cli.children).toHaveLength(1);
+  // Same plugins and settings: reuses the open session.
+  await collect(adapter.startTurn(ctxFor({ cardTurn: true, resumeSessionId: SID, boardRunPlugins: ["/plugins/a"], boardRunSettings: { model: "sonnet" } })));
+  expect(cli.children).toHaveLength(1);
+  // Unticking the plugin starts a fresh child with the new list.
+  await collect(adapter.startTurn(ctxFor({ cardTurn: true, resumeSessionId: SID, boardRunPlugins: [], boardRunSettings: { model: "sonnet" } })));
+  expect(cli.children).toHaveLength(2);
+  expect(cli.options[1]?.plugins).toEqual([]);
+  // Changing kept user settings starts another fresh child.
+  await collect(adapter.startTurn(ctxFor({ cardTurn: true, resumeSessionId: SID, boardRunPlugins: [], boardRunSettings: { model: "opus" } })));
+  expect(cli.children).toHaveLength(3);
+  expect(cli.options[2]?.settings).toEqual({ model: "opus" });
+  adapter.closeThread?.(THREAD);
+});
+
 /*
  * AFT-603: the session is not replaced under running background work by a change that does not
  * affect what the agent may do (its system-prompt text), and an unprompted turn never closes a

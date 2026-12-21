@@ -816,7 +816,7 @@ const denyInvalidRule = (rule: string): string => `"${rule}" is not a rule: a to
 
 const BOARD_RUN_COPY = {
   title: "What board runs load",
-  hint: "Card runs (implement, fix, review, test) load this project's settings, CLAUDE.md and skills, and only the plugins ticked here (from the board's default account). From your own settings they keep the model, thinking and permission rules, not your plugins, hooks, skills, CLAUDE.md or env. Your chats keep your whole setup.",
+  hint: "Card runs (implement, fix, review, test) load this project's settings, CLAUDE.md and skills, and only the plugins ticked here (from the board's default account). From your own settings they keep the model, thinking, auth helpers, permission rules and sandbox deny lists — not your plugins, hooks, skills, CLAUDE.md or settings env (configure provider/gateway env in Settings › Agent account or Extra environment variables). Your chats keep your whole setup.",
   notInstalled: "not installed on this account, so not loaded",
   none: "No plugins installed.",
   hooks: "has hooks",

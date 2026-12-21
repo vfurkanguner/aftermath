@@ -457,15 +457,52 @@ export const installedPluginDirs = async (configDir: string, keys: ReadonlyArray
   return (await installedPlugins(configDir)).filter((p) => wanted.has(p.key)).map((p) => p.installPath);
 };
 
-/** AFT-612: the keys of the owner's user settings a board run keeps (model choice, permission rules). */
-export const BOARD_RUN_KEPT_SETTINGS = ["model", "modelSettings", "alwaysThinkingEnabled", "effortLevel", "attribution", "includeCoAuthoredBy"] as const;
+/** AFT-612 / AFT-618: the keys of the owner's user settings a board run keeps (model choice, auth helpers, permission rules). */
+export const BOARD_RUN_KEPT_SETTINGS = [
+  "model",
+  "modelSettings",
+  "alwaysThinkingEnabled",
+  "effortLevel",
+  "attribution",
+  "includeCoAuthoredBy",
+  "apiKeyHelper",
+  "awsAuthRefresh",
+  "forceLoginMethod",
+] as const;
 const BOARD_RUN_KEPT_PERMISSIONS = ["allow", "deny", "ask", "additionalDirectories"] as const;
 
+const stringArray = (value: unknown): string[] | undefined =>
+  Array.isArray(value) && value.every((v): v is string => typeof v === "string") && value.length > 0 ? [...value] : undefined;
+
+/** AFT-618: restrictive parts of the owner's user `sandbox` block (deny lists only, never permissive flags). */
+const boardRunSandboxRestrictions = (sandbox: unknown): Record<string, unknown> | undefined => {
+  if (!isRecord(sandbox)) return undefined;
+  const kept: Record<string, unknown> = {};
+  if (isRecord(sandbox["filesystem"])) {
+    const fsKept: Record<string, unknown> = {};
+    const denyRead = stringArray(sandbox["filesystem"]["denyRead"]);
+    const denyWrite = stringArray(sandbox["filesystem"]["denyWrite"]);
+    if (denyRead !== undefined) fsKept["denyRead"] = denyRead;
+    if (denyWrite !== undefined) fsKept["denyWrite"] = denyWrite;
+    if (Object.keys(fsKept).length > 0) kept["filesystem"] = fsKept;
+  }
+  if (isRecord(sandbox["network"])) {
+    const netKept: Record<string, unknown> = {};
+    const deniedDomains = stringArray(sandbox["network"]["deniedDomains"]);
+    if (deniedDomains !== undefined) netKept["deniedDomains"] = deniedDomains;
+    if (Object.keys(netKept).length > 0) kept["network"] = netKept;
+  }
+  if (sandbox["strictAllowlist"] === true) kept["strictAllowlist"] = true;
+  return Object.keys(kept).length > 0 ? kept : undefined;
+};
+
 /**
- * AFT-612: what a board run keeps of the owner's user `settings.json` (it does not load the user
- * source): the model and its settings, thinking and effort, attribution, and the permission
- * rules. Never `enabledPlugins`, `hooks`, marketplaces, `env` (a board run's env is an allowlist,
- * C0 §2), `sandbox` or a status line. `{}` when the file is absent or not an object.
+ * AFT-612 / AFT-618: what a board run keeps of the owner's user `settings.json` (it does not load
+ * the user source): the model and its settings, thinking and effort, attribution, non-secret auth
+ * helpers (`apiKeyHelper`, `awsAuthRefresh`, `forceLoginMethod`), permission rules, and
+ * restrictive sandbox deny lists. Never `enabledPlugins`, `hooks`, marketplaces, `env` (a board
+ * run's env is an allowlist, C0 §2), permissive sandbox overrides or a status line. `{}` when the
+ * file is absent or not an object.
  */
 export const boardRunUserSettings = async (configDir: string): Promise<Record<string, unknown>> => {
   const settings = await readSettings(configDir);
@@ -478,6 +515,8 @@ export const boardRunUserSettings = async (configDir: string): Promise<Record<st
     for (const key of BOARD_RUN_KEPT_PERMISSIONS) if (Array.isArray(perms[key])) kept[key] = perms[key];
     if (Object.keys(kept).length > 0) out["permissions"] = kept;
   }
+  const sandbox = boardRunSandboxRestrictions(settings["sandbox"]);
+  if (sandbox !== undefined) out["sandbox"] = sandbox;
   return out;
 };
 

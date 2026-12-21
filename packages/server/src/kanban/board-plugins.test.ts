@@ -117,6 +117,35 @@ test("a board run keeps the owner's model, its settings and permission rules, ne
   expect(await boardRunUserSettings(join(configDir, "absent"))).toEqual({});
 });
 
+test("a board run keeps non-secret auth helpers and restrictive sandbox deny lists, dropping permissive sandbox flags", async () => {
+  const configDir = tmp("board-plugins-sandbox-");
+  writeFileSync(
+    join(configDir, "settings.json"),
+    JSON.stringify({
+      apiKeyHelper: "/usr/local/bin/get-key",
+      awsAuthRefresh: "aws sso login",
+      forceLoginMethod: "console",
+      env: { ANTHROPIC_BASE_URL: "https://gw.example", SECRET: "nope" },
+      sandbox: {
+        enabled: false,
+        strictAllowlist: true,
+        filesystem: { denyRead: ["/private/keys"], denyWrite: ["/etc"], allowWrite: ["/"] },
+        network: { deniedDomains: ["evil.example"], allowedDomains: ["*"] },
+      },
+    }),
+  );
+  expect(await boardRunUserSettings(configDir)).toEqual({
+    apiKeyHelper: "/usr/local/bin/get-key",
+    awsAuthRefresh: "aws sso login",
+    forceLoginMethod: "console",
+    sandbox: {
+      strictAllowlist: true,
+      filesystem: { denyRead: ["/private/keys"], denyWrite: ["/etc"] },
+      network: { deniedDomains: ["evil.example"] },
+    },
+  });
+});
+
 test("a card thread's turn gets the board-run setup; an owner chat's gets none", async () => {
   const { configDir, allowedPath } = ownerConfig();
   const result = await boot(

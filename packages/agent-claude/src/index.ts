@@ -1096,6 +1096,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       turnTools: turnToolsShape(ctx.turnToolServers),
       maxTurns: ctx.maxTurns ?? null,
       suggestNext: ctx.suggestNext === true,
+      boardRunPlugins: ctx.boardRunPlugins ?? null,
+      boardRunSettings: ctx.boardRunSettings ?? null,
     });
 
   const startTurn = (ctx: TurnContext): Stream.Stream<AgentEvent, AgentError> =>
