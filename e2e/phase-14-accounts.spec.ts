@@ -538,7 +538,10 @@ test("no-time-limit", async () => {
 test("host-chip-and-notify", async () => {
   test.setTimeout(RIG_MS);
   const r = await rig();
-  const before = (await notifyLog(r.a.app)).length;
+  // B's and C's own apps hold a link to each paired Mac (their status bar's `WatchMachines` picks
+  // up the new pairing on its next poll during `rig()`), so their first connect notification may
+  // already be in A's log before `live()` opens additional sockets. Count across this fresh A
+  // instance's full log: each device must notify once regardless of how many sockets it holds.
   await live(r, r.bDevice);
   await live(r, r.cDevice);
   // Two sockets of one device count once.
@@ -547,9 +550,19 @@ test("host-chip-and-notify", async () => {
   await expect(chip).toHaveText(COPY.chip(2, [YOU, FAKE_ACCOUNTS.ayse.name]), { timeout: UI_MS });
   await screenshot(r.a.page, "host-chip");
   await expect
-    .poll(async () => (await notifyLog(r.a.app)).slice(before).filter((e) => e.title === COPY.connected(AYSE_DEVICE)).length, { timeout: UI_MS })
-    .toBe(1);
-  const log = (await notifyLog(r.a.app)).slice(before);
+    .poll(
+      async () => {
+        const log = await notifyLog(r.a.app);
+        return {
+          ayse: log.filter((e) => e.title === COPY.connected(AYSE_DEVICE)).length,
+          owner: log.filter((e) => e.title === COPY.connected(OWNER_DEVICE)).length,
+        };
+      },
+      { timeout: UI_MS },
+    )
+    .toEqual({ ayse: 1, owner: 1 });
+  const log = await notifyLog(r.a.app);
+  expect(log.filter((e) => e.title === COPY.connected(AYSE_DEVICE))).toHaveLength(1);
   expect(log.filter((e) => e.title === COPY.connected(OWNER_DEVICE))).toHaveLength(1);
   // The chip opens the accounts list.
   await chip.click();
