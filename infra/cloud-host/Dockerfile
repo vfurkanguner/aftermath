@@ -29,9 +29,13 @@ RUN pnpm --filter @aftermath/server build
 RUN pnpm --filter @aftermath/server deploy --prod --legacy /out \
  && rm -rf /out/src /out/dist \
  && cp -r packages/server/dist /out/dist
-# node-pty ships no Linux prebuild: build it for this Node.
-RUN cd "$(dirname "$(cd /out && node -p "require.resolve('node-pty/package.json')")")" \
- && node /usr/local/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js rebuild
+# node-pty ships no Linux prebuild: build it for this Node (and mirror the built addon into
+# /src/node_modules so smoke.sh's build-stage unit tests like card-agent.test.ts can load it).
+RUN out_pty="$(dirname "$(cd /out && node -p "require.resolve('node-pty/package.json')")")" \
+ && cd "$out_pty" \
+ && node /usr/local/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js rebuild \
+ && src_pty="$(dirname "$(cd /src/packages/server && node -p "require.resolve('node-pty/package.json')")")" \
+ && cp -r "$out_pty/build" "$src_pty/build"
 # The Claude Code CLI the agent SDK runs: its Linux platform package (pinned with the SDK), linked
 # as `claude` so the owner can sign it in on the host. Aftermath itself never reads its credentials.
 RUN cli="$(find /out/node_modules/.pnpm -path '*claude-agent-sdk-linux-*/claude' -type f ! -path '*musl*' | head -n1)" \
@@ -61,6 +65,9 @@ RUN apt-get update \
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN npx --yes "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium \
  && rm -rf /root/.npm /var/lib/apt/lists/*
+# AFT-638: pnpm on runtime PATH for pnpm-based projects (Rovenue/broworks monorepos).
+ARG PNPM_VERSION=12.6.0
+RUN npm install -g "pnpm@${PNPM_VERSION}" && rm -rf /root/.npm
 
 # One unprivileged user; its home is the data volume (projects, the CLI's config, Aftermath's data).
 ARG UID=1000
