@@ -755,12 +755,28 @@ describe("syncWorktreeModules: main's install behind its lockfile (a hand merge)
     expect(calls).toEqual([]);
   });
 
-  test("main's install failing is the harness's failure, named", async () => {
-    const { root, wt } = handMerge();
-    const mainInstall = () => Effect.succeed<CheckOutcome>({ kind: "failed", exitCode: 1, timedOut: false, tail: "boom" });
+  test("main's install failing is the harness's failure, named, without saying 'after the merge', and fails fast on repeat until the lockfile changes", async () => {
+    const { root, wt, lock2 } = handMerge();
+    let calls = 0;
+    const mainInstall = () =>
+      Effect.sync((): CheckOutcome => {
+        calls += 1;
+        return { kind: "failed", exitCode: 1, timedOut: false, tail: "boom" };
+      });
     const out = await Effect.runPromise(syncWorktreeModules({ root, worktree: wt, mainInstall }));
     expect(out.kind === "failed" && out.reason).toContain("boom");
     expect(out.kind === "failed" && out.reason).toContain("main checkout");
+    expect(out.kind === "failed" && out.reason).not.toContain("after the merge");
+    expect(calls).toBe(1);
+    // AFT-567: second card start with the same unchanged lockfile fails fast without running install again.
+    const second = await Effect.runPromise(syncWorktreeModules({ root, worktree: wt, mainInstall }));
+    expect(second.kind).toBe("failed");
+    expect(calls).toBe(1);
+    // Once main's lockfile changes, the cache invalidates and install is attempted again.
+    write(join(root, "pnpm-lock.yaml"), `${lock2}# fixed\n`);
+    write(join(wt, "pnpm-lock.yaml"), `${lock2}# fixed\n`);
+    await Effect.runPromise(syncWorktreeModules({ root, worktree: wt, mainInstall }));
+    expect(calls).toBe(2);
   });
 });
 

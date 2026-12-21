@@ -572,7 +572,11 @@ const prepareModules = async (
     const record = await readFile(join(root, "node_modules", ".pnpm", "lock.yaml"), "utf8").catch(() => null);
     if (record !== null && !installIsCurrent(mainLock.toString("utf8"), record)) {
       const refreshed = await Effect.runPromise(
-        refreshMainInstall({ root, ...(spec.mainInstall === undefined ? {} : { install: spec.mainInstall }) }),
+        refreshMainInstall({
+          root,
+          context: "before-run",
+          ...(spec.mainInstall === undefined ? {} : { install: spec.mainInstall }),
+        }),
       );
       if (refreshed.kind === "failed") return { kind: "failed", reason: refreshed.reason };
     }
@@ -935,11 +939,30 @@ export type MainInstall =
   | { readonly kind: "failed"; readonly reason: string };
 
 /**
- * After a merge landed on main (called under the git lock): the checkout's install brought up to
- * its lockfile when pnpm's record of the last install differs. No lockfile: nothing to do.
+ * AFT-567: remembers a failed main install per checkout and `(lockfile, installed-record)` hash so
+ * queued card starts fail fast instead of repeating a failing `pnpm install` under the git lock
+ * until main's lockfile or install changes.
+ */
+const failedMainInstalls = new Map<string, { readonly key: string; readonly tail: string }>();
+const FAILED_MAIN_INSTALLS_MAX = 64;
+
+/** TEST seam: forgets cached failed main installs. */
+export const clearFailedMainInstallCache = () => failedMainInstalls.clear();
+
+const formatMainInstallFailure = (context: "after-merge" | "before-run", tail: string): string =>
+  context === "before-run"
+    ? `The main checkout's install is behind its lockfile and \`pnpm install\` failed before this card's run (run \`pnpm install\` in the main checkout to fix it): ${tail}`
+    : `The main checkout's dependency install failed after the merge: ${tail}`;
+
+/**
+ * After a merge landed on main or before a card run starts (called under the git lock): the
+ * checkout's install brought up to its lockfile when pnpm's record of the last install differs.
+ * No lockfile: nothing to do.
  */
 export const refreshMainInstall = (p: {
   readonly root: string;
+  /** AFT-567: caller context so the error copy never claims a merge happened on a before-run check. */
+  readonly context?: "after-merge" | "before-run";
   /** TEST seam: defaults to `MAIN_INSTALL_COMMAND` with the owner's env. */
   readonly install?: (cwd: string) => Effect.Effect<CheckOutcome>;
   /** TEST seams (AFT-576): the pinned manager's resolution and the command's run. */
@@ -947,6 +970,7 @@ export const refreshMainInstall = (p: {
   readonly run?: (cwd: string, command: string, env: Record<string, string>) => Effect.Effect<CheckOutcome>;
 }): Effect.Effect<MainInstall> =>
   Effect.gen(function* () {
+    const context = p.context ?? "after-merge";
     const [lock, installed] = yield* Effect.promise(() =>
       Promise.all([
         readFile(join(p.root, "pnpm-lock.yaml"), "utf8").catch(() => null),
@@ -955,7 +979,15 @@ export const refreshMainInstall = (p: {
     );
     // Never installed (no `node_modules`): not the harness's to start; main only STAYS installed.
     if (lock === null || !(yield* Effect.promise(() => isRealDir(join(p.root, "node_modules"))))) return { kind: "none" } as const;
-    if (installed !== null && installIsCurrent(lock, installed)) return { kind: "current" } as const;
+    if (installed !== null && installIsCurrent(lock, installed)) {
+      failedMainInstalls.delete(p.root);
+      return { kind: "current" } as const;
+    }
+    const pairKey = sha([Buffer.from(lock), installed === null ? null : Buffer.from(installed)]);
+    const cached = failedMainInstalls.get(p.root);
+    if (cached !== undefined && cached.key === pairKey) {
+      return { kind: "failed", reason: formatMainInstallFailure(context, cached.tail) } as const;
+    }
     const run =
       p.install ??
       ((cwd: string) =>
@@ -971,8 +1003,15 @@ export const refreshMainInstall = (p: {
         ));
     const outcome = yield* run(p.root);
     if (outcome.kind === "failed") {
-      return { kind: "failed", reason: `The main checkout's dependency install failed after the merge: ${failedTail(outcome)}` } as const;
+      const tail = failedTail(outcome);
+      if (failedMainInstalls.size >= FAILED_MAIN_INSTALLS_MAX) {
+        const oldest = failedMainInstalls.keys().next();
+        if (oldest.done !== true) failedMainInstalls.delete(oldest.value);
+      }
+      failedMainInstalls.set(p.root, { key: pairKey, tail });
+      return { kind: "failed", reason: formatMainInstallFailure(context, tail) } as const;
     }
+    failedMainInstalls.delete(p.root);
     return { kind: "installed" } as const;
   });
 
