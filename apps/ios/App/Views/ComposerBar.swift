@@ -111,11 +111,26 @@ struct ComposerBar: View {
             guard let heard = dictation?.text, !heard.isEmpty else { return }
             model.draft = dictationBase.isEmpty ? heard : dictationBase + " " + heard
         }
+        .onChange(of: ComposerCommands.query(model.draft) != nil) { _, open in
+            if open { model.loadCommands(on: host.connection) }
+        }
         .onDisappear { stopDictation() }
+    }
+
+    /// AFT-587: the "/" menu's rows while the draft is a "/" and a command name.
+    var commandMatches: [ComposerCommand] {
+        guard let q = ComposerCommands.query(model.draft) else { return [] }
+        return ComposerCommands.filter(model.commands, query: q)
     }
 
     private func composer(queues: Bool, draft: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: Theme.Space.s2) {
+            if !commandMatches.isEmpty {
+                CommandMenu(items: commandMatches) { picked in
+                    draft.wrappedValue = ComposerCommands.complete(picked)
+                    focused = true
+                }
+            }
             TextField(queues ? "Queue a message" : "Message", text: draft, axis: .vertical)
                 .font(Theme.Typeface.callout)
                 .foregroundStyle(Theme.text)
@@ -389,5 +404,49 @@ struct QueueList: View {
         default: why = "Not sent"
         }
         return "\(why) · \(count == 1 ? "1 message" : "\(count) messages") waiting"
+    }
+}
+
+/// AFT-587: the "/" menu above the field: the chat's commands grouped by where they come from,
+/// each with its argument hint and description. A tap puts `/name ` in the field for its arguments.
+private struct CommandMenu: View {
+    let items: [ComposerCommand]
+    let onPick: (ComposerCommand) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { i, c in
+                    if i == 0 || items[i - 1].source != c.source {
+                        Text(ComposerCommands.label(of: c.source))
+                            .font(Theme.Typeface.base)
+                            .foregroundStyle(Theme.textTertiary)
+                            .padding(.horizontal, Theme.Space.s2)
+                            .padding(.top, Theme.Space.s2)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    Button { onPick(c) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: Theme.Space.s1) {
+                                Text("/\(c.name)").font(Theme.Typeface.callout.monospaced()).foregroundStyle(Theme.text)
+                                if !c.argumentHint.isEmpty {
+                                    Text(c.argumentHint).font(Theme.Typeface.base.monospaced()).foregroundStyle(Theme.textTertiary)
+                                }
+                            }
+                            if !c.description.isEmpty {
+                                Text(c.description).font(Theme.Typeface.base).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: Theme.Size.touch, alignment: .leading)
+                        .padding(.horizontal, Theme.Space.s2)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("command-option-\(c.name)")
+                }
+            }
+        }
+        .frame(maxHeight: 240)
+        .accessibilityIdentifier("command-menu")
     }
 }

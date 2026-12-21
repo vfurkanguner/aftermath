@@ -165,7 +165,7 @@ export function makeScratchHome(): { root: string; home: string; env: Record<str
 }
 
 export const removeTempRoot = (root: string): void => {
-  rmSync(root, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   trackedRoots.delete(root);
 };
 

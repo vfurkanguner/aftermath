@@ -22,6 +22,8 @@ export interface FakeAgentOptions {
   readonly mcpHttp?: boolean;
   readonly models?: ReadonlyArray<{ value: string; name: string }>;
   readonly modes?: ReadonlyArray<string>;
+  /** AFT-587: sent as an `available_commands_update` right after `session/new` answers. */
+  readonly commands?: ReadonlyArray<Record<string, unknown>>;
   /** The script of each prompt, in order. */
   readonly prompts: ReadonlyArray<{ readonly steps: ReadonlyArray<FakeStep>; readonly stopReason?: string; readonly usage?: Record<string, unknown> }>;
 }
@@ -112,7 +114,11 @@ export const fakeAcpAgent = (opts: FakeAgentOptions): FakeAgent => {
       case "session/new":
         if (!authed) return fail(-32000, "Authentication required");
         mcpServers = Array.isArray(params?.["mcpServers"]) ? (params["mcpServers"] as Array<Record<string, unknown>>) : [];
-        return reply({ sessionId: `sess-${++sessionCount}`, ...sessionState() });
+        reply({ sessionId: `sess-${++sessionCount}`, ...sessionState() });
+        if (opts.commands !== undefined) {
+          emit({ method: "session/update", params: { sessionId: `sess-${sessionCount}`, update: { sessionUpdate: "available_commands_update", availableCommands: opts.commands } } });
+        }
+        return;
       case "session/load":
         if (!authed) return fail(-32000, "Authentication required");
         if (opts.loadSession !== true) return fail(-32601, "not supported");

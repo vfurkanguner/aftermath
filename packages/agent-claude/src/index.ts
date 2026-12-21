@@ -51,6 +51,7 @@ import {
   withoutPrivateEnv,
   type TestApi,
 } from "./account-env.js";
+import { commandsFromSdk, followLoopTools, keepsSessionOpen, makeLoopTracker, projectCommandIn, syncLoopTracker, type LoopTracker } from "./commands.js";
 import { LOGIN_REQUIRED_MESSAGE, makeMapState, mapSdkMessage, type MapOutput, type MapState } from "./map-messages.js";
 import { type AppQuery, type AppTracker, makeAppTracker } from "./mcp-apps.js";
 import { planUsageFromSdk } from "./plan-usage.js";
@@ -419,6 +420,19 @@ const makeTimeSignalHook = (live: () => TurnContext | undefined): HookCallback =
   };
 };
 
+/**
+ * AFT-587: on Stop, the session's scheduled wake-ups (`session_crons`: CronCreate, ScheduleWakeup,
+ * /loop) replace what its tool calls suggested, so a self-paced /loop's next wake-up keeps the
+ * session and a fired one-shot no longer does. Absent field (an older CLI): nothing changes.
+ */
+const makeLoopSyncHook = (tracker: () => LoopTracker | undefined): HookCallback => async (input) => {
+  if (input.hook_event_name !== "Stop") return {};
+  const crons: unknown = (input as { session_crons?: unknown }).session_crons;
+  const t = tracker();
+  if (t !== undefined && Array.isArray(crons)) syncLoopTracker(t, crons);
+  return {};
+};
+
 const sleep = (ms: number): { done: Promise<false>; cancel: () => void } => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const done = new Promise<false>((resolve) => {
@@ -717,6 +731,9 @@ interface AttachedTurn {
  */
 export const HOLD_SETTLE_MS = 10 * 60_000;
 
+/** AFT-587: how long a turn waits for the session's command list before going on without it. */
+const COMMANDS_WAIT_MS = 3_000;
+
 /**
  * One thread's long-lived `claude` child (streaming input mode): turns are user messages pushed
  * into the open session, so a background subagent outlives the turn that started it and its
@@ -761,6 +778,8 @@ interface Session {
    * turn's result); null when none is awaited. The idle close waits for it, a bounded while.
    */
   awaitingSuggestion: string | null;
+  /** AFT-587: Claude Code's own `/loop` schedules in this session (it stays open while one is live). */
+  readonly loops: LoopTracker;
 }
 
 /**
@@ -825,6 +844,14 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     cancelIdle(s);
     // AFT-571: a background shell keeps the child too (closing it would cut the shell).
     if (s.closed || s.turn !== undefined || s.buffer.length > 0 || anyRunning(s.state.tasks) || anyShellRunning(s.state.shells)) {
+      return;
+    }
+    // AFT-587: a live `/loop` schedule of Claude Code's own: the session stays (it fires there),
+    // checked again when the keep-open limit passes.
+    if (keepsSessionOpen(s.loops)) {
+      const timer = setTimeout(() => scheduleIdle(s), Math.max(1_000, s.loops.until - Date.now()));
+      timer.unref?.();
+      s.idle = timer;
       return;
     }
     const idleMs = opts.idleCloseMs ?? SESSION_IDLE_CLOSE_MS;
@@ -1288,7 +1315,26 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           ),
         ),
         Stream.flatMap((msg) => {
-          const out = mapSdkMessage(msg, state);
+          const mapped = mapSdkMessage(msg, state);
+          const loopNotice = followLoopTools(s.loops, mapped as ReadonlyArray<{ readonly type: string }>);
+          const out: ReadonlyArray<MapOutput> = loopNotice === null ? mapped : [...mapped, { type: "notice", text: loopNotice }];
+          // AFT-587: the init frame names the session's commands; the SDK then gives each its
+          // description and argument hint (the composer's "/" menu). A query without it (a
+          // replay) keeps the names.
+          if (msg.type === "system" && msg.subtype === "init" && typeof s.query.supportedCommands === "function") {
+            const full = Stream.fromEffect(
+              Effect.promise(() =>
+                Promise.race([
+                  s.query.supportedCommands(),
+                  new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), COMMANDS_WAIT_MS).unref()),
+                ]).then(
+                  (list) => [commandsFromSdk(list, state.skills, state.isProjectCommand)] as MapOutput[],
+                  () => [] as MapOutput[],
+                ),
+              ),
+            ).pipe(Stream.flatMap((x) => Stream.fromIterable(x)));
+            return Stream.concat(Stream.fromIterable<MapOutput>(out), full);
+          }
           // MCP Apps: a tool's view is read while it runs, and its result handed to the view.
           if (s.apps.concerns(out as ReadonlyArray<{ readonly type: string }>)) {
             const events = out.filter((e): e is AgentEvent => e.type !== "credential-source");
@@ -1478,6 +1524,9 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         ],
         // Card agents: a board run's time used of its limit (every tool; a turn with no limit: nothing).
         PostToolUse: [{ hooks: [makeTimeSignalHook(live)] }],
+        // AFT-587: what will wake the session later (Claude Code's own /loop), as the CLI lists it
+        // when the agent stops: the idle close keeps a session that still has one.
+        Stop: [{ hooks: [makeLoopSyncHook(() => sessions.get(ctx.threadId)?.loops)] }],
       },
       includePartialMessages: true,
       // AFT-530: the CLI's own suggested next message after each turn (on the turn's prompt cache).
@@ -1528,7 +1577,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       child,
       // The SDK's usage totals are cumulative per session: each result is differenced against
       // the one before it, the first against the snapshot the resumed session last stored.
-      state: makeMapState({ usageBaseline: ctx.usageBaseline, resumed: ctx.resumeSessionId !== null }),
+      state: { ...makeMapState({ usageBaseline: ctx.usageBaseline, resumed: ctx.resumeSessionId !== null }), isProjectCommand: projectCommandIn(ctx.cwd) },
       apps: makeAppTracker(() => q as unknown as AppQuery),
       ctx,
       turn: undefined,
@@ -1541,6 +1590,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       closed: false,
       idle: undefined,
       awaitingSuggestion: null,
+      loops: makeLoopTracker(),
     };
     holder.session = session;
     sessions.set(ctx.threadId, session);
