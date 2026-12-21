@@ -55,6 +55,13 @@ import { ChatService } from "../chat/chat-service.js";
 import { callerOf, KanbanEngine, ownerMergeWrite } from "../kanban/engine.js";
 import { boardSettingsInvalid } from "../kanban/pipeline.js";
 import { riskRaisedLine } from "../kanban/risk-policy.js";
+import {
+  ACCEPTANCE_APPROVED_LINE,
+  acceptanceGateLine,
+  approvedAcceptance,
+  approveResumes,
+  parseStoredAcceptance,
+} from "../kanban/card-fields.js";
 import { addComment } from "../kanban/card-comments.js";
 import { watchdogInvalid } from "../kanban/watchdog.js";
 import { nonOwnerAuthorOf } from "../kanban/dispatcher.js";
@@ -270,6 +277,59 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           yield* engine.changed(projectId);
           return yield* board.cardView(cardId);
         }).pipe(Effect.provideContext(db), dbBoundary("SetCardRisk")),
+      // AFT-609 (owner only): the gate that holds the card's code change for the owner's OK on its acceptance tests.
+      SetAcceptanceGate: ({ cardId, on }) =>
+        Effect.gen(function* () {
+          const row = yield* Cards.get(cardId);
+          if (Option.isNone(row)) return yield* Effect.fail(new CardNotFound({ cardId }));
+          const projectId = row.value.projectId;
+          yield* engine.withProject(
+            projectId,
+            Effect.gen(function* () {
+              const now = yield* Cards.get(cardId);
+              if (Option.isNone(now) || ((now.value.acceptanceGate ?? 0) === 1) === on) return;
+              yield* Cards.setAcceptanceGate(cardId, on);
+              yield* CardActivity.add(cardId, acceptanceGateLine(on));
+            }),
+          );
+          yield* engine.changed(projectId);
+          return yield* board.cardView(cardId);
+        }).pipe(Effect.provideContext(db), dbBoundary("SetAcceptanceGate")),
+      // AFT-609 (owner only): the OK on the card's acceptance tests; a card waiting for it resumes its agent.
+      ApproveAcceptanceTests: ({ cardId }) =>
+        Effect.gen(function* () {
+          const row = yield* Cards.get(cardId);
+          if (Option.isNone(row)) return yield* Effect.fail(new CardNotFound({ cardId }));
+          const projectId = row.value.projectId;
+          const waiting = yield* engine.withProject(
+            projectId,
+            Effect.gen(function* () {
+              const now = yield* Cards.get(cardId);
+              if (Option.isNone(now)) return yield* Effect.fail(new CardNotFound({ cardId }));
+              const acceptance = parseStoredAcceptance(now.value.acceptance);
+              if (acceptance === null) return yield* Effect.fail(new CardInvalid({ reason: "acceptance" }));
+              if (acceptance.approvedAt === null) {
+                yield* Cards.setAcceptance(cardId, JSON.stringify(approvedAcceptance(acceptance, new Date().toISOString())));
+                yield* CardActivity.add(cardId, ACCEPTANCE_APPROVED_LINE);
+              }
+              return approveResumes({
+                gate: (now.value.acceptanceGate ?? 0) === 1,
+                column: now.value.column,
+                attention: now.value.attention,
+                // Only the gate's own wait: an agent's question waits for the owner's answer.
+                message: now.value.lastError,
+                acceptance,
+              });
+            }),
+          );
+          yield* engine.changed(projectId);
+          if (!waiting) return { card: yield* board.cardView(cardId), start: null };
+          const start = yield* remote(
+            starter.pipe(Effect.flatMap((s) => engine.resume(cardId, s.caller, s.accountId))),
+            cardLine(cardId, CardActivity.RESUMED_LINE),
+          );
+          return { card: yield* board.cardView(cardId), start };
+        }).pipe(Effect.provideContext(db), dbBoundary("ApproveAcceptanceTests")),
       // Card fields (owner only): the card's priority (Urgent included) and type.
       ImportTickets: ({ projectId, tickets, column }) =>
         importTickets(board, { projectId, tickets, column }).pipe(Effect.provideContext(db), dbBoundary("ImportTickets")),

@@ -381,6 +381,9 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // 2026-12-07: archiving and restoring a card is the owner's.
   SetCardArchived: OWNER_REMOTE,
   SetCardRisk: OWNER_REMOTE,
+  // AFT-609: the acceptance-test gate and its OK are the owner's.
+  SetAcceptanceGate: OWNER_REMOTE,
+  ApproveAcceptanceTests: OWNER_REMOTE,
   // Comments on cards: anyone the card's project is shared with comments, under their own name.
   AddCardComment: project("card"),
   // Card fields: priority (Urgent included) and type are the owner's to set.

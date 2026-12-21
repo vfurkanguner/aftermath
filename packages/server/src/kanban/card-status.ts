@@ -78,6 +78,12 @@ export interface CardStatus {
   readonly agedPriority?: string;
   readonly type: string | null;
   readonly bugTest?: { readonly testFile: string; readonly testName: string; readonly recordedAt: string } | null;
+  /** AFT-609: the card's acceptance tests, whether the owner approved them, and whether the owner's gate waits for that OK. */
+  readonly acceptance?: {
+    readonly tests: ReadonlyArray<{ readonly file: string; readonly name: string; readonly kind: string }>;
+    readonly approved: boolean;
+    readonly waitsForOwnerOk: boolean;
+  };
   readonly merge: CardDetail["card"]["merge"];
   readonly progress: string | null;
   /** Newest last, at most `STATUS_ACTIVITY_MAX`. */
@@ -155,6 +161,15 @@ export const cardStatusOf = (
               : { testFile: card.bugProof.testFile, testName: card.bugProof.testName, recordedAt: card.bugProof.recordedAt },
         }
       : {}),
+    ...(card.acceptance === undefined && card.acceptanceGate !== true
+      ? {}
+      : {
+          acceptance: {
+            tests: (card.acceptance?.tests ?? []).map((t) => ({ file: t.file, name: t.name, kind: t.kind })),
+            approved: card.acceptance?.approvedAt != null,
+            waitsForOwnerOk: card.acceptanceGate === true,
+          },
+        }),
     merge: card.merge,
     progress: detail.progress,
     recentActivity: detail.activity.slice(-STATUS_ACTIVITY_MAX).map((a) => ({ at: a.at, text: a.text })),

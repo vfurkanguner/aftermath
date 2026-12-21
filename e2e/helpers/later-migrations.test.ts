@@ -20,12 +20,12 @@ test("the helper undoes through the server's head migration", () => {
   assert.equal(UNDONE_THROUGH_MIGRATION_ID, serverHeadMigration());
 });
 
-test("0082..0088's objects are undone, so their re-run at boot finds none of them", () => {
+test("0082..0089's objects are undone, so their re-run at boot finds none of them", () => {
   const db = new DatabaseSync(":memory:");
   db.exec(`
     CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, archived_at TEXT, icon TEXT);
     CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, archived_at TEXT, pinned_files TEXT);
-    CREATE TABLE cards (id TEXT PRIMARY KEY, title TEXT, column_def_id TEXT);
+    CREATE TABLE cards (id TEXT PRIMARY KEY, title TEXT, column_def_id TEXT, acceptance TEXT, acceptance_gate INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE messages (id INTEGER PRIMARY KEY, type TEXT, body TEXT, at TEXT);
     CREATE TABLE skill_uses (skill TEXT NOT NULL, at_ms INTEGER NOT NULL);
     CREATE INDEX skill_uses_at ON skill_uses (at_ms, skill);
@@ -37,6 +37,8 @@ test("0082..0088's objects are undone, so their re-run at boot finds none of the
   `);
   const { dropped } = undoMigrationsSinceAuth(db);
   for (const name of [
+    "cards.acceptance",
+    "cards.acceptance_gate",
     "projects.archived_at",
     "projects.icon",
     "messages_skill_use_ai",

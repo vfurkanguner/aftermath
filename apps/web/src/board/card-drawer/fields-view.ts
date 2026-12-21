@@ -1,4 +1,4 @@
-import { CARD_PRIORITY_LABELS, CARD_TYPE_LABELS, type CardPriority, type CardType } from "@aftermath/contracts";
+import { type BoardCard, CARD_PRIORITY_LABELS, CARD_TYPE_LABELS, type CardPriority, type CardType } from "@aftermath/contracts";
 import type { IconName } from "@/components/ui/icon";
 
 /*
@@ -27,7 +27,21 @@ export const FIELDS_COPY = {
   bugTestShow: "Show the test",
   failedBefore: "Before the fix",
   passedAfter: "After the fix",
+  acceptance: "Acceptance tests",
+  acceptanceNone: "None recorded yet: its agent writes them before the code change.",
+  acceptanceApproved: "Approved",
+  acceptanceWaiting: "Waiting for your OK",
+  acceptanceRecorded: "Recorded",
+  acceptanceApprove: "Approve tests",
+  acceptanceGate: "Wait for my OK first",
 } as const;
+
+/** The acceptance tests' state line: approved, waiting for the owner, or just recorded. */
+export const acceptanceState = (card: Pick<BoardCard, "acceptance" | "acceptanceGate">): string | null => {
+  if (card.acceptance === undefined) return null;
+  if (card.acceptance.approvedAt !== null) return FIELDS_COPY.acceptanceApproved;
+  return card.acceptanceGate === true ? FIELDS_COPY.acceptanceWaiting : FIELDS_COPY.acceptanceRecorded;
+};
 
 /** The card icon's tooltip: "Priority: High", with aging ("Priority: Low (raised to Medium: waiting long)"). */
 export const priorityTitle = (priority: CardPriority, aged: CardPriority | undefined): string =>
