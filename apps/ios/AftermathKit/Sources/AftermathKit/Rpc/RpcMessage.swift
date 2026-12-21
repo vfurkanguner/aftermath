@@ -82,7 +82,7 @@ public enum RpcServerMessage: Equatable, Sendable {
 
     /// Decodes one frame's text into its messages. A malformed frame yields nothing (never a crash).
     public static func decode(_ text: String) -> [RpcServerMessage] {
-        guard let data = text.data(using: .utf8), let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return [] }
+        guard let data = text.data(using: .utf8), let value = JSONValue.decodeData(data) else { return [] }
         if case let .array(items) = value { return items.compactMap(message) }
         return message(value).map { [$0] } ?? []
     }

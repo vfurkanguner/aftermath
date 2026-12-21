@@ -33,21 +33,16 @@ struct ComposerBar: View {
     var agent: ThreadAgent { ThreadAgent(summary: summary, options: options, mode: pickedMode ?? summary?.permissionMode, owner: host.paired.owner) }
 
     /// AFT-539: the desktop composer's suggested next message (`composerSuggestion`), offered while
-    /// the input is empty; the owner's first keystroke hides it.
+    /// the input is empty; the owner's first keystroke hides it. Reads scalar `ThreadModel` fields
+    /// instead of `model.view` so 30 Hz text deltas never invalidate `ComposerBar`.
     var suggestion: String? {
-        guard model.draft.isEmpty else { return nil }
-        let running = model.turnRunning || summary?.status == .running
-        return model.view.composerSuggestion(enabled: host.suggestNext, running: running)
+        guard model.draft.isEmpty, host.suggestNext else { return nil }
+        if model.turnRunning || summary?.status == .running { return nil }
+        return model.suggestedPrompt
     }
 
     /// A question from Claude waits for its answer in the last turn.
-    var questionOpen: Bool {
-        guard let turn = model.view.turns.last else { return false }
-        return turn.parts.contains { part in
-            if case let .approval(a) = part { return a.isQuestion && turn.isAnswerable(a) }
-            return false
-        }
-    }
+    var questionOpen: Bool { model.questionOpen }
 
     var empty: Bool { model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 

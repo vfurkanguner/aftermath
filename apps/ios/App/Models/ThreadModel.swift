@@ -67,6 +67,21 @@ final class ThreadModel {
         guard !buffer.isEmpty else { return }
         view.fold(buffer)
         buffer = []
+        // Update narrow scalar derivations only when they change so `ComposerBar` skips 30 Hz
+        // text-delta redraws while a turn streams.
+        let runningNow = view.turns.last?.state == .running
+        if turnRunning != runningNow { turnRunning = runningNow }
+        let questionNow: Bool = if let turn = view.turns.last {
+            turn.parts.contains { part in
+                if case let .approval(a) = part { return a.isQuestion && turn.isAnswerable(a) }
+                return false
+            }
+        } else {
+            false
+        }
+        if questionOpen != questionNow { questionOpen = questionNow }
+        let suggestionNow = view.composerSuggestion(enabled: true, running: runningNow)
+        if suggestedPrompt != suggestionNow { suggestedPrompt = suggestionNow }
         // An answer that landed (or was made elsewhere) frees its card.
         if !answering.isEmpty {
             var decided = Set<String>()
@@ -91,7 +106,11 @@ final class ThreadModel {
     /// Shown briefly after a message went to the queue.
     private(set) var lastQueued = false
 
-    var turnRunning: Bool { view.turns.last?.state == .running }
+    /// Stored scalar derivations updated in `flush()` only on state transitions so `ComposerBar`
+    /// never subscribes to `view` directly during 30 Hz text-delta streaming.
+    private(set) var turnRunning = false
+    private(set) var questionOpen = false
+    private(set) var suggestedPrompt: String?
 
     func queues(_ summary: ThreadSummary?) -> Bool {
         Composer.queues(status: summary?.status, turnRunning: turnRunning, queued: summary?.queue.count ?? 0)

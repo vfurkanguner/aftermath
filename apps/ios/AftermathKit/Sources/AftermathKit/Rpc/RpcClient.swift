@@ -88,9 +88,10 @@ public actor RpcClient {
         let raw = stream(tag, payload)
         return AsyncThrowingStream { continuation in
             let pump = Task {
+                let decoder = JSONDecoder()
                 do {
                     for try await batch in raw {
-                        let decoded = batch.compactMap { try? $0.decode(T.self) }
+                        let decoded = batch.compactMap { try? $0.decode(T.self, using: decoder) }
                         if !decoded.isEmpty { continuation.yield(decoded) }
                     }
                     continuation.finish()

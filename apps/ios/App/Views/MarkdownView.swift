@@ -7,14 +7,31 @@ import UIKit
 /// in SF Mono with Copy, horizontally scrollable, tables as monospaced text.
 /// `prose`: the agent's words in a thread (Calm `.prose`), plain on the canvas at 16/24; otherwise
 /// the body size (a plan inside its card).
+/// `streaming`: splits completed leading blocks from the live trailing block so deltas only
+/// re-parse the tail and never pollute `MarkdownCache` with transient streaming prefixes.
 struct MarkdownView: View {
     let text: String
     var prose = false
+    var streaming = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: prose ? Theme.Space.s3 : Theme.Space.s2) {
-            ForEach(Array(MarkdownCache.blocks(text).enumerated()), id: \.offset) { _, block in
-                BlockView(block: block)
+            if streaming {
+                let split = Markdown.splitStreaming(text)
+                let stableBlocks = split.stable.isEmpty ? [] : MarkdownCache.blocks(split.stable)
+                let tailBlocks = split.tail.isEmpty ? [] : Markdown.blocks(split.tail)
+                ForEach(Array(stableBlocks.enumerated()), id: \.offset) { _, block in
+                    BlockView(block: block, cached: true).equatable()
+                }
+                ForEach(Array(tailBlocks.enumerated()), id: \.offset) { offset, block in
+                    BlockView(block: block, cached: false)
+                        .equatable()
+                        .id("tail-\(stableBlocks.count + offset)")
+                }
+            } else {
+                ForEach(Array(MarkdownCache.blocks(text).enumerated()), id: \.offset) { _, block in
+                    BlockView(block: block, cached: true).equatable()
+                }
             }
         }
         .font(prose ? Theme.Typeface.callout : Theme.Typeface.body)
@@ -26,8 +43,13 @@ struct MarkdownView: View {
     }
 }
 
-struct BlockView: View {
+struct BlockView: View, Equatable {
     let block: MarkdownBlock
+    var cached = true
+
+    static func == (lhs: BlockView, rhs: BlockView) -> Bool {
+        lhs.block == rhs.block && lhs.cached == rhs.cached
+    }
 
     var body: some View {
         switch block {
@@ -54,7 +76,7 @@ struct BlockView: View {
             HStack(spacing: Theme.Space.s2) {
                 Rectangle().fill(Theme.border).frame(width: Theme.Size.quoteBar)
                 VStack(alignment: .leading, spacing: Theme.Space.s1_5) {
-                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, b in BlockView(block: b) }
+                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, b in BlockView(block: b, cached: cached).equatable() }
                 }
                 .foregroundStyle(Theme.textMuted)
             }
@@ -73,7 +95,7 @@ struct BlockView: View {
     }
 
     func inline(_ text: String) -> AttributedString {
-        MarkdownCache.inline(text)
+        cached ? MarkdownCache.inline(text) : MarkdownCache.inlineUncached(text)
     }
 }
 
@@ -114,9 +136,13 @@ enum MarkdownCache {
     static func inline(_ text: String) -> AttributedString {
         let key = text as NSString
         if let hit = inlineCache.object(forKey: key) { return hit.value }
-        let value = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        let value = inlineUncached(text)
         inlineCache.setObject(Inline(value), forKey: key)
         return value
+    }
+
+    static func inlineUncached(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
     }
 }
 

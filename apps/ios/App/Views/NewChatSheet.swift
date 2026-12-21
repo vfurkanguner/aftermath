@@ -70,6 +70,7 @@ struct NewChatSheet: View {
         // Uploads kept for a Send that only warned go when the sheet does. Not when it is only
         // covered by its own camera (a full-screen cover fires onDisappear too) or the file picker.
         .onDisappear {
+            DraftStore.flushPending()
             guard !showCamera, !showFiles else { return }
             model.discardUploaded()
         }
@@ -83,7 +84,10 @@ struct NewChatSheet: View {
         .onChange(of: picked) { _, items in Task { await take(items) } }
         .fullScreenCover(isPresented: $showCamera) {
             CameraPicker { image in
-                if let data = PhotoPrep.jpeg(image) { model.addPhoto(data, name: "Photo.jpg", mime: "image/jpeg") }
+                Task {
+                    let jpeg = await Task.detached(priority: .userInitiated) { PhotoPrep.jpeg(image) }.value
+                    if let data = jpeg { model.addPhoto(data, name: "Photo.jpg", mime: "image/jpeg") }
+                }
             }
             .ignoresSafeArea()
         }
@@ -322,7 +326,9 @@ struct NewChatSheet: View {
     private func take(_ items: [PhotosPickerItem]) async {
         guard !items.isEmpty else { return }
         for item in items {
-            if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data), let jpeg = PhotoPrep.jpeg(image) {
+            guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
+            let jpeg = await Task.detached(priority: .userInitiated) { PhotoPrep.jpeg(from: data) }.value
+            if let jpeg {
                 model.addPhoto(jpeg, name: "Photo.jpg", mime: "image/jpeg")
             }
         }
@@ -555,10 +561,12 @@ struct DraftFileChip: View {
 
 struct DraftThumb: View {
     let attachment: DraftAttachment
+    @Environment(\.displayScale) private var displayScale
+    @State private var image: UIImage?
 
     var body: some View {
         Group {
-            if let data = DraftStore.data(attachment), let image = UIImage(data: data) {
+            if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Icon(.image).foregroundStyle(Theme.textMuted)
@@ -567,6 +575,22 @@ struct DraftThumb: View {
         .frame(width: Theme.Size.thumb, height: Theme.Size.thumb)
         .background(Theme.surface2)
         .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+        .task(id: attachment.file) {
+            let key = "draft:\(attachment.file)"
+            if let hit = ImageDownsampler.cached(key) {
+                image = hit
+                return
+            }
+            let url = DraftStore.url(attachment)
+            let maxPixels = Theme.Size.thumb * max(1, displayScale)
+            let decoded = await Task.detached(priority: .userInitiated) {
+                ImageDownsampler.downsample(url: url, maxPixelSize: maxPixels)
+            }.value
+            if let decoded {
+                ImageDownsampler.store(decoded, for: key)
+                image = decoded
+            }
+        }
     }
 }
 
@@ -576,15 +600,26 @@ enum PhotoPrep {
     static let maxBytes = 3_932_160
     static let maxSide: CGFloat = 2048
 
-    static func jpeg(_ image: UIImage) -> Data? {
+    /// Downsamples raw photo bytes straight to `maxSide` via ImageIO before JPEG encoding so 12MP–48MP
+    /// photos never expand into a full uncompressed bitmap in RAM.
+    nonisolated static func jpeg(from data: Data) -> Data? {
+        guard let image = ImageDownsampler.downsample(data: data, maxPixelSize: maxSide) else { return nil }
+        return encode(image)
+    }
+
+    nonisolated static func jpeg(_ image: UIImage) -> Data? {
         let side = max(image.size.width, image.size.height)
         let scale = side > maxSide ? maxSide / side : 1
         let size = CGSize(width: (image.size.width * scale).rounded(), height: (image.size.height * scale).rounded())
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         let resized = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+        return encode(resized)
+    }
+
+    private nonisolated static func encode(_ image: UIImage) -> Data? {
         for quality in [0.85, 0.7, 0.5, 0.3] {
-            if let data = resized.jpegData(compressionQuality: quality), data.count <= maxBytes { return data }
+            if let data = image.jpegData(compressionQuality: quality), data.count <= maxBytes { return data }
         }
         return nil
     }

@@ -31,6 +31,11 @@ struct ThreadScreen: View {
     }
 
     var body: some View {
+        let currentSummary = summary
+        let currentProjectName = host.project(for: currentSummary?.projectId)?.name
+        let currentSubtitle = subtitle(summary: currentSummary, projectName: currentProjectName)
+        let lastTurnId = model.view.turns.last?.id
+        let queueStopped = currentSummary?.queuePaused != nil && currentSummary?.queue.isEmpty == false
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Theme.Space.s4) {
@@ -42,7 +47,7 @@ struct ThreadScreen: View {
                     ForEach(model.view.turns) { turn in
                         // Equatable: a streamed event redraws only the turn it changed, not every
                         // turn's markdown.
-                        TurnSection(turn: turn, last: turn.id == model.view.turns.last?.id, queueStopped: summary?.queuePaused != nil && summary?.queue.isEmpty == false)
+                        TurnSection(turn: turn, last: turn.id == lastTurnId, queueStopped: queueStopped)
                             .equatable()
                     }
                     if let error = model.error {
@@ -67,7 +72,7 @@ struct ThreadScreen: View {
             .accessibilityIdentifier("thread-screen")
         }
         .themedScreen()
-        .navigationTitle(summary?.title ?? "Thread")
+        .navigationTitle(currentSummary?.title ?? "Thread")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             // The title, then "<project> · <agent>" (Calm 4).
@@ -79,11 +84,11 @@ struct ThreadScreen: View {
                             .foregroundStyle(Theme.textMuted)
                             .accessibilityIdentifier("thread-card-key")
                     }
-                    Text(summary?.title ?? "Thread")
+                    Text(currentSummary?.title ?? "Thread")
                         .font(Theme.Typeface.title)
                         .foregroundStyle(Theme.text)
-                    if !subtitle.isEmpty {
-                        Text(subtitle)
+                    if !currentSubtitle.isEmpty {
+                        Text(currentSubtitle)
                             .font(Theme.Typeface.sm)
                             .foregroundStyle(Theme.textSecondary)
                     }
@@ -94,7 +99,7 @@ struct ThreadScreen: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
-            ComposerBar(host: host, model: model, options: options.options, projectName: projectName, voiceOpen: $voiceOpen)
+            ComposerBar(host: host, model: model, options: options.options, projectName: currentProjectName, voiceOpen: $voiceOpen)
         }
         .toast($toast)
         .environment(\.showToast) { toast = $0 }
@@ -112,9 +117,7 @@ struct ThreadScreen: View {
 
     private var summary: ThreadSummary? { host.thread(threadId) }
 
-    private var projectName: String? { host.projects.first { $0.id == summary?.projectId }?.name }
-
-    private var subtitle: String {
+    private func subtitle(summary: ThreadSummary?, projectName: String?) -> String {
         let agent = ThreadAgent(summary: summary, options: options.options, mode: nil).name
         return [projectName, summary == nil ? nil : agent].compactMap { $0 }.joined(separator: " · ")
     }
@@ -150,8 +153,11 @@ struct TurnSection: View, Equatable {
                 UserBubble(turn: turn)
                     .padding(.bottom, Theme.Space.s2)
             }
-            ForEach(segmentParts(turn.parts), id: \.id) { segment in
-                SegmentView(segment: segment)
+            let segments = segmentParts(turn.parts)
+            let lastSegmentId = segments.last?.id
+            let turnIsRunning = turn.state == .running
+            ForEach(segments, id: \.id) { segment in
+                SegmentView(segment: segment, streaming: turnIsRunning && segment.id == lastSegmentId)
             }
             if last, turn.state != .running, let answer = lastText {
                 MessageActions(text: answer)
@@ -282,11 +288,12 @@ struct UserBubble: View {
 
 struct SegmentView: View {
     let segment: PartSegment
+    var streaming = false
 
     var body: some View {
         switch segment {
         case let .part(part, _):
-            PartRow(part: part)
+            PartRow(part: part, streaming: streaming)
         case let .commands(tools, _):
             Collapsible {
                 CollapsibleTitle(icon: .terminal, text: "\(tools.count) commands")
@@ -348,12 +355,13 @@ struct CollapsibleTitle: View {
 
 struct PartRow: View {
     let part: PartView
+    var streaming = false
 
     var body: some View {
         switch part {
         case let .text(_, text, _):
             // The agent's words: plain on the canvas, 16/24, no bubble (Calm `.prose`).
-            MarkdownView(text: text, prose: true)
+            MarkdownView(text: text, prose: true, streaming: streaming)
         case let .reasoning(_, text, _):
             Collapsible {
                 CollapsibleTitle(icon: .thinking, text: "Thinking")

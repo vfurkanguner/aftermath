@@ -7,9 +7,11 @@ import SwiftUI
 /// title and how long ago it moved, then one short line saying where it is. The row that needs you
 /// is bolder, sits on a faint light band and carries a "Review" pill; running work shows the
 /// horizon line when there is a real fraction to show (its subagents, done of all).
-struct ChatRow: View {
+struct ChatRow: View, Equatable {
     let thread: ThreadSummary
     let projectName: String
+    /// Pre-parsed `thread.updatedAt` from `HostModel.chatItems` so rows skip repeated ISO-8601 parsing.
+    var updatedAtDate: Date? = nil
     /// The last row draws no rule under it.
     var last = false
 
@@ -25,7 +27,7 @@ struct ChatRow: View {
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(Self.short(thread.updatedAt))
+                    Text(updatedAtDate.map { Self.shortDate($0) } ?? Self.short(thread.updatedAt))
                         .font(Theme.Typeface.base)
                         .foregroundStyle(Theme.textMuted)
                         .monospacedDigit()
@@ -110,6 +112,10 @@ struct ChatRow: View {
     /// "now", "2 min", "3 hr", "Yesterday", then the day.
     static func short(_ text: String, now: Date = Date()) -> String {
         guard let date = date(text) else { return "" }
+        return shortDate(date, now: now)
+    }
+
+    static func shortDate(_ date: Date, now: Date = Date()) -> String {
         let seconds = now.timeIntervalSince(date)
         if seconds < 60 { return "now" }
         if seconds < 3600 { return "\(Int(seconds / 60)) min" }

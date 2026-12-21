@@ -14,14 +14,30 @@ public enum StreamHTTPError: Error, Equatable, Sendable {
     case truncated
 }
 
-/// Reads a stream with a buffer (the bytes after a response head belong to what follows).
+/// Reads a stream with a read-cursor buffer (the bytes after a response head belong to what follows).
+/// Uses an advancing `offset` cursor with amortized compaction instead of copying `dropFirst` per read.
 final class StreamReader: @unchecked Sendable {
     let stream: ByteStream
     var buffer: Data
+    var offset: Int = 0
+
+    private static let compactThreshold = 64 * 1024
 
     init(_ stream: ByteStream, buffer: Data = Data()) {
         self.stream = stream
         self.buffer = buffer
+    }
+
+    var available: Int { buffer.count - offset }
+
+    private func compactIfNeeded() {
+        if offset == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            offset = 0
+        } else if offset >= Self.compactThreshold, offset * 2 >= buffer.count {
+            buffer.removeSubrange(buffer.startIndex ..< buffer.startIndex + offset)
+            offset = 0
+        }
     }
 
     /// More bytes into the buffer; false at the end of the stream.
@@ -33,26 +49,37 @@ final class StreamReader: @unchecked Sendable {
     }
 
     func take(_ n: Int) -> Data {
-        let out = Data(buffer.prefix(n))
-        buffer = Data(buffer.dropFirst(n))
+        let start = buffer.startIndex + offset
+        let out = Data(buffer[start ..< start + n])
+        offset += n
+        compactIfNeeded()
         return out
     }
 
     /// Bytes up to (and dropping) `separator`; nil when the stream ends first.
+    /// Searches incrementally across chunks so repeated `fill()` calls never re-scan from byte 0.
     func until(_ separator: Data, max: Int) async throws -> Data? {
+        let sepCount = separator.count
+        var scanFrom = offset
         while true {
-            if let r = buffer.range(of: separator) {
-                let head = Data(buffer[buffer.startIndex ..< r.lowerBound])
-                buffer = Data(buffer[r.upperBound...])
+            let searchStart = buffer.startIndex + scanFrom
+            let end = buffer.endIndex
+            if searchStart < end, let r = buffer.range(of: separator, in: searchStart ..< end) {
+                let start = buffer.startIndex + offset
+                let head = Data(buffer[start ..< r.lowerBound])
+                offset = r.upperBound - buffer.startIndex
+                compactIfNeeded()
                 return head
             }
-            if buffer.count > max { throw StreamHTTPError.tooLarge }
+            if available > max { throw StreamHTTPError.tooLarge }
+            // Keep `sepCount - 1` trailing bytes in the next scan window in case `separator` splits across chunks.
+            scanFrom = Swift.max(offset, buffer.count - Swift.max(0, sepCount - 1))
             if try await !fill() { return nil }
         }
     }
 
     func exactly(_ n: Int) async throws -> Data {
-        while buffer.count < n {
+        while available < n {
             if try await !fill() { throw StreamHTTPError.truncated }
         }
         return take(n)
@@ -60,9 +87,9 @@ final class StreamReader: @unchecked Sendable {
 
     func toEnd(max: Int) async throws -> Data {
         while try await fill() {
-            if buffer.count > max { throw StreamHTTPError.tooLarge }
+            if available > max { throw StreamHTTPError.tooLarge }
         }
-        return take(buffer.count)
+        return take(available)
     }
 }
 
@@ -217,26 +244,57 @@ public final class StreamWebSocket: TextSocket, @unchecked Sendable {
         return reader
     }
 
-    /// A masked client frame (RFC 6455 §5.2).
+    /// A masked client frame (RFC 6455 §5.2), constructed in a single allocation with in-place masking.
     static func frame(_ op: Op, _ payload: Data) -> Data {
-        var out = Data([0x80 | op.rawValue])
         let n = payload.count
-        if n < 126 {
-            out.append(0x80 | UInt8(n))
-        } else if n <= 0xFFFF {
-            out.append(0x80 | 126)
-            out.append(contentsOf: [UInt8(n >> 8), UInt8(n & 0xFF)])
-        } else {
-            out.append(0x80 | 127)
-            for shift in stride(from: 56, through: 0, by: -8) { out.append(UInt8((UInt64(n) >> UInt64(shift)) & 0xFF)) }
-        }
+        let headerLen = n < 126 ? 2 : (n <= 0xFFFF ? 4 : 10)
         let mask = Random.bytes(4)
-        out.append(mask)
-        var masked = Data(payload)
-        masked.withUnsafeMutableBytes { p in
-            for i in 0 ..< n { p[i] ^= mask[mask.startIndex + i % 4] }
+        let m0 = mask[mask.startIndex]
+        let m1 = mask[mask.startIndex + 1]
+        let m2 = mask[mask.startIndex + 2]
+        let m3 = mask[mask.startIndex + 3]
+        var out = Data(count: headerLen + 4 + n)
+        out.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
+            dst[0] = 0x80 | op.rawValue
+            if n < 126 {
+                dst[1] = 0x80 | UInt8(n)
+            } else if n <= 0xFFFF {
+                dst[1] = 0x80 | 126
+                dst[2] = UInt8(n >> 8)
+                dst[3] = UInt8(n & 0xFF)
+            } else {
+                dst[1] = 0x80 | 127
+                for idx in 0 ..< 8 {
+                    dst[2 + idx] = UInt8((UInt64(n) >> UInt64(56 - idx * 8)) & 0xFF)
+                }
+            }
+            dst[headerLen] = m0
+            dst[headerLen + 1] = m1
+            dst[headerLen + 2] = m2
+            dst[headerLen + 3] = m3
+            let bodyStart = headerLen + 4
+            payload.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
+                let m = (m0, m1, m2, m3)
+                var i = 0
+                while i + 3 < n {
+                    dst[bodyStart + i] = src[i] ^ m.0
+                    dst[bodyStart + i + 1] = src[i + 1] ^ m.1
+                    dst[bodyStart + i + 2] = src[i + 2] ^ m.2
+                    dst[bodyStart + i + 3] = src[i + 3] ^ m.3
+                    i += 4
+                }
+                while i < n {
+                    let mb: UInt8 = switch i & 3 {
+                    case 0: m.0
+                    case 1: m.1
+                    case 2: m.2
+                    default: m.3
+                    }
+                    dst[bodyStart + i] = src[i] ^ mb
+                    i += 1
+                }
+            }
         }
-        out.append(masked)
         return out
     }
 

@@ -122,16 +122,24 @@ final class NewChatModel {
         draft.attachments.append(kept)
     }
 
-    /// Files from the document picker (any type), copied into the draft; the host judges each by its
-    /// bytes at Send.
+    /// Files from the document picker (any type), copied off the main thread into the draft; the host
+    /// judges each by its bytes at Send.
     func addFiles(_ urls: [URL]) {
-        for url in urls {
-            guard canAttachMore else { error = NewChat.attachmentsFull; return }
-            guard let kept = DraftStore.keep(fileAt: url) else {
-                error = "\(url.lastPathComponent) couldn't be read."
-                continue
+        guard !urls.isEmpty else { return }
+        Task {
+            for url in urls {
+                guard canAttachMore else { error = NewChat.attachmentsFull; return }
+                guard let kept = await DraftStore.keepAsync(fileAt: url) else {
+                    error = "\(url.lastPathComponent) couldn't be read."
+                    continue
+                }
+                guard canAttachMore else {
+                    DraftStore.removeFile(kept.file)
+                    error = NewChat.attachmentsFull
+                    return
+                }
+                draft.attachments.append(kept)
             }
-            draft.attachments.append(kept)
         }
     }
 

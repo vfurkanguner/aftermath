@@ -10,6 +10,14 @@ final class HostModel: Identifiable {
     private(set) var state: ConnectionState = .connecting
     private(set) var workspace: Workspace?
     private(set) var workspaceError: String?
+    /// Pre-indexed workspace derivations built once per snapshot so `ThreadScreen`, `ComposerBar`,
+    /// `ThreadsView`, and tab badges read in O(1) instead of rescanning and re-sorting on every render.
+    private(set) var threadsById: [String: ThreadSummary] = [:]
+    private(set) var projectsById: [String: Project] = [:]
+    private(set) var projects: [Project] = []
+    private(set) var chatItems: [ChatItem] = []
+    private(set) var waitingCount = 0
+    private(set) var runningCount = 0
     let connection: HostConnection
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var pushTask: Task<Void, Never>?
@@ -51,7 +59,7 @@ final class HostModel: Identifiable {
         })
         tasks.append(Task { [weak self] in
             await conn.followWorkspace(
-                apply: { ws in await MainActor.run { self?.workspace = ws; self?.workspaceError = nil } },
+                apply: { ws in await MainActor.run { self?.applyWorkspace(ws) } },
                 failed: { f in await MainActor.run { self?.workspaceError = f.message } }
             )
         })
@@ -124,8 +132,53 @@ final class HostModel: Identifiable {
         return false
     }
 
+    private func applyWorkspace(_ ws: Workspace) {
+        workspace = ws
+        workspaceError = nil
+        var byThread: [String: ThreadSummary] = [:]
+        var byProject: [String: Project] = [:]
+        byProject.reserveCapacity(ws.projects.count)
+        var projectList: [Project] = []
+        projectList.reserveCapacity(ws.projects.count)
+        var keyed: [(offset: Int, item: ChatItem, waits: Bool, date: Date?)] = []
+        var waiting = 0
+        var running = 0
+        var offset = 0
+        for entry in ws.projects {
+            let project = entry.project
+            byProject[project.id] = project
+            projectList.append(project)
+            for thread in entry.threads {
+                byThread[thread.id] = thread
+                guard !thread.hidden else { continue }
+                let waits = thread.status == .awaitingApproval
+                if waits { waiting += 1 }
+                if thread.status == .running { running += 1 }
+                let date = ChatRow.date(thread.updatedAt)
+                keyed.append((offset, ChatItem(thread: thread, project: project, updatedAtDate: date), waits, date))
+                offset += 1
+            }
+        }
+        keyed.sort { a, b in
+            if a.waits != b.waits { return a.waits }
+            if let da = a.date, let db = b.date, da != db { return da > db }
+            return a.offset < b.offset
+        }
+        threadsById = byThread
+        projectsById = byProject
+        projects = projectList
+        chatItems = keyed.map(\.item)
+        waitingCount = waiting
+        runningCount = running
+    }
+
     func thread(_ id: String) -> ThreadSummary? {
-        workspace?.projects.lazy.flatMap(\.threads).first { $0.id == id }
+        threadsById[id]
+    }
+
+    func project(for id: String?) -> Project? {
+        guard let id else { return nil }
+        return projectsById[id]
     }
 
     /// The host's contract version as last read (Settings), nil before the first dial.
@@ -140,9 +193,6 @@ final class HostModel: Identifiable {
     /// "New chat" and "New card" (spec §12): only on a host that advertises them (contract ≥ 1.2,
     /// as last read; an older host on the same major keeps working without them).
     var offersNewChat: Bool { HostFeatures.newChat(contract: paired.contract) && updateNeeded == nil }
-
-    /// The workspace's projects, in the host's order (the board's project picker).
-    var projects: [Project] { workspace?.projects.map(\.project) ?? [] }
 
     /// "Unpair this iPhone": the signed `POST /unpair`; throws when the host can't be reached.
     func unpair() async throws {

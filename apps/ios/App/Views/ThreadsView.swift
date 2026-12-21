@@ -84,8 +84,8 @@ struct ThreadsView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let workspace = host.workspace {
-            let all = ChatItem.items(workspace.sections)
+        if host.workspace != nil {
+            let all = host.chatItems
             if all.isEmpty {
                 EmptyState(.chats, title: "No chats yet") {
                     if host.offersNewChat {
@@ -121,9 +121,14 @@ struct ThreadsView: View {
     }
 
     private func list(_ all: [ChatItem]) -> some View {
-        let needing = all.filter { $0.thread.status == .awaitingApproval }.count
-        let running = all.filter { $0.thread.status == .running }.count
-        let shown = all.filter { filter.admits($0.thread) && $0.matches(query) }
+        let needing = host.waitingCount
+        let running = host.runningCount
+        let trimmedQuery = query.trimmingCharacters(in: .whitespaces)
+        let shown: [ChatItem] = if filter == .all && trimmedQuery.isEmpty {
+            all
+        } else {
+            all.filter { filter.admits($0.thread) && $0.matchesTrimmed(trimmedQuery) }
+        }
         return VStack(alignment: .leading, spacing: 0) {
             SearchWell(text: $query, prompt: "Search chats")
                 .padding(.horizontal, Theme.Layout.screenEdge)
@@ -146,7 +151,8 @@ struct ThreadsView: View {
                             ThreadScreen(host: host, threadId: item.thread.id)
                                 .hidesTabBar()
                         } label: {
-                            ChatRow(thread: item.thread, projectName: item.project.name, last: i == shown.count - 1)
+                            ChatRow(thread: item.thread, projectName: item.project.name, updatedAtDate: item.updatedAtDate, last: i == shown.count - 1)
+                                .equatable()
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("thread-\(item.thread.id)")
@@ -223,16 +229,23 @@ enum ChatFilter: String, CaseIterable {
 }
 
 /// A chat with its project, for the flat list.
-struct ChatItem: Identifiable {
+struct ChatItem: Identifiable, Equatable {
     let thread: ThreadSummary
     let project: Project
+    let updatedAtDate: Date?
     var id: String { thread.id }
 
     /// Every project's visible chats in one list: needs-you first, then newest.
     static func items(_ sections: [ThreadSection]) -> [ChatItem] {
-        let flat = sections.flatMap { s in s.threads.map { ChatItem(thread: $0, project: s.project) } }
-        // Each date parsed once, not on every comparison (this runs on every workspace update).
-        let keyed = flat.enumerated().map { (offset: $0.offset, item: $0.element, waits: $0.element.thread.status == .awaitingApproval, date: ChatRow.date($0.element.thread.updatedAt)) }
+        var keyed: [(offset: Int, item: ChatItem, waits: Bool, date: Date?)] = []
+        var offset = 0
+        for s in sections {
+            for t in s.threads {
+                let d = ChatRow.date(t.updatedAt)
+                keyed.append((offset, ChatItem(thread: t, project: s.project, updatedAtDate: d), t.status == .awaitingApproval, d))
+                offset += 1
+            }
+        }
         return keyed.sorted { a, b in
             if a.waits != b.waits { return a.waits }
             if let da = a.date, let db = b.date, da != db { return da > db }
@@ -241,7 +254,10 @@ struct ChatItem: Identifiable {
     }
 
     func matches(_ query: String) -> Bool {
-        let q = query.trimmingCharacters(in: .whitespaces)
+        matchesTrimmed(query.trimmingCharacters(in: .whitespaces))
+    }
+
+    func matchesTrimmed(_ q: String) -> Bool {
         guard !q.isEmpty else { return true }
         return thread.title.localizedCaseInsensitiveContains(q) || project.name.localizedCaseInsensitiveContains(q)
     }
@@ -274,22 +290,6 @@ struct SearchWell: View {
         .padding(.horizontal, Theme.Space.s3 + Theme.Space.s0_5)
         .frame(minHeight: Theme.Size.touch)
         .calmWell(in: RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous))
-    }
-}
-
-extension HostModel {
-    /// Threads waiting for approval (with every Mac's, the Chats tab's badge).
-    var waitingCount: Int {
-        (workspace?.sections ?? []).reduce(0) { sum, section in
-            sum + section.threads.filter { $0.status == .awaitingApproval }.count
-        }
-    }
-
-    /// Threads with a turn running (the Mac's row on the Macs tab).
-    var runningCount: Int {
-        (workspace?.sections ?? []).reduce(0) { sum, section in
-            sum + section.threads.filter { $0.status == .running }.count
-        }
     }
 }
 

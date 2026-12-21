@@ -21,22 +21,83 @@ public struct ListItem: Equatable, Sendable {
 }
 
 public enum Markdown {
+    /// Splits `text` into lines as zero-copy `Substring` slices, normalizing trailing `\r` without
+    /// duplicating the entire string.
+    static func splitLines(_ text: String) -> [Substring] {
+        var lines: [Substring] = []
+        var start = text.startIndex
+        var i = start
+        while i < text.endIndex {
+            if text[i] == "\n" {
+                let end = i > start && text[text.index(before: i)] == "\r" ? text.index(before: i) : i
+                lines.append(text[start ..< end])
+                i = text.index(after: i)
+                start = i
+            } else {
+                i = text.index(after: i)
+            }
+        }
+        let end = text.endIndex > start && text[text.index(before: text.endIndex)] == "\r"
+            ? text.index(before: text.endIndex)
+            : text.endIndex
+        lines.append(text[start ..< end])
+        return lines
+    }
+
+    /// Splits a streaming markdown string into a completed block prefix (ending on a blank line
+    /// outside any open code fence) and the active trailing block so streaming only re-parses the
+    /// tail while completed blocks keep stable identity and cached parses.
+    public static func splitStreaming(_ text: String) -> (stable: String, tail: String) {
+        var openFence: Substring? = nil
+        var lastBoundary: String.Index? = nil
+        var start = text.startIndex
+        var i = start
+        while i < text.endIndex {
+            if text[i] == "\n" {
+                let end = i > start && text[text.index(before: i)] == "\r" ? text.index(before: i) : i
+                let line = trimSpaces(text[start ..< end])
+                let next = text.index(after: i)
+                if let fence = openFence {
+                    if line.hasPrefix(fence) { openFence = nil }
+                } else if let opened = fenceOpen(line) {
+                    openFence = Substring(opened.marker)
+                } else if line.isEmpty {
+                    // Only split on a blank line when the following line does not continue a list.
+                    let rest = text[next...]
+                    let nextLineEnd = rest.firstIndex(of: "\n") ?? text.endIndex
+                    let nextLine = text[next ..< nextLineEnd]
+                    if listMarker(nextLine) == nil {
+                        lastBoundary = next
+                    }
+                }
+                i = next
+                start = next
+            } else {
+                i = text.index(after: i)
+            }
+        }
+        guard let split = lastBoundary, split > text.startIndex else {
+            return ("", text)
+        }
+        return (String(text[..<split]), String(text[split...]))
+    }
+
     /// Splits `text` into blocks. Never fails: anything unrecognised is a paragraph.
     public static func blocks(_ text: String) -> [MarkdownBlock] {
-        var lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")[...]
+        var lines = splitLines(text)[...]
         var out: [MarkdownBlock] = []
         while let line = lines.first {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let trimmed = trimSpaces(line)
             if trimmed.isEmpty {
                 lines.removeFirst()
                 continue
             }
             if let fence = fenceOpen(trimmed) {
                 lines.removeFirst()
-                var body: [String] = []
+                var body: [Substring] = []
                 while let l = lines.first {
                     lines.removeFirst()
-                    if l.trimmingCharacters(in: .whitespaces).hasPrefix(fence.marker) { break }
+                    if trimSpaces(l).hasPrefix(fence.marker) { break }
                     body.append(l)
                 }
                 out.append(.code(language: fence.language, text: body.joined(separator: "\n")))
@@ -53,21 +114,21 @@ public enum Markdown {
                 continue
             }
             if trimmed.hasPrefix(">") {
-                var inner: [String] = []
-                while let l = lines.first, l.trimmingCharacters(in: .whitespaces).hasPrefix(">") {
+                var inner: [Substring] = []
+                while let l = lines.first, trimSpaces(l).hasPrefix(">") {
                     lines.removeFirst()
-                    var s = Substring(l.trimmingCharacters(in: .whitespaces).dropFirst())
+                    var s = trimSpaces(l).dropFirst()
                     if s.first == " " { s = s.dropFirst() }
-                    inner.append(String(s))
+                    inner.append(s)
                 }
                 out.append(.quote(blocks(inner.joined(separator: "\n"))))
                 continue
             }
             if trimmed.hasPrefix("|"), let next = lines.dropFirst().first, isTableDivider(next) {
-                var rows: [String] = []
-                while let l = lines.first, l.trimmingCharacters(in: .whitespaces).hasPrefix("|") {
+                var rows: [Substring] = []
+                while let l = lines.first, trimSpaces(l).hasPrefix("|") {
                     lines.removeFirst()
-                    rows.append(l.trimmingCharacters(in: .whitespaces))
+                    rows.append(trimSpaces(l))
                 }
                 out.append(.table(rows.joined(separator: "\n")))
                 continue
@@ -78,7 +139,7 @@ public enum Markdown {
                 var items: [ListItem] = []
                 let baseIndent = indent(line)
                 while let l = lines.first {
-                    if l.trimmingCharacters(in: .whitespaces).isEmpty {
+                    if trimSpaces(l).isEmpty {
                         // A blank line ends the list unless another item follows.
                         if let n = lines.dropFirst().first, listMarker(n) != nil {
                             lines.removeFirst()
@@ -93,12 +154,12 @@ public enum Markdown {
                         var body = m.rest
                         var checked: Bool?
                         if body.hasPrefix("[ ] ") { checked = false; body = String(body.dropFirst(4)) }
-                        else if body.lowercased().hasPrefix("[x] ") { checked = true; body = String(body.dropFirst(4)) }
+                        else if body.hasPrefix("[x] ") || body.hasPrefix("[X] ") { checked = true; body = String(body.dropFirst(4)) }
                         items.append(ListItem(depth: depth, text: body, checked: checked))
                     } else if indent(l) > baseIndent, let last = items.popLast() {
                         // A continuation line of the item above.
                         lines.removeFirst()
-                        items.append(ListItem(depth: last.depth, text: last.text + "\n" + l.trimmingCharacters(in: .whitespaces), checked: last.checked))
+                        items.append(ListItem(depth: last.depth, text: last.text + "\n" + String(trimSpaces(l)), checked: last.checked))
                     } else {
                         break
                     }
@@ -107,10 +168,10 @@ public enum Markdown {
                 continue
             }
             // A paragraph: up to a blank line or the start of another block.
-            var para: [String] = [trimmed]
+            var para: [Substring] = [trimmed]
             lines.removeFirst()
             while let l = lines.first {
-                let t = l.trimmingCharacters(in: .whitespaces)
+                let t = trimSpaces(l)
                 if t.isEmpty || fenceOpen(t) != nil || heading(t) != nil || t.hasPrefix(">") || isRule(t) || listMarker(l) != nil { break }
                 para.append(t)
                 lines.removeFirst()
@@ -120,34 +181,64 @@ public enum Markdown {
         return out
     }
 
-    static func fenceOpen(_ t: String) -> (marker: String, language: String?)? {
+    static func trimSpaces(_ s: Substring) -> Substring {
+        var lo = s.startIndex
+        var hi = s.endIndex
+        while lo < hi, s[lo].isWhitespace { lo = s.index(after: lo) }
+        while hi > lo {
+            let prev = s.index(before: hi)
+            if s[prev].isWhitespace { hi = prev } else { break }
+        }
+        return s[lo ..< hi]
+    }
+
+    static func fenceOpen(_ t: Substring) -> (marker: String, language: String?)? {
         for marker in ["```", "~~~"] where t.hasPrefix(marker) {
-            let lang = t.dropFirst(3).trimmingCharacters(in: .whitespaces)
-            return (marker, lang.isEmpty ? nil : lang)
+            let lang = trimSpaces(t.dropFirst(3))
+            return (marker, lang.isEmpty ? nil : String(lang))
         }
         return nil
     }
 
-    static func heading(_ t: String) -> MarkdownBlock? {
+    static func heading(_ t: Substring) -> MarkdownBlock? {
         let hashes = t.prefix { $0 == "#" }.count
         guard (1 ... 6).contains(hashes) else { return nil }
         let rest = t.dropFirst(hashes)
         guard rest.isEmpty || rest.first == " " else { return nil }
-        return .heading(level: hashes, text: rest.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "#")).trimmingCharacters(in: .whitespaces))
+        var body = trimSpaces(rest)
+        while body.last == "#" { body = body.dropLast() }
+        while body.first == "#" { body = body.dropFirst() }
+        return .heading(level: hashes, text: String(trimSpaces(body)))
     }
 
-    static func isRule(_ t: String) -> Bool {
-        let chars = t.filter { $0 != " " }
-        guard chars.count >= 3, let c = chars.first, "-*_".contains(c) else { return false }
-        return chars.allSatisfy { $0 == c }
+    static func isRule(_ t: Substring) -> Bool {
+        var count = 0
+        var char: Character? = nil
+        for c in t {
+            if c == " " { continue }
+            if let existing = char {
+                if c != existing { return false }
+            } else {
+                guard c == "-" || c == "*" || c == "_" else { return false }
+                char = c
+            }
+            count += 1
+        }
+        return count >= 3
     }
 
-    static func isTableDivider(_ line: String) -> Bool {
-        let t = line.trimmingCharacters(in: .whitespaces)
-        return t.hasPrefix("|") && t.contains("-") && t.allSatisfy { "|-: ".contains($0) }
+    static func isTableDivider(_ line: Substring) -> Bool {
+        let t = trimSpaces(line)
+        guard t.hasPrefix("|") else { return false }
+        var hasDash = false
+        for c in t {
+            if c == "-" { hasDash = true }
+            else if c != "|" && c != ":" && c != " " { return false }
+        }
+        return hasDash
     }
 
-    static func indent(_ line: String) -> Int {
+    static func indent(_ line: Substring) -> Int {
         var n = 0
         for c in line {
             if c == " " { n += 1 } else if c == "\t" { n += 4 } else { break }
@@ -155,8 +246,8 @@ public enum Markdown {
         return n
     }
 
-    static func listMarker(_ line: String) -> (ordered: Bool, number: Int?, rest: String)? {
-        let t = line.trimmingCharacters(in: .whitespaces)
+    static func listMarker(_ line: Substring) -> (ordered: Bool, number: Int?, rest: String)? {
+        let t = trimSpaces(line)
         for bullet in ["- ", "* ", "+ "] where t.hasPrefix(bullet) {
             return (false, nil, String(t.dropFirst(2)))
         }

@@ -193,10 +193,10 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
         parentThreadId = try? c.decodeIfPresent(String.self, forKey: .parentThreadId)
         hidden = (try? c.decodeIfPresent(Bool.self, forKey: .hidden)) ?? false
         card = try? c.decodeIfPresent(ThreadCardRef.self, forKey: .card)
-        // One odd entry is dropped, not the thread.
-        queue = ((try? c.decodeIfPresent([JSONValue].self, forKey: .queue)) ?? []).compactMap { try? $0.decode(QueuedMessage.self) }
+        // One odd entry is dropped in a single decode pass, not the thread.
+        queue = (try? c.decodeIfPresent(LossyArray<QueuedMessage>.self, forKey: .queue))?.elements ?? []
         queuePaused = try? c.decodeIfPresent(String.self, forKey: .queuePaused)
-        subagents = ((try? c.decodeIfPresent([JSONValue].self, forKey: .subagents)) ?? []).compactMap { try? $0.decode(SubagentRun.self) }
+        subagents = (try? c.decodeIfPresent(LossyArray<SubagentRun>.self, forKey: .subagents))?.elements ?? []
     }
 
     public init(id: String, projectId: String, title: String, status: ThreadStatus, updatedAt: String, hidden: Bool = false, pinnedAt: String? = nil, queue: [QueuedMessage] = [], queuePaused: String? = nil, subagents: [SubagentRun] = []) {
@@ -234,8 +234,8 @@ public struct WorkspaceProject: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         project = try c.decode(Project.self, forKey: .project)
-        // One thread that doesn't decode is dropped, not the project.
-        threads = ((try? c.decode([JSONValue].self, forKey: .threads)) ?? []).compactMap { try? $0.decode(ThreadSummary.self) }
+        // One thread that doesn't decode is dropped in a single decode pass, not the project.
+        threads = (try? c.decode(LossyArray<ThreadSummary>.self, forKey: .threads))?.elements ?? []
     }
 }
 
@@ -248,7 +248,7 @@ public struct Workspace: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        projects = ((try? c.decode([JSONValue].self, forKey: .projects)) ?? []).compactMap { try? $0.decode(WorkspaceProject.self) }
+        projects = (try? c.decode(LossyArray<WorkspaceProject>.self, forKey: .projects))?.elements ?? []
     }
 }
 

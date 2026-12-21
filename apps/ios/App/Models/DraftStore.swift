@@ -1,5 +1,6 @@
 import AftermathKit
 import Foundation
+import UIKit
 
 /// Where the new-chat and new-card drafts live (spec §12: a draft survives the app going to the
 /// background, and a relaunch). The drafts are small JSON in the app's defaults: one chat draft per
@@ -8,37 +9,82 @@ import Foundation
 @MainActor
 enum DraftStore {
     private static let defaults = UserDefaults.standard
+    private static let debounceDelay: Duration = .milliseconds(300)
+    private static var pendingWrites: [String: () -> Void] = [:]
+    private static var pendingTasks: [String: Task<Void, Never>] = [:]
+    private static var backgroundObserverInstalled = false
+
+    private static func installBackgroundFlushIfNeeded() {
+        guard !backgroundObserverInstalled else { return }
+        backgroundObserverInstalled = true
+        NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { DraftStore.flushPending() }
+        }
+    }
+
+    private static func scheduleWrite<T: Encodable & Sendable>(_ value: T, _ key: String) {
+        installBackgroundFlushIfNeeded()
+        pendingWrites[key] = { writeNow(value, key) }
+        pendingTasks[key]?.cancel()
+        pendingTasks[key] = Task { @MainActor in
+            try? await Task.sleep(for: debounceDelay)
+            guard !Task.isCancelled else { return }
+            pendingTasks.removeValue(forKey: key)
+            pendingWrites.removeValue(forKey: key)?()
+        }
+    }
+
+    /// Commits any debounced draft writes immediately (called on sheet disappear, clear, and app resign-active).
+    static func flushPending() {
+        for task in pendingTasks.values { task.cancel() }
+        pendingTasks.removeAll()
+        let writes = pendingWrites
+        pendingWrites.removeAll()
+        for commit in writes.values { commit() }
+    }
+
+    private static func cancelPending(_ key: String) {
+        pendingTasks.removeValue(forKey: key)?.cancel()
+        pendingWrites.removeValue(forKey: key)
+    }
 
     private static func chatKey(_ hostId: String) -> String { "draft.newChat.\(hostId)" }
     private static func cardKey(_ hostId: String, _ projectId: String) -> String { NewCardDraft.storeKey(hostId: hostId, projectId: projectId) }
 
-    static func chat(_ hostId: String) -> NewChatDraft? { read(chatKey(hostId)) }
+    static func chat(_ hostId: String) -> NewChatDraft? {
+        flushPending()
+        return read(chatKey(hostId))
+    }
 
     static func saveChat(_ draft: NewChatDraft, hostId: String) {
-        write(draft, chatKey(hostId))
+        scheduleWrite(draft, chatKey(hostId))
     }
 
     /// The draft went (sent): forgotten, with its photos.
     static func clearChat(_ hostId: String) {
+        let key = chatKey(hostId)
         for a in chat(hostId)?.attachments ?? [] { removeFile(a.file) }
-        defaults.removeObject(forKey: chatKey(hostId))
+        cancelPending(key)
+        defaults.removeObject(forKey: key)
     }
 
     static func card(_ hostId: String, projectId: String) -> NewCardDraft? {
+        flushPending()
         migrateLegacyCard(hostId)
         return read(cardKey(hostId, projectId))
     }
 
     /// The host's last column and agent/model choice: a project with no draft starts from it.
     static func cardSeed(_ hostId: String) -> NewCardDraft? {
+        flushPending()
         migrateLegacyCard(hostId)
         return read(NewCardDraft.seedStoreKey(hostId: hostId))
     }
 
     static func saveCard(_ draft: NewCardDraft, hostId: String) {
         guard let projectId = draft.projectId else { return }
-        write(draft, cardKey(hostId, projectId))
-        write(draft.seed, NewCardDraft.seedStoreKey(hostId: hostId))
+        scheduleWrite(draft, cardKey(hostId, projectId))
+        scheduleWrite(draft.seed, NewCardDraft.seedStoreKey(hostId: hostId))
     }
 
     /// Once per host: the draft kept under the old one-per-host key moves to its project's key (a
@@ -51,13 +97,17 @@ enum DraftStore {
         let (move, seed) = NewCardDraft.migrate(legacy: legacy) { projectId in
             defaults.object(forKey: cardKey(hostId, projectId)) != nil
         }
-        if let move, let projectId = move.projectId { write(move, cardKey(hostId, projectId)) }
+        if let move, let projectId = move.projectId { writeNow(move, cardKey(hostId, projectId)) }
         if defaults.object(forKey: NewCardDraft.seedStoreKey(hostId: hostId)) == nil {
-            write(seed, NewCardDraft.seedStoreKey(hostId: hostId))
+            writeNow(seed, NewCardDraft.seedStoreKey(hostId: hostId))
         }
     }
 
-    static func clearCard(_ hostId: String, projectId: String) { defaults.removeObject(forKey: cardKey(hostId, projectId)) }
+    static func clearCard(_ hostId: String, projectId: String) {
+        let key = cardKey(hostId, projectId)
+        cancelPending(key)
+        defaults.removeObject(forKey: key)
+    }
 
     // MARK: photos
 
@@ -81,21 +131,22 @@ enum DraftStore {
         return DraftAttachment(id: id, file: file, name: name, mime: mime, size: data.count)
     }
 
-    /// Keeps a copy of a picked document (any type), so the draft survives the picker's URL going
-    /// away; nil when it can't be read or written. `url` may be security-scoped (Files, iCloud).
-    /// The read is coordinated (`PickedFile.copy`): an iCloud Drive file not yet on the phone is
-    /// downloaded first, never copied as its placeholder.
-    static func keep(fileAt url: URL) -> DraftAttachment? {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let id = UUID().uuidString
-        let name = url.lastPathComponent
-        let ext = url.pathExtension
-        let file = ext.isEmpty ? id : "\(id).\(ext)"
-        let dest = folder.appendingPathComponent(file)
-        guard let size = PickedFile.copy(url, to: dest) else { return nil }
-        try? (dest as NSURL).setResourceValue(URLFileProtection.completeUntilFirstUserAuthentication, forKey: .fileProtectionKey)
-        return DraftAttachment(id: id, file: file, name: name, mime: AttachmentKinds.mime(forName: name), size: size)
+    /// Keeps a copy of a picked document (any type) off the main thread so `NSFileCoordinator` /
+    /// iCloud downloads never stall the UI or trip the iOS watchdog.
+    static func keepAsync(fileAt url: URL) async -> DraftAttachment? {
+        let destFolder = folder
+        return await Task.detached(priority: .userInitiated) {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let id = UUID().uuidString
+            let name = url.lastPathComponent
+            let ext = url.pathExtension
+            let file = ext.isEmpty ? id : "\(id).\(ext)"
+            let dest = destFolder.appendingPathComponent(file)
+            guard let size = PickedFile.copy(url, to: dest) else { return nil }
+            try? (dest as NSURL).setResourceValue(URLFileProtection.completeUntilFirstUserAuthentication, forKey: .fileProtectionKey)
+            return DraftAttachment(id: id, file: file, name: name, mime: AttachmentKinds.mime(forName: name), size: size)
+        }.value
     }
 
     static func url(_ a: DraftAttachment) -> URL { folder.appendingPathComponent(a.file) }
@@ -120,7 +171,7 @@ enum DraftStore {
         return try? JSONDecoder().decode(T.self, from: data)
     }
 
-    private static func write<T: Encodable>(_ value: T, _ key: String) {
+    private static func writeNow<T: Encodable>(_ value: T, _ key: String) {
         guard let data = try? JSONEncoder().encode(value) else { return }
         defaults.set(data, forKey: key)
     }

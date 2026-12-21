@@ -1,5 +1,6 @@
 import AftermathDesign
 import AftermathKit
+import ImageIO
 import SwiftUI
 import UIKit
 
@@ -8,11 +9,69 @@ enum Media {
     static let loader = MediaLoader(cache: FileCache.app())
 }
 
+/// Off-main ImageIO downsampler + bounded in-memory thumbnail cache so 12MP–48MP photos decode
+/// straight to display pixels instead of allocating full RGBA bitmaps on the main thread.
+enum ImageDownsampler {
+    @MainActor
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 120
+        c.totalCostLimit = 32 * 1024 * 1024
+        return c
+    }()
+
+    @MainActor
+    static func cached(_ key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    @MainActor
+    static func store(_ image: UIImage, for key: String) {
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        cache.setObject(image, forKey: key as NSString, cost: max(1, cost))
+    }
+
+    nonisolated static func downsample(data: Data, maxPixelSize: CGFloat) -> UIImage? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, Int(maxPixelSize.rounded(.up))),
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        return UIImage(cgImage: cg)
+    }
+
+    nonisolated static func downsample(url: URL, maxPixelSize: CGFloat) -> UIImage? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, Int(maxPixelSize.rounded(.up))),
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cg)
+    }
+}
+
 /// An image attachment (spec §7.4): granted by the host, fetched signed, cached on disk by cap.
 /// Retried when the host connects again.
 struct AttachmentImage: View {
     let attachment: AttachmentRef
     @Environment(HostModel.self) private var host
+    @Environment(\.displayScale) private var displayScale
     @State private var image: UIImage?
     @State private var failed: String?
 
@@ -45,10 +104,27 @@ struct AttachmentImage: View {
     }
 
     func load() async {
-        guard image == nil, host.isConnected else { return }
+        guard image == nil else { return }
+        let cacheKey = "att:\(attachment.id)"
+        if let hit = ImageDownsampler.cached(cacheKey) {
+            image = hit
+            failed = nil
+            return
+        }
+        guard host.isConnected else { return }
+        let maxPixels = Theme.Size.attachment * max(1, displayScale)
         do {
             let data = try await Media.loader.attachment(attachment.id, on: host.connection)
-            if let img = UIImage(data: data) { image = img; failed = nil } else { failed = "Not an image" }
+            let decoded = await Task.detached(priority: .userInitiated) {
+                ImageDownsampler.downsample(data: data, maxPixelSize: maxPixels)
+            }.value
+            if let img = decoded {
+                ImageDownsampler.store(img, for: cacheKey)
+                image = img
+                failed = nil
+            } else {
+                failed = "Not an image"
+            }
         } catch {
             failed = ThreadModel.words(error)
         }

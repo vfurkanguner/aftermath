@@ -232,7 +232,7 @@ public struct BoardSnapshot: Decodable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         projectId = (try? c.decode(String.self, forKey: .projectId)) ?? ""
-        cards = ((try? c.decode([JSONValue].self, forKey: .cards)) ?? []).compactMap { try? $0.decode(BoardCard.self) }
+        cards = (try? c.decode(LossyArray<BoardCard>.self, forKey: .cards))?.elements ?? []
     }
 
     /// A column's cards in board order (the host's: column order, then rank). Goals 2: a goal is
