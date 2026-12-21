@@ -499,6 +499,17 @@ test("scheduled-nightly-e2e-on-main", async () => {
   await expect(row.getByTestId("scheduled-row-status")).toHaveText("Skipped", { timeout: UI_MS });
   await expect(row.getByTestId("scheduled-row-status")).toHaveAttribute("title", "Skipped: main has not changed since its last green run");
   await screenshot(page, t, "skipped");
+
+  // Review 2026-12-21: the card still waits in Needs you (auto-pull is still off). Turning the
+  // board's auto-pull on releases that hold, so the dispatcher can pull the card; before, it stayed
+  // parked until the owner started it by hand or another red night came.
+  type Held = { attention: string | null; last_error: string | null };
+  const held = () => query<Held>(dataDir, "SELECT attention, last_error FROM cards WHERE id = ?", card!.id)[0];
+  expect(held()).toMatchObject({ attention: "tests-failed", last_error: expect.stringContaining("auto-pull is off") });
+  const on = await rawRpc(page, "SetBoardAutoPull", { projectId, autoPull: true });
+  expect(on.ok).toBe(true);
+  await expect.poll(() => held()?.attention, { timeout: UI_MS, ...POLL }).not.toBe("tests-failed");
+  expect(held()?.last_error ?? "").not.toContain("auto-pull is off");
 });
 
 // Harness 2026-12-14: three "main is red" cards in one day were opened in To do with `tests-failed`
