@@ -11,6 +11,7 @@ import { motionAllowed } from "@/motion/reduced";
 import { REVEAL_FLASH_MS } from "@/motion/tokens";
 import { releaseTurns, trackTurns, useBornLive } from "@/motion/use-born-live";
 import { Turn } from "./turn";
+import { groupLoopTurns } from "./loop-collapse";
 import { turnEndMarker } from "./turn-end";
 import { turnLabels } from "./turn-labels";
 import { useVisibleRangePublisher } from "./turn-rail/use-visible-range";
@@ -776,25 +777,66 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     [threadId],
   );
 
+  // AFT-586: consecutive "no change" loop runs collapse into one expandable group.
+  const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleGroup = useCallback((key: string) => {
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
   // In flow the wrappers never depend on a measurement, so a scroll or a resize re-renders none.
   const inFlow = useMemo(
     () =>
       virtual ? null : (
         <>
-          {turns.map((turn, index) => (
-            <div
-              key={turn.turnId}
-              data-turn-key={turn.turnId}
-              data-index={index}
-              ref={virtualizer.measureElement}
-              className={cn("w-full", index < turns.length - 1 && "pb-10")}
-            >
-              <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, index === turns.length - 1)} labels={turnLabels(turns, index)} />
-            </div>
-          ))}
+          {groupLoopTurns(turns).map((item) => {
+            if (item.kind === "turn") {
+              const { turn, index } = item;
+              return (
+                <div
+                  key={turn.turnId}
+                  data-turn-key={turn.turnId}
+                  data-index={index}
+                  ref={virtualizer.measureElement}
+                  className={cn("w-full", index < turns.length - 1 && "pb-10")}
+                >
+                  <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, index === turns.length - 1)} labels={turnLabels(turns, index)} />
+                </div>
+              );
+            }
+            const expanded = expandedGroups.has(item.key);
+            const lastIndex = item.turns[item.turns.length - 1]!.index;
+            return (
+              <div key={item.key} className={cn("w-full", lastIndex < turns.length - 1 && "pb-10")}>
+                <button
+                  type="button"
+                  data-testid="loop-no-change-group"
+                  data-count={String(item.turns.length)}
+                  aria-expanded={expanded}
+                  onClick={() => toggleGroup(item.key)}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-s3-fill px-2.5 py-1 text-ui-xs text-text-muted transition-colors hover:bg-s3-fill-2 hover:text-text"
+                >
+                  {`${item.turns.length} loop runs · no change`}
+                </button>
+                {expanded ? (
+                  <div className="mt-4 flex flex-col gap-10 border-l border-sidebar-line pl-4">
+                    {item.turns.map(({ turn, index }) => (
+                      <div key={turn.turnId} data-turn-key={turn.turnId} data-index={index} ref={virtualizer.measureElement} className="w-full">
+                        <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, index === turns.length - 1)} labels={turnLabels(turns, index)} />
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
         </>
       ),
-    [virtual, turns, threadId, agentLabel, flashed, virtualizer.measureElement],
+    [virtual, turns, threadId, agentLabel, flashed, virtualizer.measureElement, expandedGroups, toggleGroup],
   );
   return (
     <div

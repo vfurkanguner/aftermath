@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   type AgentId,
+  type LoopMode,
   type PermissionMode,
   type ScheduleAction,
   type ScheduleCardColumn,
@@ -46,18 +47,27 @@ export interface TaskRow {
   readonly lastRunAt: number | null;
   readonly createdAt: number;
   readonly updatedAt: number;
+  /** AFT-586: a chat's `/loop`: its chat (null: an ordinary task), how it is paced, when it ends. */
+  readonly loopThreadId: string | null;
+  readonly loopMode: LoopMode | null;
+  readonly loopExpiresAt: number | null;
+  /** The agent's last reason for the next run's time; `loopEndedReason`: why the loop ended. */
+  readonly loopReason: string | null;
+  readonly loopEndedReason: string | null;
 }
 
-export type RunRow = ScheduledRun & { readonly retries: number; readonly createdAt: number };
+/** `noChange` as stored (0/1). */
+export type RunRow = Omit<ScheduledRun, "noChange"> & { readonly retries: number; readonly createdAt: number; readonly noChange: number };
 
 const TASK_COLUMNS = `id, project_id AS projectId, title, prompt, trigger_kind AS "trigger", cron, schedule_text AS scheduleText,
   run_at AS runAt, timezone, target, card_column AS cardColumn, action, agent, model, account_id AS accountId,
   permission_mode AS permissionMode, max_turns AS maxTurns, daily_cap AS dailyCap, enabled, next_run_at AS nextRunAt,
-  last_run_at AS lastRunAt, created_at AS createdAt, updated_at AS updatedAt`;
+  last_run_at AS lastRunAt, created_at AS createdAt, updated_at AS updatedAt, loop_thread_id AS loopThreadId,
+  loop_mode AS loopMode, loop_expires_at AS loopExpiresAt, loop_reason AS loopReason, loop_ended_reason AS loopEndedReason`;
 
 const RUN_COLUMNS = `id, task_id AS taskId, scheduled_for AS scheduledFor, "trigger", status, waiting_for AS waitingFor,
   thread_id AS threadId, card_id AS cardId, tokens, error, retries, created_at AS createdAt, started_at AS startedAt,
-  ended_at AS endedAt`;
+  ended_at AS endedAt, no_change AS noChange`;
 
 type StoredTask = Omit<TaskRow, "enabled"> & { readonly enabled: number };
 const toTask = (r: StoredTask): TaskRow => ({ ...r, enabled: r.enabled === 1 });
@@ -83,7 +93,10 @@ export const getTask = (id: string) =>
     return row === undefined ? null : toTask(row);
   }).pipe(Effect.orDie);
 
-export type TaskWrite = Omit<TaskRow, "id" | "createdAt" | "updatedAt" | "lastRunAt"> & { readonly id?: string | undefined };
+type LoopFields = "loopThreadId" | "loopMode" | "loopExpiresAt" | "loopReason" | "loopEndedReason";
+/** The loop fields are written on insert only (absent: not a loop); an update keeps them. */
+export type TaskWrite = Omit<TaskRow, "id" | "createdAt" | "updatedAt" | "lastRunAt" | LoopFields> &
+  Partial<Pick<TaskRow, "loopThreadId" | "loopMode" | "loopExpiresAt">> & { readonly id?: string | undefined };
 
 /** Inserts or updates (by id) a task; returns its id. */
 export const saveTask = (t: TaskWrite, nowMs: number) =>
@@ -93,10 +106,11 @@ export const saveTask = (t: TaskWrite, nowMs: number) =>
     const enabled = t.enabled ? 1 : 0;
     if (t.id === undefined) {
       yield* sql`INSERT INTO scheduled_tasks (id, project_id, title, prompt, trigger_kind, cron, schedule_text, run_at, timezone,
-          target, card_column, action, agent, model, account_id, permission_mode, max_turns, daily_cap, enabled, next_run_at, created_at, updated_at)
+          target, card_column, action, agent, model, account_id, permission_mode, max_turns, daily_cap, enabled, next_run_at, created_at, updated_at,
+          loop_thread_id, loop_mode, loop_expires_at)
         VALUES (${id}, ${t.projectId}, ${t.title}, ${t.prompt}, ${t.trigger}, ${t.cron}, ${t.scheduleText}, ${t.runAt}, ${t.timezone},
           ${t.target}, ${t.cardColumn}, ${t.action}, ${t.agent}, ${t.model}, ${t.accountId}, ${t.permissionMode}, ${t.maxTurns}, ${t.dailyCap},
-          ${enabled}, ${t.nextRunAt}, ${nowMs}, ${nowMs})`;
+          ${enabled}, ${t.nextRunAt}, ${nowMs}, ${nowMs}, ${t.loopThreadId ?? null}, ${t.loopMode ?? null}, ${t.loopExpiresAt ?? null})`;
     } else {
       yield* sql`UPDATE scheduled_tasks SET title = ${t.title}, prompt = ${t.prompt}, trigger_kind = ${t.trigger}, cron = ${t.cron},
           schedule_text = ${t.scheduleText}, run_at = ${t.runAt}, timezone = ${t.timezone}, target = ${t.target},
@@ -263,6 +277,55 @@ export const claimManual = (task: Pick<TaskRow, "id" | "target" | "action">, now
     );
   }).pipe(Effect.orDie);
 
+// ── AFT-586: loops ────────────────────────────────────────────────────────────────────────
+
+/** The chat's loops (ended ones included), oldest first. */
+export const loopsOfThread = (threadId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql.unsafe<StoredTask>(
+      `SELECT ${TASK_COLUMNS} FROM scheduled_tasks WHERE loop_thread_id = ? ORDER BY created_at, id`,
+      [threadId],
+    );
+    return rows.map(toTask);
+  }).pipe(Effect.orDie);
+
+/** Loops still on whose end time passed. */
+export const expiredLoops = (nowMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql.unsafe<StoredTask>(
+      `SELECT ${TASK_COLUMNS} FROM scheduled_tasks WHERE loop_thread_id IS NOT NULL AND loop_ended_reason IS NULL
+         AND loop_expires_at IS NOT NULL AND loop_expires_at <= ?`,
+      [nowMs],
+    );
+    return rows.map(toTask);
+  }).pipe(Effect.orDie);
+
+/** A self-paced loop's next run (null: none yet) and the agent's reason. */
+export const setLoopNext = (taskId: string, nextRunAt: number | null, reason: string | null, nowMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE scheduled_tasks SET next_run_at = ${nextRunAt}, loop_reason = ${reason}, updated_at = ${nowMs} WHERE id = ${taskId}`;
+  }).pipe(Effect.orDie);
+
+/** The loop ends (stopped by its agent, expired, its chat gone): off for good, with why. */
+export const endLoop = (taskId: string, reason: string, nowMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL, loop_ended_reason = ${reason}, updated_at = ${nowMs}
+      WHERE id = ${taskId}`;
+  }).pipe(Effect.orDie);
+
+/** Runs of the task that started (done, failed or going). */
+export const startedRuns = (taskId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM scheduled_task_runs
+      WHERE task_id = ${taskId} AND status IN ('claimed','waiting','running','done','failed')`;
+    return rows[0]?.n ?? 0;
+  }).pipe(Effect.orDie);
+
 export interface RunPatch {
   readonly status?: ScheduledRunStatus;
   readonly waitingFor?: ScheduledWaitingFor | null;
@@ -273,6 +336,7 @@ export interface RunPatch {
   readonly retries?: number;
   readonly startedAt?: number;
   readonly endedAt?: number;
+  readonly noChange?: boolean;
 }
 
 /** Writes the given fields of the run (others unchanged). */
@@ -294,6 +358,7 @@ export const patchRun = (id: string, p: RunPatch) =>
     if (p.retries !== undefined) set("retries", p.retries);
     if (p.startedAt !== undefined) set("started_at", p.startedAt);
     if (p.endedAt !== undefined) set("ended_at", p.endedAt);
+    if (p.noChange !== undefined) set("no_change", p.noChange ? 1 : 0);
     if (sets.length === 0) return;
     yield* sql.unsafe(`UPDATE scheduled_task_runs SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
   }).pipe(Effect.orDie);

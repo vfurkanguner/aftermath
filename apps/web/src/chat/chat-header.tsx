@@ -9,6 +9,7 @@ import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { prefetchReviewPane } from "@/review/load";
 import { SandboxChip, SandboxControl } from "./sandbox-toggle";
+import { ChatLoopChip } from "./loop-chip";
 import { MoveStatus } from "./thread-move";
 import { WorktreeMenu } from "./worktree-menu";
 import { formatCost, formatCostExact, formatTokens, formatTokensExact } from "@/usage/format";
@@ -347,6 +348,7 @@ export const ChatHeader = memo(function ChatHeader({
         </span>
       ) : null}
       {threadId !== null ? <SandboxChip threadId={threadId} /> : null}
+      {threadId !== null ? <ChatLoopChip projectId={projectId} threadId={threadId} /> : null}
       {/* The permission mode lives in the composer only (audit 2026-11-30, item 7). */}
       <span aria-hidden className="ml-auto" />
       {showUsage ? <ThreadUsage usage={usage} /> : null}

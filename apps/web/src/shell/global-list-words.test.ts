@@ -41,6 +41,27 @@ describe("Scheduled panel rows", () => {
     const now = 1_000_000;
     expect(whenLine(task({ nextRunAt: now + 5 * 60_000 }), now)).toBe("Every day at 09:00 · next in 5 min");
     expect(whenLine(task({ enabled: false }), now)).toBe("Every day at 09:00 · off");
+    expect(
+      whenLine(
+        task({
+          words: "Manual",
+          nextRunAt: now + 10 * 60_000,
+          loop: { threadId: "t1", mode: "self-paced", expiresAt: now + 86_400_000, runs: 3, reason: null, endedReason: null },
+        }),
+        now,
+      ),
+    ).toBe("Self-paced · 3 runs · next in 10 min");
+    expect(
+      whenLine(
+        task({
+          words: "Every 10 minutes",
+          enabled: false,
+          nextRunAt: null,
+          loop: { threadId: "t1", mode: "interval", expiresAt: now + 86_400_000, runs: 1, reason: null, endedReason: "done" },
+        }),
+        now,
+      ),
+    ).toBe("Every 10 minutes · 1 run · ended (done)");
   });
 });
 

@@ -1,6 +1,18 @@
 import {
   type AgentId,
+  clampLoopDelay,
   describeCron,
+  LOOP_AUTONOMOUS_PROMPT,
+  LOOP_EXPIRY_MS,
+  LOOP_NEXT_TOOL,
+  LOOP_NO_CHANGE_MARK,
+  LOOP_NOTICE_PREFIX,
+  LOOP_SELF_DEFAULT_S,
+  LOOP_SERVER_NAME,
+  LOOP_STOP_TOOL,
+  parseLoopCommand,
+  type TurnToolResult,
+  type TurnToolServer,
   MAIN_BATCH_HOURS_DEFAULT,
   MAIN_E2E_TASK_PROMPT,
   isTimeZone,
@@ -26,6 +38,7 @@ import type { BoardReport } from "@aftermath/contracts";
 import { SqlClient } from "effect/sql";
 import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
+import * as Threads from "../db/threads.js";
 import type { FailureClass } from "../kanban/failure-class.js";
 import { localTimeZone, migrateGoalFollowUpsAtBoot, seedFollowUpsTasksAtBoot } from "../kanban/follow-ups.js";
 import { readTestSettings } from "../kanban/e2e-config.js";
@@ -144,6 +157,17 @@ export interface SchedulerDeps {
   /** The account a task runs on (`undefined`: the agent's default); fails when it cannot. */
   readonly resolveAccount: (agent: AgentId, accountId: string | undefined) => Effect.Effect<string, unknown>;
   readonly log: (line: string) => Effect.Effect<void>;
+  /**
+   * AFT-586: a chat's `/loop`. `send`: the loop's prompt as the owner's message in its own chat
+   * (fails `ThreadBusy` while a turn runs there); `busy`: a turn runs there now; `chatLine`: a
+   * notice line in the chat; `notify`: one notice to the owner. Absent: loops cannot be made.
+   */
+  readonly loop?: {
+    readonly send: (threadId: string, text: string) => Effect.Effect<{ readonly turnId: string }, unknown>;
+    readonly busy: (threadId: string) => boolean;
+    readonly chatLine: (threadId: string, text: string) => Effect.Effect<void>;
+    readonly notify: (threadId: string, text: string) => Effect.Effect<void>;
+  };
 }
 
 export interface SchedulerShape {
@@ -154,6 +178,12 @@ export interface SchedulerShape {
   readonly setEnabled: (taskId: string, enabled: boolean) => Effect.Effect<ScheduledTask, NotFound>;
   readonly runNow: (taskId: string) => Effect.Effect<ScheduledRun, NotFound | ScheduledRunRefused>;
   readonly runs: (taskId: string, limit: number) => Effect.Effect<ReadonlyArray<ScheduledRun>, NotFound>;
+  /** AFT-586: `/loop …` typed in the chat: a loop of it, whose first run starts at once. */
+  readonly createLoop: (threadId: string, text: string, timezone: string) => Effect.Effect<ScheduledTask, NotFound | ScheduleInvalid>;
+  /** AFT-586: the loop tools a turn of the chat gets (only while a loop's run is that turn). */
+  readonly loopTools: (threadId: string) => ReadonlyArray<TurnToolServer>;
+  /** AFT-586: what a loop turn's agent is told about the loop (null: the turn is no loop's). */
+  readonly loopPrompt: (threadId: string) => string | null;
   /** Claims what is due and starts what can start. Never fails. */
   readonly tick: Effect.Effect<void>;
   /** The Mac woke: a tick now (missed slots coalesce into one catch-up). */
@@ -168,6 +198,8 @@ const RESTART_COPY = "Aftermath restarted during the run.";
 const STOPPED_COPY = "The run was stopped before it finished.";
 const OVERLAP_COPY = "The previous run of this task is still going.";
 const RUNS_DEFAULT = 50;
+const LOOP_GONE_COPY = "Its chat was deleted or archived.";
+const LOOP_EXPIRED_COPY = "It expired 30 days after it was started.";
 /** Metrics 2: how often projects without a report task are looked for (besides the boot). */
 export const REPORT_SEED_EVERY_MS = 3_600_000;
 
@@ -184,10 +216,23 @@ const toRun = (r: Store.RunRow): ScheduledRun => ({
   error: r.error,
   startedAt: r.startedAt,
   endedAt: r.endedAt,
+  ...(r.noChange === 1 ? { noChange: true } : {}),
 });
 
+/** "in 20 min", "in 1 h 5 min", "in 45 s". */
+export const loopDelayWords = (ms: number): string => {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `in ${s} s`;
+  const min = Math.round(s / 60);
+  if (min < 60) return `in ${min} min`;
+  const h = Math.floor(min / 60);
+  const rest = min % 60;
+  return rest === 0 ? `in ${h} h` : `in ${h} h ${rest} min`;
+};
+
 /** The schedule in words, for the list. */
-export const taskWords = (t: Pick<Store.TaskRow, "trigger" | "cron" | "runAt" | "timezone">): string => {
+export const taskWords = (t: Pick<Store.TaskRow, "trigger" | "cron" | "runAt" | "timezone"> & { readonly loopMode?: Store.TaskRow["loopMode"] }): string => {
+  if (t.loopMode === "self-paced") return "Self-paced loop";
   if (t.trigger === "manual") return "Only by hand";
   if (t.trigger === "once") return t.runAt === null ? "Once" : `Once on ${dateIn(t.runAt, t.timezone)} at ${timeIn(t.runAt, t.timezone)}`;
   if (t.cron === null) return "Repeats";
@@ -213,7 +258,19 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
     /** One pass at a time (claims, starts and turn ends never interleave). */
     const lock = yield* Semaphore.make(1);
     /** Running chat runs by thread: the run, its turn (null until `send` returned), its account. */
-    const live = new Map<string, { readonly runId: string; turnId: string | null; readonly accountId: string; readonly projectId: string }>();
+    const live = new Map<
+      string,
+      {
+        readonly runId: string;
+        turnId: string | null;
+        readonly accountId: string;
+        readonly projectId: string;
+        /** AFT-586: a loop's run (no board slot): its task, and what the agent said through the loop tools. */
+        readonly loop?: { readonly taskId: string; readonly mode: "interval" | "self-paced"; nextSet: boolean; stopped: boolean };
+      }
+    >();
+    /** AFT-586: chats a loop's run waits in for the running turn to end. */
+    const waitingThreads = new Set<string>();
     /** 2026-12-10: the nightly runs whose suite fiber is going (waiting for a slot or running), and those fibers. */
     const mainLive = new Set<string>();
     const mainFibers = new Set<Fiber.Fiber<unknown, unknown>>();
@@ -254,13 +311,25 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
           dailyCap: t.dailyCap,
           enabled: t.enabled,
           nextRunAt: t.enabled ? t.nextRunAt : null,
-          nextRuns: upcomingSlots(t, deps.now(), 3),
+          nextRuns: t.loopMode === "self-paced" ? (t.enabled && t.nextRunAt !== null ? [t.nextRunAt] : []) : upcomingSlots(t, deps.now(), 3),
           lastRunAt: t.lastRunAt,
           lastRun: summary.last === null ? null : toRun(summary.last),
           activeRun: summary.active === null ? null : toRun(summary.active),
           totalTokens: summary.totalTokens,
           createdAt: t.createdAt,
           updatedAt: t.updatedAt,
+          ...(t.loopThreadId === null
+            ? {}
+            : {
+                loop: {
+                  threadId: t.loopThreadId,
+                  mode: t.loopMode ?? "interval",
+                  expiresAt: t.loopExpiresAt ?? t.createdAt + LOOP_EXPIRY_MS,
+                  runs: yield* Store.startedRuns(t.id).pipe(withDb),
+                  reason: t.loopReason,
+                  endedReason: t.loopEndedReason,
+                },
+              }),
         };
       });
 
@@ -517,7 +586,7 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         yield* deps.report.deliver(made.success);
       });
 
-    const wait = (run: Store.RunRow, projectId: string, waitingFor: "slot" | "rate-limit" | "account-login" | "hold") =>
+    const wait = (run: Store.RunRow, projectId: string, waitingFor: "slot" | "rate-limit" | "account-login" | "hold" | "turn") =>
       run.status === "waiting" && run.waitingFor === waitingFor
         ? Effect.void
         : Store.patchRun(run.id, { status: "waiting", waitingFor }).pipe(withDb, Effect.andThen(changed(projectId)));
@@ -582,6 +651,89 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         yield* changed(task.projectId);
       });
 
+    /** AFT-586: a loop ends for good: a line in its chat (when it still exists) and, if asked, one notice. */
+    const endLoopWith = (task: Store.TaskRow, reason: string, opts: { readonly line: boolean; readonly notify: boolean }) =>
+      Effect.gen(function* () {
+        yield* Store.endLoop(task.id, reason, deps.now()).pipe(withDb);
+        yield* changed(task.projectId);
+        const threadId = task.loopThreadId;
+        if (threadId === null || deps.loop === undefined) return;
+        const text = `${LOOP_NOTICE_PREFIX} stopped: ${reason}`;
+        if (opts.line) yield* deps.loop.chatLine(threadId, text);
+        if (opts.notify) yield* deps.loop.notify(threadId, text);
+      });
+
+    /**
+     * AFT-586: a loop's run: its prompt as a new turn in the loop's own chat. A turn running there
+     * already: the run waits for it (`waiting: turn`; the next cron slot meanwhile is skipped as an
+     * overlap). Its chat deleted or archived: the loop ends. No board slot (it is the owner's chat).
+     */
+    const startLoop = (run: Store.RunRow, task: Store.TaskRow, projectName: string) =>
+      Effect.gen(function* () {
+        const threadId = task.loopThreadId as string;
+        const loop = deps.loop;
+        const thread = yield* Threads.get(threadId).pipe(withDb);
+        if (loop === undefined || thread._tag === "None" || thread.value.archivedAt !== undefined) {
+          yield* finish(run.id, task.projectId, { status: "failed", waitingFor: null, error: LOOP_GONE_COPY });
+          yield* endLoopWith(task, LOOP_GONE_COPY, { line: false, notify: false });
+          return;
+        }
+        if (task.loopEndedReason !== null) {
+          yield* finish(run.id, task.projectId, { status: "failed", waitingFor: null, error: `The loop has ended: ${task.loopEndedReason}` });
+          return;
+        }
+        const accountId = thread.value.accountId;
+        const block = deps.engine.accountBlockOf(accountId);
+        if (block !== null) return yield* wait(run, task.projectId, block.kind === "login" ? "account-login" : "rate-limit");
+        if (live.has(threadId) || loop.busy(threadId)) {
+          waitingThreads.add(threadId);
+          return yield* wait(run, task.projectId, "turn");
+        }
+        const nowMs = deps.now();
+        const text = renderPrompt(task.prompt, { nowMs, timezone: task.timezone, lastRunAt: task.lastRunAt, project: projectName });
+        yield* Store.patchRun(run.id, { status: "running", waitingFor: null, threadId, startedAt: nowMs }).pipe(withDb);
+        yield* Store.setLastRunAt(task.id, nowMs).pipe(withDb);
+        const entry = {
+          runId: run.id,
+          turnId: null as string | null,
+          accountId,
+          projectId: task.projectId,
+          loop: { taskId: task.id, mode: task.loopMode ?? "interval", nextSet: false, stopped: false },
+        };
+        live.set(threadId, entry);
+        const sent = yield* loop.send(threadId, text).pipe(Effect.result);
+        if (sent._tag === "Failure") {
+          live.delete(threadId);
+          if ((sent.failure as { _tag?: unknown })?._tag === "ThreadBusy") {
+            // A turn started between the check and the send (the owner's message, say): wait for it.
+            waitingThreads.add(threadId);
+            yield* Store.patchRun(run.id, { status: "waiting", waitingFor: "turn" }).pipe(withDb);
+            yield* changed(task.projectId);
+            return;
+          }
+          yield* finish(run.id, task.projectId, { status: "failed", error: `The message could not be sent: ${errorText(sent.failure)}` });
+          yield* loopRunFailed(task, threadId, `the message could not be sent (${errorText(sent.failure)})`);
+          return;
+        }
+        if (live.get(threadId) === entry) entry.turnId = sent.success.turnId;
+        yield* changed(task.projectId);
+      });
+
+    /** AFT-586: a loop's run failed: a line in its chat and one notice; a self-paced loop goes on after the default wait. */
+    const loopRunFailed = (task: Store.TaskRow, threadId: string, why: string) =>
+      Effect.gen(function* () {
+        if (task.loopMode === "self-paced") {
+          const fresh = yield* Store.getTask(task.id).pipe(withDb);
+          if (fresh !== null && fresh.enabled && fresh.loopEndedReason === null && fresh.nextRunAt === null) {
+            yield* Store.setLoopNext(task.id, deps.now() + LOOP_SELF_DEFAULT_S * 1000, fresh.loopReason, deps.now()).pipe(withDb);
+          }
+        }
+        if (deps.loop === undefined) return;
+        const text = `${LOOP_NOTICE_PREFIX} run failed: ${why}`;
+        yield* deps.loop.chatLine(threadId, text);
+        yield* deps.loop.notify(threadId, text);
+      });
+
     /** Starts every claimed or waiting run that can start now. */
     const pump = Effect.gen(function* () {
       const pending = yield* Store.pendingRuns().pipe(withDb);
@@ -591,7 +743,9 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
         if (task === null) continue;
         const project = yield* Projects.get(task.projectId).pipe(withDb);
         const name = project._tag === "Some" ? project.value.name : "";
-        yield* (task.action === "follow-ups"
+        yield* (task.loopThreadId !== null
+          ? startLoop(run, task, name)
+          : task.action === "follow-ups"
           ? startFollowUps(run, task)
           : task.action === "board-report"
             ? startBoardReport(run, task)
@@ -687,6 +841,10 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
       .withPermits(1)(
         Effect.gen(function* () {
           yield* seedReports;
+          // AFT-586: loops past their 30 days end before anything is claimed for them.
+          for (const task of yield* Store.expiredLoops(deps.now()).pipe(withDb)) {
+            yield* endLoopWith(task, LOOP_EXPIRED_COPY, { line: true, notify: false });
+          }
           const { projects } = yield* Store.claimDue(deps.now()).pipe(withDb);
           for (const projectId of projects) yield* changed(projectId);
           yield* batchTick.pipe(
@@ -699,12 +857,58 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
       )
       .pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : deps.log(`scheduler tick failed: ${Cause.pretty(cause)}`))));
 
+    /** AFT-586: a loop's turn ended: the run's result, the self-paced loop's next time, its lines. */
+    const onLoopTurnEnded = (
+      a: TurnEnded,
+      run: Store.RunRow,
+      loop: { readonly taskId: string; readonly mode: "interval" | "self-paced"; nextSet: boolean; stopped: boolean },
+      projectId: string,
+    ) =>
+      Effect.gen(function* () {
+        const tokens = yield* Store.threadTokens(a.threadId).pipe(withDb);
+        const task = yield* Store.getTask(loop.taskId).pipe(withDb);
+        if (a.outcome === "completed") {
+          yield* finish(run.id, projectId, { status: "done", tokens, error: null });
+        } else {
+          const error = a.outcome === "interrupted" ? STOPPED_COPY : (a.message ?? "The run failed.");
+          yield* finish(run.id, projectId, { status: "failed", tokens, error });
+          if (task !== null && a.outcome === "failed") yield* loopRunFailed(task, a.threadId, error);
+        }
+        if (task === null || loop.stopped || task.loopEndedReason !== null || !task.enabled) return;
+        if (task.loopMode !== "self-paced") return;
+        const nowMs = deps.now();
+        const fresh = (yield* Store.getTask(task.id).pipe(withDb)) ?? task;
+        let next = fresh.nextRunAt;
+        let reason = fresh.loopReason;
+        if (!loop.nextSet || next === null) {
+          next = nowMs + LOOP_SELF_DEFAULT_S * 1000;
+          reason = "No next time was named: the default wait.";
+          yield* Store.setLoopNext(task.id, next, reason, nowMs).pipe(withDb);
+          yield* changed(projectId);
+        }
+        if (deps.loop !== undefined) {
+          const fresher = yield* Store.getRun(run.id).pipe(withDb);
+          const mark = fresher?.noChange === 1 ? ` · ${LOOP_NO_CHANGE_MARK}` : "";
+          yield* deps.loop.chatLine(a.threadId, `${LOOP_NOTICE_PREFIX}${mark} · next run ${loopDelayWords(next - nowMs)}${reason === null ? "" : `: ${reason}`}`);
+        }
+      });
+
     const onTurnEnded = (a: TurnEnded) =>
       Effect.gen(function* () {
         const entry = live.get(a.threadId);
-        if (entry === undefined || (entry.turnId !== null && entry.turnId !== a.turnId)) return;
+        if (entry === undefined || (entry.turnId !== null && entry.turnId !== a.turnId)) {
+          // AFT-586: the turn a loop's run waited for ended: it may start now.
+          if (entry === undefined && waitingThreads.delete(a.threadId)) yield* pump;
+          return;
+        }
         live.delete(a.threadId);
         const run = yield* Store.getRun(entry.runId).pipe(withDb);
+        if (entry.loop !== undefined) {
+          if (run !== null) yield* onLoopTurnEnded(a, run, entry.loop, entry.projectId);
+          waitingThreads.delete(a.threadId);
+          yield* pump;
+          return;
+        }
         yield* deps.engine.releaseSlot(entry.runId);
         if (run === null) return;
         const tokens = yield* Store.threadTokens(a.threadId).pipe(withDb);
@@ -743,9 +947,144 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
           yield* Store.patchRun(run.id, { status: "claimed" }).pipe(withDb);
         } else {
           yield* Store.patchRun(run.id, { status: "failed", error: RESTART_COPY, endedAt: deps.now() }).pipe(withDb);
+          // AFT-586: a self-paced loop whose turn the restart cut runs again soon (one run, no burst).
+          if (task !== null && task.loopMode === "self-paced" && task.enabled && task.loopEndedReason === null && task.nextRunAt === null) {
+            yield* Store.setLoopNext(task.id, deps.now() + 60_000, RESTART_COPY, deps.now()).pipe(withDb);
+          }
         }
       }
     }).pipe(Effect.catchCause((cause) => deps.log(`scheduler recovery failed: ${Cause.pretty(cause)}`)));
+
+    // ── AFT-586: loops ──────────────────────────────────────────────────────────────────────
+
+    const createLoop = (threadId: string, text: string, timezone: string) =>
+      Effect.gen(function* () {
+        const invalid = (message: string) => Effect.fail(new ScheduleInvalid({ field: "prompt", message }));
+        if (deps.loop === undefined) return yield* invalid("Loops are not available on this server.");
+        const command = parseLoopCommand(text);
+        if (command === null) return yield* invalid("Start it with /loop.");
+        if (command.kind === "invalid") return yield* invalid(command.error);
+        if (!isTimeZone(timezone)) return yield* Effect.fail(new ScheduleInvalid({ field: "timezone", message: `Unknown time zone ${timezone}.` }));
+        const found = yield* Threads.get(threadId).pipe(withDb);
+        if (found._tag === "None") return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
+        const thread = found.value;
+        const prompt = command.kind === "interval" ? command.prompt : (command.prompt ?? LOOP_AUTONOMOUS_PROMPT);
+        if (prompt.length > SCHEDULE_PROMPT_MAX) return yield* invalid(`At most ${SCHEDULE_PROMPT_MAX} characters.`);
+        const nowMs = deps.now();
+        const label = command.kind === "self" && command.prompt === null ? "this chat's task" : prompt.replace(/\s+/g, " ");
+        const title = `Loop: ${label}`.slice(0, SCHEDULE_TITLE_MAX);
+        const interval = command.kind === "interval";
+        const slotFields = { trigger: interval ? ("cron" as const) : ("manual" as const), cron: interval ? command.cron : null, runAt: null, timezone };
+        const id = yield* Store.saveTask(
+          {
+            projectId: thread.projectId,
+            title,
+            prompt,
+            ...slotFields,
+            scheduleText: interval ? command.scheduleText : null,
+            target: "chat",
+            cardColumn: "todo",
+            action: null,
+            agent: thread.agent,
+            model: thread.model,
+            accountId: thread.accountId,
+            permissionMode: thread.permissionMode,
+            maxTurns: null,
+            dailyCap: SCHEDULE_DAILY_CAP_MAX,
+            enabled: true,
+            nextRunAt: interval ? firstSlotAfter(slotFields, nowMs) : null,
+            loopThreadId: threadId,
+            loopMode: interval ? "interval" : "self-paced",
+            loopExpiresAt: nowMs + LOOP_EXPIRY_MS,
+          },
+          nowMs,
+        ).pipe(withDb);
+        const task = yield* requireTask(id);
+        const ends = `${dateIn(nowMs + LOOP_EXPIRY_MS, timezone)}`;
+        yield* deps.loop.chatLine(
+          threadId,
+          `${LOOP_NOTICE_PREFIX} started: ${interval ? taskWords(task).toLowerCase() : "self-paced"} · ${prompt === LOOP_AUTONOMOUS_PROMPT ? "this chat's task" : `“${label.slice(0, 80)}”`} · ends ${ends}`,
+        );
+        // Claude Code's /loop runs the prompt at once, then on its schedule.
+        yield* lock.withPermits(1)(Store.claimManual(task, nowMs, "schedule").pipe(withDb, Effect.andThen(pump)));
+        yield* changed(thread.projectId);
+        return yield* view((yield* requireTask(id)));
+      });
+
+    const loopEntry = (threadId: string) => {
+      const entry = live.get(threadId);
+      return entry?.loop === undefined ? null : { entry, loop: entry.loop };
+    };
+
+    const toolResult = (text: string, isError = false): TurnToolResult => ({ text, isError });
+    const truthy = (v: unknown) => v === true || v === "true" || v === 1 || v === "1";
+
+    const loopTools = (threadId: string): ReadonlyArray<TurnToolServer> => {
+      if (loopEntry(threadId) === null) return [];
+      return [
+        {
+          name: LOOP_SERVER_NAME,
+          tools: [
+            {
+              name: LOOP_NEXT_TOOL,
+              description:
+                "This turn is a run of the chat's /loop, which Aftermath runs (it survives the session). For a self-paced loop: says when the " +
+                "next run should be (delaySeconds, 60–3600; none named: 20 minutes) and why in one short line; noChange true when this run " +
+                "found nothing new (such runs collapse in the chat). For a loop on a fixed interval only noChange counts.",
+              params: [
+                { name: "delaySeconds", description: "Seconds until the next run (60–3600).", required: false, type: "number" },
+                { name: "reason", description: "One short line: why that time.", required: true },
+                { name: "noChange", description: "true when nothing changed since the last run.", required: false, values: ["true", "false"] },
+              ],
+              call: (input) =>
+                Effect.gen(function* () {
+                  const found = loopEntry(threadId);
+                  if (found === null) return toolResult("This turn is not a loop's run.", true);
+                  const reason = typeof input.reason === "string" ? input.reason.replace(/\s+/g, " ").trim().slice(0, 200) : "";
+                  const noChange = truthy(input.noChange);
+                  if (noChange) yield* Store.patchRun(found.entry.runId, { noChange: true }).pipe(withDb);
+                  if (found.loop.mode !== "self-paced") return toolResult(`Noted${noChange ? " (no change)" : ""}. This loop runs on a fixed interval.`);
+                  const delay = clampLoopDelay(input.delaySeconds);
+                  const nowMs = deps.now();
+                  yield* Store.setLoopNext(found.loop.taskId, nowMs + delay * 1000, reason === "" ? null : reason, nowMs).pipe(withDb);
+                  found.loop.nextSet = true;
+                  yield* changed(found.entry.projectId);
+                  return toolResult(`The next run is ${loopDelayWords(delay * 1000)}.`);
+                }).pipe(Effect.catchCause(() => Effect.succeed(toolResult("The next run could not be set.", true)))),
+            },
+            {
+              name: LOOP_STOP_TOOL,
+              description:
+                "Stops this chat's /loop for good (the task is done, or further runs cannot help), with the reason in one line. The owner is told.",
+              params: [{ name: "reason", description: "One short line: why the loop stops.", required: true }],
+              call: (input) =>
+                Effect.gen(function* () {
+                  const found = loopEntry(threadId);
+                  if (found === null) return toolResult("This turn is not a loop's run.", true);
+                  const task = yield* Store.getTask(found.loop.taskId).pipe(withDb);
+                  if (task === null) return toolResult("The loop is gone.", true);
+                  const reason = typeof input.reason === "string" && input.reason.trim() !== "" ? input.reason.replace(/\s+/g, " ").trim().slice(0, 200) : "the agent stopped it";
+                  found.loop.stopped = true;
+                  yield* endLoopWith(task, `by the agent: ${reason}`, { line: true, notify: true });
+                  return toolResult("The loop is stopped; it will not run again.");
+                }).pipe(Effect.catchCause(() => Effect.succeed(toolResult("The loop could not be stopped.", true)))),
+            },
+          ],
+        },
+      ];
+    };
+
+    const loopPrompt = (threadId: string): string | null => {
+      const found = loopEntry(threadId);
+      if (found === null) return null;
+      const tools = `mcp__${LOOP_SERVER_NAME}__${LOOP_NEXT_TOOL}`;
+      return found.loop.mode === "self-paced"
+        ? `This turn is a run of this chat's self-paced /loop, run by Aftermath. Before you end it, call ${tools} with when the next run ` +
+            `should be (60–3600 s) and a one-line reason (noChange true when nothing changed), or mcp__${LOOP_SERVER_NAME}__${LOOP_STOP_TOOL} ` +
+            "when the work is done or more runs cannot help. Naming no time: the next run is in 20 minutes."
+        : `This turn is a run of this chat's /loop on a fixed interval, run by Aftermath. When this run found nothing new, call ${tools} ` +
+            `with noChange true (and a reason); call mcp__${LOOP_SERVER_NAME}__${LOOP_STOP_TOOL} when the work is done.`;
+    };
 
     // ── The owner's operations ──────────────────────────────────────────────────────────────
 
@@ -834,8 +1173,10 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
       Effect.gen(function* () {
         const task = yield* requireTask(taskId);
         const nowMs = deps.now();
+        // AFT-586: an ended loop stays off; a resumed self-paced one runs at once.
+        if (task.loopEndedReason !== null && enabled) return yield* view(task);
         // Turned on: from now (slots missed while off are not caught up).
-        const next = enabled ? firstSlotAfter(task, task.trigger === "once" ? 0 : nowMs) : null;
+        const next = !enabled ? null : task.loopMode === "self-paced" ? nowMs : firstSlotAfter(task, task.trigger === "once" ? 0 : nowMs);
         const spentOnce = task.trigger === "once" && (next === null || next < nowMs - 60_000);
         yield* Store.setEnabled(taskId, enabled && !spentOnce, spentOnce ? null : next, nowMs).pipe(withDb);
         yield* changed(task.projectId);
@@ -922,6 +1263,9 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
       setEnabled,
       runNow,
       runs: (taskId, limit) => runs(taskId, limit),
+      createLoop,
+      loopTools,
+      loopPrompt,
       tick,
       onPower: (event) => (event === "resume" ? tick : Effect.void),
       start,

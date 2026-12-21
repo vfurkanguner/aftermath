@@ -78,6 +78,7 @@ import { handleRpcOnce } from "./push/rpc-once.js";
 import { ThreadWatchers, threadWatchersLayer } from "./push/watchers.js";
 import { localCallerMiddleware } from "./remote/caller.js";
 import { approvalGateLayer } from "./chat/approval-gate.js";
+import { localTimeZone } from "./kanban/follow-ups.js";
 import { ChatService, type ThreadActivity, chatServiceLayer } from "./chat/chat-service.js";
 import { ThreadHub, threadHubLayer } from "./chat/hub.js";
 import { recoverInterruptedTurns } from "./chat/recover.js";
@@ -1385,8 +1386,43 @@ export const startServer = (
         },
         resolveAccount: (agent, accountId) => resolveAccountFor(accountService, agent, accountId),
         log: (line) => Effect.logInfo(line),
+        // AFT-586: a chat's `/loop`: the owner's prompt sent again in that same chat.
+        loop: {
+          send: (threadId, text) => chatService.sendMessage(threadId, text, []),
+          busy: (threadId) => chatService.turnActivity(threadId) !== null,
+          chatLine: chatService.postNotice,
+          notify: (threadId, text) =>
+            Effect.gen(function* () {
+              const thread = yield* Threads.get(threadId).pipe(Effect.provideContext(db));
+              if (Option.isNone(thread)) return;
+              yield* Context.get(notify, Notifier).boardNotice({
+                kind: "loop",
+                projectId: thread.value.projectId,
+                cardId: null,
+                threadId,
+                title: thread.value.title,
+                reason: text,
+              });
+            }).pipe(Effect.catchCause(() => Effect.void)),
+        },
       });
     })();
+    // AFT-586: a loop's run gets the loop tools (`board_loop_next`, `board_loop_stop`) and is told about them.
+    chatService.addTurnTools(({ threadId }) => scheduler.loopTools(threadId));
+    chatService.addTurnPrompt(({ threadId }) =>
+      Effect.sync(() => {
+        const text = scheduler.loopPrompt(threadId);
+        return text === null ? {} : { systemPromptAppend: text };
+      }),
+    );
+    // AFT-586: `/loop` fill-in for agents without their own `/loop` (Codex, Antigravity, Muse).
+    // Claude chats keep Claude Code's own `/loop` (`AGENT_BUILTINS.claude` includes `loop`).
+    chatService.registerFillIn("loop", (req) =>
+      scheduler.createLoop(req.threadId, req.text, localTimeZone()).pipe(
+        Effect.asVoid,
+        Effect.catchTag("ScheduleInvalid", (err) => chatService.postNotice(req.threadId, err.message)),
+      ),
+    );
     const handlers = Layer.mergeAll(
       makeAppHandlers({
         version: opts.version,

@@ -195,6 +195,14 @@ function TaskRow({ task, now, onEdit }: { readonly task: ScheduledTask; readonly
           </span>
         )}
       </span>
+      {task.loop !== undefined ? (
+        <span
+          data-testid="scheduled-loop-badge"
+          className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-ui-xs text-text-muted"
+        >
+          Loop
+        </span>
+      ) : null}
       {run === null ? null : <RunPill run={run} />}
       <Button
         data-testid="scheduled-run-now"

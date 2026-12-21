@@ -681,6 +681,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   DeleteScheduledTask: OWNER_REMOTE,
   SetScheduledTaskEnabled: OWNER_REMOTE,
   RunScheduledTaskNow: OWNER_REMOTE,
+  CreateLoop: OWNER_REMOTE,
   ListScheduledTaskRuns: OWNER_REMOTE,
   // Thread move: started and watched on this machine only; the other machine talks to the move
   // routes on the LAN app (owner devices), never to these.

@@ -82,7 +82,8 @@ export const SCHEDULED_RUN_STATUSES = [
 export type ScheduledRunStatus = (typeof SCHEDULED_RUN_STATUSES)[number];
 
 /** Why a `waiting` run has not started. */
-export const SCHEDULED_WAITING_FOR = ["slot", "rate-limit", "account-login", "hold"] as const;
+/** AFT-586: `turn`: a loop's run waits for the turn running in its chat. */
+export const SCHEDULED_WAITING_FOR = ["slot", "rate-limit", "account-login", "hold", "turn"] as const;
 export type ScheduledWaitingFor = (typeof SCHEDULED_WAITING_FOR)[number];
 
 /** A run still going (it holds the task: the next slot is skipped). */
@@ -147,8 +148,30 @@ export const ScheduledRun = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(NonNegativeInt),
   endedAt: Schema.NullOr(NonNegativeInt),
+  /** AFT-586: a loop's run the agent marked "no change" (`board_loop_next`). Absent: false. */
+  noChange: Schema.optionalKey(Schema.Boolean),
 });
 export type ScheduledRun = typeof ScheduledRun.Type;
+
+/**
+ * AFT-586: a `/loop` of a chat: the task's runs send its prompt as a new turn in that same chat
+ * (`threadId`), on its cron (`interval`) or when the agent last asked (`self-paced`).
+ */
+export const LOOP_MODES = ["interval", "self-paced"] as const;
+export type LoopMode = (typeof LOOP_MODES)[number];
+export const ScheduledLoop = Schema.Struct({
+  threadId: Schema.String,
+  mode: Schema.Literals(LOOP_MODES),
+  /** Epoch ms: the loop ends itself then (30 days after it was made). */
+  expiresAt: NonNegativeInt,
+  /** Runs that started (done, failed or going). */
+  runs: NonNegativeInt,
+  /** Why the agent picked the next run's time (self-paced), or why the loop stopped. */
+  reason: Schema.NullOr(Schema.String),
+  /** Set when the loop ended (stopped by its agent, expired or its chat gone): it never runs again. */
+  endedReason: Schema.NullOr(Schema.String),
+});
+export type ScheduledLoop = typeof ScheduledLoop.Type;
 
 export const ScheduledTask = Schema.Struct({
   id: Schema.String,
@@ -188,6 +211,8 @@ export const ScheduledTask = Schema.Struct({
   totalTokens: NonNegativeInt,
   createdAt: NonNegativeInt,
   updatedAt: NonNegativeInt,
+  /** AFT-586: a chat's `/loop` (absent: an ordinary task). */
+  loop: Schema.optionalKey(ScheduledLoop),
 });
 export type ScheduledTask = typeof ScheduledTask.Type;
 
@@ -236,6 +261,15 @@ export const ScheduledRpcs = RpcGroup.make(
     payload: { taskId: Schema.String },
     success: ScheduledRun,
     error: Schema.Union([NotFound, ScheduledRunRefused, DbError]),
+  }),
+  /**
+   * AFT-586: `/loop …` typed in a chat's composer: a loop of that chat (read again on the server,
+   * `parseLoopCommand`). Its first run starts at once. `timezone`: the owner's.
+   */
+  Rpc.make("CreateLoop", {
+    payload: { threadId: Schema.String, text: Schema.String, timezone: Schema.String },
+    success: ScheduledTask,
+    error: Schema.Union([NotFound, ScheduleInvalid, DbError]),
   }),
   /** The task's runs, newest first (at most `limit`, default 50). */
   Rpc.make("ListScheduledTaskRuns", {

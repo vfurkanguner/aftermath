@@ -5,6 +5,10 @@ import {
   BOARD_REPORT_TASK_TITLE,
   type BoardReport,
   FOLLOW_UPS_TASK_TITLE,
+  LOOP_AUTONOMOUS_PROMPT,
+  LOOP_NEXT_TOOL,
+  LOOP_STOP_TOOL,
+  type TurnToolServer,
   MAIN_E2E_TASK_TITLE,
   SCHEDULE_CONTINUE_TEXT,
   type ScheduledTaskInput,
@@ -80,6 +84,10 @@ const rig = Effect.gen(function* () {
   };
   /** Metrics 2: the reports handed to the notifications. */
   const delivered: BoardReport[] = [];
+  /** AFT-586: loops: chats with a turn running, the lines posted in chats, the owner's notices. */
+  const busy = new Set<string>();
+  const lines: Array<{ threadId: string; text: string }> = [];
+  const notices: Array<{ threadId: string; text: string }> = [];
   let n = 0;
   const scheduler = yield* makeScheduler({
     db,
@@ -179,6 +187,20 @@ const rig = Effect.gen(function* () {
     },
     resolveAccount: (_agent, accountId) => Effect.succeed(accountId ?? "acc-default"),
     log: () => Effect.void,
+    loop: {
+      send: (threadId, text) =>
+        busy.has(threadId)
+          ? Effect.fail({ _tag: "ThreadBusy" })
+          : Effect.sync(() => {
+              n += 1;
+              const turnId = `turn-${n}`;
+              sent.push({ threadId, text, turnId });
+              return { turnId };
+            }),
+      busy: (threadId) => busy.has(threadId),
+      chatLine: (threadId, text) => Effect.sync(() => void lines.push({ threadId, text })),
+      notify: (threadId, text) => Effect.sync(() => void notices.push({ threadId, text })),
+    },
   });
   const end = (e: Omit<TurnEnded, "type">) => {
     const ended: TurnEnded = { type: "turn-ended", ...e };
@@ -198,7 +220,13 @@ const rig = Effect.gen(function* () {
     ...over,
   });
   const runsOf = (taskId: string) => Store.listRuns(taskId, 100);
-  return { scheduler, clock, sent, threads, cards, slots, blocks, end, input, runsOf, project, main, delivered };
+  /** AFT-586: the owner's own chat a loop runs in (a real row). */
+  const ownerChat = (id = "chat-1") =>
+    Threads.insert({ id, projectId: project.id, title: "My chat", agent: "claude", model: "default", permissionMode: "auto", accountId: "acc-1" }).pipe(
+      Effect.provideContext(db),
+      Effect.as(id),
+    );
+  return { scheduler, clock, sent, threads, cards, slots, blocks, end, input, runsOf, project, main, delivered, busy, lines, notices, ownerChat };
 });
 
 test("saves plain words with the next 3 runs, and refuses words it cannot read", async () => {
@@ -946,6 +974,186 @@ test("the seeded daily board report: made at its slot with no agent turn, stored
       r.clock.now += 2 * HOUR;
       yield* r.scheduler.tick;
       expect((yield* r.scheduler.list(r.project.id)).filter((t) => t.action === "board-report")).toEqual([]);
+    }),
+  );
+});
+
+// ── AFT-586: /loop ────────────────────────────────────────────────────────────────────────────
+
+const callTool = (servers: ReadonlyArray<TurnToolServer>, name: string, input: Record<string, unknown>) => {
+  const tool = servers.flatMap((s) => s.tools).find((t) => t.name === name);
+  if (tool === undefined) throw new Error(`no tool ${name}`);
+  return tool.call(input);
+};
+
+test("loop: a cron loop runs at once, then each slot in the same chat, and across a restart catches up once", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      const chat = yield* r.ownerChat();
+      // The first server's life (its scope closes: the restart below is the only scheduler left).
+      const loop = yield* Effect.scoped(
+        Effect.gen(function* () {
+      yield* r.scheduler.start;
+      const loop = yield* r.scheduler.createLoop(chat, "/loop 10m check the board", TZ);
+      expect(loop.loop).toMatchObject({ threadId: chat, mode: "interval", runs: 1, endedReason: null });
+      expect(loop.loop?.expiresAt).toBe(MONDAY_0859 + 30 * 86_400_000);
+      expect(loop.cron).toBe("*/10 * * * *");
+      // Claude Code's /loop runs at once.
+      expect(r.sent).toEqual([{ threadId: chat, text: "check the board", turnId: expect.any(String) }]);
+      expect(r.threads).toEqual([]);
+      expect(r.lines[0]?.text).toMatch(/^Loop started: every 10 minutes/);
+      yield* r.end({ threadId: chat, turnId: r.sent[0]!.turnId, outcome: "completed" });
+      yield* eventually(() => r.runsOf(loop.id).pipe(Effect.map((runs) => runs[0]?.status === "done")), "first run done");
+      // 09:00: the next slot, in the same chat.
+      r.clock.now += MINUTE;
+      yield* r.scheduler.tick;
+      expect(r.sent.map((x) => x.threadId)).toEqual([chat, chat]);
+      return loop;
+        }),
+      );
+      // The server restarts at 09:25 while that run goes: it is failed; 09:10 is missed, 09:20 runs once.
+      const again = yield* rig;
+      again.clock.now = MONDAY_0859 + 26 * MINUTE;
+      yield* again.scheduler.start;
+      yield* again.scheduler.tick;
+      yield* eventually(() => Effect.succeed(again.sent.length === 1), "the catch-up run");
+      expect(again.sent[0]).toMatchObject({ threadId: chat, text: "check the board" });
+      const runs = yield* r.runsOf(loop.id);
+      expect(runs.map((x) => [x.trigger, x.status])).toEqual([
+        ["catch-up", "running"],
+        ["schedule", "missed"],
+        ["schedule", "failed"],
+        ["schedule", "done"],
+      ]);
+    }),
+  );
+});
+
+test("loop: a firing waits for the chat's running turn (the next slot meanwhile is an overlap), then runs", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      yield* r.scheduler.start;
+      const chat = yield* r.ownerChat();
+      r.busy.add(chat);
+      const loop = yield* r.scheduler.createLoop(chat, "/loop every 5 minutes say hi", TZ);
+      expect(r.sent).toEqual([]);
+      let runs = yield* r.runsOf(loop.id);
+      expect(runs.map((x) => [x.status, x.waitingFor])).toEqual([["waiting", "turn"]]);
+      r.clock.now += MINUTE;
+      yield* r.scheduler.tick;
+      runs = yield* r.runsOf(loop.id);
+      expect(runs.map((x) => x.status)).toEqual(["skipped-overlap", "waiting"]);
+      // The owner's turn ends: the waiting run starts in that chat.
+      r.busy.delete(chat);
+      yield* r.end({ threadId: chat, turnId: "owner-turn", outcome: "completed" });
+      yield* eventually(() => Effect.succeed(r.sent.length === 1), "the waiting run");
+      expect(r.sent[0]).toMatchObject({ threadId: chat, text: "say hi" });
+    }),
+  );
+});
+
+test("loop: self-paced, the agent sets the next run (no change), the default applies without one, and it stops itself", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      yield* r.scheduler.start;
+      const chat = yield* r.ownerChat();
+      const loop = yield* r.scheduler.createLoop(chat, "/loop check the deploy", TZ);
+      expect(loop.loop?.mode).toBe("self-paced");
+      expect(loop.words).toBe("Self-paced loop");
+      expect(r.scheduler.loopPrompt(chat)).toMatch(/board_loop_next/);
+      expect(r.scheduler.loopTools("other-chat")).toEqual([]);
+      // Run 1: the agent asks for 5 minutes, nothing changed.
+      const said = yield* callTool(r.scheduler.loopTools(chat), LOOP_NEXT_TOOL, { delaySeconds: 300, reason: "deploy still running", noChange: "true" });
+      expect(said).toEqual({ text: "The next run is in 5 min.", isError: false });
+      yield* r.end({ threadId: chat, turnId: r.sent[0]!.turnId, outcome: "completed" });
+      yield* eventually(() => r.runsOf(loop.id).pipe(Effect.map((runs) => runs[0]?.status === "done")), "run 1 done");
+      expect((yield* r.runsOf(loop.id))[0]?.noChange).toBe(1);
+      expect(r.lines.at(-1)?.text).toBe("Loop · no change · next run in 5 min: deploy still running");
+      let view = (yield* r.scheduler.list(r.project.id)).find((t) => t.id === loop.id);
+      expect(view?.nextRunAt).toBe(MONDAY_0859 + 5 * MINUTE);
+      expect(view?.loop?.reason).toBe("deploy still running");
+      // Run 2 at +5 min: the agent names no time: the default 20 minutes.
+      r.clock.now += 5 * MINUTE;
+      yield* r.scheduler.tick;
+      expect(r.sent).toHaveLength(2);
+      expect(r.sent[1]).toMatchObject({ threadId: chat, text: "check the deploy" });
+      yield* r.end({ threadId: chat, turnId: r.sent[1]!.turnId, outcome: "completed" });
+      yield* eventually(() => r.runsOf(loop.id).pipe(Effect.map((runs) => runs[0]?.status === "done")), "run 2 done");
+      view = (yield* r.scheduler.list(r.project.id)).find((t) => t.id === loop.id);
+      expect(view?.nextRunAt).toBe(r.clock.now + 20 * MINUTE);
+      // Run 3: the agent stops the loop.
+      r.clock.now += 20 * MINUTE;
+      yield* r.scheduler.tick;
+      expect(r.sent).toHaveLength(3);
+      const stopped = yield* callTool(r.scheduler.loopTools(chat), LOOP_STOP_TOOL, { reason: "deployed" });
+      expect(stopped.isError).toBe(false);
+      yield* r.end({ threadId: chat, turnId: r.sent[2]!.turnId, outcome: "completed" });
+      yield* eventually(() => r.runsOf(loop.id).pipe(Effect.map((runs) => runs[0]?.status === "done")), "run 3 done");
+      view = (yield* r.scheduler.list(r.project.id)).find((t) => t.id === loop.id);
+      expect([view?.enabled, view?.nextRunAt, view?.loop?.endedReason]).toEqual([false, null, "by the agent: deployed"]);
+      expect(r.notices).toEqual([{ threadId: chat, text: "Loop stopped: by the agent: deployed" }]);
+      expect(r.lines.at(-1)?.text).toBe("Loop stopped: by the agent: deployed");
+      // It never runs again, and Resume cannot turn it back on.
+      r.clock.now += 2 * HOUR;
+      yield* r.scheduler.tick;
+      expect(r.sent).toHaveLength(3);
+      expect((yield* r.scheduler.setEnabled(loop.id, true)).enabled).toBe(false);
+    }),
+  );
+});
+
+test("loop: bare /loop keeps at the chat's task; a failed run posts a line and one notice", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      yield* r.scheduler.start;
+      const chat = yield* r.ownerChat();
+      const loop = yield* r.scheduler.createLoop(chat, "/loop", TZ);
+      expect(loop.title).toBe("Loop: this chat's task");
+      expect(r.sent[0]?.text).toBe(LOOP_AUTONOMOUS_PROMPT);
+      yield* r.end({ threadId: chat, turnId: r.sent[0]!.turnId, outcome: "failed", message: "the agent crashed" });
+      yield* eventually(() => r.runsOf(loop.id).pipe(Effect.map((runs) => runs[0]?.status === "failed")), "failed");
+      expect(r.notices).toEqual([{ threadId: chat, text: "Loop run failed: the agent crashed" }]);
+      expect(r.lines.some((l) => l.text === "Loop run failed: the agent crashed")).toBe(true);
+      // A self-paced loop goes on after the default wait.
+      const view = (yield* r.scheduler.list(r.project.id)).find((t) => t.id === loop.id);
+      expect(view?.enabled).toBe(true);
+      expect(view?.nextRunAt).toBe(r.clock.now + 20 * MINUTE);
+      const bad = yield* r.scheduler.createLoop(chat, "/loop 5m", TZ).pipe(Effect.flip);
+      expect(bad).toMatchObject({ _tag: "ScheduleInvalid", field: "prompt" });
+    }),
+  );
+});
+
+test("loop: it ends itself after 30 days; a deleted chat ends it", async () => {
+  await boot(
+    Effect.gen(function* () {
+      const r = yield* rig;
+      yield* r.scheduler.start;
+      const chat = yield* r.ownerChat();
+      const loop = yield* r.scheduler.createLoop(chat, "/loop 1h check", TZ);
+      yield* r.end({ threadId: chat, turnId: r.sent[0]!.turnId, outcome: "completed" });
+      yield* eventually(() => r.runsOf(loop.id).pipe(Effect.map((runs) => runs[0]?.status === "done")), "done");
+      r.clock.now += 30 * 86_400_000 + MINUTE;
+      yield* r.scheduler.tick;
+      expect(r.sent).toHaveLength(1);
+      const view = (yield* r.scheduler.list(r.project.id)).find((t) => t.id === loop.id);
+      expect([view?.enabled, view?.loop?.endedReason]).toEqual([false, "It expired 30 days after it was started."]);
+      expect(r.lines.at(-1)?.text).toBe("Loop stopped: It expired 30 days after it was started.");
+      // A second loop whose chat goes away.
+      const other = yield* r.ownerChat("chat-2");
+      r.busy.add(other);
+      const gone = yield* r.scheduler.createLoop(other, "/loop 1m ping", TZ);
+      yield* Threads.remove(other);
+      r.busy.delete(other);
+      r.clock.now += MINUTE;
+      yield* r.scheduler.tick;
+      const after = (yield* r.scheduler.list(r.project.id)).find((t) => t.id === gone.id);
+      expect([after?.enabled, after?.loop?.endedReason]).toEqual([false, "Its chat was deleted or archived."]);
+      expect(r.sent).toHaveLength(1);
     }),
   );
 });

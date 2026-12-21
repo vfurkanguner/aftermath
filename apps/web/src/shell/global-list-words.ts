@@ -30,6 +30,7 @@ const WAITING_COPY: Record<NonNullable<ScheduledRun["waitingFor"]>, string> = {
   "rate-limit": "Waiting: the account is rate limited",
   "account-login": "Waiting: the account needs login",
   hold: "Waiting: Aftermath is updating",
+  turn: "Waiting: a turn is running in this chat",
 };
 
 export const runStatusLabel = (run: ScheduledRun): string => {
@@ -94,10 +95,24 @@ export const runStatusTone = (run: ScheduledRun): StatusTone => {
 };
 
 /** The schedule in plain words, then when it runs next ("Every day at 09:00 · next in 3 h"). */
-export const whenLine = (task: ScheduledTask, now: number): string =>
-  [task.words, task.nextRunAt !== null ? `next ${inLabel(task.nextRunAt, now)}` : task.enabled ? null : "off"]
+export const whenLine = (task: ScheduledTask, now: number): string => {
+  if (task.loop !== undefined) {
+    const pace = task.loop.mode === "self-paced" ? "Self-paced" : task.words;
+    const runs = `${task.loop.runs} ${task.loop.runs === 1 ? "run" : "runs"}`;
+    const state =
+      task.loop.endedReason !== null
+        ? `ended (${task.loop.endedReason})`
+        : task.nextRunAt !== null
+          ? `next ${inLabel(task.nextRunAt, now)}`
+          : task.enabled
+            ? null
+            : "paused";
+    return [pace, runs, state].filter(Boolean).join(" · ");
+  }
+  return [task.words, task.nextRunAt !== null ? `next ${inLabel(task.nextRunAt, now)}` : task.enabled ? null : "off"]
     .filter(Boolean)
     .join(" · ");
+};
 
 /** The sidebar's Scheduled count: tasks with a next run. */
 export const scheduledCount = (lists: ProjectLists<ScheduledTask>): number => {

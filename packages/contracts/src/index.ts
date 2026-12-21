@@ -48,6 +48,7 @@ export * from "./scm.js";
 export * from "./editor.js";
 export * from "./scm-patch.js";
 export * from "./schedule.js";
+export * from "./loop.js";
 export * from "./scheduled.js";
 export * from "./browser.js";
 export * from "./computer.js";

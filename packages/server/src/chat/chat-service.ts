@@ -739,6 +739,8 @@ export interface ChatServiceShape {
   readonly stopBackgroundJob: (threadId: string, jobId: string) => Effect.Effect<boolean>;
   /** AFT-571: stops every board job of the thread, silently (its card is done). */
   readonly stopThreadJobs: (threadId: string) => Effect.Effect<void>;
+  /** AFT-586: a notice line in the thread's chat (and its card's activity), as a job's result is posted. */
+  readonly postNotice: (threadId: string, text: string) => Effect.Effect<void>;
   /**
    * AFT-587: the thread's "/" menu: its agent's own commands (as its session last announced them,
    * else read from the thread's workdir and account folder, with the agent's known built-ins),
@@ -2844,6 +2846,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         ),
       registerFillIn: (name, run) => fillIns.register(name, run),
       creatorNotice,
+      postNotice: jobChatLine,
       setJobCutNotice: (notice) => {
         jobCutNotice = notice;
       },
