@@ -57,6 +57,21 @@ export const holdMainRedWhenAutoPullOff = (cardId: string, autoPull: boolean) =>
           WHERE id = ${cardId} AND attention IS NULL AND column_id IN ('backlog', 'todo')`;
       });
 
+/**
+ * Auto-pull came back on: release the red cards `holdMainRedWhenAutoPullOff` parked (only that hold,
+ * by its reason), so the dispatcher pulls them. Returns how many were released.
+ */
+export const releaseMainRedAutoPullHold = (projectId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ id: string }>`UPDATE cards SET attention = NULL, last_error = NULL,
+      updated_at = ${new Date().toISOString()}
+      WHERE project_id = ${projectId} AND attention = 'tests-failed' AND last_error = ${MAIN_RED_AUTO_PULL_OFF}
+        AND column_id IN ('backlog', 'todo')
+      RETURNING id`;
+    return rows.length;
+  });
+
 export const MAIN_RED_PREFIX = "main is red: ";
 const MESSAGE_MAX = 300;
 const MERGES_MAX = 30;

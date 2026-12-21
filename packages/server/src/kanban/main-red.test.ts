@@ -20,6 +20,7 @@ import {
   type MainRedInput,
   mainRedWrite,
   openMainRedTitle,
+  releaseMainRedAutoPullHold,
 } from "./main-red.js";
 import { pickNext } from "./dispatcher.js";
 import { BOARD_WHY, heldByNightly, mainRedHoldReason } from "./merge-queue.js";
@@ -337,4 +338,23 @@ test("a red card waits in Needs you when the board's auto-pull is off, and only 
   expect(got.on.attention).toBeNull();
   expect(got.off).toMatchObject({ attention: "tests-failed", lastError: MAIN_RED_AUTO_PULL_OFF });
   expect(got.kept).toMatchObject({ attention: "failed", lastError: "start failed" });
+});
+
+// Review 2026-12-21: turning auto-pull back on releases that hold (and only that one).
+test("turning auto-pull on releases the auto-pull-off hold, not other attentions", async () => {
+  const got = await boot((projectId) =>
+    Effect.gen(function* () {
+      const held = (yield* mainRedWrite(night(projectId, "run-1", "e2e/a.spec.ts")))!.id;
+      yield* holdMainRedWhenAutoPullOff(held, false);
+      const released = yield* releaseMainRedAutoPullHold(projectId);
+      const afterRelease = Option.getOrThrow(yield* Cards.get(held));
+      yield* Cards.setAttention(held, "tests-failed", "real failure");
+      const releasedAgain = yield* releaseMainRedAutoPullHold(projectId);
+      return { released, afterRelease, releasedAgain, kept: Option.getOrThrow(yield* Cards.get(held)) };
+    }),
+  );
+  expect(got.released).toBe(1);
+  expect(got.afterRelease).toMatchObject({ attention: null, lastError: null });
+  expect(got.releasedAgain).toBe(0);
+  expect(got.kept).toMatchObject({ attention: "tests-failed", lastError: "real failure" });
 });

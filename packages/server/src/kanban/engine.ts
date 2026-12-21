@@ -534,7 +534,7 @@ import { autoQuarantineJson, flakyFixTests, mainQuarantineWrite, withoutFixedBy 
 import * as TestQuarantine from "../db/test-quarantine.js";
 import { approveFindingsWrite, archiveClearedLine, followUpsBatchWrite, isFollowUpCard, syncGoalFollowUp } from "./follow-ups.js";
 import { startNotice } from "./main-health.js";
-import { holdMainRedWhenAutoPullOff, type MainRedInput, mainRedFromCardsWrite, mainRedWrite, openMainRedCardIds, SAME_FAILURE_WINDOW_HOURS } from "./main-red.js";
+import { holdMainRedWhenAutoPullOff, releaseMainRedAutoPullHold, type MainRedInput, mainRedFromCardsWrite, mainRedWrite, openMainRedCardIds, SAME_FAILURE_WINDOW_HOURS } from "./main-red.js";
 import {
   cardRiskOf,
   cardRiskOfRow,
@@ -6251,6 +6251,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           Effect.orDie,
         );
         autoPullCache.set(projectId, on);
+        // Review 2026-12-21: the red cards parked in Needs you only because auto-pull was off go back
+        // to the dispatcher.
+        if (on) yield* withProject(projectId, releaseMainRedAutoPullHold(projectId).pipe(Effect.orDie, withDb));
         yield* changed(projectId);
         // Off too (AFT-564): the pass works out which Todo cards are ready while auto-pull is off.
         yield* requestDispatch();
