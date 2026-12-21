@@ -55,6 +55,7 @@ import type { CardRow } from "../db/cards.js";
 import { boardMetrics } from "../db/card-metrics.js";
 import { metricsToolResult, parseSince } from "./metrics.js";
 import * as Threads from "../db/threads.js";
+import * as Projects from "../db/projects.js";
 import { BoardService } from "./board-service.js";
 import { CANCELLED_MESSAGE, KanbanEngine } from "./engine.js";
 import { PRECHECK_SCREENSHOTS_KEPT_MAX } from "./test-run.js";
@@ -164,6 +165,15 @@ const COLUMN_VALUES: ReadonlyArray<string> = BOARD_COLUMNS;
 /** 2026-12-07: `board_stop_card` / `board_resume_card` from anywhere but the owner's own chat. */
 export const OWNER_CHAT_ONLY =
   "Only the owner's own chat can stop, cancel or resume a card's run. Ask the owner (the card's Stop or Resume now on the board).";
+/** AFT-607: `board_create_card` with `project` (another board) from anywhere but the owner's own chat. */
+export const OTHER_PROJECT_OWNER_ONLY =
+  "Only the owner's own chat can open a card on another project's board. Nothing was changed.";
+/** AFT-607: a card for another board lands in its Backlog, bare (no goal, dependencies, ticket or run). */
+export const OTHER_PROJECT_BACKLOG_ONLY =
+  "A card for another project's board is made in its backlog only, with no kind, parentId, dependsOn or ticket source (the owner places it there). Nothing was changed.";
+/** AFT-607: `project` names no board the owner has, or more than one. */
+export const otherProjectNotFound = (asked: string, names: ReadonlyArray<string>): string =>
+  `No single project is named “${asked}”. The owner's projects: ${names.length === 0 ? "none" : names.join(", ")}. Nothing was changed.`;
 /** Metrics 1: `board_metrics` from anywhere but the owner's own chat (it carries costs). */
 export const METRICS_OWNER_ONLY = "Only the owner's own chat reads the board's metrics.";
 const SINCE_INVALID = "since must be a number of days (like 30d) or a date (like 2026-12-01).";
@@ -748,6 +758,89 @@ export const agentToolsLayer = Layer.effectDiscard(
         });
       });
 
+    /**
+     * AFT-607: `board_create_card` with `project` naming another of the owner's boards (its name,
+     * card key or id; archived boards excluded). Only the owner's own chat, and only a bare card in
+     * that board's Backlog: nothing runs there from here, and nothing ties it to this board's cards.
+     * Null when `project` names this turn's own board (the ordinary create goes on).
+     */
+    const createOnOtherProject = (turn: TurnState, caller: Caller, input: Readonly<Record<string, unknown>>, asked: string) =>
+      Effect.gen(function* () {
+        const name = "board_create_card";
+        const wanted = asked.trim().toLowerCase();
+        const projects = (yield* Projects.list().pipe(withDb)).filter((p) => p.archivedAt === undefined);
+        const matches = projects.filter(
+          (p) => p.id === asked.trim() || p.name.trim().toLowerCase() === wanted || p.cardKey?.toLowerCase() === wanted,
+        );
+        if (matches.length === 1 && matches[0]!.id === caller.thread.projectId) return null;
+        // Checked before the name is resolved: a chat that may not reach other boards learns nothing of them.
+        if (!(yield* isOwnerChat(turn, caller))) return refused(OTHER_PROJECT_OWNER_ONLY);
+        const target = matches.length === 1 ? matches[0]! : undefined;
+        if (target === undefined) return refused(otherProjectNotFound(asked, projects.map((p) => p.name)));
+        const given = (v: unknown) => v !== undefined && v !== null && v !== "" && !(Array.isArray(v) && v.length === 0);
+        if (
+          given(input.kind) ||
+          given(input.parentId) ||
+          given(input.dependsOn) ||
+          given(input.source) ||
+          given(input.sourceKey) ||
+          given(input.sourceUrl)
+        ) {
+          return refused(OTHER_PROJECT_BACKLOG_ONLY);
+        }
+        if (input.column !== undefined && columnArg(input) !== "backlog") return refused(OTHER_PROJECT_BACKLOG_ONLY);
+        const title = stringArg(input, "title");
+        if (title === undefined) return refused(TITLE_INVALID);
+        const priority = priorityArg(input.priority);
+        if (typeof priority === "object") return refused(priority.refused);
+        const priorityRefused = agentPriorityRefusal(priority);
+        if (priorityRefused !== null) return refused(priorityRefused);
+        const cardType = typeArg(input.type);
+        if (typeof cardType === "object") return refused(cardType.refused);
+        const made = yield* board
+          .create({
+            projectId: target.id,
+            column: "backlog",
+            title,
+            description: stringArg(input, "body") ?? "",
+            agent: caller.thread.agent,
+            model: caller.thread.model,
+            permissionMode: caller.thread.permissionMode === "plan" ? "ask" : caller.thread.permissionMode,
+            accountId: caller.thread.accountId,
+            createdBy: { runId: null, threadId: turn.threadId, agent: caller.thread.agent },
+            ...(priority === undefined ? {} : { priority }),
+            ...(cardType === undefined ? {} : { cardType }),
+          })
+          .pipe(
+            Effect.map((card) => ({ card }) as const),
+            Effect.catchTags({
+              DependencyInvalid: (e) => Effect.succeed({ refused: sentence(e.message) } as const),
+              CardInvalid: (e) =>
+                Effect.succeed({
+                  refused: e.reason === "title" ? TITLE_INVALID : e.reason === "too-many-cards" ? TOO_MANY_CARDS : BODY_TOO_LARGE,
+                } as const),
+              NotFound: () => Effect.succeed({ refused: TOOL_FAILED } as const),
+              AccountNotFound: () => Effect.succeed({ refused: TOOL_FAILED } as const),
+              AccountInvalid: () => Effect.succeed({ refused: TOOL_FAILED } as const),
+            }),
+          );
+        if ("refused" in made) return refused(made.refused);
+        const row = Option.getOrNull(yield* afterChange(name, Cards.get(made.card.id).pipe(withDb), Option.none()));
+        yield* addActivity(
+          name,
+          made.card.id,
+          `Created in ${BOARD_COLUMN_LABELS.backlog} by ${caller.label} (chat “${caller.thread.title}”, another project)`,
+        );
+        return ok({
+          project: { id: target.id, name: target.name, ...(target.cardKey === undefined ? {} : { cardKey: target.cardKey }) },
+          card:
+            row === null
+              ? { id: made.card.id, ...(made.card.key === undefined ? {} : { key: made.card.key }), title: made.card.title, column: "backlog" }
+              : cardView(row, turn.threadId),
+          start: null,
+        });
+      });
+
     const createCard = (turn: TurnState, input: Readonly<Record<string, unknown>>, slot: StartSlot = { held: false }) => {
       /** C1: the card staged in Todo, held from the dispatcher until this tool's own move is done. */
       let held: string | null = null;
@@ -755,6 +848,12 @@ export const agentToolsLayer = Layer.effectDiscard(
         const name = "board_create_card";
         const caller = yield* callerOf(turn.threadId);
         if (caller === null) return refused(TOOL_FAILED);
+        // AFT-607: `project` names another board: the owner's own chat only, into its Backlog.
+        if (input.project !== undefined && input.project !== "") {
+          if (typeof input.project !== "string") return refused(otherProjectNotFound(String(input.project), []));
+          const other = yield* createOnOtherProject(turn, caller, input, input.project);
+          if (other !== null) return other;
+        }
         // Ticket import: a Jira or Linear ticket the agent read with the owner's own connector.
         const ticket = ticketArgs(input);
         if (ticket !== undefined) return yield* importTicketCard(turn, caller, input, ticket);
@@ -1725,6 +1824,12 @@ export const agentToolsLayer = Layer.effectDiscard(
               name: "parentId",
               description:
                 "The goal this card belongs to (two levels only: a goal has no parent, a goal's card is no goal). Only the owner's own chat or the goal's planning run adds cards to a goal; a card's own run never does. Such a card may depend only on cards of the same goal, on cards with no goal, or on another goal as a whole (met once all its cards are done).",
+              required: false,
+            },
+            {
+              name: "project",
+              description:
+                "Only the owner's own chat, when the owner asks for a card on another of their projects: that project's name (or card key). The card is made in that board's backlog, with only title, body, priority and type (no kind, parentId, dependsOn, ticket source or other column). Default: this board.",
               required: false,
             },
           ],

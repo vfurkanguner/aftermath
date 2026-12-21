@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "Sneaked onto Rovenue", "column": "backlog", "project": "rovenue" }
+    },
+    { "type": "text", "text": "Tried the other board." }
+  ]
+}

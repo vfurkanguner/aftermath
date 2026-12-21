@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "Rovenue web billing", "body": "Opened from the broworks chat.", "project": "rovenue", "priority": "high" }
+    },
+    { "type": "text", "text": "Opened the card on the Rovenue board." }
+  ]
+}
