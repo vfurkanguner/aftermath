@@ -57,7 +57,15 @@ import {
   recordMainHealth,
   redAt,
 } from "./main-health.js";
-import { profileChecks, unitTestCheck, unitTestPackage, VP_TYPECHECK } from "./project-profile.js";
+import {
+  defaultProbe,
+  environmentSkips,
+  type MergeEnvironment,
+  mainRedCause,
+  type RequirementProbe,
+  readMergeEnvironment,
+} from "./merge-environment.js";
+import { profileChecks, shWord, unitTestCheck, unitTestPackage, VP_TYPECHECK, workspacePackages } from "./project-profile.js";
 import { productChangesSince } from "./test-paths.js";
 import { reportResultNames } from "./test-run.js";
 import { MAIN_INSTALL_STEP, type MainInstall, refreshMainInstall } from "./worktree-modules.js";
@@ -219,8 +227,9 @@ const E2E_SELECTOR = "scripts/board-e2e.mjs";
 /**
  * Owner rule (2026-12-07): merge checks run the affected tests, never a whole suite, wherever an
  * affected form can stand for the command. Only commands whose affected form is known are
- * recognised: this repository's own runners (`vp test` per package, `scripts/board-e2e.mjs`). Any
- * other command (`npm test`, jest, a filtered run) is the owner's and runs as written. Null: not a
+ * recognised: this repository's own runners (`vp test` per package, `scripts/board-e2e.mjs`) and,
+ * AFT-594, a monorepo's whole suite (turbo, nx, every workspace's `test`, a workspace root's `npm
+ * test`). Any other command (jest, a filtered run) is the owner's and runs as written. Null: not a
  * recognised whole-suite command. Whether the affected form applies to a given merge is
  * `resolveChecks`' (review 3: it falls back to the configured command, saying why, never to no
  * check).
@@ -229,14 +238,37 @@ const WHOLE_UNIT_SUITE: ReadonlyArray<RegExp> = [
   /^(?:npx\s+)?vp\s+test(?:\s+(?:--run|run))?(?:\s+--passWithNoTests)?$/,
   /^(?:npx\s+)?vp\s+run\s+(?:--no-cache\s+)?(?:-r\s+)?test$/,
 ];
+/**
+ * AFT-594: a monorepo's whole test suite through its own tools: turbo, nx, or every workspace's
+ * `test` script (`pnpm -r test`, `npm test --workspaces`, …). On broworks the default `pnpm exec
+ * turbo run test` ran ~20 apps that main itself could not pass, and every card was held "main is
+ * red". The affected form runs only the touched packages' tests (each through the same tools).
+ */
+const EXEC_PREFIX = String.raw`(?:(?:pnpm exec|npx|yarn|bun x(?: --no-install)?|npm exec(?: --no)?(?: --)?) )?`;
+const WHOLE_MONOREPO_SUITE: ReadonlyArray<RegExp> = [
+  new RegExp(String.raw`^${EXEC_PREFIX}turbo (?:run )?test$`),
+  new RegExp(String.raw`^${EXEC_PREFIX}nx run-many (?:-t|--target)[ =]test$`),
+  /^pnpm (?:-r|--recursive)(?: --if-present)? (?:run )?test(?: --if-present)?$/,
+  /^npm (?:run test|test) (?:--workspaces|-ws)(?: --if-present)?$/,
+  /^yarn workspaces foreach (?:-A|--all) run test$/,
+  /^bun run --filter '\*' test$/,
+];
+/** The root `test` script, a whole suite only at a workspace root (`profile.workspaces`). */
+const ROOT_TEST_SCRIPT = /^(?:(?:npm|pnpm|yarn) (?:run )?test|bun run test)$/;
 const WHOLE_E2E_SUITE: ReadonlyArray<RegExp> = [
   /^(?:npx\s+)?vp\s+run\s+e2e(?::[\w-]+)?$/,
   /^(?:pnpm|npm)\s+(?:run\s+)?e2e(?::[\w-]+)?$/,
   /^(?:AFTERMATH_E2E_\w+=\S+\s+)*node\s+e2e\/run\.mjs(?:\s+--all)?$/,
 ];
-export const affectedFormOf = (command: string): typeof AFFECTED_UNIT_TESTS | typeof AFFECTED_E2E_TESTS | null => {
+/**
+ * `workspace`: the project is a workspace monorepo with a known profile (not Aftermath's own, on
+ * Vite+), where a plain root `npm test` runs every package's tests.
+ */
+export const affectedFormOf = (command: string, workspace = false): typeof AFFECTED_UNIT_TESTS | typeof AFFECTED_E2E_TESTS | null => {
   const c = command.trim().replace(/\s+/g, " ");
   if (WHOLE_UNIT_SUITE.some((re) => re.test(c))) return AFFECTED_UNIT_TESTS;
+  if (WHOLE_MONOREPO_SUITE.some((re) => re.test(c))) return AFFECTED_UNIT_TESTS;
+  if (workspace && ROOT_TEST_SCRIPT.test(c)) return AFFECTED_UNIT_TESTS;
   if (WHOLE_E2E_SUITE.some((re) => re.test(c))) return AFFECTED_E2E_TESTS;
   return null;
 };
@@ -425,20 +457,29 @@ export const resolveChecks = (
   exists: (path: string) => boolean,
   base: string | null = null,
   unit: UnitTestSource | null = null,
+  envSkips: ReadonlyMap<string, string> = new Map(),
+  /** AFT-594 (review): every workspace package folder, for a whole suite with no filter of its own (null: unknown). */
+  workspaceDirs: ReadonlyArray<string> | null = null,
 ): ReadonlyArray<ResolvedCheck> => {
   const profile = unit?.profile ?? AFTERMATH_PROFILE;
   const packageDir = profile.taskRunner === "vp" ? PACKAGE_DIR : WORKSPACE_DIR;
+  const workspace = unit !== null && profile.workspaces && profile.taskRunner !== "vp";
   const dirs = [...new Set(paths.flatMap((p) => packageDir.exec(p)?.[1] ?? []))]
     .filter((dir) => exists(`${dir}/package.json`))
     .sort();
-  const unitTests = (note: string) =>
-    dirs.map((dir): ResolvedCheck => {
+  const packageTests = (of: ReadonlyArray<string>, note: string) =>
+    of.map((dir): ResolvedCheck => {
       const label = `unit tests: ${dir}${note}`;
+      // AFT-594: a package the merge tree cannot run (declared in aftermath.merge.json): skipped
+      // for the environment, never run, never "main is red".
+      const env = envSkips.get(dir);
+      if (env !== undefined) return { label, dir: "", command: "", skip: `Merge check skipped: ${label} (environment: ${env})` };
       const check = unitTestCheck(profile, dir, unitTestPackage(unit?.readPackage(`${dir}/package.json`) ?? null));
       return check.kind === "run"
         ? { label, dir: check.dir, command: check.command }
         : { label, dir: "", command: "", skip: `Merge check skipped: ${label} (${check.why})` };
     });
+  const unitTests = (note: string) => packageTests(dirs, note);
   const hasSelector = base !== null && exists(E2E_SELECTOR);
   const e2eTests = (note: string): ResolvedCheck => ({
     label: `e2e tests: affected${note}`,
@@ -454,6 +495,49 @@ export const resolveChecks = (
    * send-back note and the harness's repeat-failure check name it.
    */
   const asConfigured = (command: string, _why: string): ResolvedCheck => ({ label: command, dir: "", command });
+  /**
+   * AFT-594 (review): a recognised monorepo whole suite that runs whole (the change touches a path
+   * outside the packages: a lockfile, turbo.json, the root package.json; or no package at all), as
+   * configured, but never the packages the merge tree cannot run (`envSkips`), each with a note:
+   * excluded through the tool's own filter (turbo `--filter=!…`, pnpm `--filter '!./<dir>'`, nx
+   * `--exclude`, yarn `--exclude`), or, for a form with none (`npm test --workspaces`, bun, a root
+   * script), every other workspace package's own tests (`workspace`). Unknown packages: as configured.
+   */
+  const wholeSuite = (configured: string): ReadonlyArray<ResolvedCheck> => {
+    const skipped = [...envSkips]
+      .filter(([dir]) => exists(`${dir}/package.json`))
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([dir, why]) => ({ dir, why, name: unitTestPackage(unit?.readPackage(`${dir}/package.json`) ?? null).name }));
+    if (skipped.length === 0) return [asConfigured(configured, "the whole suite")];
+    const wholeNote = ` (whole suite; configured: ${configured})`;
+    const notes = skipped.map(
+      ({ dir, why }): ResolvedCheck => ({
+        label: `unit tests: ${dir}${wholeNote}`,
+        dir: "",
+        command: "",
+        skip: `Merge check skipped: unit tests: ${dir}${wholeNote} (environment: ${why})`,
+      }),
+    );
+    const c = configured.trim().replace(/\s+/g, " ");
+    const withExclusions = (command: string): ReadonlyArray<ResolvedCheck> => [{ label: configured, dir: "", command }, ...notes];
+    if (/\bturbo (?:run )?test$/.test(c)) {
+      return withExclusions(`${c} ${skipped.map((p) => `--filter=${shWord(`!${p.name ?? `./${p.dir}`}`)}`).join(" ")}`);
+    }
+    if (/^pnpm (?:-r|--recursive)\b/.test(c)) {
+      return withExclusions(`pnpm ${skipped.map((p) => `--filter ${shWord(`!./${p.dir}`)}`).join(" ")} ${c.slice("pnpm ".length)}`);
+    }
+    const named = skipped.every((p) => p.name !== null) ? skipped.map((p) => p.name!) : null;
+    if (named !== null && /\bnx run-many\b/.test(c)) return withExclusions(`${c} --exclude=${shWord(named.join(","))}`);
+    if (named !== null && /^yarn workspaces foreach\b/.test(c)) {
+      return withExclusions(c.replace(/ run test$/, ` ${named.map((n) => `--exclude ${shWord(n)}`).join(" ")} run test`));
+    }
+    if (workspaceDirs !== null) {
+      const skippedDirs = new Set(skipped.map((p) => p.dir));
+      const rest = workspaceDirs.filter((d) => !skippedDirs.has(d) && exists(`${d}/package.json`)).sort();
+      return [...packageTests(rest, wholeNote), ...notes];
+    }
+    return [asConfigured(configured, "no way to leave the skipped packages out")];
+  };
   return checks.flatMap((configured): ReadonlyArray<ResolvedCheck> => {
     // A leftover install entry is the harness's step now (`prepareDependencies`), never a check.
     if (isInstallCheck(configured)) return [];
@@ -466,12 +550,12 @@ export const resolveChecks = (
     if (configured === AFFECTED_E2E_TESTS) {
       return hasSelector ? [e2eTests("")] : [skippedCheck(`e2e tests: affected (no ${E2E_SELECTOR})`, AFFECTED_E2E_TESTS, E2E_SELECTOR)];
     }
-    const form = affectedFormOf(configured);
+    const form = affectedFormOf(configured, workspace);
     const note = ` (affected only; configured: ${configured})`;
     if (form === AFFECTED_UNIT_TESTS) {
       const outside = paths.filter((p) => !NOT_TESTED(p) && !dirs.some((d) => p.startsWith(`${d}/`)));
-      if (outside.length > 0) return [asConfigured(configured, `the change touches ${outside[0]}, outside the packages`)];
-      if (dirs.length === 0) return [asConfigured(configured, "no package of the change to select")];
+      if (outside.length > 0) return wholeSuite(configured);
+      if (dirs.length === 0) return wholeSuite(configured);
       return unitTests(note);
     }
     if (form === AFFECTED_E2E_TESTS) {
@@ -480,6 +564,29 @@ export const resolveChecks = (
     return [{ label: configured, dir: "", command: configured }];
   });
 };
+
+/**
+ * AFT-594: the packages the merge tree (`tree`) cannot run, by folder (why). The tree's files are
+ * the project's Worktree files, copied before this (AFT-596's copier: ignored files only, never
+ * over one there); this copies nothing.
+ */
+const prepareMergeEnvironment = async (
+  probeOf: MergeDeps["requirementProbe"],
+  tree: string,
+  environment: MergeEnvironment,
+): Promise<ReadonlyMap<string, string>> => {
+  if (environment.packages.size === 0) return new Map();
+  const probe = probeOf?.(tree) ?? defaultProbe((rel) => existsSync(join(tree, rel)));
+  return environmentSkips(environment, probe);
+};
+
+/**
+ * AFT-594 (review): the merge tree's workspace package folders, only when a package is skipped for
+ * the environment (a whole suite with no filter of its own then runs every other package); null
+ * otherwise.
+ */
+const workspaceDirsFor = (tree: string, envSkips: ReadonlyMap<string, string>): Effect.Effect<ReadonlyArray<string> | null> =>
+  envSkips.size === 0 ? Effect.succeed(null) : workspacePackages(tree).pipe(Effect.map((pkgs) => pkgs.map((p) => p.path)));
 
 /** §2 step 6: the target moved during the checks this many times → `failed`. */
 export const MAX_TARGET_TRIES = 3;
@@ -548,16 +655,26 @@ export const mainRedHoldLine = (why: string, errors: ReadonlyArray<CheckError> =
 
 /** Per checkout, main commit and check: whether the check failed on main alone (bounded). */
 const mainCheckFails = new Map<string, boolean>();
+/** AFT-594: the output of a check that failed on main alone (environment or code), same keys. */
+const mainCheckTails = new Map<string, string>();
 const MAIN_CHECK_CACHE_MAX = 64;
-const rememberMainCheck = (key: string, fails: boolean) => {
+const rememberMainCheck = (key: string, fails: boolean, tail: string | null = null) => {
   if (mainCheckFails.size >= MAIN_CHECK_CACHE_MAX) {
     const oldest = mainCheckFails.keys().next();
-    if (oldest.done !== true) mainCheckFails.delete(oldest.value);
+    if (oldest.done !== true) {
+      mainCheckFails.delete(oldest.value);
+      mainCheckTails.delete(oldest.value);
+    }
   }
   mainCheckFails.set(key, fails);
+  if (tail === null) mainCheckTails.delete(key);
+  else mainCheckTails.set(key, tail);
 };
 /** TEST seam: forgets every main check result. */
-export const clearMainCheckCache = () => mainCheckFails.clear();
+export const clearMainCheckCache = () => {
+  mainCheckFails.clear();
+  mainCheckTails.clear();
+};
 
 /** A `merge-tree` that failed for another reason than a conflict. */
 export const mergeTreeFailedReason = (message: string): string => `git merge-tree failed: ${message}`;
@@ -616,6 +733,11 @@ export type SendBack =
   | { readonly kind: "check-failed"; readonly note: string; readonly check: string };
 
 export interface MergeDeps {
+  /**
+   * AFT-594 TEST seam: how a declared requirement is probed in the merge tree (`fileExists`
+   * relative to it). Absent: the real file system and a TCP connect.
+   */
+  readonly requirementProbe?: (mergeTree: string) => RequirementProbe;
   /** The engine's project (card) lock. Never taken while holding `withGit`. */
   readonly withProject: <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
   /** The engine's git lock (the one a worktree create and the sync's fast-forward take). */
@@ -1291,7 +1413,19 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         if (files.length > 0) yield* copyWorktreeFiles({ root: git.realRoot, tree: path, files });
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, merged).pipe(Effect.option), () => [] as string[]);
         const profile = deps.profile === undefined ? null : yield* deps.profile(projectId);
-        const all = resolveCheckEntries(commands, paths, (rel) => existsSync(join(path, rel)), targetSha, unitTestSourceAt(profile, path));
+        // AFT-594: the project's declared environment (from main's checkout, never the card's
+        // change): its gitignored files copied in, and the packages the merge tree cannot run.
+        const environment = readMergeEnvironment(git.realRoot);
+        const envSkips = yield* Effect.promise(() => prepareMergeEnvironment(deps.requirementProbe, path, environment));
+        const all = resolveCheckEntries(
+          commands,
+          paths,
+          (rel) => existsSync(join(path, rel)),
+          targetSha,
+          unitTestSourceAt(profile, path),
+          envSkips,
+          yield* workspaceDirsFor(path, envSkips),
+        );
         for (const check of all) {
           if (check.skip === undefined) continue;
           yield* log(`merge ${cardId}: ${check.skip}`);
@@ -1426,6 +1560,9 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
               } else {
                 const installed = yield* installInto(mainPath);
                 if (installed.kind === "failed") return null;
+                // AFT-594: main's tree gets the project's Worktree files too, as the merged tree had
+                // them (AFT-596's copier: ignored files only, never over one there).
+                if (files.length > 0) yield* copyWorktreeFiles({ root: git.realRoot, tree: mainPath, files });
                 const mainPin = yield* Effect.promise(() => (deps.pinnedCheckEnv ?? defaultPinnedCheckEnv)(git.realRoot, mainPath, pinWhere));
                 if (!mainPin.ok) return null;
                 const policy = yield* deps.sandbox(projectId, mainPath);
@@ -1442,7 +1579,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
                 onMain.kind === "failed" &&
                 classifyCheckFailure({ label: check.label, exitCode: onMain.exitCode, tail: onMain.tail, timedOut: onMain.timedOut }).origin ===
                   "card";
-              rememberMainCheck(key, fails);
+              rememberMainCheck(key, fails, fails && onMain.kind === "failed" ? onMain.tail : null);
               // AFT-593: what this found is main's health at its commit, with the errors named.
               if (fails && onMain.kind === "failed") {
                 const before = mainHealthOf(projectId);
@@ -1460,7 +1597,8 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
               }
             }
             if (!fails) return null;
-            return { why: `${check.label} fails on main too`, errors: redAt(projectId, targetSha, check.label)?.errors ?? [] };
+            // AFT-594: the hold says whether main is red because of its code or its environment.
+            return { why: mainRedCause(check.label, mainCheckTails.get(key) ?? null), errors: redAt(projectId, targetSha, check.label)?.errors ?? [] };
           });
         /** Board steward: the card waits while main is red (no round, never sent back). */
         const holdForMain = ({ why, errors }: { readonly why: string; readonly errors: ReadonlyArray<CheckError> }) =>
@@ -1713,6 +1851,7 @@ export interface RevertDeps
     | "changed"
     | "refreshMain"
     | "mainInstallFailed"
+    | "environment"
   > {
   readonly revertCard: (cardId: string) => Effect.Effect<RevertCard | null>;
   /** The full ref the card's merge moved (its newest logged `merge:<cardId>`), or null. */
@@ -1810,8 +1949,14 @@ export const revertMerge = (deps: RevertDeps, cardId: string, reason: string): E
       if (commands.length > 0) {
         const paths = Option.getOrElse(yield* mergedPaths(git, targetSha, revertSha).pipe(Effect.option), () => [] as string[]);
         const profile = deps.profile === undefined ? null : yield* deps.profile(projectId);
+        // AFT-594: the project's Worktree files (AFT-596's copier), then its packages' declared
+        // requirements, as for a merge.
+        const revertEnv = deps.environment === undefined ? null : yield* deps.environment(projectId);
+        const revertFiles = revertEnv === null ? [] : parseWorktreeFiles(revertEnv.files);
+        if (revertFiles.length > 0) yield* copyWorktreeFiles({ root: git.realRoot, tree: path, files: revertFiles });
+        const envSkips = yield* Effect.promise(() => prepareMergeEnvironment(undefined, path, readMergeEnvironment(git.realRoot)));
         const resolved = runnableChecks(
-          resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha, unitTestSourceAt(profile, path)),
+          resolveChecks(commands, paths, (rel) => existsSync(join(path, rel)), targetSha, unitTestSourceAt(profile, path), envSkips, yield* workspaceDirsFor(path, envSkips)),
         );
         const packageManager = deps.packageManager === undefined ? undefined : yield* deps.packageManager(projectId);
         if (resolved.length > 0) {
