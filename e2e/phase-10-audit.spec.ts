@@ -147,11 +147,13 @@ test("ui-audit", async () => {
       }
       await sleep(SETTLE_MS);
       await page.screenshot({ path: join(artifactDir, screenshotRel(screen.name, vp.name)) });
-      if (reached[key]) findings.push(...(await runAudit(page, screen.name, vp.name)));
+      // AFT-578: check manual findings against the reached/captured screen BEFORE `runAudit`'s
+      // `focus-invisible` Tab walk moves focus and dismisses hover popovers (such as turn-rail-preview).
       for (const m of manual.filter((x) => x.screen === screen.name && (x.viewport === undefined || x.viewport === vp.name))) {
         const f = await checkManual(page, m, screen.name, vp.name);
         if (f !== null) findings.push(f);
       }
+      if (reached[key]) findings.push(...(await runAudit(page, screen.name, vp.name)));
       // Round 2 (R1-M3): a cleanup that fails is a finding (leave-failed), never swallowed: a screen
       // left behind would distort every screen after it.
       try {

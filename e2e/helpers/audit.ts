@@ -70,7 +70,70 @@ export type AuditScreen = {
   viewports?: readonly string[];
 };
 
-const threadRow = (page: Page, threadId: string): Locator => page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
+/**
+ * The sidebar's two tabs (2026-12-15) both stay in the DOM, the inactive one `hidden`, and the
+ * chosen tab is remembered: after a Projects screen (`openAccordion`), the first `thread-row` in the
+ * DOM is a hidden Recents row. Chat rows are therefore read from the Recents tab, which lists every
+ * chat, shown first (`showRecentRows`).
+ */
+const RECENT_ROWS = '[data-testid="sidebar-tab-panel-recents"] [data-testid="thread-row"]';
+const recentRows = (page: Page): Locator => page.locator(RECENT_ROWS);
+const threadRow = (page: Page, threadId: string): Locator => page.locator(`${RECENT_ROWS}[data-thread-id="${threadId}"]`).first();
+async function showRecentRows(page: Page): Promise<Locator> {
+  await showSidebarTab(page, "recents", UI_MS);
+  return recentRows(page);
+}
+/** `threadId`'s row under Recents, the tab shown first, visible. */
+async function showThreadRow(page: Page, threadId: string): Promise<Locator> {
+  await showRecentRows(page);
+  const row = threadRow(page, threadId);
+  await expect(row).toBeVisible({ timeout: UI_MS });
+  return row;
+}
+/**
+ * AFT-578: the window's layout (sidebar, side column, dock groups and their tabs, chat panels),
+ * appended to the audit console log. The chat-rail-preview screen writes it when the long thread's
+ * panel is under the rail's width, so a run that skips the hover says what took the room.
+ */
+async function logLayout(page: Page, label: string): Promise<void> {
+  const layout = await page.evaluate(() => {
+    const box = (el: Element): string => {
+      const r = el.getBoundingClientRect();
+      return `${Math.round(r.x)}+${Math.round(r.width)}x${Math.round(r.height)}`;
+    };
+    return {
+      window: window.innerWidth,
+      sidebar: [...document.querySelectorAll('[data-testid="sidebar"]')].map(box),
+      sidePanel: [...document.querySelectorAll('[data-testid="side-panel"]')].map((el) => `${el.getAttribute("data-open")}:${box(el)}`),
+      groups: [...document.querySelectorAll(".dv-groupview")].map((g) => `${box(g)}{${[...g.querySelectorAll(".dv-tab")].map((t) => (t.textContent ?? "").trim().slice(0, 20)).join("|")}}`),
+      chatPanels: [...document.querySelectorAll('[data-testid="chat-panel"]')].map((el) => `${el.getAttribute("data-thread-id")?.slice(0, 8)}[${box(el)}]`),
+    };
+  });
+  mkdirSync(dirname(AUDIT_CONSOLE_LOG), { recursive: true });
+  appendFileSync(AUDIT_CONSOLE_LOG, `layout ${label}\t${JSON.stringify(layout)}\n`);
+}
+
+/**
+ * The panel's width once the dock has laid it out: read until two reads a frame apart agree. A
+ * read right after a tab switch or a side-column toggle can see a group the dock has not resized
+ * yet (the audit's console log showed groups 420 px short just after a side-panel screen's leave).
+ */
+async function settledWidth(page: Page, panel: Locator): Promise<number> {
+  let last = -1;
+  let width = -2;
+  await expect
+    .poll(
+      async () => {
+        last = width;
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+        width = Math.round((await panel.boundingBox())?.width ?? 0);
+        return width > 0 && width === last;
+      },
+      { timeout: UI_MS },
+    )
+    .toBe(true);
+  return width;
+}
 const panelOfThread = (page: Page, threadId: string): Locator => page.locator(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`);
 
 /** Escape a few times: closes Spotlight, menus, dialogs and previews left by the previous screen. */
@@ -94,8 +157,8 @@ async function openAccordion(page: Page, projectId: string): Promise<void> {
 
 /** Opens a thread by id from the sidebar and waits for its composer. */
 export async function openThreadById(page: Page, threadId: string): Promise<Locator> {
-  // The panel lists every project's chats (the rail picks no project any more).
-  const row = threadRow(page, threadId);
+  // Recents lists every project's chats (the rail picks no project any more).
+  const row = await showThreadRow(page, threadId);
   await row.scrollIntoViewIfNeeded();
   await row.click();
   const panel = panelOfThread(page, threadId);
@@ -106,7 +169,7 @@ export async function openThreadById(page: Page, threadId: string): Promise<Loca
 /** A fresh thread in `projectId` (title carries the viewport, so each viewport gets its own), opened. */
 async function freshThread(ctx: AuditContext, label: string, mode: "auto" | "ask" = "auto"): Promise<{ id: string; panel: Locator }> {
   const t = await createThread(ctx.page, ctx.seed.projectIds.comet!, `${label} (${ctx.viewport})`, { permissionMode: mode });
-  await expect(threadRow(ctx.page, t.id)).toBeVisible({ timeout: UI_MS });
+  await showThreadRow(ctx.page, t.id);
   return { id: t.id, panel: await openThreadById(ctx.page, t.id) };
 }
 
@@ -201,7 +264,7 @@ async function openDemoEditor(ctx: AuditContext): Promise<void> {
   writeFileSync(join(repo, "src/server.ts"), "export const port = 8081;\n");
   const threadId = editorChat.threadId ?? (await createThread(page, seed.projectIds.beacon!, "Editor audit", { permissionMode: "auto" })).id;
   editorChat.threadId = threadId;
-  await expect(threadRow(page, threadId)).toBeVisible({ timeout: UI_MS });
+  await showThreadRow(page, threadId);
   await openThreadById(page, threadId);
   if ((await page.getByTestId("side-panel").getAttribute("data-open")) !== "true") await page.getByTestId("toggle-side-panel").click();
   const editor = page.getByTestId("editor-tab");
@@ -232,7 +295,7 @@ async function openDemoChanges(ctx: AuditContext): Promise<void> {
   writeFileSync(join(repo, "src/server.ts"), "export const port = 8082;\n");
   const threadId = changesChat.threadId ?? (await createThread(page, seed.projectIds.beacon!, "Changes audit", { permissionMode: "auto" })).id;
   changesChat.threadId = threadId;
-  await expect(threadRow(page, threadId)).toBeVisible({ timeout: UI_MS });
+  await showThreadRow(page, threadId);
   await openThreadById(page, threadId);
   if ((await page.getByTestId("side-panel").getAttribute("data-open")) !== "true") await page.getByTestId("toggle-side-panel").click();
   const changes = page.getByTestId("changes-tab");
@@ -275,7 +338,7 @@ async function openDemoNotes(ctx: AuditContext, open: "list" | "editor" | "previ
   }
   const threadId = notesAudit.threadId ?? (await createThread(page, projectId, "Notes audit", { permissionMode: "auto" })).id;
   notesAudit.threadId = threadId;
-  await expect(threadRow(page, threadId)).toBeVisible({ timeout: UI_MS });
+  await showThreadRow(page, threadId);
   await openThreadById(page, threadId);
   if ((await page.getByTestId("side-panel").getAttribute("data-open")) !== "true") await page.getByTestId("toggle-side-panel").click();
   const notes = page.getByTestId("notes-tab");
@@ -315,7 +378,7 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     name: "sidebar-busy",
     reach: async ({ page }) => {
       await expect(page.getByTestId("sidebar")).toBeVisible();
-      await expect(page.getByTestId("thread-row").nth(9)).toBeVisible({ timeout: UI_MS });
+      await expect((await showRecentRows(page)).nth(9)).toBeVisible({ timeout: UI_MS });
     },
   },
   {
@@ -603,7 +666,7 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
           if (view === "all") {
             await expect(page.getByTestId("sidebar-all-name")).toBeVisible();
             await expect(page.getByTestId("sidebar-board")).toBeVisible({ timeout: UI_MS });
-            await expect(page.getByTestId("thread-row").first()).toBeVisible({ timeout: UI_MS });
+            await expect((await showRecentRows(page)).first()).toBeVisible({ timeout: UI_MS });
           } else {
             await expect(page.locator(`[data-testid="sidebar-project-header"][data-project-id="${seed.boardProjectId}"]`)).toBeVisible({ timeout: UI_MS });
             await expect(page.getByTestId("sidebar-board")).toBeVisible({ timeout: UI_MS });
@@ -820,8 +883,11 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     reach: async (ctx) => {
       const panel = await openThreadById(ctx.page, ctx.seed.longThreadId);
       // Under TURN_RAIL_MIN_PANEL_PX (848) the rail is hidden by design (spec §11.7): at compact the
-      // screen is the panel without a rail, never a hover that cannot happen.
-      if ((await panel.boundingBox())!.width < TURN_RAIL_MIN_PANEL_PX) {
+      // screen is the panel without a rail, never a hover that cannot happen. Decided on the settled
+      // width, never a read the dock has not laid out yet (AFT-578).
+      if ((await settledWidth(ctx.page, panel)) < TURN_RAIL_MIN_PANEL_PX) {
+        // AFT-578: what took the room, for a run where m07 finds no preview.
+        await logLayout(ctx.page, `chat-rail-preview--${ctx.viewport}`);
         await expect(panel.getByTestId("turn-rail")).toBeHidden({ timeout: UI_MS });
         return;
       }
