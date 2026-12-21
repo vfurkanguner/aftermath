@@ -1450,10 +1450,16 @@
 [data-slot="combobox-item"][data-selected="true"] [data-slot="menu-row-icon"] {
   color: inherit;
 }
-/* A row's muted second line stays muted when the row is highlighted: only its icon brightens. */
+/* A row's muted second line stays quieter than the label, brightening on highlight to keep ≥4.5:1 contrast over --s3-fill-2. */
 :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"], [data-slot="select-item"], [data-slot="combobox-item"])
   :is([data-slot="menu-row-description"], [data-slot="menu-row-meta"], [data-slot="menu-shortcut"] kbd) {
   color: var(--text-muted) !important;
+}
+:is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"], [data-slot="select-item"])[data-highlighted]
+  :is([data-slot="menu-row-description"], [data-slot="menu-row-meta"]),
+[data-slot="combobox-item"][data-selected="true"]
+  :is([data-slot="menu-row-description"], [data-slot="menu-row-meta"]) {
+  color: color-mix(in srgb, var(--text) 78%, var(--text-muted)) !important;
 }
 :is([data-slot="dropdown-menu-item"], [data-slot="context-menu-item"])[data-variant="destructive"][data-highlighted] {
   background-color: color-mix(in srgb, var(--danger) 14%, transparent);

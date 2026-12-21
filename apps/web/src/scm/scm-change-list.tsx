@@ -16,7 +16,7 @@ import { type ScmFileRow, splitPath } from "./scm-view";
 
 type Selected = { readonly path: string; readonly side: "staged" | "unstaged" };
 
-/** The design's 16 px box: filled with a tick when on, a dash when part is on, a ring when off. */
+/** The design's 16 px visual box inside a 24 px hit target (WCAG 2.5.8). */
 function Box({
   state,
   label,
@@ -41,13 +41,18 @@ function Box({
         e.stopPropagation();
         onToggle();
       }}
-      className={cn(
-        "relative z-10 inline-flex size-4 shrink-0 items-center justify-center rounded-sm outline-offset-2 disabled:opacity-50",
-        state === "none" ? "border-2 border-s3-muted" : "bg-text text-bg",
-      )}
+      className="relative z-10 -mx-1 inline-flex size-6 shrink-0 items-center justify-center rounded-sm outline-offset-1 disabled:opacity-50"
       {...props}
     >
-      {state === "none" ? null : <Icon name={state === "all" ? "check" : "minus"} size="sm" className="size-3" />}
+      <span
+        aria-hidden="true"
+        className={cn(
+          "inline-flex size-4 items-center justify-center rounded-sm",
+          state === "none" ? "border-2 border-s3-muted" : "bg-text text-bg",
+        )}
+      >
+        {state === "none" ? null : <Icon name={state === "all" ? "check" : "minus"} size="sm" className="size-3" />}
+      </span>
     </button>
   );
 }
@@ -142,10 +147,12 @@ export function ScmChangeList({
                 aria-current={isSelected || undefined}
                 title={row.entry.origPath === undefined ? path : `${row.entry.origPath} → ${path}`}
                 onClick={() => onSelect(row)}
-                className="min-w-0 flex-1 truncate text-left text-ui-sm outline-offset-2 after:absolute after:inset-0"
+                className="flex min-h-6 min-w-0 flex-1 items-center truncate text-left text-ui-sm outline-offset-2 after:absolute after:inset-0"
               >
-                {dir === "" ? null : <span className="text-s3-muted">{dir}</span>}
-                {name}
+                <span className="min-w-0 truncate">
+                  {dir === "" ? null : <span className="text-s3-muted">{dir}</span>}
+                  {name}
+                </span>
               </button>
               {canDiscard ? (
                 <Tooltip>
@@ -158,7 +165,7 @@ export function ScmChangeList({
                       aria-label={`Discard changes to ${path}`}
                       disabled={readOnly}
                       onClick={() => onDiscard(paths(row))}
-                      className="relative z-10 size-5.5 text-s3-muted opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+                      className="relative z-10 size-6 text-s3-muted opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
                     >
                       <Icon name="discard" size="sm" />
                     </Button>

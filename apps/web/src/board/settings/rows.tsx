@@ -1,4 +1,4 @@
-import { createContext, type KeyboardEvent, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { type ComponentProps, createContext, type KeyboardEvent, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 
@@ -134,6 +134,56 @@ export function CheckSwitch({
   );
 }
 
+/** A 24×24 px hit-target radio button (`CheckSwitch` pattern; satisfies WCAG 2.5.8 hit-target floor). */
+export function CheckRadio({
+  className,
+  ...props
+}: Omit<ComponentProps<"input">, "type" | "className"> & { readonly className?: string }) {
+  return (
+    <span className={cn("relative inline-flex size-6 shrink-0 items-center justify-center", className)}>
+      <input
+        type="radio"
+        {...props}
+        className="peer absolute inset-0 z-10 m-0 size-full cursor-pointer opacity-0 disabled:cursor-default"
+      />
+      <span
+        aria-hidden="true"
+        className="pointer-events-none size-4 rounded-full border border-border-strong bg-bg transition-colors peer-checked:border-text peer-checked:bg-text peer-disabled:opacity-50 peer-focus-visible:ring-3 peer-focus-visible:ring-ring/50"
+      />
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute size-1.5 rounded-full bg-bg opacity-0 transition-opacity peer-checked:opacity-100"
+      />
+    </span>
+  );
+}
+
+/** A 24×24 px hit-target checkbox (`CheckSwitch` pattern; satisfies WCAG 2.5.8 hit-target floor). */
+export function CheckBox({
+  className,
+  ...props
+}: Omit<ComponentProps<"input">, "type" | "className"> & { readonly className?: string }) {
+  return (
+    <span className={cn("relative inline-flex size-6 shrink-0 items-center justify-center", className)}>
+      <input
+        type="checkbox"
+        {...props}
+        className="peer absolute inset-0 z-10 m-0 size-full cursor-pointer opacity-0 disabled:cursor-default"
+      />
+      <span
+        aria-hidden="true"
+        className="pointer-events-none flex size-4 items-center justify-center rounded-sm border border-border-strong bg-bg text-bg transition-colors peer-checked:border-text peer-checked:bg-text peer-disabled:opacity-50 peer-focus-visible:ring-3 peer-focus-visible:ring-ring/50"
+      />
+      <Icon
+        name="check"
+        size="auto"
+        aria-hidden="true"
+        className="pointer-events-none absolute size-3 text-bg opacity-0 transition-opacity peer-checked:opacity-100"
+      />
+    </span>
+  );
+}
+
 /**
  * A value shown as picked at once, before its save comes back: `set` shows it; a new `value` (the
  * stored one, from the server) replaces it.
@@ -245,7 +295,7 @@ export function More({ testId, holds = [], label = "More", children }: { readonl
         data-testid={testId}
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className="flex h-10 items-center gap-1.5 px-3.5 text-left text-ui-sm text-text-muted outline-none hover:text-text focus-visible:bg-s3-fill"
+        className="flex h-10 items-center gap-1.5 px-3.5 text-left text-ui-sm text-text-muted outline-none hover:text-text focus-visible:bg-s3-fill focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring"
       >
         <Icon name="chevronRight" size="sm" aria-hidden="true" className={cn("transition-transform", open && "rotate-90")} />
         {label}

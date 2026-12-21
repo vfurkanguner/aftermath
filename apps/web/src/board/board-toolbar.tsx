@@ -196,7 +196,7 @@ function BoardFilter({ projectId }: { projectId: string }) {
         value={query}
         onChange={(e) => setBoardFilter(projectId, e.target.value)}
         onKeyDown={onKeyDown}
-        className="h-7 min-w-0 flex-1 bg-transparent text-ui-sm text-text outline-none placeholder:text-s3-muted [&::-webkit-search-cancel-button]:hidden"
+        className="h-7 min-w-0 flex-1 rounded-sm bg-transparent text-ui-sm text-text outline-none placeholder:text-s3-muted focus-visible:ring-2 focus-visible:ring-ring/60 [&::-webkit-search-cancel-button]:hidden"
       />
       {query !== "" ? (
         <button

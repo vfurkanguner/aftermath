@@ -409,7 +409,7 @@ function BoardRowCounts({ projectId, threads }: { readonly projectId: string; re
       : inProgressText(inProgressCount(threads));
   return (
     // The whole line on hover: a narrow sidebar cuts "· 6 need you" short.
-    <span data-testid="sidebar-board-option-meta" title={text === "" ? undefined : text} className="truncate text-ui-xs text-text-muted tabular-nums">
+    <span data-testid="sidebar-board-option-meta" title={text === "" ? undefined : text} className="truncate text-ui-xs tabular-nums">
       {text}
     </span>
   );
@@ -519,6 +519,7 @@ export function BoardCard({
       <Tooltip disableHoverableContent>
         <Combobox
           aria-label="Boards"
+          reselect
           align="end"
           sideOffset={4}
           contentTestId="sidebar-boards-menu"

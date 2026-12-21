@@ -120,6 +120,8 @@ export type ComboboxProps = (Single | Multiple) & {
   readonly "data-testid"?: string;
   /** More props for the default trigger (title, data attributes). */
   readonly triggerProps?: Omit<React.ComponentProps<"button">, "onClick" | "disabled">;
+  /** Calling `onValueChange` even when picking the already-selected option (e.g. re-opening the active board). */
+  readonly reselect?: boolean;
   /** The popover's `data-testid`. */
   readonly contentTestId?: string;
   /** The search field's `data-testid`. */
@@ -319,8 +321,8 @@ function Combobox(props: ComboboxProps) {
       (props.onValueChange as (v: string[]) => void)(toggleValue(props.value as ReadonlyArray<string>, value));
       return;
     }
-    // As a select: picking the chosen row again only closes the list.
-    if (props.value !== value) (props.onValueChange as (v: string) => void)(value);
+    // As a select: picking the chosen row again only closes the list unless `reselect` is set.
+    if (props.reselect === true || props.value !== value) (props.onValueChange as (v: string) => void)(value);
     setOpen(false);
   };
 
@@ -367,6 +369,7 @@ function Combobox(props: ComboboxProps) {
         <PopoverPrimitive.Content
           data-slot="combobox-content"
           data-testid={contentTestId}
+          aria-label={ariaLabel}
           align={align}
           side={side}
           sideOffset={sideOffset}

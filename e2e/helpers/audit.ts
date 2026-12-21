@@ -246,7 +246,7 @@ async function openDemoScm(ctx: AuditContext): Promise<Locator> {
   const row = panel.locator('[data-testid="scm-row"][data-group="changes"][data-path="src/server.ts"]');
   await expect(row).toBeVisible({ timeout: UI_MS });
   await expect(panel.locator('[data-testid="scm-row"][data-group="untracked"][data-path="NOTES.md"]')).toBeVisible({ timeout: UI_MS });
-  await row.locator("button").first().click();
+  await row.getByTestId("scm-row-open").click();
   await expect(panel.getByTestId("scm-diff")).toHaveAttribute("data-path", "src/server.ts", { timeout: UI_MS });
   return panel;
 }

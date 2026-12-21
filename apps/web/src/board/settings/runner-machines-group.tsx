@@ -16,7 +16,7 @@ import { Section } from "@/components/ui/section";
 import { actionErrorCopy, getMergeSettings } from "@/data/board";
 import { call, onConnected } from "@/data/connection";
 import { columnView, withMachine, withNeed, withOs } from "./placement-view";
-import { BlockRow, HINT, NATIVE_SELECT, SavedMark, useSavedFlash } from "./rows";
+import { BlockRow, CheckBox, HINT, NATIVE_SELECT, SavedMark, useSavedFlash } from "./rows";
 
 /*
  * Runner machines (AFT-627): per column, which machines may run it and what it needs; under each,
@@ -252,8 +252,8 @@ function PlacementBody({
 
 function Check({ testId, value, label, checked, onChange }: { testId: string; value?: string; label: string; checked: boolean; onChange: (on: boolean) => void }) {
   return (
-    <label className="flex items-center gap-1.5 text-ui-sm text-text">
-      <input type="checkbox" data-testid={testId} data-value={value} checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    <label className="flex cursor-pointer items-center gap-1 text-ui-sm text-text">
+      <CheckBox data-testid={testId} data-value={value} checked={checked} onChange={(e) => onChange(e.target.checked)} />
       {label}
     </label>
   );

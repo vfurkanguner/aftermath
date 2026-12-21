@@ -82,6 +82,7 @@ import { RunnerMachinesGroup } from "./runner-machines-group";
 import { AllowedFoldersList, OrphanWorktreesList } from "./folder-lists";
 import {
   BlockRow,
+  CheckRadio,
   CheckSwitch,
   FieldError,
   HINT,
@@ -671,12 +672,10 @@ function TestsGroup({ projectId }: { projectId: string }) {
       <fieldset data-testid="test-settings-test-turn" data-slot="setting-row" className="flex flex-col gap-1 px-3.5 py-2.5">
         <legend className="float-left mb-1 text-ui-base text-text">{TEST_TURN_COPY}</legend>
         {TEST_TURN_MODES.map((mode) => (
-          <label key={mode} className="clear-left flex items-center gap-2">
-            <input
-              type="radio"
+          <label key={mode} className="clear-left flex cursor-pointer items-center gap-1.5">
+            <CheckRadio
               name="test-turn"
               data-testid={`test-settings-test-turn-${mode}`}
-              className="size-4 shrink-0 accent-text"
               checked={turn === mode}
               disabled={settings === null}
               onChange={() => {
@@ -1040,12 +1039,10 @@ function AgentsGroup({ projectId }: { projectId: string }) {
             <legend className="float-left text-ui-base text-text">{DEFAULT_AGENT_COPY}</legend>
             <span className="flex flex-wrap items-center justify-end gap-3">
               {agents.map((a) => (
-                <label key={a.id} className="flex items-center gap-1.5">
-                  <input
-                    type="radio"
+                <label key={a.id} className="flex cursor-pointer items-center gap-1">
+                  <CheckRadio
                     name="default-agent"
                     data-testid={`agent-settings-default-agent-${a.id}`}
-                    className="size-4 shrink-0 accent-text"
                     checked={defaultAgent === a.id}
                     disabled={boardAgents === null}
                     onChange={() => {
@@ -1061,12 +1058,10 @@ function AgentsGroup({ projectId }: { projectId: string }) {
           <fieldset data-testid="agent-settings-review-agent" data-slot="setting-row" className="flex flex-col gap-1 px-3.5 py-2.5">
             <legend className="float-left mb-1 text-ui-base text-text">{REVIEW_AGENT_COPY}</legend>
             {REVIEW_AGENT_MODES.map((mode) => (
-              <label key={mode} className="clear-left flex items-center gap-2">
-                <input
-                  type="radio"
+              <label key={mode} className="clear-left flex cursor-pointer items-center gap-1.5">
+                <CheckRadio
                   name="review-agent"
                   data-testid={`agent-settings-review-agent-${mode}`}
-                  className="size-4 shrink-0 accent-text"
                   checked={reviewAgent === mode}
                   disabled={boardAgents === null}
                   onChange={() => {

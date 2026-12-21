@@ -629,8 +629,8 @@ export function GitPage({
       </header>
 
       {ok !== null ? (
-        <div className="flex shrink-0 items-end border-b border-sidebar-line pr-3.5">
-          <Tabs value={tab} onValueChange={(v) => setTab(v as GitTab)} className="min-w-0 flex-1 gap-0">
+        <div className="flex shrink-0 flex-wrap items-end justify-between gap-x-3 border-b border-sidebar-line pr-3.5">
+          <Tabs value={tab} onValueChange={(v) => setTab(v as GitTab)} className="min-w-0 gap-0">
             <TabsList variant="underline" aria-label="Git" className="h-10 border-b-0 px-6">
               {GIT_TABS.map((t) => (
                 // No TabsContent: each tab's body renders below on its own, so no aria-controls
@@ -644,7 +644,7 @@ export function GitPage({
             </TabsList>
           </Tabs>
           {project ? (
-            <div className="flex h-10 min-w-0 shrink items-center">
+            <div className="ml-auto flex h-10 shrink-0 items-center pl-6">
               <ScmSyncLine projectId={projectId} git={boardGit} onUndone={() => void refresh()} />
             </div>
           ) : null}
@@ -753,12 +753,12 @@ export function GitPage({
           ) : (
             // Changes: the files and the commit box, the diff beside them (below them when narrow).
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-5 pt-4 pb-5 @2xl:flex-row @2xl:overflow-hidden">
-              <div className="flex shrink-0 flex-col gap-2.5 @2xl:min-h-0 @2xl:w-82.5">
+              <div className="flex shrink-0 flex-col gap-2.5 @2xl:min-h-0 @2xl:w-82.5 @2xl:overflow-y-auto">
                 {conflicts !== null && conflicts.files.length > 0 ? (
                   <ConflictBanner conflicts={conflicts} busy={busy !== null} onResolve={(p) => void openConflict(p)} onAskAgent={askAgent} />
                 ) : null}
                 {ok.truncated ? <p className="px-2 text-ui-sm text-status-warning">Too many changes: only the first ones are listed.</p> : null}
-                <div className="flex flex-col gap-3 @2xl:min-h-0 @2xl:flex-1">
+                <div className="flex flex-col gap-3 @2xl:min-h-28 @2xl:flex-1 @2xl:overflow-hidden">
                   <ScmChangeList
                     rows={fileRows}
                     readOnly={readOnly}
@@ -1202,7 +1202,7 @@ function CommitBox({
             }
             onKey(e);
           }}
-          className="h-6 min-w-0 flex-1 bg-transparent text-ui-md font-semibold text-text outline-none placeholder:font-normal placeholder:text-s3-muted"
+          className="h-6 min-w-0 flex-1 rounded-sm bg-transparent text-ui-md font-semibold text-text outline-none placeholder:font-normal placeholder:text-s3-muted focus-visible:ring-2 focus-visible:ring-ring/60"
         />
         <Tooltip>
           <TooltipTrigger asChild>
