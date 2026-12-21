@@ -26,7 +26,7 @@ const revList = (git: HarnessGit, args: ReadonlyArray<string>) =>
   );
 
 /** A branch reflog entry that is a commit the branch made itself (not a merge, not a fast-forward). */
-const MADE_ON_BRANCH = /^(?:commit(?! \(merge\))|cherry-pick|revert)\b/;
+const MADE_ON_BRANCH = /^(?:(?:commit(?! \(merge\))|cherry-pick|revert)\b|rebase \(finish\):)/;
 
 /**
  * AFT-581 (review): the card's own commits, newest first: the non-merge commits on the branch's

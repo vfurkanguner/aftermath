@@ -192,6 +192,23 @@ describe("readAlreadyOnMain / checkBugTestOnMain (git)", () => {
     expect(alreadyOnMainOutcome(onlyBase, null, { kind: "none" }, true).kind).toBe("no");
   });
 
+  gitTest("AFT-583: a branch rebased onto main and then fast-forwarded by hand still counts its own commit", async () => {
+    const p = project();
+    write(p.path, "feature.ts", "export const f = 1;\n");
+    git(p.path, "add", ".");
+    git(p.path, "commit", "-qm", "card feature");
+    write(p.root, "other.ts", "export const o = 2;\n");
+    git(p.root, "add", ".");
+    git(p.root, "commit", "-qm", "main moved");
+    // Rebase the card branch onto main, then fast-forward main onto the rebased branch.
+    git(p.path, "rebase", "-q", "main");
+    const rebased = git(p.path, "rev-parse", "HEAD");
+    git(p.root, "merge", "-q", "--ff-only", rebased);
+    const f = await read(p);
+    expect(f).toMatchObject({ netEmpty: true, ownCommits: 1 });
+    expect(alreadyOnMainOutcome(f, null, { kind: "none" }).kind).toBe("close");
+  });
+
   gitTest("the regression test on main: missing, passing, failing, and only ever through the sandboxed runner", async () => {
     const p = project();
     write(p.path, "a.test.sh", "exit 0\n");

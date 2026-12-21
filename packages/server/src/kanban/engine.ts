@@ -4096,7 +4096,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * bug card): to Done, no review, no test, no round spent. A card in Merge goes to the merge
      * queue's own close (AFT-561). Anything else is refused with the reason.
      */
-    const closeAlreadyMerged = (cardId: string): Effect.Effect<CloseMergedResult> =>
+    const closeAlreadyMerged = (cardId: string, opts?: { readonly runTest?: boolean }): Effect.Effect<CloseMergedResult> =>
       Effect.gen(function* () {
         const refused = (reason: string): CloseMergedResult => ({ kind: "refused", reason });
         const card = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
@@ -4112,7 +4112,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const w = Option.getOrNull(yield* Worktrees.byCard(cardId).pipe(withDb));
         if (w === null || w.state !== "active") return refused(`${WORKTREE_GONE_REASON}: its branch cannot be checked`);
         yield* syncBase(card.projectId);
-        const outcome = yield* readCardAlreadyOnMain(cardId, { path: w.path, baseRef: w.baseRef });
+        const outcome = yield* readCardAlreadyOnMain(cardId, { path: w.path, baseRef: w.baseRef }, [], opts?.runTest ?? true);
         const base = w.baseRef === null ? "its base" : w.baseRef.replace(/^refs\/heads\//, "");
         if (outcome.kind === "no" || outcome.kind === "recheck") return refused(alreadyMergedRefusal(base));
         if (outcome.kind === "owner") return refused(outcome.message);
@@ -7287,9 +7287,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           agent !== undefined
             ? agent.forOwner === true && agent.expectFrom === first.column
             : callerOf(actor, actorIsOwner) !== "remote-non-owner";
-        // AFT-605: from any column before Merge (In progress, Test, Todo, Backlog alike).
+        // AFT-605 / AFT-583: from any column before Merge (In progress, Test, Todo, Backlog alike).
+        // Interactive drags (`agent === undefined`) skip inline bug regression tests so dragging a
+        // bug card to Done never blocks the move RPC for minutes; `recheck` falls through cleanly.
         if (asked === "done" && OWNER_ON_MAIN_COLUMNS.includes(first.column) && ownerAsks && liveRunOf(cardId) === undefined) {
-          const closed = yield* closeAlreadyMerged(cardId);
+          const closed = yield* closeAlreadyMerged(cardId, { runTest: agent !== undefined });
           if (closed.kind === "closed") return null;
         }
         /** Merge or Done: the agent's work is handed in (its chats end, its work is committed). */
@@ -10593,7 +10595,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         mergeHooks = hooks;
       },
       mergeHooks: () => mergeHooks,
-      closeAlreadyMerged,
+      closeAlreadyMerged: (cardId: string) => closeAlreadyMerged(cardId),
       gitOf: (projectId) => gitStates.get(projectId),
       setGit,
       refreshGit,
