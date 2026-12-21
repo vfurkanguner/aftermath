@@ -15,6 +15,7 @@ import {
 import { Effect, Stream } from "effect";
 import { useRef, useSyncExternalStore } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
+import { pickFolderForHost } from "@/remote/host-folder-picker";
 import { accountErrorCopy } from "./account-errors";
 import { ownerOnlyCopy } from "./owner-only-errors";
 import { call, onConnected, startConnection } from "./connection";
@@ -228,9 +229,9 @@ export const takeSendRejection = (threadId: string): SendRejection | null => {
   return r;
 };
 
-/** Adds a project picked in the folder dialog; its id, or null on cancel or error. */
+/** Adds a project picked in the folder dialog (or the host's directory picker in a remote window); its id, or null on cancel or error. */
 export const addProject = async (): Promise<string | null> => {
-  const path = await window.aftermathShell?.pickFolder();
+  const path = await pickFolderForHost();
   if (!path) return null;
   set({ error: null });
   const r = await call((c) => c.AddProject({ path }));

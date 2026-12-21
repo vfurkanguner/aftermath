@@ -26,10 +26,10 @@
 // rows answer as paired ones). Windows hidden; the Mac-name guard runs after every test.
 import { execFileSync } from "node:child_process";
 import { createPrivateKey, randomBytes, createCipheriv, type KeyObject } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, ftruncateSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, ftruncateSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type IncomingMessage, request as httpRequest } from "node:http";
 import { connect as netConnect, createServer as createNetServer, type Server as NetServer } from "node:net";
@@ -557,6 +557,50 @@ test("link-open-remote-window", async () => {
   await screenshot(remote, t, "b-remote-window");
   await screenshot(r.b.page, t, "b-own-window");
   evidence(t, { firstRpcMs, windowTitles: titlesAfter, chip: COPY_CHIP, projects: names, hostName: r.host.hostName });
+});
+
+test("aft-635-remote-folder-picker", async () => {
+  const t = "aft-635-remote-folder-picker";
+  const r = await rig();
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const newRepo = realpathSync(makeBoardRepo());
+
+  // Spy on local pickFolder in the remote window: it must NEVER be called.
+  await remote.evaluate(() => {
+    const w = window as unknown as { __localPickCalled?: number; aftermathShell?: { pickFolder: () => Promise<string | null> } };
+    w.__localPickCalled = 0;
+    if (w.aftermathShell) {
+      const orig = w.aftermathShell.pickFolder.bind(w.aftermathShell);
+      w.aftermathShell.pickFolder = async () => {
+        w.__localPickCalled = (w.__localPickCalled ?? 0) + 1;
+        return orig();
+      };
+    }
+  });
+
+  // Switch sidebar to Projects tab and click Add project -> opens remote ListHostDirectory picker.
+  await remote.getByTestId("sidebar-tab-projects").click();
+  await remote.getByTestId("add-project").first().click();
+  const picker = remote.getByTestId("host-folder-picker");
+  await expect(picker).toBeVisible({ timeout: UI_MS });
+
+  // Jump to the parent directory on host A and click the new git repo entry, then Choose.
+  await picker.getByTestId("host-folder-path").fill(dirname(newRepo));
+  await picker.getByTestId("host-folder-go").click();
+  const entry = picker.locator(`[data-testid="host-folder-entry"][data-path="${newRepo}"]`);
+  await expect(entry).toBeVisible({ timeout: UI_MS });
+  await expect(entry).toHaveAttribute("data-git", "true");
+  await entry.click();
+  await expect(picker.getByTestId("host-folder-path")).toHaveValue(newRepo, { timeout: UI_MS });
+  await picker.getByTestId("host-folder-select").click();
+  await expect(picker).toHaveCount(0, { timeout: UI_MS });
+
+  // The new repo appears on host A's workspace, and local pickFolder was never invoked.
+  await expect.poll(async () => (await projectNames(remote)).includes(basename(newRepo)), { timeout: UI_MS }).toBe(true);
+  const localCalls = await remote.evaluate(() => (window as unknown as { __localPickCalled?: number }).__localPickCalled ?? 0);
+  expect(localCalls).toBe(0);
+  await screenshot(remote, t, "after-add");
 });
 
 test("link-owner-does-everything", async () => {

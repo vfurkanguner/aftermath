@@ -20,6 +20,7 @@ import { SettingsDialog } from "@/settings/settings-dialog";
 import { AppLinkHost } from "@/org/join-link-sheet";
 import { BoardSheets } from "@/board/board-sheets-host";
 import { RemoteChrome } from "@/remote/link-overlay";
+import { HostFolderPickerHost } from "@/remote/host-folder-picker";
 import { RemoteChip } from "@/shell/remote-chip";
 import { SidePanel } from "@/side/side-panel";
 import { SideToggles } from "@/side/side-toggles";
@@ -135,6 +136,7 @@ export function App() {
           {/* `aftermath://join/<token>`: what joining gives, then Join (UI v3 P8e). */}
           <AppLinkHost />
           <BoardSheets />
+          <HostFolderPickerHost />
           {/* First launch: the setup steps (or, for an existing user, their one-time offer). */}
           <OnboardingHost />
           {/* Diagnostics runs only: the design-system gallery the UI audit checks in every theme. */}

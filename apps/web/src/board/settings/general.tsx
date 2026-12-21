@@ -15,6 +15,7 @@ import { Section } from "@/components/ui/section";
 import { actionErrorCopy, setMaxRunning } from "@/data/board";
 import { call } from "@/data/connection";
 import { useProject } from "@/data/store";
+import { pickFolderForHost } from "@/remote/host-folder-picker";
 import { PRESENCE_COPY, presenceText, useBoardSharing } from "../board-presence";
 import { openBoardSetupSheet } from "../board-sheets";
 import { openTicketImport } from "../board-ui-store";
@@ -106,7 +107,7 @@ export function GeneralPane({ projectId, openShare }: { projectId: string; openS
     setError(r.ok ? null : r.error);
   };
   const duplicate = async (): Promise<void> => {
-    const path = await window.aftermathShell?.pickFolder();
+    const path = await pickFolderForHost();
     if (!path) return;
     setBusy(true);
     const r = await duplicateBoard(projectId, path);

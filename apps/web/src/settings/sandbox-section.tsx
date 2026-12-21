@@ -13,6 +13,7 @@ import { Section } from "@/components/ui/section";
 import { StatusBadge } from "@/components/ui/status";
 import { Switch } from "@/components/ui/switch";
 import { call } from "@/data/connection";
+import { pickFolderForHost } from "@/remote/host-folder-picker";
 import { cn } from "@/lib/utils";
 import { APPROVALS_HINT, APPROVALS_LABEL, ApprovalsControl } from "./approvals-control";
 import { RowNote } from "./row-note";
@@ -107,7 +108,7 @@ export function SandboxSection({
   };
 
   const add = async (): Promise<void> => {
-    const picked = await window.aftermathShell?.pickFolder();
+    const picked = await pickFolderForHost();
     if (!picked) return;
     await save([...paths, picked], picked);
   };
