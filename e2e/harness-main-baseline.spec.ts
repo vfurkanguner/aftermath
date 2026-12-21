@@ -300,9 +300,25 @@ test("main-red-on-cards-owner-card-reused-board-card-marked-later-sighting-only-
   const t = "main-red-on-cards-owner-card-reused-board-card-marked-later-sighting-only-a-line";
   const e = withNormalRisk(await setupP13E2e(tr, PIPELINE_ENV));
   expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
-  writeFileSync(join(e.repo, "main-check-suite.mjs"), MAIN_CHECK_SUITE);
+  const gateFour = join(e.dataDir, "gate-four.go");
+  // Wait for `gateFour` in card `four`'s test suite so `four` is already in `test:running` when
+  // `three` opens the board's main-red card (the main-red hold pauses queued Test runs, never one
+  // already running, so this reproduces two concurrent Test runs hitting the same main-red failure).
+  const suiteWithGate = MAIN_CHECK_SUITE.replace(
+    'const onMain = readFileSync("on-main.txt", "utf8").trim();',
+    `const gate = ${JSON.stringify(gateFour)};
+const branch = (() => { try { return execFileSync("git", ["branch", "--show-current"], { encoding: "utf8" }).trim(); } catch { return ""; } })();
+if (branch.includes("red-on-cards-four")) {
+  const { existsSync } = await import("node:fs");
+  const deadline = Date.now() + 120_000;
+  while (!existsSync(gate) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+}
+const onMain = readFileSync("on-main.txt", "utf8").trim();`,
+  );
+  writeFileSync(join(e.repo, "main-check-suite.mjs"), suiteWithGate);
   execFileSync("git", ["add", "main-check-suite.mjs"], { cwd: e.repo });
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "stand-in suite"], { cwd: e.repo });
+  expect((await rawRpc(e.page, "SetBoardSettings", { maxTestRuns: 2 })).ok).toBe(true);
   const set = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, suiteUnsandboxed: true, e2eCommand: "node main-check-suite.mjs" });
   expect(set.ok, `SetTestSettings ${JSON.stringify(set)}`).toBe(true);
   const name = "tests/home.e2e.ts › greets the owner";
@@ -331,8 +347,16 @@ test("main-red-on-cards-owner-card-reused-board-card-marked-later-sighting-only-
   expect(ownerAfter.activity.find((a) => a.text.startsWith(seen))?.text).toContain(name);
   await screenshot(e.page, t, "owner-card-reused");
 
-  // 2. The owner closes theirs: the next sighting opens the board's own card, made by the board.
+  // 2. The owner closes theirs: start card `four` first so it is already `test:running` in slot 1
+  // (waiting on `gateFour`), then run `three` in slot 2 to open the board's own main-red card.
+  // A Test run queued *after* the main-red card opens is intentionally held until main is green;
+  // an already-running Test run finishes and posts the later sighting line in step 3.
   closeCard(e, owner.id);
+  const four = await rpcCard(e.page, e.projectId, "pipe-testfail red on cards four");
+  await rpcMove(e.page, four.id, "in_progress", 0);
+  await expect
+    .poll(async () => (await runsOf(e, four.id)).find((r) => r.startsWith("test:")) ?? "none", { timeout: TEST_RUN_MS * 2, ...POLL })
+    .toBe("test:running");
   const three = await testRun(e, "pipe-testfail red on cards three");
   await expect.poll(async () => (await pipelineDetail(e, three.id)).card.column, { timeout: TEST_RUN_MS, ...POLL }).toBe("done");
   await expect.poll(() => mainRedRows(e).filter((r) => r.id !== owner.id).length, { timeout: TEST_RUN_MS, ...POLL }).toBe(1);
@@ -347,8 +371,8 @@ test("main-red-on-cards-owner-card-reused-board-card-marked-later-sighting-only-
   expect(boardLines).not.toContain("Opened by the nightly e2e run on main");
   await screenshot(e.page, t, "board-card-opened");
 
-  // 3. A later sighting: still one board card, its title and description untouched, one line more.
-  const four = await testRun(e, "pipe-testfail red on cards four");
+  // 3. A later sighting: release `four` (already running); still one board card, its title and description untouched, one line more.
+  writeFileSync(gateFour, "go\n");
   await expect.poll(async () => (await pipelineDetail(e, four.id)).card.column, { timeout: TEST_RUN_MS, ...POLL }).toBe("done");
   await expect
     .poll(async () => (await pipelineDetail(e, board.id)).activity.map((a) => a.text).filter((l) => l.startsWith(seen)).length, {
