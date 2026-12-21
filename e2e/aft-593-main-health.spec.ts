@@ -173,10 +173,27 @@ test("main-health-red-typecheck-is-named-at-merge-and-at-card-start-then-green-m
   expect(git(repo, "rev-list", "--parents", "-n", "1", head).split(" ")[1]).toBe(green);
   await expect(column(e.page, "done").getByText(heldTitle)).toBeVisible({ timeout: UI_MS });
   await screenshot(e.page, "main-health-red-typecheck-is-named-at-merge-and-at-card-start-then-green-merges", "merged");
+
+  // 4. AFT-613: main has moved past the red commit (the fix, then the merge whose own checks passed:
+  //    main is green there). A card's run starting now is not told main is red with the old errors.
+  const afterTitle = "pipe-approve after main is green";
+  const after = await rpcCard(e.page, e.projectId, afterTitle);
+  await rpcMove(e.page, after.id, "in_progress", 0);
+  await waitRuns(e, after.id, ["first:completed"], PIPELINE_TURN_MS * 4);
+  expect(activityOf(e.dataDir, after.id).filter((l) => l.startsWith("Main is red at"))).toEqual([]);
+  await card(e.page, afterTitle).getByTestId("board-card-handle").click();
+  const afterDrawer = e.page.getByTestId("card-drawer");
+  await expect(afterDrawer).toBeVisible({ timeout: UI_MS });
+  await drawerTab(e.page, "activity");
+  await expect(afterDrawer.getByTestId("drawer-activity-line").first()).toBeVisible({ timeout: UI_MS });
+  await expect(afterDrawer.getByTestId("drawer-activity-line").filter({ hasText: "Main is red at" })).toHaveCount(0);
+  await screenshot(e.page, "main-health-red-typecheck-is-named-at-merge-and-at-card-start-then-green-merges", "no-stale-notice");
+  await e.page.keyboard.press("Escape");
   evidence("main-health-red-typecheck-is-named-at-merge-and-at-card-start-then-green-merges", {
     redAt: short,
     holdNamesError: true,
     startNotice: true,
     mergedOnGreen: true,
+    noStaleNoticeAfterGreen: true,
   });
 });

@@ -6,6 +6,7 @@ import {
   mainHealthChecks,
   mainHealthOf,
   mainRedNotice,
+  noteMainHead,
   parseCheckErrors,
   recordMainHealth,
   redAt,
@@ -132,6 +133,15 @@ describe("AFT-593: the record and the notice", () => {
     // Main moved and is still red: told again.
     recordMainHealth({ ...red, sha: "fedcba9876543210" });
     expect(startNotice("p1", "c1", "implement")).not.toBeNull();
+  });
+
+  test("AFT-613: main moved past the red record (its new head not judged yet, or not judgeable): no notice", () => {
+    recordMainHealth(red);
+    noteMainHead("p1", "2222222222222222");
+    expect(startNotice("p1", "c1", "implement")).toBeNull();
+    // Back on the red commit (a reset), the notice comes again.
+    noteMainHead("p1", red.sha);
+    expect(startNotice("p1", "c1", "implement")).toBe(mainRedNotice(red));
   });
 
   test("redAt: only the red record at that commit (and check, when given)", () => {

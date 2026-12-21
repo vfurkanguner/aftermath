@@ -1015,6 +1015,8 @@ export const APP_STOPPED_COPY = "The app stopped during the test run.";
 export const COMMAND_MISSING_COPY = "The e2e command was not found.";
 export const COMMAND_FAILED_COPY = "The e2e command could not start.";
 export const NO_TESTS_COPY = "The suite selected no tests.";
+/** AFT-613: e2e's report.json is there but the board cannot read it (its shape changed). */
+export const REPORT_UNREADABLE_COPY = "The suite's report.json is there but the board cannot read it (its format may have changed).";
 export const REPORT_UNSAVED_COPY = "The test report could not be saved.";
 /** Where a test run's harness failure happened (its "Harness: …" card names it). */
 export const SUITE_HARNESS_WHERE = "Test run";
@@ -1446,13 +1448,33 @@ const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: str
  * The suite's report: e2e's `report-1` (`report.json`), else the project's own (AFT-591: Playwright's
  * JSON reporter or JUnit XML, `readProjectReport`), written over `report.json` in `report-1`'s shape
  * so the rest (the kept report, the baseline) reads it the same. None: no readable report.
+ * AFT-613: a `report.json` that is there but does not decode is `"unreadable"`: never replaced by
+ * the project's report (the evidence stays) and never a pass by the exit code alone.
  */
-const readReport = async (outputDir: string): Promise<Option.Option<ReportDocument>> => {
+const isE2eReportText = (text: string): boolean => {
   try {
-    const own = decodeReport(await readFile(join(outputDir, REPORT_FILE), "utf8"));
-    if (Option.isSome(own)) return own;
+    const value: unknown = JSON.parse(text);
+    if (typeof value !== "object" || value === null) return false;
+    const schema = (value as { schemaVersion?: unknown }).schemaVersion;
+    return typeof schema === "string" && schema.startsWith("report-");
+  } catch {
+    return false;
+  }
+};
+
+const readReportOrUnreadable = async (outputDir: string): Promise<Option.Option<ReportDocument> | "unreadable"> => {
+  let text: string | null = null;
+  try {
+    text = await readFile(join(outputDir, REPORT_FILE), "utf8");
   } catch {
     // No report.json: the project's own report, if any.
+  }
+  if (text !== null) {
+    const own = decodeReport(text);
+    if (Option.isSome(own)) return own;
+    // e2e's own report (it names its schema) that no longer decodes; any other report.json (a
+    // project's own reporter writing that name) is read as the project's report below.
+    if (isE2eReportText(text)) return "unreadable";
   }
   try {
     const project = await readProjectReport(outputDir, [PLAN_FILE, GO_FILE]);
@@ -1464,6 +1486,12 @@ const readReport = async (outputDir: string): Promise<Option.Option<ReportDocume
   } catch {
     return Option.none();
   }
+};
+
+/** The suite's report (`readReportOrUnreadable`), an unreadable one as none. */
+const readReport = async (outputDir: string): Promise<Option.Option<ReportDocument>> => {
+  const doc = await readReportOrUnreadable(outputDir);
+  return doc === "unreadable" ? Option.none() : doc;
 };
 
 /**
@@ -1663,7 +1691,10 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       if (code === EXIT_NOT_FOUND) return { kind: "error", message: COMMAND_MISSING_COPY };
       // The owner's app died under the suite: whatever it reported, it did not test this app.
       if (spec.app !== null && appExited) return { kind: "error", message: APP_STOPPED_COPY };
-      const doc = await readReport(outputDir);
+      const read = await readReportOrUnreadable(outputDir);
+      // AFT-613: a report the board can no longer decode is surfaced, never judged by the exit code.
+      if (read === "unreadable") return { kind: "error", message: REPORT_UNREADABLE_COPY, tail };
+      const doc = read;
       const runMs = Math.max(0, Date.now() - startedAt);
       // Stopped near its time limit (the adapter exits 2 so an older board shows a harness-side
       // error): kept, and never the card's failure, whatever the tests that ran said.

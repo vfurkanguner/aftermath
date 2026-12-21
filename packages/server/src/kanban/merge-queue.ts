@@ -53,6 +53,7 @@ import {
   type MainHealth,
   mainHealthChecks,
   mainHealthOf,
+  noteMainHead,
   parseCheckErrors,
   recordMainHealth,
   redAt,
@@ -1015,9 +1016,25 @@ export const checkMainHealth = (deps: MergeDeps, projectId: string): Effect.Effe
     const heads = Option.getOrNull(yield* readHeads(git.realRoot).pipe(Effect.option));
     if (heads === null || heads.ref === "" || heads.head === "") return null;
     const sha = heads.head;
+    // AFT-613: main's head is known before it is judged, so a red record of an older commit is no
+    // longer told to starting cards while this one is checked (or cannot be).
+    noteMainHead(projectId, sha);
     const before = mainHealthOf(projectId);
     if (before !== null && before.sha === sha) return before;
     if (mainHealthUnknown.get(projectId) === sha) return null;
+    return yield* Semaphore.withPermit(mainHealthGate, judgeMainHead(deps, projectId, git, sha, before));
+  }).pipe(
+    Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(null))),
+  );
+
+/**
+ * AFT-613: one main check at a time across projects (at board start every project's pass runs
+ * one): their installs and typechecks never all run at once.
+ */
+const mainHealthGate = Semaphore.makeUnsafe(1);
+
+const judgeMainHead = (deps: MergeDeps, projectId: string, git: HarnessGit, sha: string, before: MainHealth | null) =>
+  Effect.gen(function* () {
     const unknown = () => {
       mainHealthUnknown.set(projectId, sha);
       return null;
@@ -1081,6 +1098,7 @@ export const checkMainHealth = (deps: MergeDeps, projectId: string): Effect.Effe
 
 /** TEST seam: forgets which main commits could not be judged. */
 export const clearMainHealthUnknown = () => mainHealthUnknown.clear();
+const clearMainHealthUnknownOf = (projectId: string) => mainHealthUnknown.delete(projectId);
 
 /**
  * C3 §2: merges one card (`mergeAttempt`). AFT-561: a wait the queue retries silently
@@ -1396,6 +1414,8 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
       );
       if (merged === null) return yield* gitFailed("commit-tree");
       const commands = yield* deps.checks(projectId);
+      /** AFT-613: main's health checks all ran and passed on the merged tree. */
+      let staticGreen = false;
       if (commands.length > 0) {
         // AFT-596: the project's environment. A service its checks need that does not answer: the
         // card waits (an environment problem, never a failed check, no round), retried by the sync
@@ -1715,6 +1735,11 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
               e2eResults = [...names.passed.map((name) => ({ name, failed: false })), ...names.failed.map((name) => ({ name, failed: true }))];
           }
         }
+        // AFT-613: every check main's health runs (the whole-tree typecheck and lint) passed on
+        // this exact tree: once it is main, main is green there without checking it again.
+        const ranChecks = new Set(resolved.map((c) => `${c.dir}\0${c.command}`));
+        const healthChecks = mainHealthChecks(resolveChecks(commands, [], (rel) => existsSync(join(path, rel)), null, unitTestSourceAt(profile, path)));
+        staticGreen = healthChecks.length > 0 && healthChecks.every((c) => ranChecks.has(`${c.dir}\0${c.command}`));
         const passed = deps.checksPassed;
         if (passed !== undefined) {
           const still = yield* deps.withProject(
@@ -1776,6 +1801,18 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
       if (moved.kind === "retry") continue;
       if (moved.kind === "skip") return { kind: "skipped", reason: moved.reason } as const;
       if (moved.kind === "wait") return yield* waiting(moved.reason);
+      // AFT-613: main is green at the merge commit (its checks just passed on that tree), so the
+      // next pass does not install and typecheck it again before the next card's merge.
+      if (staticGreen) {
+        const before = mainHealthOf(projectId);
+        if (before === null || before.sha !== merged) {
+          const health: MainHealth = { projectId, sha: merged, state: "green", at: Date.now() };
+          recordMainHealth(health);
+          clearMainHealthUnknownOf(projectId);
+          yield* log(`merge queue: main of ${projectId} at ${merged.slice(0, 12)} is green (its merge checks)`);
+          if (deps.mainHealthChanged !== undefined) yield* deps.mainHealthChanged(health, before);
+        }
+      }
       // Harness 2026-12-14: the merged tree is main now: its affected e2e results are main's.
       if (e2eResults.length > 0 && deps.mergedTestResults !== undefined)
         yield* deps.mergedTestResults(projectId, merged, e2eResults).pipe(

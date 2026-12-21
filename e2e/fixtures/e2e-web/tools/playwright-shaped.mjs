@@ -4,6 +4,7 @@
 // - `json-pass`: a passing Playwright JSON report (where the board points the JSON reporter), exit 0;
 // - `json-fail`: the same with one failing test, exit 1;
 // - `no-report`: only the list reporter's summary (`3 passed`), no report at all, exit 0;
+// - `report-drift` (AFT-613): an e2e report.json the board cannot decode, plus a passing JSON report, exit 0;
 // - `runner-error`: Playwright's own `Error: …` (its web server never came up), no report, exit 1.
 // Usage: node tools/playwright-shaped.mjs <mode> --output <dir>
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -54,6 +55,15 @@ switch (mode) {
     break;
   case "no-report":
     console.log("  3 passed (2.1s)");
+    process.exit(0);
+    break;
+  case "report-drift":
+    // AFT-613: e2e's own report.json (it names its schema) in a shape the board cannot decode, next
+    // to a passing Playwright report, exit 0: the board must say so, never pass on the exit code
+    // nor read the other report in its place.
+    writeFileSync(join(output, "report.json"), JSON.stringify({ schemaVersion: "report-2", run: { changed: true } }));
+    writeJson(report([spec("pays with a card", true)]));
+    console.log("  1 passed (1.0s)");
     process.exit(0);
     break;
   case "runner-error":

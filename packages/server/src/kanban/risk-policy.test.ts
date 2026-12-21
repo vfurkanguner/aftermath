@@ -162,6 +162,12 @@ describe("AFT-595: images and run artifacts never raise the level", () => {
     "src/security/test-results/parse.ts",
     "src/payments/.aftermath/hook.mjs",
     "e2e/artifacts/auth/setup.swift",
+    // AFT-613: a report folder in a source root or a sensitive module holds source, not run output.
+    "apps/web/src/billing/reports/invoice.html",
+    "src/billing/reports/columns.json",
+    "src/security/reports/allowlist.json",
+    "src/auth/reports/email.html",
+    "billing/reports/template.html",
   ])("%s is source: still strict", (path) => {
     expect(isArtifactPath(path)).toBe(false);
     expect(pathRisk([], path, 10).level).toBe("strict");

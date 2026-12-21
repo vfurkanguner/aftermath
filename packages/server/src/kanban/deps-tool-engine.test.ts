@@ -163,8 +163,14 @@ gitTest("a card that adds a dependency mid-run gets its own install and its test
       expect(yield* call("fix")).toEqual({ refused: DEPS_BUSY });
       release();
       for (let i = 0; i < 200 && !finished; i++) yield* Effect.sleep(10);
-      yield* Effect.sleep(20);
-      expect((yield* call("fix")) as unknown).toEqual({ sync: { kind: "current" } });
+      // The hold lifts once the install's own clean-up has run (a moment after it finished): under a
+      // loaded full-suite run a fixed short sleep was not always enough, so wait for it (bounded).
+      let after: unknown = yield* call("fix");
+      for (let i = 0; i < 250 && JSON.stringify(after) === JSON.stringify({ refused: DEPS_BUSY }); i++) {
+        yield* Effect.sleep(20);
+        after = yield* call("fix");
+      }
+      expect(after).toEqual({ sync: { kind: "current" } });
     }).pipe(Effect.scoped, Effect.provide(db)),
   );
 });

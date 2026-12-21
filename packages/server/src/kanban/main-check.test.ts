@@ -1,5 +1,5 @@
 import type { TestReport } from "@aftermath/contracts";
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber, Semaphore } from "effect";
 import { expect, test } from "vite-plus/test";
 import { type BranchVsMain, failureVerdict, type MainTestResult, outcomeWithBaseline } from "./main-baseline.js";
 import { type BoardMainCheckDeps, judgeAgainstMain, type MainRunResult, mainRunResults, needsBoardMainCheck } from "./main-check.js";
@@ -27,7 +27,8 @@ const world = (card: Extract<SuiteOutcome, { kind: "failed" }>, onMain: SuiteOut
   const branch: BranchVsMain = { holds: (sha) => sha === BASE, atOrAfterBase: (sha) => sha === BASE };
   const ran: Array<{ sha: string; tests: ReadonlyArray<string> }> = [];
   const notes: Array<string> = [];
-  const claimed = new Set<string>();
+  const checked = new Map<string, Set<string>>();
+  const lock = Semaphore.makeUnsafe(1);
   const deps: BoardMainCheckDeps = {
     judge: () =>
       Effect.succeed({
@@ -43,10 +44,12 @@ const world = (card: Extract<SuiteOutcome, { kind: "failed" }>, onMain: SuiteOut
       Effect.sync(() => {
         for (const r of results) store.set(r.name, { ...r, sha, source: "main-check", at: "2026-12-19T00:00:00.000Z" });
       }),
-    claim: (sha) => {
-      if (claimed.has(sha)) return true;
-      claimed.add(sha);
-      return false;
+    serialize: (_sha, effect) => Semaphore.withPermit(lock, effect),
+    checked: (sha) => checked.get(sha) ?? new Set(),
+    markChecked: (sha, tests) => {
+      const names = checked.get(sha) ?? new Set<string>();
+      for (const t of tests) names.add(t);
+      checked.set(sha, names);
     },
     note: (line) => Effect.sync(() => void notes.push(line)),
   };
@@ -84,8 +87,8 @@ test("AFT-592: only new failures stop the card: one that passes on main is the c
 
 test("AFT-592: main's suite runs once per main commit, never for a sandboxed suite or an adapter that checked main", () => {
   const card = failed(RED);
-  const w = world(card, { kind: "error", message: "no deps" });
-  // Main's run gave nothing: the failures stand, and that commit is not run again.
+  // Main's run finished but told nothing (its tree failed everything): not run again.
+  const w = world(card, failed([...RED, "home.spec.ts › loads", "nav.spec.ts › opens"]));
   expect(judged(card, w).kind).toBe("failed");
   expect(judged(card, w).kind).toBe("failed");
   expect(w.ran).toHaveLength(1);
@@ -96,6 +99,54 @@ test("AFT-592: main's suite runs once per main commit, never for a sandboxed sui
   expect(needsBoardMainCheck({ verdicts: unknown, mergeBase: BASE, adapterChecked: true, unsandboxed: true })).toBe(false);
   expect(needsBoardMainCheck({ verdicts: unknown, mergeBase: null, adapterChecked: false, unsandboxed: true })).toBe(false);
   expect(needsBoardMainCheck({ verdicts: unknown, mergeBase: BASE, adapterChecked: false, unsandboxed: true })).toBe(true);
+});
+
+test("AFT-613: a main run that did not finish (an error, a timeout) marks nothing: the next card checks again", () => {
+  const card = failed(RED);
+  const w = world(card, { kind: "error", message: "no deps" });
+  expect(judged(card, w).kind).toBe("failed");
+  expect(judged(card, w).kind).toBe("failed");
+  expect(w.ran).toHaveLength(2);
+});
+
+test("AFT-613: a run narrowed to one card's failures says nothing of another card's: those are checked", () => {
+  const other = "checkout.spec.ts › pays";
+  const a = failed([RED[0]!], ["home.spec.ts › loads"]);
+  const w = world(a, failed([RED[0]!], ["home.spec.ts › loads"]));
+  expect(judged(a, w).kind).toBe("passed");
+  // Card B on the same base fails another test that main's narrowed run never ran.
+  const b = failed([other]);
+  const wb = world(b, failed([other], ["home.spec.ts › loads"]));
+  const shared = { ...wb.deps, checked: w.deps.checked, markChecked: w.deps.markChecked, serialize: w.deps.serialize };
+  const out = Effect.runSync(
+    judgeAgainstMain(shared, { adapterChecked: false, unsandboxed: true }).pipe(Effect.map((v) => outcomeWithBaseline(b, v.verdicts))),
+  );
+  expect(wb.ran).toEqual([{ sha: BASE, tests: [other] }]);
+  expect(out.kind).toBe("passed");
+});
+
+test("AFT-613: two cards on one base failing together: the second waits for main's run and reads its results", async () => {
+  const card = failed(RED, ["home.spec.ts › loads"]);
+  const w = world(card, failed(RED, ["home.spec.ts › loads"]));
+  const gate = Effect.runSync(Deferred.make<void>());
+  const slow: BoardMainCheckDeps = {
+    ...w.deps,
+    runOnMain: (sha, tests) => Deferred.await(gate).pipe(Effect.andThen(w.deps.runOnMain(sha, tests))),
+  };
+  const judge = judgeAgainstMain(slow, { adapterChecked: false, unsandboxed: true }).pipe(
+    Effect.map((v) => outcomeWithBaseline(card, v.verdicts)),
+  );
+  const outs = await Effect.runPromise(
+    Effect.gen(function* () {
+      const a = yield* Effect.forkChild(judge);
+      const b = yield* Effect.forkChild(judge);
+      yield* Effect.sleep("20 millis");
+      yield* Deferred.succeed(gate, undefined);
+      return [yield* Fiber.join(a), yield* Fiber.join(b)];
+    }),
+  );
+  expect(outs.map((o) => o.kind)).toEqual(["passed", "passed"]);
+  expect(w.ran).toHaveLength(1);
 });
 
 test("AFT-592: main's results: every failure and every pass; an incomplete or empty run tells nothing", () => {

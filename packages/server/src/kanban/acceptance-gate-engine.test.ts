@@ -307,8 +307,9 @@ describe("the pure parts", () => {
   test("the OK resumes only a card waiting on the gate", () => {
     const wait = { gate: true, column: "in_progress", attention: "needs-decision", message: acceptanceGateQuestion(recorded()), acceptance: recorded() };
     expect(approveResumes(wait)).toBe(true);
-    // Gate off: the card waits on the agent's own question (or an empty diff), not the gate.
-    expect(approveResumes({ ...wait, gate: false })).toBe(false);
+    // AFT-613: the gate turned off while the card waited on its question: the wait is still the
+    // gate's, so the OK ends it (else nothing would start and nothing would say to press Resume).
+    expect(approveResumes({ ...wait, gate: false })).toBe(true);
     expect(approveResumes({ ...wait, attention: null })).toBe(false);
     expect(approveResumes({ ...wait, column: "review" })).toBe(false);
     // Gate on, but the run ended with the agent's own question (it wins over the gate's): the OK
