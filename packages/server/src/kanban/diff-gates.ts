@@ -105,30 +105,27 @@ const findSecretValues = (
 export const PRIVATE_KEY_BLOCK = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$(?![\s\S]))/g;
 
 /**
+ * Combined single-pass alternation for `maskSecrets`: `PRIVATE_KEY_BLOCK` first so a full key block
+ * wins over the bare BEGIN header, and `sk-ant-`/`sk-proj-` before `sk-` matching `SECRET_PATTERNS`.
+ */
+const MASK_SECRETS_ALL = new RegExp(
+  [PRIVATE_KEY_BLOCK.source, ...SECRET_PATTERNS.map((p) => p.pattern.source)].join("|"),
+  "g",
+);
+
+/**
  * Agent import: `text` with every secret the patterns find replaced by its masked form (`sk-a…`),
  * and how many were replaced. Overlapping matches count once, as in `findSecrets`; a private key
  * is masked whole (`PRIVATE_KEY_BLOCK`), never just its header.
  */
 export const maskSecrets = (text: string): { readonly text: string; readonly count: number } => {
-  const spans: Array<readonly [number, number]> = [];
-  for (const pattern of [PRIVATE_KEY_BLOCK, ...SECRET_PATTERNS.map((p) => p.pattern)]) {
-    pattern.lastIndex = 0;
-    for (const m of text.matchAll(pattern)) {
-      const start = m.index;
-      const end = start + m[0].length;
-      if (spans.some(([s, e]) => start < e && s < end)) continue;
-      spans.push([start, end]);
-    }
-  }
-  if (spans.length === 0) return { text, count: 0 };
-  spans.sort((a, b) => a[0] - b[0]);
-  let out = "";
-  let at = 0;
-  for (const [start, end] of spans) {
-    out += text.slice(at, start) + maskSecret(text.slice(start, end));
-    at = end;
-  }
-  return { text: out + text.slice(at), count: spans.length };
+  let count = 0;
+  MASK_SECRETS_ALL.lastIndex = 0;
+  const replaced = text.replace(MASK_SECRETS_ALL, (match) => {
+    count += 1;
+    return maskSecret(match);
+  });
+  return count === 0 ? { text, count: 0 } : { text: replaced, count };
 };
 
 /**
@@ -143,7 +140,8 @@ export const checkDiffGates = (
 ): Effect.Effect<DiffGates, WorktreeError> =>
   Effect.gen(function* () {
     const base = yield* gatesBase(worktreePath, baseSha, trustedMain);
-    const files = yield* changedFiles(worktreePath, baseSha, { base });
+    // Only rule files need SHA-256 content hashes here; avoid opening & hashing every changed file.
+    const files = yield* changedFiles(worktreePath, baseSha, { base, hashFilter: isRuleFile });
     const ruleFileStates = files
       .filter((f) => isRuleFile(f.path))
       .map((f) => ({ path: f.path, sha256: f.sha256 }))

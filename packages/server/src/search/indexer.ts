@@ -53,9 +53,16 @@ export const turnRefId = (threadId: string, turnId: string): string => `${thread
 /** Prompt, blank line, reply; markers stripped; cut to `SEARCH_TURN_BODY_MAX_CHARS`. */
 const turnBody = (prompt: string, reply: string): string => {
   const joined = prompt !== "" && reply !== "" ? `${prompt}${PART_SEPARATOR}${reply}` : prompt + reply;
-  return Array.from(stripMarkers(joined).slice(0, SEARCH_TURN_BODY_MAX_CHARS * 2))
-    .slice(0, SEARCH_TURN_BODY_MAX_CHARS)
-    .join("");
+  const cleaned = stripMarkers(joined);
+  if (cleaned.length <= SEARCH_TURN_BODY_MAX_CHARS) return cleaned;
+  let cp = 0;
+  let i = 0;
+  while (i < cleaned.length && cp < SEARCH_TURN_BODY_MAX_CHARS) {
+    const code = cleaned.charCodeAt(i);
+    i += code >= 0xd800 && code <= 0xdbff && i + 1 < cleaned.length ? 2 : 1;
+    cp += 1;
+  }
+  return i >= cleaned.length ? cleaned : cleaned.slice(0, i);
 };
 
 /** Builds `head`'s queued turns into `turn` entries and dequeues them, in the caller's transaction. */

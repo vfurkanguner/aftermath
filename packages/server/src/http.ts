@@ -614,7 +614,7 @@ export const startServer = (
     // default and no machine check: the host running the suite is not the board under test.
     const machine =
       opts.scriptedAgentDir === undefined
-        ? { testRunsDefault: machineTestRunsDefault(machineMemoryBytes()), load: startMachineSampler() }
+        ? { testRunsDefault: machineTestRunsDefault(machineMemoryBytes()), load: startMachineSampler({ demandDriven: true }) }
         : undefined;
     if (machine !== undefined) yield* Scope.addFinalizer(scope, Effect.sync(machine.load.stop));
     // The kanban engine, forked into the server scope after the chat engine (it reacts to its

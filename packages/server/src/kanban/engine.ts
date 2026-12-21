@@ -2521,6 +2521,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const activeTests = new TestSlots<SuiteHolder>(
       parseMaxTestRuns(Option.getOrNull(yield* Settings.get(BOARD_MAX_TEST_RUNS_KEY).pipe(withDb)), opts.machine?.testRunsDefault),
       machineLoad.pressure,
+      (active) => machineLoad.setActive?.(active),
     );
     const testSlotFree = () => activeTests.free();
     /** Review finding 1: a project's one App URL serves one test run at a time. */
@@ -3917,13 +3918,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     const readCardRisk = (cardId: string, worktree: { readonly path: string; readonly baseSha: string }) =>
       Effect.gen(function* () {
-        const paths = yield* changedFiles(worktree.path, worktree.baseSha).pipe(
-          Effect.map((files): ReadonlyArray<string> | null => files.map((f) => f.path)),
-          Effect.catch(() => Effect.succeed(null)),
-        );
-        const inputs = yield* riskInputs(worktree.path, worktree.baseSha, isRiskPolicyFile, RISK_POLICY_MAX_BYTES).pipe(
-          Effect.map((i): RiskInputs | null => i),
-          Effect.catch(() => Effect.succeed(null)),
+        // Risk evaluation only needs changed paths, never SHA-256 content hashes of every file.
+        const [paths, inputs] = yield* Effect.all(
+          [
+            changedFiles(worktree.path, worktree.baseSha, { hashFilter: () => false }).pipe(
+              Effect.map((files): ReadonlyArray<string> | null => files.map((f) => f.path)),
+              Effect.catch(() => Effect.succeed(null)),
+            ),
+            riskInputs(worktree.path, worktree.baseSha, isRiskPolicyFile, RISK_POLICY_MAX_BYTES).pipe(
+              Effect.map((i): RiskInputs | null => i),
+              Effect.catch(() => Effect.succeed(null)),
+            ),
+          ],
+          { concurrency: 2 },
         );
         const row = Option.getOrNull(yield* Cards.get(cardId).pipe(withDb));
         if (row === null) return null;
@@ -3972,9 +3979,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             Effect.map((a): A | null => a),
             Effect.catch(() => Effect.succeed(null)),
           );
-        const refusal = yield* commitBeforeDone(cardId, row.title, review.worktreePath, review.baseSha);
-        const after = refusal === null ? yield* orNull(worktreeFingerprint(review.worktreePath)) : null;
-        const files = after === null ? null : yield* orNull(changedFiles(review.worktreePath, review.baseSha));
+        const committed = yield* commitBeforeDoneWithSnapshot(cardId, row.title, review.worktreePath, review.baseSha);
+        const refusal = committed.refusal;
+        const after =
+          refusal !== null
+            ? null
+            : committed.after !== undefined
+              ? committed.after
+              : yield* orNull(worktreeFingerprint(review.worktreePath));
+        const files =
+          after === null
+            ? null
+            : committed.files !== undefined
+              ? committed.files
+              : yield* orNull(changedFiles(review.worktreePath, review.baseSha));
         const next = approvalAfterCommit({ approval: review.approval, after, files });
         if (next === null || after === null) {
           yield* log(`card ${cardId} ${skip === "light" ? "light change" : "no-e2e change"} not committed after review`);
@@ -4424,7 +4442,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         { adapterChecked: outcome.mainCheck !== undefined, unsandboxed },
       );
 
-    const commitBeforeDone = (cardId: string, title: string, path: string, baseSha: string): Effect.Effect<string | null> =>
+    const commitBeforeDoneWithSnapshot = (
+      cardId: string,
+      title: string,
+      path: string,
+      baseSha: string,
+    ): Effect.Effect<{
+      readonly refusal: string | null;
+      readonly after?: WorktreeFingerprint | null;
+      readonly files?: ReadonlyArray<ChangedFile> | null;
+    }> =>
       Effect.gen(function* () {
         const orNull = <A, E>(e: Effect.Effect<A, E>) =>
           e.pipe(
@@ -4435,27 +4462,32 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const decision = doneCommitDecision({ uncommitted, title, cardId });
         if (decision.kind === "refuse") {
           yield* log(`card ${cardId} uncommitted work unread before done`);
-          return decision.message;
+          return { refusal: decision.message };
         }
-        if (decision.kind === "none") return null;
+        if (decision.kind === "none") return { refusal: null };
         const head = yield* orNull(commitWorktreeChanges(path, decision.message));
         if (head === null) {
           yield* log(`card ${cardId} commit before done failed`);
-          return COMMIT_BEFORE_DONE_COPY;
+          return { refusal: COMMIT_BEFORE_DONE_COPY };
         }
         yield* log(`card ${cardId} work committed before done`);
         yield* CardActivity.add(cardId, committedBeforeDoneLine(head)).pipe(withDb);
-        const after = yield* orNull(worktreeFingerprint(path));
-        const files = yield* orNull(changedFiles(path, baseSha));
+        const [after, files] = yield* Effect.all(
+          [orNull(worktreeFingerprint(path)), orNull(changedFiles(path, baseSha))],
+          { concurrency: 2 },
+        );
         const approval = yield* CardRuns.approvalFor(cardId).pipe(withDb);
         const next = approvalAfterCommit({ approval, after, files });
         if (approval !== null && next !== null) yield* CardRuns.replaceApproval(cardId, approval, next).pipe(withDb);
-        return null;
+        return { refusal: null, after, files };
       }).pipe(
         Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(COMMIT_BEFORE_DONE_COPY),
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed({ refusal: COMMIT_BEFORE_DONE_COPY }),
         ),
       );
+
+    const commitBeforeDone = (cardId: string, title: string, path: string, baseSha: string): Effect.Effect<string | null> =>
+      commitBeforeDoneWithSnapshot(cardId, title, path, baseSha).pipe(Effect.map((r) => r.refusal));
 
     /**
      * C0 §3/§4: the finding that sends a settling suite's card to Code Review

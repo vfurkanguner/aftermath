@@ -635,11 +635,20 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
        * file moved. Returns how many files moved.
        */
       const reconcileFolders: Effect.Effect<number> = Effect.gen(function* () {
+        // Read top-level flat files once so already-migrated rows never trigger O(N) `lstat` syscalls.
+        const topEntries = yield* Effect.promise(() =>
+          readdir(dir, { withFileTypes: true }).catch(() => [] as ReadonlyArray<import("node:fs").Dirent>),
+        );
+        const flatFiles = new Set<string>();
+        for (const e of topEntries) if (e.isFile()) flatFiles.add(e.name);
+        if (flatFiles.size === 0) return 0;
+
         let moved = 0;
         for (const row of yield* Attachments.listPlacements().pipe(withDb)) {
           const want = row.threadId === null ? row.fileName : boundFileName(row.threadId, row.fileName);
           const from = want !== row.fileName ? row.fileName : basename(row.fileName);
           if (from === want) continue;
+          if (!flatFiles.has(from) && want === row.fileName) continue;
           if (!(yield* Effect.promise(() => isFileAt(want))) && (yield* Effect.promise(() => isFileAt(from)))) {
             if (yield* Effect.promise(() => moveFile(from, want))) moved += 1;
           }
@@ -658,15 +667,17 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
         };
 
         const partials = yield* Effect.promise(() => readdir(partialDir).catch(() => [] as string[]));
-        for (const entry of partials) {
-          const removed = yield* Effect.promise(() =>
-            rm(join(partialDir, entry), { recursive: true, force: true }).then(
-              () => true,
-              () => false,
-            ),
-          );
-          count(removed);
-        }
+        yield* Effect.forEach(
+          partials,
+          (entry) =>
+            Effect.promise(() =>
+              rm(join(partialDir, entry), { recursive: true, force: true }).then(
+                () => true,
+                () => false,
+              ),
+            ).pipe(Effect.tap((removed) => Effect.sync(() => count(removed)))),
+          { concurrency: 16, discard: true },
+        );
 
         // A bind whose turn never got its user-message (the process died, or the unbind
         // failed, between the bind and the append): those rows go back to pending, so they
@@ -695,27 +706,42 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
         }
 
         const known = new Set(yield* Attachments.listFileNames().pipe(withDb));
-        const isDirectory = (path: string) =>
-          Effect.promise(() => lstat(path).then((s) => s.isDirectory(), () => false));
-        const entries = yield* Effect.promise(() => readdir(dir).catch(() => [] as string[]));
-        for (const entry of entries) {
-          if (entry === PARTIAL_DIR || known.has(entry)) continue;
-          const path = join(dir, entry);
-          if (yield* isDirectory(path)) {
-            // A thread's folder: its unknown files go, then the folder itself when left empty.
-            // Any other directory is left alone.
-            if (attachmentThreadFolder(entry) === null) continue;
-            const inner = yield* Effect.promise(() => readdir(path).catch(() => [] as string[]));
-            for (const name of inner) {
-              const innerPath = join(path, name);
-              if (known.has(`${entry}/${name}`) || (yield* isDirectory(innerPath))) continue;
-              count(yield* Effect.promise(() => removeQuietly(innerPath)));
-            }
-            yield* Effect.promise(() => rmdir(path).catch(() => undefined));
-            continue;
-          }
-          count(yield* Effect.promise(() => removeQuietly(path)));
-        }
+        const entries = yield* Effect.promise(() =>
+          readdir(dir, { withFileTypes: true }).catch(() => [] as ReadonlyArray<import("node:fs").Dirent>),
+        );
+        yield* Effect.forEach(
+          entries,
+          (entry) =>
+            Effect.gen(function* () {
+              const name = entry.name;
+              if (name === PARTIAL_DIR || known.has(name)) return;
+              const path = join(dir, name);
+              if (entry.isDirectory()) {
+                // A thread's folder: its unknown files go, then the folder itself when left empty.
+                // Any other directory is left alone.
+                if (attachmentThreadFolder(name) === null) return;
+                const inner = yield* Effect.promise(() =>
+                  readdir(path, { withFileTypes: true }).catch(() => [] as ReadonlyArray<import("node:fs").Dirent>),
+                );
+                let remaining = 0;
+                for (const child of inner) {
+                  if (known.has(`${name}/${child.name}`) || child.isDirectory()) {
+                    remaining += 1;
+                    continue;
+                  }
+                  const removed = yield* Effect.promise(() => removeQuietly(join(path, child.name)));
+                  count(removed);
+                  if (!removed) remaining += 1;
+                }
+                if (remaining === 0) {
+                  yield* Effect.promise(() => rmdir(path).catch(() => undefined));
+                }
+                return;
+              }
+              count(yield* Effect.promise(() => removeQuietly(path)));
+            }),
+          { concurrency: 16, discard: true },
+        );
 
         yield* log(`collected ${collected} attachment file(s)`);
         return collected;

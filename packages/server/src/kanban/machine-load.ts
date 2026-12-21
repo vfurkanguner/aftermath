@@ -105,6 +105,8 @@ export interface MachineLoad {
   readonly pressure: () => MachinePressure | null;
   /** `fn` runs whenever the pressure's kind changes (null included); returns the unsubscribe. */
   readonly onChange: (fn: () => void) => () => void;
+  /** Optional demand-driven toggle: pauses background polling while zero test suites hold a slot. */
+  readonly setActive?: (active: boolean) => void;
 }
 
 /** A machine that never holds (tests, e2e, an unreadable platform). */
@@ -161,16 +163,26 @@ export interface RawReading {
 }
 
 const readDarwin = async (): Promise<RawReading> => {
-  const [level, swap, vm] = await Promise.all([
-    run("/usr/sbin/sysctl", ["-n", "kern.memorystatus_vm_pressure_level"]),
-    run("/usr/sbin/sysctl", ["-n", "vm.swapusage"]),
+  // Combine both sysctl queries into one process spawn instead of two.
+  const [sys, vm] = await Promise.all([
+    run("/usr/sbin/sysctl", ["kern.memorystatus_vm_pressure_level", "vm.swapusage"]),
     run("/usr/bin/vm_stat", []),
   ]);
-  const lv = level === null ? Number.NaN : Number(level.trim());
+  let lv = Number.NaN;
+  let swap: { used: number; total: number } | null = null;
+  if (sys !== null) {
+    for (const line of sys.split("\n")) {
+      if (line.startsWith("kern.memorystatus_vm_pressure_level:")) {
+        lv = Number(line.slice("kern.memorystatus_vm_pressure_level:".length).trim());
+      } else if (line.startsWith("vm.swapusage:")) {
+        swap = parseDarwinSwapUsage(line.slice("vm.swapusage:".length).trim());
+      }
+    }
+  }
   const stat = vm === null ? null : parseVmStat(vm);
   return {
     memoryPressureLevel: Number.isFinite(lv) ? lv : null,
-    swap: swap === null ? null : parseDarwinSwapUsage(swap),
+    swap,
     swapOutBytes: stat === null ? null : stat.swapouts * stat.pageSize,
   };
 };
@@ -207,11 +219,14 @@ export const startMachineSampler = (opts?: {
   readonly now?: () => number;
   readonly loadavg?: () => number;
   readonly cpus?: number;
+  /** When true, polling stays paused (0 spawns/hr) until `setActive(true)` is called. */
+  readonly demandDriven?: boolean;
 }): MachineLoad & { readonly stop: () => void; readonly sample: () => Promise<void> } => {
   const read = opts?.read ?? readRaw;
   const now = opts?.now ?? Date.now;
   const load1 = opts?.loadavg ?? (() => loadavg()[0] ?? 0);
   const cpus = opts?.cpus ?? availableParallelism();
+  const intervalMs = opts?.intervalMs ?? MACHINE_SAMPLE_MS;
   let current: MachinePressure | null = null;
   let last: { atMs: number; swapOutBytes: number } | null = null;
   const listeners = new Set<() => void>();
@@ -236,22 +251,49 @@ export const startMachineSampler = (opts?: {
     if (changed) for (const fn of listeners) fn();
   };
   let busy = false;
-  const timer = setInterval(() => {
-    if (busy) return;
+  let stopped = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const triggerSample = () => {
+    if (busy || stopped) return;
     busy = true;
     void sample().finally(() => {
       busy = false;
     });
-  }, opts?.intervalMs ?? MACHINE_SAMPLE_MS);
-  timer.unref?.();
-  void sample();
+  };
+  const startTimer = () => {
+    if (stopped || timer !== null) return;
+    timer = setInterval(triggerSample, intervalMs);
+    timer.unref?.();
+    triggerSample();
+  };
+  const stopTimer = () => {
+    if (timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+    // Clear baseline so swap-out rate is never distorted across an idle gap.
+    last = null;
+    if (current !== null) {
+      current = null;
+      for (const fn of listeners) fn();
+    }
+  };
+  if (opts?.demandDriven !== true) startTimer();
   return {
     pressure: () => current,
     onChange: (fn) => {
       listeners.add(fn);
       return () => listeners.delete(fn);
     },
-    stop: () => clearInterval(timer),
+    setActive: (active) => {
+      if (stopped) return;
+      if (active) startTimer();
+      else if (opts?.demandDriven === true) stopTimer();
+    },
+    stop: () => {
+      stopped = true;
+      stopTimer();
+    },
     sample,
   };
 };

@@ -31,17 +31,27 @@ export const relocateLegacyWorktrees = (
 ): Effect.Effect<RelocateSummary, never, SqlClient.SqlClient> =>
   Effect.gen(function* () {
     const rows = yield* Worktrees.listActive();
+    // Fast skip when no active worktree path even contains `.aftermath/worktrees`.
+    const legacyCandidates = rows.filter((w) => w.path.includes(`${sep}.aftermath${sep}worktrees`));
+    if (legacyCandidates.length === 0) return { moved: 0, kept: 0 };
     const busy = (yield* BackgroundJobs.running().pipe(Effect.orElseSucceed(() => []))).flatMap((j) =>
       j.cwd === null || j.cwd === undefined ? [] : [realpathOrSelf(j.cwd)],
     );
     let moved = 0;
     let kept = 0;
     const roots = new Set<string>();
-    for (const w of rows) {
-      const project = yield* Projects.get(w.projectId).pipe(Effect.orElseSucceed(() => Option.none()));
-      if (Option.isNone(project)) continue;
-      const root = project.value.path;
-      const realRoot = realpathOrSelf(root);
+    const projectRoots = new Map<string, { readonly root: string; readonly realRoot: string } | null>();
+    for (const w of legacyCandidates) {
+      let cached = projectRoots.get(w.projectId);
+      if (cached === undefined) {
+        const project = yield* Projects.get(w.projectId).pipe(Effect.orElseSucceed(() => Option.none()));
+        cached = Option.isNone(project)
+          ? null
+          : { root: project.value.path, realRoot: realpathOrSelf(project.value.path) };
+        projectRoots.set(w.projectId, cached);
+      }
+      if (cached === null) continue;
+      const { root, realRoot } = cached;
       if (dirname(w.path) !== legacyCardWorktreesDir(realRoot) && dirname(w.path) !== legacyCardWorktreesDir(root)) continue;
       roots.add(root);
       if (busy.some((cwd) => inside(cwd, w.path))) {

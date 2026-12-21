@@ -514,11 +514,16 @@ export const makeGitSync = (deps: GitSyncDeps, scope: Scope.Scope): GitSync => {
   const allProjects = (trigger: SyncTrigger) =>
     Effect.gen(function* () {
       const projects = yield* deps.projects;
-      for (const p of projects) {
-        if (trigger !== "interval" && throttled(p.id)) continue;
-        yield* syncProject(p.id, trigger);
-        if (deps.afterSync !== undefined) yield* deps.afterSync(p.id);
-      }
+      yield* Effect.forEach(
+        projects,
+        (p) =>
+          Effect.gen(function* () {
+            if (trigger !== "interval" && throttled(p.id)) return;
+            yield* syncProject(p.id, trigger);
+            if (deps.afterSync !== undefined) yield* deps.afterSync(p.id);
+          }),
+        { concurrency: 4, discard: true },
+      );
     }).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("git sync pass failed", { trigger }),

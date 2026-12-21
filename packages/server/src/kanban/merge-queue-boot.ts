@@ -249,9 +249,40 @@ export const startMergeQueue = (
       ),
       cards: (projectId) =>
         Effect.gen(function* () {
-          const rows = yield* Cards.listByProject(projectId);
+          const [rows, worktrees] = yield* Effect.all([
+            Cards.listByProject(projectId),
+            Worktrees.listByProject(projectId),
+          ]);
+          // One map for the whole project eliminates N+1 `Worktrees.byCard` queries over all Done cards.
+          const byCard = new Map<string, Worktrees.WorktreeRow>();
+          for (const w of worktrees) {
+            if (w.cardId !== null && !byCard.has(w.cardId)) byCard.set(w.cardId, w);
+          }
           const out: Array<MergeCard & { readonly mergeQueuedAt: number | null }> = [];
-          for (const row of rows) if (row.column === "merge" || row.column === "done") out.push(yield* toMergeCard(row));
+          for (const row of rows) {
+            if (row.column !== "merge" && row.column !== "done") continue;
+            const w = byCard.get(row.id);
+            const active = w !== undefined && w.state === "active" ? w : null;
+            // `done` cards are only ever inspected by `reconcileAtBoot` when `mergeState === "merged"`
+            // and an active worktree still needs cleanup; skip all other historical `done` cards.
+            if (row.column === "done" && (row.mergeState !== "merged" || active === null)) continue;
+            out.push({
+              id: row.id,
+              projectId: row.projectId,
+              title: row.title,
+              ...(row.number > 0 ? { key: row.key } : {}),
+              column: row.column,
+              mergeState: row.mergeState,
+              mergeReason: row.mergeReason,
+              queuedBy: row.mergeQueuedBy,
+              mergeQueuedAt: row.mergeQueuedAt,
+              hadWorktree: w !== undefined,
+              worktree:
+                active === null
+                  ? null
+                  : { path: active.path, branch: active.branch, baseSha: active.baseSha, baseRef: active.baseRef },
+            });
+          }
           return out;
         }).pipe(withDb, orElse<ReadonlyArray<MergeCard & { readonly mergeQueuedAt: number | null }>>([])),
       lastMerge: (projectId, cardId, since) => GitRefMoves.lastMergeOf(projectId, cardId, since).pipe(withDb),

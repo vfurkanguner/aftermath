@@ -25,6 +25,7 @@ export class TestSlots<T> {
   constructor(
     private max: number,
     private readonly pressure: () => MachinePressure | null = () => null,
+    private readonly onActiveChange?: (active: boolean) => void,
   ) {}
 
   /** Runs holding a slot now. */
@@ -61,12 +62,14 @@ export class TestSlots<T> {
   take(run: T): boolean {
     if (this.held.has(run)) return true;
     if (!this.free()) return false;
+    const wasEmpty = this.held.size === 0;
     this.held.add(run);
+    if (wasEmpty) this.onActiveChange?.(true);
     return true;
   }
 
   release(run: T): void {
-    this.held.delete(run);
+    if (this.held.delete(run) && this.held.size === 0) this.onActiveChange?.(false);
   }
 
   /** Every run holding a slot now (harness 2026-12-16: said to a waiting `board_run_e2e`, swept for leaks). */

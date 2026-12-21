@@ -102,12 +102,25 @@ export const extractCodexTurns = (history: ReadonlyArray<CodexHistoryTurn>): Ext
   return { turns, messageCount, masked };
 };
 
+/** Truncates `text` to at most `max` Unicode code points without splitting surrogate pairs or allocating `Array.from`. */
+const sliceCodePoints = (text: string, max: number): string => {
+  if (text.length <= max) return text;
+  let cp = 0;
+  let i = 0;
+  while (i < text.length && cp < max) {
+    const code = text.charCodeAt(i);
+    i += code >= 0xd800 && code <= 0xdbff && i + 1 < text.length ? 2 : 1;
+    cp += 1;
+  }
+  return i >= text.length ? text : text.slice(0, i);
+};
+
 /** "User: …", blank line, "Assistant: …"; cut to `OUTSIDE_TURN_BODY_MAX_CHARS`. */
 export const outsideTurnBody = (turn: OutsideTurn): string => {
   const parts: Array<string> = [];
   if (turn.user !== "") parts.push(USER_LABEL + turn.user);
   if (turn.assistant !== "") parts.push(ASSISTANT_LABEL + turn.assistant);
-  return Array.from(parts.join(PART_SEPARATOR)).slice(0, OUTSIDE_TURN_BODY_MAX_CHARS).join("");
+  return sliceCodePoints(parts.join(PART_SEPARATOR), OUTSIDE_TURN_BODY_MAX_CHARS);
 };
 
 /** The key of an outside session in the index. */
@@ -133,35 +146,75 @@ const UPSERT_STATE = `INSERT INTO outside_session_index (key, source, session_id
   ON CONFLICT(key) DO UPDATE SET project_id = excluded.project_id, account_id = excluded.account_id, title = excluded.title,
     message_count = excluded.message_count, last_modified = excluded.last_modified`;
 
-/** Replaces one session's rows (its entry, its turns, its state) in one transaction. */
+const OUTSIDE_WRITE_CHUNK = 32;
+
+/** Replaces one session's rows (its entry, its turns, its state) in chunked transactions to avoid event-loop stalls. */
 export const writeOutsideSession = (record: OutsideSessionRecord) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const key = outsideKey(record.source, record.sessionId);
     const title = maskSecrets(stripMarkers(record.title)).text;
+    const bodies: Array<{ readonly seq: number; readonly body: string }> = [];
+    let n = 0;
+    for (const turn of record.extracted.turns) {
+      const body = outsideTurnBody(turn);
+      if (body === "") continue;
+      n += 1;
+      bodies.push({ seq: n, body });
+    }
+    // Small sessions fit in one transaction; large transcripts chunk FTS5 tokenization across turns.
+    if (bodies.length <= OUTSIDE_WRITE_CHUNK) {
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql.unsafe(DROP_ENTRIES, [key]);
+          yield* sql.unsafe(INSERT_ENTRY, [OUTSIDE_SESSION_KIND, key, record.projectId, key, null, record.lastModified, title, ""]);
+          for (const item of bodies) {
+            yield* sql.unsafe(INSERT_ENTRY, [OUTSIDE_TURN_KIND, `${key}#${item.seq}`, record.projectId, key, String(item.seq), record.lastModified, "", item.body]);
+          }
+          yield* sql.unsafe(UPSERT_STATE, [
+            key,
+            record.source,
+            record.sessionId,
+            record.projectId,
+            record.accountId,
+            title,
+            record.extracted.messageCount,
+            record.lastModified,
+          ]);
+        }),
+      );
+      return;
+    }
     yield* sql.withTransaction(
       Effect.gen(function* () {
         yield* sql.unsafe(DROP_ENTRIES, [key]);
         yield* sql.unsafe(INSERT_ENTRY, [OUTSIDE_SESSION_KIND, key, record.projectId, key, null, record.lastModified, title, ""]);
-        let n = 0;
-        for (const turn of record.extracted.turns) {
-          const body = outsideTurnBody(turn);
-          if (body === "") continue;
-          n += 1;
-          yield* sql.unsafe(INSERT_ENTRY, [OUTSIDE_TURN_KIND, `${key}#${n}`, record.projectId, key, String(n), record.lastModified, "", body]);
-        }
-        yield* sql.unsafe(UPSERT_STATE, [
-          key,
-          record.source,
-          record.sessionId,
-          record.projectId,
-          record.accountId,
-          title,
-          record.extracted.messageCount,
-          record.lastModified,
-        ]);
       }),
     );
+    for (let i = 0; i < bodies.length; i += OUTSIDE_WRITE_CHUNK) {
+      const slice = bodies.slice(i, i + OUTSIDE_WRITE_CHUNK);
+      const isLast = i + OUTSIDE_WRITE_CHUNK >= bodies.length;
+      yield* Effect.yieldNow;
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (const item of slice) {
+            yield* sql.unsafe(INSERT_ENTRY, [OUTSIDE_TURN_KIND, `${key}#${item.seq}`, record.projectId, key, String(item.seq), record.lastModified, "", item.body]);
+          }
+          if (isLast) {
+            yield* sql.unsafe(UPSERT_STATE, [
+              key,
+              record.source,
+              record.sessionId,
+              record.projectId,
+              record.accountId,
+              title,
+              record.extracted.messageCount,
+              record.lastModified,
+            ]);
+          }
+        }),
+      );
+    }
   });
 
 /** The project's indexed outside sessions of one source: key → last write indexed. */

@@ -657,18 +657,24 @@ const safeEnv = (dirs: readonly [string, ...string[]]) =>
     if (!versionAtLeast(yield* fromGit(gitVersionOf(main, base)), ATTR_SOURCE_MIN)) {
       return yield* fail("unsupported", "git-too-old");
     }
-    const format = (yield* fromGit(
-      runGit(main, ["rev-parse", "--show-object-format"], base, { readOnly: true }),
-    )).trim();
+    const drivers = new Set<string>();
+    const [revOut] = yield* Effect.all(
+      [
+        fromGit(
+          runGit(
+            main,
+            ["rev-parse", "--show-object-format", "--path-format=absolute", "--git-common-dir"],
+            base,
+            { readOnly: true },
+          ),
+        ),
+        ...dirs.map((dir) => configuredDrivers(dir, base, drivers)),
+      ],
+      { concurrency: "unbounded" },
+    );
+    const [format = "", commonDir = ""] = revOut.trim().split("\n");
     const emptyTree = EMPTY_TREE[format];
     if (emptyTree === undefined) return yield* fail("unsupported", "object-format");
-    const commonDir = (yield* fromGit(
-      runGit(main, ["rev-parse", "--path-format=absolute", "--git-common-dir"], base, {
-        readOnly: true,
-      }),
-    )).trim();
-    const drivers = new Set<string>();
-    for (const dir of dirs) yield* configuredDrivers(dir, base, drivers);
     yield* infoAttributeDrivers(commonDir, drivers);
     // GIT_CONFIG_* rather than `-c`: a driver name may hold `=`.
     const filterEntries: [string, string][] = [];
@@ -1799,6 +1805,100 @@ export type BranchState = "reachable" | "unreachable" | "no-commits" | "gone";
  *
  * Read-only; runs in the root checkout. A timeout or an unexpected git error fails.
  */
+/**
+ * Batched `branchState` across many `(branch, baseSha, into)` pairs in one project root: resolves
+ * `layoutOf` once, reads all `refs/heads/*` tips in ONE `for-each-ref`, and for each unique `into`
+ * target uses ONE `for-each-ref --merged=<into>` (falling back to concurrent `is-ancestor` only
+ * when `into` is a branch ref that failed `--merged`).
+ */
+export const branchStates = (
+  root: string,
+  queries: ReadonlyArray<{ readonly key: string; readonly branch: string; readonly baseSha: string; readonly into: string }>,
+): Effect.Effect<ReadonlyMap<string, BranchState>, WorktreeError> =>
+  Effect.gen(function* () {
+    const out = new Map<string, BranchState>();
+    if (queries.length === 0) return out;
+    const validated: Array<{
+      readonly key: string;
+      readonly name: string;
+      readonly base: string;
+      readonly target: string;
+    }> = [];
+    for (const q of queries) {
+      const name = yield* checkedBranch(q.branch);
+      const base = yield* checkedSha(q.baseSha);
+      const target =
+        q.into === "HEAD" || FULL_SHA.test(q.into)
+          ? q.into
+          : isSafeBranchName(q.into)
+            ? `${BRANCH_REF_PREFIX}${q.into}`
+            : yield* fail("unsafe-input", "unsafe-into");
+      validated.push({ key: q.key, name, base, target });
+    }
+    const { realRoot } = yield* layoutOf(makeResolver(), root);
+    const env = baseEnv();
+    const opts = { readOnly: true, notEngine: true } as const;
+    const rawRefs = yield* runGit(
+      realRoot,
+      ["for-each-ref", "--format=%(refname:short)%00%(objectname)", BRANCH_REF_PREFIX],
+      env,
+      opts,
+    ).pipe(Effect.catch(toWorktreeError));
+    const tips = new Map<string, string>();
+    for (const line of rawRefs.split("\n")) {
+      if (line === "") continue;
+      const nul = line.indexOf("\0");
+      if (nul > 0) tips.set(line.slice(0, nul), line.slice(nul + 1).trim());
+    }
+
+    const pendingByTarget = new Map<string, Array<{ readonly key: string; readonly name: string; readonly tip: string }>>();
+    for (const q of validated) {
+      const tip = tips.get(q.name);
+      if (tip === undefined || !FULL_SHA.test(tip)) {
+        out.set(q.key, "gone");
+        continue;
+      }
+      if (tip === q.base) {
+        out.set(q.key, "no-commits");
+        continue;
+      }
+      let bucket = pendingByTarget.get(q.target);
+      if (bucket === undefined) {
+        bucket = [];
+        pendingByTarget.set(q.target, bucket);
+      }
+      bucket.push({ key: q.key, name: q.name, tip });
+    }
+
+    yield* Effect.forEach(
+      [...pendingByTarget.entries()],
+      ([target, items]) =>
+        Effect.gen(function* () {
+          const merged = yield* runGit(
+            realRoot,
+            ["for-each-ref", `--merged=${target}`, "--format=%(refname:short)", BRANCH_REF_PREFIX],
+            env,
+            opts,
+          ).pipe(
+            Effect.map((s): ReadonlySet<string> | null => {
+              const set = new Set<string>();
+              for (const line of s.split("\n")) if (line !== "") set.add(line);
+              return set;
+            }),
+            Effect.catchIf(isExit, () => Effect.succeed(null)),
+            Effect.catch(toWorktreeError),
+          );
+          if (merged === null) {
+            for (const item of items) out.set(item.key, "unreachable");
+            return;
+          }
+          for (const item of items) out.set(item.key, merged.has(item.name) ? "reachable" : "unreachable");
+        }),
+      { concurrency: 4, discard: true },
+    );
+    return out;
+  });
+
 export const branchState = (
   root: string,
   branch: string,
@@ -1984,14 +2084,14 @@ const gitRecords = (
 /** Files hashed at once by `changedFiles` and `worktreeFingerprint` (results keep git's order). */
 const HASH_CONCURRENCY = 16;
 
-const hashWorktreeFile = (dir: string, rel: string): Effect.Effect<string | null, WorktreeError> =>
+const hashWorktreeFile = (dir: string, rel: string, resolvedRoot?: string): Effect.Effect<string | null, WorktreeError> =>
   Effect.promise(async (): Promise<{ readonly sha256: string | null } | { readonly unhashable: string }> => {
     if (rel === "" || isAbsolute(rel) || rel.split("/").includes("..")) return { unhashable: "unsafe-path" };
     if (rel.endsWith("/")) return { unhashable: "nested-repo" };
     const abs = join(dir, rel);
     try {
       const parent = await realpath(dirname(abs));
-      const root = await realpath(dir);
+      const root = resolvedRoot ?? (await realpath(dir));
       if (parent !== root && !parent.startsWith(root + sep)) return { unhashable: "outside" };
       const stat = await lstat(abs);
       if (stat.isSymbolicLink()) return { sha256: sha256Hex(`\0symlink\0${await readlink(abs)}`) };
@@ -2020,6 +2120,8 @@ const hashWorktreeFile = (dir: string, rel: string): Effect.Effect<string | null
 export interface DiffBaseOptions {
   /** A base already worked out (`gatesBase`), used as is; default: `branchPoint` of `baseSha`. */
   readonly base?: string;
+  /** Optional predicate for which paths actually need SHA-256 content hashing (non-matching paths return `sha256: null`). */
+  readonly hashFilter?: (path: string) => boolean;
 }
 
 const diffBaseOf = (worktreePath: string, baseSha: string, opts?: DiffBaseOptions) =>
@@ -2038,24 +2140,35 @@ export const changedFiles = (
   Effect.gen(function* () {
     const base = yield* diffBaseOf(worktreePath, baseSha, opts);
     const { dir, env } = yield* checkedWorktree(worktreePath);
-    const status = yield* gitRecords(
-      dir,
-      ["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", base, "--"],
-      env,
+    const [status, untracked, resolvedRoot] = yield* Effect.all(
+      [
+        gitRecords(
+          dir,
+          ["diff", "--name-status", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", base, "--"],
+          env,
+        ),
+        gitRecords(dir, ["ls-files", "--others", "--exclude-standard", "-z"], env),
+        Effect.promise(() => realpath(dir).catch(() => undefined)),
+      ],
+      { concurrency: "unbounded" },
     );
-    const untracked = yield* gitRecords(dir, ["ls-files", "--others", "--exclude-standard", "-z"], env);
     const listed: Array<{ readonly path: string; readonly deleted: boolean; readonly untracked: boolean }> = [];
     for (let i = 0; i + 1 < status.length; i += 2) {
       listed.push({ path: status[i + 1] ?? "", deleted: (status[i] ?? "").startsWith("D"), untracked: false });
     }
     for (const path of untracked) listed.push({ path, deleted: false, untracked: true });
+    const hashFilter = opts?.hashFilter;
     // Hashed a few at a time (order kept): one by one, thousands of files take tens of seconds.
     return yield* Effect.forEach(
       listed,
       (f): Effect.Effect<ChangedFile, WorktreeError> =>
-        f.deleted
-          ? Effect.succeed({ path: f.path, sha256: null, untracked: false })
-          : Effect.map(hashWorktreeFile(dir, f.path), (sha256) => ({ path: f.path, sha256, untracked: f.untracked })),
+        f.deleted || (hashFilter !== undefined && !hashFilter(f.path))
+          ? Effect.succeed({ path: f.path, sha256: null, untracked: f.untracked })
+          : Effect.map(hashWorktreeFile(dir, f.path, resolvedRoot), (sha256) => ({
+              path: f.path,
+              sha256,
+              untracked: f.untracked,
+            })),
       { concurrency: HASH_CONCURRENCY },
     );
   });

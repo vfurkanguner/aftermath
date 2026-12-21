@@ -1,11 +1,10 @@
 import type { BoardGit, ProjectGitStatus } from "@aftermath/contracts";
-import { Effect, Option } from "effect";
+import { Effect } from "effect";
 import { cardSyncCardOf, type GitRefMoveRow } from "../db/git-ref-moves.js";
 import { gitBaseEnv } from "./env.js";
 import { type RemoteRunError, runRemoteGit } from "./remote.js";
-import { projectGitStatus } from "./status.js";
-import { readHeads, syncDecision, undoneSync } from "./sync.js";
-import { projectReadContext } from "./worktree.js";
+import { projectGitStatusWithContext } from "./status.js";
+import { syncDecision, undoneSync } from "./sync.js";
 
 /*
  * C2 §5: the board header's git line and the cards' stale bases, read in the background (after a
@@ -115,19 +114,32 @@ export const readBoardGit = (
   },
 ): Effect.Effect<{ readonly git: BoardGit; readonly baseBehind: ReadonlyMap<string, number> }> =>
   Effect.gen(function* () {
-    const status = yield* projectGitStatus(root).pipe(Effect.catch(() => Effect.succeed<ProjectGitStatus>({ state: "no-git" })));
-    // No git at all on a project that is not a trusted checkout.
-    const context =
-      status.state === "no-git" || status.state === "unsafe-repo" ? Option.none() : yield* projectReadContext(root).pipe(Effect.option);
-    const heads = Option.isNone(context) ? null : Option.getOrNull(yield* readHeads(context.value.realRoot).pipe(Effect.option));
-    const lastRefHead =
-      Option.isSome(context) && opts.last !== null && opts.last.reason.startsWith("card-sync:")
-        ? yield* refHead(context.value.realRoot, opts.last.ref)
+    const rich = yield* projectGitStatusWithContext(root).pipe(
+      Effect.catch(() =>
+        Effect.succeed({ status: { state: "no-git" as const }, realRoot: null, headSha: "", branchRef: "" }),
+      ),
+    );
+    const { status, realRoot, headSha, branchRef } = rich;
+    // Reuse `realRoot`, `headSha`, and `branchRef` from status instead of repeating `projectReadContext` + `readHeads`.
+    const needUpstream = realRoot !== null && status.state === "branch" && status.upstream !== null;
+    const needLastRef = realRoot !== null && opts.last !== null && opts.last.reason.startsWith("card-sync:");
+    const [upstreamSha, lastRefHead, lastOnHead, baseBehind] = yield* Effect.all(
+      [
+        needUpstream ? refHead(realRoot, "@{upstream}") : Effect.succeed(null),
+        needLastRef && opts.last !== null ? refHead(realRoot, opts.last.ref) : Effect.succeed(null),
+        branchRef.startsWith("refs/heads/") && opts.lastOnRef !== undefined
+          ? opts.lastOnRef(branchRef)
+          : Effect.succeed(undefined),
+        realRoot !== null && FULL_SHA.test(headSha)
+          ? baseBehindOf(realRoot, headSha, opts.bases)
+          : Effect.succeed(new Map<string, number>()),
+      ],
+      { concurrency: "unbounded" },
+    );
+    const heads =
+      realRoot !== null && (branchRef !== "" || headSha !== "")
+        ? { ref: branchRef, head: headSha, upstream: upstreamSha ?? "" }
         : null;
-    const lastOnHead =
-      heads !== null && heads.ref.startsWith("refs/heads/") && opts.lastOnRef !== undefined
-        ? yield* opts.lastOnRef(heads.ref)
-        : undefined;
     const lastCard = opts.last === null ? null : cardSyncCardOf(opts.last.reason);
     const git = boardGitLine({
       status,
@@ -139,9 +151,5 @@ export const readBoardGit = (
       ...(lastOnHead === undefined ? {} : { lastOnHead }),
       lastCardLive: lastCard !== null && opts.cardLive !== undefined && opts.cardLive(lastCard),
     });
-    const baseBehind =
-      Option.isSome(context) && heads !== null && FULL_SHA.test(heads.head)
-        ? yield* baseBehindOf(context.value.realRoot, heads.head, opts.bases)
-        : new Map<string, number>();
     return { git, baseBehind };
   });

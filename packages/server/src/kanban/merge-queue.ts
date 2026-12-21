@@ -31,6 +31,9 @@ import {
 } from "../git/merge.js";
 import { baseHolds } from "../git/already-on-main.js";
 import { mergeFastForward, type RefMoveLog, readHeads } from "../git/sync.js";
+import { gitBaseEnv } from "../git/env.js";
+import { projectGitDir } from "../git/project-git-dir.js";
+import { runRemoteGit } from "../git/remote.js";
 import { type ChangedFile, type HarnessGit, harnessGit } from "../git/worktree.js";
 import { type CheckOutcome, checkCacheEnv, MERGE_CHECK_TIMEOUT_MS, runCheck } from "./merge-checks.js";
 import { type RemoteCheckOutcome, type RemoteCheckSpec, runnerRepoKey } from "../machines/runner-checks.js";
@@ -1039,10 +1042,32 @@ const mainHealthUnknown = new Map<string, string>();
  * could not run them). Run by each queue pass before its merges (main moved, or board start),
  * holding the merge worktree. Never fails.
  */
+const FAST_HEAD_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
 export const checkMainHealth = (deps: MergeDeps, projectId: string): Effect.Effect<MainHealth | null> =>
   Effect.gen(function* () {
     const root = yield* deps.root(projectId);
-    const git = root === null ? null : Option.getOrNull(yield* harnessGit(root).pipe(Effect.option));
+    if (root === null) return null;
+    // Fast path: 1 lightweight read-only `rev-parse` short-circuits `harnessGit` (4 spawns) +
+    // `readHeads` (3 spawns) whenever main's HEAD commit is already judged or known-unknown.
+    if (projectGitDir(root).ok) {
+      const fast = Option.getOrNull(
+        yield* runRemoteGit(root, ["rev-parse", "--symbolic-full-name", "HEAD", "HEAD^{commit}"], gitBaseEnv(), {
+          mode: "local",
+          readOnly: true,
+        }).pipe(Effect.option),
+      );
+      if (fast !== null) {
+        const [ref = "", sha = ""] = fast.trim().split("\n");
+        if (ref.startsWith("refs/heads/") && FAST_HEAD_SHA.test(sha)) {
+          noteMainHead(projectId, sha);
+          const before = mainHealthOf(projectId);
+          if (before !== null && before.sha === sha) return before;
+          if (mainHealthUnknown.get(projectId) === sha) return null;
+        }
+      }
+    }
+    const git = Option.getOrNull(yield* harnessGit(root).pipe(Effect.option));
     if (git === null) return null;
     const heads = Option.getOrNull(yield* readHeads(git.realRoot).pipe(Effect.option));
     if (heads === null || heads.ref === "" || heads.head === "") return null;

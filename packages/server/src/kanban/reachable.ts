@@ -1,6 +1,6 @@
 import { Cause, Context, Effect } from "effect";
 import type { BoardColumn, CardKind, WorktreeError } from "@aftermath/contracts";
-import { branchState as gitBranchState, type BranchState } from "../git/worktree.js";
+import { branchState as gitBranchState, branchStates as gitBranchStates, type BranchState } from "../git/worktree.js";
 import { childrenOf, effectiveDependsOn, goalDependencyMet } from "./goals.js";
 
 /*
@@ -154,45 +154,82 @@ export const makeReachability = (source: ReachabilitySource): ReachabilityShape 
       const worktrees = newestByCard(yield* source.worktrees(projectId));
       /** One git answer per (dependency, start point), shared by every dependent. */
       const states = new Map<string, BranchState | null>();
-      const stateOf = (w: ReachabilityWorktree, into: string) =>
-        Effect.gen(function* () {
-          const key = `${w.branch}\u0000${w.baseSha}\u0000${into}`;
-          if (states.has(key)) return states.get(key) ?? null;
-          const state =
-            root === null
-              ? null
-              : yield* branchState(root, w.branch, w.baseSha, into).pipe(
-                  // Unknown fails closed (not met); an interrupt still interrupts.
-                  Effect.catchCause((cause) =>
-                    Cause.hasInterruptsOnly(cause)
-                      ? Effect.failCause(cause as Cause.Cause<never>)
-                      : Effect.logWarning("dependency reachability unknown").pipe(
-                          Effect.annotateLogs({ projectId, cause: Cause.pretty(cause) }),
-                          Effect.tap(() => Effect.sync(() => (complete = false))),
-                          Effect.as(null),
-                        ),
+      const neededQueries = new Map<
+        string,
+        { readonly key: string; readonly branch: string; readonly baseSha: string; readonly into: string }
+      >();
+      const queueDep = (dep: ReachabilityCard, into: string) => {
+        const w = worktrees.get(dep.id) ?? null;
+        if ((dep.column !== "done" && dep.column !== "merge") || w === null) return;
+        const key = `${w.branch}\u0000${w.baseSha}\u0000${into}`;
+        if (!neededQueries.has(key)) neededQueries.set(key, { key, branch: w.branch, baseSha: w.baseSha, into });
+      };
+      for (const card of waiting) {
+        const own = worktrees.get(card.id);
+        const into = own === undefined ? "HEAD" : own.branch;
+        for (const depId of depsOf.get(card.id) ?? []) {
+          const dep = byId.get(depId);
+          if (dep === undefined) continue;
+          if (dep.kind === "goal") {
+            for (const child of childrenOf(withParent, depId)) queueDep(child, into);
+          } else {
+            queueDep(dep, into);
+          }
+        }
+      }
+      if (root !== null && neededQueries.size > 0) {
+        if (source.branchState === undefined) {
+          // Production fast path: resolve all unique `(branch, baseSha, into)` pairs in one batched git scan.
+          const batch = yield* gitBranchStates(root, [...neededQueries.values()]).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.failCause(cause as Cause.Cause<never>)
+                : Effect.logWarning("dependency reachability unknown").pipe(
+                    Effect.annotateLogs({ projectId, cause: Cause.pretty(cause) }),
+                    Effect.tap(() => Effect.sync(() => (complete = false))),
+                    Effect.as(null as ReadonlyMap<string, BranchState> | null),
                   ),
-                );
-          states.set(key, state);
-          return state;
-        });
+            ),
+          );
+          if (batch !== null) {
+            for (const [k, v] of batch) states.set(k, v);
+          }
+        } else {
+          for (const q of neededQueries.values()) {
+            const state = yield* branchState(root, q.branch, q.baseSha, q.into).pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(cause as Cause.Cause<never>)
+                  : Effect.logWarning("dependency reachability unknown").pipe(
+                      Effect.annotateLogs({ projectId, cause: Cause.pretty(cause) }),
+                      Effect.tap(() => Effect.sync(() => (complete = false))),
+                      Effect.as(null),
+                    ),
+              ),
+            );
+            states.set(q.key, state);
+          }
+        }
+      }
 
       for (const card of waiting) {
         const own = worktrees.get(card.id);
         const into = own === undefined ? "HEAD" : own.branch;
         const ok = new Set<string>();
-        const cardMet = (dep: ReachabilityCard) =>
-          Effect.gen(function* () {
-            const w = worktrees.get(dep.id) ?? null;
-            // Git only for a Done or Merge dependency with a branch: nothing else can be met by it.
-            const state = (dep.column === "done" || dep.column === "merge") && w !== null ? yield* stateOf(w, into) : null;
-            const facts: DependencyFacts = {
-              column: dep.column,
-              worktree: w === null ? null : { branch: w.branch, baseSha: w.baseSha },
-              state,
-            };
-            return dependencySatisfied(facts, own !== undefined);
-          });
+        const cardMet = (dep: ReachabilityCard): boolean => {
+          const w = worktrees.get(dep.id) ?? null;
+          // Git only for a Done or Merge dependency with a branch: nothing else can be met by it.
+          const state =
+            (dep.column === "done" || dep.column === "merge") && w !== null
+              ? (states.get(`${w.branch}\u0000${w.baseSha}\u0000${into}`) ?? null)
+              : null;
+          const facts: DependencyFacts = {
+            column: dep.column,
+            worktree: w === null ? null : { branch: w.branch, baseSha: w.baseSha },
+            state,
+          };
+          return dependencySatisfied(facts, own !== undefined);
+        };
         for (const depId of depsOf.get(card.id) ?? []) {
           const dep = byId.get(depId);
           // A dependency deleted meanwhile (its id not yet stripped) is never met here.
@@ -201,11 +238,11 @@ export const makeReachability = (source: ReachabilitySource): ReachabilityShape 
             // AFT-606: a goal is met once each of its cards is (archived ones aside).
             const children = childrenOf(withParent, depId);
             const metChildren = new Set<string>();
-            for (const child of children) if (yield* cardMet(child)) metChildren.add(child.id);
+            for (const child of children) if (cardMet(child)) metChildren.add(child.id);
             if (goalDependencyMet(children, (c) => metChildren.has(c.id))) ok.add(depId);
             continue;
           }
-          if (yield* cardMet(dep)) ok.add(depId);
+          if (cardMet(dep)) ok.add(depId);
         }
         met.set(card.id, ok);
       }

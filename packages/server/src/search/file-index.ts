@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { SearchFailed } from "@aftermath/contracts";
 import { Context, Deferred, Effect, Exit, Scope } from "effect";
 import { SqlClient } from "effect/sql";
@@ -51,6 +52,7 @@ const LS_FILES_ARGS = ["ls-files", "-z", "--cached", "--others", "--exclude-stan
 interface Listing {
   readonly paths: ReadonlyArray<string>;
   readonly truncated: boolean;
+  readonly digest: string;
 }
 
 /**
@@ -100,23 +102,33 @@ const listFiles = (root: string): Effect.Effect<Listing, SearchFailed> =>
       child.on("error", fail);
       child.stdout?.on("data", (chunk: Buffer) => {
         if (settled) return;
-        let data = rest.length === 0 ? chunk : Buffer.concat([rest, chunk]);
-        let at = data.indexOf(NUL);
+        const data = rest.length === 0 ? chunk : Buffer.concat([rest, chunk]);
+        let start = 0;
+        let at = data.indexOf(NUL, start);
         while (at !== -1) {
-          if (at > 0) seen.add(data.subarray(0, at).toString("utf8"));
+          if (at > start) seen.add(data.subarray(start, at).toString("utf8"));
           if (seen.size > FILE_INDEX_MAX_PATHS) {
             truncated = true;
             kill();
-            return settle(Effect.succeed({ paths: [...seen].slice(0, FILE_INDEX_MAX_PATHS), truncated }));
+            const paths = [...seen].slice(0, FILE_INDEX_MAX_PATHS);
+            const h = createHash("sha256");
+            h.update("1\0");
+            for (const p of paths) h.update(`${p}\0`);
+            return settle(Effect.succeed({ paths, truncated, digest: h.digest("hex") }));
           }
-          data = data.subarray(at + 1);
-          at = data.indexOf(NUL);
+          start = at + 1;
+          at = data.indexOf(NUL, start);
         }
-        rest = Buffer.from(data);
+        rest = start === 0 ? Buffer.from(data) : Buffer.from(data.subarray(start));
       });
       child.on("close", (code) => {
-        if (code === 0) settle(Effect.succeed({ paths: [...seen], truncated }));
-        else fail();
+        if (code === 0) {
+          const paths = [...seen];
+          const h = createHash("sha256");
+          h.update(truncated ? "1\0" : "0\0");
+          for (const p of paths) h.update(`${p}\0`);
+          settle(Effect.succeed({ paths, truncated, digest: h.digest("hex") }));
+        } else fail();
       });
     }),
   );
@@ -222,6 +234,8 @@ export const makeFileIndex = (
   const inflight = new Map<string, Deferred.Deferred<{ readonly truncated: boolean }, SearchFailed>>();
   /** Projects whose last listing failed, and when. */
   const failedAt = new Map<string, number>();
+  /** Digest of the last listing stored in SQLite per key; unchanged refreshes skip 100k-row SQLite scan/diff. */
+  const lastDigest = new Map<string, string>();
 
   /** Worktree index keys, least recently searched first (review P10-M7). */
   const worktreeKeys: Array<string> = [];
@@ -233,7 +247,10 @@ export const makeFileIndex = (
    */
   const dropIfEvicted = (key: string) =>
     key.startsWith(WORKTREE_INDEX_PREFIX) && !worktreeKeys.includes(key)
-      ? Effect.sync(() => failedAt.delete(key)).pipe(
+      ? Effect.sync(() => {
+          failedAt.delete(key);
+          lastDigest.delete(key);
+        }).pipe(
           Effect.andThen(clearProject(key).pipe(withDb)),
           Effect.catchCause(() => Effect.void),
         )
@@ -246,12 +263,29 @@ export const makeFileIndex = (
       const listing = check.ok ? yield* Effect.exit(listFiles(root)) : Exit.fail(new SearchFailed({ reason: "git" }));
       if (Exit.isFailure(listing)) {
         failedAt.set(projectId, Date.now());
+        lastDigest.delete(projectId);
         yield* toDbFailure(clearProject(projectId).pipe(withDb));
         timing.record(performance.now() - started);
         return yield* Effect.fail(new SearchFailed({ reason: "git" }));
       }
       failedAt.delete(projectId);
-      yield* toDbFailure(storeListing(projectId, listing.value, Date.now()).pipe(withDb));
+      if (lastDigest.get(projectId) === listing.value.digest) {
+        yield* toDbFailure(
+          SqlClient.SqlClient.pipe(
+            Effect.flatMap((sql) =>
+              sql.unsafe(
+                `INSERT INTO file_index_state (project_id, refreshed_ms, truncated) VALUES (?, ?, ?)
+                  ON CONFLICT(project_id) DO UPDATE SET refreshed_ms = excluded.refreshed_ms, truncated = excluded.truncated`,
+                [projectId, Date.now(), listing.value.truncated ? 1 : 0],
+              ),
+            ),
+            withDb,
+          ),
+        );
+      } else {
+        yield* toDbFailure(storeListing(projectId, listing.value, Date.now()).pipe(withDb));
+        lastDigest.set(projectId, listing.value.digest);
+      }
       timing.record(performance.now() - started);
       return { truncated: listing.value.truncated };
     });
@@ -338,6 +372,7 @@ export const makeFileIndex = (
         const evicted = worktreeKeys.shift();
         if (evicted !== undefined && !inflight.has(evicted)) {
           failedAt.delete(evicted);
+          lastDigest.delete(evicted);
           yield* clearProject(evicted);
         }
       }
@@ -361,6 +396,9 @@ export const makeFileIndex = (
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const like = `${WORKTREE_INDEX_PREFIX}%`;
+      for (const k of lastDigest.keys()) {
+        if (k.startsWith(WORKTREE_INDEX_PREFIX)) lastDigest.delete(k);
+      }
       yield* sql.withTransaction(
         Effect.gen(function* () {
           yield* sql.unsafe(`DELETE FROM file_paths WHERE project_id LIKE ?`, [like]);

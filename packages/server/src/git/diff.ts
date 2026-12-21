@@ -423,23 +423,38 @@ const resolveHeadSha = (workdir: string, env: NodeJS.ProcessEnv) =>
 const NO_LAZY_FETCH_MIN: readonly [number, number] = [2, 44];
 const TRUE_VALUES = new Set(["true", "yes", "on", "1"]);
 
-/** Whether the repo is a partial clone (missing objects would be fetched on demand). */
-const isPartialClone = (workdir: string, env: NodeJS.ProcessEnv) =>
+/** Combined single-spawn config read for partial-clone detection and filter drivers. */
+const repoConfigOf = (workdir: string, env: NodeJS.ProcessEnv) =>
   runGit(
     workdir,
-    ["config", "-z", "--get-regexp", "^(extensions\\.partialclone|remote\\..*\\.promisor)$"],
-    { env, maxBuffer: SMALL_MAX_BYTES },
+    [
+      "config",
+      "-z",
+      "--get-regexp",
+      "^(extensions\\.partialclone|remote\\..*\\.promisor|filter\\..*\\.(clean|smudge|process))$",
+    ],
+    { env, maxBuffer: LIST_MAX_BYTES },
   ).pipe(
-    Effect.catchIf(isExit, () => Effect.succeed(Buffer.alloc(0))), // exit 1: neither set
+    Effect.catchIf(isExit, () => Effect.succeed(Buffer.alloc(0))), // exit 1: none set
     Effect.flatMap(splitNul),
-    Effect.map(({ tokens }) =>
-      tokens.some((entry) => {
+    Effect.map(({ tokens }) => {
+      let partialClone = false;
+      const drivers = new Set<string>();
+      for (const entry of tokens) {
         const nl = entry.indexOf("\n");
         const key = nl === -1 ? entry : entry.slice(0, nl);
         const value = nl === -1 ? "true" : entry.slice(nl + 1).toLowerCase();
-        return key === "extensions.partialclone" ? value !== "" : TRUE_VALUES.has(value);
-      }),
-    ),
+        if (key === "extensions.partialclone") {
+          if (value !== "") partialClone = true;
+        } else if (key.startsWith("remote.") && key.endsWith(".promisor")) {
+          if (TRUE_VALUES.has(value)) partialClone = true;
+        } else if (key.startsWith("filter.")) {
+          const last = key.lastIndexOf(".");
+          if (last > "filter.".length) drivers.add(key.slice("filter.".length, last));
+        }
+      }
+      return { partialClone, drivers };
+    }),
   );
 
 let gitVersion: readonly [number, number] | null = null;
@@ -458,28 +473,6 @@ const gitVersionOf = (workdir: string, env: NodeJS.ProcessEnv) =>
 
 const versionAtLeast = (v: readonly [number, number], min: readonly [number, number]) =>
   v[0] > min[0] || (v[0] === min[0] && v[1] >= min[1]);
-
-/** Names of every filter driver configured at any scope (read-only `git config`). */
-const filterDriversOf = (workdir: string, env: NodeJS.ProcessEnv) =>
-  runGit(
-    workdir,
-    ["config", "--name-only", "-z", "--get-regexp", "^filter\\..*\\.(clean|smudge|process)$"],
-    { env, maxBuffer: LIST_MAX_BYTES },
-  ).pipe(
-    Effect.catchIf(isExit, () => Effect.succeed(Buffer.alloc(0))), // exit 1: none configured
-    Effect.flatMap(splitNul),
-    Effect.map(({ tokens }) => {
-      const drivers = new Set<string>();
-      for (const name of tokens) {
-        const trimmed = name.replace(/\n$/, "");
-        const last = trimmed.lastIndexOf(".");
-        if (trimmed.startsWith("filter.") && last > "filter.".length) {
-          drivers.add(trimmed.slice("filter.".length, last));
-        }
-      }
-      return drivers;
-    }),
-  );
 
 type Untracked = { records: Buffer[]; rest: number };
 
@@ -734,25 +727,36 @@ const collect = (ctx: RunCtx, temp: TempRepo, ownerIndex: string, drivers: Reado
     const plan = yield* planUntracked(workdir, yield* listUntracked(workdir, env));
     yield* addIntentToAdd(workdir, env, plan.toAdd);
 
-    // Independent read-only git calls run side by side (the review's first paint waits on them).
-    const [numstatOut, rawOut, unmerged] = yield* Effect.all(
+    // Independent read-only git calls run side by side: combine `--raw` and `--numstat` into one
+    // diff invocation so git walks the working tree and runs rename detection (`-M`) only once.
+    const [combinedOut, unmerged] = yield* Effect.all(
       [
-        runGit(workdir, ["diff", ...DIFF_FLAGS, "--numstat", "-z", baseTree], listOpts),
-        runGit(workdir, ["diff", ...DIFF_FLAGS, "--raw", "-z", baseTree], listOpts),
+        runGit(workdir, ["diff", ...DIFF_FLAGS, "--raw", "--numstat", "-z", baseTree], listOpts),
         ctx.ownerIndexSplit
           ? Effect.succeed(new Set<string>())
           : unmergedPaths(workdir, ctx.ownerEnv),
       ],
       { concurrency: "unbounded" },
     );
-    const stats = yield* parseNumstat((yield* splitNul(numstatOut)).tokens);
-    const rawTokens = yield* splitNul(rawOut);
-    const raw = yield* parseRaw(rawTokens.tokens);
+    const combinedTokens = yield* splitNul(combinedOut);
+    // Split `--raw` tokens (each record starts with `:`) from trailing `--numstat` tokens.
+    let splitAt = 0;
+    while (splitAt < combinedTokens.tokens.length) {
+      const header = combinedTokens.tokens[splitAt]!;
+      if (!header.startsWith(":")) break;
+      const statusToken = header.slice(header.lastIndexOf(" ") + 1);
+      const isRenameOrCopy = statusToken.startsWith("R") || statusToken.startsWith("C");
+      splitAt += isRenameOrCopy ? 3 : 2;
+    }
+    const rawSlice = combinedTokens.tokens.slice(0, splitAt);
+    const numstatSlice = combinedTokens.tokens.slice(splitAt);
+    const stats = yield* parseNumstat(numstatSlice);
+    const raw = yield* parseRaw(rawSlice);
     const filtered = yield* filteredPaths(
       workdir,
       env,
       drivers,
-      raw.filter((r) => !rawTokens.lossy.has(r.path)).map((r) => r.path),
+      raw.filter((r) => !combinedTokens.lossy.has(r.path)).map((r) => r.path),
     );
 
     const entries: DiffFile[] = [];
@@ -761,7 +765,7 @@ const collect = (ctx: RunCtx, temp: TempRepo, ownerIndex: string, drivers: Reado
       if (!isSafeRelative(r.path)) continue;
       const s = stats.get(r.path);
       const status = unmerged.has(r.path) ? ("unmerged" as const) : r.status;
-      const lossy = rawTokens.lossy.has(r.path) || (r.oldPath !== undefined && rawTokens.lossy.has(r.oldPath));
+      const lossy = combinedTokens.lossy.has(r.path) || (r.oldPath !== undefined && combinedTokens.lossy.has(r.oldPath));
       const base: DiffFile =
         lossy || filtered.has(r.path)
           ? opaque(r.path, status, "binary") // non-UTF-8 name, or content behind a filter
@@ -1074,33 +1078,31 @@ const run = (
     if (!(yield* isDirectory(workdir))) return { state: "missing" as const };
     const ownerEnv = baseEnv();
     const small = { env: ownerEnv, maxBuffer: SMALL_MAX_BYTES };
-    const top = yield* runGit(workdir, ["rev-parse", "--show-toplevel"], small).pipe(
-      Effect.as(true),
-      Effect.catchIf(isExit, () => Effect.succeed(false)),
+    // Combined pre-flight: verify git repo + resolve objects & index paths in one `rev-parse`.
+    const revPaths = yield* runGit(
+      workdir,
+      ["rev-parse", "--show-toplevel", "--path-format=absolute", "--git-path", "objects", "--git-path", "index"],
+      small,
+    ).pipe(
+      Effect.map((buf): string | null => buf.toString("utf8")),
+      Effect.catchIf(isExit, () => Effect.succeed(null)),
     );
-    if (!top) return { state: "no-git" as const };
+    if (revPaths === null) return { state: "no-git" as const };
+    const [, ownerObjectDir = "", ownerIndex = ""] = revPaths.trimEnd().split("\n");
+
+    // Independent read-only lookups, side by side (partial clone + filter drivers in one config call).
+    const [sha, { partialClone, drivers }] = yield* Effect.all(
+      [resolveBaseSha(workdir, ownerEnv, base), repoConfigOf(workdir, ownerEnv)],
+      { concurrency: "unbounded" },
+    );
     // A partial clone on a git that ignores GIT_NO_LAZY_FETCH could fetch (network, and the
     // repo's ssh/credential/uploadpack config): refused, fail closed.
-    if (yield* isPartialClone(workdir, ownerEnv)) {
+    if (partialClone) {
       const version = yield* gitVersionOf(workdir, ownerEnv);
       if (!versionAtLeast(version, NO_LAZY_FETCH_MIN)) {
         return yield* Effect.fail(new GitRunError("unsupported"));
       }
     }
-
-    // Independent read-only lookups, side by side.
-    const [sha, gitPaths, drivers] = yield* Effect.all(
-      [
-        resolveBaseSha(workdir, ownerEnv, base),
-        runGit(
-          workdir,
-          ["rev-parse", "--path-format=absolute", "--git-path", "objects", "--git-path", "index"],
-          small,
-        ),
-        filterDriversOf(workdir, ownerEnv),
-      ],
-      { concurrency: "unbounded" },
-    );
     // The empty tree of this repo's hash algorithm; `hash-object` without -w writes nothing.
     const baseTree =
       sha ??
@@ -1111,7 +1113,6 @@ const run = (
       base.kind === "branch-point"
         ? { kind: "branch-point" as const, branch: base.branch, baseRef: base.baseRef, sha: base.sha }
         : { kind: "head" as const, sha };
-    const [ownerObjectDir = "", ownerIndex = ""] = gitPaths.toString("utf8").split("\n");
     const ownerIndexSplit = yield* Effect.promise(() =>
       readdir(dirname(ownerIndex)).then(
         (names) => names.some((n) => n.startsWith(SHARED_INDEX_PREFIX)),
