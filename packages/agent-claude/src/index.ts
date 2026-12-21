@@ -992,7 +992,9 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
   const route = (s: Session, msg: SDKMessage): void => {
     if ("session_id" in msg && typeof msg.session_id === "string" && msg.session_id !== "") s.sessionId = msg.session_id;
     if (answeredUuids(msg) !== undefined) s.stampsUuids = true;
-    // AFT-530: the suggested next message of the turn that just ended; never a frame of a turn.
+    // AFT-530 / AFT-541: the suggested next message of the turn that just ended; never a frame of a
+    // turn. `SDKPromptSuggestionMessage` exposes no token/cost usage, so Claude's separate
+    // suggestion call cannot be added to the chat's usage.
     if (msg.type === "prompt_suggestion") {
       const turnId = s.awaitingSuggestion;
       s.awaitingSuggestion = null;
