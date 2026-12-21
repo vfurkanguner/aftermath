@@ -16,9 +16,11 @@
 const CANNOT_RUN =
   "setuid tools such as /bin/ps cannot run (tests that need them skip themselves here: name the skipped ones in your summary); the app or Electron cannot launch; and the iOS Simulator is out of reach (xcodebuild for a simulator, simctl, the iPhone app's e2e); Docker is out of reach too (its socket, docker.sock, stays outside the sandbox: docker build, docker compose and containerised tests run in the Test stage only when the project has “Run the test suite outside the sandbox” on (Board → Tests); otherwise the Test stage is sandboxed too and Docker fails there the same way). Unix sockets under the worktree and the sandbox's temp dir work (a test runner's or dev server's IPC)";
 
-/** What cannot be read, by design, and where the same facts are instead. */
-const CANNOT_READ =
-  "The app's data dir (~/Library/Application Support/Aftermath: the board's database, settings and accounts) cannot be read; the server's log is ~/Library/Logs/Aftermath/server.log, and the board's state comes from the board tools (board_card_status, board_slots).";
+/** What cannot be read, by design, and where the same facts are instead (AFT-543: split by run kind). */
+const CANNOT_READ_BASE =
+  "The app's data dir (~/Library/Application Support/Aftermath: the board's database, settings and accounts) cannot be read; the server's log is ~/Library/Logs/Aftermath/server.log";
+const CANNOT_READ_IMPLEMENT = `${CANNOT_READ_BASE}, and the board's state comes from the board tools (board_card_status, board_slots) when available.`;
+const CANNOT_READ_REVIEW = `${CANNOT_READ_BASE}; the board's state is not available to a review.`;
 
 /**
  * AFT-600: a worktree's node_modules mirrors the checkout's: `pnpm add` fails over it (BRO-16's
@@ -28,7 +30,7 @@ const DEPENDENCIES =
   "The worktree's node_modules mirrors the project checkout's, so `pnpm add` and `pnpm install` fail here: to add or change a dependency, edit the package.json and call board_install_dependencies (it installs in this worktree outside the sandbox and updates pnpm-lock.yaml).";
 
 /** The implement run's paragraph: `board_run_e2e` runs what cannot run here. */
-export const IMPLEMENT_SANDBOX_LIMITS = `These sandbox limits are by design, not problems to report: ${CANNOT_RUN}. Use board_run_e2e to run the e2e tests and checks your change affects outside the sandbox (the simulator build and swift test for apps/ios changes included). ${DEPENDENCIES} ${CANNOT_READ}`;
+export const IMPLEMENT_SANDBOX_LIMITS = `These sandbox limits are by design, not problems to report: ${CANNOT_RUN}. Use board_run_e2e to run the e2e tests and checks your change affects outside the sandbox (the simulator build and swift test for apps/ios changes included). ${DEPENDENCIES} ${CANNOT_READ_IMPLEMENT}`;
 
 /** The review run's paragraph: it has no `board_run_e2e`; the Test stage runs those after review. */
-export const REVIEW_SANDBOX_LIMITS = `These sandbox limits are by design, not problems to report: ${CANNOT_RUN}; the Test stage runs those after the review, so judge that part from the code. ${CANNOT_READ}`;
+export const REVIEW_SANDBOX_LIMITS = `These sandbox limits are by design, not problems to report: ${CANNOT_RUN}; the Test stage runs those after the review, so judge that part from the code. ${CANNOT_READ_REVIEW}`;

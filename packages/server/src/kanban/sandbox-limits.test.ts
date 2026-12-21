@@ -29,8 +29,13 @@ test("both runs are told the data dir is unreadable by design and where the serv
   for (const text of [review, DEFAULT_PRESETS.implement]) {
     expect(text).toContain("~/Library/Application Support/Aftermath");
     expect(text).toContain("~/Library/Logs/Aftermath/server.log");
-    expect(text).toContain("board_slots");
   }
+  // AFT-543: implement runs may have board_slots/board_card_status when enabled; review runs do not.
+  expect(DEFAULT_PRESETS.implement).toContain("board_slots");
+  expect(DEFAULT_PRESETS.implement).toContain("when available");
+  expect(review).not.toContain("board_slots");
+  expect(review).not.toContain("board_card_status");
+  expect(review).toContain("board's state is not available to a review");
 });
 
 /*
