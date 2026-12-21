@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import {
   abandonMainCheck,
@@ -208,11 +208,14 @@ test("nothing fails at main: the report is unchanged", () => {
 test("main's head is read from the base ref, else origin/<base>; an unknown base is null", () => {
   const repo = mkdtempSync(join(tmpdir(), "main-check-"));
   try {
-    const g = (...args) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8" });
-    g("init", "-q", "-b", "main");
+    // AFT-545: never walk up into an enclosing checkout even if TMPDIR points inside one.
+    const env = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(repo) };
+    const g = (...args) =>
+      spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8", env });
+    assert.equal(g("init", "-q", "-b", "main").status, 0);
     writeFileSync(join(repo, "a.txt"), "a\n");
-    g("add", ".");
-    g("commit", "-qm", "a");
+    assert.equal(g("add", ".").status, 0);
+    assert.equal(g("commit", "-qm", "a").status, 0);
     const sha = g("rev-parse", "HEAD").stdout.trim();
     assert.equal(headOf(repo, "main"), sha);
     assert.equal(headOf(repo, "nope"), null);
@@ -439,12 +442,14 @@ test("AFT-624: no lane report, but a test's own record says it failed: reported 
 
 const gitRepo = () => {
   const repo = mkdtempSync(join(tmpdir(), "main-check-repo-"));
+  // AFT-545: isolate fixture git repos from any enclosing checkout when TMPDIR is inside it.
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(repo) };
   const g = (...args) =>
-    spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8" });
-  g("init", "-q", "-b", "main");
+    spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: repo, encoding: "utf8", env });
+  assert.equal(g("init", "-q", "-b", "main").status, 0);
   writeFileSync(join(repo, "a.txt"), "a\n");
-  g("add", ".");
-  g("commit", "-qm", "a");
+  assert.equal(g("add", ".").status, 0);
+  assert.equal(g("commit", "-qm", "a").status, 0);
   return { repo, g, sha: g("rev-parse", "HEAD").stdout.trim() };
 };
 const listed = (g) => g("worktree", "list", "--porcelain").stdout;
