@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, readdir, realpath, rm } from "node:fs/promises";
 import { availableParallelism } from "node:os";
-import { basename, join, sep } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import {
   type Actor,
   type AgentId,
@@ -176,6 +176,7 @@ import {
   type RerunSpec,
 } from "./main-baseline.js";
 import { DISPATCH_WAIT_MS } from "../git/sync.js";
+import { judgeAgainstMain, type MainRunResult, prepareMainTree, removeMainTree } from "./main-check.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
 import * as ThreadMoves from "../db/thread-moves.js";
@@ -4182,6 +4183,122 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       );
     };
 
+    /**
+     * AFT-592: main commits the board ran main's suite at (`judgeAgainstMain`), per project: once
+     * each, so cards on the same base read its results instead of running it again. Bounded.
+     */
+    const boardMainChecked = new Set<string>();
+    const claimBoardMainCheck = (projectId: string, sha: string): boolean => {
+      const key = `${projectId}\0${sha}`;
+      if (boardMainChecked.has(key)) return true;
+      if (boardMainChecked.size >= 500) {
+        const oldest = boardMainChecked.values().next();
+        if (oldest.done !== true) boardMainChecked.delete(oldest.value);
+      }
+      boardMainChecked.add(key);
+      return false;
+    };
+
+    /**
+     * AFT-592: the project's e2e command on main at `sha`, in a fresh detached worktree with its
+     * dependencies as a card worktree's (main's mirror, the project's worktree setup), in the
+     * card's own test slot (its suite has ended), unsandboxed (only an unsandboxed suite is checked
+     * this way). Its report goes with the tree. Anything that cannot be prepared: an error outcome.
+     */
+    const boardMainRun = (run: LiveRun, setup: TestSetup, sha: string, tests: ReadonlyArray<string>): Effect.Effect<SuiteOutcome> =>
+      Effect.gen(function* () {
+        const project = Option.getOrNull(yield* Projects.get(run.projectId).pipe(withDb));
+        if (project === null) return { kind: "error", message: "the project is gone" } as SuiteOutcome;
+        const git = yield* harnessGit(project.path).pipe(Effect.mapError(() => "git"));
+        const folder = relative(setup.root, setup.worktree);
+        return yield* Effect.acquireUseRelease(
+          prepareMainTree(git, run.id, sha),
+          (tree) =>
+            Effect.gen(function* () {
+              const modules = yield* syncWorktreeModules({
+                root: project.path,
+                worktree: tree,
+                baseSha: sha,
+                mainLock: (read) => Effect.runPromise(withGit(run.projectId, Effect.promise(read))),
+              });
+              const modulesFailure = modulesHarnessFailure(modules);
+              if (modulesFailure !== null) return { kind: "error", message: modulesFailure.detail } as SuiteOutcome;
+              const command = (yield* readTestSettings(run.projectId).pipe(
+                withDb,
+                Effect.map((s) => s.worktreeSetup),
+                Effect.catch(() => Effect.succeed("")),
+              )).trim();
+              if (command !== "") {
+                const failure = worktreeSetupHarnessFailure(yield* runWorktreeSetup({ worktree: tree, command, baseSha: sha }));
+                if (failure !== null) return { kind: "error", message: failure.detail } as SuiteOutcome;
+              }
+              const cwd = folder === "" ? tree : join(tree, folder);
+              // AFT-610: main's run gets the project's vars and secrets as the card's suite did
+              // (without them an env-dependent test fails on main and would excuse the card's own
+              // failure); its outcome is masked of them.
+              const runEnv = yield* projectRunEnv(run.projectId);
+              // AFT-605: a run the host slept through tells nothing about main.
+              const asleepFrom = clockMark();
+              const unmasked = yield* runSuite({
+                cwd,
+                command: setup.command,
+                outputRel: `${SUITE_OUTPUT_DIR}/main-${run.id}`,
+                reportDir: join(tree, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, `main-${run.id}`),
+                timeoutMs: setup.timeoutMs,
+                app: setup.app,
+                sandbox: null,
+                extraEnv: {
+                  [E2E_PARALLEL_RUNS_ENV]: "1",
+                  // A command that can narrow runs only the card's failed tests on main.
+                  [E2E_RERUN_ENV]: JSON.stringify({ tests, sinceSha: null } satisfies RerunSpec),
+                  ...(yield* quarantineEnv(run.projectId)),
+                },
+                projectEnv: runEnv.env,
+                workers: run.workers,
+                idleMs: watchdogLimits(run.projectId).suiteIdleMs,
+              });
+              const outcome = maskSecretsDeep(unmasked, runEnv.secretValues);
+              return withHostSleep(outcome, sleptMs(asleepFrom, clockMark()));
+            }),
+          (tree) => removeMainTree(git, tree),
+        );
+      }).pipe(
+        Effect.catch(() => Effect.succeed<SuiteOutcome>({ kind: "error", message: "main's worktree could not be made" })),
+        Effect.catchDefect(() => Effect.succeed<SuiteOutcome>({ kind: "error", message: "main's suite could not run" })),
+      );
+
+    /**
+     * Harness 2026-12-13 / AFT-592: a failed suite's failures against main's baseline; when it
+     * cannot tell (a project with its own e2e command: no adapter main check) and the suite ran
+     * unsandboxed, after the board ran main's suite at the card's merge base (`judgeAgainstMain`).
+     */
+    const judgeFailedSuite = (
+      run: LiveRun,
+      setup: TestSetup,
+      outcome: Extract<SuiteOutcome, { readonly kind: "failed" }>,
+      unsandboxed: boolean,
+    ) =>
+      judgeAgainstMain(
+        {
+          judge: () => suiteBaseline(run, outcome),
+          runOnMain: (sha, tests) =>
+            log(`card run ${run.id}: main check at ${sha.slice(0, 7)}`).pipe(Effect.andThen(boardMainRun(run, setup, sha, tests))),
+          record: (sha, results: ReadonlyArray<MainRunResult>) =>
+            MainTestResults.record(run.projectId, results, { sha, source: "main-check", at: new Date(now()).toISOString() }).pipe(
+              withDb,
+              Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)),
+            ),
+          claim: (sha) => claimBoardMainCheck(run.projectId, sha),
+          note: (line) =>
+            CardActivity.add(run.cardId, line).pipe(
+              withDb,
+              Effect.andThen(changed(run.projectId)),
+              Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)),
+            ),
+        },
+        { adapterChecked: outcome.mainCheck !== undefined, unsandboxed },
+      );
+
     const commitBeforeDone = (cardId: string, title: string, path: string, baseSha: string): Effect.Effect<string | null> =>
       Effect.gen(function* () {
         const orNull = <A, E>(e: Effect.Effect<A, E>) =>
@@ -4471,7 +4588,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // Harness 2026-12-13: a failed suite's failures against main's baseline: every one red on
             // main is a pass (listed, not counted); the verdicts decide catch-up or fix below.
             if (suiteOutcome.kind === "passed") yield* recordMainCheck(run.projectId, suiteOutcome.mainCheck);
-            const baseline = suiteOutcome.kind === "failed" ? yield* suiteBaseline(run, suiteOutcome) : null;
+            // AFT-592: a project whose own e2e command gives no main check gets one from the board.
+            const baseline = suiteOutcome.kind === "failed" ? yield* judgeFailedSuite(run, setup, suiteOutcome, policy === null) : null;
             const judged = baseline === null ? suiteOutcome : outcomeWithBaseline(suiteOutcome, baseline.verdicts);
             const checked = judged.kind === "passed" ? yield* suiteGate(run) : null;
             // 2026-12-10: a build that could not find a package main has (or the card declares)
