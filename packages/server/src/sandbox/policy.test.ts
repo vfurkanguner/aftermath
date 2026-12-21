@@ -24,9 +24,10 @@ beforeAll(() => {
   mkdirSync(join(home, ".claude"), { recursive: true });
   mkdirSync(p("repo/.claude/agents"), { recursive: true });
   mkdirSync(p("repo/src"), { recursive: true });
-  // A linked worktree's `.git` is a file: the cwd the policy tests use is one (a card worktree).
-  writeFileSync(p("repo/src/.git"), "gitdir: /nowhere/.git/worktrees/src\n");
   mkdirSync(p("checkout/.git"), { recursive: true });
+  // AFT-615 review: a `.git` file a sandboxed agent could plant in a root chat's folder.
+  mkdirSync(p("planted"), { recursive: true });
+  writeFileSync(p("planted/.git"), "gitdir: x\n");
   // AFT-597 review: a project reached through a symlink.
   symlinkSync(p("repo"), p("repo-link"));
 });
@@ -50,9 +51,11 @@ test.each([
   expect(validateExtraWritePath(path(), home, [])).toBe("claude-dir");
 });
 
-const policyFor = (extraWritePaths: ReadonlyArray<string>) =>
+const policyFor = (extraWritePaths: ReadonlyArray<string>, cwdSockets = true) =>
   sandboxPolicyFor({
     cwd: p("repo/src"),
+    // A card worktree (the caller's row says so).
+    cwdSockets,
     worktreeGitCommonDir: null,
     excluded: [],
     prefs: { extraWritePaths },
@@ -429,6 +432,7 @@ test("unixSocketDirsFor: the worktree and the CLI's temp dir, each only inside a
 test("a cwd reached through a symlink still gives a policy the adapter accepts", () => {
   const result = sandboxPolicyFor({
     cwd: p("repo-link/src"),
+    cwdSockets: true,
     worktreeGitCommonDir: null,
     excluded: [],
     prefs: { extraWritePaths: [] },
@@ -449,16 +453,25 @@ test("unixSocketDirsFor never offers a symlinked cwd's real path that no write r
   // `repo-link` -> `repo`: the only write root is the link's spelling, so `repo/src` (the real
   // path) is under none as spelled, and the adapter would refuse it.
   const allowWrite = [p("repo-link")];
-  const dirs = unixSocketDirsFor("darwin", p("repo-link/src"), allowWrite, 501);
+  const dirs = unixSocketDirsFor("darwin", p("repo-link/src"), allowWrite, 501, true);
   expect(dirs).toEqual([p("repo-link/src")]);
   expect(policyIsSound({ allowWrite, denyWrite: [], denyRead: [], allowRead: [], allowUnixSockets: dirs })).toBe(true);
 });
 
-test("AFT-615: the owner's own checkout (a .git folder, or none) is never a socket dir; a linked worktree is", () => {
-  const allowWrite = [p("checkout"), p("repo"), "/private/tmp"];
-  expect(unixSocketDirsFor("darwin", p("checkout"), allowWrite, 501)).toEqual(["/private/tmp/claude-501"]);
-  expect(unixSocketDirsFor("darwin", p("repo"), allowWrite, 501)).toEqual(["/private/tmp/claude-501"]);
-  expect(unixSocketDirsFor("darwin", p("repo/src"), allowWrite, 501)).toEqual([p("repo/src"), "/private/tmp/claude-501"]);
+test("AFT-615: the cwd is a socket dir only when the caller says it is the app's worktree; a planted .git file changes nothing", () => {
+  const allowWrite = [p("checkout"), p("repo"), p("planted"), "/private/tmp"];
+  // Not said: never, whatever the folder holds (a .git folder, none, or a .git file the agent wrote).
+  for (const cwd of [p("checkout"), p("repo"), p("planted")]) {
+    expect(unixSocketDirsFor("darwin", cwd, allowWrite, 501)).toEqual(["/private/tmp/claude-501"]);
+  }
+  expect(unixSocketDirsFor("darwin", p("repo/src"), allowWrite, 501, true)).toEqual([p("repo/src"), "/private/tmp/claude-501"]);
+});
+
+test.runIf(process.platform === "darwin")("AFT-615: a root chat's policy (no cwdSockets) opens no socket dir in its cwd", () => {
+  const result = policyFor([], false);
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(result.policy.allowUnixSockets ?? []).not.toContain(p("repo/src"));
 });
 
 test("unixSocketDirsFor keeps a dir only when a write root holds it as spelled", () => {

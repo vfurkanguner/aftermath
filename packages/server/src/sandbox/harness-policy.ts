@@ -21,8 +21,15 @@ export const harnessCheckPolicy = (input: {
 }): SandboxPolicy | undefined => {
   const check = projectGitDir(input.projectRoot);
   if (!check.ok) return undefined;
+  const cwd = realpathCached(input.cwd);
   const policy = sandboxPolicyFor({
-    cwd: realpathCached(input.cwd),
+    cwd,
+    // AFT-615: sockets in the cwd only when it is one of the project's worktrees (the board's
+    // rows), never the owner's checkout (main's runs) where unsandboxed processes listen.
+    cwdSockets: input.heldPaths.some((held) => {
+      const root = realpathCached(held);
+      return cwd === root || cwd.startsWith(`${root}/`);
+    }),
     worktreeGitCommonDir: null,
     excluded: [...projectGitDenyPaths(check.gitDir), worktreePointerDenyPath(input.cwd)],
     prefs: input.prefs,

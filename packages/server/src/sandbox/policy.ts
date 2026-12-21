@@ -560,6 +560,15 @@ export const validateExtraWritePath = (
 export interface SandboxPolicyInput {
   /** The thread's cwd as `realpathCached` returns it (the worktree for a card thread). */
   readonly cwd: string;
+  /**
+   * AFT-615: whether `cwd` may hold unix sockets the sandbox connects to: true only when the
+   * caller knows from its own records that `cwd` is a worktree the app made (a card's or a
+   * worktree chat's row, a harness check in a card worktree, a runner's worktree). Never decided
+   * from a file in `cwd` (the sandboxed agent could plant a `.git` file there). Absent: false, so
+   * the owner's own checkout, where unsandboxed processes listen (git's fsmonitor daemon under
+   * `.git`, a dev server's control socket), is never a socket dir.
+   */
+  readonly cwdSockets?: boolean;
   /** A worktree thread's git common dir, resolved from the WORKTREE (not the root); else null. */
   readonly worktreeGitCommonDir: string | null;
   /** Phase 6's `excludedFor`: a root thread's `<root>/.aftermath`. */
@@ -731,7 +740,7 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
       if (shape !== null) return { ok: false, issue: { list, index, issue: shape } };
     }
   }
-  const allowUnixSockets = unixSocketDirsFor(process.platform, input.cwd, allowWrite);
+  const allowUnixSockets = unixSocketDirsFor(process.platform, input.cwd, allowWrite, undefined, input.cwdSockets === true);
   for (const [index, path] of allowUnixSockets.entries()) {
     const shape = sandboxPathShapeIssue(path);
     if (shape !== null) return { ok: false, issue: { list: "allowUnixSockets", index, issue: shape } };
@@ -749,8 +758,8 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
  *
  * Security reasoning (a unix socket is a door to whatever process listens on it, and that process
  * runs outside the sandbox):
- * - Only the worktree (`cwd`, when it is a linked worktree: never the owner's own checkout, see
- *   `cwdIsLinkedWorktree`) and the Claude CLI's own sandbox temp dir, the `TMPDIR` of every
+ * - Only the worktree (`cwd`, when the caller knows it is one the app made: `cwdSockets`, see
+ *   `SandboxPolicyInput`) and the Claude CLI's own sandbox temp dir, the `TMPDIR` of every
  *   sandboxed Bash command. A socket there is one a sandboxed command made (or the project's own
  *   tooling, inside the card's own worktree), so connecting reaches nothing the sandbox did not
  *   start. The CLI's temp dir is shared by every sandboxed session of this OS user: a card can
@@ -778,25 +787,10 @@ export const unixSocketDirsFor = (
   cwd: string,
   allowWrite: ReadonlyArray<string>,
   uid: number = userInfo().uid,
-  cwdSockets: boolean = cwdIsLinkedWorktree(cwd),
+  cwdSockets = false,
 ): string[] => {
   const cliTemp = cliSandboxTempDirFor(platform, uid);
   if (cliTemp === null) return [];
   const cwdDirs = cwdSockets ? withRealpaths([cwd]) : [];
   return dedupe([...cwdDirs, cliTemp]).filter((dir) => insideWriteRoot(dir, allowWrite));
-};
-
-/**
- * AFT-615: whether `cwd` is a linked worktree (its `.git` is a file): a card's or a worktree
- * chat's, which the app made and only sandboxed commands and the card's own tooling use. The
- * owner's own checkout (a `.git` folder, or none: a root chat's cwd) is never a socket dir:
- * unsandboxed processes listen there (git's fsmonitor daemon under `.git`, a dev server's control
- * socket), and a sandboxed command must not reach them.
- */
-export const cwdIsLinkedWorktree = (cwd: string): boolean => {
-  try {
-    return lstatSync(join(cwd, ".git")).isFile();
-  } catch {
-    return false;
-  }
 };

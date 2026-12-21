@@ -1426,6 +1426,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             }
             const policy = sandboxPolicyFor({
               cwd: realCwd,
+              // AFT-615: sockets in the cwd only for a worktree turn (its row says so), never a root chat's.
+              cwdSockets: commonDir !== null,
               worktreeGitCommonDir: commonDir,
               // `excluded` entries are denied writes: the root thread's `.aftermath`, then R9-8's.
               excluded: [...excluded, ...gitDeny],
