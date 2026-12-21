@@ -45,6 +45,7 @@ import { currentRunId, RUN_ID_ENV } from "./helpers/run-id";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { expectEndsOnWorkerDone } from "./helpers/worker-done";
 import { isNoiseWire, tapConnections, tapRequestHeads, wireConnections, wsTextMessages } from "./helpers/lan-tap";
+import { clickNotification, notifyLog } from "./helpers/notify-sink";
 import { rawRpc, rpcSession } from "./helpers/observe";
 import {
   DATA_KEY_FILE,
@@ -601,6 +602,49 @@ test("aft-635-remote-folder-picker", async () => {
   const localCalls = await remote.evaluate(() => (window as unknown as { __localPickCalled?: number }).__localPickCalled ?? 0);
   expect(localCalls).toBe(0);
   await screenshot(remote, t, "after-add");
+});
+
+test("aft-636-remote-desktop-notifications", async () => {
+  const t = "aft-636-remote-desktop-notifications";
+  const r = await rig();
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+
+  // Create a chat on host A (through A's own page so B's remote window doesn't have it open yet),
+  // then run a turn on A and verify B's Electron notification sink receives the forwarded notice
+  // prefixed with host A's name, and clicking it opens that thread in B's remote window.
+  const created = await rawRpc(r.a.page, "CreateThread", {
+    projectId: r.alpha.id,
+    agent: "claude",
+    model: "default",
+    permissionMode: "auto",
+    title: "Remote notice chat",
+  });
+  expect(created.ok).toBe(true);
+  const threadId = (created as { ok: true; value: { id: string } }).value.id;
+
+  const beforeCount = (await notifyLog(r.b.app)).length;
+  const sent = await rawRpc(r.a.page, "SendMessage", { threadId, text: "hello from host" });
+  expect(sent.ok).toBe(true);
+
+  const prefix = `${r.host.hostName}: `;
+  let forwardedId = "";
+  await expect
+    .poll(
+      async () => {
+        const log = await notifyLog(r.b.app);
+        const found = log.slice(beforeCount).find((n) => n.title.startsWith(prefix));
+        if (found) forwardedId = found.id;
+        return Boolean(found);
+      },
+      { timeout: UI_MS },
+    )
+    .toBe(true);
+
+  // Clicking the forwarded notification opens that host's thread inside B's remote window.
+  await clickNotification(r.b.app, forwardedId);
+  await expect(remote.locator(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`)).toBeVisible({ timeout: UI_MS });
+  await screenshot(remote, t, "after-click");
 });
 
 test("link-owner-does-everything", async () => {

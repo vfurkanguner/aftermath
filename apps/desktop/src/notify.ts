@@ -64,12 +64,21 @@ export const announceWindowState = (
 
 interface Live {
   close(): void;
+  onClick?: () => void;
 }
 
 export const installNotifier = (
   getWindow: () => BrowserWindow | undefined,
   post: (m: SHELL_TO_SERVER) => void,
-): { handle(m: ServerToShell): void; dispose(): void } => {
+): {
+  handle(m: ServerToShell): void;
+  showRemote(
+    win: BrowserWindow,
+    m: { readonly notificationId: string; readonly title: string; readonly body: string; readonly silent: boolean },
+    onClick: () => void,
+  ): void;
+  dispose(): void;
+} => {
   const sink = e2eHidden();
   // Insertion order = age: the first key is the oldest. Holding the object keeps it from GC.
   const live = new Map<string, Live>();
@@ -89,9 +98,8 @@ export const installNotifier = (
     entry.close();
   };
 
-  const focusWindow = (): void => {
+  const focusSpecificWindow = (win: BrowserWindow | undefined): void => {
     // A hidden E2E window is never restored or focused (and the sink never gets here).
-    const win = getWindow();
     if (win === undefined || win.isDestroyed()) return;
     if (win.isMinimized()) win.restore();
     win.show();
@@ -99,8 +107,16 @@ export const installNotifier = (
     app.focus({ steal: true });
   };
 
+  const focusWindow = (): void => focusSpecificWindow(getWindow());
+
   /** The click path both the real notification and the sink's `click(id)` run. */
   const clicked = (id: string): void => {
+    const entry = live.get(id);
+    if (entry?.onClick !== undefined) {
+      entry.onClick();
+      close(id);
+      return;
+    }
     if (!sink) focusWindow();
     // A respawned server drops ids it does not know; post goes to the current child.
     post({ type: "notification-click", notificationId: id });
@@ -160,6 +176,52 @@ export const installNotifier = (
     n.show();
   };
 
+  const showRemote = (
+    win: BrowserWindow,
+    m: { readonly notificationId: string; readonly title: string; readonly body: string; readonly silent: boolean },
+    onClick: () => void,
+  ): void => {
+    close(m.notificationId);
+    const runClick = () => {
+      if (!sink) focusSpecificWindow(win);
+      onClick();
+    };
+    if (sink) {
+      const entry: RecordedNotification = {
+        at: Date.now(),
+        id: m.notificationId,
+        title: m.title,
+        body: m.body,
+        silent: m.silent,
+      };
+      log.push(entry);
+      if (log.length > SINK_LOG_MAX) log.splice(0, log.length - SINK_LOG_MAX);
+      live.set(m.notificationId, {
+        close: () => {
+          entry.closedAt = Date.now();
+        },
+        onClick: runClick,
+      });
+      evictOldest();
+      return;
+    }
+    if (!Notification.isSupported()) return;
+    const n = new Notification({ title: m.title, body: m.body, silent: m.silent });
+    n.on("click", () => {
+      runClick();
+      close(m.notificationId);
+    });
+    const closer = () => n.close();
+    const gone = () => {
+      if (live.get(m.notificationId)?.close === closer) drop(m.notificationId);
+    };
+    n.on("close", gone);
+    n.on("failed", gone);
+    live.set(m.notificationId, { close: closer, onClick: runClick });
+    evictOldest();
+    n.show();
+  };
+
   const handle = (raw: ServerToShell): void => {
     // Validated again here: this is the only door to the OS notification centre.
     const msg = decodeShell(raw);
@@ -189,6 +251,7 @@ export const installNotifier = (
 
   return {
     handle,
+    showRemote,
     dispose: () => {
       for (const id of [...live.keys()]) close(id);
       if (sink) {

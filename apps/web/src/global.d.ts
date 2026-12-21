@@ -38,6 +38,20 @@ declare global {
        * window, the one waiting now included; returns the remover. Never a URL: a token or a kind.
        */
       onAppLink?: (listener: (event: AppLinkEvent) => void) => () => void;
+      /** AFT-636 (remote host windows only): shows a forwarded host notification in this Mac's notification centre. */
+      showRemoteNotification?: (payload: {
+        readonly notificationId: string;
+        readonly title: string;
+        readonly body: string;
+        readonly silent: boolean;
+        readonly projectId: string | null;
+        readonly threadId: string | null;
+        readonly cardId: string | null;
+      }) => void;
+      /** AFT-636 (remote host windows only): fires when the owner clicks one of this host's forwarded notifications. */
+      onRemoteNotificationClick?: (
+        listener: (target: { readonly projectId: string; readonly threadId: string; readonly cardId: string | null }) => void,
+      ) => () => void;
     };
   }
 

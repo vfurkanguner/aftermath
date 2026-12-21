@@ -42,6 +42,8 @@ import {
   OPEN_MAIL_APP_CHANNEL,
   OPEN_REMOTE_WINDOW_CHANNEL,
   PICK_FOLDER_CHANNEL,
+  REMOTE_NOTIFY_CHANNEL,
+  REMOTE_NOTIFY_CLICK_CHANNEL,
   SPEECH_OUT_SPEAK_CHANNEL,
   SPEECH_OUT_STOP_CHANNEL,
   type SpeechOutResult,
@@ -202,6 +204,37 @@ contextBridge.exposeInMainWorld("aftermathShell", {
           run: (profileDir: string, profileName: string, sites: readonly string[] | null, projectIds: readonly string[]): Promise<ChromeImportResult> =>
             ipcRenderer.invoke(CHROME_IMPORT_RUN_CHANNEL, { profileDir, profileName, sites: sites === null ? null : [...sites], projectIds: [...projectIds] }),
           remove: (): Promise<ChromeImportStatus> => ipcRenderer.invoke(CHROME_IMPORT_REMOVE_CHANNEL),
+        },
+      }
+    : {}),
+  ...(remote !== undefined
+    ? {
+        showRemoteNotification: (payload: {
+          readonly notificationId: string;
+          readonly title: string;
+          readonly body: string;
+          readonly silent: boolean;
+          readonly projectId: string | null;
+          readonly threadId: string | null;
+          readonly cardId: string | null;
+        }): void => ipcRenderer.send(REMOTE_NOTIFY_CHANNEL, payload),
+        onRemoteNotificationClick: (
+          listener: (target: { readonly projectId: string; readonly threadId: string; readonly cardId: string | null }) => void,
+        ): (() => void) => {
+          const handler = (_event: unknown, payload: unknown): void => {
+            if (typeof payload !== "object" || payload === null) return;
+            const raw = payload as Record<string, unknown>;
+            if (typeof raw.projectId !== "string" || typeof raw.threadId !== "string") return;
+            listener({
+              projectId: raw.projectId,
+              threadId: raw.threadId,
+              cardId: typeof raw.cardId === "string" ? raw.cardId : null,
+            });
+          };
+          ipcRenderer.on(REMOTE_NOTIFY_CLICK_CHANNEL, handler);
+          return () => {
+            ipcRenderer.removeListener(REMOTE_NOTIFY_CLICK_CHANNEL, handler);
+          };
         },
       }
     : {}),

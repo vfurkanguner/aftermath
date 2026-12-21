@@ -10,8 +10,8 @@ import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
 import { announceWindowState, installNotifier } from "./notify.js";
 import { e2eHidden, isAppPage, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
-import { APP_LINK_READY_CHANNEL, APP_LINK_TAKE_CHANNEL, OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_MAIL_APP_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL } from "./ipc.js";
-import { LOCAL_NETWORK_SETTINGS_URL, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { APP_LINK_READY_CHANNEL, APP_LINK_TAKE_CHANNEL, OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_MAIL_APP_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL, REMOTE_NOTIFY_CHANNEL, REMOTE_NOTIFY_CLICK_CHANNEL } from "./ipc.js";
+import { LOCAL_NETWORK_SETTINGS_URL, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { resolveAuthUrl } from "./auth-url.js";
 import { initKeychain, launchSecrets, writeAccountToken, writeMcpSecrets } from "./keychain.js";
 import { installDictationIpc } from "./dictation.js";
@@ -123,6 +123,30 @@ const releaseWindowToken = (port: number, token: string, hostId: string, windowT
   void fetch(url, { method: "DELETE" }).catch(() => undefined);
 };
 
+/** AFT-636: remote host windows forward owner-scoped notifications to this Mac's notification centre. */
+const installRemoteNotifyIpc = (win: BrowserWindow, hostName: string): void => {
+  win.webContents.ipc.on(REMOTE_NOTIFY_CHANNEL, (event, payload: unknown) => {
+    const frame = event.senderFrame;
+    if (frame === null || frame.parent !== null || !isAppPage(frame.url)) return;
+    if (typeof payload !== "object" || payload === null) return;
+    const raw = payload as Record<string, unknown>;
+    if (typeof raw.notificationId !== "string" || typeof raw.title !== "string" || typeof raw.body !== "string") return;
+    const prefix = `${hostName}: `;
+    const title = (raw.title.startsWith(prefix) ? raw.title : `${prefix}${raw.title}`).slice(0, NOTIFY_TITLE_MAX);
+    const body = raw.body.slice(0, NOTIFY_BODY_MAX);
+    const silent = raw.silent === true;
+    const projectId = typeof raw.projectId === "string" ? raw.projectId : null;
+    const threadId = typeof raw.threadId === "string" ? raw.threadId : null;
+    const cardId = typeof raw.cardId === "string" ? raw.cardId : null;
+    notifier.showRemote(win, { notificationId: raw.notificationId, title, body, silent }, () => {
+      if (win.isDestroyed()) return;
+      if (projectId !== null && threadId !== null) {
+        win.webContents.send(REMOTE_NOTIFY_CLICK_CHANNEL, { projectId, threadId, cardId });
+      }
+    });
+  });
+};
+
 /** Settings → Other Macs → Connect in `win`: opens the host's window, or shows the one already open. */
 const installRemoteWindowIpc = (win: BrowserWindow): void => {
   win.webContents.ipc.handle(OPEN_REMOTE_WINDOW_CHANNEL, async (event, payload: unknown): Promise<boolean> => {
@@ -147,6 +171,7 @@ const installRemoteWindowIpc = (win: BrowserWindow): void => {
       const scoped = await windowTokenOf(endpoint.port, endpoint.token, hostId);
       if (scoped === undefined) return undefined;
       const opened = await openWindow(endpoint, { hostId, hostName: scoped.name, token: scoped.token });
+      installRemoteNotifyIpc(opened, scoped.name);
       opened.on("closed", () => {
         releaseWindowToken(endpoint.port, endpoint.token, hostId, scoped.token);
         if (remoteWindows.get(hostId) === opening) remoteWindows.delete(hostId);

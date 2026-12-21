@@ -58,6 +58,7 @@ export const notifyHandlersLayer = SettingsRpcs.toLayer(
           dbBoundaryStream("WatchViewers"),
         ),
       WatchShellEvents: () => notifier.shellEvents.pipe(dbBoundaryStream("WatchShellEvents")),
+      WatchRemoteNotifications: () => notifier.remoteNotifications.pipe(dbBoundaryStream("WatchRemoteNotifications")),
       SendTestNotification: () => notifier.sendTest.pipe(dbBoundary("SendTestNotification")),
       InstallReleaseUpdate: () => settings.installRelease().pipe(dbBoundary("InstallReleaseUpdate")),
     };

@@ -53,7 +53,14 @@ export type AppLinkEvent =
 export const WINDOW_SHOWN_QUERY_CHANNEL = "aftermath:window-shown-query";
 
 /**
- * Renderer → main, one way: the chosen theme's window background (`#rrggbb`). Applied at once and
+ * AFT-636: a remote host window forwards an owner-scoped desktop notification from its host
+ * (`WatchRemoteNotifications`) to this Mac's notification centre; clicking it focuses that remote
+ * window and sends the target back on `REMOTE_NOTIFY_CLICK_CHANNEL`.
+ */
+export const REMOTE_NOTIFY_CHANNEL = "aftermath:remote-notify";
+export const REMOTE_NOTIFY_CLICK_CHANNEL = "aftermath:remote-notify-click";
+
+/** Renderer → main, one way: the chosen theme's window background (`#rrggbb`). Applied at once and
  * kept, so the next window opens in that colour instead of flashing the default dark one.
  */
 export const WINDOW_BACKGROUND_CHANNEL = "aftermath:window-background";

@@ -7,7 +7,7 @@ import { BROWSER_DEFAULTS, BrowserPrefs } from "./browser.js";
 import { COMPUTER_DEFAULTS, ComputerPrefs } from "./computer.js";
 import { DbError } from "./errors.js";
 import { ATTACHMENT_DEFAULTS, AttachmentPrefs } from "./media.js";
-import { NotifySettings, PRESENCE_THREADS_MAX, ProjectViewers, ShellEvent } from "./notify.js";
+import { NotifySettings, PRESENCE_THREADS_MAX, ProjectViewers, RemoteNotification, ShellEvent } from "./notify.js";
 
 /*
  * App settings (phase 9): notifications and the Bash sandbox, kept in the phase-6 `settings`
@@ -451,6 +451,8 @@ export const SettingsRpcs = RpcGroup.make(
   }),
   /** Notification clicks to act on; emits only on a click. */
   Rpc.make("WatchShellEvents", { payload: {}, success: ShellEvent, error: DbError, stream: true }),
+  /** AFT-636: owner-scoped desktop notifications forwarded from this host (paired Mac or headless Linux). */
+  Rpc.make("WatchRemoteNotifications", { payload: {}, success: RemoteNotification, error: DbError, stream: true }),
   /** Shows one fixed-text notification, ignoring the visibility rules. */
   Rpc.make("SendTestNotification", { payload: {}, error: DbError }),
   /**

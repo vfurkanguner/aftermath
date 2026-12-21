@@ -2,6 +2,7 @@ import {
   type AppSettings,
   boardNoticeEnabled,
   type NotifyKind,
+  type RemoteNotification,
   type SERVER_TO_SHELL,
   type SHELL_TO_SERVER,
   type ShellEvent,
@@ -98,6 +99,8 @@ export interface NotifierParams {
 export interface NotifierShape {
   /** Notification clicks to act on (`WatchShellEvents`); emits only on a click. */
   readonly shellEvents: Stream.Stream<ShellEvent>;
+  /** AFT-636: owner-scoped notifications forwarded to the owner's connected remote Mac windows. */
+  readonly remoteNotifications: Stream.Stream<RemoteNotification>;
   /** `SendTestNotification`: fixed text, bypasses visibility and the window, not the master switch. */
   readonly sendTest: Effect.Effect<void>;
   /** Remote access (Task 10): `{deviceName} connected`, to the host's present owner (the master switch applies). */
@@ -189,6 +192,10 @@ export const notifierLayer = (params: NotifierParams) =>
 
       const shellHub = yield* PubSub.sliding<ShellEvent>(SHELL_EVENTS_CAPACITY);
       yield* Effect.addFinalizer(() => PubSub.shutdown(shellHub));
+      const remoteNotifyHub = yield* PubSub.sliding<RemoteNotification>(SHELL_EVENTS_CAPACITY);
+      yield* Effect.addFinalizer(() => PubSub.shutdown(remoteNotifyHub));
+      let remoteSubscribers = 0;
+      const hasDelivery = () => port.connected || remoteSubscribers > 0;
       const lock = yield* Semaphore.make(1);
       const locked = <A, E, R>(effect: Effect.Effect<A, E, R>) => Semaphore.withPermit(lock, effect);
 
@@ -212,7 +219,26 @@ export const notifierLayer = (params: NotifierParams) =>
       const pruner: Timer = { fiber: undefined, generation: 0 };
 
       const silent = () => !settings.get().notify.sound;
-      const post = (message: SERVER_TO_SHELL) => port.post(message);
+      const post = (message: SERVER_TO_SHELL) => {
+        if (port.connected) port.post(message);
+      };
+      const emitNotify = (
+        m: { readonly notificationId: string; readonly title: string; readonly body: string; readonly silent: boolean },
+        opts: {
+          readonly local?: boolean;
+          readonly target?: { readonly projectId: string | null; readonly threadId: string | null; readonly cardId: string | null };
+        } = {},
+      ) => {
+        if (opts.local !== false && port.connected) port.post({ type: "notify", ...m });
+        if (remoteSubscribers > 0) {
+          PubSub.publishUnsafe(remoteNotifyHub, {
+            ...m,
+            projectId: opts.target?.projectId ?? null,
+            threadId: opts.target?.threadId ?? null,
+            cardId: opts.target?.cardId ?? null,
+          });
+        }
+      };
       const focusedVisible = () => window.focused && window.visible;
       /** Turn ends and board notices waiting for the summary ("N more updates"). */
       const pendingUpdates = () => pending.completed + pending.failed + pending.boardMerged + pending.boardNeedsYou;
@@ -346,12 +372,12 @@ export const notifierLayer = (params: NotifierParams) =>
         const notify = settings.get().notify;
         // A summary counts only what the switches allow at send time, and never into a window
         // the owner is looking at.
-        if (focusedVisible()) return clearSummary();
+        if (remoteSubscribers === 0 && focusedVisible()) return clearSummary();
         const applied = applySwitches(notify);
         if (pendingTotal() === 0) return applied;
         if (shown.length >= NOTIFY_MAX_PER_WINDOW) return armSummary(now);
         const text = summaryText(pendingUpdates(), pending.approvals.size);
-        post({ type: "notify", notificationId: crypto.randomUUID(), ...text, silent: silent() });
+        emitNotify({ notificationId: crypto.randomUUID(), ...text, silent: silent() }, { local: !focusedVisible() });
         shown.push(now);
         return clearSummary();
       };
@@ -415,7 +441,8 @@ export const notifierLayer = (params: NotifierParams) =>
             const { kind, toolCallId, target, text } = prepared;
             const alongside = prepared.alongside === true;
             if (!kindEnabled(kind)) return Effect.void;
-            if (!wantsNotification(target.threadId)) return Effect.void;
+            const localWants = wantsNotification(target.threadId);
+            if (!localWants && remoteSubscribers === 0) return Effect.void;
             const now = Date.now();
             prune(now);
             if (kind !== "approval" && !alongside) {
@@ -434,7 +461,7 @@ export const notifierLayer = (params: NotifierParams) =>
               return Effect.andThen(armSummary(now), syncPruner());
             }
             const notificationId = crypto.randomUUID();
-            post({ type: "notify", notificationId, ...text, silent: silent() });
+            emitNotify({ notificationId, ...text, silent: silent() }, { local: localWants, target });
             shown.push(now);
             remember(notificationId, target, kind, toolCallId, alongside);
             return syncPruner();
@@ -540,22 +567,19 @@ export const notifierLayer = (params: NotifierParams) =>
       const onPresenceChange = locked(Effect.suspend(() => (closeVisible(), syncPruner())));
       const onSettings = (next: AppSettings) => locked(Effect.suspend(() => applySwitches(next.notify)));
 
+      yield* Stream.runForEach(params.events, (input) =>
+        hasDelivery() ? onInput(input).pipe(guarded("event")) : Effect.void,
+      ).pipe(Effect.forkIn(scope));
+      yield* Stream.runForEach(settings.changes, (next) =>
+        hasDelivery() ? onSettings(next).pipe(guarded("settings")) : Effect.void,
+      ).pipe(Effect.forkIn(scope));
       if (port.connected) {
-        yield* Stream.runForEach(params.events, (input) => onInput(input).pipe(guarded("event"))).pipe(
-          Effect.forkIn(scope),
-        );
         yield* Stream.runForEach(port.messages, (message) => onShellMessage(message).pipe(guarded("shell"))).pipe(
           Effect.forkIn(scope),
         );
         yield* Stream.runForEach(presence.changes, () => onPresenceChange.pipe(guarded("presence"))).pipe(
           Effect.forkIn(scope),
         );
-        yield* Stream.runForEach(settings.changes, (next) => onSettings(next).pipe(guarded("settings"))).pipe(
-          Effect.forkIn(scope),
-        );
-      } else {
-        // Standalone: nothing to show, but the producer must never block on an unread stream.
-        yield* Stream.runDrain(params.events).pipe(Effect.forkIn(scope));
       }
       // Releases every held entry on shutdown (the timer fibers are interrupted with the scope).
       yield* Scope.addFinalizer(
@@ -570,8 +594,8 @@ export const notifierLayer = (params: NotifierParams) =>
       );
 
       const sendTest = Effect.sync(() => {
-        if (!port.connected || !settings.get().notify.enabled) return;
-        post({ type: "notify", notificationId: crypto.randomUUID(), ...testText(), silent: silent() });
+        if (!hasDelivery() || !settings.get().notify.enabled) return;
+        emitNotify({ notificationId: crypto.randomUUID(), ...testText(), silent: silent() });
       });
 
       const remoteConnected = (deviceName: string, accountName: string, byAccount = false) =>
@@ -589,7 +613,7 @@ export const notifierLayer = (params: NotifierParams) =>
 
       const boardNotice: NotifierShape["boardNotice"] = (notice) =>
         Effect.gen(function* () {
-          if (!port.connected || !boardNoticeEnabled(settings.get().notify, notice.kind)) return;
+          if (!hasDelivery() || !boardNoticeEnabled(settings.get().notify, notice.kind)) return;
           // Names are read before the lock, like a thread event's.
           const project = yield* Projects.get(notice.projectId).pipe(withDb, Effect.orElseSucceed(() => Option.none()));
           const text = boardNoticeText(notice.kind, {
@@ -600,11 +624,10 @@ export const notifierLayer = (params: NotifierParams) =>
           yield* locked(
             Effect.suspend(() => {
               if (!boardNoticeEnabled(settings.get().notify, notice.kind)) return Effect.void;
-              // The board has no panel presence: "background" waits for the app to be away; the
-              // default also tells a focused app (the board may well be closed).
-              if (settings.get().notify.when === "background" && focusedVisible()) return Effect.void;
-              // Only the owner pauses the queue: in front of the app, they just did it themselves.
-              if (notice.kind === "queue-paused" && focusedVisible()) return Effect.void;
+              const localWants =
+                !(settings.get().notify.when === "background" && focusedVisible()) &&
+                !(notice.kind === "queue-paused" && focusedVisible());
+              if (!localWants && remoteSubscribers === 0) return Effect.void;
               // The sliding window, as for a turn's notification (follow-ups A): a burst (an
               // account logged out, eight cards failed in one pass) folds into the summary.
               const now = Date.now();
@@ -615,9 +638,12 @@ export const notifierLayer = (params: NotifierParams) =>
                 return Effect.andThen(armSummary(now), syncPruner());
               }
               const notificationId = crypto.randomUUID();
-              post({ type: "notify", notificationId, ...text, silent: silent() });
+              emitNotify(
+                { notificationId, ...text, silent: silent() },
+                { local: localWants, target: { projectId: notice.projectId, threadId: notice.threadId, cardId: notice.cardId } },
+              );
               shown.push(now);
-              if (notice.threadId !== null) {
+              if (notice.threadId !== null && port.connected) {
                 const target = { threadId: notice.threadId, projectId: notice.projectId, cardId: notice.cardId };
                 remember(notificationId, target, "turn-failed", null, true);
               }
@@ -628,12 +654,26 @@ export const notifierLayer = (params: NotifierParams) =>
 
       const boardReport: NotifierShape["boardReport"] = (text) =>
         Effect.sync(() => {
-          if (!port.connected || !settings.get().notify.enabled) return;
-          post({ type: "notify", notificationId: crypto.randomUUID(), title: text.title, body: text.body, silent: silent() });
+          if (!hasDelivery() || !settings.get().notify.enabled) return;
+          emitNotify({ notificationId: crypto.randomUUID(), title: text.title, body: text.body, silent: silent() });
         });
+
+      const remoteNotifications: Stream.Stream<RemoteNotification> = Stream.unwrap(
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            remoteSubscribers += 1;
+            return Stream.fromPubSub(remoteNotifyHub);
+          }),
+          () =>
+            Effect.sync(() => {
+              remoteSubscribers = Math.max(0, remoteSubscribers - 1);
+            }),
+        ),
+      );
 
       return {
         shellEvents: Stream.fromPubSub(shellHub),
+        remoteNotifications,
         boardNotice,
         boardReport,
         sendTest,

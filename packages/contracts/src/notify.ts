@@ -108,3 +108,19 @@ export const NotifyBody = Schema.String.check(Schema.isMaxLength(NOTIFY_BODY_MAX
 /** Longest notification id the shell channel carries (server-minted ids are far shorter). */
 export const NOTIFICATION_ID_MAX = 128;
 export const NotificationId = Schema.String.check(Schema.isMaxLength(NOTIFICATION_ID_MAX));
+
+/**
+ * AFT-636: owner-scoped desktop notification forwarded from a remote host (paired Mac or headless
+ * Linux) over `WatchRemoteNotifications`, carrying the click target so the owner's Mac can focus
+ * that host's window and open the thread/card.
+ */
+export const RemoteNotification = Schema.Struct({
+  notificationId: NotificationId,
+  title: NotifyTitle,
+  body: NotifyBody,
+  silent: Schema.Boolean,
+  projectId: Schema.NullOr(Schema.String),
+  threadId: Schema.NullOr(Schema.String),
+  cardId: Schema.NullOr(Schema.String),
+});
+export type RemoteNotification = typeof RemoteNotification.Type;
