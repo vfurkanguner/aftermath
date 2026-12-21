@@ -309,8 +309,11 @@ export const choreRisk = (change: ChangeRisk, type: CardType | null): ChangeRisk
 
 const TYPE_LIST = CARD_TYPES.map((t) => `${t} (${CARD_TYPE_COPY[t]})`).join(", ");
 
-/** Asked of a card's run when the card has no type yet. */
-export const TYPE_UNSET_ASK = `${CARD_TYPE_HEADING} this card has none yet. From what it asks, set one with ${TYPE_TOOL_NAME} before you start: ${TYPE_LIST}.`;
+/**
+ * Asked of a card's run when the card has no type yet. AFT-595: what a bug's done needs is said
+ * here, up front, so a bug card does not first learn it at Review (a round lost).
+ */
+export const TYPE_UNSET_ASK = `${CARD_TYPE_HEADING} this card has none yet. From what it asks, set one with ${TYPE_TOOL_NAME} before you start: ${TYPE_LIST}. If it is a bug, it is done only with a regression test that fails without your fix and passes with it: write the test in this change, run it with your fix undone to see it fail and with the fix to see it pass, then record both outputs with ${BUG_TEST_TOOL_NAME}. The review cannot approve a bug without it.`;
 /** A bug card's run: what its done needs. */
 export const BUG_RUN_ASK = `${CARD_TYPE_HEADING} bug. It is done only with a regression test that fails without your fix and passes with it: write the test in this change, run it with your fix undone to see it fail and with the fix to see it pass, then record both outputs with ${BUG_TEST_TOOL_NAME}. The review cannot approve the card without it.`;
 /** A chore's run. */

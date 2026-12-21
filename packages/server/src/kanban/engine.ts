@@ -408,6 +408,8 @@ import {
   PRECHECK_NO_WORKTREE,
   PRECHECK_NOT_A_CARD_RUN,
   precheckActivityLine,
+  precheckRunLabelOf,
+  PRECHECK_RUN_LABEL_COPY,
   precheckCapOf,
   precheckDeadlineMs,
   precheckGateRefusal,
@@ -1504,6 +1506,8 @@ export interface KanbanEngineShape {
     readonly threadId: string;
     readonly turnId: string;
     readonly agentLabel: string;
+    /** AFT-595: the tool's `run` input, what this run is (`precheckRunLabelOf`). */
+    readonly runLabel?: unknown;
   }) => Effect.Effect<{ readonly refused: string } | { readonly result: PrecheckResult }>;
   /**
    * `runPrecheck` for a card run the caller already knows (the engine tests' entry; the tool always
@@ -1518,6 +1522,8 @@ export interface KanbanEngineShape {
     readonly agentLabel: string;
     /** The turn's time left before its watchdog limit (absent or null: no limit, no deadline). */
     readonly turnLeftMs?: number | null;
+    /** AFT-595: as `runPrecheck`'s. */
+    readonly runLabel?: unknown;
   }) => Effect.Effect<{ readonly refused: string } | { readonly result: PrecheckResult }>;
   /**
    * AFT-628: one of this machine's own test slots for a job another board sent it (this machine
@@ -8496,7 +8502,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           turnId: p.turnId,
           nowMs: Date.now(),
         });
-        return precheckFor(live, () => runs.get(live.id) === live, p.agentLabel, turnLeftMs);
+        return precheckFor(live, () => runs.get(live.id) === live, p.agentLabel, turnLeftMs, p.runLabel);
       });
 
     const runPrecheckFor: KanbanEngineShape["runPrecheckFor"] = (p) =>
@@ -8508,6 +8514,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           () => live === undefined || runs.get(p.runId) === live,
           p.agentLabel,
           p.turnLeftMs ?? null,
+          p.runLabel,
         );
       });
 
@@ -8564,6 +8571,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       alive: () => boolean,
       agentLabel: string,
       turnLeftMs: number | null,
+      runLabelInput?: unknown,
     ): Effect.Effect<{ readonly refused: string } | { readonly result: PrecheckResult }> =>
       Effect.gen(function* () {
         const calledAtMs = Date.now();
@@ -8573,6 +8581,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const settings = yield* readTestSettings(run.projectId).pipe(withDb);
         const card = Option.getOrNull(yield* Cards.get(run.cardId).pipe(withDb));
         const cap = precheckCapOf(card?.cardType ?? null);
+        // AFT-595: what this run is, on its activity lines and in its answer.
+        const runLabel = precheckRunLabelOf(runLabelInput, { used, bug: card?.cardType === "bug" });
         const refusal = precheckRefusal({
           run,
           busy: prechecks.has(run.cardId),
@@ -8635,7 +8645,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             pollMs: opts.precheckTimes?.slotPollMs ?? PRECHECK_SLOT_POLL_MS,
             onWait: (why: string) =>
               log(`card run ${run.id} pre-review e2e run ${id} waits for a test slot: ${why}`).pipe(
-                Effect.andThen(CardActivity.add(run.cardId, precheckWaitingLine(agentLabel, why, slotWaitMs)).pipe(withDb)),
+                Effect.andThen(CardActivity.add(run.cardId, precheckWaitingLine(agentLabel, why, slotWaitMs, runLabel)).pipe(withDb)),
                 Effect.asVoid,
                 Effect.catchCause(() => Effect.void),
               ),
@@ -8704,14 +8714,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             errored: yield* CardPrechecks.erroredForRun(run.id).pipe(withDb),
             cap,
           });
-          const result =
-            gaveUp !== null
+          const result: PrecheckResult = {
+            run: PRECHECK_RUN_LABEL_COPY[runLabel],
+            ...(gaveUp !== null
               ? precheckNoSlotResult(slotWaitMs, gaveUp, runsLeft)
               : (exit === null || cutAtDeadline) && deadlineMs !== null
                 ? precheckTimedOutResult(deadlineMs, runsLeft, cutStanding)
-                : precheckResultOf(outcome, runsLeft);
+                : precheckResultOf(outcome, runsLeft)),
+          };
           yield* log(`card run ${run.id} pre-review e2e run ${id} ${result.result}`);
-          yield* CardActivity.add(run.cardId, precheckActivityLine(agentLabel, result)).pipe(
+          yield* CardActivity.add(run.cardId, precheckActivityLine(agentLabel, result, runLabel)).pipe(
             withDb,
             Effect.catchCause(() => Effect.void),
           );
