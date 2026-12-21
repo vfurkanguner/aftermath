@@ -730,6 +730,8 @@ export interface MergeCard {
   readonly mergeState: MergeState | null;
   /** 2026-12-11: the merge state's reason (a red-main hold names main's commit). Absent: none. */
   readonly mergeReason?: string | null;
+  /** AFT-572: when the card entered the queue; keys retry streaks to the enqueue. */
+  readonly mergeQueuedAt?: number | null;
   readonly queuedBy: MergeQueuedBy | null;
   /**
    * 2026-12-07: the card had a worktree once (its row, any state). One that is gone (removed by
@@ -953,7 +955,8 @@ export const MERGE_RETRY_LIMIT = 3;
 /** …or once the first of them is this old. */
 export const MERGE_RETRY_MAX_MS = 30 * 60_000;
 /** Per card: the retried waits in a row, and when the first one was (epoch ms). */
-const retryStreaks = new Map<string, { readonly count: number; readonly since: number }>();
+/** AFT-561 / AFT-572: in-memory transient retry streak per card, keyed to its enqueue (`queuedAt`). */
+const retryStreaks = new Map<string, { readonly count: number; readonly since: number; readonly queuedAt: number | null }>();
 /** TEST seam: forgets every retry streak. */
 export const clearMergeRetryStreaks = () => retryStreaks.clear();
 
@@ -1131,16 +1134,21 @@ export const mergeOne = (deps: MergeDeps, cardId: string): Effect.Effect<MergeRe
       retryStreaks.delete(cardId);
       return result;
     }
+    const card = yield* deps.card(cardId);
+    if (card === null || card.column !== MERGE_COLUMN || !inQueueState(card.mergeState)) {
+      retryStreaks.delete(cardId);
+      return result;
+    }
+    const queuedAt = card.mergeQueuedAt ?? null;
     const now = Date.now();
-    const prev = retryStreaks.get(cardId);
-    const streak = { count: (prev?.count ?? 0) + 1, since: prev?.since ?? now };
+    const existing = retryStreaks.get(cardId);
+    const prev = existing !== undefined && existing.queuedAt === queuedAt ? existing : undefined;
+    const streak = { count: (prev?.count ?? 0) + 1, since: prev?.since ?? now, queuedAt };
     if (streak.count < MERGE_RETRY_LIMIT && now - streak.since < MERGE_RETRY_MAX_MS) {
       retryStreaks.set(cardId, streak);
       return result;
     }
     retryStreaks.delete(cardId);
-    const card = yield* deps.card(cardId);
-    if (card === null) return result;
     const reason = mergeRetryLimitReason(result.reason, streak.count, now - streak.since);
     const stopped = yield* deps.withProject(
       card.projectId,
@@ -1220,6 +1228,7 @@ export const closeMerged = (deps: MergeDeps, cardId: string): Effect.Effect<Clos
         if (w === null) return refused(`${WORKTREE_GONE_REASON}: its branch cannot be checked. Move it to Backlog instead`);
         const facts = Option.getOrNull(yield* cardTreeFacts(git, w.path, w.baseSha).pipe(Effect.option));
         if (facts === null) return refused("the card's worktree could not be read");
+        if (facts.dirty) return refused(DIRTY_REASON);
         const base = yield* closeIfOnBase(deps, git, cardId, w, facts.head);
         return base === null ? refused(notOnBaseReason(branchName(w.baseRef ?? "its base"))) : ({ kind: "closed", base } as CloseMergedResult);
       }),
@@ -1321,7 +1330,9 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
         const base = yield* currentBaseSha(git, w.baseRef);
         const facts = Option.getOrNull(yield* cardTreeFacts(git, w.path, base ?? w.baseSha).pipe(Effect.option));
         if (facts === null) return yield* refuse("the card's worktree could not be read");
-        if (base !== null && facts.head !== w.baseSha && (facts.ahead <= 0 || !facts.dirty)) {
+        // AFT-572: never close a dirty worktree as merged (it would orphan uncommitted edits).
+        if (facts.dirty) return yield* refuse(DIRTY_REASON);
+        if (base !== null && facts.head !== w.baseSha) {
           const on = yield* closeIfOnBase(deps, git, cardId, w, facts.head);
           if (on !== null) return { kind: "already", sha: facts.head, base: on } as Pinned;
         }

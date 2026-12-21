@@ -12,6 +12,7 @@ import {
   alreadyMergedLine,
   clearMergeRetryStreaks,
   closeMerged,
+  DIRTY_REASON,
   MERGE_RETRY_LIMIT,
   type MergeCard,
   type MergeDeps,
@@ -247,6 +248,20 @@ describe("AFT-561: a branch already on its base", () => {
     expect(f.events).toEqual(["sync", "land:already"]);
     expect(f.moves).toEqual([]);
   });
+
+  test("AFT-572: a dirty worktree whose commits are already on base is refused with DIRTY_REASON, never orphaned in Done", async () => {
+    const f = fixture();
+    git(f.root, "merge", "-q", "--no-ff", "-m", "merged by hand", f.branch);
+    writeFileSync(join(f.cardPath, "uncommitted.txt"), "wip\n");
+    const merged = await Effect.runPromise(mergeOne(depsOf(f), f.card.id));
+    expect(merged).toEqual({ kind: "refused", reason: DIRTY_REASON });
+    expect(f.card.column).toBe("merge");
+    expect(f.mergedCalls).toEqual([]);
+    const closed = await Effect.runPromise(closeMerged(depsOf(f), f.card.id));
+    expect(closed).toEqual({ kind: "refused", reason: DIRTY_REASON });
+    expect(f.card.column).toBe("merge");
+    expect(f.mergedCalls).toEqual([]);
+  });
 });
 
 describe("AFT-561: the base is fetched before every merge attempt", () => {
@@ -299,6 +314,20 @@ describe("AFT-561: failed merges no longer retry silently", () => {
     for (let i = 1; i < MERGE_RETRY_LIMIT; i += 1) expect((await Effect.runPromise(mergeOne(deps, f.card.id))).kind).toBe("waiting");
     fail = false;
     expect((await Effect.runPromise(mergeOne(deps, f.card.id))).kind).toBe("merged");
+    expect(f.refused).toEqual([]);
+  });
+
+  test("AFT-572: re-entering Merge with a new mergeQueuedAt resets the retry streak", async () => {
+    const f = fixture();
+    let queuedAt = 1_000;
+    const deps = depsOf(f, {
+      card: () => Effect.sync(() => ({ ...f.card, mergeQueuedAt: queuedAt })),
+      check: () => network,
+    });
+    for (let i = 1; i < MERGE_RETRY_LIMIT; i += 1) expect((await Effect.runPromise(mergeOne(deps, f.card.id))).kind).toBe("waiting");
+    // Card left Merge and was re-enqueued later: fresh streak, not stopped immediately.
+    queuedAt = 9_999;
+    expect((await Effect.runPromise(mergeOne(deps, f.card.id))).kind).toBe("waiting");
     expect(f.refused).toEqual([]);
   });
 
