@@ -783,9 +783,16 @@ export type BoardLookup = (id: string) => BoardCard | undefined;
  * list change, and the caller re-renders only when the value itself changes. `select` must return
  * a primitive (or a stable reference), not a new object or array on each call.
  */
-export const useBoardSelect = <T>(projectId: string, select: (shown: ColumnLists, card: BoardLookup) => T): T => {
+const NOOP_UNSUBSCRIBE = (): void => undefined;
+
+export const useBoardSelect = <T>(
+  projectId: string,
+  select: (shown: ColumnLists, card: BoardLookup) => T,
+  enabled = true,
+): T => {
   const sub = useCallback(
     (cb: () => void) => {
+      if (!enabled) return NOOP_UNSUBSCRIBE;
       const entry = entryFor(projectId);
       entry.selectListeners.add(cb);
       return () => {
@@ -793,7 +800,7 @@ export const useBoardSelect = <T>(projectId: string, select: (shown: ColumnLists
         maybeDrop(entry);
       };
     },
-    [projectId],
+    [projectId, enabled],
   );
   return useSyncExternalStore(sub, () => {
     const entry = entries.get(projectId);

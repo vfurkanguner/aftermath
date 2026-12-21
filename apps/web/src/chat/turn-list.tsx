@@ -5,7 +5,7 @@ import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { useThread } from "@/data/use-thread";
 import { cn } from "@/lib/utils";
 import { defaultRangeExtractor, type Range, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
-import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { clearReveal, READER_JUMP_EVENT, useRevealRequest } from "./reveal";
 import { onMessageSent } from "./sent-signal";
@@ -65,6 +65,16 @@ const NEAR_BOTTOM_PX = 70;
 /** The guard that keeps the follow after the flip lets go when the view moves up by more than this. */
 const GUARD_RELEASE_UP_PX = 1;
 
+/** WeakMap-cached check for whether a turn's prompt starts with a slash command. */
+const turnSlashCache = new WeakMap<TurnView, boolean>();
+const turnHasSlashCommand = (turn: TurnView): boolean => {
+  const cached = turnSlashCache.get(turn);
+  if (cached !== undefined) return cached;
+  const hit = turn.userText.includes("/") && parseCommand(turn.userText) !== null;
+  turnSlashCache.set(turn, hit);
+  return hit;
+};
+
 /**
  * Only the thread's last turn offers Retry, when its end marker does (`turnEndMarker`: an error, a
  * restart, the watchdog or no reply; never the owner's own Stop). A turn that replied is never
@@ -80,13 +90,14 @@ type StickContext = ReturnType<typeof useStickToBottomContext>;
  * A turn, with the one-time enter of a turn born live (`useBornLive`). The wrapper is always
  * present, so a turn never changes shape between renders; history and remounts carry no class.
  */
-function LiveTurn({
+const LiveTurn = memo(function LiveTurn({
   threadId,
   turn,
   agentLabel,
   flashed,
   retryable,
-  labels,
+  showAgent,
+  showAccount,
   knownCommands,
 }: {
   threadId: string;
@@ -96,7 +107,8 @@ function LiveTurn({
   /** Only a failed, last turn (whose account is still there) offers a Retry. */
   retryable: boolean;
   /** Which of the agent's and the account's labels the turn shows (`turnLabels`). */
-  labels: { agent: boolean; account: boolean };
+  showAgent: boolean;
+  showAccount: boolean;
   /** AFT-620: the thread's catalog names; only these render as command chips. */
   knownCommands: ReadonlySet<string>;
 }) {
@@ -111,13 +123,13 @@ function LiveTurn({
         turn={turn}
         agentLabel={agentLabel}
         retryable={retryable}
-        showAgent={labels.agent}
-        showAccount={labels.account}
+        showAgent={showAgent}
+        showAccount={showAccount}
         knownCommands={knownCommands}
       />
     </div>
   );
-}
+});
 
 /** A chat with nothing to paint yet shows its skeleton only past this, so a quick load never flashes it. */
 export const SKELETON_DELAY_MS = 150;
@@ -386,16 +398,21 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
       instance: Virtualizer<HTMLElement, HTMLElement>,
     ): number => {
       const unpromoted = virtualRef.current && !el.hasAttribute(TURN_MEASURED_ATTR);
-      const placeholder = isPlaceholder(el);
       if (unpromoted) {
         const index = Number(el.getAttribute("data-index"));
-        if (placeholder) return meanMeasured() ?? ESTIMATED_TURN_PX;
+        if (isPlaceholder(el)) return meanMeasured() ?? ESTIMATED_TURN_PX;
         return instance.measurementsCache[index]?.size ?? ESTIMATED_TURN_PX;
       }
       const box = entry?.borderBoxSize?.[0];
       const size = Math.round(box !== undefined ? box.blockSize : el.getBoundingClientRect().height);
       const key = el.getAttribute("data-turn-key");
-      if (!placeholder && key !== null) measuredSizes.current.set(key, { size, node: new WeakRef(el) });
+      // Guard `isPlaceholder` (forced layout read via `checkVisibility` + `getBoundingClientRect`)
+      // behind the exact placeholder height band (600 px + optional 40 px `pb-10` gap) so streaming
+      // resizes never trigger a synchronous layout read per frame.
+      const mayBePlaceholder = size >= PLACEHOLDER_TURN_PX - 1 && size <= PLACEHOLDER_TURN_PX + 44;
+      if (key !== null && (!mayBePlaceholder || !isPlaceholder(el))) {
+        measuredSizes.current.set(key, { size, node: new WeakRef(el) });
+      }
       return size;
     },
     // `isPlaceholder` and `meanMeasured` close over nothing that changes.
@@ -539,7 +556,9 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
     pin();
     settle();
     guardFlipFollow();
-  });
+    // Only a mode/count/visibility change can trigger the flow→virtual flip.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [virtual, count, visible]);
   // Re-laying the list out at the flip lowers `scrollHeight` for a moment, and the clamped scroll
   // reads to `use-stick-to-bottom` as the reader scrolling up: it would drop the follow and the
   // stream would grow below the view (measured: 36 px more below the bottom every line). For
@@ -803,6 +822,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
           {groupLoopTurns(turns).map((item) => {
             if (item.kind === "turn") {
               const { turn, index } = item;
+              const labels = turnLabels(turns, index);
               return (
                 <div
                   key={turn.turnId}
@@ -811,7 +831,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
                   ref={virtualizer.measureElement}
                   className={cn("w-full", index < turns.length - 1 && "pb-10")}
                 >
-                  <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, index === turns.length - 1)} labels={turnLabels(turns, index)} knownCommands={knownCommands} />
+                  <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, index === turns.length - 1)} showAgent={labels.agent} showAccount={labels.account} knownCommands={knownCommands} />
                 </div>
               );
             }
@@ -831,11 +851,14 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
                 </button>
                 {expanded ? (
                   <div className="mt-4 flex flex-col gap-10 border-l border-sidebar-line pl-4">
-                    {item.turns.map(({ turn, index }) => (
-                      <div key={turn.turnId} data-turn-key={turn.turnId} data-index={index} ref={virtualizer.measureElement} className="w-full">
-                        <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, index === turns.length - 1)} labels={turnLabels(turns, index)} knownCommands={knownCommands} />
-                      </div>
-                    ))}
+                    {item.turns.map(({ turn, index }) => {
+                      const labels = turnLabels(turns, index);
+                      return (
+                        <div key={turn.turnId} data-turn-key={turn.turnId} data-index={index} ref={virtualizer.measureElement} className="w-full">
+                          <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, index === turns.length - 1)} showAgent={labels.agent} showAccount={labels.account} knownCommands={knownCommands} />
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : null}
               </div>
@@ -856,6 +879,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
       {virtual
         ? virtualizer.getVirtualItems().map((item) => {
             const turn = turns[item.index]!;
+            const labels = turnLabels(turns, item.index);
             return (
               <div
                 key={item.key}
@@ -872,7 +896,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
                 className={cn("absolute top-0 left-0 w-full", item.index < count - 1 && "pb-10")}
                 style={{ transform: `translateY(${item.start}px)` }}
               >
-                <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, item.index === count - 1)} labels={turnLabels(turns, item.index)} knownCommands={knownCommands} />
+                <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, item.index === count - 1)} showAgent={labels.agent} showAccount={labels.account} knownCommands={knownCommands} />
               </div>
             );
           })
@@ -938,7 +962,7 @@ export function TurnList({
       }),
     [threadId, ctx, kept, visible],
   );
-  const hasSlashCommand = useMemo(() => turns.some((t) => parseCommand(t.userText) !== null), [turns]);
+  const hasSlashCommand = useMemo(() => turns.some(turnHasSlashCommand), [turns]);
   const knownCommands = useThreadCommandNames(threadId, visible && hasSlashCommand);
   const props: ListProps = {
     threadId,

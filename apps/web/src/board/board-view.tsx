@@ -397,20 +397,42 @@ function DragMoveWatcher({ projectId, dragging }: { projectId: string; dragging:
     const scrollOptions = { capture: true, passive: true } as const;
     document.addEventListener("scroll", onScroll, scrollOptions);
 
+    // Coalesce high-frequency pointer `dragmove` layout reads (`elementsFromPoint` +
+    // `getBoundingClientRect`) to once per animation frame while keeping the pure-JS drop
+    // indicator synchronous so fast sub-frame releases never observe a stale slot.
+    let moveFrame = 0;
+    let pendingPoint: { x: number; y: number } | null = null;
+    const cancelMove = (): void => {
+      if (moveFrame !== 0) {
+        cancelAnimationFrame(moveFrame);
+        moveFrame = 0;
+      }
+      pendingPoint = null;
+    };
+    const flushRefresh = (): void => {
+      moveFrame = 0;
+      const point = pendingPoint;
+      pendingPoint = null;
+      if (point === null || !isPointerDrag()) return;
+      if (refreshAt(point)) manager.collisionObserver.forceUpdate();
+    };
     const offMove = manager.monitor.addEventListener("dragmove", (event: DragMoveEvent) => {
       const cardId = dragging();
       if (cardId === null || event.operation.activatorEvent instanceof KeyboardEvent) return;
-      // `dragmove` comes before the position moves (a microtask later), and that move recomputes
-      // the collisions: measuring at the new point is enough.
       const { to, by } = event;
       const from = event.operation.position.current;
-      refreshAt(to ?? { x: from.x + (by?.x ?? 0), y: from.y + (by?.y ?? 0) });
+      pendingPoint = to ?? { x: from.x + (by?.x ?? 0), y: from.y + (by?.y ?? 0) };
+      if (moveFrame === 0) moveFrame = requestAnimationFrame(flushRefresh);
       setDropIndicator(projectId, computeDrop(projectId, event, cardId, getDropIndicator(projectId), lanesOf(projectId)));
     });
-    const offEnd = manager.monitor.addEventListener("dragend", cancelFrames);
+    const offEnd = manager.monitor.addEventListener("dragend", () => {
+      cancelMove();
+      cancelFrames();
+    });
     return () => {
       offMove();
       offEnd();
+      cancelMove();
       cancelFrames();
       document.removeEventListener("scroll", onScroll, scrollOptions);
     };

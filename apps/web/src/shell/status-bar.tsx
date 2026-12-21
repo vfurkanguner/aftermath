@@ -106,21 +106,38 @@ function BarButton({
   );
 }
 
+/** Delay the initial background status polls so boot chat hydration runs without RPC contention. */
+const BOOT_POLL_DEFER_MS = 1_500;
+
+const pageVisible = (): boolean => typeof document === "undefined" || document.visibilityState !== "hidden";
+
 /** The live terminals (`ListTerminals`, the server's own list), asked on connect, on refresh and every 30 s. */
 function useTerminalCount(tick: number, connectedAt: number): number | null {
   const [count, setCount] = useState<number | null>(null);
   useEffect(() => {
     let live = true;
     const ask = (): void => {
+      if (!pageVisible()) return;
       void call((c) => c.ListTerminals({})).then((r) => {
         if (live) setCount(r.ok ? r.value.length : null);
       });
     };
-    ask();
+    const onVisibility = (): void => {
+      if (pageVisible()) ask();
+    };
+    let delayId: ReturnType<typeof setTimeout> | null = null;
+    if (tick === 0) {
+      delayId = setTimeout(ask, BOOT_POLL_DEFER_MS);
+    } else {
+      ask();
+    }
     const id = setInterval(ask, POLL_MS);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       live = false;
+      if (delayId !== null) clearTimeout(delayId);
       clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [tick, connectedAt]);
   return count;
@@ -134,6 +151,7 @@ function useMcpCount(tick: number, connectedAt: number): number | null {
     let live = true;
     const projectIds = ids === "" ? [] : ids.split("\n");
     const ask = (): void => {
+      if (!pageVisible()) return;
       void Promise.all(projectIds.map((projectId) => call((c) => c.ListMcpServers({ projectId })))).then((rs) => {
         if (!live) return;
         const lists: McpServersList[] = [];
@@ -142,11 +160,22 @@ function useMcpCount(tick: number, connectedAt: number): number | null {
         setCount(projectIds.length > 0 && lists.length === 0 ? null : connectedMcpServers(lists));
       });
     };
-    ask();
+    const onVisibility = (): void => {
+      if (pageVisible()) ask();
+    };
+    let delayId: ReturnType<typeof setTimeout> | null = null;
+    if (tick === 0) {
+      delayId = setTimeout(ask, BOOT_POLL_DEFER_MS);
+    } else {
+      ask();
+    }
     const id = setInterval(ask, POLL_MS);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       live = false;
+      if (delayId !== null) clearTimeout(delayId);
       clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [ids, tick, connectedAt]);
   return count;

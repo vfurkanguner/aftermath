@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { MathPlugin } from "streamdown";
+import type { CodeHighlighterPlugin, MathPlugin } from "streamdown";
 import type { AftermathDiagramPlugin } from "./mermaid-plugin";
 
 /*
@@ -14,6 +14,9 @@ import type { AftermathDiagramPlugin } from "./mermaid-plugin";
 const MATH_DELIMITERS = /\$\$|\$[^\s$][^$\n]*\$/;
 /** A ```mermaid / ~~~mermaid fence opening. */
 const MERMAID_FENCE = /(^|\n)[ \t]*(```|~~~)[ \t]*mermaid\b/i;
+
+/** True when the text opens a fenced code block (``` or ~~~). */
+export const needsCode = (text: string): boolean => text.includes("```") || text.includes("~~~");
 
 /** True when the text has math delimiters. */
 export const needsMath = (text: string): boolean => text.includes("$") && MATH_DELIMITERS.test(text);
@@ -43,6 +46,7 @@ const lazyPlugin = <T>(load: () => Promise<T>) => {
   };
 };
 
+const code = lazyPlugin<CodeHighlighterPlugin>(() => import("@streamdown/code").then((m) => m.code));
 const math = lazyPlugin(() => import("./math-plugin").then((m) => m.makeMathPlugin()));
 const diagram = lazyPlugin(() => import("./mermaid-plugin").then((m) => m.mermaidPlugin));
 
@@ -66,6 +70,12 @@ const useLazy = <T>(plugin: ReturnType<typeof lazyPlugin<T>>, enabled: boolean):
   }, [plugin, enabled, loaded]);
   return enabled ? (loaded ?? plugin.current()) : undefined;
 };
+
+/** Imperatively loads `@streamdown/code` (used by the idle Shiki preloader). */
+export const loadCodePlugin = (): Promise<CodeHighlighterPlugin> => code.load();
+
+/** Shiki code highlighting for Streamdown, loaded on first fenced code block. Stable identity once loaded. */
+export const useCodePlugin = (enabled: boolean): CodeHighlighterPlugin | undefined => useLazy(code, enabled);
 
 /** KaTeX math for Streamdown, loaded on first need. Stable identity once loaded. */
 export const useMathPlugin = (enabled: boolean): MathPlugin | undefined => useLazy(math, enabled);

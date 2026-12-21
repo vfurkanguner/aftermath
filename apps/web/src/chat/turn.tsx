@@ -34,8 +34,6 @@ import { assistantText, CopyAction, forgetTurnStart, type PartSegment, segmentPa
 import { type TurnEndMarker, turnEndMarker } from "./turn-end";
 import { TurnUsage } from "./turn-usage";
 
-schedulePreloadHighlighter();
-
 /** Test-only: how many times each turn rendered, in first-render order (counts only, no ids). */
 const turnRenders = new Map<string, number>();
 export const turnRenderDiagnostics = (): number[] => [...turnRenders.values()];
@@ -479,6 +477,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
     });
   const copyText = useMemo(() => (running ? "" : assistantText(turn.parts)), [running, turn.parts]);
   const marker = useMemo(() => turnEndMarker(turn), [turn]);
+  useEffect(() => {
+    schedulePreloadHighlighter();
+  }, []);
   useEffect(() => {
     if (!running) forgetTurnStart(turn.turnId);
   }, [running, turn.turnId]);

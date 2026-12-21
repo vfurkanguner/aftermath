@@ -77,7 +77,9 @@ export const setExpandedChoice = (parentId: string, open: boolean): void => {
  * deleted chat's choice would otherwise stay in storage for good. Writes only when one is dropped.
  */
 export const pruneExpandedChoices = (threadIds: ReadonlySet<string>): void => {
-  const kept = Object.entries(choices).filter(([id]) => threadIds.has(id));
-  if (kept.length === Object.keys(choices).length) return;
+  const entries = Object.entries(choices);
+  if (entries.length === 0) return;
+  const kept = entries.filter(([id]) => threadIds.has(id));
+  if (kept.length === entries.length) return;
   commit(Object.fromEntries(kept));
 };

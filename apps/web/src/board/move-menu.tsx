@@ -10,7 +10,7 @@ import {
   type CardPriority,
   type CardType,
 } from "@aftermath/contracts";
-import { forwardRef, type ComponentProps } from "react";
+import { forwardRef, memo, type ComponentProps } from "react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -56,7 +56,7 @@ const MenuButton = forwardRef<HTMLButtonElement, ComponentProps<"button"> & { ti
  * button: a board of 200 cards mounts no menu machinery until one is opened. On close, focus
  * goes back to the card (`onClosed`).
  */
-export function MoveMenu({
+export const MoveMenu = memo(function MoveMenu({
   cardId,
   column,
   title,
@@ -178,4 +178,4 @@ export function MoveMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
+});

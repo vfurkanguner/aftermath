@@ -131,13 +131,46 @@ const useWorkspaceRecord = <T extends object>(
   });
 };
 
-const findThread = (workspace: Workspace, threadId: string): Thread | undefined => {
+interface WorkspaceIndex {
+  readonly projectsById: ReadonlyMap<string, Workspace["projects"][number]>;
+  readonly threadsById: ReadonlyMap<string, Thread>;
+}
+
+const workspaceIndexCache = new WeakMap<Workspace, WorkspaceIndex>();
+const workspaceIndex = (workspace: Workspace): WorkspaceIndex => {
+  let cached = workspaceIndexCache.get(workspace);
+  if (cached !== undefined) return cached;
+  const projectsById = new Map<string, Workspace["projects"][number]>();
+  const threadsById = new Map<string, Thread>();
   for (const entry of workspace.projects) {
-    const thread = entry.threads.find((t) => t.id === threadId);
-    if (thread !== undefined) return thread;
+    projectsById.set(entry.project.id, entry);
+    for (const thread of entry.threads) threadsById.set(thread.id, thread);
   }
-  return undefined;
+  cached = { projectsById, threadsById };
+  workspaceIndexCache.set(workspace, cached);
+  return cached;
 };
+
+/**
+ * Narrow derived selector over `workspace` using structural equality (`valueEqual`): computes
+ * once per workspace snapshot and keeps the previous reference when structurally unchanged.
+ */
+export const useWorkspaceSelector = <T>(select: (workspace: Workspace | null) => T): T => {
+  const last = useRef<{ workspace: Workspace | null | undefined; value: T } | null>(null);
+  const snapshot = (): T => {
+    const workspace = state.workspace;
+    const prev = last.current;
+    if (prev !== null && prev.workspace === workspace) return prev.value;
+    const next = select(workspace);
+    const value = prev !== null && valueEqual(prev.value, next) ? prev.value : next;
+    last.current = { workspace, value };
+    return value;
+  };
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+};
+
+const findThread = (workspace: Workspace, threadId: string): Thread | undefined =>
+  workspaceIndex(workspace).threadsById.get(threadId);
 
 /** The thread's record right now, outside React (undefined when unknown). */
 export const getThreadMeta = (threadId: string): Thread | undefined =>
@@ -145,11 +178,11 @@ export const getThreadMeta = (threadId: string): Thread | undefined =>
 
 /** The workspace's record of a project, outside React (undefined when unknown). */
 export const getProjectMeta = (projectId: string): Project | undefined =>
-  state.workspace?.projects.find((e) => e.project.id === projectId)?.project;
+  state.workspace === null ? undefined : workspaceIndex(state.workspace).projectsById.get(projectId)?.project;
 
 /** Whether the workspace has this project right now, outside React (false before it loads). */
 export const hasProject = (projectId: string): boolean =>
-  state.workspace !== null && state.workspace.projects.some((e) => e.project.id === projectId);
+  state.workspace !== null && workspaceIndex(state.workspace).projectsById.has(projectId);
 
 /** Calls `listener` with the workspace whenever the store changes and holds one; returns the unsubscribe. */
 export const onWorkspace = (listener: (workspace: Workspace) => void): (() => void) =>
@@ -171,7 +204,7 @@ export const useProject = (projectId: string): Project | undefined =>
  */
 export const useCardAwaitsApproval = (projectId: string): boolean =>
   use((s) =>
-    (s.workspace?.projects.find((e) => e.project.id === projectId)?.threads ?? []).some(
+    (s.workspace === null ? [] : (workspaceIndex(s.workspace).projectsById.get(projectId)?.threads ?? [])).some(
       (t) => t.worktree !== undefined && t.worktree.cardId !== null && t.status === "awaiting-approval",
     ),
   );
@@ -200,11 +233,10 @@ export const useSidebarError = (): string | null => use((s) => s.error);
  */
 const invalidateEndedTurns = (before: Workspace | null, after: Workspace): void => {
   if (before === null) return;
-  const was = new Map<string, Thread["status"]>();
-  for (const entry of before.projects) for (const t of entry.threads) was.set(t.id, t.status);
+  const prevThreads = workspaceIndex(before).threadsById;
   for (const entry of after.projects) {
     for (const t of entry.threads) {
-      const prev = was.get(t.id);
+      const prev = prevThreads.get(t.id)?.status;
       if (prev !== undefined && prev !== "idle" && t.status === "idle") invalidateWorkdir(t.projectId, t.worktree === undefined ? null : t.id);
     }
   }

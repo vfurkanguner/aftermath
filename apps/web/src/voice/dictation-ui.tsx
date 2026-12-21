@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -113,7 +113,7 @@ function DictationLanguageMenu({ disabled }: { disabled: boolean }) {
  * The composer's mic button: starts a dictation into this composer, or stops the one running. The
  * chevron beside it picks the language.
  */
-export function DictationButton({ panelId, disabled }: { panelId: string | null; disabled?: boolean }) {
+export const DictationButton = memo(function DictationButton({ panelId, disabled }: { panelId: string | null; disabled?: boolean }) {
   const view = useDictation();
   const key = useHotkeyLabel();
   const language = useLanguageLabel();
@@ -153,7 +153,7 @@ export function DictationButton({ panelId, disabled }: { panelId: string | null;
       <DictationLanguageMenu disabled={mine} />
     </div>
   );
-}
+});
 
 /** Five bars that follow the microphone's level: low and still in silence. */
 const BARS = [

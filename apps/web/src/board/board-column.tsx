@@ -145,8 +145,10 @@ export const BoardColumn = memo(function BoardColumn({
   // also takes the cards whose column is gone, its goals, its groups and its `+`.
   const custom = lane !== undefined && lanes !== undefined;
   const firstOfStage = !custom || lanes.find((c) => c.countsAs === column) === lane;
-  const laneKey = useBoardSelect(projectId, (lists, card) =>
-    custom ? laneKeyOf(lists[column], lanes, lane, (id) => card(id)?.columnId) : "",
+  const laneKey = useBoardSelect(
+    projectId,
+    (lists, card) => (custom ? laneKeyOf(lists[column], lanes, lane, (id) => card(id)?.columnId) : ""),
+    custom,
   );
   const ids = useMemo(() => (!custom ? stageIds : laneKey === "" ? NO_IDS : laneKey.split("\n")), [custom, stageIds, laneKey]);
   const indicator =
@@ -168,56 +170,72 @@ export const BoardColumn = memo(function BoardColumn({
   const query = useBoardFilter(projectId);
   const goal = useGoalFilter(projectId);
   const facets = useCardFacets(projectId);
-  const shown = useBoardSelect(projectId, (lists, card) =>
-    shownCount(
-      custom ? lists[column].filter((id) => resolveCardColumn(lanes, column, card(id)?.columnId)?.id === lane.id) : lists[column],
-      (id) => card(id)?.title,
-      query,
-      goal,
-      (id) => card(id)?.parentId,
-      facets,
-      card,
-    ),
+  const filterActive = query.trim() !== "" || goal !== null || facets.whose !== "everyone";
+  const shown = useBoardSelect(
+    projectId,
+    (lists, card) =>
+      !filterActive
+        ? ids.length
+        : shownCount(
+            custom ? lists[column].filter((id) => resolveCardColumn(lanes, column, card(id)?.columnId)?.id === lane.id) : lists[column],
+            (id) => card(id)?.title,
+            query,
+            goal,
+            (id) => card(id)?.parentId,
+            facets,
+            card,
+          ),
+    filterActive,
   );
   // UI 12: the goals whose derived column is this one, as parent cards above the column's cards
   // (in Done, between them by finish time: see below), left out of its count (a goal is no card of
   // its own column). One string, so the column re-renders only when that set changes.
   const goals = useGoalIds(projectId);
-  const parentKey = useBoardSelect(projectId, (_lists, card) => (firstOfStage ? goalsInColumn(goals, column, card).join("\n") : ""));
+  const hasGoals = firstOfStage && goals.length > 0;
+  const parentKey = useBoardSelect(projectId, (_lists, card) => (hasGoals ? goalsInColumn(goals, column, card).join("\n") : ""), hasGoals);
   const parents = useMemo(() => (parentKey === "" ? [] : parentKey.split("\n")), [parentKey]);
-  const parentShown = useBoardSelect(projectId, (lists, card) =>
-    parents.some((id) => {
-      const g = card(id);
-      if (g === undefined) return false;
-      // The subtasks' titles count only while a text filter is typed, and only the subtasks the
-      // parent card lists (no archived card), so the column and the card agree.
-      const childTitles = query.trim() === "" ? [] : subtaskTitles(id, lists, card);
-      return parentMatches(id, g.title, childTitles, query, goal);
-    }),
+  const hasParents = parents.length > 0;
+  const parentShown = useBoardSelect(
+    projectId,
+    (lists, card) =>
+      hasParents &&
+      parents.some((id) => {
+        const g = card(id);
+        if (g === undefined) return false;
+        // The subtasks' titles count only while a text filter is typed, and only the subtasks the
+        // parent card lists (no archived card), so the column and the card agree.
+        const childTitles = query.trim() === "" ? [] : subtaskTitles(id, lists, card);
+        return parentMatches(id, g.title, childTitles, query, goal);
+      }),
+    hasParents,
   );
   const anyShown = shown > 0 || parentShown;
   // Owner 2026-12-14: Done is one list, newest finish first, goals between the cards; every other
   // column keeps its goals above its cards, in rank order (Board.dc.html). One string, as above.
-  const doneKey = useBoardSelect(projectId, (lists, card) =>
-    column === "done"
-      ? doneColumnOrder(
-          // A Done stage split into several columns: each shows only its own cards.
-          custom ? lists.done.filter((id) => resolveCardColumn(lanes, "done", card(id)?.columnId)?.id === lane.id) : lists.done,
-          parents,
-          card,
-        )
-          .map((e) => `${e.goal ? GOAL_MARK : CARD_MARK}${e.id}`)
-          .join("\n")
-      : "",
+  const isDone = column === "done";
+  const doneKey = useBoardSelect(
+    projectId,
+    (lists, card) =>
+      isDone
+        ? doneColumnOrder(
+            // A Done stage split into several columns: each shows only its own cards.
+            custom ? lists.done.filter((id) => resolveCardColumn(lanes, "done", card(id)?.columnId)?.id === lane.id) : lists.done,
+            parents,
+            card,
+          )
+            .map((e) => `${e.goal ? GOAL_MARK : CARD_MARK}${e.id}`)
+            .join("\n")
+        : "",
+    isDone,
   );
   const entries = useMemo<readonly DoneEntry[]>(
     () =>
-      column === "done"
+      isDone
         ? doneKey === ""
           ? []
           : doneKey.split("\n").map((k) => ({ id: k.slice(1), goal: k.startsWith(GOAL_MARK) }))
         : [...parents.map((id) => ({ id, goal: true })), ...ids.map((id) => ({ id, goal: false }))],
-    [column, doneKey, parents, ids],
+    [isDone, doneKey, parents, ids],
   );
   // The indicator's index counts the stage's cards (the dragged one left out); a split stage's
   // column counts its own cards before that place.
@@ -234,9 +252,10 @@ export const BoardColumn = memo(function BoardColumn({
   const mounted = useMountedCount(entries.length);
   // UI 9: the whole board is empty (loaded, no card or goal anywhere): Backlog shows the empty board.
   const loaded = useBoardReady(projectId);
-  const noCards = useBoardSelect(projectId, (lists) => BOARD_COLUMNS.every((c) => lists[c].length === 0));
   const parked = useArchivedIds(projectId).length + useFollowUpIds(projectId).length;
-  const boardEmpty = column === "backlog" && firstOfStage && loaded && noCards && parked === 0 && goals.length === 0;
+  const checkEmpty = column === "backlog" && firstOfStage && loaded && parked === 0 && goals.length === 0;
+  const noCards = useBoardSelect(projectId, (lists) => checkEmpty && BOARD_COLUMNS.every((c) => lists[c].length === 0), checkEmpty);
+  const boardEmpty = checkEmpty && noCards;
   // The indicator's index counts the cards with the dragged one left out; in Done the line is at the top.
   const lineAt = indicator === null ? -1 : dropLineBefore(column, entries, indicator.cardId, laneIndex);
   const rendered = mounted < entries.length ? entries.slice(0, mounted) : entries;

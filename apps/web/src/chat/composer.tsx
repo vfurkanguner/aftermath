@@ -4,9 +4,12 @@ import { accountLabel, commandQuery, completeCommand, filterCommands, type Accou
 import { CommandMenu, commandOptionId } from "./command-menu";
 import { useComposerCommands } from "@/data/composer-commands";
 import {
+  memo,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -149,7 +152,7 @@ const ACCOUNT_BUSY_HINT = "Stop the running turn to switch accounts";
  * starts on; a thread moves to the chosen one from its next turn (`SetThreadAccount`).
  * `current` undefined with `removed`: a thread whose account was removed.
  */
-function AccountPicker({
+const AccountPicker = memo(function AccountPicker({
   accounts,
   agent,
   current,
@@ -243,7 +246,7 @@ function AccountPicker({
       }
     />
   );
-}
+});
 
 const WORKTREE_LABEL = "Worktree";
 const WORKTREE_HINT = "Work in a new git worktree of this project";
@@ -267,7 +270,7 @@ const DRAFT_HEAD_REFRESH_KEY = "draft";
  * knows the project is not a git repository or its folder is missing; a `.git` file or a repo
  * with no commits is caught at send, fails closed and keeps the draft.
  */
-function WorktreeToggle({
+const WorktreeToggle = memo(function WorktreeToggle({
   projectId,
   on,
   locked,
@@ -328,7 +331,7 @@ function WorktreeToggle({
       <TooltipContent side="top">{reason ?? (on ? WORKTREE_ON_HINT : WORKTREE_HINT)}</TooltipContent>
     </Tooltip>
   );
-}
+});
 
 const SCRIPTED_LABEL = "Scripted";
 const PLACEHOLDER = "Message Claude";
@@ -524,6 +527,101 @@ const dictatingInto = (panelId: string | null): boolean => {
   return panelId !== null && v.purpose === "dictate" && v.panelId === panelId && v.phase !== "idle";
 };
 
+const ComposerModeControls = memo(function ComposerModeControls({
+  agents,
+  agentId,
+  model,
+  mode,
+  scripted,
+  isDraft,
+  draftProjectId,
+  draftWorktree,
+  draftHasSideTerminal,
+  starting,
+  threadId,
+  running,
+  movable,
+  onToggleMode,
+  onDraftModelChange,
+  onDraftWorktreeToggle,
+}: {
+  agents: AgentInfo[];
+  agentId: AgentInfo["id"];
+  model: string;
+  mode: PermissionMode;
+  scripted: boolean;
+  isDraft: boolean;
+  draftProjectId: string | null;
+  draftWorktree: boolean;
+  draftHasSideTerminal: boolean;
+  starting: boolean;
+  threadId: string | null;
+  running: boolean;
+  movable: boolean;
+  onToggleMode: () => void;
+  onDraftModelChange: (nextAgent: AgentInfo["id"], nextModel: string) => void;
+  onDraftWorktreeToggle: () => void;
+}) {
+  return (
+    <>
+      {/* The mode and the model read as one chip (ComposerSlack: "Ask · Opus 5.5"). */}
+      <span className="flex h-7 min-w-0 shrink items-center rounded-md bg-s3-fill">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid="permission-toggle"
+          data-mode={mode}
+          title={MODE_HINT[mode]}
+          className={cn(CHIP_CLASS, "shrink-0 rounded-r-none bg-transparent pr-1 dark:bg-transparent")}
+          onClick={onToggleMode}
+        >
+          {/* Auto: tools are allowed (a shield with a check); Ask: Claude raises its hand first. */}
+          {mode === "auto" ? (
+            <Icon name="trusted" size="sm" className="@max-[440px]/panel:hidden" aria-hidden="true" />
+          ) : mode === "plan" ? (
+            <Icon name="plan" size="sm" className="@max-[440px]/panel:hidden" aria-hidden="true" />
+          ) : (
+            <Icon name="ask" size="sm" className="@max-[440px]/panel:hidden" aria-hidden="true" />
+          )}
+          {MODE_LABEL[mode]}
+        </Button>
+        <AgentModelPill
+          agents={agents}
+          agent={agentId}
+          model={model}
+          onChange={isDraft ? onDraftModelChange : undefined}
+        />
+      </span>
+      {!isDraft && movable && threadId !== null ? (
+        // Where the chat runs; picking another machine moves it there. A narrow panel keeps its
+        // icon alone (the name stays in its label and title); the row wraps rather than clip it.
+        <MachinePicker threadId={threadId} running={running} triggerClassName={CHIP_CLASS} labelClassName="@max-md/panel:hidden" />
+      ) : null}
+      {scripted ? (
+        // A fixture-replay build (E2E switch): never mistakable for real Claude.
+        <span
+          data-testid="agent-scripted-badge"
+          // Never read as part of the agent's name, never louder than the controls: a quiet
+          // mono tag with a hairline (only E2E builds show it).
+          className="ml-1 shrink-0 rounded-sm border border-border px-1.5 font-mono text-ui-xs leading-5 text-text-muted @max-[440px]/panel:hidden"
+        >
+          {SCRIPTED_LABEL}
+        </span>
+      ) : null}
+      {isDraft && draftProjectId !== null ? (
+        <WorktreeToggle
+          projectId={draftProjectId}
+          on={draftWorktree}
+          locked={starting}
+          sideTerminal={draftHasSideTerminal}
+          onToggle={onDraftWorktreeToggle}
+        />
+      ) : null}
+    </>
+  );
+});
+
 /*
  * Unsent text and the attachment tray are plain component state: a dock panel's composer stays
  * mounted while its tab is hidden or dragged to another group, and closing the panel unmounts
@@ -642,6 +740,7 @@ export function Composer({
     setText(removed.text);
     setMention(null);
   };
+  const trayTags = useMemo(() => tray.items.map((i) => i.tag), [tray.items]);
   /** The ready items whose text looks like it holds a secret, and the set the owner was warned of. */
   const secretItems = tray.items.filter((i) => i.state === "ready" && i.secrets.length > 0);
   const secretKey = secretItems.map((i) => i.localId).join(" ");
@@ -928,7 +1027,7 @@ export function Composer({
     input.focus();
     input.setSelectionRange(at, at);
     caret.current = { start: at, end: at };
-  });
+  }, [text, hidden]);
   // Focus follows a fold: into the input once shown, onto the floating button once folded (the
   // hide button itself is gone, and focus must not fall to the page).
   useLayoutEffect(() => {
@@ -1160,10 +1259,50 @@ export function Composer({
     });
   };
 
-  const toggleMode = () => {
-    if (target.kind === "draft") target.onDraft({ ...target.draft, mode: nextMode(target.draft.mode) });
-    else void setMode(target.threadId, nextMode(target.mode));
-  };
+  const targetRef = useRef(target);
+  targetRef.current = target;
+  const toggleMode = useCallback(() => {
+    const cur = targetRef.current;
+    if (cur.kind === "draft") cur.onDraft({ ...cur.draft, mode: nextMode(cur.draft.mode) });
+    else void setMode(cur.threadId, nextMode(cur.mode));
+  }, []);
+  const onDraftAccountChange = useCallback((accountId: string) => {
+    const cur = targetRef.current;
+    if (cur.kind !== "draft") return;
+    cur.onDraft({ ...cur.draft, accountId });
+    selectAccount(accountId);
+  }, []);
+  const onThreadAccountChange = useCallback((accountId: string) => {
+    const cur = targetRef.current;
+    if (cur.kind !== "thread") return;
+    setSwitchingAccount(true);
+    void setThreadAccount(cur.threadId, accountId)
+      .then((moved) => {
+        if (moved) selectAccount(accountId);
+      })
+      .finally(() => setSwitchingAccount(false));
+  }, []);
+  const onDraftModelChange = useCallback((nextAgent: AgentInfo["id"], nextModel: string) => {
+    const cur = targetRef.current;
+    if (cur.kind !== "draft") return;
+    cur.onDraft({
+      ...cur.draft,
+      agent: nextAgent,
+      model: nextModel,
+      // Another agent's accounts are of another kind: its default follows.
+      accountId: nextAgent === cur.draft.agent ? cur.draft.accountId : null,
+    });
+  }, []);
+  const onDraftWorktreeToggle = useCallback(() => {
+    const cur = targetRef.current;
+    if (cur.kind !== "draft") return;
+    if (cur.onWorktree !== undefined) {
+      cur.onWorktree(!cur.worktree);
+      return;
+    }
+    const id = composerRef.current?.closest<HTMLElement>(PANEL_ID_SELECTOR)?.dataset.panelId;
+    if (id !== undefined) setDraftWorktree(id, !cur.worktree);
+  }, []);
 
   return (
     <div
@@ -1274,7 +1413,7 @@ export function Composer({
             </PromptInputHeader>
           ) : null}
           <PromptInputBody>
-            <TagHighlight text={text} tags={tray.items.map((i) => i.tag)} getInput={inputEl} />
+            <TagHighlight text={text} tags={trayTags} getInput={inputEl} />
           {/* Only while the input still shows what the walk put there: text set some other way
               (dictation, an attachment removed, a queued message taken back) has left the walk. */}
           {historyAt !== null && historyWalk.current !== null && text === shownText(historyWalk.current) ? (
@@ -1451,10 +1590,7 @@ export function Composer({
                   accounts={accounts}
                   agent={target.draft.agent}
                   current={resolveDraftAccount(accounts, target.draft.agent, target.draft.accountId)}
-                  onChange={(accountId) => {
-                    target.onDraft({ ...target.draft, accountId });
-                    selectAccount(accountId);
-                  }}
+                  onChange={onDraftAccountChange}
                 />
               ) : target.accountId !== undefined && accounts !== null ? (
                 // A thread's account: switching moves the chat to it from the next turn. In a card's
@@ -1466,14 +1602,7 @@ export function Composer({
                   removed={!accounts.some((a) => a.id === target.accountId)}
                   disabled={target.running || switchingAccount}
                   disabledHint={ACCOUNT_BUSY_HINT}
-                  onChange={(accountId) => {
-                    setSwitchingAccount(true);
-                    void setThreadAccount(target.threadId, accountId)
-                      .then((moved) => {
-                        if (moved) selectAccount(accountId);
-                      })
-                      .finally(() => setSwitchingAccount(false));
-                  }}
+                  onChange={onThreadAccountChange}
                 />
               ) : null}
               {target.kind === "draft" && target.projectId !== null ? (
@@ -1486,78 +1615,24 @@ export function Composer({
                   }}
                 />
               ) : null}
-              {/* The mode and the model read as one chip (ComposerSlack: "Ask · Opus 5.5"). */}
-              <span className="flex h-7 min-w-0 shrink items-center rounded-md bg-s3-fill">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  data-testid="permission-toggle"
-                  data-mode={values.mode}
-                  title={MODE_HINT[values.mode]}
-                  className={cn(CHIP_CLASS, "shrink-0 rounded-r-none bg-transparent pr-1 dark:bg-transparent")}
-                  onClick={toggleMode}
-                >
-                  {/* Auto: tools are allowed (a shield with a check); Ask: Claude raises its hand first. */}
-                  {values.mode === "auto" ? (
-                    <Icon name="trusted" size="sm" className="@max-[440px]/panel:hidden" aria-hidden="true" />
-                  ) : values.mode === "plan" ? (
-                    <Icon name="plan" size="sm" className="@max-[440px]/panel:hidden" aria-hidden="true" />
-                  ) : (
-                    <Icon name="ask" size="sm" className="@max-[440px]/panel:hidden" aria-hidden="true" />
-                  )}
-                  {MODE_LABEL[values.mode]}
-                </Button>
-                <AgentModelPill
-                  agents={agents}
-                  agent={values.agent}
-                  model={values.model}
-                  onChange={
-                    target.kind === "draft"
-                      ? (nextAgent, model) =>
-                          target.onDraft({
-                            ...target.draft,
-                            agent: nextAgent,
-                            model,
-                            // Another agent's accounts are of another kind: its default follows.
-                            accountId: nextAgent === target.draft.agent ? target.draft.accountId : null,
-                          })
-                      : undefined
-                  }
-                />
-              </span>
-              {target.kind === "thread" && target.movable === true ? (
-                // Where the chat runs; picking another machine moves it there. A narrow panel keeps its
-                // icon alone (the name stays in its label and title); the row wraps rather than clip it.
-                <MachinePicker threadId={target.threadId} running={target.running} triggerClassName={CHIP_CLASS} labelClassName="@max-md/panel:hidden" />
-              ) : null}
-              {agent?.scripted === true ? (
-                // A fixture-replay build (E2E switch): never mistakable for real Claude.
-                <span
-                  data-testid="agent-scripted-badge"
-                  // Never read as part of the agent's name, never louder than the controls: a quiet
-                  // mono tag with a hairline (only E2E builds show it).
-                  className="ml-1 shrink-0 rounded-sm border border-border px-1.5 font-mono text-ui-xs leading-5 text-text-muted @max-[440px]/panel:hidden"
-                >
-                  {SCRIPTED_LABEL}
-                </span>
-              ) : null}
-              {target.kind === "draft" && target.projectId !== null ? (
-                <WorktreeToggle
-                  projectId={target.projectId}
-                  on={target.worktree}
-                  locked={starting}
-                  sideTerminal={draftHasSideTerminal}
-                  onToggle={() => {
-                    if (target.onWorktree !== undefined) {
-                      target.onWorktree(!target.worktree);
-                      return;
-                    }
-                    const panelId = composerRef.current?.closest<HTMLElement>(PANEL_ID_SELECTOR)?.dataset.panelId;
-                    if (panelId !== undefined) setDraftWorktree(panelId, !target.worktree);
-                  }}
-                />
-              ) : null}
+              <ComposerModeControls
+                agents={agents}
+                agentId={values.agent}
+                model={values.model}
+                mode={values.mode}
+                scripted={agent?.scripted === true}
+                isDraft={target.kind === "draft"}
+                draftProjectId={target.kind === "draft" ? target.projectId : null}
+                draftWorktree={target.kind === "draft" && target.worktree}
+                draftHasSideTerminal={draftHasSideTerminal}
+                starting={starting}
+                threadId={target.kind === "thread" ? target.threadId : null}
+                running={running}
+                movable={target.kind === "thread" && target.movable === true}
+                onToggleMode={toggleMode}
+                onDraftModelChange={onDraftModelChange}
+                onDraftWorktreeToggle={onDraftWorktreeToggle}
+              />
             </div>
             <DictationButton panelId={panelId} disabled={starting} />
             <span aria-hidden="true" className="mx-0.5 h-4.5 w-px shrink-0 bg-sidebar-line" />

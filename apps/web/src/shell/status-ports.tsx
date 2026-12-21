@@ -1,5 +1,5 @@
 import { type ListeningPort, PORTS_POLL_MS, PORTS_POLL_OPEN_MS, type PortsList } from "@aftermath/contracts";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -33,19 +33,22 @@ import {
  */
 
 const FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
+const BOOT_DEFER_MS = 1_500;
 
 const visible = (): boolean => document.visibilityState !== "hidden";
 
 /**
- * `ListPorts`: asked on mount, on (re)connect, on refresh, when the popover opens and when the
- * window shows again; then on the popover's or the bar's interval, skipped while the window is
- * hidden or minimised. `null` until the host first answers; then its last good answer.
+ * `ListPorts`: asked on mount (deferred briefly so boot chat hydration runs first), on (re)connect,
+ * on refresh, when the popover opens and when the window shows again; then on the popover's or the
+ * bar's interval, skipped while the window is hidden or minimised. `null` until the host first
+ * answers; then its last good answer.
  */
 function usePorts(open: boolean, tick: number, connectedAt: number): PortsList | null {
   const [list, setList] = useState<PortsList | null>(null);
   useEffect(() => {
     let live = true;
     const ask = (): void => {
+      if (!visible()) return;
       void call((c) => c.ListPorts({})).then((r) => {
         // A failed ask (a reconnect, a DB hiccup) keeps the last good list: the plug and an open
         // popover never vanish under the owner for one bad poll.
@@ -55,11 +58,17 @@ function usePorts(open: boolean, tick: number, connectedAt: number): PortsList |
     const onVisibility = (): void => {
       if (visible()) ask();
     };
-    ask();
+    let delayId: ReturnType<typeof setTimeout> | null = null;
+    if (!open && tick === 0) {
+      delayId = setTimeout(ask, BOOT_DEFER_MS);
+    } else {
+      ask();
+    }
     const id = setInterval(onVisibility, open ? PORTS_POLL_OPEN_MS : PORTS_POLL_MS);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       live = false;
+      if (delayId !== null) clearTimeout(delayId);
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisibility);
     };
@@ -188,11 +197,11 @@ export function StatusPorts({
 }) {
   const [open, setOpen] = useState(false);
   const list = usePorts(open, tick, connectedAt);
+  const ports = useMemo(() => (list === null ? [] : distinctPorts(list.ports)), [list]);
+  const groups = useMemo(() => (open ? portGroups(ports) : []), [open, ports]);
   if (list === null) return null;
-  const ports = distinctPorts(list.ports);
   const counts = portCounts(ports);
   const hint = portsHint(counts);
-  const groups = portGroups(ports);
   const onOpen = (p: ListeningPort): void => {
     setOpen(false);
     openPort(p, fallbackProjectId);

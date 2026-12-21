@@ -1,5 +1,5 @@
 import type { ResourceSnapshot } from "@aftermath/contracts";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
@@ -22,6 +22,10 @@ import { ResourcesTable } from "./resources-table";
 
 const BAR_SAMPLE_MS = 60_000;
 const OPEN_SAMPLE_MS = 2_000;
+/** Delay the first background poll on boot so `ps` does not contend with initial chat hydration. */
+const BOOT_DEFER_MS = 1_500;
+
+const pageVisible = (): boolean => typeof document === "undefined" || document.visibilityState !== "hidden";
 
 function useResourceSnapshot(open: boolean, tick: number, connectedAt: number) {
   const [snapshot, setSnapshot] = useState<ResourceSnapshot | null>(null);
@@ -29,15 +33,27 @@ function useResourceSnapshot(open: boolean, tick: number, connectedAt: number) {
   useEffect(() => {
     let live = true;
     const ask = (): void => {
+      if (!pageVisible()) return;
       void call((c) => c.SampleResources({})).then((r) => {
         if (live && r.ok) setSnapshot(r.value);
       });
     };
-    ask();
+    const onVisibility = (): void => {
+      if (pageVisible()) ask();
+    };
+    let delayId: ReturnType<typeof setTimeout> | null = null;
+    if (!open && tick === 0 && nudge === 0) {
+      delayId = setTimeout(ask, BOOT_DEFER_MS);
+    } else {
+      ask();
+    }
     const id = setInterval(ask, open ? OPEN_SAMPLE_MS : BAR_SAMPLE_MS);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       live = false;
+      if (delayId !== null) clearTimeout(delayId);
       clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [open, tick, connectedAt, nudge]);
   const refresh = useCallback(() => setNudge((n) => n + 1), []);
@@ -48,9 +64,9 @@ export function ResourcesItem({ className, tick, connectedAt }: { readonly class
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState("resources");
   const { snapshot, refresh } = useResourceSnapshot(open, tick, connectedAt);
+  const terminals = useMemo(() => (open && snapshot !== null && snapshot.sampled ? terminalGroups(snapshot) : []), [open, snapshot]);
   if (snapshot === null || !snapshot.sampled) return null;
   const hint = resourcesHint(snapshot);
-  const terminals = terminalGroups(snapshot);
   const copyDiagnostics = (): void => {
     void navigator.clipboard.writeText(JSON.stringify(snapshot, null, 2)).catch(() => undefined);
   };

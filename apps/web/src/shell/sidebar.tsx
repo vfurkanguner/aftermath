@@ -1,6 +1,7 @@
 import type { Thread } from "@aftermath/contracts";
 import {
   Fragment,
+  memo,
   type KeyboardEvent,
   type RefObject,
   type ReactNode,
@@ -315,7 +316,7 @@ const useHold = (id: string, held: boolean, hold: HoldRow): void => {
  * count (and a lamp while one runs, folded), the pin, then the relative time. Hovering the row (or
  * its open menu) hides it and shows the menu in its place.
  */
-function RowMeta({ thread, parent, menuOpen }: { thread: Thread; parent: ParentProps | undefined; menuOpen: boolean }) {
+function RowMeta({ thread, parent, menuOpen, now }: { thread: Thread; parent: ParentProps | undefined; menuOpen: boolean; now: number }) {
   return (
     <span
       className={cn(
@@ -340,12 +341,12 @@ function RowMeta({ thread, parent, menuOpen }: { thread: Thread; parent: ParentP
       {thread.pinnedAt === undefined ? null : (
         <Icon name="pin" size="auto" data-testid="thread-pinned-icon" aria-label="Pinned" className="size-3.5" />
       )}
-      <RowTime iso={thread.updatedAt} />
+      <MetaTime text={shortAgo(thread.updatedAt, now)} />
     </span>
   );
 }
 
-function ThreadRow({
+const ThreadRow = memo(function ThreadRow({
   thread,
   active,
   open,
@@ -376,7 +377,8 @@ function ThreadRow({
   /** The row: a closed menu gives focus back here, never to its hidden trigger. */
   const rowRef = useRef<HTMLButtonElement | null>(null);
   const pinned = thread.pinnedAt !== undefined;
-  const hoverText = chatHoverText(thread, useMinuteNow()) + (projectName === undefined ? "" : `\n${projectName}`);
+  const now = useMinuteNow();
+  const hoverText = chatHoverText(thread, now) + (projectName === undefined ? "" : `\n${projectName}`);
   const stop = () => {
     setEditing(false);
     setInvalid(false);
@@ -495,7 +497,7 @@ function ThreadRow({
       <span data-testid="thread-row-title" title={thread.title} className="min-w-0 flex-1 truncate">
         {thread.title}
       </span>
-      <RowMeta thread={thread} parent={parent} menuOpen={menuOpen} />
+      <RowMeta thread={thread} parent={parent} menuOpen={menuOpen} now={now} />
     </button>
       {parent === undefined ? null : (
         <>
@@ -590,15 +592,17 @@ function ThreadRow({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <DeleteThreadDialog
-        thread={thread}
-        open={confirming}
-        onClose={() => setConfirming(false)}
-        hasChildren={parent !== undefined}
-      />
+      {confirming ? (
+        <DeleteThreadDialog
+          thread={thread}
+          open
+          onClose={() => setConfirming(false)}
+          hasChildren={parent !== undefined}
+        />
+      ) : null}
     </div>
   );
-}
+});
 
 /**
  * A card's chat under the chat that made it: indented, smaller and muted. It tells the board
@@ -606,7 +610,7 @@ function ThreadRow({
  * (`Reviewing`, `Test error`, `Queued #2`; the column, quietly, with no badge). No Pin and no Rename; Delete only while the board would accept it (Backlog, To do,
  * Done), so the menu never offers what the server refuses with `ThreadOnActiveCard`.
  */
-function ChildRow({
+const ChildRow = memo(function ChildRow({
   thread,
   active,
   open,
@@ -747,12 +751,12 @@ function ChildRow({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <DeleteThreadDialog thread={thread} open={confirming} onClose={() => setConfirming(false)} />
+          {confirming ? <DeleteThreadDialog thread={thread} open onClose={() => setConfirming(false)} /> : null}
         </>
       ) : null}
     </div>
   );
-}
+});
 
 /**
  * The chat menus' first group, as the dock tab menu leads with what the tab does: Open, and Open

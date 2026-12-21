@@ -1,4 +1,3 @@
-import { code } from "@streamdown/code";
 import { memo, useDeferredValue, useEffect, useMemo, useRef } from "react";
 import { defaultRemarkPlugins } from "streamdown";
 import type { Components, ControlsConfig, PluginConfig, StreamdownProps } from "streamdown";
@@ -9,7 +8,7 @@ import { ALERT_ALLOWED_TAGS, AlertDiv, remarkAlerts } from "./alerts";
 import { STREAM_FADE_ENABLED } from "./constants";
 import { FootnoteLabelContext, MarkdownHeading2, MarkdownLink, MarkdownSection, useFootnoteScope } from "./footnotes";
 import { TaskCheckbox } from "./task-checkbox";
-import { needsMath, needsMermaid, useMathPlugin, useMermaidPlugin } from "./lazy";
+import { needsCode, needsMath, needsMermaid, useCodePlugin, useMathPlugin, useMermaidPlugin } from "./lazy";
 import { MarkdownCode, MermaidScopeContext } from "./mermaid-block";
 import "./markdown.css";
 
@@ -94,13 +93,29 @@ const componentsFor = (extra: Components | undefined): Components => {
   return merged;
 };
 
-/** One plugin object per loaded state (code alone, + math), shared by every message. */
-const PLUGINS_CODE: PluginConfig = { code };
-let pluginsWithMath: { math: NonNullable<PluginConfig["math"]>; plugins: PluginConfig } | null = null;
-const pluginsFor = (math: PluginConfig["math"]): PluginConfig => {
-  if (math === undefined) return PLUGINS_CODE;
-  if (pluginsWithMath?.math !== math) pluginsWithMath = { math, plugins: { code, math } };
-  return pluginsWithMath.plugins;
+/** One plugin object per loaded state (none, code, math, code + math), shared by every message. */
+const PLUGINS_NONE: PluginConfig = {};
+let pluginsCodeOnly: { code: NonNullable<PluginConfig["code"]>; plugins: PluginConfig } | null = null;
+let pluginsMathOnly: { math: NonNullable<PluginConfig["math"]>; plugins: PluginConfig } | null = null;
+let pluginsCodeMath: {
+  code: NonNullable<PluginConfig["code"]>;
+  math: NonNullable<PluginConfig["math"]>;
+  plugins: PluginConfig;
+} | null = null;
+const pluginsFor = (code: PluginConfig["code"], math: PluginConfig["math"]): PluginConfig => {
+  if (code === undefined && math === undefined) return PLUGINS_NONE;
+  if (code !== undefined && math === undefined) {
+    if (pluginsCodeOnly?.code !== code) pluginsCodeOnly = { code, plugins: { code } };
+    return pluginsCodeOnly.plugins;
+  }
+  if (code === undefined && math !== undefined) {
+    if (pluginsMathOnly?.math !== math) pluginsMathOnly = { math, plugins: { math } };
+    return pluginsMathOnly.plugins;
+  }
+  if (pluginsCodeMath === null || pluginsCodeMath.code !== code || pluginsCodeMath.math !== math) {
+    pluginsCodeMath = { code: code!, math: math!, plugins: { code: code!, math: math! } };
+  }
+  return pluginsCodeMath.plugins;
 };
 
 /** Boxes of wide content that scroll sideways: each must take keyboard focus (G21). */
@@ -150,6 +165,7 @@ function RichMarkdownImpl({
   // deferred: it renders after the last delta's task, never inside it.
   const streaming = useDeferredValue(streamingNow);
   const holdDiagrams = useDeferredValue(holdDiagramsNow);
+  const code = useCodePlugin(needsCode(text));
   const math = useMathPlugin(needsMath(text));
   const mermaid = useMermaidPlugin(needsMermaid(text));
   const footnotes = useFootnoteScope(scopeId, text);
@@ -159,7 +175,7 @@ function RichMarkdownImpl({
     if (streaming) return;
     const root = sentinel.current?.nextElementSibling;
     if (root != null) focusableScrollers(root);
-  }, [streaming, text, math]);
+  }, [streaming, text, code, math]);
   const mermaidScope = useMemo(() => ({ holdDiagrams, plugin: mermaid }), [holdDiagrams, mermaid]);
   return (
     <MermaidScopeContext.Provider value={mermaidScope}>
@@ -168,7 +184,7 @@ function RichMarkdownImpl({
       <MessageResponse
         data-md-root=""
         className={cn("am-md", VARIANT_CLASS[variant])}
-        plugins={pluginsFor(math)}
+        plugins={pluginsFor(code, math)}
         components={componentsFor(components)}
         remarkPlugins={remarkFor(remarkPlugins)}
         remarkRehypeOptions={footnotes.remarkRehypeOptions}

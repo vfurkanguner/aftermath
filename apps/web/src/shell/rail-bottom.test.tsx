@@ -13,7 +13,11 @@ const state = vi.hoisted(() => ({ settings: null as unknown, call: () => Promise
 
 vi.mock("@/data/accounts", () => ({ useAppSettings: () => state.settings }));
 const project = (id: string, name: string) => ({ project: { id, name, path: `/src/${name}` }, threads: [] });
-vi.mock("@/data/store", () => ({ useWorkspace: () => ({ projects: [project("a", "aftermath"), project("p", "posely-backend")] }) }));
+const mockWorkspace = { projects: [project("a", "aftermath"), project("p", "posely-backend")] };
+vi.mock("@/data/store", () => ({
+  useWorkspace: () => mockWorkspace,
+  useWorkspaceSelector: <T,>(select: (w: typeof mockWorkspace | null) => T): T => select(mockWorkspace),
+}));
 vi.mock("@/remote/remote-config", () => ({ isRemoteWindow: () => false, useIsHostOwner: () => true }));
 vi.mock("@/settings/sign-in-section", () => ({ useSignIn: () => ({ state: { signedIn: false } }) }));
 vi.mock("@/dock/dock-store", () => ({

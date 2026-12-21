@@ -1,6 +1,6 @@
 import type { Thread } from "@aftermath/contracts";
 import { type ReactNode, useMemo, useState } from "react";
-import { useWorkspace } from "@/data/store";
+import { useWorkspaceSelector } from "@/data/store";
 import { openPlugins, openSettings, openSkills, openThread } from "@/dock/dock-store";
 import { formatShortcut } from "@/dock/shortcuts";
 import { openSpotlight } from "@/spotlight/spotlight-host";
@@ -302,19 +302,21 @@ function NeedsYouBell({ waiting }: { readonly waiting: ReadonlyArray<WaitingChat
   );
 }
 
+const selectRailBoards = (workspace: { readonly projects: ReadonlyArray<{ readonly project: { readonly id: string; readonly name: string; readonly path: string; readonly archivedAt?: string | undefined } }> } | null): ReadonlyArray<OrgBoard> =>
+  (workspace?.projects ?? [])
+    .filter(({ project }) => project.archivedAt === undefined)
+    .map(({ project }) => ({ id: project.id, name: project.name, path: project.path }));
+
+const selectWaitingChats = (workspace: { readonly projects: ReadonlyArray<{ readonly project: { readonly name: string }; readonly threads: ReadonlyArray<Thread> }> } | null): ReadonlyArray<WaitingChat> =>
+  (workspace?.projects ?? []).flatMap(({ project, threads }) =>
+    needsYouChats([{ threads }]).map((t) => ({ ...t, projectName: project.name })),
+  );
+
 export function Rail() {
-  const workspace = useWorkspace();
-  const projects = useMemo(() => workspace?.projects ?? [], [workspace]);
-  const boards = useMemo(() => projects.filter(({ project }) => project.archivedAt === undefined).map(({ project }) => ({ id: project.id, name: project.name, path: project.path })), [projects]);
+  const boards = useWorkspaceSelector(selectRailBoards);
   // Skills and Plugins are the owner's; Machines is this Mac's window only.
   const hostOwner = useIsHostOwner();
-  const waiting = useMemo(
-    () =>
-      projects.flatMap(({ project, threads }) =>
-        needsYouChats([{ threads }]).map((t) => ({ ...t, projectName: project.name })),
-      ),
-    [projects],
-  );
+  const waiting = useWorkspaceSelector(selectWaitingChats);
   return (
     // On the window's chrome, no fill of its own (app.tsx): the top bar above it drags the window.
     <nav data-testid="rail" aria-label="Projects" className="flex h-full w-(--rail-width) shrink-0 flex-col items-center">

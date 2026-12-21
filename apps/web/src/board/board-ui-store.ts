@@ -14,6 +14,7 @@ import { useCallback, useSyncExternalStore } from "react";
 type Listener = () => void;
 
 const filters = new Map<string, string>();
+const normalizedFilters = new Map<string, string>();
 const filterListeners = new Map<string, Set<Listener>>();
 
 const listen = (map: Map<string, Set<Listener>>, key: string, cb: Listener): (() => void) => {
@@ -36,8 +37,11 @@ const notify = (map: Map<string, Set<Listener>>, key: string): void => {
 /** The filter as typed; matching ignores case and the spaces around it. */
 export const setBoardFilter = (projectId: string, query: string): void => {
   if ((filters.get(projectId) ?? "") === query) return;
+  const normalized = query.trim().toLowerCase();
   if (query === "") filters.delete(projectId);
   else filters.set(projectId, query);
+  if (normalized === "") normalizedFilters.delete(projectId);
+  else normalizedFilters.set(projectId, normalized);
   notify(filterListeners, projectId);
 };
 
@@ -138,11 +142,12 @@ export const useBoardFilter = (projectId: string): string => {
   return useSyncExternalStore(sub, () => filters.get(projectId) ?? "");
 };
 
+const matchesNormalizedFilter = (title: string, normalizedQuery: string): boolean =>
+  normalizedQuery === "" || title.toLowerCase().includes(normalizedQuery);
+
 /** Whether `title` passes `query` (empty: everything does). */
-export const matchesFilter = (title: string, query: string): boolean => {
-  const q = query.trim().toLocaleLowerCase();
-  return q === "" || title.toLocaleLowerCase().includes(q);
-};
+export const matchesFilter = (title: string, query: string): boolean =>
+  matchesNormalizedFilter(title, query.trim().toLowerCase());
 
 /** The filter as typed, outside React (drag handlers, reveal). */
 export const getBoardFilter = (projectId: string): string => filters.get(projectId) ?? "";
@@ -160,15 +165,23 @@ export const shownCount = (
   facets: CardFacets = NO_FACETS,
   cardOf: (id: string) => FacetCard | undefined = () => undefined,
 ): number => {
+  const normalized = query.trim().toLowerCase();
   const noFacets = facets.whose === "everyone";
-  if (query.trim() === "" && goal === null && noFacets) return ids.length;
-  return ids.filter(
-    (id) =>
-      title(id) !== undefined &&
-      matchesFilter(title(id) ?? "", query) &&
+  if (normalized === "" && goal === null && noFacets) return ids.length;
+  let count = 0;
+  for (let i = 0; i < ids.length; i += 1) {
+    const id = ids[i]!;
+    const t = title(id);
+    if (
+      t !== undefined &&
+      matchesNormalizedFilter(t, normalized) &&
       matchesGoal(parentOf(id), goal) &&
-      (noFacets || passesFacets(cardOf(id), facets)),
-  ).length;
+      (noFacets || passesFacets(cardOf(id), facets))
+    ) {
+      count += 1;
+    }
+  }
+  return count;
 };
 
 /** The column header's count: `shown/total` while the filter hides some of its cards. */
@@ -202,10 +215,14 @@ export const useCardMatches = (projectId: string, title: string, parentId?: stri
   const sub = useCallback((cb: Listener) => listen(filterListeners, projectId, cb), [projectId]);
   return useSyncExternalStore(
     sub,
-    () =>
-      matchesFilter(title, filters.get(projectId) ?? "") &&
-      matchesGoal(parentId, goalFilters.get(projectId) ?? null) &&
-      (card === undefined || passesFacets(card, getCardFacets(projectId))),
+    () => {
+      const normalized = normalizedFilters.get(projectId) ?? "";
+      return (
+        matchesNormalizedFilter(title, normalized) &&
+        matchesGoal(parentId, goalFilters.get(projectId) ?? null) &&
+        (card === undefined || passesFacets(card, getCardFacets(projectId)))
+      );
+    },
   );
 };
 

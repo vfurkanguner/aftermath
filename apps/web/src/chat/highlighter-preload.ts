@@ -1,4 +1,6 @@
-import { code } from "@streamdown/code";
+import type { code as CodePlugin } from "@streamdown/code";
+import type { CodeHighlighterPlugin } from "streamdown";
+import { loadCodePlugin } from "@/markdown/lazy";
 
 /**
  * The code plugin builds one shiki highlighter per language on its first fence, and tokenising
@@ -22,7 +24,7 @@ const TS_SAMPLE = [
   "class C extends B { private v = 1; }",
   "",
 ].join("\n");
-type PreloadLanguage = Parameters<typeof code.highlight>[0]["language"];
+type PreloadLanguage = Parameters<typeof CodePlugin.highlight>[0]["language"];
 const PRELOAD_SAMPLES: readonly (readonly [PreloadLanguage, string])[] = [
   ["ts", TS_SAMPLE],
   ["tsx", `${TS_SAMPLE}const e = <div className="a">{x}</div>;\n`],
@@ -64,22 +66,32 @@ export const highlighterDiagnostics = (): { languages: number; ready: number } =
   ready,
 });
 
-const preloadOne = (index: number): void => {
+const preloadOne = (plugin: CodeHighlighterPlugin, index: number): void => {
   const entry = PRELOAD_SAMPLES[index];
   if (entry === undefined) return;
   const [language, sample] = entry;
   const next = () => {
     ready += 1;
-    setTimeout(() => whenIdle(() => preloadOne(index + 1)), PRELOAD_GAP_MS);
+    setTimeout(() => whenIdle(() => preloadOne(plugin, index + 1)), PRELOAD_GAP_MS);
   };
   // Building the highlighter is not enough: the grammar's regexes compile on their first match,
   // so a sample is tokenised too. `null` means it is loading and will call back.
-  const done = code.highlight({ code: sample, language, themes: code.getThemes() }, next);
+  const done = plugin.highlight({ code: sample, language, themes: plugin.getThemes() }, next);
   if (done !== null) next();
 };
 
 export const schedulePreloadHighlighter = (): void => {
   if (started) return;
   started = true;
-  setTimeout(() => whenIdle(() => preloadOne(0)), PRELOAD_START_DELAY_MS);
+  setTimeout(
+    () =>
+      whenIdle(() => {
+        void loadCodePlugin()
+          .then((plugin) => preloadOne(plugin, 0))
+          .catch(() => {
+            started = false;
+          });
+      }),
+    PRELOAD_START_DELAY_MS,
+  );
 };
