@@ -160,7 +160,11 @@ export const readAlreadyOnMain = (input: {
         .run(git.realRoot, ["rev-parse", "--verify", "-q", `${word}^{commit}`], ro)
         .pipe(Effect.map(sha), Effect.catch(() => Effect.succeed(null)));
       if (full === null || commits.includes(shortSha(full))) continue;
-      if ((yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", full, mainSha])).ok) commits.push(shortSha(full));
+      if (!(yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", full, mainSha])).ok) continue;
+      // AFT-614: a branch with no commits of its own already has every commit its head reaches
+      // (its base and what came before): naming one of those proves no work landed on main.
+      if (own.length === 0 && (yield* git.test(git.realRoot, ["merge-base", "--is-ancestor", full, head])).ok) continue;
+      commits.push(shortSha(full));
     }
     return {
       main,

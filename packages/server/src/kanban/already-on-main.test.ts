@@ -161,6 +161,18 @@ describe("readAlreadyOnMain / checkBugTestOnMain (git)", () => {
     expect(await read(p)).toMatchObject({ netEmpty: false, ownCommits: 1 });
   });
 
+  gitTest("AFT-614: a branch with no commits of its own naming its base sha names no main work; a later main commit counts", async () => {
+    const p = project();
+    const base = git(p.path, "rev-parse", "HEAD");
+    const f = await read(p, [base.slice(0, 10)]);
+    expect(f).toMatchObject({ netEmpty: true, ownCommits: 0, commits: [] });
+    expect(alreadyOnMainOutcome(f, null, { kind: "none" }, true).kind).toBe("no");
+    write(p.root, "app.ts", "export const a = 9;\n");
+    git(p.root, "commit", "-qam", "landed elsewhere");
+    const landed = git(p.root, "rev-parse", "HEAD");
+    expect(await read(p, [base.slice(0, 10), landed.slice(0, 10)])).toMatchObject({ ownCommits: 0, commits: [landed.slice(0, 9)] });
+  });
+
   gitTest("the regression test on main: missing, passing, failing, and only ever through the sandboxed runner", async () => {
     const p = project();
     write(p.path, "a.test.sh", "exit 0\n");
