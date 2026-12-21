@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { ListeningPort, PortWorkspace } from "@aftermath/contracts";
-import { EXTERNAL_KEY, portCounts, portGroups, portsHeaderCounts, portsHint, portUrl } from "./status-ports-words";
+import { distinctPorts, EXTERNAL_KEY, portCounts, portGroups, portsHeaderCounts, portsHint, portUrl } from "./status-ports-words";
 
 const ws = (key: string, label: string): PortWorkspace => ({ key, projectId: "p", worktreeId: null, label, root: `/x/${label}` });
 const port = (n: number, workspace: PortWorkspace | null, address = `127.0.0.1:${n}`): ListeningPort => ({
@@ -34,6 +34,13 @@ describe("status bar ports words", () => {
     ]);
     expect(portGroups([])).toEqual([]);
     expect(portGroups([port(1, app)]).map((g) => g.key)).toEqual(["project:a"]);
+  });
+
+  it("counts a port bound on IPv4 and IPv6 by one process once", () => {
+    const both = [port(5173, app, "127.0.0.1:5173"), port(5173, app, "[::1]:5173"), port(9277, null)];
+    const ports = distinctPorts(both);
+    expect(ports.map((p) => p.address)).toEqual(["127.0.0.1:5173", "127.0.0.1:9277"]);
+    expect(portCounts(ports)).toEqual({ workspace: 1, external: 1 });
   });
 
   it("opens localhost", () => {

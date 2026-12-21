@@ -36,11 +36,17 @@ arm64 from the Docker build stage, and, run on a Mac, darwin for that Mac's CPU 
 A channel whose manifest has no asset for this machine (a Mac, before a darwin release is
 published) makes `install.sh` stop and say so. `PLATFORMS="linux darwin"` picks what is packed.
 
-To manage a **system** unit (`sudo aftermath service install --system --user NAME`) its settings
-live in `/etc/aftermath/server.json` (0644, no secret), which every later command reads when you
-have no settings file of your own. The token is NAME's alone (0600), so run `pair`, `status` and
-`doctor` as that user: `sudo -u NAME aftermath pair`. `service status|restart|uninstall` and
-`update` run with sudo.
+To manage a **system** unit, give sudo the wrapper's full path: sudo resets `PATH` on most distros,
+so a bare `sudo aftermath …` is "command not found". With the default install that is
+`sudo ~/.local/bin/aftermath service install --system --user NAME`. Its settings live in
+`/etc/aftermath/server.json` (0644, no secret), which every later command reads when you have no
+settings file of your own. The token is NAME's alone (0600), so run `pair`, `status` and `doctor` as
+that user, again by full path: `sudo -u NAME /home/<you>/.local/bin/aftermath pair`. NAME has no
+wrapper of its own, so it needs read access to the install root (`~/.local/share/aftermath-cli`)
+and to the wrapper. Installing it system-wide instead puts both where every user, and sudo, finds
+them by name: `curl -fsSL <install.sh url> | sudo env AFTERMATH_INSTALL_ROOT=/opt/aftermath-cli
+AFTERMATH_BIN_DIR=/usr/local/bin sh`.
+`service status|restart|uninstall` and `update` run with sudo.
 
 | Command | What it does |
 | --- | --- |

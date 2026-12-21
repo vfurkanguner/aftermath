@@ -9,7 +9,7 @@ import { APP_BUNDLE_ID, LEGACY_APP_BUNDLE_ID, type ReleaseUpdateView } from "@af
 import type { AppLaunch } from "../config.js";
 import { pickRelease, type ReleaseCandidate, RELEASES_URL } from "./releases.js";
 import { swapScript } from "./swap-script.js";
-import { type Run, type RunResult, verifyRelease } from "./verify.js";
+import { DEVELOPER_ID_REQUIREMENT, type Run, type RunResult, verifyRelease } from "./verify.js";
 
 /*
  * Release updates (owner decision 2026-12-15): the app's one update path. A packaged app checks the
@@ -229,6 +229,7 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
           badVersionsFile: badFile,
           version: c.version,
           logFile: join(logDir, "aftermath-update.log"),
+          codesignRequirement: DEVELOPER_ID_REQUIREMENT,
         }),
         { mode: 0o700 },
       );

@@ -300,7 +300,18 @@ export function TabBar() {
   });
   assert.deepEqual(s.run.map((r) => r.name).sort(), [AUDIT_SPEC, "home.spec.ts"].sort());
   // Iterated in any other way, or used nowhere in its module: changed too.
-  for (const use of ["Object.keys(TABS)", "[...TABS]", "render(TABS)", "TABS.length", "[TABS[0], ...TABS]", "{ ...TABS, a: TABS[0] }"]) {
+  // A cast passed on to a call is no lookup of the table, even when the call's result is (review
+  // 2026-12-21: `pick(TABS as any, other).includes(k)` counted as an inert lookup).
+  for (const use of [
+    "Object.keys(TABS)",
+    "[...TABS]",
+    "render(TABS)",
+    "TABS.length",
+    "[TABS[0], ...TABS]",
+    "{ ...TABS, a: TABS[0] }",
+    'pick(TABS as any, other).includes("x")',
+    'toList(TABS as Foo).has("x")',
+  ]) {
     const src = TABS_SRC.replace("TABS.map((t) => <a key={t}>{t}</a>)", use);
     assert.ok(changedNamesOf(src, TABS_PATCH).includes("TABS"), use);
   }

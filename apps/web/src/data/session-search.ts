@@ -34,6 +34,51 @@ export const clearSessionIndex = async (): Promise<SessionIndexStatus | null> =>
   return r.ok ? r.value : null;
 };
 
+/** "12 outside sessions indexed (indexing…)." */
+export const indexedCopy = (status: SessionIndexStatus): string => {
+  const n = status.claudeCodeSessions + status.codexSessions;
+  return `${n} outside ${n === 1 ? "session" : "sessions"} indexed${status.refreshing ? " (indexing…)" : ""}.`;
+};
+
+/**
+ * The index is still changing: a refresh runs, or an opt-out's delete (done by the server after
+ * the setting is saved) has not landed yet.
+ */
+export const indexSettling = (status: SessionIndexStatus): boolean =>
+  status.refreshing || (!status.enabled && status.claudeCodeSessions + status.codexSessions > 0);
+
+export const STATUS_POLL_MS = 1_000;
+/** A watch gives up after this many reads (a refresh of a big history may take longer: Refresh again). */
+const STATUS_POLL_MAX = 120;
+
+/**
+ * Reads the index status now and again every second while it is settling; `onStatus` gets each
+ * read, `onSettled` the first settled one. Returns the cancel.
+ */
+export const watchSessionIndex = (
+  onStatus: (status: SessionIndexStatus) => void,
+  onSettled?: (status: SessionIndexStatus) => void,
+): (() => void) => {
+  let alive = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tick = (n: number): void => {
+    void sessionIndexStatus().then((status) => {
+      if (!alive) return;
+      if (status !== null) onStatus(status);
+      if (status !== null && !indexSettling(status)) {
+        onSettled?.(status);
+        return;
+      }
+      if (n + 1 < STATUS_POLL_MAX) timer = setTimeout(() => tick(n + 1), STATUS_POLL_MS);
+    });
+  };
+  tick(0);
+  return () => {
+    alive = false;
+    if (timer !== undefined) clearTimeout(timer);
+  };
+};
+
 export const searchSessions = async (req: SearchSessionsRequest): Promise<SearchSessionsResult | null> => {
   const r = await call((c) => c.SearchSessions(req));
   return r.ok ? r.value : null;

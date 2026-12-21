@@ -142,7 +142,7 @@ export function DependenciesSection({ projectId, cardId, dependsOn, onChange }: 
       ))}
       <DropdownMenu onOpenChange={(open) => (open ? setCandidates(candidatesOf(projectId, cardId)) : undefined)}>
         <DropdownMenuTrigger asChild>
-          <Button type="button" size="xs" variant="ghost" data-testid="drawer-depends-on-add" className="text-ui-sm">
+          <Button type="button" size="xs" variant="ghost" data-testid="drawer-depends-on-add" className="-my-0.75 text-ui-sm">
             <Icon name="add" size="sm" aria-hidden="true" />
             {COPY.add}
           </Button>

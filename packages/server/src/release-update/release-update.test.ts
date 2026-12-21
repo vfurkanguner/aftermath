@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 import type { ReleaseUpdateView } from "@aftermath/contracts";
 import { makeReleaseUpdater } from "./release-update.js";
 import { RELEASES_REPO, RELEASES_URL, zipNameOf } from "./releases.js";
-import { swapScript } from "./swap-script.js";
+import { shQuote, swapScript } from "./swap-script.js";
 import { DEVELOPER_ID_REQUIREMENT, parseSha256File, type Run, verifyRelease } from "./verify.js";
 
 /*
@@ -256,6 +257,7 @@ describe("swapScript", () => {
     badVersionsFile: "/data/release-update/bad-versions",
     version: "0.2.0",
     logFile: "/Users/x/Library/Logs/aftermath-update.log",
+    codesignRequirement: DEVELOPER_ID_REQUIREMENT,
   };
 
   test("quits by bundle id, swaps, waits for the healthy version, rolls back otherwise", () => {
@@ -271,5 +273,84 @@ describe("swapScript", () => {
     expect(() => swapScript({ ...input, appPid: 1 })).toThrow();
     expect(() => swapScript({ ...input, newBundle: "relative/Aftermath.app" })).toThrow();
     expect(() => swapScript({ ...input, newBundle: input.appBundle })).toThrow();
+  });
+
+  test("shQuote survives quotes, spaces and $", () => {
+    for (const s of ["plain", "a b", "it's", '$HOME `x` "q"', "'"]) {
+      const r = spawnSync("/bin/sh", ["-c", `printf %s ${shQuote(s)}`], { encoding: "utf8" });
+      expect(r.stdout).toBe(s);
+    }
+  });
+
+  test("paths with spaces and an apostrophe are quoted, and the script is valid bash", () => {
+    const s = swapScript({ ...input, appBundle: "/Applications/My Apps/Aftermath's.app" });
+    expect(s).toContain(`APP='/Applications/My Apps/Aftermath'\\''s.app'`);
+    expect(s).toContain(`OLD='/Applications/My Apps/Aftermath'\\''s.app.old'`);
+    // Every use of a path goes through its quoted variable.
+    expect(s).not.toMatch(/mv \$APP|ditto \$NEW|open \$APP|signed \$/);
+    const r = spawnSync("/bin/bash", ["-n"], { input: s, encoding: "utf8" });
+    expect(r.status, r.stderr).toBe(0);
+  });
+
+  test("checks the signature again before quitting the app and after the copy, before opening it", () => {
+    const s = swapScript(input);
+    expect(s).toContain(`REQ=${shQuote(`=${DEVELOPER_ID_REQUIREMENT}`)}`);
+    const before = s.indexOf('if ! signed "$NEW"');
+    const quit = s.indexOf("osascript");
+    const copy = s.indexOf('ditto "$NEW" "$APP"');
+    const after = s.indexOf('if ! signed "$APP"');
+    const open = s.indexOf('log "installed $VERSION: opening"');
+    expect(before).toBeGreaterThan(0);
+    expect(before).toBeLessThan(quit);
+    expect(after).toBeGreaterThan(copy);
+    expect(after).toBeLessThan(open);
+  });
+
+  test("end to end with stubs: a bundle failing the re-check leaves the app alone; a good one swaps", () => {
+    const dir = mkdtempSync(join(tmpdir(), "swap-script-"));
+    const read = (file: string) => readFileSync(join(dir, file), "utf8");
+    const bin = `${dir}/bin`;
+    const setup = [
+      `mkdir -p "${bin}" "${dir}/Cur.app/Contents/MacOS" "${dir}/dl/New.app/Contents/MacOS"`,
+      `echo old > "${dir}/Cur.app/v"`,
+      `echo new > "${dir}/dl/New.app/v"`,
+      `printf '#!/bin/sh\\nexit 0\\n' > "${bin}/osascript"`,
+      `printf '#!/bin/sh\\nexit 1\\n' > "${bin}/pgrep"`,
+      `printf '#!/bin/sh\\nexit 0\\n' > "${bin}/pkill"`,
+      // codesign fails while the bad-sig file exists.
+      `printf '#!/bin/sh\\n[ -f "${dir}/bad-sig" ] && exit 1\\nexit 0\\n' > "${bin}/codesign"`,
+      `printf '#!/bin/sh\\nprintf %%s 0.2.0 > "${dir}/marker"\\nexit 0\\n' > "${bin}/open"`,
+      `chmod +x "${bin}"/*`,
+    ].join(" && ");
+    expect(spawnSync("/bin/sh", ["-c", setup]).status).toBe(0);
+    const script = swapScript({
+      ...input,
+      appBundle: `${dir}/Cur.app`,
+      newBundle: `${dir}/dl/New.app`,
+      downloadDir: `${dir}/dl`,
+      appPid: 999_999,
+      healthyMarker: `${dir}/marker`,
+      badVersionsFile: `${dir}/bad`,
+      logFile: `${dir}/log`,
+      healthTimeoutS: 2,
+    });
+    const env = { PATH: `${bin}:/usr/bin:/bin` };
+    try {
+      writeFileSync(join(dir, "bad-sig"), "");
+      const refused = spawnSync("/bin/bash", ["-c", script], { env, encoding: "utf8" });
+      expect(refused.status).toBe(1);
+      expect(read("Cur.app/v")).toBe("old\n");
+      expect(read("bad")).toBe("0.2.0\n");
+      expect(existsSync(join(dir, "dl"))).toBe(false);
+
+      rmSync(join(dir, "bad-sig"));
+      rmSync(join(dir, "bad"));
+      spawnSync("/bin/sh", ["-c", `mkdir -p "${dir}/dl/New.app" && echo new > "${dir}/dl/New.app/v"`]);
+      const ok = spawnSync("/bin/bash", ["-c", script], { env, encoding: "utf8" });
+      expect(ok.status, read("log")).toBe(0);
+      expect(read("Cur.app/v")).toBe("new\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -20,7 +20,6 @@ import {
   recentOrder,
   runningChats,
   reviewsWaiting,
-  runningSubline,
   scheduledRecentItem,
   selectedBoardId,
   shortUntil,
@@ -102,12 +101,6 @@ test("chatActivity reads the newest running subagent's task, else waiting, else 
   expect(chatActivity(thread({ status: "running", subagents: [sub("s1", "Done", "done")] }))).toBe("Working");
   expect(chatActivity(thread({ status: "running" }))).toBe("Working");
   expect(chatActivity(thread({ status: "awaiting-approval" }))).toBe("Waiting for you");
-});
-
-test("runningSubline puts the project first only in All projects", () => {
-  const t = thread({ status: "running" });
-  expect(runningSubline(t, null)).toBe("Working");
-  expect(runningSubline(t, "aftermath")).toBe("aftermath · Working");
 });
 
 test("allProjectsText counts projects and running chats", () => {

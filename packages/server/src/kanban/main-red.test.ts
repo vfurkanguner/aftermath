@@ -11,6 +11,8 @@ import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import { SqlClient as Sql } from "effect/sql";
 import {
+  holdMainRedWhenAutoPullOff,
+  MAIN_RED_AUTO_PULL_OFF,
   MAIN_RED_PREFIX,
   type MainRedFromCardsInput,
   mainRedCardsLine,
@@ -313,4 +315,26 @@ test("a red card still parked by the old rule (tests-failed) is released by the 
   );
   expect(got.released).toMatchObject({ attention: null, lastError: null });
   expect(got.kept.attention).toBe("failed");
+});
+
+// Review 2026-12-21: on a board with auto-pull off nothing starts the red card, so it waits in
+// Needs you; with auto-pull on it keeps no attention, and an attention it already has is kept.
+test("a red card waits in Needs you when the board's auto-pull is off, and only then", async () => {
+  const got = await boot((projectId) =>
+    Effect.gen(function* () {
+      const made = yield* mainRedWrite(night(projectId, "run-1", "e2e/a.spec.ts"));
+      const id = made!.id;
+      yield* holdMainRedWhenAutoPullOff(id, true);
+      const on = Option.getOrThrow(yield* Cards.get(id));
+      yield* holdMainRedWhenAutoPullOff(id, false);
+      const off = Option.getOrThrow(yield* Cards.get(id));
+      yield* Cards.setAttention(id, "failed", "start failed");
+      yield* holdMainRedWhenAutoPullOff(id, false);
+      const kept = Option.getOrThrow(yield* Cards.get(id));
+      return { on, off, kept };
+    }),
+  );
+  expect(got.on.attention).toBeNull();
+  expect(got.off).toMatchObject({ attention: "tests-failed", lastError: MAIN_RED_AUTO_PULL_OFF });
+  expect(got.kept).toMatchObject({ attention: "failed", lastError: "start failed" });
 });

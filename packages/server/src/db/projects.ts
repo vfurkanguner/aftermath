@@ -60,13 +60,27 @@ const withKey = (p: Project, all: ReadonlyMap<string, string>, more: ReadonlyMap
   return key === undefined ? located : { ...located, cardKey: key };
 };
 
-/** A new project's key, derived from its name, unless it has one (a no-op before 0081). */
-const ensureKey = (p: Project, all: ReadonlyMap<string, string>) =>
+/**
+ * A new project's key, derived from its name, unless it has one (a no-op before 0081). The keys are
+ * read again before each try: when another project added at the same moment took the derived key,
+ * the UPDATE breaks the unique index, and the next try derives past it, so the project never stays
+ * keyless.
+ */
+export const ensureKey = (p: Project, all: ReadonlyMap<string, string>) =>
   Effect.gen(function* () {
     if (all.has(p.id)) return;
     const sql = yield* SqlClient.SqlClient;
-    const key = deriveProjectKey(p.name, [...all.values()]);
-    yield* sql`UPDATE projects SET card_key = ${key} WHERE id = ${p.id} AND card_key IS NULL`;
+    let taken = all;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      if (taken.has(p.id)) return;
+      const key = deriveProjectKey(p.name, [...taken.values()]);
+      const ok = yield* sql`UPDATE projects SET card_key = ${key} WHERE id = ${p.id} AND card_key IS NULL`.pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+      if (ok) return;
+      taken = yield* keys;
+    }
   }).pipe(Effect.ignore);
 
 /** Returns the existing row when `path` already exists. A new project gets its card key from its name. */

@@ -124,8 +124,19 @@ export const launchdPlist = (launch: NativeLaunch, logFile: string): string =>
 
 export const launchdManager = (sys: System, settings: CliSettings, launch: NativeLaunch): ServiceManager => {
   const path = join(sys.home, "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`);
-  const domain = `gui/${sys.uid ?? 0}`;
-  const target = `${domain}/${LAUNCHD_LABEL}`;
+  // The login session's domain when someone is logged in at the console; a headless Mac reached only
+  // over SSH has no gui domain, so the agent goes into the user's background domain there.
+  const uid = sys.uid ?? 0;
+  const domains = [`gui/${uid}`, `user/${uid}`] as const;
+  const targetIn = (domain: string) => `${domain}/${LAUNCHD_LABEL}`;
+  /** Where the agent is loaded now (the gui domain when it is in neither). */
+  const loaded = (): { target: string; print: { status: number | null; stdout: string } } => {
+    for (const d of domains) {
+      const r = sys.run("launchctl", ["print", targetIn(d)]);
+      if (r.status === 0) return { target: targetIn(d), print: r };
+    }
+    return { target: targetIn(domains[0]), print: { status: 1, stdout: "" } };
+  };
   const kind = "launchd agent";
   return {
     kind,
@@ -134,16 +145,18 @@ export const launchdManager = (sys: System, settings: CliSettings, launch: Nativ
       mkdirSync(logDir, { recursive: true, mode: 0o700 });
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, launchdPlist(launch, join(logDir, "server.log")), { mode: 0o644 });
-      sys.run("launchctl", ["bootout", target]);
-      must(sys, "launchctl", ["bootstrap", domain, path], "launchctl bootstrap");
+      for (const d of domains) sys.run("launchctl", ["bootout", targetIn(d)]);
+      const gui = sys.run("launchctl", ["bootstrap", domains[0], path]);
+      if (gui.status === 0) return;
+      must(sys, "launchctl", ["bootstrap", domains[1], path], "launchctl bootstrap");
     },
     state: () => {
-      const r = sys.run("launchctl", ["print", target]);
+      const r = loaded().print;
       return { installed: existsSync(path), running: r.status === 0 && /\bstate = running\b/.test(r.stdout), kind };
     },
-    restart: () => must(sys, "launchctl", ["kickstart", "-k", target], "launchctl kickstart"),
+    restart: () => must(sys, "launchctl", ["kickstart", "-k", loaded().target], "launchctl kickstart"),
     uninstall: () => {
-      sys.run("launchctl", ["bootout", target]);
+      for (const d of domains) sys.run("launchctl", ["bootout", targetIn(d)]);
       rmSync(path, { force: true });
     },
   };

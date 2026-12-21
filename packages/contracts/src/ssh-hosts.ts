@@ -108,7 +108,7 @@ export const SSH_HOSTS_COPY = {
     "host-key-changed": "This host's key CHANGED since you last connected. Someone may be in between. Aftermath will not connect until known_hosts is fixed.",
     "auth-failed": "It refused every key. Check that your ssh-agent (or 1Password, Secretive) has the key, or that `ssh {alias}` works in a terminal.",
     "needs-input": "It asks for a password or a second factor. Connect once with `ssh {alias}` in a terminal (ControlMaster keeps it open), then try again.",
-    unreachable: "Couldn't reach it: the name didn't resolve, or the connection was refused or timed out.",
+    unreachable: "Couldn't reach it: the name didn't resolve, or the connection was refused or timed out ({detail}).",
     unsupported: "Aftermath's server can't run there: {detail}",
     "install-failed": "The server couldn't be installed there: {detail}",
     "start-failed": "The server didn't start there: {detail}",

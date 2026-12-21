@@ -21,7 +21,8 @@ export interface Ctx {
 
 export const secretsDirOf = (settings: CliSettings, env: NodeJS.ProcessEnv): string => env.AFTERMATH_SECRETS_DIR || join(settings.dataDir, HEADLESS_SECRETS_DIR);
 
-export type AgentSignIn = "signed-in" | "signed-out" | "missing";
+/** `unknown`: the CLI is there but `auth status` did not answer in time (or could not run for another reason). */
+export type AgentSignIn = "signed-in" | "signed-out" | "missing" | "unknown";
 
 export interface StatusReport {
   readonly server: { readonly health: Health; readonly version: string | null; readonly port: number };
@@ -36,7 +37,7 @@ const AGENT_TIMEOUT_MS = 15_000;
 
 export const agentSignIn = (sys: System): AgentSignIn => {
   const r = sys.run("claude", ["auth", "status", "--json"], { timeoutMs: AGENT_TIMEOUT_MS });
-  if (r.status === null) return "missing";
+  if (r.status === null) return r.error === "ENOENT" ? "missing" : "unknown";
   return r.status === 0 ? "signed-in" : "signed-out";
 };
 
@@ -107,7 +108,15 @@ export const statusText = (r: StatusReport): string => {
   }
   lines.push(`  paired    ${r.pairedAccount === null ? (r.server.health === "down" ? "unknown (server not running)" : "not paired (run: aftermath pair)") : `${r.pairedAccount.name} <${r.pairedAccount.email}>`}`);
   lines.push(
-    `  agent     ${r.agent === "signed-in" ? "Claude Code signed in" : r.agent === "signed-out" ? "Claude Code not signed in (run: claude, then /login)" : "Claude Code CLI not found"}`,
+    `  agent     ${
+      r.agent === "signed-in"
+        ? "Claude Code signed in"
+        : r.agent === "signed-out"
+          ? "Claude Code not signed in (run: claude, then /login)"
+          : r.agent === "unknown"
+            ? "Claude Code did not answer (`claude auth status` timed out or failed; run it to see why)"
+            : "Claude Code CLI not found"
+    }`,
   );
   lines.push(`  disk      ${r.disk === null ? "unknown" : `${bytesText(r.disk.freeBytes)} free (${r.disk.path})`}`);
   return lines.join("\n");

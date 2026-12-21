@@ -31,9 +31,9 @@ import { rawRpc } from "./helpers/observe";
  *    goes skips the next slot; Run now is refused meanwhile.
  *  - scheduled-nightly-e2e-on-main (2026-12-10): the owner's "Nightly e2e" task runs the project's
  *    E2E command (a fake suite) at main's head in a clean worktree with E2E_NIGHTLY=1, no agent
- *    turn. Red opens one "main is red" To do card (Urgent, no attention: auto-pull is off here, so
- *    it waits for that); red again updates it; green records main; a night with main unchanged
- *    since green is skipped.
+ *    turn. Red opens one "main is red" To do card (Urgent; auto-pull is off here, so nothing would
+ *    start it, and it waits in Needs you: review 2026-12-21); red again updates it; green records
+ *    main; a night with main unchanged since green is skipped.
  *  - main-red-card-starts-at-once-and-the-held-merge-goes-once-main-is-green (harness 2026-12-14):
  *    with auto-pull on, the nightly's "main is red" card starts at once, with no owner action and
  *    never in Needs you; a queued merge holds on it, and merges once main is green again.
@@ -428,16 +428,19 @@ test("scheduled-nightly-e2e-on-main", async () => {
     query<RedCard>(dataDir, "SELECT id, column_id, title, attention, description FROM cards WHERE title LIKE 'main is red: %'");
   const slot = task.next_run_at as number;
 
-  // Night 1: main is red. One Urgent To do card, with no attention (harness 2026-12-14: never
-  // parked in Needs you; auto-pull is off here, so it waits for that); no agent chat was opened.
+  // Night 1: main is red. One Urgent To do card; auto-pull is off here, so nothing would start it
+  // and it waits in Needs you (review 2026-12-21: with no attention it sat unseen while the merge
+  // queue held every merge for it); no agent chat was opened.
   const shaA = git("rev-parse", "HEAD");
   setClock(slot + 1_000);
   await expect.poll(() => nights().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["failed"]);
   expect(suiteRuns()).toEqual([{ cwd: expect.stringContaining(".aftermath/nightly/"), head: shaA, nightly: "1" }]);
   // The clean worktree is gone after the run; the owner's checkout was never the suite's cwd.
   expect(existsSync(suiteRuns()[0]!.cwd)).toBe(false);
+  // The Needs you hold lands right after the card's write: wait for it.
+  await expect.poll(() => redCards()[0]?.attention, { timeout: UI_MS, ...POLL }).toBe("tests-failed");
   const [card] = redCards();
-  expect(card).toMatchObject({ column_id: "todo", title: "main is red: e2e/badges.spec.ts", attention: null });
+  expect(card).toMatchObject({ column_id: "todo", title: "main is red: e2e/badges.spec.ts", attention: "tests-failed" });
   expect(card!.description).toContain(shaA);
   expect(card!.description).toContain("e2e/badges.spec.ts › it works · Error: expected the badge to show");
   expect(card!.description).toContain("Report: file://");
@@ -463,9 +466,11 @@ test("scheduled-nightly-e2e-on-main", async () => {
   setClock(slot + DAY_MS + 1_000);
   await expect.poll(() => nights().map((r) => r.status), { timeout: RUN_MS, ...POLL }).toEqual(["failed", "failed"]);
   expect(suiteRuns().at(-1)?.head).toBe(shaB);
+  await expect.poll(() => redCards()[0]?.title, { timeout: UI_MS, ...POLL }).toBe("main is red: e2e/usage.spec.ts");
+  await expect.poll(() => redCards()[0]?.attention, { timeout: UI_MS, ...POLL }).toBe("tests-failed");
   const after = redCards();
   expect(after).toHaveLength(1);
-  expect(after[0]).toMatchObject({ id: card!.id, title: "main is red: e2e/usage.spec.ts", attention: null });
+  expect(after[0]).toMatchObject({ id: card!.id, title: "main is red: e2e/usage.spec.ts", attention: "tests-failed" });
   expect(after[0]!.description).toContain(shaB);
   // 2026-12-13: the main batch's tick runs beside the nightly. Main moved by a plain commit (no
   // merge), so it started no batch run (the nights above are the only runs), and each night's

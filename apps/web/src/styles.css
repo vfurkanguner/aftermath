@@ -193,7 +193,8 @@
   --shell-card-gap: var(--space-2);
   --shell-card-ring: color-mix(in srgb, var(--text) 7%, transparent);
   --shell-sidebar-shadow: 0 0 0 1px var(--shell-card-ring), 0 18px 48px rgb(0 0 0 / 0.3);
-  --shell-content-shadow: 0 0 0 1px var(--shell-card-ring), 0 18px 48px rgb(0 0 0 / 0.35);
+  /* No ring here: `.dock-panel::after` draws the content card's one 1 px ring over its content. */
+  --shell-content-shadow: 0 18px 48px rgb(0 0 0 / 0.35);
   --status-bar-height: 32px;
   /* The status bar keeps Inter (UI v3 brief, bundled) whatever the interface font is. */
   --status-font: Inter, var(--font-ui);
@@ -562,7 +563,7 @@
   --shell-chrome: var(--sidebar);
   /* On a light chrome the cards keep their ring; the shadow is softer (a dark one reads as grime). */
   --shell-sidebar-shadow: 0 0 0 1px var(--shell-card-ring), 0 12px 32px rgb(0 0 0 / 0.08);
-  --shell-content-shadow: 0 0 0 1px var(--shell-card-ring), 0 12px 32px rgb(0 0 0 / 0.1);
+  --shell-content-shadow: 0 12px 32px rgb(0 0 0 / 0.1);
   --tint: #007aff;
   --danger: #c4000f;
   --danger-text: var(--danger);

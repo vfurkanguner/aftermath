@@ -76,6 +76,15 @@ tar -czf "$rel/aftermath-server-linux-$arch.tar.gz" -C "$stage" .
 sha="$(sha256sum "$rel/aftermath-server-linux-$arch.tar.gz" | cut -d" " -f1)"
 printf "{\"version\":\"0.0.0-smoke\",\"assets\":{\"linux-%s\":{\"url\":\"aftermath-server-linux-%s.tar.gz\",\"sha256\":\"%s\"}}}" "$arch" "$arch" "$sha" > "$rel/latest.json"
 AFTERMATH_RELEASE_URL=file:///tmp/rel sh /tmp/install.sh
+# Installing again with a newer version switches `current` (mv would have followed the old link).
+echo 0.0.0-smoke2 > "$stage/VERSION"
+tar -czf "$rel/aftermath-server-linux-$arch.tar.gz" -C "$stage" .
+sha="$(sha256sum "$rel/aftermath-server-linux-$arch.tar.gz" | cut -d" " -f1)"
+printf "{\"version\":\"0.0.0-smoke2\",\"assets\":{\"linux-%s\":{\"url\":\"aftermath-server-linux-%s.tar.gz\",\"sha256\":\"%s\"}}}" "$arch" "$arch" "$sha" > "$rel/latest.json"
+AFTERMATH_RELEASE_URL=file:///tmp/rel sh /tmp/install.sh
+croot="$HOME/.local/share/aftermath-cli"
+[ "$(readlink "$croot/current")" = versions/0.0.0-smoke2 ] || { echo "a second install did not switch current: $(readlink "$croot/current")"; exit 1; }
+[ ! -e "$croot/versions/0.0.0-smoke/.current.next" ] || { echo "a stray .current.next was left in the old version"; exit 1; }
 PATH="$HOME/.local/bin:$PATH"
 aftermath version
 aftermath serve --direct-port 8443 --public 127.0.0.1:8443 --auth-url https://auth.invalid 2>/tmp/serve.log &

@@ -40,7 +40,7 @@ vi.mock("electron", () => ({
   },
 }));
 
-const { browserSession, freeDownloadPath, onBrowserDownload } = await import("./session.js");
+const { admitDownload, browserSession, DOWNLOAD_BURST, DOWNLOAD_WINDOW_MS, freeDownloadPath, onBrowserDownload } = await import("./session.js");
 
 class FakeItem extends EventEmitter {
   savePath: string | null = null;
@@ -117,6 +117,30 @@ test("the pane hears of the download when it starts and when it ends, with its t
     { state: "progressing", name: "report.pdf", path, contents },
     { state: "completed", name: "report.pdf", path, contents },
   ]);
+});
+
+test("a burst of downloads from one page is capped: the extra ones are cancelled and reported", () => {
+  const seen: string[] = [];
+  const off = onBrowserDownload((d) => seen.push(`${d.name}:${d.state}`));
+  const ses = freshSession();
+  const page = { id: 777 };
+  const items = Array.from({ length: DOWNLOAD_BURST + 2 }, (_, i) => new FakeItem(`f${i}.bin`));
+  for (const item of items) download(ses, item, page);
+  // Another page is not held back by the first one's burst.
+  const other = new FakeItem("other.bin");
+  download(ses, other, { id: 778 });
+  off();
+  expect(items.slice(0, DOWNLOAD_BURST).every((i) => !i.cancelled && i.savePath !== null)).toBe(true);
+  expect(items.slice(DOWNLOAD_BURST).every((i) => i.cancelled && i.savePath === null)).toBe(true);
+  expect(other.cancelled).toBe(false);
+  expect(seen).toContain(`f${DOWNLOAD_BURST}.bin:cancelled`);
+});
+
+test("admitDownload lets downloads through again once the window has passed", () => {
+  const recent: number[] = [];
+  for (let i = 0; i < DOWNLOAD_BURST; i += 1) expect(admitDownload(recent, 1_000 + i)).toBe(true);
+  expect(admitDownload(recent, 2_000)).toBe(false);
+  expect(admitDownload(recent, 1_000 + DOWNLOAD_WINDOW_MS)).toBe(true);
 });
 
 test("a page may write the clipboard (Copy buttons); reading it and every other permission stay denied", () => {

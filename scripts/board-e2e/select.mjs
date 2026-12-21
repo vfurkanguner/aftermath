@@ -364,9 +364,17 @@ function onlyLookedUp(table, statements) {
   // A key lookup (`X[k]`, `X?.[k]`), or a membership test, also through a cast
   // (`X.includes(k)`, `(X as readonly string[]).includes(k)`, `.has`, `.indexOf`): main red
   // 2026-12-15, `isIconName`'s `.includes` made a new icon name select every screen with an icon.
-  const lookup = new RegExp(
-    `^${name}(?:\\s+(?:as|satisfies)\\s+[^()]*?\\))?\\s*(?:\\?\\.\\s*\\[|\\[|(?:\\?\\.|\\.)\\s*(?:includes|has|indexOf)\\s*\\()`,
-  );
+  // The cast counts only when it closes a paren opened right before the name, and its type has no
+  // comma: `pick(X as any, other).includes(k)` passes X on, it is no lookup of X.
+  const access = `\\s*(?:\\?\\.\\s*\\[|\\[|(?:\\?\\.|\\.)\\s*(?:includes|has|indexOf)\\s*\\()`;
+  const lookup = new RegExp(`^${name}${access}`);
+  const castLookup = new RegExp(`^${name}\\s+(?:as|satisfies)\\s+[^(),]*?\\)${access}`);
+  // A grouping paren, not a call's: `toList(X as Foo).has(k)` passes X to toList.
+  const opensParen = (before) => {
+    if (!/\(\s*$/.test(before)) return false;
+    const callee = before.match(/([\w$]+|[)\]])\s*\(\s*$/);
+    return callee === null || /^(?:return|typeof|void|await|yield|in|of|case|else|do)$/.test(callee[1]);
+  };
   const typeOf = /\btypeof\s+$/;
   let uses = 0;
   for (const s of statements) {
@@ -374,7 +382,10 @@ function onlyLookedUp(table, statements) {
     const code = s.text.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "");
     for (const m of code.matchAll(use)) {
       uses++;
-      if (!lookup.test(code.slice(m.index)) && !typeOf.test(code.slice(0, m.index))) return false;
+      const after = code.slice(m.index);
+      const before = code.slice(0, m.index);
+      const looked = lookup.test(after) || (castLookup.test(after) && opensParen(before));
+      if (!looked && !typeOf.test(before)) return false;
     }
   }
   return uses > 0;

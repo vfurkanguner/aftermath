@@ -21,7 +21,10 @@ import { ASSISTANT_LABEL, USER_LABEL } from "./indexer.js";
  * hit outranks a body hit), grouped per session at its best-ranked row.
  */
 
-/** Rows read before grouping: enough for `SESSION_SEARCH_LIMIT_MAX` sessions in practice. */
+/**
+ * Sessions read (one row each: its best-ranked one, picked in SQL before the limit, so one long
+ * session's many matching turns never crowd the others out).
+ */
 export const SESSION_ROWS_MAX = 400;
 const SNIPPET_ELLIPSIS = "…";
 const TITLE_COLUMN = 0;
@@ -35,6 +38,20 @@ const numOrNull = (v: unknown): number | null => (v === null || v === undefined 
 const AFTERMATH_KINDS = ["thread", "turn"] as const;
 const OUTSIDE_KINDS = [OUTSIDE_SESSION_KIND, OUTSIDE_TURN_KIND] as const;
 
+const kindList = (kinds: ReadonlyArray<string>) => kinds.map((k) => `'${k}'`).join(", ");
+
+/** The rowids of each session's best-ranked matching row, best sessions first (params: match, [scope]). */
+// bm25() cannot sit inside a window function: the rank is computed one level down.
+const bestPerSession = (kinds: ReadonlyArray<string>, scoped: boolean) => `SELECT rid FROM (
+    SELECT rid, r, at_ms, ROW_NUMBER() OVER (PARTITION BY tid ORDER BY r, at_ms DESC) AS n FROM (
+      SELECT search_fts.rowid AS rid, b.thread_id AS tid, b.at_ms AS at_ms, bm25(search_fts, ${TITLE_WEIGHT}, ${BODY_WEIGHT}) AS r
+      FROM search_fts
+      JOIN search_entries b ON b.rowid = search_fts.rowid
+      WHERE search_fts MATCH ? AND b.kind IN (${kindList(kinds)})${scoped ? " AND b.project_id IN (SELECT value FROM json_each(?))" : ""}
+    )
+  ) WHERE n = 1 ORDER BY r, at_ms DESC LIMIT ${SESSION_ROWS_MAX}`;
+
+/** Params: the five snippet/highlight markers, match, [scope], match, [scope]. */
 export const sessionStatement = (kinds: ReadonlyArray<string>, scoped: boolean) => `SELECT e.kind, e.ref_id, e.project_id, e.thread_id,
     e.turn_id, e.at_ms, e.title AS entry_title, e.body AS entry_body,
     t.title AS thread_title, t.agent AS thread_agent, ${atMsSql("t.updated_at")} AS thread_at_ms,
@@ -46,9 +63,11 @@ export const sessionStatement = (kinds: ReadonlyArray<string>, scoped: boolean) 
   JOIN search_entries e ON e.rowid = search_fts.rowid
   LEFT JOIN threads t ON t.id = e.thread_id AND e.kind IN ('thread', 'turn')
   LEFT JOIN outside_session_index o ON o.key = e.thread_id AND e.kind IN ('${OUTSIDE_SESSION_KIND}', '${OUTSIDE_TURN_KIND}')
-  WHERE search_fts MATCH ? AND e.kind IN (${kinds.map((k) => `'${k}'`).join(", ")})${scoped ? " AND e.project_id IN (SELECT value FROM json_each(?))" : ""}
-  ORDER BY rank, e.at_ms DESC
-  LIMIT ${SESSION_ROWS_MAX}`;
+  WHERE search_fts MATCH ? AND e.kind IN (${kindList(kinds)})${scoped ? " AND e.project_id IN (SELECT value FROM json_each(?))" : ""}
+    AND e.rowid IN (${bestPerSession(kinds, scoped)})
+    AND (o.session_id IS NULL OR NOT EXISTS (
+      SELECT 1 FROM threads c WHERE c.origin_session_id = o.session_id OR c.agent_session_id = o.session_id))
+  ORDER BY rank, e.at_ms DESC`;
 
 /** A thread's agent column as the panel's logo. */
 export const agentOf = (agent: string): SessionAgent => (agent === "claude" ? "claude" : agent === "codex" ? "codex" : "other");
@@ -91,6 +110,8 @@ export const sessionHits = (q: SessionQuery) =>
     const sql = yield* SqlClient.SqlClient;
     const kinds = q.includeOutside ? [...AFTERMATH_KINDS, ...OUTSIDE_KINDS] : [...AFTERMATH_KINDS];
     const params: Array<string> = [SNIPPET_HIT_OPEN, SNIPPET_HIT_CLOSE, SNIPPET_ELLIPSIS, SNIPPET_HIT_OPEN, SNIPPET_HIT_CLOSE, q.match];
+    if (q.projectIds !== null) params.push(JSON.stringify(q.projectIds));
+    params.push(q.match);
     if (q.projectIds !== null) params.push(JSON.stringify(q.projectIds));
     const rows = yield* sql.unsafe<Row>(sessionStatement(kinds, q.projectIds !== null), params);
     const limit = q.limit ?? SESSION_SEARCH_LIMIT_DEFAULT;

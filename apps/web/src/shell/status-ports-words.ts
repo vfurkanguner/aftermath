@@ -16,6 +16,20 @@ export interface PortCounts {
   readonly external: number;
 }
 
+/**
+ * One row per process and port: a dev server bound to both `127.0.0.1:5173` and `[::1]:5173`
+ * (Vite, Next on `localhost`) is one port, not two. The first address in the server's order is kept.
+ */
+export const distinctPorts = (ports: ReadonlyArray<ListeningPort>): ListeningPort[] => {
+  const seen = new Set<string>();
+  return ports.filter((p) => {
+    const key = `${p.pid}:${p.port}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
+
 export const portCounts = (ports: ReadonlyArray<ListeningPort>): PortCounts => {
   let workspace = 0;
   for (const p of ports) if (p.workspace !== null) workspace += 1;

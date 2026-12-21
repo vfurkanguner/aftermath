@@ -11,6 +11,7 @@ import { getActiveChat, openDraft } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { openInBrowser } from "@/side/browser/browser-store";
 import {
+  distinctPorts,
   EXTERNAL_KEY,
   PORTS_EMPTY,
   PORTS_TITLE,
@@ -38,7 +39,7 @@ const visible = (): boolean => document.visibilityState !== "hidden";
 /**
  * `ListPorts`: asked on mount, on (re)connect, on refresh, when the popover opens and when the
  * window shows again; then on the popover's or the bar's interval, skipped while the window is
- * hidden or minimised. `null` when the host does not answer.
+ * hidden or minimised. `null` until the host first answers; then its last good answer.
  */
 function usePorts(open: boolean, tick: number, connectedAt: number): PortsList | null {
   const [list, setList] = useState<PortsList | null>(null);
@@ -46,7 +47,9 @@ function usePorts(open: boolean, tick: number, connectedAt: number): PortsList |
     let live = true;
     const ask = (): void => {
       void call((c) => c.ListPorts({})).then((r) => {
-        if (live) setList(r.ok ? r.value : null);
+        // A failed ask (a reconnect, a DB hiccup) keeps the last good list: the plug and an open
+        // popover never vanish under the owner for one bad poll.
+        if (live && r.ok) setList(r.value);
       });
     };
     const onVisibility = (): void => {
@@ -186,9 +189,10 @@ export function StatusPorts({
   const [open, setOpen] = useState(false);
   const list = usePorts(open, tick, connectedAt);
   if (list === null) return null;
-  const counts = portCounts(list.ports);
+  const ports = distinctPorts(list.ports);
+  const counts = portCounts(ports);
   const hint = portsHint(counts);
-  const groups = portGroups(list.ports);
+  const groups = portGroups(ports);
   const onOpen = (p: ListeningPort): void => {
     setOpen(false);
     openPort(p, fallbackProjectId);

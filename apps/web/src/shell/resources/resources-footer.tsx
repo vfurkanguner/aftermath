@@ -110,7 +110,7 @@ export function ResourcesFooter({ onNavigate }: { readonly onNavigate: () => voi
         <ul aria-label="Space by folder" data-testid="resources-space-items" className="flex max-h-40 flex-col overflow-y-auto pb-1">
           {scan.items.length === 0 ? <li className="px-4 py-2 text-ui-sm text-text-muted">Nothing to clean up.</li> : null}
           {scan.items.map((item) => (
-            <li key={`${item.projectId}:${item.kind}`} className="flex h-8 items-center gap-2 pr-4 pl-10 text-ui-sm" title={item.path}>
+            <li key={item.path} className="flex h-8 items-center gap-2 pr-4 pl-10 text-ui-sm" title={item.path}>
               <span className="flex-1 truncate text-text">
                 {item.label} <span className="text-text-muted">· {item.projectName}</span>
               </span>

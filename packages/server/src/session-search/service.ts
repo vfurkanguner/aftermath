@@ -52,7 +52,7 @@ export interface SessionSearchShape {
   readonly status: () => Effect.Effect<SessionIndexStatus, SearchFailed>;
   /** Deletes every outside row (and stops a running refresh). */
   readonly clear: () => Effect.Effect<SessionIndexStatus, SearchFailed>;
-  /** Boot: a refresh when the owner has it on. */
+  /** Boot: a refresh when the owner has it on; when off, any outside rows left over are deleted. */
   readonly start: Effect.Effect<void>;
 }
 
@@ -244,7 +244,17 @@ export const makeSessionSearch = (opts: SessionSearchOptions = {}) =>
           clearAll.pipe(Effect.catchCause(() => Effect.fail(new SearchFailed({ reason: "db" })))),
           status(),
         ),
-      start: startRefresh,
+      // Off at boot with outside rows left (the app quit before an opt-out's delete, or it
+      // failed): they are deleted now, so off always means no outside text in the database.
+      start: Effect.suspend(() =>
+        enabled()
+          ? startRefresh
+          : outsideCounts().pipe(
+              withDb,
+              Effect.flatMap((c) => (c.claudeCode + c.codex > 0 ? clearAll : Effect.void)),
+              Effect.catchCause(() => log("session search: leftover outside rows not cleared")),
+            ),
+      ),
     } satisfies SessionSearchShape;
   });
 

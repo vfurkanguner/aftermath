@@ -1,6 +1,7 @@
 import { normaliseTypedUrl } from "@aftermath/contracts";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useAppSettings } from "@/data/accounts";
 import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
 import type { ActiveChat } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
@@ -95,10 +96,12 @@ export function BrowserTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
   const [refused, setRefused] = useState(false);
 
   useEffect(() => refreshBrowserState(chat.key, tab.id), [chat.key, tab.id]);
-  // Chrome session import: the first browser pane asks once (never again once answered).
+  // Chrome session import: the first browser pane asks once (never again once answered). A pane
+  // restored at launch can mount before the settings arrive: their arrival runs the check again.
+  const browserPrefs = useAppSettings()?.browser;
   useEffect(() => {
     if (b !== undefined) maybeAskChromeImport();
-  }, [b]);
+  }, [b, browserPrefs]);
   const signedIn = useChromeImportStatus().projects.includes(chat.projectId);
   // The field follows the page unless the owner is typing in it.
   useEffect(() => {

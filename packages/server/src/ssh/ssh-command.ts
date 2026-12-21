@@ -56,10 +56,18 @@ export const sshExecArgs = (t: SshTarget, command: string): string[] => [
   command,
 ];
 
-/** `ssh -N -L 127.0.0.1:<local>:127.0.0.1:<remote> -- alias`: the tunnel to the server's loopback port. */
+/**
+ * `ssh -N -L 127.0.0.1:<local>:127.0.0.1:<remote> -- alias`: the tunnel to the server's loopback port.
+ * It has its own connection (`ControlMaster=no`, `ControlPath=none`): as a mux client of the owner's
+ * ControlMaster the forward would live in the master, outliving this process and so its supervision.
+ */
 export const sshTunnelArgs = (t: SshTarget, localPort: number, remotePort: number): string[] => [
   ...configArgs(t),
   ...SSH_BASE_OPTIONS,
+  "-o",
+  "ControlMaster=no",
+  "-o",
+  "ControlPath=none",
   "-o",
   "ExitOnForwardFailure=yes",
   "-N",

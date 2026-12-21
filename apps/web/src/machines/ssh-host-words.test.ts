@@ -20,6 +20,9 @@ describe("SSH host words", () => {
     expect(sshFailureText("build", { reason: "host-key-changed", detail: "" })).toContain("CHANGED");
     expect(sshFailureText("build", { reason: "install-failed", detail: "the download failed" })).toContain("the download failed");
     expect(sshCallFailureText("build", undefined)).toContain("Couldn't reach it");
+    // Unreachable carries its reason too, and drops the brackets when there is none.
+    expect(sshFailureText("build", { reason: "unreachable", detail: "the tunnel did not open" })).toContain("(the tunnel did not open)");
+    expect(sshFailureText("build", { reason: "unreachable", detail: "" })).toMatch(/timed out\.$/);
   });
   test("hashed known_hosts are said, not listed", () => {
     expect(hashedNote(0)).toBeNull();

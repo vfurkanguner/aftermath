@@ -197,6 +197,35 @@ test("ranking: a title hit outranks a body hit", () =>
     }),
   ));
 
+test("one long session's many matching turns never crowd the other sessions out of the results", () =>
+  run(
+    Effect.gen(function* () {
+      const { a } = yield* seed;
+      yield* writeOutsideSession({
+        source: "claude-code",
+        sessionId: "s-long",
+        projectId: a,
+        accountId: "claude-default",
+        title: "Long session",
+        lastModified: 4_000,
+        extracted: extracted(Array.from({ length: 500 }, (_, i) => ({ user: `login timeout step ${i}`, assistant: "login timeout again" }))),
+      });
+      const hits = yield* find("login timeout", null);
+      expect(hits.map((h) => h.id).sort()).toEqual(["claude-code:s-1", "claude-code:s-long"]);
+    }),
+  ));
+
+test("an outside session continued in Aftermath is no longer listed as a terminal hit", () =>
+  run(
+    Effect.gen(function* () {
+      yield* seed;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql.unsafe(`UPDATE threads SET origin_session_id = 's-1' WHERE id = 'thread-1'`);
+      expect((yield* find("login timeout", null)).length).toBe(0);
+      expect((yield* find("isik", null)).map((h) => h.id)).toEqual(["claude-code:s-2"]);
+    }),
+  ));
+
 test("re-indexing a session replaces its turns; opt-out deletes outside rows and keeps Aftermath's own", () =>
   run(
     Effect.gen(function* () {
@@ -324,6 +353,26 @@ test("nothing is indexed until enabled; refresh is incremental; disabling delete
       const status = yield* h.service.status();
       expect(status).toMatchObject({ enabled: false, claudeCodeSessions: 0 });
       expect((yield* h.service.search({ query: "login timeout", projectIds: null })).hits).toEqual([]);
+    }),
+  ));
+
+test("off at boot with outside rows left over: start deletes them", () =>
+  run(
+    Effect.gen(function* () {
+      const h = yield* serviceHarness;
+      yield* writeOutsideSession({
+        source: "claude-code",
+        sessionId: "s-left",
+        projectId: h.projectId,
+        accountId: "acc",
+        title: "Left over",
+        lastModified: 1,
+        extracted: extracted([{ user: "left over text", assistant: "" }]),
+      });
+      expect((yield* h.service.status()).claudeCodeSessions).toBe(1);
+      yield* h.service.start;
+      expect((yield* h.service.status()).claudeCodeSessions).toBe(0);
+      expect(h.reads).toEqual([]);
     }),
   ));
 

@@ -42,7 +42,9 @@ export const revealInSidebar = (target: SidebarRevealTarget): void => {
     // Not while inert, nor in the sidebar's other tab (`hidden` until the tab switch renders).
     if (el !== null && el.closest("[inert],[hidden]") === null) {
       el.scrollIntoView({ block: "nearest" });
-      el.focus({ preventScroll: true });
+      // The Board card is a plain container: its main part (the button that opens the board) takes focus.
+      const focusable = target.kind === "board" ? (el.querySelector<HTMLElement>('[data-testid="sidebar-board-open"]') ?? el) : el;
+      focusable.focus({ preventScroll: true });
       el.setAttribute(REVEALED_ATTR, "true");
       setTimeout(() => el.removeAttribute(REVEALED_ATTR), REVEALED_MS);
       return;
