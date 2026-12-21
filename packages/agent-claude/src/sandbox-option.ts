@@ -37,6 +37,15 @@ export const sandboxPathShapeIssue = (
 };
 
 /**
+ * AFT-597: whether `path` is at or under an `allowWrite` entry, as spelled (no realpath, no case
+ * folding). The one rule both the server's `unixSocketDirsFor` (which keeps only such dirs) and
+ * `policyIsSound` (which refuses any other) apply, so a dir the server offers is never one this
+ * adapter then refuses (a symlinked cwd once made them disagree and ended every turn).
+ */
+export const insideWriteRoot = (path: string, allowWrite: ReadonlyArray<string>): boolean =>
+  allowWrite.some((w) => w !== ROOT && (path === w || path.startsWith(`${w}/`)));
+
+/**
  * The adapter's own last check of the policy it was handed (ruling R9-3): every entry passes the
  * shape checks, and no `allowWrite` entry is `/`. Anything else ends the turn as
  * `sandbox-unavailable`; an entry is never dropped or passed through.
@@ -45,7 +54,11 @@ export const policyIsSound = (policy: SandboxPolicy): boolean =>
   policy.allowWrite.every((p) => sandboxPathShapeIssue(p) === null && p !== ROOT) &&
   policy.denyWrite.every((p) => sandboxPathShapeIssue(p) === null) &&
   policy.denyRead.every((p) => sandboxPathShapeIssue(p) === null) &&
-  policy.allowRead.every((p) => sandboxPathShapeIssue(p) === null && p !== ROOT);
+  policy.allowRead.every((p) => sandboxPathShapeIssue(p) === null && p !== ROOT) &&
+  // AFT-597: a socket dir is never `/` and always inside a write root (`unixSocketDirsFor`).
+  (policy.allowUnixSockets ?? []).every(
+    (p) => sandboxPathShapeIssue(p) === null && p !== ROOT && insideWriteRoot(p, policy.allowWrite),
+  );
 
 /**
  * The SDK option for a thread (spec §10.6 rulings 6 and 8). Unsandboxed passes `enabled: false`
@@ -69,5 +82,15 @@ export const sandboxOption = (policy: SandboxPolicy | null): SandboxSettings =>
           // What the CLI and the agent's tools must still read inside a denied dir.
           allowRead: [...policy.allowRead],
         },
-        network: { allowedDomains: [...SANDBOX_NETWORK.allowedDomains], allowLocalBinding: SANDBOX_NETWORK.allowLocalBinding },
+        // AFT-597: unix sockets only under the worktree and the CLI's sandbox temp dir (macOS; the
+        // CLI emits a `subpath` bind and connect rule per entry). `sandboxPolicyFor`'s
+        // `unixSocketDirsFor` says why these and nothing else (never docker.sock).
+        network: {
+          allowedDomains: [...SANDBOX_NETWORK.allowedDomains],
+          allowLocalBinding: SANDBOX_NETWORK.allowLocalBinding,
+          allowAllUnixSockets: false,
+          ...(policy.allowUnixSockets === undefined || policy.allowUnixSockets.length === 0
+            ? {}
+            : { allowUnixSockets: [...policy.allowUnixSockets] }),
+        },
       };

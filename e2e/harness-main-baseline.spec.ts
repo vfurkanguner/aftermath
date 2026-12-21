@@ -477,3 +477,104 @@ test("main-check-no-result-at-main-runs-alone-fails-there-not-the-cards-passes-t
   await rpcMove(e.page, own.id, "backlog", 0, true);
   evidence(t, { name, redSha, greenSha, red: red.id, own: own.id });
 });
+
+// AFT-592 (ROV-2 stopped on 5 tests it did not break): a project with its own e2e command gives no
+// adapter main check (`run.mainCheck`) and no nightly ran, so main's baseline was empty and every
+// failure stopped the card. Now, when a card's unsandboxed suite fails with failures main's
+// baseline cannot place, the board runs the project's own e2e command on main at the card's merge
+// base (a fresh worktree under `.aftermath/main-check/`), records its per-test results as main's
+// baseline and judges again. This stand-in "own command" writes a report with no main check: in
+// main's tree its test fails or passes as `on-main.txt` says, in the card's tree it always fails.
+//
+// How it could fail (written before the code): no main check runs, the baseline stays empty, the
+// failure stays unknown → "Tests failed → fix run 1/3" for a test red on main (a round spent); or
+// the board's main results are not recorded, so the green-on-main case gets no "Own failure" line.
+const OWN_COMMAND_SUITE = `// A stand-in for a project's own e2e command: no adapter, no main check of its own.
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const at = process.argv.indexOf("--output");
+const output = resolve(process.argv[at + 1] ?? ".e2e");
+mkdirSync(output, { recursive: true });
+// The board's main check runs this same command in main's own tree.
+const inMainTree = process.cwd().split("\\\\").join("/").includes("/.aftermath/main-check/");
+// Its greeting needs the project's var (AFT-610): main's run without it fails the test there too,
+// which would wrongly excuse the card's own failure in the green-on-main case.
+const fails = inMainTree ? process.env.AFT592_GREETING !== "hello" || readFileSync("on-main.txt", "utf8").trim() === "red" : true;
+const results = [
+  { file: "tests/home.e2e.ts", titlePath: ["loads the home"], selected: true, status: "passed", attempts: [{}] },
+  fails
+    ? { file: "tests/home.e2e.ts", titlePath: ["greets the owner"], selected: true, status: "failed", attempts: [{ error: { message: "expected hello" } }] }
+    : { file: "tests/home.e2e.ts", titlePath: ["greets the owner"], selected: true, status: "passed", attempts: [{}] },
+];
+writeFileSync(join(output, "report.json"), JSON.stringify({
+  schemaVersion: "report-1",
+  run: { durationMs: 10, results, summary: { selected: 2, passed: fails ? 1 : 2, failed: fails ? 1 : 0 } },
+}));
+process.exit(fails ? 1 : 0);
+`;
+
+/**
+ * Through Review to Test, as `testRun`, with room for the hand-in checks (AFT-608) before Review
+ * and the board's main check after the suite; a card that never gets there says where it stopped.
+ */
+async function ownCommandTestRun(e: P13Env, title: string) {
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  try {
+    await expect
+      .poll(async () => (await runsOf(e, c.id)).find((r) => r.startsWith("test:")) ?? "none", { timeout: TEST_RUN_MS * 4, ...POLL })
+      .toMatch(/^test:(?!running|queued|pending)/);
+  } catch (err) {
+    const d = await pipelineDetail(e, c.id).catch(() => null);
+    const where = d === null ? "unread" : `${d.card.column}; runs ${(await runsOf(e, c.id)).join(", ")}\n${d.activity.map((a) => a.text).join("\n")}`;
+    throw new Error(`${title} never finished a Test run: ${where}\n${String(err)}`);
+  }
+  return c;
+}
+
+test("own-e2e-command-board-checks-main-red-on-main-moves-on-green-on-main-a-fix-round", async () => {
+  test.setTimeout(TEST_RUN_MS * 14);
+  const t = "own-e2e-command-board-checks-main-red-on-main-moves-on-green-on-main-a-fix-round";
+  const e = withNormalRisk(await setupP13E2e(tr, PIPELINE_ENV));
+  expect((await rawRpc(e.page, "SetMergeSettings", { projectId: e.projectId, auto: false })).ok).toBe(true);
+  writeFileSync(join(e.repo, "own-suite.mjs"), OWN_COMMAND_SUITE);
+  execFileSync("git", ["add", "own-suite.mjs"], { cwd: e.repo });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "own e2e command"], { cwd: e.repo });
+  // The board checks main only for a suite that runs outside the sandbox.
+  const set = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, suiteUnsandboxed: true, e2eCommand: "node own-suite.mjs" });
+  expect(set.ok, `SetTestSettings ${JSON.stringify(set)}`).toBe(true);
+  // AFT-610: main's run gets the project's vars, as the card's suite does (review 2026-12-19).
+  const envSet = await rawRpc(e.page, "SetEnvironment", { projectId: e.projectId, vars: { AFT592_GREETING: "hello" } });
+  expect(envSet.ok, `SetEnvironment ${JSON.stringify(envSet).slice(0, 300)}`).toBe(true);
+  const name = "tests/home.e2e.ts › greets the owner";
+  const passing = "tests/home.e2e.ts › loads the home";
+  expect(baselineRow(e, name), "the baseline starts empty").toBeNull();
+
+  // 1. Red on main: the board runs main's suite at the card's base, records it, and the card moves
+  // on to Done with the failure listed, not counted, and no round spent.
+  const redSha = setOnMain(e, "red");
+  const red = await ownCommandTestRun(e, "pipe-testfail own command red");
+  await expect.poll(async () => (await pipelineDetail(e, red.id)).card.column, { timeout: TEST_RUN_MS, ...POLL }).toBe("done");
+  const redLines = (await pipelineDetail(e, red.id)).activity.map((a) => a.text);
+  expect(redLines).toContain(`Main check at ${redSha.slice(0, 7)}: ran the e2e command on main to see which failure is new`);
+  expect(redLines).toContain(`Red on main: “${name}” also fails on main at ${redSha.slice(0, 7)} → not blocking, listed in the test report`);
+  expect((await pipelineDetail(e, red.id)).autoRounds, redLines.join("\n")).toBe(0);
+  expect(baselineRow(e, name)).toEqual({ failed: 1, sha: redSha, source: "main-check" });
+  expect(baselineRow(e, passing)).toEqual({ failed: 0, sha: redSha, source: "main-check" });
+  const redReport = lastReport(e, red.id);
+  expect(redReport).toMatchObject({ failed: 0, failures: [] });
+  expect(redReport?.preExisting?.map((f) => f.name)).toEqual([name]);
+  expect(redReport?.preExisting?.[0]?.message).toMatch(new RegExp(`^Also fails on main at ${redSha.slice(0, 7)}\\. `));
+  await screenshot(e.page, t, "own-command-red-on-main-done");
+
+  // 2. Green on main (a newer main): the board's check passes it there → the card's own, a fix round.
+  const greenSha = setOnMain(e, "green");
+  const own = await ownCommandTestRun(e, "pipe-testfail own command green");
+  const ownLine = `Own failure: “${name}” passes on main at ${greenSha.slice(0, 7)} → back to the agent as a fix round`;
+  await expect.poll(async () => (await pipelineDetail(e, own.id)).activity.map((a) => a.text), { timeout: TEST_RUN_MS, ...POLL }).toContain(ownLine);
+  await expect.poll(async () => (await pipelineDetail(e, own.id)).autoRounds, { timeout: TEST_RUN_MS, ...POLL }).toBe(1);
+  expect(baselineRow(e, name)).toEqual({ failed: 0, sha: greenSha, source: "main-check" });
+  await screenshot(e.page, t, "own-command-green-on-main-fix-round");
+  await rpcMove(e.page, own.id, "backlog", 0, true);
+  evidence(t, { name, redSha, greenSha, red: red.id, own: own.id });
+});

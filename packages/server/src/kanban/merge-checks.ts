@@ -1,9 +1,9 @@
 import { join } from "node:path";
-import { SANDBOX_SKIP_MARKER, type SandboxPolicy, type SandboxSkips } from "@aftermath/contracts";
+import { AFTERMATH_RUN_ID_ENV, SANDBOX_SKIP_MARKER, type SandboxPolicy, type SandboxSkips } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { parseSandboxSkips } from "./harness-failures.js";
 import type { SuiteSandbox } from "../sandbox/suite-sandbox.js";
-import { KILL_GRACE_MS, sandboxedChildEnv, spawnGroup, suiteSandboxFor } from "./test-run.js";
+import { KILL_GRACE_MS, newRunId, sandboxedChildEnv, spawnGroup, suiteSandboxFor, suiteTempEnv } from "./test-run.js";
 
 /*
  * C3 §2 step 4: one merge check, run in the merge worktree. The merged tree's own code runs here
@@ -59,8 +59,10 @@ export const runCheck = (spec: {
     // sandbox stops git, never skip quietly (`test-support/tools.ts`).
     env: sandboxedChildEnv(spec.cwd, {
       CI: "1",
+      // AFT-599: each check run's own id, so concurrent runs of one project keep their state apart.
+      [AFTERMATH_RUN_ID_ENV]: newRunId(),
       ...CHECK_REQUIRED_TOOLS_ENV,
-      ...(spec.sandbox === null ? {} : { AFTERMATH_SANDBOXED_CHECK: "1" }),
+      ...(spec.sandbox === null ? {} : { AFTERMATH_SANDBOXED_CHECK: "1", ...suiteTempEnv(spec.sandbox) }),
       ...spec.env,
     }),
     ...(spec.sandbox === null ? {} : { sandbox: suiteSandboxFor(spec.sandbox) }),

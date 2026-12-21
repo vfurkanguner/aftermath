@@ -123,6 +123,12 @@ export interface SandboxPolicy {
   readonly denyWrite: ReadonlyArray<string>;
   readonly denyRead: ReadonlyArray<string>;
   readonly allowRead: ReadonlyArray<string>;
+  /**
+   * The dirs a sandboxed command may bind and connect unix sockets under (macOS; each inside an
+   * `allowWrite` entry): the worktree and the sandbox's own temp dir (`sandboxPolicyFor` says
+   * why no more). Absent: none. Adapters whose sandbox cannot filter sockets by path ignore it.
+   */
+  readonly allowUnixSockets?: ReadonlyArray<string>;
 }
 
 /** How an adapter runs on an account (spec §10.6 ruling 14). */

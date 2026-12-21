@@ -22,7 +22,7 @@ import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { closeBoardSettings, openBoardSettings } from "./helpers/board-settings";
-import { card, makeBoardRepo, readyBoard, rpcCard, rpcMove } from "./helpers/board";
+import { card, drawerTab, makeBoardRepo, readyBoard, rpcCard, rpcMove } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { disposeP13, newP13Tracker, type P13Env, p13, relaunchP13, setupP13, setWindowSize, sleep, UI_MS, WINDOW_WIDE } from "./helpers/phase13";
 import { PIPELINE_ENV, PIPELINE_TURN_MS, pipelineDetail, setBoardSettings, waitRuns } from "./helpers/pipeline";
@@ -37,6 +37,13 @@ const COPY = {
   reviewApprovedTest: "Review approved → Test (e2e)",
   question: (command: string) => `Use \`${command}\` as this project's e2e?`,
   requireE2e: "Require e2e",
+  // AFT-599
+  standInSkipped: "No e2e set up: unit tests stand in, Test skipped",
+  createSetUpCard: "Create a Set up e2e card",
+  standIn: "Let unit tests stand in",
+  setUpCardTitle: "Set up e2e for this project",
+  created: (key: string) => `Created ${key} in To do. Run this card's tests again once it is merged.`,
+  scriptInUse: "No e2e config found; Test runs this package.json e2e script unless you set a command.",
 } as const;
 const PIPELINE_MS = PIPELINE_TURN_MS * 6;
 const POLL = { intervals: [250, 500, 1000] };
@@ -240,4 +247,137 @@ test("e2e-scripts-from-package-json-asked-once-and-listed-in-tests-settings", as
   await expect.poll(async () => (await read()).requireE2e, { timeout: UI_MS, ...POLL }).toBe(true);
   expect(await read()).toMatchObject({ e2eCommand: "npm run test:e2e --", projectFolder: "apps/site" });
   evidence("e2e-scripts-from-package-json-asked-once-and-listed-in-tests-settings", { scripts: 2, askedOnce: true, requireE2eSaved: true });
+});
+
+// AFT-599: e2e without a dead end.
+//
+// How this can fail (written before the tests):
+// - a project whose package.json has an `e2e` script still reads as "no e2e" (Test never runs it,
+//   the Tests settings say "No e2e config found."), or a helper variant listed first
+//   (`e2e:install`) is taken as the suite;
+// - a strict card stopped at "Set up e2e for this project" offers nothing else: no way to make a
+//   Set up e2e card, no way to let unit tests stand in;
+// - "Let unit tests stand in" saves the setting but leaves the card in Test, or the next strict
+//   card still stops in Test.
+
+test("e2e-script-in-package-json-is-the-test-command-and-shown-in-tests-settings", async () => {
+  test.setTimeout(180_000);
+  const e = await setupP13(tr, {}, () => {
+    const repo = makeBoardRepo();
+    // A helper listed before the suite: only the exact `e2e` is run.
+    writeFileSync(
+      join(repo, "package.json"),
+      `${JSON.stringify({ name: "fx", private: true, scripts: { "e2e:install": "echo install", e2e: "echo suite", test: "echo unit" } }, null, 2)}\n`,
+    );
+    commit(repo, "package.json e2e scripts");
+    return repo;
+  });
+  await setWindowSize(e, WINDOW_WIDE);
+  const settings = ((await rawRpc(e.page, "GetTestSettings", { projectId: e.projectId })) as { value?: unknown }).value as {
+    detected: string | null;
+    e2eCommand: string;
+    defaultCommand: string;
+    suiteScript?: { folder: string; script: string; command: string };
+  };
+  // No E2E command, no config: Test runs the `e2e` script (npm, `--` passes `--output` through).
+  expect(settings).toMatchObject({
+    detected: null,
+    e2eCommand: "",
+    defaultCommand: "npm run e2e --",
+    suiteScript: { folder: "", script: "e2e", command: "npm run e2e --" },
+  });
+
+  // Board settings › Advanced › Tests: the command used is shown, and says where it comes from.
+  await openBoardSettings(e.page, "advanced");
+  const dialog = e.page.getByTestId("board-test-settings");
+  const command = dialog.getByTestId("test-settings-e2e-command");
+  await expect(command).toHaveValue("", { timeout: UI_MS });
+  await expect(command).toHaveAttribute("placeholder", "npm run e2e --");
+  await expect(dialog.getByTestId("test-settings-detected")).toHaveText(COPY.scriptInUse);
+  await screenshot(e.page, "e2e-script-in-package-json-is-the-test-command-and-shown-in-tests-settings", "settings");
+  await closeBoardSettings(e.page);
+  evidence("e2e-script-in-package-json-is-the-test-command-and-shown-in-tests-settings", {
+    defaultCommand: settings.defaultCommand,
+    suiteScript: settings.suiteScript ?? null,
+  });
+});
+
+test("no-e2e-strict-card-offers-a-set-up-card-and-unit-tests-standing-in", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = withRisk(await setupP13(tr, { ...PIPELINE_ENV, AFTERMATH_TEST_MERGE_QUEUE: "on" }), "strict");
+  const title = "pipe-approve no e2e strict way forward";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  // AFT-604: Review refuses uncommitted changes; commit the fixture's card.txt and move to Review.
+  await waitRuns(e, c.id, ["first:completed"]);
+  commit((await pipelineDetail(e, c.id)).worktree!.path, "the card's change");
+  await rpcMove(e.page, c.id, "review", 0);
+  await expect
+    .poll(async () => (await pipelineDetail(e, c.id)).lastError, { timeout: PIPELINE_MS, ...POLL })
+    .toBe(COPY.setUpE2e);
+
+  // The drawer: besides "Set up e2e for this project", the two ways forward.
+  await setWindowSize(e, WINDOW_WIDE);
+  await card(e.page, title).getByTestId("board-card-handle").click();
+  const drawer = e.page.getByTestId("card-drawer");
+  await expect(drawer).toBeVisible({ timeout: UI_MS });
+  await drawerTab(e.page, "tests");
+  await expect(drawer.getByTestId("drawer-set-up-e2e")).toBeVisible({ timeout: UI_MS });
+  const alternatives = drawer.getByTestId("drawer-set-up-alternatives");
+  await expect(alternatives.getByTestId("drawer-create-set-up-card")).toHaveText(COPY.createSetUpCard);
+  await expect(alternatives.getByTestId("drawer-unit-tests-stand-in")).toHaveText(COPY.standIn);
+  await screenshot(e.page, "no-e2e-strict-card-offers-a-set-up-card-and-unit-tests-standing-in", "drawer");
+
+  // "Create a Set up e2e card": a To do card whose brief names this one; the drawer says which.
+  await alternatives.getByTestId("drawer-create-set-up-card").click();
+  const created = alternatives.getByTestId("drawer-set-up-card-created");
+  await expect(created).toBeVisible({ timeout: UI_MS });
+  await expect(alternatives.getByTestId("drawer-create-set-up-card")).toBeDisabled();
+  const setUpCard = card(e.page, COPY.setUpCardTitle);
+  await expect(setUpCard).toHaveAttribute("data-column", "todo", { timeout: UI_MS });
+  const madeId = await setUpCard.getByTestId("board-card-handle").getAttribute("data-card-id");
+  expect(madeId, "the Set up e2e card's id").not.toBeNull();
+  const madeDetail = (await pipelineDetail(e, madeId!)) as unknown as { card: { key?: string; title: string }; description: string };
+  const made = { key: madeDetail.card.key ?? madeDetail.card.title };
+  const blocked = (await pipelineDetail(e, c.id)).card as { key?: string; title: string };
+  await expect(created).toHaveText(COPY.created(made.key));
+  // Its brief names the stopped card and tells the project to keep test state per run.
+  expect(madeDetail.description).toContain(blocked.key ?? `"${blocked.title}"`);
+  expect(madeDetail.description).toContain("AFTERMATH_RUN_ID");
+  await screenshot(e.page, "no-e2e-strict-card-offers-a-set-up-card-and-unit-tests-standing-in", "created");
+
+  // "Let unit tests stand in": the project's setting on, this card on to Merge (the queue may land it in Done).
+  await alternatives.getByTestId("drawer-unit-tests-stand-in").click();
+  await expect
+    .poll(
+      async () =>
+        (((await rawRpc(e.page, "GetTestSettings", { projectId: e.projectId })) as { value?: unknown }).value as { unitTestsStandIn?: boolean })
+          .unitTestsStandIn,
+      { timeout: UI_MS, ...POLL },
+    )
+    .toBe(true);
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: PIPELINE_MS, ...POLL }).toMatch(/^(merge|done)$/);
+  await expect(card(e.page, title)).not.toHaveAttribute("data-column", "test", { timeout: UI_MS });
+
+  // The next strict card skips Test on its own, and says why.
+  const next = await rpcCard(e.page, e.projectId, "pipe-approve no e2e strict stand-in");
+  await rpcMove(e.page, next.id, "in_progress", 0);
+  await waitRuns(e, next.id, ["first:completed"]);
+  const nextWt = (await pipelineDetail(e, next.id)).worktree!.path;
+  writeFileSync(join(nextWt, "card-next.txt"), "the second card's change\n");
+  commit(nextWt, "the second card's change");
+  await rpcMove(e.page, next.id, "review", 0);
+  await expect
+    .poll(async () => (await pipelineDetail(e, next.id)).activity.map((a) => a.text), { timeout: PIPELINE_MS, ...POLL })
+    .toContain(COPY.standInSkipped);
+  await expect.poll(async () => (await pipelineDetail(e, next.id)).card.column, { timeout: UI_MS, ...POLL }).toMatch(/^(merge|done)$/);
+  const d = await pipelineDetail(e, next.id);
+  expect(d.runs.map((r) => `${r.kind}:${r.state}`).filter((r) => r.startsWith("test:")), "no Test run").toEqual([]);
+  expect(d.lastError).not.toBe(COPY.setUpE2e);
+  evidence("no-e2e-strict-card-offers-a-set-up-card-and-unit-tests-standing-in", {
+    blocked: c.id,
+    setUpCard: made.key,
+    next: next.id,
+    nextColumn: d.card.column,
+  });
 });

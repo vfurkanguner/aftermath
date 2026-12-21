@@ -10,6 +10,7 @@ import {
   ensurePinnedManager,
   type ManagerResolution,
   managerCommand,
+  type PinContext,
   pinnedEnv,
   pinSpec,
   ranDescription,
@@ -200,7 +201,7 @@ const sameDir = async (a: string, b: string, rel: string): Promise<boolean> => {
 };
 
 /** The root package.json's `packageManager` field (null: none or unreadable). */
-const packageManagerField = async (root: string): Promise<string | null> => {
+export const packageManagerField = async (root: string): Promise<string | null> => {
   try {
     const value: unknown = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
     if (typeof value !== "object" || value === null) return null;
@@ -349,7 +350,7 @@ export interface DepsSpec {
    */
   readonly resolveManager?: (root: string) => Promise<ManagerResolution>;
   /** TEST seam: the pinned version fetched before the install (`ensurePinnedManager`). */
-  readonly ensureManager?: (res: ManagerResolution, root: string) => Promise<string | null>;
+  readonly ensureManager?: (res: ManagerResolution, root: string, ctx?: PinContext) => Promise<string | null>;
   /**
    * AFT-629: only the guards, nothing wiped, cloned or installed: the merged tree's checks all run
    * on runner machines, which install there. The same refusals as an install here (a changed
@@ -357,6 +358,8 @@ export interface DepsSpec {
    * card can never get its install config run on a runner either.
    */
   readonly guardOnly?: boolean;
+  /** AFT-598: the project and card its messages name. */
+  readonly where?: PinContext;
 }
 
 const defaultInstall = (cwd: string, command: string, env: Record<string, string>): Effect.Effect<CheckOutcome> =>
@@ -479,7 +482,7 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
     const refused = yield* installGuards(spec, pm);
     if (refused !== null) return refused;
     // The pinned version: fetched once (outside the sandbox), or the mismatch named (no run).
-    const notReady = yield* Effect.promise(() => (spec.ensureManager ?? ensurePinnedManager)(res, spec.root));
+    const notReady = yield* Effect.promise(() => (spec.ensureManager ?? ensurePinnedManager)(res, spec.root, spec.where));
     if (notReady !== null) return install(notReady);
     const berry = yield* Effect.promise(() => isFileAt(".yarnrc.yml"));
     const command = resolvedInstallCommand(res, pm, berry);

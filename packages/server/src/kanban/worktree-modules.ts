@@ -4,15 +4,17 @@ import { lstat, mkdir, readdir, readFile, readlink, realpath, stat, symlink, wri
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Effect } from "effect";
 import { type CheckOutcome, MERGE_CHECK_TIMEOUT_MS, runGroup, tailLines } from "./merge-checks.js";
-import { fixPrebuiltHelpers, INSTALL_COMMAND, installIsCurrent, PNPM_CONFIG_FILES } from "./merge-deps.js";
+import { fixPrebuiltHelpers, INSTALL_COMMAND, installIsCurrent, packageManagerField, PNPM_CONFIG_FILES } from "./merge-deps.js";
 import type { HarnessFailure } from "./harness-write.js";
 import { plainRm } from "./plain-rm.js";
 import {
   ensurePinnedManager,
   type ManagerResolution,
   managerCommand,
+  type PinContext,
   pinnedEnv,
   pinSpec,
+  projectName,
   ranDescription,
   resolveProjectManager,
 } from "./package-manager-pin.js";
@@ -43,6 +45,9 @@ import { childEnv, SUITE_HARNESS_WHERE, type SuiteOutcome } from "./test-run.js"
  *      `INSTALL_COMMAND`: no lifecycle scripts, no pnpmfile), only with main's pnpm config and no
  *      workspace folder leading out of the worktree; otherwise, or when the install fails, a
  *      harness error that says so ("this card adds dependencies; install outside the sandbox").
+ *    AFT-600: the same step mid-run, when the card's agent calls `board_install_dependencies`
+ *    (`pnpm add` in a mirror writes through its links into main's store and fails): the card's
+ *    own install, its lockfile brought to its package.json (`CARD_TOOL_INSTALL_COMMAND`).
  *    A mirror first brings main's install up to main's lockfile (`refreshMainInstall`, AFT-566):
  *    a merge made by hand runs no post-merge install, and a mirror of a stale main lacks what it added.
  *    Cheap: a stamp (`node_modules/.aftermath-modules`) records the hash of main's lockfile and
@@ -75,6 +80,14 @@ export const CARD_DEPS_REASON = "This card adds dependencies; install outside th
 export const cardDepsInstallReason = (why: string): string =>
   `${CARD_DEPS_REASON} (run \`pnpm install\` in the card's worktree): ${why}`;
 
+/**
+ * AFT-600: the install `board_install_dependencies` runs for a card mid-run: the harness's own
+ * install (fixed, nothing from the card in it; no scripts, no pnpmfile), but the lockfile follows
+ * the card's package.json (the agent edited it by hand: `pnpm add` cannot run over the mirror).
+ */
+export const CARD_TOOL_INSTALL_COMMAND = INSTALL_COMMAND.replace("--frozen-lockfile", "--no-frozen-lockfile");
+const CARD_TOOL_INSTALL_ARGS = CARD_TOOL_INSTALL_COMMAND.replace(/^pnpm with current /, "");
+
 export type ModulesSync =
   /** No lockfile or no installed `node_modules` in main: nothing to mirror. */
   | { readonly kind: "none" }
@@ -97,6 +110,8 @@ export interface ModulesSpec {
    * up with, is not the card's change). Absent: compared with main's working tree.
    */
   readonly baseSha?: string;
+  /** AFT-598: the project and card a package-manager message names. */
+  readonly where?: PinContext;
   /** TEST seam: the card's own install; defaults to `INSTALL_COMMAND`, unsandboxed. */
   readonly install?: (cwd: string) => Effect.Effect<CheckOutcome>;
   /** TEST seam: main's install when it is behind main's lockfile (`refreshMainInstall`'s default). */
@@ -108,6 +123,11 @@ export interface ModulesSpec {
    * holds up the other cards' merges and starts. Absent: no lock (tests).
    */
   readonly mainLock?: <A>(read: () => Promise<A>) => Promise<A>;
+  /**
+   * AFT-600 (`board_install_dependencies`): the card's own install may update its lockfile to its
+   * package.json (`CARD_TOOL_INSTALL_COMMAND`). Absent: frozen, as before every run.
+   */
+  readonly updateLockfile?: boolean;
 }
 
 // ------------------------------------------------------------------------------------- helpers
@@ -438,10 +458,19 @@ export const pinnedPnpmInstall = async (p: {
   readonly pinnedArgs: string;
   readonly run?: (cwd: string, command: string, env: Record<string, string>) => Effect.Effect<CheckOutcome>;
   readonly resolveManager?: (root: string) => Promise<ManagerResolution>;
+  /** AFT-598: the project and card its messages name (absent: the project, from `root`). */
+  readonly where?: PinContext;
 }): Promise<CheckOutcome> => {
   const found = await (p.resolveManager ?? resolveProjectManager)(p.root);
   const res: ManagerResolution = found.kind !== "unpinned" && found.pin.name !== "pnpm" ? { kind: "unpinned" } : found;
-  const notReady = await ensurePinnedManager(res, p.root);
+  // AFT-598: a self-switching pnpm runs the version the package.json in `cwd` names. Outside the
+  // sandbox, in a card's tree, that must be main's pin: a card never picks the binary the harness
+  // runs (corepack is given main's pin explicitly; merge-deps refuses a changed pin likewise).
+  if (res.kind === "self-switch" && p.cwd !== p.root) {
+    const [main, tree] = await Promise.all([packageManagerField(p.root), packageManagerField(p.cwd)]);
+    if (main !== tree) return { kind: "failed", exitCode: null, tail: PIN_CHANGED_REASON, timedOut: false };
+  }
+  const notReady = await ensurePinnedManager(res, p.root, p.where ?? { project: projectName(p.root) });
   if (notReady !== null) return { kind: "failed", exitCode: null, tail: notReady, timedOut: false };
   const command = res.kind === "unpinned" ? p.unpinned : managerCommand(res, "pnpm", p.pinnedArgs);
   const run =
@@ -455,11 +484,24 @@ export const pinnedPnpmInstall = async (p: {
   return { ...outcome, tail: `${outcome.tail.replace(/\n+$/, "")}\n\nCommand: ${command}\nThe board ran: ${ran}\nThe project asks for: ${wants}` };
 };
 
+/** AFT-598: why a card's tree that changes the package manager pin is not installed by the harness. */
+export const PIN_CHANGED_REASON =
+  "the card changes package.json's packageManager (or devEngines.packageManager): the harness installs only with main's pinned pnpm";
+
 /** pnpm's flags for the harness's own install (`INSTALL_COMMAND` without `pnpm with current`). */
 const PINNED_INSTALL_ARGS = INSTALL_COMMAND.replace(/^pnpm with current /, "");
 
-const defaultInstall = (root: string) => (cwd: string): Effect.Effect<CheckOutcome> =>
-  Effect.promise(() => pinnedPnpmInstall({ root, cwd, unpinned: INSTALL_COMMAND, pinnedArgs: PINNED_INSTALL_ARGS }));
+const defaultInstall = (root: string, where?: PinContext, updateLockfile = false) => (cwd: string): Effect.Effect<CheckOutcome> =>
+  Effect.promise(() =>
+    pinnedPnpmInstall({
+      root,
+      cwd,
+      ...(updateLockfile
+        ? { unpinned: CARD_TOOL_INSTALL_COMMAND, pinnedArgs: CARD_TOOL_INSTALL_ARGS }
+        : { unpinned: INSTALL_COMMAND, pinnedArgs: PINNED_INSTALL_ARGS }),
+      ...(where === undefined ? {} : { where }),
+    }),
+  );
 
 const failedTail = (outcome: Extract<CheckOutcome, { kind: "failed" }>) => {
   const how = outcome.timedOut ? "timed out" : outcome.exitCode === null ? "failed" : `exit ${outcome.exitCode}`;
@@ -480,11 +522,13 @@ export const syncWorktreeModules = (spec: ModulesSpec): Effect.Effect<ModulesSyn
     // Out of the lock: only the worktree is written. A mirror's links lead into main's store:
     // never installed over (pnpm would write through them).
     for (const dir of step.wtDirs) await clear(join(step.worktree, dir, "node_modules"));
-    const outcome = await Effect.runPromise((spec.install ?? defaultInstall(spec.root))(step.worktree));
+    const outcome = await Effect.runPromise((spec.install ?? defaultInstall(spec.root, spec.where, spec.updateLockfile === true))(step.worktree));
     if (outcome.kind === "failed") return { kind: "failed", reason: cardDepsInstallReason(failedTail(outcome)) };
     // The repo's postinstall did not run (no lifecycle scripts): its one needed step, done here.
     await fixPrebuiltHelpers(step.worktree);
-    await writeStamp(step.worktree, { mode: "install", key: step.key });
+    // The key of the inputs as installed: an install that updated the lockfile changed them.
+    const key = spec.updateLockfile === true ? inputsHash(await dependencyInputs(step.worktree, step.wtDirs)) : step.key;
+    await writeStamp(step.worktree, { mode: "install", key });
     return { kind: "installed" };
   }).pipe(
     Effect.catchCause(() =>
@@ -575,7 +619,311 @@ const prepareModules = async (
     // Main's own untracked config (an ignored `.npmrc` with a token) is absent from the worktree: fine.
     if (b !== null && !sameBytes(a, b)) return { kind: "failed", reason: cardDepsInstallReason(`${rel} differs from main's`) };
   }
+  // AFT-600 review: and never on a local spec leading out of the worktree (pnpm would copy what
+  // the sandbox denies the agent, `file:~/.ssh`, into the worktree's node_modules).
+  const outside = await localSpecOutside(worktree, wtDirs);
+  if (outside !== null) return { kind: "failed", reason: cardDepsInstallReason(outside) };
   return { kind: "install", worktree, wtDirs, key };
+};
+
+// ------------------------------------------------------------------------------- local specs
+
+/** The package.json fields whose values pnpm resolves (strings, or nested objects of strings). */
+const SPEC_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides", "resolutions"] as const;
+
+/** A dependency spec's local path (relative to its package folder or absolute), "" for a refused form, null for no path. */
+export const localSpecPath = (spec: string): string | null => {
+  const s = spec.trim();
+  if (/^git\+file:/i.test(s)) return ""; // A local git repo: anywhere on disk, never checked.
+  const proto = /^(file|link|portal):(.*)$/i.exec(s);
+  if (proto !== null) {
+    const rest = proto[2] ?? "";
+    if (rest.trimStart().startsWith("~")) return ""; // `file:~/.ssh`: pnpm expands the home folder.
+    return rest.startsWith("//") ? rest.replace(/^\/\/(localhost)?/, "") : rest;
+  }
+  if (s.startsWith("~")) return ""; // A home path: never resolved here.
+  if (s.startsWith("/") || s.startsWith("./") || s.startsWith("../") || s === "." || s === "..") return s;
+  if (!s.includes("://") && /\.(tgz|tar\.gz|tar)$/i.test(s)) return s; // A tarball file.
+  return null;
+};
+
+/** `path`'s real location: its realpath, or (missing) its nearest existing ancestor's plus the rest. */
+const realOrNearest = async (path: string): Promise<string> => {
+  const real = await realpath(path).catch(() => null);
+  if (real !== null) return real;
+  const parent = dirname(path);
+  if (parent === path) return path;
+  return join(await realOrNearest(parent), relative(parent, path));
+};
+
+/** Why `spec` (from a file in `from`, inside the real `worktree`) leads outside it, or null. */
+const specOutside = async (worktree: string, from: string, spec: string, where: string): Promise<string | null> => {
+  const path = localSpecPath(spec);
+  if (path === null) return null;
+  const refused = `${where} names ${JSON.stringify(spec)}, a local path the harness does not install`;
+  if (path === "") return refused;
+  const target = await realOrNearest(resolve(from, path));
+  return within(worktree, target) ? null : `${where} names ${JSON.stringify(spec)}, which leads outside the card's worktree`;
+};
+
+const specStrings = (value: unknown, out: string[] = []): string[] => {
+  if (typeof value === "string") out.push(value);
+  else if (typeof value === "object" && value !== null) for (const v of Object.values(value)) specStrings(v, out);
+  return out;
+};
+
+/**
+ * AFT-600 review: the first local dependency spec of the worktree (every package.json's dependency
+ * fields, pnpm's overrides and patches, and the lockfile's importers and packages) that leads out
+ * of `worktree` (a real path), as the reason; null when none does. The harness's unsandboxed pnpm
+ * would otherwise copy or link whatever it names (a file the sandbox denies) into node_modules.
+ */
+export const localSpecOutside = async (worktree: string, dirs: ReadonlyArray<string>): Promise<string | null> => {
+  for (const dir of dirs) {
+    const rel = join(dir, "package.json");
+    const text = await readFile(join(worktree, rel), "utf8").catch(() => null);
+    if (text === null) continue;
+    let json: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+      json = parsed as Record<string, unknown>;
+    } catch {
+      continue; // pnpm refuses an unreadable package.json itself.
+    }
+    const pnpm = typeof json["pnpm"] === "object" && json["pnpm"] !== null ? (json["pnpm"] as Record<string, unknown>) : {};
+    const specs = [
+      ...SPEC_FIELDS.flatMap((f) => specStrings(json[f])),
+      ...specStrings(pnpm["overrides"]),
+    ];
+    for (const spec of specs) {
+      const why = await specOutside(worktree, join(worktree, dir), spec, rel);
+      if (why !== null) return why;
+    }
+    // Patch files are paths themselves.
+    for (const patch of specStrings(pnpm["patchedDependencies"])) {
+      const target = await realOrNearest(resolve(worktree, dir, patch));
+      if (!within(worktree, target)) return `${rel} patches with ${JSON.stringify(patch)}, which leads outside the card's worktree`;
+    }
+  }
+  return lockfileSpecOutside(worktree, dirs);
+};
+
+/** A remote location (pnpm fetches it over the network): a URL scheme other than file:, or scp-style `git@host:`. */
+const REMOTE = /^(?:(?:https?|git\+https?|git\+ssh|ssh|git):\/\/|[\w.-]+@[\w.-]+:|(?:github|gitlab|bitbucket):)/i;
+
+/**
+ * Why a lockfile resolution value leads out of the worktree, or null: a `directory`, or a
+ * `tarball` that is no remote URL, whose real location (from the lockfile's folder) is outside it;
+ * a git `repo` that is no remote URL (a local repository: anywhere on disk).
+ */
+const resolutionOutside = async (worktree: string, base: string, rel: string, key: string, value: string): Promise<string | null> => {
+  const named = `${rel} resolves to ${key} ${JSON.stringify(value)}`;
+  if (key === "repo") return REMOTE.test(value) ? null : `${named}, a local repository the harness does not install`;
+  if ((key === "tarball" || key === "url") && REMOTE.test(value)) return null;
+  const path = value.replace(/^file:(\/\/(localhost)?)?/i, "");
+  if (path.startsWith("~")) return `${named}, a home path the harness does not install`;
+  const target = await realOrNearest(resolve(base, path));
+  return within(worktree, target) ? null : `${named}, which leads outside the card's worktree`;
+};
+
+/**
+ * The lockfile's local specs: under `importers:` relative to their importer's folder, elsewhere
+ * (`packages:`, `snapshots:`) relative to the lockfile's.
+ */
+export const lockfileSpecOutside = async (worktree: string, dirs: ReadonlyArray<string> = [""]): Promise<string | null> => {
+  // Each package folder's own lockfile too (a config without a shared workspace lockfile).
+  for (const dir of dirs) {
+    const rel = join(dir, "pnpm-lock.yaml");
+    const text = await readFile(join(worktree, rel), "utf8").catch(() => null);
+    if (text === null) continue;
+    const why = await oneLockfileOutside(worktree, join(worktree, dir), rel, text);
+    if (why !== null) return why;
+  }
+  return null;
+};
+
+/** The harness reads only the plain YAML pnpm writes; anything else is refused, never guessed at. */
+export const LOCKFILE_FORM_REASON = "is not in the plain form pnpm writes";
+const lockfileFormReason = (rel: string, line: number, what: string): string =>
+  `${rel} ${LOCKFILE_FORM_REASON} (line ${line}: ${what}); regenerate it with pnpm install`;
+
+/** A plain scalar pnpm writes: no YAML indicator first, no `: ` or ` #` inside, no quote or escape. */
+const PLAIN = /^[^\s&*!|>%@?{}[\],#'"`-]\S*(?: +\S+)*$|^-\S+$/;
+/** A single-quoted scalar with no `''` escape inside. */
+const SINGLE = /^'(?:[^']|'')*'$/;
+/** A block key: plain (colons allowed when no space follows, `secret@file:inside`) or single-quoted. */
+const KEY = /^(?:'[^']*'|[^\s&*!|>%@?{}[\],#'"`-][^\s'"]*?|-[^\s'"]+?)$/;
+
+const unquote = (s: string): string => (s.startsWith("'") ? s.slice(1, -1).replace(/''/g, "'") : s);
+
+/** A scalar's value, or null when it is not one pnpm writes. */
+const scalarOf = (raw: string): string | null => {
+  const s = raw.trim();
+  if (s === "") return null;
+  if (SINGLE.test(s)) return unquote(s);
+  if (!PLAIN.test(s) || s.includes(": ") || s.includes(" #") || s.endsWith(":")) return null;
+  return s;
+};
+
+/**
+ * A block value (after `key: `): a scalar, or a one-level flow mapping or sequence of scalars on
+ * this line, as `[key, value]` pairs (a sequence's items have the key ""); null when not that form.
+ */
+const valuePairs = (raw: string): Array<readonly [string, string]> | null => {
+  const v = raw.trim();
+  if (v.startsWith("{") || v.startsWith("[")) {
+    const map = v.startsWith("{");
+    if (!v.endsWith(map ? "}" : "]")) return null;
+    const inner = v.slice(1, -1).trim();
+    if (/[{}[\]]/.test(inner)) return null; // One level only.
+    if (inner === "") return [];
+    const out: Array<readonly [string, string]> = [];
+    // No quote holds a comma (a single-quoted scalar has no `'` inside, checked below).
+    for (const part of inner.split(",")) {
+      if (!map) {
+        const item = scalarOf(part);
+        if (item === null) return null;
+        out.push(["", item]);
+        continue;
+      }
+      const at = part.indexOf(": ");
+      if (at < 0) return null;
+      const k = part.slice(0, at).trim();
+      const item = scalarOf(part.slice(at + 2));
+      if (!KEY.test(k) || item === null) return null;
+      out.push([unquote(k), item]);
+    }
+    return out;
+  }
+  const item = scalarOf(v);
+  return item === null ? null : [["", item]];
+};
+
+/**
+ * AFT-600 reviews 2 and 3: one lockfile's local specs and resolutions. pnpm reads YAML, and YAML
+ * spells one value many ways (`"\x2e\x2e/secret"`, a quoted key, a folded or block scalar, an
+ * alias, a value with a space), so a scan of its lines could be fooled; this reads the lockfile
+ * only in the plain form pnpm itself writes (one key or `- item` per line, single-quoted or plain
+ * scalars, one-level flow maps and lists; no double quotes, escapes, tags, anchors, aliases, block
+ * or multi-line scalars, directives) and refuses anything else. Within that form every value is
+ * literal, and each one is checked: a `directory`, a non-URL `tarball` or a non-remote `repo`
+ * resolution (from the lockfile's folder), and every `file:`/`link:`/`portal:` value (under
+ * `importers:` from its importer's folder).
+ */
+const oneLockfileOutside = async (worktree: string, base: string, rel: string, text: string): Promise<string | null> => {
+  let section = "";
+  let importer = "";
+  // AFT-600 review 5: the reader's lines must be the parser's. js-yaml breaks lines at `\r` as at
+  // `\n`, so a lone CR (in a comment, or a skipped deprecation block) hid a real line from this
+  // reader. Before any line is read or skipped: CR only right before LF, no other control
+  // character (a tab is refused per line below), and none of the Unicode line or paragraph breaks.
+  const stray = /\r(?!\n)|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0085\u2028\u2029]/.exec(text);
+  if (stray !== null) {
+    const line = text.slice(0, stray.index).split("\n").length;
+    const what = stray[0] === "\r" ? "a carriage return not followed by a line feed" : "a control or line-separator character";
+    return lockfileFormReason(rel, line, what);
+  }
+  const lines = text.split("\n");
+  /**
+   * AFT-600 review 4: YAML folds a more-indented line into the plain scalar above it, `- ` lines
+   * included (`directory: inside` / `  - /../../secret` is "inside - /../../secret"). After a line
+   * that completes a value, no line may be indented past that value's key (or list dash) column:
+   * this, kept across blank and comment lines, is what makes every value one line.
+   */
+  let limit: number | null = null;
+  /** The keys still open for nested content (`key:` with nothing after), by key column. */
+  const open: Array<{ readonly col: number; readonly key: string }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = (lines[i] ?? "").replace(/\r$/, "").replace(/ +$/, "");
+    const n = i + 1;
+    if (line === "---") {
+      limit = null;
+      open.length = 0;
+      continue;
+    }
+    if (line === "" || /^ *#/.test(line)) continue;
+    if (line.includes("\t")) return lockfileFormReason(rel, n, "a tab");
+    // Inside a single-quoted scalar every character is literal (`''` aside): a deprecation
+    // message may quote a name. Outside one, a double quote starts an escaping scalar.
+    const unquoted = line.replace(/'(?:[^']|'')*'/g, "''");
+    if (unquoted.includes('"') || unquoted.includes("\\")) return lockfileFormReason(rel, n, "a double quote or a backslash");
+    const m = /^( *)(- +)?(.*)$/.exec(line);
+    const indent = m?.[1]?.length ?? 0;
+    const body = m?.[3] ?? "";
+    if (limit !== null && indent > limit) return lockfileFormReason(rel, n, "a value continued over lines");
+    const isItem = m?.[2] !== undefined;
+    // The open keys this line is not nested in: a key ends at a line at or left of its column; a
+    // list may sit at its key's own column (`cpu:` / `- x64`), so an item ends only one further left.
+    while (open.length > 0 && (isItem ? (open.at(-1)?.col ?? 0) > indent : (open.at(-1)?.col ?? 0) >= indent)) open.pop();
+    const parentKey = open.at(-1)?.key ?? "";
+    const keyCol = indent + (m?.[2]?.length ?? 0);
+    // `key:` or `key: value` (the key never holds `: `), or a sequence item's bare value.
+    const at = body.search(/:(?: |$)/);
+    let pairs: Array<readonly [string, string]>;
+    let key = "";
+    if (at >= 0 && !body.startsWith("{") && !body.startsWith("[")) {
+      key = body.slice(0, at);
+      if (!KEY.test(key)) return lockfileFormReason(rel, n, "a key pnpm does not write");
+      key = unquote(key);
+      const rest = body.slice(at + 1).trim();
+      if (key === "deprecated" && /^[|>][+-]?$/.test(rest)) {
+        // pnpm writes a multi-line deprecation message as a block scalar: free text, never a
+        // path pnpm reads. Its lines (more indented, or blank) are skipped; nowhere else.
+        const own = indent + (m?.[2]?.length ?? 0);
+        while (i + 1 < lines.length) {
+          const next = (lines[i + 1] ?? "").replace(/\r$/, "");
+          if (next.trim() !== "" && (/^ */.exec(next)?.[0].length ?? 0) <= own) break;
+          i += 1;
+        }
+        limit = null;
+        continue;
+      }
+      if (rest === "") {
+        pairs = [];
+        open.push({ col: keyCol, key });
+        limit = null;
+      } else {
+        const vp = valuePairs(rest);
+        if (vp === null) return lockfileFormReason(rel, n, "a value pnpm does not write");
+        pairs = vp.map(([k, v]) => [k === "" ? key : k, v] as const);
+        limit = keyCol;
+      }
+    } else if (isItem) {
+      const vp = valuePairs(body);
+      if (vp === null) return lockfileFormReason(rel, n, "a list item pnpm does not write");
+      // An item of `directory:` (a list) is checked as the key it sits under.
+      pairs = vp.map(([k, v]) => [k === "" ? parentKey : k, v] as const);
+      limit = indent;
+    } else {
+      // A plain scalar continued from the line above (YAML folds it in): never pnpm's.
+      return lockfileFormReason(rel, n, "a value continued over lines");
+    }
+    if (indent === 0 && m?.[2] === undefined) {
+      section = key;
+      importer = "";
+    } else if (section === "importers" && indent === 2 && m?.[2] === undefined && pairs.length === 0) {
+      importer = key === "." ? "" : key;
+    }
+    const from = section === "importers" ? join(base, importer) : base;
+    for (const [k, v] of pairs) {
+      if (/^git\+file:/i.test(v)) return `${rel} names a git+file: repository, a local path the harness does not install`;
+      if (k === "directory" || k === "tarball" || k === "url" || k === "repo") {
+        const why = await resolutionOutside(worktree, base, rel, k, v);
+        if (why !== null) return why;
+      }
+      for (const tok of v.matchAll(/(?<![\w-])(?:file|link|portal):(\S+)/gi)) {
+        const why = await specOutside(worktree, from, `file:${tok[1] ?? ""}`, rel);
+        if (why !== null) return why;
+      }
+    }
+    // A key holding a spec (`secret@file:../x:` under packages) is checked as written.
+    for (const tok of key.matchAll(/(?<![\w-])(?:file|link|portal):(\S+)/gi)) {
+      const why = await specOutside(worktree, from, `file:${tok[1] ?? ""}`, rel);
+      if (why !== null) return why;
+    }
+  }
+  return null;
 };
 
 // ------------------------------------------------------------------------------------- 1. main
@@ -706,6 +1054,38 @@ export const missingDependencyFailure = (p: {
     }
     return null;
   }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+
+// ------------------------------------------------------------------------------------- tool
+
+/** AFT-600: `board_install_dependencies` refusals. */
+export const DEPS_NOT_A_CARD_RUN = "Only a card's own run (implement, fix or test) installs its dependencies: this turn is none.";
+export const DEPS_REVIEW_RUN = "A review installs nothing: it reviews the change as it is.";
+export const DEPS_NO_WORKTREE = "This card has no worktree yet.";
+export const DEPS_BUSY = "An install for this card is already running: wait for it to answer.";
+
+/** What `board_install_dependencies` answers for a sync the engine ran for the card. */
+export const depsToolAnswer = (sync: ModulesSync): { readonly result: ModulesSync["kind"]; readonly note: string } => {
+  switch (sync.kind) {
+    case "none":
+      return {
+        result: "none",
+        note: "The project's checkout has no pnpm lockfile or no installed node_modules: the harness installs nothing for it. Install as the project's own docs say.",
+      };
+    case "current":
+    case "mirrored":
+      return {
+        result: sync.kind,
+        note: "No dependency change against the card's base, or its install is already current: node_modules matches its package.json files. Edit a package.json (dependencies, devDependencies, …) first, then call this again.",
+      };
+    case "installed":
+      return {
+        result: "installed",
+        note: "The card's dependencies are installed in its worktree (outside the sandbox, no lifecycle scripts) and pnpm-lock.yaml follows its package.json files: run the tests now, and commit package.json and pnpm-lock.yaml with your change. After the card merges, the project's checkout is installed again for the next cards.",
+      };
+    case "failed":
+      return { result: "failed", note: sync.reason };
+  }
+};
 
 // ------------------------------------------------------------------------------------- engine
 

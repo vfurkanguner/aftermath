@@ -201,6 +201,8 @@ export const BOARD_TOOL_NAMES = [
   "board_comment",
   // AFT-565: a card's implement or fix run stops for the owner's decision.
   "board_ask_owner",
+  // AFT-600: a card's run installs the dependencies it added, in its own worktree.
+  "board_install_dependencies",
 ] as const;
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 /**
@@ -263,6 +265,14 @@ export const ASK_OWNER_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${ASK_OWNER_TOOL
 /** Comments on cards (2026-12-13): a card's agent or its reviewer comments on the card. */
 export const COMMENT_TOOL_NAME = "board_comment";
 export const COMMENT_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${COMMENT_TOOL_NAME}`;
+/**
+ * AFT-600: a card's implement, fix or test run installs the dependencies its package.json now
+ * names in its own worktree, outside the sandbox (the harness's install: no scripts, no pnpmfile,
+ * the lockfile updated to match). A worktree's `node_modules` is a mirror of the project
+ * checkout's, which `pnpm add` cannot write through.
+ */
+export const DEPS_TOOL_NAME = "board_install_dependencies";
+export const DEPS_TOOL = `mcp__${AGENT_BOARD_SERVER_NAME}__${DEPS_TOOL_NAME}`;
 /*
  * Card fields (owner decisions 2026-12-11): how urgent a card is (`priority`) and what kind of work
  * it is (`type`). The dispatcher starts ready To do cards by priority, then rank; a card waiting
@@ -465,6 +475,8 @@ export const OWNER_ONLY_TEST_SETTINGS = [
   "requireE2e",
   /** AFT-563: the owner's once-per-project question; a non-owner never answers it for them. */
   "e2eScriptAsked",
+  /** AFT-599: lets strict cards skip Test, so only the owner turns it on. */
+  "unitTestsStandIn",
   "worktreeSetup",
   "worktreeFiles",
   "services",
@@ -558,6 +570,38 @@ export const SET_UP_E2E_COPY = "Set up e2e for this project";
 export const BOARD_REQUIRE_E2E_KEY_PREFIX = "board.requireE2e";
 /** AFT-563: `"1"` once the owner answered the project's "Use `…` as this project's e2e?" question. */
 export const BOARD_E2E_SCRIPT_ASKED_KEY_PREFIX = "board.e2eScriptAsked";
+/**
+ * AFT-599: `"1"`: while this project has no e2e at all, its unit tests (the merge checks) stand in
+ * for e2e: strict cards skip Test too (`UNIT_TESTS_STAND_IN_LINE`). For an API-only project.
+ */
+export const BOARD_UNIT_TESTS_STAND_IN_KEY_PREFIX = "board.unitTestsStandIn";
+export const UNIT_TESTS_STAND_IN_COPY = "Unit tests stand in for e2e";
+export const UNIT_TESTS_STAND_IN_HINT_COPY =
+  "For a project with no UI to drive (an API): while it has no e2e, every card skips Test, strict ones too, and its merge checks are the tests.";
+/** AFT-599: a card's activity when its approve skipped Test because unit tests stand in for e2e. */
+export const UNIT_TESTS_STAND_IN_LINE = "No e2e set up: unit tests stand in, Test skipped";
+/** AFT-599: the strict-card-without-e2e actions in a Test card's drawer. */
+export const CREATE_SET_UP_E2E_CARD_COPY = "Create a Set up e2e card";
+export const LET_UNIT_TESTS_STAND_IN_COPY = "Let unit tests stand in";
+export const SET_UP_E2E_CARD_TITLE = "Set up e2e for this project";
+/** AFT-599: the env every suite and check run gets: an id of its own, safe in a database or key name. */
+export const AFTERMATH_RUN_ID_ENV = "AFTERMATH_RUN_ID";
+/**
+ * AFT-599: what e2e set-up guidance tells a project about concurrent runs: the board runs several
+ * suites and checks of one project at once (a card's pre-review run, its Test, the merge check).
+ */
+export const PER_RUN_RESOURCES_GUIDANCE = `Aftermath runs several test runs of this project at once (a card's pre-review run, Test, the merge check). Each gets its own \`${AFTERMATH_RUN_ID_ENV}\` env var (lowercase letters and digits): use it to give each run its own test database, schema, port or key prefix (for example \`app_test_\${${AFTERMATH_RUN_ID_ENV}}\`), created at the run's start and dropped at its end, so concurrent runs never share state.`;
+/**
+ * AFT-599: the brief of the card "Create a Set up e2e card" makes, for the card `blockedKey` whose
+ * Test stopped because the project has no e2e.
+ */
+export const setUpE2eCardBrief = (blockedKey: string): string =>
+  [
+    `Goal: this project gets an e2e setup Aftermath's Test stage runs, so ${blockedKey} (a strict card) and every later card can pass Test.`,
+    `Why: ${blockedKey} stopped in Test with "${SET_UP_E2E_COPY}": the project has no e2e.config.{ts,mts,js,mjs}, no package.json e2e script and no E2E command in the board's Tests settings.`,
+    `Done: the repo has an e2e setup (e2e's own, from \`${SET_UP_E2E_COMMAND}\`, or an \`e2e\` script in package.json) that runs at least one passing end-to-end test against the project's app or API; then ${blockedKey}'s tests are run again.`,
+    PER_RUN_RESOURCES_GUIDANCE,
+  ].join("\n\n");
 export const REQUIRE_E2E_COPY = "Require e2e";
 export const REQUIRE_E2E_HINT_COPY =
   "Off: while this project has no e2e, normal-risk cards skip Test and go to Merge (strict cards still stop and ask). On: they stop in Test until e2e is set up.";
@@ -999,6 +1043,13 @@ export const TestSettings = Schema.Struct({
   scripts: Schema.optionalKey(Schema.Array(E2eScript)),
   /** AFT-563: the once-per-project question about a discovered script was answered (used or dismissed). */
   scriptAsked: Schema.optionalKey(Schema.Boolean),
+  /**
+   * AFT-599 (read only): the package.json e2e script Test runs while no E2E command and no config
+   * file are set (`defaultCommand` is then its command); absent: none.
+   */
+  suiteScript: Schema.optionalKey(E2eScript),
+  /** AFT-599 `BOARD_UNIT_TESTS_STAND_IN_KEY_PREFIX`: with no e2e, unit tests stand in (strict cards skip Test too). */
+  unitTestsStandIn: Schema.optionalKey(Schema.Boolean),
 });
 export type TestSettings = typeof TestSettings.Type;
 
@@ -2784,6 +2835,11 @@ export class WorktreeError extends Schema.TaggedError<WorktreeError>()("Worktree
     /** The card's worktree is being removed right now. */
     "removing",
   ]),
+  /**
+   * AFT-601: for `unsafe-repo`, which check of the project's `.git` failed (the file, the setting
+   * or the path) and the command that fixes it, for the owner. Absent for every other reason.
+   */
+  detail: Schema.optionalKey(Schema.String),
 }) {}
 
 /**
@@ -3784,6 +3840,8 @@ export const BoardRpcs = RpcGroup.make(
       requireE2e: Schema.optionalKey(Schema.Boolean),
       /** AFT-563: the once-per-project "Use `pnpm e2e` as this project's e2e?" was answered. */
       e2eScriptAsked: Schema.optionalKey(Schema.Boolean),
+      /** AFT-599: `BOARD_UNIT_TESTS_STAND_IN_KEY_PREFIX` (with no e2e, unit tests stand in; strict cards skip Test too). */
+      unitTestsStandIn: Schema.optionalKey(Schema.Boolean),
       worktreeSetup: Schema.optionalKey(Schema.String),
       /** AFT-596: `BOARD_WORKTREE_FILES_KEY_PREFIX`. */
       worktreeFiles: Schema.optionalKey(Schema.String),

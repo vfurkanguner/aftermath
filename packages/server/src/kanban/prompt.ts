@@ -6,6 +6,7 @@ import {
   type ReviewFinding,
   type ReviewReport,
   SET_UP_E2E_COMMAND,
+  PER_RUN_RESOURCES_GUIDANCE,
   TESTS_FAILED_COPY,
   type TestInstruction,
   type TestReport,
@@ -50,6 +51,8 @@ const SETUP_INSTRUCTIONS = [
   "This card is in Test (e2e), but the project has no e2e setup, so its tests cannot run. Set e2e up for this project:",
   `run e2e's own setup in the project folder with the project's package manager (for example \`pnpm dlx ${SET_UP_E2E_COMMAND}\`, \`npx ${SET_UP_E2E_COMMAND}\` or \`bunx ${SET_UP_E2E_COMMAND}\`), then install the dependencies it added with the project's package manager.`,
   "Make the generated e2e.config.ts start or reach this project's app. Do not write tests for the card yet and do not run the suite: the owner runs the tests next.",
+  // AFT-599: concurrent runs of one project must not share a test database.
+  PER_RUN_RESOURCES_GUIDANCE,
 ].join("\n");
 const FAILURE_INTRO = "The e2e suite failed on this card.";
 const FAILURE_OUTRO = "Fix the code (or a test that is wrong) so the suite passes.";

@@ -10,7 +10,7 @@
 // - evidence holds booleans, counts, modes, hashes and scratch-relative paths only.
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { PERF_TAG } from "./helpers/report";
@@ -1138,6 +1138,19 @@ function expectSandboxedBlock(o: EchoedOptions, sources: readonly string[] = SET
 }
 
 const containsEither = (list: readonly string[], ...spellings: string[]): boolean => spellings.some((s) => list.includes(s));
+
+/**
+ * AFT-597: a sandboxed turn's network option: open egress as before (`SANDBOX_NETWORK`), no unix
+ * socket but under `cwd` (as the policy spells it) and the CLI's sandbox temp dir (the `TMPDIR` of
+ * its sandboxed Bash), never all of them (docker.sock stays out).
+ */
+function expectSocketDirs(network: unknown, cwd: string): void {
+  const n = network as { allowedDomains?: unknown; allowLocalBinding?: unknown; allowAllUnixSockets?: unknown; allowUnixSockets?: unknown };
+  expect({ allowedDomains: n.allowedDomains, allowLocalBinding: n.allowLocalBinding }).toEqual(SANDBOX_NETWORK);
+  expect(n.allowAllUnixSockets).toBe(false);
+  expect(n.allowUnixSockets).toEqual([cwd, `/private/tmp/claude-${userInfo().uid}`]);
+  for (const wide of ["/private/tmp", real(tmpdir()), "/var/run"]) expect(n.allowUnixSockets).not.toContain(wide);
+}
 const spell = (p: string): string[] => (existsSync(p) ? [p, real(p)] : [p]);
 
 /** R9-1 / T3-I3: ~/.claude, ~/.claude.json, every account dir (removed ones too) and the data dir are denied. */
@@ -1168,7 +1181,7 @@ test("sandbox-options-auto-root", { tag: PERF_TAG }, async () => {
   for (const rel of CACHE_WRITE_DIRS) expect(containsEither(allow, join(h.home, rel), join(real(h.home), rel)), `cache ${rel}`).toBe(true);
   expect(deny).toContain(join(real(repo), ".aftermath"));
   expectR91Denies(deny, h, dataDir, [b.configDir!, removed.configDir!]);
-  expect(o.sandbox.network).toEqual(SANDBOX_NETWORK);
+  expectSocketDirs(o.sandbox.network, allow[0]!);
   for (const k of ["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", ...Object.keys(ROUTING_PROBE_ENV)]) expect(o.envKeys).not.toContain(k);
   expect(o.configDir).toBeNull();
   // R9-6: the same strip for a non-default account; only its own CLAUDE_CONFIG_DIR is set.
@@ -1214,12 +1227,14 @@ test("sandbox-options-worktree", async () => {
   const commonDir = real(join(repo, git(repo, "rev-parse", "--git-common-dir")));
   expect(allow[0]).toBe(real(d.worktree!.path));
   expect(allow[1]).toBe(commonDir);
+  // AFT-597: a card's own test tooling may open unix sockets in its worktree and the sandbox's TMPDIR.
+  expectSocketDirs(o.sandbox.network, allow[0]!);
   expect(deny).not.toContain(join(real(repo), ".aftermath"));
   expect(deny).not.toContain(real(repo));
   expectR91Denies(deny, h, dataDir, []);
   await boardPanel(page).first().isVisible();
   await shot(page, t, "card-echoed");
-  evidence(t, { allowWrite0IsWorktree: true, allowWrite1IsCommonDir: true, allowWrite: allow.map((p) => scratchRel(h, p)), denyWrite: deny.map((p) => scratchRel(h, p)), rootDenied: false });
+  evidence(t, { allowWrite0IsWorktree: true, allowWrite1IsCommonDir: true, network: o.sandbox.network, allowWrite: allow.map((p) => scratchRel(h, p)), denyWrite: deny.map((p) => scratchRel(h, p)), rootDenied: false });
 });
 
 test("sandbox-options-ask-mode", async () => {
@@ -1514,12 +1529,16 @@ test("sandbox-git-shape-refusals", async () => {
   const commondir = await refusedTurn(e.page, e.dataDir, thread.id);
   rmSync(join(gitDir, "commondir"));
   expect(commondir.reason).toBe("sandbox-unavailable");
-  expect(commondir.message).toBe(GIT_LINKED_CHECKOUT_TEXT);
+  expect(commondir.message.startsWith(`${GIT_LINKED_CHECKOUT_TEXT} `)).toBe(true);
+  expect(commondir.message).toContain("Fix: rm ");
   expect(commondir.echoed).toBe(false);
   await expect.poll(() => e.launched.output().includes("sandbox refused (git commondir-present)"), { timeout: UI_MS }).toBe(true);
   outcomes.commondir = "linked-checkout copy";
   await openThread(e.page, "Git shape chat");
   await expect(e.page.getByTestId("turn-error").last()).toContainText(GIT_LINKED_CHECKOUT_TEXT, { timeout: UI_MS });
+  // AFT-601: the owner sees which check failed and the command that fixes it.
+  await expect(e.page.getByTestId("turn-error").last()).toContainText(`${join(gitDir, "commondir")} exists`, { timeout: UI_MS });
+  await expect(e.page.getByTestId("turn-error").last()).toContainText("Fix: rm ", { timeout: UI_MS });
   await shot(e.page, t, "linked-checkout-copy");
 
   // Root: an include into a temp root (sandbox-writable) that sets a program.
@@ -1533,11 +1552,15 @@ test("sandbox-git-shape-refusals", async () => {
   const include = await refusedTurn(e.page, e.dataDir, thread.id);
   writeFileSync(configFile, configBefore);
   expect(include.reason).toBe("sandbox-unavailable");
-  expect(include.message).toBe(GIT_CONFIG_REDIRECT_TEXT);
+  expect(include.message.startsWith(`${GIT_CONFIG_REDIRECT_TEXT} `)).toBe(true);
+  expect(include.message).toContain(`include.path = ${included}`);
   expect(include.echoed).toBe(false);
   await expect.poll(() => e.launched.output().includes("sandbox refused (git config-redirect)"), { timeout: UI_MS }).toBe(true);
   outcomes.tempInclude = "config copy";
   await expect(e.page.getByTestId("turn-error").last()).toContainText(GIT_CONFIG_REDIRECT_TEXT, { timeout: UI_MS });
+  // AFT-601: the include setting, its file and the command that removes it are shown.
+  await expect(e.page.getByTestId("turn-error").last()).toContainText("include.path = ", { timeout: UI_MS });
+  await expect(e.page.getByTestId("turn-error").last()).toContainText(`Fix: git config --file '${configFile}' --fixed-value --unset 'include.path'`, { timeout: UI_MS });
   await shot(e.page, t, "config-copy");
   // Control: the include removed, the root thread runs again.
   expect((await echoTurn(e.page, e.dataDir, thread.id)).sandbox.enabled).toBe(true);
@@ -1561,7 +1584,8 @@ test("sandbox-git-shape-refusals", async () => {
   writeFileSync(pointer, `gitdir: ${evil}\n`);
   const planted = await refusedTurn(e.page, e.dataDir, cardThread);
   expect(planted.reason).toBe("sandbox-unavailable");
-  expect(planted.message).toBe(GIT_WORKTREE_LINK_TEXT);
+  expect(planted.message.startsWith(`${GIT_WORKTREE_LINK_TEXT} `)).toBe(true);
+  expect(planted.message).toContain("commondir is missing");
   expect(planted.echoed).toBe(false);
   await expect.poll(() => e.launched.output().includes("sandbox refused (git worktree-commondir)"), { timeout: UI_MS }).toBe(true);
   outcomes.worktreeNoCommondir = "worktree-link copy";
@@ -1613,13 +1637,17 @@ test("sandbox-git-include-writable-refused", async () => {
     const refused = await refusedTurn(e.page, e.dataDir, thread.id);
     writeFileSync(configFile, configBefore);
     expect(refused.reason, k).toBe("sandbox-unavailable");
-    expect(refused.message, k).toBe(GIT_CONFIG_REDIRECT_TEXT);
+    expect(refused.message.startsWith(`${GIT_CONFIG_REDIRECT_TEXT} `), k).toBe(true);
+    expect(refused.message, k).toContain(`include.path = ${includePath}`);
     expect(refused.echoed, k).toBe(false);
     outcomes[k] = "refused (config copy)";
   }
   await expect.poll(() => e.launched.output().split("sandbox refused (git config-redirect)").length - 1, { timeout: UI_MS }).toBeGreaterThanOrEqual(Object.keys(cases).length);
   await openThread(e.page, "Writable include chat");
   await expect(e.page.getByTestId("turn-error").last()).toContainText(GIT_CONFIG_REDIRECT_TEXT, { timeout: UI_MS });
+  // AFT-601: the include setting, its file and the command that removes it are shown.
+  await expect(e.page.getByTestId("turn-error").last()).toContainText("include.path = ", { timeout: UI_MS });
+  await expect(e.page.getByTestId("turn-error").last()).toContainText(`Fix: git config --file '${configFile}' --fixed-value --unset 'include.path'`, { timeout: UI_MS });
   await shot(e.page, t, "refused");
   // Control: the same data-only include inside the working tree is scanned and allowed.
   const inTree = join(real(e.repo), "data.gitconfig");

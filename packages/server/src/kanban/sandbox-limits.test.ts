@@ -32,3 +32,14 @@ test("both runs are told the data dir is unreadable by design and where the serv
     expect(text).toContain("board_slots");
   }
 });
+
+/*
+ * AFT-597: a card could not reach Docker (docker.sock) and reported it as a sandbox problem. Both
+ * runs are told it is by design and that Docker work runs in the Test stage.
+ */
+test("both runs are told docker.sock stays outside the sandbox and runs in the Test stage", () => {
+  for (const text of [review, DEFAULT_PRESETS.implement]) {
+    expect(text).toContain("docker.sock");
+    expect(text).toMatch(/containerised tests run in the Test stage/);
+  }
+});

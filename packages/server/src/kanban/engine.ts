@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, readdir, realpath, rm } from "node:fs/promises";
 import { availableParallelism } from "node:os";
-import { basename, join, sep } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import {
   type Actor,
   type AgentId,
@@ -85,6 +85,7 @@ import {
   MAX_RUNNING_MIN,
   SET_UP_E2E_COPY,
   NO_E2E_TEST_SKIPPED_LINE,
+  UNIT_TESTS_STAND_IN_LINE,
   START_UNDO_MS,
   TESTS_FAILED_COPY,
   TEST_TURN_STAYS_COPY,
@@ -175,6 +176,7 @@ import {
   type RerunSpec,
 } from "./main-baseline.js";
 import { DISPATCH_WAIT_MS } from "../git/sync.js";
+import { judgeAgainstMain, type MainRunResult, prepareMainTree, removeMainTree } from "./main-check.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
 import * as ThreadMoves from "../db/thread-moves.js";
@@ -253,13 +255,13 @@ import { projectProfileState } from "./project-profile-store.js";
 /** AFT-608: the card's newest activity lines read to count its hand-in refusals in a row. */
 const HAND_IN_ACTIVITY_SCAN = 200;
 import { presetKindFor, presetTurnOptions, readPresets } from "./presets.js";
+import type { PinContext } from "./package-manager-pin.js";
 import { loginPathReady } from "../login-path.js";
 import {
-  defaultSuiteCommand,
-  detectConfig,
   doctorCommand,
   e2eMcpServer,
   e2ePresence,
+  resolveSuite,
   projectKey,
   readTestSettings,
   safeProjectFolder,
@@ -508,8 +510,14 @@ import { goalContextSection } from "./goal-plan.js";
 import { slugify } from "./slug.js";
 import { type HarnessFailure, harnessFailureWrite } from "./harness-write.js";
 import {
+  DEPS_BUSY,
+  DEPS_NO_WORKTREE,
+  DEPS_NOT_A_CARD_RUN,
+  DEPS_REVIEW_RUN,
   markMissingDeps,
   missingDependencyFailure,
+  type ModulesSpec,
+  type ModulesSync,
   modulesHarnessFailure,
   suiteHarnessFailure,
   syncWorktreeModules,
@@ -649,6 +657,14 @@ export const START_FAILURE_COPY: Partial<Record<WorktreeError["reason"], string>
   removing: "The card's worktree is being removed. Start the card again once that finishes.",
 };
 const GENERIC_START_FAILURE = "The card's run could not start.";
+/**
+ * A start failure's copy: the fixed sentence, then (AFT-601) for `unsafe-repo` which check of the
+ * project's `.git` failed and the command that fixes it.
+ */
+export const startFailureCopy = (e: WorktreeError): string => {
+  const copy = START_FAILURE_COPY[e.reason] ?? GENERIC_START_FAILURE;
+  return e.detail === undefined ? copy : `${copy} ${e.detail}`;
+};
 const MODEL_UNAVAILABLE = "The card's agent or model is not available.";
 const ATTACHMENT_FAILURE = "An image of the card could not be sent.";
 /** A run that failed `account-login-required`: the card's red badge (spec §10.6). */
@@ -823,9 +839,11 @@ export interface LiveReview {
   lightDone: boolean;
   /**
    * AFT-563: set with `lightDone` when the card is normal-risk and its project has no e2e (and the
-   * owner did not require it): the approve skips Test with `NO_E2E_TEST_SKIPPED_LINE`.
+   * owner did not require it): the approve skips Test with `NO_E2E_TEST_SKIPPED_LINE`. AFT-599:
+   * also a strict (or normal) card when the owner let unit tests stand in for e2e
+   * (`UNIT_TESTS_STAND_IN_LINE`). The level the skip was decided at and its line; null: none.
    */
-  noE2e: boolean;
+  noE2e: { readonly level: "normal" | "strict"; readonly line: string } | null;
   /**
    * Harness 2026-12-14: the reviewer's approve found no change because the work is already on
    * main (`alreadyOnMainOutcome`, never `no`): the run's end closes the card (or tells the owner).
@@ -1507,6 +1525,25 @@ export interface KanbanEngineShape {
    * resolves with its release, or null when none came free within `maxMs`.
    */
   readonly holdRunnerSlot: (p: { readonly runId: string; readonly maxMs: number; readonly signal?: AbortSignal }) => Promise<(() => void) | null>;
+  /**
+   * AFT-600 (`board_install_dependencies`): the card run whose turn `threadId`/`turnId` is running
+   * (implement, fix or test; never a review) has its worktree's `node_modules` synced now, as
+   * before every run (`syncWorktreeModules`), its lockfile updated to its package.json: a card that
+   * added a dependency gets its own install mid-run; one that did not keeps main's mirror.
+   * `installDependenciesFor`: the same for a card run the caller knows (the engine tests' entry).
+   */
+  readonly installDependencies: (p: {
+    readonly threadId: string;
+    readonly turnId: string;
+  }) => Effect.Effect<{ readonly refused: string } | { readonly sync: ModulesSync }>;
+  readonly installDependenciesFor: (p: {
+    readonly runId: string;
+    readonly cardId: string;
+    readonly projectId: string;
+    readonly kind: CardRunKind;
+    /** TEST seam: the card's own install (`ModulesSpec.install`). */
+    readonly install?: ModulesSpec["install"];
+  }) => Effect.Effect<{ readonly refused: string } | { readonly sync: ModulesSync }>;
   readonly runMainSuite: (p: {
     readonly projectId: string;
     readonly id: string;
@@ -2451,6 +2488,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const mainSuites = new Map<string, MainSuiteHolder>();
     /** 2026-12-11: each card's pre-review e2e run (`runPrecheck`), by card: the card run that asked, and its suite's fiber once forked. */
     const prechecks = new Map<string, { readonly runId: string; fiber?: Fiber.Fiber<SuiteOutcome> }>();
+    /**
+     * AFT-600: the cards whose `board_install_dependencies` install is running, by card: settles
+     * when that install ends (not when its tool call does). One at a time per card, and a run's
+     * own sync waits for it, so two installs never write the same node_modules.
+     */
+    const depsInstalls = new Map<string, Promise<void>>();
     const mainWaiting: MainSuiteHolder[] = [];
     /** A slot holder's view from its own fields (`holderViewOf`): a card's Test run or a suite outside the Test stage. */
     const slotHolderView = (h: SuiteHolder): SlotHolderView =>
@@ -3699,19 +3742,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         // Review M5: the e2e project may sit in a folder of the worktree (a monorepo package).
         const folder = safeProjectFolder(settings.projectFolder);
         if (folder === null) return yield* Effect.fail(E2E_FOLDER_OUTSIDE_COPY);
-        const dir = folder === "" ? worktree : join(worktree, folder);
-        // Review N4: a folder the agent made a symlink must not move the suite out of the worktree.
-        if (!(yield* Effect.promise(() => staysInside(worktree, dir)))) return yield* Effect.fail(E2E_FOLDER_OUTSIDE_COPY);
-        const configFile = yield* detectConfig(dir);
+        // AFT-599: the E2E command, else the config's `e2e run`, else the package.json e2e script.
+        const suite = yield* resolveSuite(settings, worktree, folder);
         // The drawer says what is missing (`setUpE2eMissingCopy`); the error itself stays the
         // set-up copy, which is what offers "Set up e2e for this project".
-        if (configFile === null && settings.e2eCommand === "") return yield* Effect.fail(SET_UP_E2E_COPY);
+        if (suite === null) return yield* Effect.fail(SET_UP_E2E_COPY);
+        const { dir, configFile } = suite;
+        // Review N4: a folder the agent made a symlink must not move the suite out of the worktree.
+        if (!(yield* Effect.promise(() => staysInside(worktree, dir)))) return yield* Effect.fail(E2E_FOLDER_OUTSIDE_COPY);
         // The children get the owner's login PATH (pnpm, node), as every other child does.
         yield* Effect.promise(loginPathReady);
         return {
           worktree: dir,
           mcp: yield* e2eMcpServer(dir, configFile, worktree),
-          command: settings.e2eCommand !== "" ? settings.e2eCommand : yield* defaultSuiteCommand(dir),
+          command: suite.command,
           app:
             settings.appStartCommand !== "" && settings.appUrl !== ""
               ? { command: settings.appStartCommand, url: settings.appUrl }
@@ -3820,8 +3864,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const level = effectiveRisk(cardRiskOfRow(row));
         // AFT-563: a normal card of a project with no e2e skips Test too (its worktree is read: a
         // config file the card's own change adds counts).
-        const presence = level === "normal" ? yield* e2ePresence(row.projectId, review.worktreePath, review.baseSha).pipe(withDb) : null;
-        const skip = testSkipOf({ level, hasE2e: presence?.hasE2e ?? true, requireE2e: presence?.requireE2e ?? false });
+        // AFT-599: a strict card too, when the owner let unit tests stand in for e2e.
+        const presence = level !== "light" ? yield* e2ePresence(row.projectId, review.worktreePath, review.baseSha).pipe(withDb) : null;
+        const skip = testSkipOf({
+          level,
+          hasE2e: presence?.hasE2e ?? true,
+          requireE2e: presence?.requireE2e ?? false,
+          unitTestsStandIn: presence?.unitTestsStandIn ?? false,
+        });
         if (skip === null) return;
         const orNull = <A, E>(e: Effect.Effect<A, E>) =>
           e.pipe(
@@ -3840,7 +3890,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         review.approval = next;
         review.reviewed = after;
         review.lightDone = true;
-        review.noE2e = skip === "no-e2e";
+        review.noE2e =
+          level === "light" || skip === "light"
+            ? null
+            : { level, line: skip === "unit-tests" ? UNIT_TESTS_STAND_IN_LINE : NO_E2E_TEST_SKIPPED_LINE };
       }).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card ${cardId} light commit failed`),
@@ -4129,6 +4182,122 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(unknown()))),
       );
     };
+
+    /**
+     * AFT-592: main commits the board ran main's suite at (`judgeAgainstMain`), per project: once
+     * each, so cards on the same base read its results instead of running it again. Bounded.
+     */
+    const boardMainChecked = new Set<string>();
+    const claimBoardMainCheck = (projectId: string, sha: string): boolean => {
+      const key = `${projectId}\0${sha}`;
+      if (boardMainChecked.has(key)) return true;
+      if (boardMainChecked.size >= 500) {
+        const oldest = boardMainChecked.values().next();
+        if (oldest.done !== true) boardMainChecked.delete(oldest.value);
+      }
+      boardMainChecked.add(key);
+      return false;
+    };
+
+    /**
+     * AFT-592: the project's e2e command on main at `sha`, in a fresh detached worktree with its
+     * dependencies as a card worktree's (main's mirror, the project's worktree setup), in the
+     * card's own test slot (its suite has ended), unsandboxed (only an unsandboxed suite is checked
+     * this way). Its report goes with the tree. Anything that cannot be prepared: an error outcome.
+     */
+    const boardMainRun = (run: LiveRun, setup: TestSetup, sha: string, tests: ReadonlyArray<string>): Effect.Effect<SuiteOutcome> =>
+      Effect.gen(function* () {
+        const project = Option.getOrNull(yield* Projects.get(run.projectId).pipe(withDb));
+        if (project === null) return { kind: "error", message: "the project is gone" } as SuiteOutcome;
+        const git = yield* harnessGit(project.path).pipe(Effect.mapError(() => "git"));
+        const folder = relative(setup.root, setup.worktree);
+        return yield* Effect.acquireUseRelease(
+          prepareMainTree(git, run.id, sha),
+          (tree) =>
+            Effect.gen(function* () {
+              const modules = yield* syncWorktreeModules({
+                root: project.path,
+                worktree: tree,
+                baseSha: sha,
+                mainLock: (read) => Effect.runPromise(withGit(run.projectId, Effect.promise(read))),
+              });
+              const modulesFailure = modulesHarnessFailure(modules);
+              if (modulesFailure !== null) return { kind: "error", message: modulesFailure.detail } as SuiteOutcome;
+              const command = (yield* readTestSettings(run.projectId).pipe(
+                withDb,
+                Effect.map((s) => s.worktreeSetup),
+                Effect.catch(() => Effect.succeed("")),
+              )).trim();
+              if (command !== "") {
+                const failure = worktreeSetupHarnessFailure(yield* runWorktreeSetup({ worktree: tree, command, baseSha: sha }));
+                if (failure !== null) return { kind: "error", message: failure.detail } as SuiteOutcome;
+              }
+              const cwd = folder === "" ? tree : join(tree, folder);
+              // AFT-610: main's run gets the project's vars and secrets as the card's suite did
+              // (without them an env-dependent test fails on main and would excuse the card's own
+              // failure); its outcome is masked of them.
+              const runEnv = yield* projectRunEnv(run.projectId);
+              // AFT-605: a run the host slept through tells nothing about main.
+              const asleepFrom = clockMark();
+              const unmasked = yield* runSuite({
+                cwd,
+                command: setup.command,
+                outputRel: `${SUITE_OUTPUT_DIR}/main-${run.id}`,
+                reportDir: join(tree, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, `main-${run.id}`),
+                timeoutMs: setup.timeoutMs,
+                app: setup.app,
+                sandbox: null,
+                extraEnv: {
+                  [E2E_PARALLEL_RUNS_ENV]: "1",
+                  // A command that can narrow runs only the card's failed tests on main.
+                  [E2E_RERUN_ENV]: JSON.stringify({ tests, sinceSha: null } satisfies RerunSpec),
+                  ...(yield* quarantineEnv(run.projectId)),
+                },
+                projectEnv: runEnv.env,
+                workers: run.workers,
+                idleMs: watchdogLimits(run.projectId).suiteIdleMs,
+              });
+              const outcome = maskSecretsDeep(unmasked, runEnv.secretValues);
+              return withHostSleep(outcome, sleptMs(asleepFrom, clockMark()));
+            }),
+          (tree) => removeMainTree(git, tree),
+        );
+      }).pipe(
+        Effect.catch(() => Effect.succeed<SuiteOutcome>({ kind: "error", message: "main's worktree could not be made" })),
+        Effect.catchDefect(() => Effect.succeed<SuiteOutcome>({ kind: "error", message: "main's suite could not run" })),
+      );
+
+    /**
+     * Harness 2026-12-13 / AFT-592: a failed suite's failures against main's baseline; when it
+     * cannot tell (a project with its own e2e command: no adapter main check) and the suite ran
+     * unsandboxed, after the board ran main's suite at the card's merge base (`judgeAgainstMain`).
+     */
+    const judgeFailedSuite = (
+      run: LiveRun,
+      setup: TestSetup,
+      outcome: Extract<SuiteOutcome, { readonly kind: "failed" }>,
+      unsandboxed: boolean,
+    ) =>
+      judgeAgainstMain(
+        {
+          judge: () => suiteBaseline(run, outcome),
+          runOnMain: (sha, tests) =>
+            log(`card run ${run.id}: main check at ${sha.slice(0, 7)}`).pipe(Effect.andThen(boardMainRun(run, setup, sha, tests))),
+          record: (sha, results: ReadonlyArray<MainRunResult>) =>
+            MainTestResults.record(run.projectId, results, { sha, source: "main-check", at: new Date(now()).toISOString() }).pipe(
+              withDb,
+              Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)),
+            ),
+          claim: (sha) => claimBoardMainCheck(run.projectId, sha),
+          note: (line) =>
+            CardActivity.add(run.cardId, line).pipe(
+              withDb,
+              Effect.andThen(changed(run.projectId)),
+              Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)),
+            ),
+        },
+        { adapterChecked: outcome.mainCheck !== undefined, unsandboxed },
+      );
 
     const commitBeforeDone = (cardId: string, title: string, path: string, baseSha: string): Effect.Effect<string | null> =>
       Effect.gen(function* () {
@@ -4419,7 +4588,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // Harness 2026-12-13: a failed suite's failures against main's baseline: every one red on
             // main is a pass (listed, not counted); the verdicts decide catch-up or fix below.
             if (suiteOutcome.kind === "passed") yield* recordMainCheck(run.projectId, suiteOutcome.mainCheck);
-            const baseline = suiteOutcome.kind === "failed" ? yield* suiteBaseline(run, suiteOutcome) : null;
+            // AFT-592: a project whose own e2e command gives no main check gets one from the board.
+            const baseline = suiteOutcome.kind === "failed" ? yield* judgeFailedSuite(run, setup, suiteOutcome, policy === null) : null;
             const judged = baseline === null ? suiteOutcome : outcomeWithBaseline(suiteOutcome, baseline.verdicts);
             const checked = judged.kind === "passed" ? yield* suiteGate(run) : null;
             // 2026-12-10: a build that could not find a package main has (or the card declares)
@@ -5218,8 +5388,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           );
           if (removing) return;
         }
+        // AFT-598: the project and card a package-manager message names (it can reach another chat).
+        const pinWhere: PinContext = {
+          project: project.value.name,
+          card: card.value.key === "" ? `"${card.value.title}"` : `${card.value.key} "${card.value.title}"`,
+        };
         const ensured = yield* ensureWorktree(card.value, project.value.path, run).pipe(
-          Effect.mapError((e) => START_FAILURE_COPY[e.reason] ?? GENERIC_START_FAILURE),
+          Effect.mapError(startFailureCopy),
         );
         // Cancelled during git: no thread is made.
         if (!stillStarting(run)) return;
@@ -5265,11 +5440,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // Main's checkout is read under the git lock: main's post-merge install
           // (`afterMergeInstall`) takes it, so a mirror is never read from a half-installed
           // checkout. A card's own install runs after the lock is released (it reads nothing of main's).
+          // AFT-600 review: a `board_install_dependencies` install of an earlier turn still running
+          // (its turn stopped mid-install) ends first: never two pnpm runs in one node_modules.
+          const pendingDeps = depsInstalls.get(run.cardId);
+          if (pendingDeps !== undefined) {
+            yield* logRun(run.id, "modules:waiting-for-deps-tool");
+            yield* Effect.promise(() => pendingDeps);
+            if (!stillStarting(run)) return;
+          }
           const modules = yield* syncWorktreeModules({
             root: project.value.path,
             worktree: worktree.path,
             baseSha: worktree.baseSha,
             mainLock: (read) => Effect.runPromise(withGit(run.projectId, Effect.promise(read))),
+            where: pinWhere,
           });
           yield* logRun(run.id, `modules:${modules.kind}`);
           const modulesFailure = run.kind === "review" ? null : modulesHarnessFailure(modules);
@@ -5305,7 +5489,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (run.kind !== "review") {
             const command = env.setup.trim();
             if (command !== "") {
-              const setup = yield* runWorktreeSetup({ worktree: worktree.path, command, baseSha: worktree.baseSha });
+              const setup = yield* runWorktreeSetup({ worktree: worktree.path, command, baseSha: worktree.baseSha, where: pinWhere });
               yield* logRun(run.id, `worktree-setup:${setup.kind}`);
               const setupFailure = worktreeSetupHarnessFailure(setup);
               if (setupFailure !== null) {
@@ -5531,7 +5715,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 reviewed: null,
                 risk: reviewRisk,
                 lightDone: false,
-                noE2e: false,
+                noE2e: null,
                 alreadyOnMain: null,
               };
               reviewThreads.set(thread.id, run.id);
@@ -8081,15 +8265,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const settings = yield* readTestSettings(p.projectId).pipe(withDb);
         const folder = safeProjectFolder(settings.projectFolder);
         if (folder === null) return error(E2E_FOLDER_OUTSIDE_COPY);
-        const dir = folder === "" ? p.dir : join(p.dir, folder);
+        const suite = yield* resolveSuite(settings, p.dir, folder);
+        if (suite === null) return error(SET_UP_E2E_COPY);
+        const { dir } = suite;
         if (!(yield* Effect.promise(() => staysInside(p.dir, dir)))) return error(E2E_FOLDER_OUTSIDE_COPY);
-        const configFile = yield* detectConfig(dir);
-        if (configFile === null && settings.e2eCommand === "") return error(SET_UP_E2E_COPY);
         // No agent turn, so no turn's sandbox to run the suite under: only a suite the owner let
         // run outside the sandbox runs (main's code, already reviewed and merged).
         if (!settings.suiteUnsandboxed) return error(MAIN_SUITE_SANDBOXED_COPY);
         yield* Effect.promise(loginPathReady);
-        const command = settings.e2eCommand !== "" ? settings.e2eCommand : yield* defaultSuiteCommand(dir);
+        const command = suite.command;
         const app =
           settings.appStartCommand !== "" && settings.appUrl !== "" ? { command: settings.appStartCommand, url: settings.appUrl } : null;
         const baseMs = opts.suiteTimeoutMs ?? settings.timeoutMin * MS_PER_MINUTE;
@@ -8327,6 +8511,47 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         );
       });
 
+    const installDependenciesFor: KanbanEngineShape["installDependenciesFor"] = (p) =>
+      Effect.gen(function* () {
+        if (p.kind === "review") return { refused: DEPS_REVIEW_RUN };
+        // Every card run that works on the card's code (first, continue, resume, reply, fix, test
+        // and setup); a review only reads it.
+        if (depsInstalls.has(p.cardId)) return { refused: DEPS_BUSY };
+        const project = Option.getOrNull(yield* Projects.get(p.projectId).pipe(withDb));
+        const w = Option.getOrNull(yield* Worktrees.byCard(p.cardId).pipe(withDb));
+        if (project === null || w === null) return { refused: DEPS_NO_WORKTREE };
+        if (depsInstalls.has(p.cardId)) return { refused: DEPS_BUSY };
+        // The sync runs on its own, outside this tool call's fiber: a turn stopped mid-install
+        // leaves pnpm running, and the card stays held (the next run's sync waits) until it ends.
+        const running = Effect.runPromise(
+          syncWorktreeModules({
+            root: project.path,
+            worktree: w.path,
+            baseSha: w.baseSha,
+            mainLock: (read) => Effect.runPromise(withGit(p.projectId, Effect.promise(read))),
+            updateLockfile: true,
+            ...(p.install === undefined ? {} : { install: p.install }),
+          }),
+        );
+        // Released in the install's own reaction, registered before this call waits on it: the
+        // card is free again before the call answers.
+        const release = (): void => {
+          if (depsInstalls.get(p.cardId) === held) depsInstalls.delete(p.cardId);
+        };
+        const held: Promise<void> = running.then(release, release);
+        depsInstalls.set(p.cardId, held);
+        const sync = yield* Effect.promise(() => running);
+        yield* logRun(p.runId, `deps-tool:${sync.kind}`);
+        return { sync };
+      });
+
+    const installDependencies: KanbanEngineShape["installDependencies"] = (p) =>
+      Effect.suspend(() => {
+        const live = runOfTurn(p.threadId, p.turnId);
+        if (live === null) return Effect.succeed({ refused: DEPS_NOT_A_CARD_RUN });
+        return installDependenciesFor({ runId: live.id, cardId: live.cardId, projectId: live.projectId, kind: live.kind });
+      });
+
     /**
      * `runPrecheck` once its card run is known: the round's cap, one at a time per card, the
      * project's settings, the worktree and the diff gates, then the suite on the shared slots.
@@ -8369,16 +8594,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           // The Test stage's own folder, config and command: the suite selects the same tests.
           const folder = safeProjectFolder(settings.projectFolder);
           if (folder === null) return { refused: E2E_FOLDER_OUTSIDE_COPY };
-          const dir = folder === "" ? w.path : join(w.path, folder);
+          const suite = yield* resolveSuite(settings, w.path, folder);
+          if (suite === null) return { refused: SET_UP_E2E_COPY };
+          const { dir } = suite;
           if (!(yield* Effect.promise(() => staysInside(w.path, dir)))) return { refused: E2E_FOLDER_OUTSIDE_COPY };
-          const configFile = yield* detectConfig(dir);
-          if (configFile === null && settings.e2eCommand === "") return { refused: SET_UP_E2E_COPY };
           // The card's code runs outside the sandbox only when its change passes the diff gates.
           const gates = yield* cardGates(run.cardId, w);
           const gateRefusal = precheckGateRefusal("unread" in gates ? gates : gateOutcome(gates));
           if (gateRefusal !== null) return { refused: gateRefusal };
           yield* Effect.promise(loginPathReady);
-          const command = settings.e2eCommand !== "" ? settings.e2eCommand : yield* defaultSuiteCommand(dir);
+          const command = suite.command;
           const app =
             settings.appStartCommand !== "" && settings.appUrl !== "" ? { command: settings.appStartCommand, url: settings.appUrl } : null;
           const id = `${PRECHECK_ID_PREFIX}${randomUUID()}`;
@@ -9035,10 +9260,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }
           if (decision.kind === "approve") {
             if (run.review?.lightDone !== true || proofFromTest) return approveStep;
-            if (light && !run.review.noE2e) return lightDoneStep;
-            // AFT-563: a normal card of a project with no e2e (read at the turn's end), still normal now.
-            const normal = Option.isSome(current) && effectiveRisk(cardRiskOfRow(current.value)) === "normal";
-            return run.review.noE2e && normal ? noE2eStep : approveStep;
+            const noE2e = run.review.noE2e;
+            if (light && noE2e === null) return lightDoneStep;
+            // AFT-563: a normal card of a project with no e2e (read at the turn's end), still at that
+            // level now. AFT-599: or a strict one whose unit tests stand in for e2e.
+            const levelNow = Option.isSome(current) ? effectiveRisk(cardRiskOfRow(current.value)) : null;
+            return noE2e !== null && levelNow === noE2e.level ? ({ kind: "light-done", line: noE2e.line } satisfies PipelineStep) : approveStep;
           }
           const next = nextRound(current.value.autoRounds, autoRounds);
           if (next.kind === "fix") {
@@ -9103,7 +9330,6 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       });
     const approveStep: PipelineStep = { kind: "test" };
     const lightDoneStep: PipelineStep = { kind: "light-done" };
-    const noE2eStep: PipelineStep = { kind: "light-done", line: NO_E2E_TEST_SKIPPED_LINE };
 
     /**
      * A run's end steps; a review's end returns the pipeline step it decided (null for every
@@ -10097,6 +10323,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       holdRunnerSlot,
       runPrecheck,
       runPrecheckFor,
+      installDependencies,
+      installDependenciesFor,
       stopForOwner,
       resumeNow,
       resumeForOwner,
