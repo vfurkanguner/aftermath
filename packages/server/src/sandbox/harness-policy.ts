@@ -1,6 +1,23 @@
+import { join } from "node:path";
 import type { SandboxPolicy, SandboxPrefs } from "@aftermath/contracts";
 import { projectGitDenyPaths, projectGitDir, worktreePointerDenyPath } from "../git/project-git-dir.js";
+import { MERGE_DIR } from "../git/worktree.js";
 import { realpathCached, sandboxPolicyFor } from "./policy.js";
+
+/**
+ * AFT-615: whether a harness check's `cwd` may hold unix sockets: only a worktree the app made,
+ * known from the app's own records, never from a file in it. That is one of the project's held
+ * worktrees (the board's rows), or the merge queue's worktree under `<root>/.aftermath/merge/`
+ * (the queue's own, with no row; a root chat cannot write `.aftermath`). Never the owner's
+ * checkout (main's runs), where unsandboxed processes listen.
+ */
+export const harnessCwdSockets = (projectRoot: string, cwd: string, heldPaths: ReadonlyArray<string>): boolean => {
+  const real = realpathCached(cwd);
+  const within = (dir: string) => real === dir || real.startsWith(`${dir}/`);
+  if (heldPaths.some((held) => within(realpathCached(held)))) return true;
+  const mergeRoot = join(realpathCached(projectRoot), MERGE_DIR);
+  return real.startsWith(`${mergeRoot}/`);
+};
 
 /**
  * The sandbox policy of a command the harness runs on card code outside a turn (C3 merge checks):
@@ -24,12 +41,7 @@ export const harnessCheckPolicy = (input: {
   const cwd = realpathCached(input.cwd);
   const policy = sandboxPolicyFor({
     cwd,
-    // AFT-615: sockets in the cwd only when it is one of the project's worktrees (the board's
-    // rows), never the owner's checkout (main's runs) where unsandboxed processes listen.
-    cwdSockets: input.heldPaths.some((held) => {
-      const root = realpathCached(held);
-      return cwd === root || cwd.startsWith(`${root}/`);
-    }),
+    cwdSockets: harnessCwdSockets(input.projectRoot, cwd, input.heldPaths),
     worktreeGitCommonDir: null,
     excluded: [...projectGitDenyPaths(check.gitDir), worktreePointerDenyPath(input.cwd)],
     prefs: input.prefs,
