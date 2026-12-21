@@ -436,6 +436,9 @@ const TEST_COPY = {
   testRuns: "Test runs at once (this Mac)",
   fewerTestRuns: "Fewer test runs at once",
   moreTestRuns: "More test runs at once",
+  /** AFT-632: the machine's own default (one per 8 GB of memory), while the owner set none. */
+  testRunsDefault: (n: number) => `This Mac's default for its memory: ${n}`,
+  useTestRunsDefault: (n: number) => `Use default (${n})`,
   timeoutRange: `The timeout must be ${TEST_TIMEOUT_MIN_MIN} to ${TEST_TIMEOUT_MIN_MAX} minutes.`,
   quarantineRelease: "Leave quarantine after (passes on main)",
   quarantineRange: `Leave quarantine after must be ${QUARANTINE_RELEASE_AFTER_MIN} to ${QUARANTINE_RELEASE_AFTER_MAX} passes.`,
@@ -508,13 +511,20 @@ function TestsGroup({ projectId }: { projectId: string }) {
   const tests = useTestSettings(projectId);
   const { settings, busy } = tests;
   const saved = useSavedFlash();
-  /** "Test runs at once" (`board.maxTestRuns`, machine-wide): null while it loads. */
-  const [testRuns, setTestRuns] = useState<number | null>(null);
+  /**
+   * "Test runs at once" (`board.maxTestRuns`, machine-wide): null while it loads. `own`: the
+   * owner's stored value (null: the machine's default applies); `machine`: that default (AFT-632).
+   */
+  const [testRuns, setTestRunsState] = useState<{ readonly own: number | null; readonly machine: number } | null>(null);
+  const setTestRuns = (b: { readonly maxTestRuns?: number; readonly machineTestRuns?: number }) => {
+    const machine = b.machineTestRuns ?? MAX_TEST_RUNS_DEFAULT;
+    setTestRunsState({ own: b.maxTestRuns ?? null, machine });
+  };
 
   useEffect(() => {
     let live = true;
     void call((c) => c.GetBoardSettings({})).then((r) => {
-      if (live && r.ok) setTestRuns(r.value.maxTestRuns ?? MAX_TEST_RUNS_DEFAULT);
+      if (live && r.ok) setTestRuns(r.value);
     });
     return () => {
       live = false;
@@ -531,14 +541,15 @@ function TestsGroup({ projectId }: { projectId: string }) {
     tests.setError(refused);
     return refused;
   };
-  const changeTestRuns = async (next: number): Promise<void> => {
-    if (next < MAX_TEST_RUNS_MIN || next > MAX_TEST_RUNS_MAX) return;
-    const r = await call((c) => c.SetBoardSettings({ maxTestRuns: next }));
+  /** A number, or the machine's own default again (`resetMaxTestRuns`, AFT-632). */
+  const changeTestRuns = async (next: number | "default"): Promise<void> => {
+    if (next !== "default" && (next < MAX_TEST_RUNS_MIN || next > MAX_TEST_RUNS_MAX)) return;
+    const r = await call((c) => c.SetBoardSettings(next === "default" ? { resetMaxTestRuns: true } : { maxTestRuns: next }));
     if (!r.ok) {
       tests.setError(actionErrorCopy(r.error));
       return;
     }
-    setTestRuns(r.value.maxTestRuns ?? next);
+    setTestRuns(r.value);
     saved.flash();
   };
   const numeric = (key: "timeoutMin" | "flakyRepeat" | "quarantineReleaseAfter" | "mainBatchHours", min: number, max: number, range: string) => (text: string) => {
@@ -602,10 +613,18 @@ function TestsGroup({ projectId }: { projectId: string }) {
         commit={(projectFolder) => save({ projectFolder })}
       />
       <AppFields settings={settings} disabled={settings === null} save={save} />
-      <Row label={TEST_COPY.testRuns}>
+      <Row
+        label={TEST_COPY.testRuns}
+        hint={testRuns === null ? undefined : <span data-testid="test-settings-test-runs-default">{TEST_COPY.testRunsDefault(testRuns.machine)}</span>}
+      >
+        {testRuns === null || testRuns.own === null || testRuns.own === testRuns.machine ? null : (
+          <Button type="button" size="xs" variant="ghost" data-testid="test-settings-test-runs-reset" onClick={() => void changeTestRuns("default")}>
+            {TEST_COPY.useTestRunsDefault(testRuns.machine)}
+          </Button>
+        )}
         <Stepper
           testId="test-settings-test-runs"
-          value={testRuns}
+          value={testRuns === null ? null : (testRuns.own ?? testRuns.machine)}
           min={MAX_TEST_RUNS_MIN}
           max={MAX_TEST_RUNS_MAX}
           fewer={TEST_COPY.fewerTestRuns}

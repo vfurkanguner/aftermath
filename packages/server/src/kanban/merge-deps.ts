@@ -315,6 +315,25 @@ const staysInside = async (root: string, rel: string): Promise<boolean> => {
   return target !== null && (target === root || target.startsWith(`${root}/`));
 };
 
+/**
+ * Review of AFT-628: the symlink checks an unsandboxed install of card code needs, for a tree at
+ * its real path `tree` (`prepareDependencies` makes them on a merge; a runner on a card's
+ * lockfile): no package folder is, or sits under, a symlink (the install would write through it),
+ * and no tracked symlink leads outside the tree. The refusal, or null.
+ */
+export const treeSymlinkRefusal = async (
+  tree: string,
+  packageJsons: ReadonlyArray<string>,
+  symlinks: ReadonlyArray<string>,
+): Promise<typeof SYMLINKED_PACKAGE_REASON | typeof SYMLINK_OUT_REASON | null> => {
+  for (const dir of packageDirs(packageJsons)) {
+    const at = join(tree, dir);
+    if ((await realpath(at).catch(() => null)) !== at) return SYMLINKED_PACKAGE_REASON;
+  }
+  for (const rel of symlinks) if (!(await staysInside(tree, rel))) return SYMLINK_OUT_REASON;
+  return null;
+};
+
 const isRealDir = (path: string) =>
   lstat(path).then(
     (s) => s.isDirectory(),

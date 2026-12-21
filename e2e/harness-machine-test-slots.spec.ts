@@ -72,3 +72,45 @@ test("test-runs-follow-the-machine-default-until-the-owner-sets-them-and-reset-b
   expect(both.maxTestRuns).toBe(2);
   evidence(t, { fresh, raised, reset, both });
 });
+
+// AFT-633 (review of AFT-632): the reset is the owner's in the settings too, not only a raw RPC:
+// "Test runs at once" says the machine's default, and "Use default (N)" (shown only while the
+// owner's value differs from it) brings it back.
+//
+// How it could fail: no reset in the app (the owner's 5 stays forever); the button sends a number
+// (the constant) rather than the reset; it stays shown after the reset; the hint is missing.
+test("the-settings-show-the-machine-default-and-use-default-resets-the-owners-test-runs", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "the-settings-show-the-machine-default-and-use-default-resets-the-owners-test-runs";
+  const e = await setupP13E2e(tr);
+
+  const sheet = await openBoardSettings(e.page, "advanced", { more: "test-settings-more" });
+  const runs = sheet.getByTestId("test-settings-test-runs");
+  const reset = sheet.getByTestId("test-settings-test-runs-reset");
+  await expect(runs).toHaveText(String(MACHINE_DEFAULT), { timeout: UI_MS });
+  await expect(sheet.getByTestId("test-settings-test-runs-default")).toHaveText(`This Mac's default for its memory: ${MACHINE_DEFAULT}`, {
+    timeout: UI_MS,
+  });
+  // At the default: nothing to reset.
+  await expect(reset).toHaveCount(0);
+
+  // The owner raises it to 5: the reset offers the machine's default.
+  await sheet.getByTestId("test-settings-test-runs-inc").click();
+  await expect(runs).toHaveText(String(MACHINE_DEFAULT + 1), { timeout: UI_MS });
+  await sheet.getByTestId("test-settings-test-runs-inc").click();
+  await expect(runs).toHaveText("5", { timeout: UI_MS });
+  await expect(reset).toHaveText(`Use default (${MACHINE_DEFAULT})`, { timeout: UI_MS });
+  await screenshot(e.page, t, "owner-override-with-reset");
+  const raised = settingsOf(await rawRpc(e.page, "GetBoardSettings", {}));
+  expect(raised).toMatchObject({ maxTestRuns: 5, machineTestRuns: MACHINE_DEFAULT });
+
+  // "Use default (3)": the machine's default again, and the button goes.
+  await reset.click();
+  await expect(runs).toHaveText(String(MACHINE_DEFAULT), { timeout: UI_MS });
+  await expect(reset).toHaveCount(0, { timeout: UI_MS });
+  await screenshot(e.page, t, "after-use-default");
+  await closeBoardSettings(e.page);
+  const after = settingsOf(await rawRpc(e.page, "GetBoardSettings", {}));
+  expect(after).toMatchObject({ maxTestRuns: MACHINE_DEFAULT, machineTestRuns: MACHINE_DEFAULT });
+  evidence(t, { raised, after });
+});

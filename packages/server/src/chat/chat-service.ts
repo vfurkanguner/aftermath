@@ -540,6 +540,11 @@ export type TurnPromptOptions = {
   readonly disallowedTools?: ReadonlyArray<string>;
   /** A board run's time limit (ms): the agent sees it, and the time spent, as it works. */
   readonly timeLimitMs?: number;
+  /**
+   * Review of AFT-630: the turn is a card's run though its chat is no card thread here (a runner
+   * machine's chat for another Mac's card): it gets the board-run scoping (AFT-612) as a card's does.
+   */
+  readonly boardRun?: true;
 };
 
 /** See `ChatServiceShape.addTurnPrompt`. A provider that fails gives the turn nothing. */
@@ -1697,7 +1702,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               log,
               denyRules: yield* denyRulesFor(thread.projectId),
             });
-            const { timeLimitMs, ...turnPrompt } = prepared.prompt;
+            const { timeLimitMs, boardRun: promptBoardRun, ...turnPrompt } = prepared.prompt;
             const turnInput = prepared.input;
             // AFT-611: the deny rules the gate itself applies to every ask (built-in ones always).
             const denyRules = turnDenyRules(turnPrompt.disallowedTools ?? []);
@@ -1710,8 +1715,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             const agentCredentialEnv =
               agentCredentialEnvOf === null || ready.account.configDir !== null ? {} : yield* agentCredentialEnvOf;
             // AFT-612: a card's run loads the project's setup and the plugins it allowed, never the
-            // rest of the owner's user config (read on the turn's account, afresh each attempt).
-            const boardRun = yield* boardRunTurnContext(cardThread, thread.projectId, ready.account.configDir).pipe(withDb);
+            // rest of the owner's user config (read on the turn's account, afresh each attempt). A
+            // runner machine's chat for another Mac's card run too (its turn prompt says `boardRun`).
+            const boardRun = yield* boardRunTurnContext(cardThread || promptBoardRun === true, thread.projectId, ready.account.configDir).pipe(withDb);
             const ctx: TurnContext = {
               threadId,
               turnId,

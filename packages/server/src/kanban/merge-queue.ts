@@ -37,7 +37,7 @@ import { type RemoteCheckOutcome, type RemoteCheckSpec, runnerRepoKey } from "..
 import { copyWorktreeFiles, parseWorktreeFiles, type Service, servicesDown, servicesDownReason } from "./worktree-env.js";
 import { DEPS_STEP_LABEL, type DepsOutcome, type DepsSpec, isInstallCheck, prepareDependencies } from "./merge-deps.js";
 import { nodeHintFor } from "./node-version-hint.js";
-import { type PinContext, projectName, resolveProjectManager, sandboxedPinnedEnv } from "./package-manager-pin.js";
+import { type PinContext, projectName, readPinnedManager, resolveProjectManager, sandboxedPinnedEnv } from "./package-manager-pin.js";
 import {
   classifyCheckFailure,
   downloadAttemptLine,
@@ -1443,6 +1443,11 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
           return yield* waiting(noRunnerReason(resolved[unplaced]!.label, none.why));
         }
         const anyHere = placements.some((p) => p.kind === "this-mac");
+        // Review of AFT-629: the runner installs with the manager the guards checked (`installGuards`:
+        // main's pin over the profile's, `effectiveManager`), never the profile's alone, or a card's
+        // other manager's lockfile and config would install there unchecked.
+        const pinned = placements.some((p) => p.kind === "machine") ? yield* Effect.promise(() => readPinnedManager(git.realRoot)) : null;
+        const runnerManager: ProjectPackageManager = pinned?.name ?? packageManager ?? "pnpm";
         /** AFT-629: one check on a runner machine, of the tree `treePath` checked out at `sha`. */
         const onRunner = (machineId: string, check: ResolvedCheck, treePath: string, sha: string, env: Readonly<Record<string, string>>) =>
           deps.runner!.run(machineId, {
@@ -1452,7 +1457,7 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
             dir: check.dir,
             command: check.command,
             env,
-            packageManager: packageManager ?? "pnpm",
+            packageManager: runnerManager,
             timeoutMs: MERGE_CHECK_TIMEOUT_MS,
           });
         /** 5. Back to work with the note; the round is counted. */
