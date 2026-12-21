@@ -942,14 +942,33 @@ describe("board steward: while main is red, a card waiting to merge holds instea
       held: (_id, why) => Effect.sync(() => void held.push(why)),
     });
     const result = await run(deps, f.card.id);
-    const reason = mainRedHoldReason(f.base, "npm test fails on main too");
+    const reason = mainRedHoldReason(f.base, "npm test fails on main too: main's code is red");
     expect(result).toEqual({ kind: "waiting", reason });
     expect(f.sentBack).toEqual([]);
     expect(f.states.at(-1)).toEqual({ state: "waiting", reason });
-    expect(held).toEqual(["npm test fails on main too"]);
+    expect(held).toEqual(["npm test fails on main too: main's code is red"]);
     expect(heldAtSha(reason)).toBe(f.base.slice(0, 12));
     // Not the queue failing (no "Merge queue is stuck" notice).
     expect(transientMergeWait(reason)).toBe(true);
+  });
+
+  test("AFT-594: main fails the check because of the environment (a refused database): the hold says so, not code", async () => {
+    const f = fixture();
+    await approve(f);
+    const held: string[] = [];
+    const envFailed = { kind: "failed", exitCode: 1, tail: "Error: connect ECONNREFUSED 127.0.0.1:5437\n 71 failed", timedOut: false } as const;
+    const deps = depsOf(f, {
+      checks: ["npm test"],
+      check: () => envFailed,
+      mainCheck: () => envFailed,
+      held: (_id, why) => Effect.sync(() => void held.push(why)),
+    });
+    const result = await run(deps, f.card.id);
+    expect(result.kind).toBe("waiting");
+    expect(held).toEqual([
+      "npm test fails on main too: the merge tree's environment, not code (Error: connect ECONNREFUSED 127.0.0.1:5437); declare the package's requirements in aftermath.merge.json",
+    ]);
+    expect(mainRedHoldLine(held[0]!)).toContain("main is red (npm test fails on main too: the merge tree's environment, not code");
   });
 
   test("the nightly's open main-is-red card: held without checking main again", async () => {
@@ -1131,13 +1150,13 @@ describe("AFT-593: main's health is known before Merge, with the errors named", 
       held: (_id, why, _sha, errors) => Effect.sync(() => void held.push({ why, errors })),
     });
     const result = await run(deps, f.card.id);
-    const reason = mainRedHoldReason(f.base, "pnpm typecheck fails on main too", [error]);
+    const reason = mainRedHoldReason(f.base, "pnpm typecheck fails on main too: main's code is red", [error]);
     expect(result).toEqual({ kind: "waiting", reason });
     expect(reason).toContain("\n\n- src/a.ts:12 TS2322: Type 'string' is not assignable to type 'number'.");
     expect(heldAtSha(reason)).toBe(f.base.slice(0, 12));
-    expect(held).toEqual([{ why: "pnpm typecheck fails on main too", errors: [error] }]);
+    expect(held).toEqual([{ why: "pnpm typecheck fails on main too: main's code is red", errors: [error] }]);
     expect(mainRedHoldLine(held[0]!.why, held[0]!.errors)).toBe(
-      "Merge held: main is red (pnpm typecheck fails on main too) → waits, no round spent\n- src/a.ts:12 TS2322: Type 'string' is not assignable to type 'number'.",
+      "Merge held: main is red (pnpm typecheck fails on main too: main's code is red) → waits, no round spent\n- src/a.ts:12 TS2322: Type 'string' is not assignable to type 'number'.",
     );
   });
 

@@ -131,11 +131,11 @@ test("main-health-red-typecheck-is-named-at-merge-and-at-card-start-then-green-m
     .poll(async () => (await mergeOf(e.page, e.projectId, heldTitle))?.state ?? null, { timeout: MERGE_MS, ...POLL })
     .toBe("waiting");
   const hold = (await mergeOf(e.page, e.projectId, heldTitle))!;
-  expect(hold.reason).toBe(`Main is red at ${short} (${CHECK} fails on main too): waiting for main to go green\n\n${ERROR_LINE}`);
+  expect(hold.reason).toBe(`Main is red at ${short} (${CHECK} fails on main too: main's code is red): waiting for main to go green\n\n${ERROR_LINE}`);
   await expect(column(e.page, "merge").getByText(heldTitle)).toBeVisible({ timeout: UI_MS });
   await expect(card(e.page, heldTitle).getByTestId("card-merge-badge")).toContainText("Main is red", { timeout: UI_MS });
   expect(activityOf(e.dataDir, held.id)).toContain(
-    `Merge held: main is red (${CHECK} fails on main too) → waits, no round spent\n${ERROR_LINE}`,
+    `Merge held: main is red (${CHECK} fails on main too: main's code is red) → waits, no round spent\n${ERROR_LINE}`,
   );
   await screenshot(e.page, "main-health-red-typecheck-is-named-at-merge-and-at-card-start-then-green-merges", "held");
 
