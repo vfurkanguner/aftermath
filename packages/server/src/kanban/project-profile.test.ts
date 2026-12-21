@@ -105,7 +105,7 @@ describe("AFT-562: default merge checks from the project's own tools", () => {
     expect(profile.taskRunner).toBe("turbo");
     expect(profile.workspaces).toBe(true);
     const checks = await checksOf(root);
-    expect(checks).toEqual(["npm exec --no -- turbo run typecheck", "npm exec --no -- turbo run test"]);
+    expect(checks).toEqual(["npm exec --no -- turbo run typecheck --force", "npm exec --no -- turbo run test --force"]);
     for (const c of checks) expect(downloads(c), c).toBe(false);
 
     const pnpmTurbo = repo({
@@ -115,15 +115,35 @@ describe("AFT-562: default merge checks from the project's own tools", () => {
       "package.json": { name: "x", scripts: { typecheck: "turbo run typecheck" } },
       "packages/a/package.json": { name: "a", scripts: { test: "vitest run" } },
     });
-    expect(await checksOf(pnpmTurbo)).toEqual(["pnpm exec turbo run typecheck", "pnpm exec turbo run test"]);
+    expect(await checksOf(pnpmTurbo)).toEqual(["pnpm exec turbo run typecheck --force", "pnpm exec turbo run test --force"]);
   });
 
-  test("yarn, bun and nx go through their own exec", async () => {
+  test("yarn, bun and nx go through their own exec (and yarn classic avoids berry-only foreach)", async () => {
     const base = { typecheck: "tsc", test: "vitest" };
     expect(await checksOf(repo({ "yarn.lock": "", "package.json": { scripts: base } }))).toEqual(["yarn run typecheck", "yarn run test"]);
+    // AFT-569: yarn classic (no .yarnrc.yml) uses `yarn workspaces run`; berry (.yarnrc.yml) uses `foreach -A`.
+    expect(
+      await checksOf(
+        repo({
+          "yarn.lock": "",
+          "package.json": { name: "x", workspaces: ["packages/*"] },
+          "packages/a/package.json": { name: "a", scripts: { typecheck: "tsc" } },
+        }),
+      ),
+    ).toEqual(["yarn workspaces run typecheck"]);
+    expect(
+      await checksOf(
+        repo({
+          "yarn.lock": "",
+          ".yarnrc.yml": "nodeLinker: node-modules\n",
+          "package.json": { name: "x", workspaces: ["packages/*"] },
+          "packages/a/package.json": { name: "a", scripts: { typecheck: "tsc" } },
+        }),
+      ),
+    ).toEqual(["yarn workspaces foreach -A run typecheck"]);
     expect(await checksOf(repo({ "bun.lock": "", "nx.json": {}, "package.json": { scripts: base } }))).toEqual([
-      "bun x --no-install nx run-many -t typecheck",
-      "bun x --no-install nx run-many -t test",
+      "bun x --no-install nx run-many -t typecheck --skip-nx-cache",
+      "bun x --no-install nx run-many -t test --skip-nx-cache",
     ]);
   });
 

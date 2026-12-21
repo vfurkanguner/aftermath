@@ -247,11 +247,11 @@ const WHOLE_UNIT_SUITE: ReadonlyArray<RegExp> = [
  */
 const EXEC_PREFIX = String.raw`(?:(?:pnpm exec|npx|yarn|bun x(?: --no-install)?|npm exec(?: --no)?(?: --)?) )?`;
 const WHOLE_MONOREPO_SUITE: ReadonlyArray<RegExp> = [
-  new RegExp(String.raw`^${EXEC_PREFIX}turbo (?:run )?test$`),
-  new RegExp(String.raw`^${EXEC_PREFIX}nx run-many (?:-t|--target)[ =]test$`),
+  new RegExp(String.raw`^${EXEC_PREFIX}turbo (?:run )?test(?: --force)?$`),
+  new RegExp(String.raw`^${EXEC_PREFIX}nx run-many (?:-t|--target)[ =]test(?: --skip-nx-cache)?$`),
   /^pnpm (?:-r|--recursive)(?: --if-present)? (?:run )?test(?: --if-present)?$/,
   /^npm (?:run test|test) (?:--workspaces|-ws)(?: --if-present)?$/,
-  /^yarn workspaces foreach (?:-A|--all) run test$/,
+  /^yarn workspaces (?:foreach (?:-A|--all) )?run test$/,
   /^bun run --filter '\*' test$/,
 ];
 /** The root `test` script, a whole suite only at a workspace root (`profile.workspaces`). */
@@ -300,7 +300,7 @@ export const DEFAULT_MERGE_CHECKS: ReadonlyArray<string> = [VP_TYPECHECK, AFFECT
  * already ran those tests on the card's tree, and the checks run sandboxed.
  */
 export const defaultMergeChecks = (profile: ProjectProfile, exists: (path: string) => boolean): ReadonlyArray<string> => [
-  ...profileChecks(profile, AFFECTED_UNIT_TESTS),
+  ...profileChecks(profile, AFFECTED_UNIT_TESTS, exists),
   ...(exists(PACKAGING_EXTERNALS_SCRIPT) ? [PACKAGING_EXTERNALS] : []),
 ];
 
@@ -342,7 +342,17 @@ export const parseMergeChecks = (
   const checks = decoded.value.map((c) => c.trim());
   if (checks.some((c) => c === "")) return defaults;
   const kept = checks.filter((c) => !isInstallCheck(c));
-  return legacy && FORMER_DEFAULT_CHECKS.some((former) => sameList(former, kept)) ? defaults : kept;
+  if (legacy && FORMER_DEFAULT_CHECKS.some((former) => sameList(former, kept))) return defaults;
+  // AFT-569: on a non-vp project whose defaults differ from Aftermath's own DEFAULT_MERGE_CHECKS,
+  // a verbatim save of DEFAULT_MERGE_CHECKS (or an earlier Aftermath default, e.g. from toggling
+  // auto-merge before project profiles existed) maps back to the project's defaults.
+  if (
+    !sameList(defaults, DEFAULT_MERGE_CHECKS) &&
+    (sameList(kept, DEFAULT_MERGE_CHECKS) || FORMER_DEFAULT_CHECKS.some((former) => sameList(former, kept)))
+  ) {
+    return defaults;
+  }
+  return kept;
 };
 
 /** What `SetMergeSettings` stores under `merge.checks.<projectId>` (read by `parseMergeChecks`). */
@@ -539,7 +549,7 @@ export const resolveChecks = (
     );
     const c = configured.trim().replace(/\s+/g, " ");
     const withExclusions = (command: string): ReadonlyArray<ResolvedCheck> => [{ label: configured, dir: "", command }, ...notes];
-    if (/\bturbo (?:run )?test$/.test(c)) {
+    if (/\bturbo (?:run )?test(?: --force)?$/.test(c)) {
       return withExclusions(`${c} ${skipped.map((p) => `--filter=${shWord(`!${p.name ?? `./${p.dir}`}`)}`).join(" ")}`);
     }
     if (/^pnpm (?:-r|--recursive)\b/.test(c)) {

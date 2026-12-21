@@ -199,12 +199,18 @@ export const EXEC: Record<ProjectPackageManager, string> = {
   yarn: "yarn",
   bun: "bun x --no-install",
 };
-/** A script of every workspace package that has it. */
-const RUN_IN_WORKSPACES: Record<ProjectPackageManager, (script: string) => string> = {
-  pnpm: (s) => `pnpm -r --if-present run ${s}`,
-  npm: (s) => `npm run ${s} --workspaces --if-present`,
-  yarn: (s) => `yarn workspaces foreach -A run ${s}`,
-  bun: (s) => `bun run --filter '*' ${s}`,
+/** A script of every workspace package that has it (`yarnBerry`: `.yarnrc.yml` exists; yarn v1 lacks `foreach`). */
+const runInWorkspaces = (pm: ProjectPackageManager, script: string, yarnBerry: boolean): string => {
+  switch (pm) {
+    case "pnpm":
+      return `pnpm -r --if-present run ${script}`;
+    case "npm":
+      return `npm run ${script} --workspaces --if-present`;
+    case "yarn":
+      return yarnBerry ? `yarn workspaces foreach -A run ${script}` : `yarn workspaces run ${script}`;
+    case "bun":
+      return `bun run --filter '*' ${script}`;
+  }
 };
 
 /**
@@ -298,16 +304,23 @@ const DEFAULT_TASKS = ["typecheck", "test"] as const;
  *   workspace package has the script;
  * - otherwise the root script (`pnpm run test`), else every workspace package's (`pnpm -r …`).
  */
-export const profileChecks = (profile: ProjectProfile, affected: string): ReadonlyArray<string> => {
+export const profileChecks = (
+  profile: ProjectProfile,
+  affected: string,
+  exists?: (rel: string) => boolean,
+): ReadonlyArray<string> => {
   const pm = profile.packageManager;
   const root = new Set(profile.scripts);
   const anywhere = new Set([...profile.scripts, ...profile.workspaceScripts]);
   if (profile.taskRunner === "vp") return [...(anywhere.has("typecheck") ? [VP_TYPECHECK] : []), affected];
+  const yarnBerry = exists?.(".yarnrc.yml") === true;
   return DEFAULT_TASKS.flatMap((task) => {
     if (!anywhere.has(task)) return [];
-    if (profile.taskRunner === "turbo") return [`${EXEC[pm]} turbo run ${task}`];
-    if (profile.taskRunner === "nx") return [`${EXEC[pm]} nx run-many -t ${task}`];
+    // AFT-569: disable task caches on turbo/nx so merged code is verified for real (never a cached
+    // green result cloned with node_modules), matching Vite+'s `--no-cache`.
+    if (profile.taskRunner === "turbo") return [`${EXEC[pm]} turbo run ${task} --force`];
+    if (profile.taskRunner === "nx") return [`${EXEC[pm]} nx run-many -t ${task} --skip-nx-cache`];
     if (root.has(task)) return [`${RUN[pm]} ${task}`];
-    return profile.workspaces ? [RUN_IN_WORKSPACES[pm](task)] : [];
+    return profile.workspaces ? [runInWorkspaces(pm, task, yarnBerry)] : [];
   });
 };

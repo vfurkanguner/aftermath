@@ -196,6 +196,10 @@ describe("settings", () => {
     // Saved by this release: read back as saved, not upgraded to the default.
     expect(parseMergeChecks(Option.some(serializeMergeChecks(withoutPackaging)))).toEqual(withoutPackaging);
     expect(parseMergeChecks(Option.some(serializeMergeChecks(DEFAULT_MERGE_CHECKS)))).toEqual(DEFAULT_MERGE_CHECKS);
+    // AFT-569: on a non-vp project, a verbatim saved DEFAULT_MERGE_CHECKS falls back to that project's defaults.
+    const npmDefaults = ["npm run typecheck", "npm run test"];
+    expect(parseMergeChecks(Option.some(serializeMergeChecks(DEFAULT_MERGE_CHECKS)), npmDefaults)).toEqual(npmDefaults);
+    expect(parseMergeChecks(Option.some(serializeMergeChecks([])), npmDefaults)).toEqual([]);
     expect(parseMergeChecks(Option.some(serializeMergeChecks([])))).toEqual([]);
     // A blank entry or an install entry: as with the plain list.
     expect(parseMergeChecks(Option.some(serializeMergeChecks(["", "x"])))).toEqual(DEFAULT_MERGE_CHECKS);

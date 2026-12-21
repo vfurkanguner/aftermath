@@ -176,12 +176,13 @@ export const startMergeQueue = (
           withDb,
           orElse({ files: "", services: "" }),
         ),
-      // AFT-562: unset, the project's own default checks (from its profile), never Aftermath's.
+      // AFT-562 / AFT-569: unset, the project's own default checks (from its profile), never Aftermath's.
+      // On a DB or profile read failure, fall back to [] rather than Aftermath's `npx vp` defaults.
       checks: (projectId) =>
         Effect.gen(function* () {
           const state = yield* projectProfileState(projectId);
           return parseMergeChecks(yield* Settings.get(projectKey(MERGE_CHECKS_KEY_PREFIX, projectId)), state.defaultChecks);
-        }).pipe(withDb, orElse(parseMergeChecks(Option.none()))),
+        }).pipe(withDb, orElse<ReadonlyArray<string>>([])),
       packageManager: (projectId) =>
         projectProfileState(projectId).pipe(
           Effect.map((s) => s.profile.packageManager),
