@@ -128,11 +128,12 @@ export const boardPluginsValid = (keys: ReadonlyArray<string>): boolean =>
 export const formatAgentEnvAllow = (names: ReadonlyArray<string>): string => names.join(", ");
 
 /**
- * AFT-611: what an agent turn may never do, because it cannot be taken back. Every agent turn
- * Aftermath starts (card runs, reviews, owner chats) gets these as harness deny rules, which hold
- * whatever the auto-mode classifier or the account's allow rules say. Bash rules match the
+ * AFT-611 / AFT-617: what an agent turn may never do, because it cannot be taken back. Every agent
+ * turn Aftermath starts (card runs, reviews, owner chats) gets these as harness deny rules, which
+ * hold whatever the auto-mode classifier or the account's allow rules say. Bash rules match the
  * command's text only (`git -C dir reset --hard` is not caught); the `.env*` read is also a
- * sandbox file rule (`ENV_FILE_GLOB`), so a sandboxed command cannot read one either.
+ * macOS seatbelt file rule (`ENV_FILE_GLOB`) on Claude turns (Codex's permission profile takes
+ * literal paths only; `.env*` also matches `.env.example`/`.env.sample` and a `.env/` directory).
  */
 export const HARNESS_DENY_RULES: ReadonlyArray<string> = [
   // Discarding uncommitted work.
@@ -140,7 +141,22 @@ export const HARNESS_DENY_RULES: ReadonlyArray<string> = [
   "Bash(git reset --hard *)",
   "Bash(git checkout --)",
   "Bash(git checkout -- *)",
+  "Bash(git checkout * -- *)",
   "Bash(git checkout .)",
+  "Bash(git checkout -f)",
+  "Bash(git checkout -f *)",
+  "Bash(git checkout * -f)",
+  "Bash(git checkout * -f *)",
+  "Bash(git checkout --force)",
+  "Bash(git checkout --force *)",
+  "Bash(git checkout * --force)",
+  "Bash(git checkout * --force *)",
+  "Bash(git switch -f *)",
+  "Bash(git switch * -f)",
+  "Bash(git switch * -f *)",
+  "Bash(git switch --discard-changes)",
+  "Bash(git switch --discard-changes *)",
+  "Bash(git switch * --discard-changes*)",
   "Bash(git restore *)",
   "Bash(git clean *)",
   "Bash(git stash drop)",
@@ -151,6 +167,7 @@ export const HARNESS_DENY_RULES: ReadonlyArray<string> = [
   "Bash(git push --force *)",
   "Bash(git push --force-with-lease)",
   "Bash(git push --force-with-lease *)",
+  "Bash(git push --force-with-lease=*)",
   "Bash(git push -f)",
   "Bash(git push -f *)",
   "Bash(git push * --force)",

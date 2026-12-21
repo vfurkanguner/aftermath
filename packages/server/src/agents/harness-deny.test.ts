@@ -91,7 +91,16 @@ const IRREVERSIBLE: ReadonlyArray<readonly [string, string]> = [
   ["Bash", "git reset --hard"],
   ["Bash", "git reset --hard HEAD~1"],
   ["Bash", "git checkout -- src/index.ts"],
+  ["Bash", "git checkout HEAD -- src/index.ts"],
+  ["Bash", "git checkout main -- ."],
   ["Bash", "git checkout ."],
+  ["Bash", "git checkout -f main"],
+  ["Bash", "git checkout main -f"],
+  ["Bash", "git checkout --force main"],
+  ["Bash", "git switch -f main"],
+  ["Bash", "git switch main -f"],
+  ["Bash", "git switch --discard-changes main"],
+  ["Bash", "git switch main --discard-changes"],
   ["Bash", "git restore src/index.ts"],
   ["Bash", "git restore --staged --worktree ."],
   ["Bash", "git clean -fdx"],
@@ -104,7 +113,9 @@ const IRREVERSIBLE: ReadonlyArray<readonly [string, string]> = [
   ["Bash", "git push origin main --force"],
   ["Bash", "git push origin main -f"],
   ["Bash", "git push --force-with-lease origin main"],
+  ["Bash", "git push --force-with-lease=main origin main"],
   ["Bash", "git push origin main --force-with-lease"],
+  ["Bash", "git push origin main --force-with-lease=main"],
   ["Bash", "git push origin +main"],
   ["Bash", "gh pr merge"],
   ["Bash", "gh pr merge 12 --squash"],
@@ -115,6 +126,10 @@ const IRREVERSIBLE: ReadonlyArray<readonly [string, string]> = [
   // A chain: each part is matched on its own.
   ["Bash", "cd apps/web && git reset --hard"],
   ["Bash", "git status; git clean -fd"],
+  // AFT-617: Codex shell-wrapped command strings.
+  ["Bash", "/bin/zsh -lc 'git push --force origin main'"],
+  ["Bash", '/bin/bash -c "cd apps/web && git reset --hard"'],
+  ["Bash", "echo ok && /bin/sh -c 'git clean -fdx'"],
 ];
 
 /** Ordinary work the rules must leave alone. */
@@ -123,6 +138,9 @@ const ORDINARY: ReadonlyArray<readonly [string, string]> = [
   ["Bash", "git reset HEAD~1"],
   ["Bash", "git checkout -b feature"],
   ["Bash", "git checkout main"],
+  ["Bash", "git switch main"],
+  ["Bash", "git switch -c feature"],
+  ["Bash", "/bin/zsh -lc 'git status && git push origin feature'"],
   ["Bash", "git push origin feature"],
   ["Bash", "git push -u origin feature"],
   ["Bash", "git stash list"],
@@ -166,9 +184,11 @@ test("a sandboxed turn's seatbelt cannot read the turn folder's .env files; an u
   expect(owner.sandbox).toEqual({ enabled: false });
 });
 
-test("the gate's check: a Codex command ask (array or string) and an ACP read ask are refused; others pass", () => {
+test("the gate's check: a Codex command ask (array or string, including shell-wrapped) and an ACP read ask are refused; others pass", () => {
   const rules = turnDenyRules(["Bash(npm publish *)"]);
   expect(deniedBy(rules, "Bash", { command: ["git", "push", "--force", "origin", "main"] })).toBe("Bash(git push --force *)");
+  expect(deniedBy(rules, "Bash", { command: ["/bin/zsh", "-lc", "git push --force origin main"] })).toBe("Bash(git push --force *)");
+  expect(deniedBy(rules, "Bash", { command: "/bin/zsh -lc 'git push --force-with-lease=main origin main'" })).toBe("Bash(git push --force-with-lease=*)");
   expect(deniedBy(rules, "Bash", { command: "npm publish --tag next" })).toBe("Bash(npm publish *)");
   expect(deniedBy(rules, "Read", { file_path: `${CWD}/.env` })).not.toBeNull();
   expect(deniedBy(rules, "Grep", { path: `${CWD}/.env.local` })).not.toBeNull();

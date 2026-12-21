@@ -806,7 +806,7 @@ const AGENT_COPY = {
   envPlaceholder: "SHELL, TERM, NVM_DIR",
   envTooMany: `At most ${AGENT_ENV_ALLOW_MAX} names.`,
   deny: "Deny rules",
-  denyHint: "One rule per line, on every agent turn, on top of the built-in ones (discarding work, force pushes, gh pr merge, .env files).",
+  denyHint: "One rule per line, on every agent turn, on top of the built-in ones (discarding work, force pushes, gh pr merge, .env* files — including .env.example or a .env/ dir; seatbelt .env* blocking applies to Claude on macOS).",
   denyPlaceholder: "Bash(npm publish *)\nRead(secrets/**)",
   denyTooMany: `At most ${AGENT_DENY_MAX} rules.`,
   loadFailed: "Could not load the agent settings.",

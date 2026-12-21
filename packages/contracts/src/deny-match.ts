@@ -25,12 +25,45 @@ const globPattern = (spec: string): RegExp => {
   return new RegExp(absolute ? `^${body}$` : `(?:^|/)${body}$`, "s");
 };
 
+/** AFT-617: leading `<shell> -c` / `-lc` wrapper that Codex sends in command approval asks. */
+const SHELL_WRAPPER = /^(?:(?:\/[^\s/]+)*\/)?(?:ba|z|da|a|k)?sh\s+-[a-zA-Z]*c\s+(.+)$/s;
+
+const stripOuterQuotes = (raw: string): string => {
+  if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) {
+    return raw.slice(1, -1).replace(/'\\''/g, "'");
+  }
+  if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
+    return raw.slice(1, -1).replace(/\\(["\\$`])/g, "$1");
+  }
+  return raw;
+};
+
+/** Unwrap leading shell `-c` / `-lc` wrappers (bounded) so `Bash(...)` rules match the inner command. */
+const unwrapShell = (command: string): string => {
+  let current = command.trim();
+  for (let i = 0; i < 3; i++) {
+    const match = SHELL_WRAPPER.exec(current);
+    if (match === null) break;
+    const inner = stripOuterQuotes(match[1]!.trim()).trim();
+    if (inner === current) break;
+    current = inner;
+  }
+  return current;
+};
+
 /** The parts of a shell command line a rule is matched against, one by one. */
-export const commandParts = (command: string): ReadonlyArray<string> =>
-  command
-    .split(/&&|\|\||;|\||\n/)
-    .map((part) => part.trim())
-    .filter((part) => part !== "");
+export const commandParts = (command: string): ReadonlyArray<string> => {
+  const split = (text: string, depth: number): string[] => {
+    const unwrapped = unwrapShell(text);
+    const pieces = unwrapped
+      .split(/&&|\|\||;|\||\n/)
+      .map((part) => part.trim())
+      .filter((part) => part !== "");
+    if (depth >= 2) return pieces;
+    return pieces.flatMap((part) => (SHELL_WRAPPER.test(part) ? split(part, depth + 1) : [part]));
+  };
+  return split(command, 0);
+};
 
 /** The tools a rule's file glob covers, by the rule's own tool. */
 const FILE_TOOLS: Readonly<Record<string, ReadonlyArray<string>>> = {
