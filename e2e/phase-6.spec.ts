@@ -1243,9 +1243,11 @@ test("worktree-edge-cases", async () => {
   // Phase 9 (R9-8, 06e1ba7): the project git dir is checked on disk before any git command, so a
   // missing <root>/.git is refused as WorktreeError{unsafe-repo}. Its fixed copy is one-to-one with
   // that reason (not not-git's, not the generic one, not git's own stderr), so the exact text is the
-  // typed reason as the card exposes it.
+  // typed reason as the card exposes it, followed (AFT-601) by the failed check and its fix.
   const ng = await startRpc(page, nogitId, "echo nogit", failed);
-  expect(ng.lastError).toBe(UNSAFE_REPO_COPY);
+  expect(ng.lastError?.startsWith(`${UNSAFE_REPO_COPY} `)).toBe(true);
+  expect(ng.lastError).toMatch(/Fix: git -C '[^']+' init$/);
+  expect(ng.lastError).toContain("/.git does not exist, so git has no repository here.");
   expect(ng.lastError).not.toContain("is not a git repository");
   expect(ng.card.threadId).toBeNull();
   expect(ng.worktree).toBeNull();

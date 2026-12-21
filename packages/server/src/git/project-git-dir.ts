@@ -97,11 +97,24 @@ export const PROJECT_GIT_ISSUES = [
 ] as const;
 export type ProjectGitIssue = (typeof PROJECT_GIT_ISSUES)[number];
 
+/**
+ * A refusal says which check failed and how to fix it (AFT-601): `detail` is one or two sentences
+ * for the owner, naming the file, the setting (or the path) and a command that fixes it. It is
+ * shown on the card and in the chat, never logged (it carries paths and config values).
+ */
 export type ProjectGitCheck =
   | { readonly ok: true; readonly gitDir: string }
-  | { readonly ok: false; readonly issue: ProjectGitIssue };
+  | { readonly ok: false; readonly issue: ProjectGitIssue; readonly detail: string };
 
-const refused = (issue: ProjectGitIssue): ProjectGitCheck => ({ ok: false, issue });
+const refused = (issue: ProjectGitIssue, detail: string): ProjectGitCheck => ({ ok: false, issue, detail });
+
+/** A value or path quoted in a message: at most this many characters (a planted one can be any length). */
+const SHOWN_MAX = 200;
+const shown = (text: string): string => (text.length > SHOWN_MAX ? `${text.slice(0, SHOWN_MAX)}…` : text);
+/** `text` as one POSIX shell word (single-quoted), so a fix command runs as shown. */
+export const shellQuote = (text: string): string => `'${text.replace(/'/g, `'\\''`)}'`;
+/** `Fix: <command>` (or `Fix: <words>` when no command can fix it). */
+const fix = (command: string): string => `Fix: ${command}`;
 
 const realpathOrNull = (path: string): string | null => {
   try {
@@ -503,81 +516,171 @@ const isAllowedIncludeSetting = (entry: ConfigEntry): boolean => {
 /** The first word of a shell command (`core.sshCommand`, `core.fsmonitor` as a command). */
 const firstWord = (command: string): string => command.trim().split(/\s+/)[0] ?? "";
 
+const HOOKS_DIR = "hooks";
+
+/**
+ * AFT-601: `core.hooksPath` at a git dir's own `hooks` folder (or inside it) is git's default
+ * spelled out (tools such as an uninstalled husky leave `.git/hooks` behind). Every sandboxed turn
+ * is denied writing that folder (`DENIED_IN_GIT_DIR`, `DENIED_IN_WORKTREE_DIR`), so it is not a
+ * redirect: allowed when the folder is a real directory and the path, lexically and by its
+ * realpath when it exists, lies in it.
+ */
+const isProtectedHooksDir = (raw: string, workTree: string, gitDirs: ReadonlyArray<string>): boolean => {
+  const expanded = expandPath(raw);
+  if (expanded === null) return false;
+  const path = resolve(workTree, expanded);
+  const real = realpathOrNull(path);
+  return gitDirs.some((gitDir) => {
+    const hooks = join(gitDir, HOOKS_DIR);
+    if (!isRealDir(hooks)) return false;
+    const h = fold(hooks);
+    const under = (p: string) => p === h || p.startsWith(`${h}/`);
+    return under(fold(path)) && (real === null || under(fold(real)));
+  });
+};
+
+/** `git config --file <file> --unset-all <name>`: removes every value of one setting from one file. */
+const unsetCommand = (file: string, name: string): string =>
+  `git config --file ${shellQuote(file)} --unset-all ${shellQuote(name)}`;
+/** The same for one value only (`include.path`, which may appear more than once). */
+const unsetValueCommand = (file: string, name: string, value: string): string =>
+  `git config --file ${shellQuote(file)} --fixed-value --unset ${shellQuote(name)} ${shellQuote(value)}`;
+
 /**
  * Rulings R9-8c / R9-8d: one config file that redirects git, or runs a program from a location
  * the sandbox protects (inside a git dir): `core.worktree`; `include.path` / `includeIf.*.path`
  * into a git dir (relative ones are relative to the including file's dir); `core.fsmonitor`,
- * `core.hooksPath`, `core.sshCommand` into a git dir (relative ones taken from the working tree).
+ * `core.hooksPath`, `core.sshCommand` into a git dir (relative ones taken from the working tree;
+ * a `core.hooksPath` at a git dir's own write-protected `hooks` folder is allowed, AFT-601).
  * Paths into the working tree itself (husky's `.husky/_`) are allowed: files there are
  * agent-editable by design and reviewed by the owner like any change. An include that lands in
  * the working tree is agent-writable config, so it is scanned with the same rules, at most
  * `INCLUDE_DEPTH_MAX` deep. A missing include is skipped (git skips it); an unreadable, oversized
- * or unparsable file is refused.
+ * or unparsable file is refused. Returns null when the file passes, else the owner's detail: the
+ * file, the setting and the command that removes it (AFT-601).
  */
 const fileRedirects = (
   file: string,
   gitDirs: ReadonlyArray<string>,
   workTree: string,
   depth: number,
-): boolean => {
-  if (depth > INCLUDE_DEPTH_MAX) return true;
-  if (lstatOrNull(file) === null) return false;
+): string | null => {
+  if (lstatOrNull(file) === null) return null;
   const text = smallFile(file, CONFIG_MAX_BYTES);
-  if (text === null) return true;
+  if (text === null) {
+    return `The git config file ${shown(file)} is not a regular file or is larger than 1 MB, so it cannot be checked. ${fix(`ls -l ${shellQuote(file)}`)}`;
+  }
   const entries = parseConfig(text);
-  if (entries === null) return true;
+  if (entries === null) {
+    return `The git config file ${shown(file)} could not be parsed. ${fix(`git config --file ${shellQuote(file)} --list`)} shows the line git rejects; correct it.`;
+  }
   const fileDir = dirname(file);
   // An included file (depth > 0) is always one in the working tree (an include into any other
   // sandbox write root is refused, review m-2): agent-writable, so only allowlisted data settings
   // may appear in it (review N4, R2, R3).
-  if (depth > 0 && !entries.every(isAllowedIncludeSetting)) return true;
+  if (depth > 0) {
+    const bad = entries.find((entry) => !isAllowedIncludeSetting(entry));
+    if (bad !== undefined) {
+      const name = `${bad.section}.${bad.key}`;
+      return `${name} in ${shown(file)}, a git config file included from the working tree (which agents can edit), is not a plain data setting. ${fix(unsetCommand(file, name))}`;
+    }
+  }
   for (const { section, key, value } of entries) {
-    if (section === "core" && key === "worktree") return true;
+    if (section === "core" && key === "worktree") {
+      return `core.worktree in ${shown(file)} points git at another folder (${shown(value)}). ${fix(unsetCommand(file, "core.worktree"))}`;
+    }
     const include = section === "include" || section.startsWith("includeif.");
     if (include && key === "path") {
+      const name = `${section}.path`;
       const verdict = classifyPath(value, fileDir, gitDirs, workTree, { include: true });
-      if (verdict === "refuse") return true;
-      if (verdict !== "allow" && fileRedirects(verdict.scan, gitDirs, workTree, depth + 1)) return true;
+      if (verdict === "refuse") {
+        return `${name} = ${shown(value)} in ${shown(file)} includes a file inside .git or in a folder every sandboxed turn can write. ${fix(unsetValueCommand(file, name, value))}`;
+      }
+      if (verdict !== "allow") {
+        if (depth + 1 > INCLUDE_DEPTH_MAX) {
+          return `${name} = ${shown(value)} in ${shown(file)} nests includes more than ${INCLUDE_DEPTH_MAX} deep. ${fix(unsetValueCommand(file, name, value))}`;
+        }
+        const nested = fileRedirects(verdict.scan, gitDirs, workTree, depth + 1);
+        if (nested !== null) return nested;
+      }
       continue;
     }
     if (section !== "core") continue;
-    if (key === "hookspath" && classifyPath(value, workTree, gitDirs, workTree) === "refuse") return true;
+    if (
+      key === "hookspath" &&
+      classifyPath(value, workTree, gitDirs, workTree) === "refuse" &&
+      !isProtectedHooksDir(value, workTree, gitDirs)
+    ) {
+      return `core.hooksPath = ${shown(value)} in ${shown(file)} runs git hooks from a folder inside .git that agents can write. ${fix(unsetCommand(file, "core.hooksPath"))} (or point it at .git/hooks or a folder in the working tree).`;
+    }
     if (
       key === "fsmonitor" &&
       !BOOLEAN_WORDS.has(value.toLowerCase()) &&
       classifyPath(firstWord(value), workTree, gitDirs, workTree, { program: true }) === "refuse"
     ) {
-      return true;
+      return `core.fsmonitor = ${shown(value)} in ${shown(file)} runs a program from inside .git. ${fix(unsetCommand(file, "core.fsmonitor"))}`;
     }
     if (
       key === "sshcommand" &&
       classifyPath(firstWord(value), workTree, gitDirs, workTree, { program: true }) === "refuse"
     ) {
-      return true;
+      return `core.sshCommand = ${shown(value)} in ${shown(file)} runs a program from inside .git. ${fix(unsetCommand(file, "core.sshCommand"))}`;
     }
   }
-  return false;
+  return null;
 };
 
 /** Every config file of `configDir` (the project `.git`, or a worktree gitdir), as `fileRedirects`. */
-const configRedirects = (configDir: string, gitDirs: ReadonlyArray<string>, workTree: string): boolean =>
-  CONFIG_FILES.some((name) => fileRedirects(join(configDir, name), gitDirs, workTree, 0));
+const configRedirects = (configDir: string, gitDirs: ReadonlyArray<string>, workTree: string): string | null => {
+  for (const name of CONFIG_FILES) {
+    const detail = fileRedirects(join(configDir, name), gitDirs, workTree, 0);
+    if (detail !== null) return detail;
+  }
+  return null;
+};
 
 /** The project's own git dir (`<root>/.git`, its native realpath), or why it cannot be trusted. */
+const unreadable = (path: string): ProjectGitCheck =>
+  refused("unreadable", `${shown(path)} could not be read. ${fix(`ls -la ${shellQuote(path)}`)} shows what is there.`);
+
+/** `.git` is not the repository's own folder: the command that names the repository it belongs to. */
+const notOwnGitDir = (
+  issue: "git-dir-not-a-directory" | "git-dir-outside",
+  dotGit: string,
+  what: string,
+): ProjectGitCheck =>
+  refused(
+    issue,
+    `${shown(dotGit)} ${what}, so this folder is a submodule or a linked checkout, not a repository of its own. ${fix(`open the main checkout as the project instead; git -C ${shellQuote(dirname(dotGit))} rev-parse --path-format=absolute --git-common-dir names its .git`)}.`,
+  );
+
 export const projectGitDir = (root: string): ProjectGitCheck => {
   try {
     const realRoot = realpathOrNull(root);
-    if (realRoot === null) return refused("unreadable");
+    if (realRoot === null) return unreadable(root);
     const dotGit = join(root, GIT_DIR);
-    if (!isRealDir(dotGit)) return refused("git-dir-not-a-directory");
+    if (lstatOrNull(dotGit) === null) {
+      return refused(
+        "git-dir-not-a-directory",
+        `${shown(dotGit)} does not exist, so git has no repository here. ${fix(`git -C ${shellQuote(root)} init`)}`,
+      );
+    }
+    if (!isRealDir(dotGit)) return notOwnGitDir("git-dir-not-a-directory", dotGit, "is a file or a symlink, not a folder");
     const gitDir = realpathOrNull(dotGit);
-    if (gitDir === null) return refused("unreadable");
-    if (!same(gitDir, join(realRoot, GIT_DIR))) return refused("git-dir-outside");
-    if (lstatOrNull(join(gitDir, COMMONDIR)) !== null) return refused("commondir-present");
-    if (configRedirects(gitDir, [gitDir], realRoot)) return refused("config-redirect");
+    if (gitDir === null) return unreadable(dotGit);
+    if (!same(gitDir, join(realRoot, GIT_DIR))) return notOwnGitDir("git-dir-outside", dotGit, `resolves to ${shown(gitDir)}`);
+    const commondir = join(gitDir, COMMONDIR);
+    if (lstatOrNull(commondir) !== null) {
+      return refused(
+        "commondir-present",
+        `${shown(commondir)} exists, so git would use another repository's .git. ${fix(`rm ${shellQuote(commondir)}`)}`,
+      );
+    }
+    const redirect = configRedirects(gitDir, [gitDir], realRoot);
+    if (redirect !== null) return refused("config-redirect", redirect);
     return { ok: true, gitDir };
   } catch {
-    return refused("unreadable");
+    return unreadable(join(root, GIT_DIR));
   }
 };
 
@@ -589,29 +692,48 @@ export const projectGitDir = (root: string): ProjectGitCheck => {
 export const worktreeGitDir = (root: string, worktree: string): ProjectGitCheck => {
   const project = projectGitDir(root);
   if (!project.ok) return project;
+  const pointerFile = join(worktree, GIT_DIR);
+  const repair = fix(`git -C ${shellQuote(root)} worktree repair ${shellQuote(worktree)}`);
   try {
-    const pointer = pointerLine(join(worktree, GIT_DIR));
-    if (pointer === null || !pointer.startsWith(GITDIR_PREFIX)) return refused("worktree-pointer");
+    const pointer = pointerLine(pointerFile);
+    if (pointer === null || !pointer.startsWith(GITDIR_PREFIX)) {
+      return refused("worktree-pointer", `${shown(pointerFile)} is not the \`gitdir: …\` line git writes for a worktree. ${repair}`);
+    }
     const gitdir = symlinkFree(pointer.slice(GITDIR_PREFIX.length).trim(), worktree);
-    if (gitdir === null) return refused("worktree-pointer");
+    if (gitdir === null) {
+      return refused(
+        "worktree-pointer",
+        `${shown(pointerFile)} names a gitdir through a symlink or a . or .. segment (${shown(pointer)}). ${repair}`,
+      );
+    }
     if (!isRealDir(gitdir) || !same(dirname(gitdir), join(project.gitDir, WORKTREES_DIR))) {
-      return refused("worktree-gitdir-outside");
+      return refused(
+        "worktree-gitdir-outside",
+        `${shown(pointerFile)} points at ${shown(gitdir)}, which is not a folder in ${shown(join(project.gitDir, WORKTREES_DIR))}. ${repair}`,
+      );
     }
     // Review P9-I1: `commondir` is REQUIRED. A gitdir without one is its own common dir to git,
     // so git would read that dir's `config` and run its `hooks` (a new admin dir planted under
     // `worktrees/` is not covered by the turn's deny snapshot). `git worktree add` always writes it.
-    const line = pointerLine(join(gitdir, COMMONDIR));
-    if (line === null) return refused("worktree-commondir");
+    const commondirFile = join(gitdir, COMMONDIR);
+    const commondirFix = fix(`printf '%s\\n' ${GIT_OWN_COMMONDIR} > ${shellQuote(commondirFile)}`);
+    const line = pointerLine(commondirFile);
+    if (line === null) {
+      return refused("worktree-commondir", `${shown(commondirFile)} is missing, so git would treat the worktree's admin folder as a repository of its own. ${commondirFix}`);
+    }
     // git's own `../..` from a symlink-free `<.git>/worktrees/<name>` is the project `.git`;
     // anything else must be an absolute, symlink-free spelling of exactly that dir.
     if (line !== GIT_OWN_COMMONDIR) {
       const common = isAbsolute(line) ? symlinkFree(line, gitdir) : null;
-      if (common === null || !same(common, project.gitDir)) return refused("worktree-commondir");
+      if (common === null || !same(common, project.gitDir)) {
+        return refused("worktree-commondir", `${shown(commondirFile)} names ${shown(line)}, not the project's .git. ${commondirFix}`);
+      }
     }
-    if (configRedirects(gitdir, [project.gitDir, gitdir], worktree)) return refused("config-redirect");
+    const redirect = configRedirects(gitdir, [project.gitDir, gitdir], worktree);
+    if (redirect !== null) return refused("config-redirect", redirect);
     return project;
   } catch {
-    return refused("unreadable");
+    return unreadable(pointerFile);
   }
 };
 
@@ -676,31 +798,39 @@ export const nestedRepoState = (workdir: string, gitlinks: ReadonlyArray<string>
 };
 
 /**
- * True when any populated gitlink is not a submodule absorbed into the project `.git`: its `.git`
- * must be a gitfile whose target (resolved as the kernel does, `..` after symlinks) lies in a
+ * The first populated gitlink (its path, as in the index) that is not a submodule absorbed into
+ * the project `.git`, or null: its `.git` must be a gitfile whose target (resolved as the kernel does, `..` after symlinks) lies in a
  * real, symlink-free `<gitDir>/modules/`. A nested repo dir, a symlink or a gitfile pointing into
  * the working tree (agent-writable config) is refused.
  */
-export const nestedRepoIssue = (
+export const nestedRepoPath = (
   workdir: string,
   gitDir: string,
   state: ReadonlyMap<string, string>,
-): boolean => {
+): string | null => {
   const modules = join(gitDir, MODULES_DIR);
   const modulesReal = realpathOrNull(modules);
   for (const [path, sig] of state) {
     if (sig === NONE) continue;
-    if (!sig.startsWith("file:")) return true;
+    if (!sig.startsWith("file:")) return path;
     const line = sig.slice("file:".length);
-    if (!line.startsWith(GITDIR_PREFIX)) return true;
+    if (!line.startsWith(GITDIR_PREFIX)) return path;
     const named = line.slice(GITDIR_PREFIX.length).trim();
-    if (named === "") return true;
+    if (named === "") return path;
     const target = realpathOrNull(isAbsolute(named) ? named : `${join(workdir, path)}/${named}`);
-    if (target === null || modulesReal === null || !same(modulesReal, modules)) return true;
-    if (!fold(target).startsWith(`${fold(modulesReal)}/`)) return true;
+    if (target === null || modulesReal === null || !same(modulesReal, modules)) return path;
+    if (!fold(target).startsWith(`${fold(modulesReal)}/`)) return path;
   }
-  return false;
+  return null;
 };
+
+/** Whether any populated gitlink is not an absorbed submodule (`nestedRepoPath` found one). */
+export const nestedRepoIssue = (workdir: string, gitDir: string, state: ReadonlyMap<string, string>): boolean =>
+  nestedRepoPath(workdir, gitDir, state) !== null;
+
+/** AFT-601: the owner's detail for a nested repo at `path` in `workdir`: where, and the command that absorbs it. */
+export const nestedRepoDetail = (workdir: string, path: string): string =>
+  `The nested repository is at ${shown(path)}. ${fix(`git -C ${shellQuote(workdir)} submodule absorbgitdirs -- ${shellQuote(path)}`)}`;
 
 /**
  * The check for git run IN `workdir`: a project root (its `.git` a real dir), or a card worktree
@@ -711,7 +841,12 @@ export const nestedRepoIssue = (
 export const workdirGitCheck = (workdir: string): ProjectGitCheck => {
   if (isRealDir(join(workdir, GIT_DIR))) return projectGitDir(workdir);
   const root = rootOfCardWorktree(workdir);
-  if (root === null) return refused("worktree-pointer");
+  if (root === null) {
+    return refused(
+      "worktree-pointer",
+      `${shown(workdir)} is neither a project root (its .git a folder) nor a card worktree of one. ${fix(`ls -la ${shellQuote(join(workdir, GIT_DIR))}`)} shows what its .git is.`,
+    );
+  }
   return worktreeGitDir(root, workdir);
 };
 
@@ -725,5 +860,5 @@ export const requireProjectGitDir = (root: string): Effect.Effect<string, Worktr
     const check = projectGitDir(root);
     if (check.ok) return Effect.succeed(check.gitDir);
     console.error(`[server] git: project repo refused (${check.issue})`);
-    return Effect.fail(new WorktreeError({ reason: "unsafe-repo" }));
+    return Effect.fail(new WorktreeError({ reason: "unsafe-repo", detail: check.detail }));
   });

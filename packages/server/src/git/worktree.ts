@@ -19,7 +19,7 @@ import { candidates, slugify } from "../kanban/slug.js";
 import { gitBinary } from "./binary.js";
 import { gitBaseEnv } from "./env.js";
 import { GENERATED_ONLY_PATHSPECS, WITHOUT_GENERATED_PATHSPECS } from "./generated-paths.js";
-import { projectGitDir, worktreeGitDir } from "./project-git-dir.js";
+import { type ProjectGitCheck, projectGitDir, worktreeGitDir } from "./project-git-dir.js";
 import { cardWorktreesDir, legacyCardWorktreesDir, rootOfCardWorktree } from "./worktree-location.js";
 
 /*
@@ -191,6 +191,16 @@ const fail = (reason: Reason, tag: string = reason) =>
   Effect.logWarning("worktree failed").pipe(
     Effect.annotateLogs({ reason: tag }),
     Effect.andThen(Effect.fail(new WorktreeError({ reason }))),
+  );
+
+/**
+ * AFT-601: a `.git` check that failed, as `unsafe-repo` carrying the check's detail (which setting
+ * or path, and the command that fixes it) for the owner. The log keeps the issue tag only.
+ */
+const failUnsafe = (check: Extract<ProjectGitCheck, { ok: false }>) =>
+  Effect.logWarning("worktree failed").pipe(
+    Effect.annotateLogs({ reason: "unsafe-repo", issue: check.issue }),
+    Effect.andThen(Effect.fail(new WorktreeError({ reason: "unsafe-repo", detail: check.detail }))),
   );
 
 /** Timeout → `git-timeout`; anything else → `git-error`. */
@@ -437,7 +447,8 @@ const layoutOf = (paths: Resolver, root: string) =>
     if (!isAbsolute(root)) return yield* fail("unsafe-input", "relative-root");
     // R9-8: every entry point resolves its layout here first; a project whose `.git` is not in
     // its checked shape (a planted `commondir` or config redirect) gets no git command at all.
-    if (!projectGitDir(root).ok) return yield* fail("unsafe-repo");
+    const gitCheck = projectGitDir(root);
+    if (!gitCheck.ok) return yield* failUnsafe(gitCheck);
     const realRoot = yield* paths.physical(root);
     const dir = cardWorktreesDir(realRoot);
     if ((yield* paths.physical(dir)) !== dir) return yield* fail("git-error", "unsafe-path");
@@ -1583,7 +1594,8 @@ export const moveWorktreeOutOfProject = (root: string, path: string): Effect.Eff
         yield* runGit(layout.realRoot, ["worktree", "move", checked, target], env, {
           timeoutMs: WORKTREE_ADD_TIMEOUT_MS,
         }).pipe(Effect.catch(toWorktreeError));
-        if (!worktreeGitDir(layout.realRoot, target).ok) return yield* fail("unsafe-repo");
+        const gitCheck = worktreeGitDir(layout.realRoot, target);
+        if (!gitCheck.ok) return yield* failUnsafe(gitCheck);
         yield* dropEmptyLegacyDir(layout);
         return target;
       }),
@@ -1674,7 +1686,8 @@ export const branchPoint = (path: string, baseSha: string): Effect.Effect<string
     const layout = yield* layoutOf(paths, yield* rootOfPath(path));
     const dir = yield* checkedPath(paths, layout, path);
     // R9-8: git runs IN the worktree here, so its own links into the project `.git` are checked.
-    if (!worktreeGitDir(layout.realRoot, dir).ok) return yield* fail("unsafe-repo");
+    const gitCheck = worktreeGitDir(layout.realRoot, dir);
+    if (!gitCheck.ok) return yield* failUnsafe(gitCheck);
     const env = baseEnv();
     const ancestor = yield* runGit(dir, ["merge-base", "--is-ancestor", sha, "HEAD"], env, {
       readOnly: true,
@@ -1843,7 +1856,8 @@ export const worktreeChangeTouches = (
     const paths = makeResolver();
     const layout = yield* layoutOf(paths, yield* rootOfPath(path));
     const dir = yield* checkedPath(paths, layout, path);
-    if (!worktreeGitDir(layout.realRoot, dir).ok) return yield* fail("unsafe-repo");
+    const gitCheck = worktreeGitDir(layout.realRoot, dir);
+    if (!gitCheck.ok) return yield* failUnsafe(gitCheck);
     const env = baseEnv();
     let found = false;
     const scan = (args: ReadonlyArray<string>) => {
@@ -1901,7 +1915,8 @@ const checkedWorktree = (path: string): Effect.Effect<{ readonly dir: string; re
     const layout = yield* layoutOf(paths, yield* rootOfPath(path));
     const dir = yield* checkedPath(paths, layout, path);
     // R9-8: git runs IN the worktree here, so its own links into the project `.git` are checked.
-    if (!worktreeGitDir(layout.realRoot, dir).ok) return yield* fail("unsafe-repo");
+    const gitCheck = worktreeGitDir(layout.realRoot, dir);
+    if (!gitCheck.ok) return yield* failUnsafe(gitCheck);
     return { dir, env: baseEnv() };
   });
 
@@ -2412,7 +2427,8 @@ export const commitWorktreeChanges = (path: string, message: string): Effect.Eff
     const paths = makeResolver();
     const layout = yield* layoutOf(paths, yield* rootOfPath(path));
     const dir = yield* checkedPath(paths, layout, path);
-    if (!worktreeGitDir(layout.realRoot, dir).ok) return yield* fail("unsafe-repo");
+    const gitCheck = worktreeGitDir(layout.realRoot, dir);
+    if (!gitCheck.ok) return yield* failUnsafe(gitCheck);
     const { ownerEnv } = yield* safeEnv([layout.realRoot]);
     const opts = { notEngine: true } as const;
     const branch = (yield* runGit(dir, ["symbolic-ref", "-q", "HEAD"], ownerEnv, { ...opts, readOnly: true }).pipe(
@@ -2543,7 +2559,8 @@ export const harnessGit = (root: string): Effect.Effect<HarnessGit, WorktreeErro
         Effect.gen(function* () {
           if (!isAbsolute(path)) return yield* fail("unsafe-input", "relative-path");
           const dir = yield* checkedPath(makeResolver(), layout, path);
-          if (!worktreeGitDir(layout.realRoot, dir).ok) return yield* fail("unsafe-repo");
+          const gitCheck = worktreeGitDir(layout.realRoot, dir);
+          if (!gitCheck.ok) return yield* failUnsafe(gitCheck);
           return dir;
         }),
       run: (dir, args, o = {}) =>

@@ -649,6 +649,14 @@ export const START_FAILURE_COPY: Partial<Record<WorktreeError["reason"], string>
   removing: "The card's worktree is being removed. Start the card again once that finishes.",
 };
 const GENERIC_START_FAILURE = "The card's run could not start.";
+/**
+ * A start failure's copy: the fixed sentence, then (AFT-601) for `unsafe-repo` which check of the
+ * project's `.git` failed and the command that fixes it.
+ */
+export const startFailureCopy = (e: WorktreeError): string => {
+  const copy = START_FAILURE_COPY[e.reason] ?? GENERIC_START_FAILURE;
+  return e.detail === undefined ? copy : `${copy} ${e.detail}`;
+};
 const MODEL_UNAVAILABLE = "The card's agent or model is not available.";
 const ATTACHMENT_FAILURE = "An image of the card could not be sent.";
 /** A run that failed `account-login-required`: the card's red badge (spec §10.6). */
@@ -5219,7 +5227,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           if (removing) return;
         }
         const ensured = yield* ensureWorktree(card.value, project.value.path, run).pipe(
-          Effect.mapError((e) => START_FAILURE_COPY[e.reason] ?? GENERIC_START_FAILURE),
+          Effect.mapError(startFailureCopy),
         );
         // Cancelled during git: no thread is made.
         if (!stillStarting(run)) return;
