@@ -3,12 +3,11 @@ import {
   type ParsedPatch,
   type RenderedSide,
   type ScmLaneSegment,
-  type ScmPr,
   selectionBetween,
 } from "@aftermath/contracts";
 
 /*
- * Git panel part 2 (pure): the panel's selection mapping, conflict regions, PR copy and graph
+ * Git panel part 2 (pure): the panel's selection mapping, conflict regions, commit draft and graph
  * geometry. Spec `2026-12-07-git-panel-part-2-design.md`.
  */
 
@@ -176,57 +175,8 @@ export const conflictCardText = (
 };
 
 // ---------------------------------------------------------------------------------------------
-// S5: the PR card's copy.
+// S6: the commit box's ✨ draft.
 // ---------------------------------------------------------------------------------------------
-
-export type ChecksSummary = {
-  readonly pass: number;
-  readonly fail: number;
-  readonly pending: number;
-  readonly total: number;
-  /** gh could not fetch the checks: unknown, not "none". */
-  readonly unavailable?: boolean;
-};
-
-export const checksSummary = (pr: Extract<ScmPr, { state: "pr" }>): ChecksSummary => {
-  let pass = 0;
-  let fail = 0;
-  let pending = 0;
-  for (const c of pr.checks) {
-    if (c.bucket === "pass" || c.bucket === "success") pass += 1;
-    else if (c.bucket === "fail" || c.bucket === "cancel" || c.bucket === "failure") fail += 1;
-    else if (c.bucket === "pending") pending += 1;
-  }
-  return { pass, fail, pending, total: pr.checks.length, unavailable: pr.checksUnavailable === true };
-};
-
-export const prStateText = (pr: Extract<ScmPr, { state: "pr" }>): string => {
-  if (pr.prState === "MERGED") return "Merged";
-  if (pr.prState === "CLOSED") return "Closed";
-  if (pr.isDraft) return "Draft";
-  if (pr.reviewDecision === "APPROVED") return "Approved";
-  if (pr.reviewDecision === "CHANGES_REQUESTED") return "Changes requested";
-  return "Open";
-};
-
-/** UI 2: the PR state badge's tone. */
-export const prStateTone = (pr: Extract<ScmPr, { state: "pr" }>): "success" | "danger" | "neutral" | "info" | "warning" => {
-  if (pr.prState === "MERGED") return "success";
-  if (pr.prState === "CLOSED") return "danger";
-  if (pr.isDraft) return "neutral";
-  if (pr.reviewDecision === "APPROVED") return "success";
-  if (pr.reviewDecision === "CHANGES_REQUESTED") return "warning";
-  return "info";
-};
-
-/** UI 2: one check's outcome by `gh`'s bucket (its icon and tone in the list). */
-export type CheckOutcome = "pass" | "fail" | "pending" | "skipped";
-export const checkOutcome = (bucket: string): CheckOutcome => {
-  if (bucket === "pass" || bucket === "success") return "pass";
-  if (bucket === "fail" || bucket === "cancel" || bucket === "failure") return "fail";
-  if (bucket === "pending") return "pending";
-  return "skipped";
-};
 
 /**
  * Where a ✨ draft lands, given the box as it is when the draft arrives (not when ✨ was clicked:
@@ -234,17 +184,6 @@ export const checkOutcome = (bucket: string): CheckOutcome => {
  */
 export const landDraft = (current: string, drafted: string): { readonly fill: string } | { readonly confirm: string } =>
   current.trim() === "" ? { fill: drafted } : { confirm: drafted };
-
-/** The form's Create: not while busy, read-only (a write block appeared after it opened) or untitled. */
-export const canCreatePr = (s: { readonly busy: boolean; readonly readOnly: boolean; readonly title: string }): boolean =>
-  !s.busy && !s.readOnly && s.title.trim() !== "";
-
-export const checksText = (s: ChecksSummary): string => {
-  if (s.total === 0) return s.unavailable === true ? "Checks unavailable" : "No checks";
-  if (s.fail > 0) return `${s.fail} failing`;
-  if (s.pending > 0) return `${s.pending} running`;
-  return `${s.pass}/${s.total} passed`;
-};
 
 // ---------------------------------------------------------------------------------------------
 // S7: one graph row's SVG geometry.

@@ -174,7 +174,7 @@ export class ScmRefused extends Schema.TaggedError<ScmRefused>()("ScmRefused", {
 
 /** ✨ drafts read at most this much of the staged diff. */
 export const SCM_DRAFT_DIFF_MAX = 50_000;
-/** The panel re-reads a PR's state this often while visible (ms). */
+/** The Git page re-reads its pull requests and issues this often while visible (ms). */
 export const SCM_PR_POLL_MS = 60_000;
 /** History pages are at most this long. */
 export const SCM_LOG_PAGE_MAX = 200;
@@ -192,48 +192,6 @@ export type ScmFileDiffResult = typeof ScmFileDiffResult.Type;
 
 const LineNumbers = Schema.Array(NonNegativeInt).check(Schema.isMaxLength(100_000));
 export const ScmLineSelection = Schema.Struct({ old: LineNumbers, new: LineNumbers });
-
-export const ScmPrCheck = Schema.Struct({
-  name: Schema.String,
-  /** `gh pr checks`' bucket: pass, fail, pending, skipping, cancel. */
-  bucket: Schema.String,
-  link: Schema.String,
-  workflow: Schema.String,
-});
-export type ScmPrCheck = typeof ScmPrCheck.Type;
-
-export const ScmPr = Schema.Union([
-  /** `gh` missing, signed out or failing: a hint, never a block. */
-  Schema.Struct({ state: Schema.Literal("unavailable"), reason: Schema.Literals(["no-gh", "no-auth", "error"]), hint: Schema.String }),
-  Schema.Struct({ state: Schema.Literal("no-branch") }),
-  /** No PR for the branch yet. `pushed`: the branch is on its remote and not ahead (Create allowed). */
-  Schema.Struct({
-    state: Schema.Literal("none"),
-    branch: Schema.String,
-    base: Schema.String,
-    pushed: Schema.Boolean,
-    isBase: Schema.Boolean,
-  }),
-  Schema.Struct({
-    state: Schema.Literal("pr"),
-    branch: Schema.String,
-    number: NonNegativeInt,
-    url: Schema.String,
-    title: Schema.String,
-    /** OPEN, CLOSED, MERGED. */
-    prState: Schema.String,
-    isDraft: Schema.Boolean,
-    reviewDecision: Schema.String,
-    mergeable: Schema.String,
-    mergeStateStatus: Schema.String,
-    headRefOid: Schema.String,
-    baseRefName: Schema.String,
-    checks: Schema.Array(ScmPrCheck),
-    /** `gh pr checks` failed (network, rate limit): `checks` is empty but unknown, not "none". */
-    checksUnavailable: Schema.optionalKey(Schema.Boolean),
-  }),
-]);
-export type ScmPr = typeof ScmPr.Type;
 
 /** UI v2 Pull requests: which of the owner's pull requests the screen lists. */
 export const ScmPrListState = Schema.Literals(["open", "merged", "closed"]);
@@ -498,8 +456,6 @@ export const ScmRpcs = RpcGroup.make(
   }),
   /** S6: a commit message drafted from the staged diff by a fast model with no tools. Never commits. */
   Rpc.make("ScmDraftMessage", { payload: Base, success: Schema.Struct({ message: Schema.String }), error: Errors }),
-  /** S5: the current branch's pull request through `gh` (project checkout only). */
-  Rpc.make("ScmPrStatus", { payload: { projectId: Schema.String }, success: ScmPr, error: Errors }),
   /**
    * UI v2 Pull requests: the owner's pull requests in every project, newest first. UI v3: one
    * project's (`projectId`), and everyone's (`author: "anyone"`).
@@ -552,16 +508,6 @@ export const ScmRpcs = RpcGroup.make(
   }),
   /** P8b History: `git revert` of one commit on the target's branch (clean tree, not a merge). Undoable. */
   Rpc.make("ScmRevert", { payload: { ...Base, sha: Schema.String }, success: Schema.Struct({ sha: Schema.String }), error: Errors }),
-  Rpc.make("ScmPrDraft", {
-    payload: { projectId: Schema.String },
-    success: Schema.Struct({ title: Schema.String, body: Schema.String, base: Schema.String }),
-    error: Errors,
-  }),
-  Rpc.make("ScmPrCreate", {
-    payload: { projectId: Schema.String, title: Schema.String, body: Schema.String, draft: Schema.Boolean, base: Schema.String },
-    success: Schema.Struct({ url: Schema.String, number: NonNegativeInt }),
-    error: Errors,
-  }),
   /** S7: a page of history (topo order) with its graph lanes. */
   Rpc.make("ScmLog", {
     /** `ref`: one branch's commits (UI v3 History's branch filter); absent: every branch. */

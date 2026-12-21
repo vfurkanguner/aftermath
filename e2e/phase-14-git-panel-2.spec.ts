@@ -250,95 +250,28 @@ test("git-panel-2-rebase-conflict-names-its-sides", async () => {
   expect(readFileSync(join(e.repo, "src/app.ts"), "utf8")).toBe("export const mine = true;\n");
 });
 
-// Follow-ups D: `gh pr checks` also exits 1 for real errors; that is "unavailable", not "No checks".
-test("git-panel-2-pr-checks-unavailable", async () => {
+// AFT-622: the Pull requests tab is the list alone. While `gh` has not answered, one spinner shows
+// (the checked-out branch's own PR card, with a spinner of its own, is gone).
+test("pull-requests-one-spinner-while-loading", async () => {
   test.setTimeout(120_000);
   const bin = join(mkdtempSync(join(tmpdir(), "aftermath-gh-")), "gh");
-  writeFileSync(
-    bin,
-    `#!/bin/sh
-case "$2" in
-view) echo '{"number":8,"url":"https://github.com/o/r/pull/8","state":"OPEN","title":"Flaky CI","isDraft":false,"reviewDecision":"","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","headRefOid":"abc","baseRefName":"main"}' ;;
-checks) echo 'HTTP 502: Bad Gateway (https://api.github.com/graphql)' >&2; exit 1 ;;
-esac
-`,
-  );
+  // Every gh call takes 15 s (under gh's 20 s timeout): the tab stays loading while it is checked.
+  writeFileSync(bin, `#!/bin/sh\nsleep 15\necho '[]'\n`);
   chmodSync(bin, 0o755);
   const e = await setupP13(tr, { ...ENV, AFTERMATH_TEST_GH_BIN: bin }, makeClonedRepo);
   const page = e.page;
-  await openPanel(page, e.projectId);
-  // UI 2: the PR is the panel's "Pull request" view.
-  await page.getByTestId("scm-tab-pr").click();
-  const card = page.getByTestId("scm-pr");
-  await expect(card).toHaveAttribute("data-state", "pr", { timeout: UI_MS });
-  await expect(card.getByTestId("scm-pr-checks")).toHaveText("Checks unavailable");
-  await expect(card.getByTestId("scm-pr-check")).toHaveCount(0);
-});
-
-// Follow-ups D: a local branch tracking a remote branch of another name (`feat` → `origin/feature-x`):
-// gh is asked about `feature-x`, so the PR is found.
-test("git-panel-2-pr-found-by-the-upstream-branch-name", async () => {
-  test.setTimeout(120_000);
-  const dir = mkdtempSync(join(tmpdir(), "aftermath-gh-"));
-  const bin = join(dir, "gh");
-  const seen = join(dir, "args.txt");
-  writeFileSync(
-    bin,
-    `#!/bin/sh
-echo "$@" >> ${seen}
-case "$2" in
-view) if [ "$3" = "feature-x" ]; then echo '{"number":9,"url":"https://github.com/o/r/pull/9","state":"OPEN","title":"Feature X","isDraft":false,"reviewDecision":"","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","headRefOid":"abc","baseRefName":"main"}'; else echo "no pull requests found for branch \\"$3\\"" >&2; exit 1; fi ;;
-checks) echo '[]' ;;
-esac
-`,
-  );
-  chmodSync(bin, 0o755);
-  const e = await setupP13(tr, { ...ENV, AFTERMATH_TEST_GH_BIN: bin }, () => {
-    const repo = makeClonedRepo();
-    git(repo, "checkout", "-q", "-b", "feat");
-    writeFileSync(join(repo, "feat.txt"), "feat\n");
-    git(repo, "add", "feat.txt");
-    git(repo, "commit", "-q", "-m", "Add feat");
-    git(repo, "push", "-q", "-u", "origin", "feat:feature-x");
-    return repo;
-  });
-  const page = e.page;
-  await openPanel(page, e.projectId);
-  // UI 2: the PR is the panel's "Pull request" view.
-  await page.getByTestId("scm-tab-pr").click();
-  const card = page.getByTestId("scm-pr");
-  await expect(card).toHaveAttribute("data-state", "pr", { timeout: UI_MS });
-  await expect(card.getByTestId("scm-pr-link")).toHaveText("#9 Feature X");
-  expect(readFileSync(seen, "utf8")).toContain("pr view feature-x --json");
-});
-
-test("git-panel-2-pr-card", async () => {
-  test.setTimeout(120_000);
-  const bin = join(mkdtempSync(join(tmpdir(), "aftermath-gh-")), "gh");
-  writeFileSync(
-    bin,
-    `#!/bin/sh
-case "$2" in
-view) echo '{"number":7,"url":"https://github.com/o/r/pull/7","state":"OPEN","title":"Panel PR","isDraft":false,"reviewDecision":"","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","headRefOid":"abc","baseRefName":"main"}' ;;
-checks) echo '[{"name":"build","state":"SUCCESS","bucket":"pass","link":"https://example.invalid/1","workflow":"CI"},{"name":"test","state":"FAILURE","bucket":"fail","link":"","workflow":"CI"}]'; exit 1 ;;
-esac
-`,
-  );
-  chmodSync(bin, 0o755);
-  const e = await setupP13(tr, { ...ENV, AFTERMATH_TEST_GH_BIN: bin }, makeClonedRepo);
-  const page = e.page;
-  await openPanel(page, e.projectId);
-  // UI 2: the PR is the panel's "Pull request" view.
-  await page.getByTestId("scm-tab-pr").click();
-  const card = page.getByTestId("scm-pr");
-  await expect(card).toHaveAttribute("data-state", "pr", { timeout: UI_MS });
-  await expect(card.getByTestId("scm-pr-link")).toHaveText("#7 Panel PR");
-  await expect(card.getByTestId("scm-pr-checks")).toHaveText("1 failing");
-  await expect(card.getByTestId("scm-pr-check")).toHaveCount(2);
-  // The rest of the panel works alongside it.
-  await page.getByTestId("scm-tab-changes").click();
-  writeFileSync(join(e.repo, "x.txt"), "x\n");
-  await expect(row(page, "untracked", "x.txt")).toBeVisible({ timeout: UI_MS });
+  await page.getByTestId("sidebar-pull-requests").click({ timeout: UI_MS });
+  const screen = page.getByTestId("pull-requests");
+  const spinners = screen.getByRole("status", { name: "Loading" });
+  await expect(spinners).toHaveCount(1, { timeout: UI_MS });
+  await expect(screen.getByTestId("scm-pr")).toHaveCount(0);
+  // Still one a moment later: nothing under the list adds its own.
+  await page.waitForTimeout(1_000);
+  await expect(spinners).toHaveCount(1);
+  await expect(page.getByTestId("scm-pr")).toHaveCount(0);
+  // gh answers: the list's empty state, and no spinner.
+  await expect(screen.getByTestId("pull-requests-empty")).toBeVisible({ timeout: 30_000 });
+  await expect(spinners).toHaveCount(0);
 });
 
 // UI v2 Pull requests, UI v3 Git page: the sidebar footer's Git opens the Git page on its Pull

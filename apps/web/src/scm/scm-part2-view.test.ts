@@ -2,10 +2,6 @@ import { parsePatch } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   appendLogPage,
-  canCreatePr,
-  checkOutcome,
-  checksSummary,
-  checksText,
   conflictCardText,
   conflictCount,
   conflictSideLabels,
@@ -14,8 +10,6 @@ import {
   LogPager,
   linesOfRange,
   parseConflicts,
-  prStateText,
-  prStateTone,
   refChips,
   shownRefChips,
   splitMessage,
@@ -140,57 +134,6 @@ describe("history paging", () => {
     await more;
     expect(h.rows()).toEqual(["a", "b", "c"]);
     expect(appendLogPage([{ sha: "x" }], [{ sha: "x" }]).map((r) => r.sha)).toEqual(["x"]);
-  });
-});
-
-describe("PR copy", () => {
-  const pr = {
-    state: "pr" as const,
-    branch: "f",
-    number: 1,
-    url: "u",
-    title: "t",
-    prState: "OPEN",
-    isDraft: false,
-    reviewDecision: "",
-    mergeable: "",
-    mergeStateStatus: "",
-    headRefOid: "",
-    baseRefName: "main",
-    checks: [
-      { name: "a", bucket: "pass", link: "", workflow: "" },
-      { name: "b", bucket: "pending", link: "", workflow: "" },
-    ],
-  };
-  it("summarises state and checks", () => {
-    expect(prStateText(pr)).toBe("Open");
-    expect(prStateText({ ...pr, prState: "MERGED" })).toBe("Merged");
-    expect(prStateText({ ...pr, isDraft: true })).toBe("Draft");
-    expect(checksText(checksSummary(pr))).toBe("1 running");
-    expect(checksText(checksSummary({ ...pr, checks: [{ name: "x", bucket: "fail", link: "", workflow: "" }] }))).toBe("1 failing");
-    expect(checksText(checksSummary({ ...pr, checks: [] }))).toBe("No checks");
-    expect(checksText(checksSummary({ ...pr, checks: [], checksUnavailable: true }))).toBe("Checks unavailable");
-  });
-  it("UI 2: the state badge's tone and each check's outcome", () => {
-    expect(prStateTone(pr)).toBe("info");
-    expect(prStateTone({ ...pr, prState: "MERGED" })).toBe("success");
-    expect(prStateTone({ ...pr, prState: "CLOSED" })).toBe("danger");
-    expect(prStateTone({ ...pr, isDraft: true })).toBe("neutral");
-    expect(prStateTone({ ...pr, reviewDecision: "CHANGES_REQUESTED" })).toBe("warning");
-    expect(["pass", "success", "fail", "cancel", "pending", "skipping"].map(checkOutcome)).toEqual([
-      "pass",
-      "pass",
-      "fail",
-      "fail",
-      "pending",
-      "skipped",
-    ]);
-  });
-  it("Create is off while busy, read-only or untitled", () => {
-    expect(canCreatePr({ busy: false, readOnly: false, title: "T" })).toBe(true);
-    expect(canCreatePr({ busy: false, readOnly: true, title: "T" })).toBe(false);
-    expect(canCreatePr({ busy: true, readOnly: false, title: "T" })).toBe(false);
-    expect(canCreatePr({ busy: false, readOnly: false, title: "  " })).toBe(false);
   });
 });
 
