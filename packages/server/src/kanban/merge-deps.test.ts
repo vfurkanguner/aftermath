@@ -10,6 +10,7 @@ import { harnessCheckPolicy } from "../sandbox/harness-policy.js";
 import { requiredTools } from "../test-support/tools.js";
 import { type CheckOutcome, checkCacheEnv, runCheck } from "./merge-checks.js";
 import {
+  cloneDirArgs,
   INSTALL_COMMAND,
   INSTALL_TAIL_LINES,
   installIsCurrent,
@@ -78,6 +79,11 @@ const prepare = (p: { root: string; merge: string }, calls: Calls, over: Partial
   );
 
 describe("prepareDependencies", () => {
+  test("AFT-637: cloneDirArgs uses -Rc on macOS and -a --reflink=auto on Linux", () => {
+    expect(cloneDirArgs("/a/node_modules", "/b/node_modules", "darwin")).toEqual(["-Rc", "/a/node_modules", "/b/node_modules"]);
+    expect(cloneDirArgs("/a/node_modules", "/b/node_modules", "linux")).toEqual(["-a", "--reflink=auto", "/a/node_modules", "/b/node_modules"]);
+  });
+
   test("identical lockfile, config and package.json files: the checkout's node_modules are cloned, as real folders", async () => {
     const p = setup();
     // A leftover of the last checks (card code could write there): wiped, not merged into.

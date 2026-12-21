@@ -340,10 +340,20 @@ const isRealDir = (path: string) =>
     () => false,
   );
 
-/** `cp -Rc from to` (APFS clone; `to` must not exist, so nothing nests). */
+/**
+ * AFT-637: platform-specific `cp` arguments for cloning `node_modules` into a merge worktree
+ * (`to` must not exist, so nothing nests). macOS uses APFS clonefile (`-Rc`); Linux GNU `cp`
+ * rejects `-c` and uses `-a --reflink=auto` (copy-on-write where supported, regular copy else).
+ */
+export const cloneDirArgs = (
+  from: string,
+  to: string,
+  platform: NodeJS.Platform = process.platform,
+): ReadonlyArray<string> => (platform === "darwin" ? ["-Rc", from, to] : ["-a", "--reflink=auto", from, to]);
+
 const cloneDir = (from: string, to: string): Promise<boolean> =>
   new Promise((resolve) => {
-    execFile("/bin/cp", ["-Rc", from, to], { timeout: MERGE_CHECK_TIMEOUT_MS }, (error) => resolve(error === null));
+    execFile("/bin/cp", [...cloneDirArgs(from, to)], { timeout: MERGE_CHECK_TIMEOUT_MS }, (error) => resolve(error === null));
   });
 
 export interface DepsSpec {
