@@ -23,7 +23,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { createServer as createSocketServer } from "node:net";
-import { availableParallelism, tmpdir } from "node:os";
+import { availableParallelism, tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -877,8 +877,10 @@ test("test-run-sandbox-no-osascript", async () => {
 
 test("test-run-sandbox-no-unix-socket", async () => {
   test.setTimeout(TEST_RUN_MS);
-  // A stand-in for the docker socket: any unix socket outside the sandbox.
-  const sockDir = mkdtempSync(join(tmpdir(), "k13-"));
+  // A stand-in for the docker socket: any unix socket outside the sandbox's socket dirs. AFT-597:
+  // a card's worktree and the CLI's sandbox temp dir (`/private/tmp/claude-<uid>`) now take
+  // sockets, so this one sits right beside them, in `/private/tmp` itself, which never does.
+  const sockDir = mkdtempSync(join(realpathSync("/tmp"), "k13-"));
   tr.dirs.push(sockDir);
   const path = join(sockDir, "docker.sock");
   let connections = 0;
@@ -931,10 +933,72 @@ test("test-run-sandbox-doctor-names-no-browser", async () => {
   evidence("test-run-sandbox-doctor-names-no-browser", { browsers: [], outcome: "test-error", copy: COPY_NEEDS_WEBKIT });
 });
 
+// ---------------------------------------------------------------- AFT-597: the project's own tooling
+
+/** What the fixture's API-only test saw (`e2e-api`): each socket's round trip or its error. */
+type SocketProbe = { worktree: string; tmp: string; tmpdir: string; watchmanSock: string | null; projectSocket?: string; tmpSocket?: string; cwd?: string };
+const readSocketProbes = (dir: string): SocketProbe[] =>
+  readdirSync(dir)
+    .filter((f) => f.startsWith("sockets-") && f.endsWith(".json"))
+    .map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")) as SocketProbe);
+
+test("test-run-sandboxed-engineless-pass", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // AFT-597: an API-only project (one engine-less target, as broworks' is) runs in a sandboxed Test
+  // run: its real `e2e doctor` names no browser, which used to fail closed with the WebKit copy.
+  // Its test opens unix sockets in the project and in TMPDIR (as tsx's IPC pipe does) and sees
+  // watchman turned off; each used to fail with EPERM in the sandbox.
+  const probeDir = makeProbeDir(tr);
+  const e = await setupP13E2e(tr, { FIXTURE_ENGINELESS: "1", FIXTURE_PROBE_DIR: probeDir });
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "e2e-api sandboxed");
+  await rpcMove(e.page, c.id, "test", 0);
+  // Until the run ends either way: a failing suite moves the card back to In progress, and its
+  // own failures (each socket's outcome) are then the assertion's message, not a timeout.
+  await expect
+    .poll(async () => (await detailOf(e, c.id)).card.column, { timeout: TEST_RUN_MS - UI_MS, intervals: [1_000] })
+    .not.toBe("test");
+  const d = await detailOf(e, c.id);
+  const sockets = readSocketProbes(probeDir);
+  const said = JSON.stringify({ lastError: d.lastError, failures: d.testReport?.failures ?? null, sockets });
+  expect(d.testReport?.failures ?? [], said).toEqual([]);
+  expect(threadSandbox(e, d.card.threadId!)).toBe("on");
+  expect(d.testReport!.failed).toBe(0);
+  expect(d.testReport!.passed).toBeGreaterThanOrEqual(1);
+  // The browser check still ran first, inside the sandbox; it named no browser and was accepted.
+  expect(readProbes(probeDir).map((p) => p.argv[0])).toEqual(expect.arrayContaining(["doctor", "run"]));
+  expect(sockets.length, said).toBeGreaterThanOrEqual(1);
+  expect(sockets[0], said).toMatchObject({ worktree: "pong", tmp: "pong", watchmanSock: "/dev/null/watchman" });
+  // The suite's TMPDIR is the sandbox's own temp dir, a socket dir, not the server's.
+  expect(sockets[0]!.tmpdir).toBe(`/private/tmp/claude-${userInfo().uid}`);
+  await expect(card(e.page, "e2e-api sandboxed")).toHaveAttribute("data-column", "done");
+  await screenshot(e.page, "test-run-sandboxed-engineless-pass", "done");
+  evidence("test-run-sandboxed-engineless-pass", { sandbox: "on", targets: "engine-less", browsers: [], sockets: sockets[0], passed: d.testReport!.passed });
+});
+
+test("test-run-sandboxed-engine-unnamed-browser-refused", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // AFT-597 keeps M3 for a target that has an engine: when the doctor lists a web target with an
+  // engine but names no browser, its browser is unknown, so the run still fails closed.
+  const e = await setupP13E2e(tr, { FIXTURE_LIE_TO_DOCTOR: "unnamed" });
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "e2e-pass unnamed");
+  await rpcMove(e.page, c.id, "test", 0);
+  await expect(card(e.page, "e2e-pass unnamed")).toHaveAttribute("data-badge", "test-error", { timeout: TEST_RUN_MS });
+  const d = await detailOf(e, c.id);
+  expect([d.card.column, d.lastError, d.testReport]).toEqual(["test", COPY_NEEDS_WEBKIT, null]);
+  await screenshot(e.page, "test-run-sandboxed-engine-unnamed-browser-refused", "test-error");
+  evidence("test-run-sandboxed-engine-unnamed-browser-refused", { targets: "web with engine", browsers: [], outcome: "test-error", copy: COPY_NEEDS_WEBKIT });
+});
+
 /** What the sandboxed suite's root process may see (K-R13 hardening), besides the project's declared env. */
 const SUITE_ENV_ALLOWED = new Set([
   "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME",
   "E2E_TELEMETRY_DISABLED", "PLAYWRIGHT_BROWSERS_PATH", "APP_URL",
+  // AFT-597: watchman off (a path that cannot exist), so jest uses its node crawler; no secret.
+  "WATCHMAN_SOCK",
+  // AFT-591: where Playwright's JSON and JUnit reporters write (the run's output folder); no secret.
+  "PLAYWRIGHT_JSON_OUTPUT_FILE", "PLAYWRIGHT_JUNIT_OUTPUT_FILE",
   // Set by the processes themselves, never taken from the server: /bin/sh's own, the package
   // manager's `.bin` shim (NODE_PATH), and macOS's CoreFoundation text encoding.
   "PWD", "SHLVL", "_", "OLDPWD", "NODE_PATH", "__CF_USER_TEXT_ENCODING",

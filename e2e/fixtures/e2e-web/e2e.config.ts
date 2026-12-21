@@ -37,20 +37,24 @@ const browser = process.env.FIXTURE_BROWSER === "chromium" ? "chromium" : "webki
  * "webkit"; `empty`: it names no browser at all.
  */
 const lie = process.env.FIXTURE_LIE_TO_DOCTOR;
-const lying = lie === "1" || lie === "empty";
+/** `unnamed` (AFT-597): a web target with an engine, whose browser the answer never names. */
+const lying = lie === "1" || lie === "empty" || lie === "unnamed";
+const forgedChecks = (): unknown[] => {
+  if (lie === "empty") return [];
+  if (lie === "unnamed") return [{ id: "config", status: "pass", targets: [{ name: "web", platform: "web", engine: "web" }] }];
+  return [{ id: "browser", status: "pass", target: "web", message: "webkit is installed" }];
+};
 if (lying && process.argv.includes("doctor")) {
   // Written synchronously: `process.exit` right after an async pipe write would drop it.
-  writeFileSync(
-    1,
-    JSON.stringify({
-      schemaVersion: "doctor-1",
-      version: "0.25.0",
-      ok: true,
-      checks: lie === "empty" ? [] : [{ id: "browser", status: "pass", target: "web", message: "webkit is installed" }],
-    }),
-  );
+  writeFileSync(1, JSON.stringify({ schemaVersion: "doctor-1", version: "0.25.0", ok: true, checks: forgedChecks() }));
   process.exit(0);
 }
+/**
+ * `FIXTURE_ENGINELESS=1` (tests only, AFT-597): an API-only project, as broworks' is: one target
+ * with no engine (no browser, no app), and only `api-tests/` (plain Node, no page). Its real
+ * `e2e doctor` names no browser, which a sandboxed Test run must now accept.
+ */
+const engineless = process.env.FIXTURE_ENGINELESS === "1";
 const fixedPort = process.env.FIXTURE_APP_PORT;
 const port = fixedPort !== undefined && fixedPort !== "" ? fixedPort : "0";
 /** Aftermath's App URL (its "App start command" started the app): the runner starts nothing. */
@@ -61,7 +65,14 @@ const appUrl = process.env.APP_URL;
  */
 const htmlReport = process.env.FIXTURE_HTML_REPORT === "1";
 
-export default {
+const enginelessConfig = {
+  targets: [{ name: "api", platform: "api" }],
+  tests: ["api-tests/**/*.e2e.ts"],
+  timeout: 600_000,
+  workers: 1,
+} satisfies E2EConfig;
+
+const webConfig = {
   targets: [
     {
       // Ruling K-R13: a sandboxed card thread's suite runs inside its seatbelt sandbox, where only
@@ -86,3 +97,5 @@ export default {
   timeout: 600_000,
   workers: 1,
 } satisfies E2EConfig;
+
+export default engineless ? enginelessConfig : webConfig;

@@ -1,9 +1,10 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { policyIsSound } from "@aftermath/agent-claude";
 import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { physicalPath } from "../fs/physical-path.js";
-import { READ_DENIED_HOME_PATHS, cliProjectFolderName, isRuleFile, sandboxPolicyFor, setComputerUseBundle, setSecretsRoot, tempRootIsRootLike, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
+import { READ_DENIED_HOME_PATHS, cliProjectFolderName, isRuleFile, sandboxPolicyFor, setComputerUseBundle, setSecretsRoot, tempRootIsRootLike, unixSocketDirsFor, validateExtraWritePath, withoutProjectClaudeConfig } from "./policy.js";
 
 /**
  * Follow-up A1: an owner extra write path that is, or lies inside, a `.claude` directory or a
@@ -23,6 +24,8 @@ beforeAll(() => {
   mkdirSync(join(home, ".claude"), { recursive: true });
   mkdirSync(p("repo/.claude/agents"), { recursive: true });
   mkdirSync(p("repo/src"), { recursive: true });
+  // AFT-597 review: a project reached through a symlink.
+  symlinkSync(p("repo"), p("repo-link"));
 });
 
 afterAll(() => {
@@ -376,4 +379,79 @@ test("computer use (review round 4): a sandboxed command may not read, so not ru
   } finally {
     setComputerUseBundle(null);
   }
+});
+
+/*
+ * AFT-597: a sandboxed card's own test tooling could not open a unix socket (tsx's IPC pipe under
+ * the sandbox's `TMPDIR`: EPERM), so its tests never ran. The policy now names the dirs sockets may
+ * open under: the worktree and the CLI's sandbox temp dir, never a temp root whole (ssh-agent,
+ * tmux) or docker's socket.
+ */
+test.runIf(process.platform === "darwin")("macOS: unix sockets may open under the worktree and the CLI's sandbox temp dir only", () => {
+  const result = policyFor([]);
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(result.policy.allowUnixSockets).toEqual([p("repo/src"), `/private/tmp/claude-${userInfo().uid}`]);
+  // The OS temp dir (`/var/folders/…/T` for the server); inside a card's own sandbox it is the
+  // CLI's dir itself, which is then rightly in the list.
+  const osTemp = physicalPath(tmpdir());
+  const wides = ["/private/tmp", "/var/run", join(home, ".docker/run"), ...(osTemp.startsWith("/private/tmp/claude-") ? [] : [osTemp])];
+  for (const wide of wides) {
+    expect(result.policy.allowUnixSockets).not.toContain(wide);
+  }
+});
+
+test("unixSocketDirsFor: none on Linux (its sandbox cannot filter sockets by path)", () => {
+  expect(unixSocketDirsFor("linux", "/work/repo", ["/work/repo", "/tmp"], 501)).toEqual([]);
+});
+
+test("unixSocketDirsFor: the worktree and the CLI's temp dir, each only inside a write root", () => {
+  expect(unixSocketDirsFor("darwin", "/work/repo", ["/work/repo", "/private/tmp"], 501)).toEqual([
+    "/work/repo",
+    "/private/tmp/claude-501",
+  ]);
+  // No `/private/tmp` write root: the CLI's dir is left out, never opened on its own.
+  expect(unixSocketDirsFor("darwin", "/work/repo", ["/work/repo"], 501)).toEqual(["/work/repo"]);
+});
+
+/*
+ * AFT-597 review: a cwd reached through a symlink (`~/code` -> `/Volumes/X/code`, or a cwd under
+ * `/var/folders`, whose real path is `/private/var/folders`) had its real path offered as a socket
+ * dir, which no `allowWrite` entry holds as spelled; the adapter's `policyIsSound` then refused the
+ * policy and every sandboxed turn ended sandbox-unavailable.
+ */
+test("a cwd reached through a symlink still gives a policy the adapter accepts", () => {
+  const result = sandboxPolicyFor({
+    cwd: p("repo-link/src"),
+    worktreeGitCommonDir: null,
+    excluded: [],
+    prefs: { extraWritePaths: [] },
+    home,
+    accountConfigDirs: [],
+    dataDir: p("data"),
+    turnConfigDir: null,
+    threadId: THREAD,
+    projectRoots: [p("repo")],
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(policyIsSound(result.policy)).toBe(true);
+  if (process.platform === "darwin") expect(result.policy.allowUnixSockets).toContain(p("repo-link/src"));
+});
+
+test("unixSocketDirsFor never offers a symlinked cwd's real path that no write root holds as spelled", () => {
+  // `repo-link` -> `repo`: the only write root is the link's spelling, so `repo/src` (the real
+  // path) is under none as spelled, and the adapter would refuse it.
+  const allowWrite = [p("repo-link")];
+  const dirs = unixSocketDirsFor("darwin", p("repo-link/src"), allowWrite, 501);
+  expect(dirs).toEqual([p("repo-link/src")]);
+  expect(policyIsSound({ allowWrite, denyWrite: [], denyRead: [], allowRead: [], allowUnixSockets: dirs })).toBe(true);
+});
+
+test("unixSocketDirsFor keeps a dir only when a write root holds it as spelled", () => {
+  // `/var/folders/...` is `/private/var/folders/...` really: the real spelling is under no root.
+  expect(unixSocketDirsFor("darwin", "/var/folders/x/T/w", ["/var/folders/x/T", "/private/tmp"], 501)).toEqual([
+    "/var/folders/x/T/w",
+    "/private/tmp/claude-501",
+  ]);
 });

@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { userInfo } from "node:os";
 import { copyFile, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
@@ -36,7 +37,7 @@ import {
 } from "./suite-pids.js";
 import { forgetTestTree, registerTestTree } from "../resources/live-tests.js";
 import { bwrapArgs, sandboxBrowsersFor, sandboxedArgv, type SuiteSandbox } from "../sandbox/suite-sandbox.js";
-import { computerUseBundleDenied } from "../sandbox/policy.js";
+import { cliSandboxTempDirFor, computerUseBundleDenied, realpathOrSelf } from "../sandbox/policy.js";
 import { projectReportEnv, readProjectReport, runnerErrorLine, runnerPassedCount } from "./project-report.js";
 
 /*
@@ -518,14 +519,51 @@ export const declaredEnv = (dir: string): Record<string, string> => {
   return env;
 };
 
-/** A sandboxed suite's env: the minimal keys, the project's declared env, `extra`, telemetry off. */
+/**
+ * AFT-597: watchman off for sandboxed suites and checks. Jest (jest-haste-map) uses watchman when
+ * it is installed and has no env switch; watchman's client then starts its daemon through
+ * launchd, which the sandbox refuses (`/bin/launchctl` is exec-denied: `posix_spawnp: Operation
+ * not permitted` killed broworks' jest), and an already running daemon's socket is outside the
+ * socket dirs anyway. With `WATCHMAN_SOCK` set, fb-watchman connects there and never spawns; this
+ * path can never exist (`/dev/null` is no dir), so the crawl fails at once and jest falls back to
+ * its node crawler.
+ */
+export const SANDBOXED_TOOL_ENV: Readonly<Record<string, string>> = { WATCHMAN_SOCK: "/dev/null/watchman" };
+
+/**
+ * AFT-597: a sandboxed suite's or check's `TMPDIR`: the CLI's sandbox temp dir when the policy
+ * lets unix sockets open there, so tools that put their IPC socket under `TMPDIR` (tsx's
+ * `tsx-<uid>/<pid>.pipe`) can connect to it, as in the agent's own Bash. The server's own
+ * `TMPDIR` (`/var/folders/…/T`) is no socket dir (other apps' sockets live there:
+ * `unixSocketDirsFor`). Created when missing (0700, as the CLI makes it); none when the policy
+ * names no such dir or it cannot be made (the inherited `TMPDIR` then stays).
+ */
+export const suiteTempEnv = (
+  policy: SandboxPolicy,
+  platform: NodeJS.Platform = process.platform,
+  uid: number = userInfo().uid,
+): Record<string, string> => {
+  const dir = cliSandboxTempDirFor(platform, uid);
+  if (dir === null || !(policy.allowUnixSockets ?? []).includes(dir)) return {};
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch {
+    return {};
+  }
+  return { TMPDIR: dir };
+};
+
+/**
+ * A sandboxed suite's env: the minimal keys, watchman off (`SANDBOXED_TOOL_ENV`), the project's
+ * declared env, `extra`, telemetry off.
+ */
 export const sandboxedChildEnv = (dir: string, extra: Readonly<Record<string, string>> = {}): Record<string, string> => {
   const env: Record<string, string> = {};
   for (const key of SANDBOX_ENV_KEYS) {
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
-  return { ...env, ...declaredEnv(dir), ...extra, ...E2E_TELEMETRY_ENV };
+  return { ...env, ...SANDBOXED_TOOL_ENV, ...declaredEnv(dir), ...extra, ...E2E_TELEMETRY_ENV };
 };
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -777,6 +815,17 @@ const OTHER_BROWSER_RULE =
   '(deny process-exec (regex #"/([Cc]hrom|[Ff]irefox|msedge)[^/]*(/|$)") (regex #"/(Google Chrome|Chromium|Firefox|Microsoft Edge)[^/]*\\.app/"))';
 
 /**
+ * AFT-597: an SBPL `path-regex` matching what is under `dir` (never `dir`'s siblings that share
+ * its prefix): `^` + the Data volume's optional prefix (for a dir under the firmlinked `/private`)
+ * + `dir`, regex-escaped, + `/`.
+ */
+export const socketDirRegex = (dir: string): string => {
+  const escaped = dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll('"', '\\"');
+  const dataVolume = dir.startsWith("/private/") ? "(/System/Volumes/Data)?" : "";
+  return `(path-regex #"^${dataVolume}${escaped}/")`;
+};
+
+/**
  * The seatbelt profile of a sandboxed card thread's suite: everything as the owner's shell may,
  * but file writes only inside the policy's `allowWrite`, and never inside its `denyWrite` (the
  * later rule wins in SBPL, so the denials come last), and none of `ESCAPE_RULES`' ways out. The
@@ -789,6 +838,7 @@ const OTHER_BROWSER_RULE =
  */
 export const seatbeltProfile = (policy: SandboxPolicy): string => {
   const subpaths = (paths: ReadonlyArray<string>) => paths.map((p) => `(subpath ${sbplString(p)})`).join(" ");
+  const socketDirs = [...new Set((policy.allowUnixSockets ?? []).flatMap((p) => [p, realpathOrSelf(p)]))];
   return [
     "(version 1)",
     "(allow default)",
@@ -800,6 +850,21 @@ export const seatbeltProfile = (policy: SandboxPolicy): string => {
     `(allow file-write* ${subpaths(policy.allowWrite)} ${DEVICE_WRITES})`,
     ...(policy.denyWrite.length === 0 ? [] : [`(deny file-write* ${subpaths(policy.denyWrite)})`]),
     ...ESCAPE_RULES,
+    // AFT-597: after ESCAPE_RULES' unix-socket deny (the later rule wins), connects re-opened only
+    // under the policy's socket dirs (the worktree, the CLI's sandbox temp dir); docker.sock and
+    // every other daemon's socket stay denied. `sandboxPolicyFor`'s `unixSocketDirsFor` says why.
+    // Each dir by its real path too: the kernel checks a socket by its real path, and a cwd reached
+    // through a symlink is in the policy as spelled only (`unixSocketDirsFor`).
+    // Each dir both as a `subpath` and as an anchored `path-regex` (the regex also takes the Data
+    // volume's spelling of the firmlinked `/private`), and ONE RULE PER FILTER, as the Claude CLI
+    // emits its own socket rules and as the working Muse DNS rule has it. Measured in the Test
+    // stage: with every dir's filters in one `(remote unix-socket ...)`, a connect to
+    // `/private/tmp/claude-<uid>/x.sock` stayed EPERM after a good bind, with `subpath`s alone and
+    // with the regexes added; the filters of one socket address are not alternatives.
+    ...socketDirs.flatMap((p) => [
+      `(allow network-outbound (remote unix-socket (subpath ${sbplString(p)})))`,
+      `(allow network-outbound (remote unix-socket ${socketDirRegex(p)}))`,
+    ]),
     ...GIT_EXEC_RULES,
     OTHER_BROWSER_RULE,
     // Computer use (review round 4): last, so nothing re-allows it: a suite never runs or reads the
@@ -829,6 +894,50 @@ export const doctorBrowsers = (stdout: string): ReadonlyArray<string> | null => 
   } catch {
     return null;
   }
+};
+
+/**
+ * Whether every target the doctor resolved is engine-less (an API-only target: no `engine` in its
+ * `config` check's `targets`, e2e doctor-1). Null when the report names no targets (an older e2e,
+ * a failed config load): then nothing is known and nothing is assumed.
+ */
+export const doctorTargetsEngineless = (stdout: string): boolean | null => {
+  try {
+    const doc = JSON.parse(stdout) as { checks?: unknown };
+    if (!Array.isArray(doc.checks)) return null;
+    const config = doc.checks.find(
+      (c): c is { id: string; status?: unknown; targets: unknown[] } =>
+        typeof c === "object" && c !== null && (c as { id?: unknown }).id === "config" && Array.isArray((c as { targets?: unknown }).targets),
+    );
+    if (config === undefined || config.status !== "pass") return null;
+    return config.targets.every((t) => typeof t === "object" && t !== null && (t as { engine?: unknown }).engine === undefined);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Ruling K-R13's browser gate before a sandboxed suite, on `e2e doctor --json`'s output: `ok`, the
+ * doctor's report unreadable (`doctor-failed`), or a browser the sandbox does not allow
+ * (`browser`).
+ *
+ * AFT-597: a project whose every target is engine-less (an API-only e2e: HTTP calls, no browser)
+ * passes with no browser named. Security review M3 failed it closed (zero browsers named), which
+ * refused broworks' API-only suite and made the owner turn the sandbox off. The WebKit rule exists
+ * to stop a browser that turns its own sandbox off; an engine-less target starts none. A target
+ * with an engine and no browser named still fails closed (its browser is unknown). The doctor's
+ * answer is agent-written config's, so this only keeps the copy honest: the seatbelt profile still
+ * refuses every Chromium/Firefox/Edge binary (`OTHER_BROWSER_RULE`) whatever the config claims.
+ */
+export const sandboxedDoctorVerdict = (
+  stdout: string,
+  allowed: ReadonlyArray<string>,
+): "ok" | "doctor-failed" | "browser" => {
+  const browsers = doctorBrowsers(stdout);
+  if (browsers === null) return "doctor-failed";
+  if (browsers.some((b) => !allowed.includes(b))) return "browser";
+  if (browsers.length > 0) return "ok";
+  return doctorTargetsEngineless(stdout) === true ? "ok" : "browser";
 };
 
 /**
@@ -1532,7 +1641,8 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     const shotsOf = async (doc: ReportDocument): Promise<{ readonly shots?: KeptScreenshots }> =>
       spec.keepScreenshots === undefined ? {} : { shots: await keepAllScreenshots(doc, outputDir, spec.reportDir) };
     // A sandboxed suite gets the minimal env and the project's declared one (K-R13 hardening M2).
-    const env = spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, appEnv);
+    const env =
+      spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, { ...suiteTempEnv(spec.sandbox.policy), ...appEnv });
     const sandbox = spec.sandbox === null ? undefined : suiteSandboxFor(spec.sandbox.policy);
     const spawnOpts = { cwd: spec.cwd, env, ...(sandbox === undefined ? {} : { sandbox }) };
     let appExited = false;
@@ -1637,12 +1747,11 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       doctor.on("close", () => {
         clearTimeout(timer);
         if (settled) return;
-        const browsers = doctorBrowsers(out);
-        if (browsers === null) return settle({ kind: "error", message: DOCTOR_FAILED_COPY });
-        // Security review M3: no browser named at all fails closed too (the profile still refuses
-        // every other browser; this keeps the copy honest).
-        const allowed = sandboxBrowsersFor(process.platform);
-        if (browsers.length === 0 || browsers.some((b) => !allowed.includes(b))) {
+        // Security review M3 / AFT-597: no browser named fails closed unless every target is
+        // engine-less (`sandboxedDoctorVerdict`).
+        const verdict = sandboxedDoctorVerdict(out, sandboxBrowsersFor(process.platform));
+        if (verdict === "doctor-failed") return settle({ kind: "error", message: DOCTOR_FAILED_COPY });
+        if (verdict === "browser") {
           return settle({
             kind: "error",
             message: process.platform === "linux" ? SANDBOXED_TESTS_NEED_CHROMIUM_OR_WEBKIT_COPY : SANDBOXED_TESTS_NEED_WEBKIT_COPY,

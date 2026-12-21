@@ -10,7 +10,7 @@
 // - evidence holds booleans, counts, modes, hashes and scratch-relative paths only.
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { PERF_TAG } from "./helpers/report";
@@ -1138,6 +1138,19 @@ function expectSandboxedBlock(o: EchoedOptions, sources: readonly string[] = SET
 }
 
 const containsEither = (list: readonly string[], ...spellings: string[]): boolean => spellings.some((s) => list.includes(s));
+
+/**
+ * AFT-597: a sandboxed turn's network option: open egress as before (`SANDBOX_NETWORK`), no unix
+ * socket but under `cwd` (as the policy spells it) and the CLI's sandbox temp dir (the `TMPDIR` of
+ * its sandboxed Bash), never all of them (docker.sock stays out).
+ */
+function expectSocketDirs(network: unknown, cwd: string): void {
+  const n = network as { allowedDomains?: unknown; allowLocalBinding?: unknown; allowAllUnixSockets?: unknown; allowUnixSockets?: unknown };
+  expect({ allowedDomains: n.allowedDomains, allowLocalBinding: n.allowLocalBinding }).toEqual(SANDBOX_NETWORK);
+  expect(n.allowAllUnixSockets).toBe(false);
+  expect(n.allowUnixSockets).toEqual([cwd, `/private/tmp/claude-${userInfo().uid}`]);
+  for (const wide of ["/private/tmp", real(tmpdir()), "/var/run"]) expect(n.allowUnixSockets).not.toContain(wide);
+}
 const spell = (p: string): string[] => (existsSync(p) ? [p, real(p)] : [p]);
 
 /** R9-1 / T3-I3: ~/.claude, ~/.claude.json, every account dir (removed ones too) and the data dir are denied. */
@@ -1168,7 +1181,7 @@ test("sandbox-options-auto-root", { tag: PERF_TAG }, async () => {
   for (const rel of CACHE_WRITE_DIRS) expect(containsEither(allow, join(h.home, rel), join(real(h.home), rel)), `cache ${rel}`).toBe(true);
   expect(deny).toContain(join(real(repo), ".aftermath"));
   expectR91Denies(deny, h, dataDir, [b.configDir!, removed.configDir!]);
-  expect(o.sandbox.network).toEqual(SANDBOX_NETWORK);
+  expectSocketDirs(o.sandbox.network, allow[0]!);
   for (const k of ["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", ...Object.keys(ROUTING_PROBE_ENV)]) expect(o.envKeys).not.toContain(k);
   expect(o.configDir).toBeNull();
   // R9-6: the same strip for a non-default account; only its own CLAUDE_CONFIG_DIR is set.
@@ -1214,12 +1227,14 @@ test("sandbox-options-worktree", async () => {
   const commonDir = real(join(repo, git(repo, "rev-parse", "--git-common-dir")));
   expect(allow[0]).toBe(real(d.worktree!.path));
   expect(allow[1]).toBe(commonDir);
+  // AFT-597: a card's own test tooling may open unix sockets in its worktree and the sandbox's TMPDIR.
+  expectSocketDirs(o.sandbox.network, allow[0]!);
   expect(deny).not.toContain(join(real(repo), ".aftermath"));
   expect(deny).not.toContain(real(repo));
   expectR91Denies(deny, h, dataDir, []);
   await boardPanel(page).first().isVisible();
   await shot(page, t, "card-echoed");
-  evidence(t, { allowWrite0IsWorktree: true, allowWrite1IsCommonDir: true, allowWrite: allow.map((p) => scratchRel(h, p)), denyWrite: deny.map((p) => scratchRel(h, p)), rootDenied: false });
+  evidence(t, { allowWrite0IsWorktree: true, allowWrite1IsCommonDir: true, network: o.sandbox.network, allowWrite: allow.map((p) => scratchRel(h, p)), denyWrite: deny.map((p) => scratchRel(h, p)), rootDenied: false });
 });
 
 test("sandbox-options-ask-mode", async () => {
