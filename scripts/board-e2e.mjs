@@ -153,6 +153,7 @@ import {
   markIncomplete,
   STOP_AT_ENV,
   stopAtOf,
+  timeUsedNote,
 } from "./board-e2e/budget.mjs";
 import { needsWebFixture, prepareWebFixture } from "./board-e2e/web-fixture.mjs";
 import { prepareCaptureBrowser } from "./board-e2e/capture-browser.mjs";
@@ -772,9 +773,28 @@ if (opts.mainCheck) {
   if (swept.length > 0) console.log(`board-e2e: removed ${swept.length} leftover main-check worktree(s): ${swept.join(", ")}`);
 }
 
-/** AFT-559: each step's time (`{ step, ms }`): a run cut by its budget names the one that used it. */
+/** AFT-559 / AFT-560: each step's time (`{ step, ms }`), persisted to `steps.json` as it runs so a hard kill still names the step. */
 const steps = [];
+const stepsFile = join(output, "steps.json");
+let activeStep = null;
+const persistSteps = () => {
+  try {
+    writeFileSync(stepsFile, `${JSON.stringify({ active: activeStep, steps })}\n`);
+  } catch {
+    // Best-effort diagnostics only.
+  }
+};
+const beginStep = (step) => {
+  activeStep = { step, startedAt: Date.now() };
+  persistSteps();
+};
+const endStep = (step, startedAt = activeStep?.startedAt ?? Date.now()) => {
+  steps.push({ step, ms: Math.max(0, Date.now() - startedAt) });
+  activeStep = null;
+  persistSteps();
+};
 const setupStartedAt = Date.now();
+beginStep("install and build");
 // A fresh card worktree has no node_modules.
 if (!existsSync(join(root, "node_modules", ".bin", "playwright"))) {
   if ((await run("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"])) !== 0)
@@ -788,9 +808,10 @@ if (packagingBecause.length > 0) {
   console.log(`\n$ node scripts/check-packaging-externals.mjs${opts.build ? " --no-build" : ""}`);
   checks.push(packagingResult(runPackagingCheck({ root, built: opts.build })));
 }
-steps.push({ step: "install and build", ms: Date.now() - setupStartedAt });
+endStep("install and build", setupStartedAt);
 const smokeRuns = [];
 const outsideStartedAt = Date.now();
+if (outsideChecks.length > 0) beginStep("the checks beside the suite");
 /** Whether the suite runs in a sandbox: asked once, and only when a check failed. */
 let suiteSandboxed = null;
 /** Outside checks this machine's OS cannot run (AFT-631). */
@@ -821,7 +842,7 @@ if (wrongOs !== null) {
   console.log(`board-e2e: ${wrongOs.attempts[0].error.message}`);
 }
 const outsideChecksMs = outsideChecks.length > 0 ? Date.now() - outsideStartedAt : 0;
-if (outsideChecks.length > 0) steps.push({ step: "the checks beside the suite", ms: outsideChecksMs });
+if (outsideChecks.length > 0) endStep("the checks beside the suite", outsideStartedAt);
 // The suite's leftovers test (e2e/board-outside-checks.spec.ts) looks at these runs' names only.
 if (smokeRuns.length > 0) process.env[SMOKE_RUNS_ENV] = smokeRuns.join(",");
 // Its iPhone build test runs only when this change called for the iPhone check.
@@ -879,8 +900,15 @@ for (const [signal, code] of Object.entries(SIGNAL_EXIT)) {
   process.on(signal, () => {
     if (stopping) return;
     stopping = true;
+    // AFT-560: print the running step and step times on SIGTERM so a hard timeout still names the step.
+    const stepSummary = [
+      activeStep === null ? null : `during "${activeStep.step}" after ${Math.max(1, Math.round((Date.now() - activeStep.startedAt) / 60_000))} min`,
+      timeUsedNote(steps),
+    ]
+      .filter((s) => s !== null)
+      .join("; ");
     console.error(
-      `board-e2e: ${signal}; waiting briefly for the suite to stop, then restoring e2e/artifacts`,
+      `board-e2e: ${signal}${stepSummary === "" ? "" : ` (${stepSummary})`}; waiting briefly for the suite to stop, then restoring e2e/artifacts`,
     );
     // The same signal reached run.mjs, Playwright and Electron (one process group): their teardown
     // may still write into e2e/artifacts, so restore once the child closed (or the wait ran out),
@@ -909,9 +937,28 @@ let runExit = 0;
 let lanes = [];
 let budgetSkipped = [];
 let earlierRecords = [];
-/** A flaky card's first-run screenshots, stashed before the repeat run (source → copy). */
-let stashed = new Map();
+/** A flaky card's earlier runs' screenshots, stashed before the next repeat run wipes e2e/artifacts. */
+const stashed = new Map();
+const stashedDirs = [];
+const stashCurrentRun = (subdir) => {
+  if (lanes.length === 0) return;
+  const records = readRecords();
+  earlierRecords = [...earlierRecords, ...records];
+  const own = ownScreenshots(records);
+  const { copies } = toReportDocument(lanes, { screenshotOf: (file, title) => own.get(`${file.split("/").pop()}\u0000${title}`) ?? null });
+  const dir = join(output, subdir);
+  const next = stashScreenshots(copies, dir, {
+    copy: copyFileSync,
+    mkdir: (d) => mkdirSync(d, { recursive: true }),
+  });
+  if (next.size > 0) {
+    stashedDirs.push(dir);
+    for (const [src, dest] of next) stashed.set(src, dest);
+  }
+};
 if (selection.run.length > 0) {
+  const selectedLabel = `the selected tests (${testCount(selection)})`;
+  beginStep(selectedLabel);
   runExit = await runSuite(
     selection.run.map((s) => s.name),
     grep,
@@ -919,32 +966,26 @@ if (selection.run.length > 0) {
     {},
     stopEnv,
   );
-  steps.push({ step: `the selected tests (${testCount(selection)})`, ms: Date.now() - suiteStartedAt });
+  endStep(selectedLabel, suiteStartedAt);
   lanes = readLaneReports(jsonDir);
   // The lanes e2e/run.mjs did not start past the stop time (its lanes.json, written by this run).
   budgetSkipped = stopAt === null ? [] : budgetSkippedLanes(readRunLanes(suiteStartedAt));
 }
 // Harness 2026-12-15: a flaky card's test, alone, `each` times, no retry (its own Playwright run, so
 // the repeat never reaches the selection). Last, so its screenshots are the ones e2e/artifacts keeps.
+let repeatsCut = null;
 if (repeated !== null) {
-  if (lanes.length > 0) {
-    earlierRecords = readRecords();
-    // The repeat run's setup wipes e2e/artifacts and test-results: keep the first run's screenshots.
-    const own = ownScreenshots(earlierRecords);
-    const { copies } = toReportDocument(lanes, { screenshotOf: (file, title) => own.get(`${file.split("/").pop()}\u0000${title}`) ?? null });
-    stashed = stashScreenshots(copies, join(output, "first-run-screenshots"), {
-      copy: copyFileSync,
-      mkdir: (dir) => mkdirSync(dir, { recursive: true }),
-    });
-  }
+  // The repeat run's setup wipes e2e/artifacts and test-results: keep the selection run's screenshots.
+  stashCurrentRun("first-run-screenshots");
   const repeatSpecs = [...new Set(repeated.tests.map((t) => t.spec))];
   const repeatGrep = repeatTestsGrep(repeated.tests);
   const repeatName = repeated.tests.map((t) => `${t.spec} › ${t.title}`).join("; ");
   /** One Playwright run of the flaky test, `each` times (stopped at its first failure): its exit. */
   const repeatRun = async (dir, each, label) => {
     const startedAt = Date.now();
+    beginStep(label);
     const exit = await runSuite(repeatSpecs, repeatGrep, dir, {}, stopEnv, { extraArgs: repeatTestsArgs(each), invert: null });
-    steps.push({ step: label, ms: Date.now() - startedAt });
+    endStep(label, startedAt);
     lanes = [...lanes, ...readLaneReports(dir).map((l) => ({ ...l, lane: `${l.lane} (flaky test repeated)` }))];
     if (stopAt !== null) budgetSkipped = [...budgetSkipped, ...budgetSkippedLanes(readRunLanes(startedAt))];
     return exit;
@@ -961,11 +1002,14 @@ if (repeated !== null) {
   if (timed && repeatExit === 0 && !budgetStopped(lanes) && budgetSkipped.length === 0) {
     const more = repeatsWithinTime({ asked: repeated.each - 1, firstMs, leftMs: stopAt - Date.now() });
     if (more > 0) {
+      // AFT-560: stash the timed first repeat run's records and screenshots before repeat-more wipes e2e/artifacts.
+      stashCurrentRun("repeat-first-screenshots");
       repeatExit = await repeatRun(join(jsonDir, "repeat-more"), more, `${repeatName} ×${more} more`);
       ran += more;
     }
     const cut = repeatsCutNote({ name: repeatName, asked: repeated.each, ran, firstMs });
     if (cut !== null) {
+      repeatsCut = { name: repeatName, asked: repeated.each, ran, firstMs };
       notes.push(cut);
       console.log(`board-e2e: ${cut}`);
     }
@@ -976,11 +1020,15 @@ const budgetCut = stopAt !== null && (budgetStopped(lanes) || budgetSkipped.leng
 let doc;
 try {
   doc = writeReport(lanes, output, selection, notes, runExit, checks, { budgetCut, records: earlierRecords, stashed, outsideChecksMs });
+  if (repeatsCut !== null) {
+    doc = { ...doc, run: { ...doc.run, repeatsCut } };
+    writeFileSync(join(output, "report.json"), `${JSON.stringify(doc, null, 2)}\n`);
+  }
 } finally {
   // After the screenshots are copied out of the artifacts.
   cleanUp();
-  // The first run's stashed screenshots were copied under results/ (or are not needed).
-  if (stashed.size > 0) rmSync(join(output, "first-run-screenshots"), { recursive: true, force: true });
+  // Stashed screenshots were copied under results/ (or are not needed).
+  for (const dir of stashedDirs) rmSync(dir, { recursive: true, force: true });
 }
 
 // Stopped near the deadline (Playwright's globalTimeout, or a lane run.mjs did not start): the
@@ -1043,6 +1091,7 @@ async function retryOnBranch(tests, limitMs) {
 // Flaky-test policy, then the main check (scripts/board-e2e/judge.mjs): a failure that passes on
 // its retry here is flaky; only one that fails twice, on a whole-suite run, is checked at main.
 const judgeStartedAt = Date.now();
+if (failedBefore > 0) beginStep("retry and main check");
 const judged = await judgeFailures(doc, {
   retry: retryFailures,
   mainCheck,
@@ -1062,6 +1111,7 @@ const judged = await judgeFailures(doc, {
   write: writeDoc,
 });
 doc = judged.doc;
+if (failedBefore > 0) endStep("retry and main check", judgeStartedAt);
 // The checks after the tests (the flaky retry and the main check): the board takes them out of the
 // run's time when it learns a whole-suite run's duration. Stored as `mainCheckMs` (its contract
 // says so): the retry's time is in it too, not the main check's alone.

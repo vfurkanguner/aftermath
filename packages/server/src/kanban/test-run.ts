@@ -1002,6 +1002,32 @@ const MS_PER_MINUTE = 60_000;
 const MS_PER_SECOND = 1_000;
 const durationCopy = (ms: number) =>
   ms % MS_PER_MINUTE === 0 ? `${ms / MS_PER_MINUTE} min` : `${Math.max(1, Math.round(ms / MS_PER_SECOND))} s`;
+/** AFT-560: step progress written by `scripts/board-e2e.mjs` into the output dir as it runs. */
+export const STEPS_FILE = "steps.json";
+
+const readStepDetail = async (outputDir: string): Promise<string | null> => {
+  try {
+    const raw = JSON.parse(await readFile(join(outputDir, STEPS_FILE), "utf8")) as {
+      active?: { step?: unknown; startedAt?: unknown } | null;
+      steps?: ReadonlyArray<unknown>;
+    };
+    const active =
+      typeof raw?.active?.step === "string" && raw.active.step.trim() !== ""
+        ? raw.active.step.trim()
+        : null;
+    const most = usedMostStepOf(raw?.steps);
+    if (active !== null) {
+      return `Stopped during ${active}${most !== null && most.step !== active ? ` (longest finished step: ${most.step})` : ""}.`;
+    }
+    if (most !== null) {
+      return `Most of the time went to ${most.step} (${Math.max(1, Math.round(most.ms / MS_PER_MINUTE))} min).`;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
 export const timedOutCopy = (ms: number) => `The test run timed out after ${durationCopy(ms)}.`;
 /** A suite whose whole-suite slot never came (`SuiteSpec.queueMaxMs`). */
 export const queueTimedOutCopy = (ms: number) =>
@@ -1557,7 +1583,10 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         (async (): Promise<SuiteOutcome> => {
           await Promise.all(trees.map((t) => t.kill())).catch(() => undefined);
           const doc = await readReport(outputDir);
-          if (Option.isNone(doc)) return { kind: "error", message, stop };
+          if (Option.isNone(doc)) {
+            const stepDetail = stop === "time-budget" || stop === "hung" ? await readStepDetail(outputDir) : null;
+            return { kind: "error", message: stepDetail === null ? message : `${message} ${stepDetail}`, stop };
+          }
           const runMs = Math.max(0, Date.now() - startedAt);
           const report = { ...(await keepReport(doc.value, outputDir, spec.reportDir, spec.repeatTests?.tests ?? [])), ...placement, runMs, incomplete: stop };
           return { kind: "incomplete", report, ...(await shotsOf(doc.value)), message, stop, flakyAll: reportFlakyAll(doc.value) };

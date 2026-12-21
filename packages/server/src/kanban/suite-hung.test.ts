@@ -8,6 +8,7 @@ import {
   hungCopy,
   queueTimedOutCopy,
   runSuite,
+  STEPS_FILE,
   SUITE_BUSY_CPU_SHARE,
   type SuiteGrant,
   type SuitePlan,
@@ -282,5 +283,21 @@ test("a run past its time limit is a time-budget stop, its partial report kept",
   const outcome = await runs.run(runSuite({ ...spec, timeoutMs: 2_000, idleMs: 60_000 }));
   expect(outcome).toMatchObject({ kind: "incomplete", stop: "time-budget", message: timedOutCopy(2_000) });
   if (outcome.kind === "incomplete") expect(outcome.report.incomplete).toBe("time-budget");
+  expect(livePids(runs.pidsDir)).toEqual([]);
+}, 30_000);
+
+test("AFT-560: a hard time-budget kill with no report still names the running step from steps.json", async () => {
+  const root = runs.root("suite-hung-");
+  const spec = fakeRunner(
+    root,
+    `fs.writeFileSync(path.join(out, ${JSON.stringify(STEPS_FILE)}), JSON.stringify({ active: { step: "install and build", startedAt: Date.now() }, steps: [] }));
+setInterval(() => console.log("building"), 200);`,
+  );
+  const outcome = await runs.run(runSuite({ ...spec, timeoutMs: 2_000, idleMs: 60_000 }));
+  expect(outcome).toMatchObject({
+    kind: "error",
+    stop: "time-budget",
+    message: `${timedOutCopy(2_000)} Stopped during install and build.`,
+  });
   expect(livePids(runs.pidsDir)).toEqual([]);
 }, 30_000);
