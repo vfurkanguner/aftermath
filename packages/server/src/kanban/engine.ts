@@ -1,4 +1,5 @@
 import { maskSecretsDeep, NO_RUN_ENV, type ProjectRunEnv } from "../environments/environment.js";
+import { maskSecretFiles } from "../environments/mask-files.js";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, readdir, realpath, rm } from "node:fs/promises";
@@ -556,6 +557,7 @@ import {
   RISK_POLICY_MAX_BYTES,
   riskLine,
   STRICT_OWNER_HOLD_LINE,
+  STRICT_OWNER_HOLD_NO_E2E_LINE,
 } from "./risk-policy.js";
 import {
   acceptanceMoveRefusal,
@@ -1994,14 +1996,18 @@ export const placeHeadedDone = (
  * no merge column is in use), its attention cleared, `line` on its activity. Under the project lock.
  */
 export const skipTestWrite = (
-  card: Pick<CardRow, "id" | "projectId" | "column" | "rank" | "attention">,
+  card: Pick<CardRow, "id" | "projectId" | "column" | "rank" | "attention" | "risk" | "riskRaised">,
   line: string,
   queueRuns: boolean,
 ) =>
   Effect.gen(function* () {
-    const into = yield* placeHeadedDone(card, "pipeline", queueRuns);
+    // AFT-615: a strict change the policy holds waits in Merge for the owner, and says so, as
+    // after a passed suite (a strict card skips Test when unit tests stand in).
+    const hold = strictHeldForOwner(card);
+    const into = yield* placeHeadedDone(card, "pipeline", queueRuns, hold);
     if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
     yield* CardActivity.addAfter(card.id, line);
+    if (hold && into === "merge") yield* CardActivity.add(card.id, STRICT_OWNER_HOLD_NO_E2E_LINE);
     return into;
   });
 
@@ -4677,6 +4683,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   })) ?? (yield* waitLocalSlot(run).pipe(Effect.andThen(runSuite(suiteSpec)))));
             // AFT-610: no secret value in what reaches the card's note, the board or a fix agent.
             const suiteRan = maskSecretsDeep(suiteUnmasked, runEnv.secretValues);
+            // AFT-615: nor in the text the suite left on disk (error-context.md, records, the kept
+            // report), which a fix agent is pointed at.
+            if (suiteSpec !== null) {
+              yield* maskSecretFiles([join(suiteSpec.cwd, suiteSpec.outputRel), suiteSpec.reportDir], runEnv.secretValues);
+            }
             // AFT-605: a suite that did not pass while the host slept is the harness's, not the card's.
             const suiteOutcome = withHostSleep(suiteRan, sleptMs(asleepFrom, clockMark()));
             if (suiteOutcome !== suiteRan) yield* log(`card run ${run.id} host slept during the suite`);

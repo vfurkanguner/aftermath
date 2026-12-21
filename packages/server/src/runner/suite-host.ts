@@ -176,6 +176,8 @@ export const runnerSandboxPolicy = (p: {
   const mirror = realpathOrSelf(p.mirror);
   const policy = sandboxPolicyFor({
     cwd: worktree,
+    // AFT-615: the runner made this worktree for the job; nothing of the owner's listens there.
+    cwdSockets: true,
     worktreeGitCommonDir: null,
     excluded: [join(worktree, ".git"), mirror],
     prefs: { extraWritePaths: [] } as never,

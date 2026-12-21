@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cp, lstat, mkdir, readFile, readdir, realpath } from "node:fs/promises";
 import { connect } from "node:net";
 import { homedir } from "node:os";
@@ -249,25 +250,72 @@ const probeSocket = (opts: { host: string; port: number } | { path: string }, ti
     socket.once("error", () => done(false));
   });
 
-/** Docker's sockets, in the order Docker Desktop, OrbStack, Colima and Linux put them. */
-export const dockerSockets = (env: NodeJS.ProcessEnv = process.env): ReadonlyArray<string> => {
-  const home = homedir();
-  const fromEnv = env["DOCKER_HOST"]?.startsWith("unix://") === true ? [env["DOCKER_HOST"].slice("unix://".length)] : [];
+/** Where Docker may answer: a unix socket, or a TCP host and port (`DOCKER_HOST=tcp://…`). */
+export type DockerEndpoint = { readonly path: string } | { readonly host: string; readonly port: number };
+
+/** A `DOCKER_HOST`-style URL as an endpoint; null for a scheme the probe cannot dial (ssh://, npipe://). */
+export const dockerEndpointOf = (url: string): DockerEndpoint | null => {
+  const value = url.trim();
+  if (value.startsWith("unix://")) return value.length > "unix://".length ? { path: value.slice("unix://".length) } : null;
+  if (value.startsWith("tcp://")) {
+    try {
+      const u = new URL(`http://${value.slice("tcp://".length)}`);
+      const host = u.hostname.replace(/^\[(.*)\]$/, "$1");
+      // Docker's own defaults: 2376 with TLS, 2375 without; the probe only opens the port.
+      return host === "" ? null : { host, port: u.port === "" ? 2375 : Number(u.port) };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+};
+
+/**
+ * The active docker context's endpoint (`docker context use`): `~/.docker/config.json`'s
+ * `currentContext`, whose meta lives under `contexts/meta/<sha256 of its name>/meta.json`. Null
+ * when the default context is in use or nothing can be read.
+ */
+export const dockerContextEndpoint = async (home: string = homedir()): Promise<DockerEndpoint | null> => {
+  try {
+    const config = JSON.parse(await readFile(join(home, ".docker/config.json"), "utf8")) as { currentContext?: unknown };
+    const name = config.currentContext;
+    if (typeof name !== "string" || name === "" || name === "default") return null;
+    const id = createHash("sha256").update(name).digest("hex");
+    const meta = JSON.parse(await readFile(join(home, ".docker/contexts/meta", id, "meta.json"), "utf8")) as {
+      Endpoints?: { docker?: { Host?: unknown } };
+    };
+    const host = meta.Endpoints?.docker?.Host;
+    return typeof host === "string" ? dockerEndpointOf(host) : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Where Docker may answer, in order: `DOCKER_HOST` (unix:// or tcp://), then the sockets Docker
+ * Desktop, OrbStack, Colima, Rancher Desktop and Linux use.
+ */
+export const dockerEndpoints = (env: NodeJS.ProcessEnv = process.env, home: string = homedir()): ReadonlyArray<DockerEndpoint> => {
+  const fromEnv = env["DOCKER_HOST"] === undefined ? null : dockerEndpointOf(env["DOCKER_HOST"]);
   return [
-    ...fromEnv,
-    join(home, ".docker/run/docker.sock"),
-    join(home, ".orbstack/run/docker.sock"),
-    join(home, ".colima/default/docker.sock"),
-    "/var/run/docker.sock",
+    ...(fromEnv === null ? [] : [fromEnv]),
+    { path: join(home, ".docker/run/docker.sock") },
+    { path: join(home, ".orbstack/run/docker.sock") },
+    { path: join(home, ".colima/default/docker.sock") },
+    { path: join(home, ".rd/docker.sock") },
+    { path: "/var/run/docker.sock" },
   ];
 };
 
-/** Whether one service answers now. */
+/** Whether one service answers now (Docker: any of its endpoints, the active context's first). */
 export const probeService = (target: ServiceTarget, timeoutMs = SERVICE_PROBE_TIMEOUT_MS): Promise<boolean> =>
   target.kind === "tcp"
     ? probeSocket({ host: target.host, port: target.port }, timeoutMs)
     : (async () => {
-        for (const path of dockerSockets()) if (await probeSocket({ path }, timeoutMs)) return true;
+        const context = await dockerContextEndpoint();
+        for (const endpoint of [...(context === null ? [] : [context]), ...dockerEndpoints()]) {
+          if (await probeSocket(endpoint, timeoutMs)) return true;
+        }
         return false;
       })();
 
@@ -328,8 +376,13 @@ const NOT_SUGGESTED_DIR = new Set([
   ".terraform",
 ]);
 const NOT_SUGGESTED_FILE = [/\.log$/, /^\.DS_Store$/, /\.tsbuildinfo$/, /\.pid$/, /\.swp$/, /\.sqlite3?(?:-\w+)?$/, /\.db$/];
+/**
+ * A production env file (`.env.production`, `.env.prod.local`): it typically holds live
+ * credentials, so it is never suggested for every card worktree; the owner may still add it.
+ */
+export const PRODUCTION_ENV = /^\.env\.(?:.+\.)?(?:prod|production)(?:\..+)?$/i;
 /** Never offered for copying: an example is tracked anyway, and a key belongs to the owner alone. */
-const SECRET_LIKE = [/\.pem$/, /\.p12$/, /\.key$/, /^id_[a-z0-9]+$/];
+const SECRET_LIKE = [/\.pem$/, /\.p12$/, /\.key$/, /^id_[a-z0-9]+$/, PRODUCTION_ENV];
 export const SUGGESTED_FILES_MAX = 20;
 
 const suggestable = (path: string): boolean => {

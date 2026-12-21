@@ -112,15 +112,20 @@ const gitError = (e: RemoteRunError) =>
 export const projectGitStatus = (root: string): Effect.Effect<ProjectGitStatus, WorktreeError> =>
   Effect.gen(function* () {
     if (!(yield* isDirectory(root)) || !(yield* present(join(root, ".git")))) return { state: "no-git" } as const;
-    if (!projectGitDir(root).ok) return { state: "unsafe-repo" } as const;
+    const gitDir = projectGitDir(root);
+    if (!gitDir.ok) return { state: "unsafe-repo", detail: gitDir.detail } as const;
     const context = yield* projectReadContext(root).pipe(
       Effect.map((c) => ({ ok: true as const, c })),
       Effect.catchIf(
         (e: WorktreeError) => e.reason === "not-git" || e.reason === "unsafe-repo",
-        (e) => Effect.succeed({ ok: false as const, state: e.reason === "unsafe-repo" ? "unsafe-repo" : "no-git" }),
+        (e) => Effect.succeed({ ok: false as const, error: e }),
       ),
     );
-    if (!context.ok) return { state: context.state } as ProjectGitStatus;
+    if (!context.ok) {
+      const e = context.error;
+      if (e.reason !== "unsafe-repo") return { state: "no-git" } as const;
+      return e.detail === undefined ? ({ state: "unsafe-repo" } as const) : ({ state: "unsafe-repo", detail: e.detail } as const);
+    }
     const { realRoot, commonDir, ownerEnv } = context.c;
     /** `""` for the exit codes that mean "no such value" for this command; any other failure fails. */
     const read = (args: readonly string[], none: readonly number[] = [EXIT_NONE]) =>

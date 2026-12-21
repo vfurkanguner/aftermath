@@ -37,7 +37,7 @@ export const worktreesDirFor = (dataDir: string, root: string): string => dirnam
 export const BRANCH_PREFIX = "aftermath/";
 /** §11.8's toast copy by `WorktreeError` reason (`data/store.ts`). */
 export const WORKTREE_ERROR_COPY = {
-  "unsafe-repo": "This project's .git is not a folder",
+  "unsafe-repo": "This project's .git is not in a shape the app can trust",
   "not-git": "Not a git repository",
   "no-commits": "The repository has no commits yet",
 } as const;

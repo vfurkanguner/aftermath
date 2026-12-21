@@ -1144,11 +1144,12 @@ const containsEither = (list: readonly string[], ...spellings: string[]): boolea
  * socket but under `cwd` (as the policy spells it) and the CLI's sandbox temp dir (the `TMPDIR` of
  * its sandboxed Bash), never all of them (docker.sock stays out).
  */
-function expectSocketDirs(network: unknown, cwd: string): void {
+function expectSocketDirs(network: unknown, cwd: string | null): void {
   const n = network as { allowedDomains?: unknown; allowLocalBinding?: unknown; allowAllUnixSockets?: unknown; allowUnixSockets?: unknown };
   expect({ allowedDomains: n.allowedDomains, allowLocalBinding: n.allowLocalBinding }).toEqual(SANDBOX_NETWORK);
   expect(n.allowAllUnixSockets).toBe(false);
-  expect(n.allowUnixSockets).toEqual([cwd, `/private/tmp/claude-${userInfo().uid}`]);
+  // AFT-615: `cwd` null: a root chat's cwd is the owner's own checkout, never a socket dir.
+  expect(n.allowUnixSockets).toEqual([...(cwd === null ? [] : [cwd]), `/private/tmp/claude-${userInfo().uid}`]);
   for (const wide of ["/private/tmp", real(tmpdir()), "/var/run"]) expect(n.allowUnixSockets).not.toContain(wide);
 }
 const spell = (p: string): string[] => (existsSync(p) ? [p, real(p)] : [p]);
@@ -1181,7 +1182,8 @@ test("sandbox-options-auto-root", { tag: PERF_TAG }, async () => {
   for (const rel of CACHE_WRITE_DIRS) expect(containsEither(allow, join(h.home, rel), join(real(h.home), rel)), `cache ${rel}`).toBe(true);
   expect(deny).toContain(join(real(repo), ".aftermath"));
   expectR91Denies(deny, h, dataDir, [b.configDir!, removed.configDir!]);
-  expectSocketDirs(o.sandbox.network, allow[0]!);
+  // AFT-615: a root chat's cwd (the owner's checkout) is no socket dir; only the sandbox's TMPDIR is.
+  expectSocketDirs(o.sandbox.network, null);
   for (const k of ["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", ...Object.keys(ROUTING_PROBE_ENV)]) expect(o.envKeys).not.toContain(k);
   expect(o.configDir).toBeNull();
   // R9-6: the same strip for a non-default account; only its own CLAUDE_CONFIG_DIR is set.

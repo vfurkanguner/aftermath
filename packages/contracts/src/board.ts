@@ -641,7 +641,7 @@ export const setUpE2eCardBrief = (blockedKey: string): string =>
   ].join("\n\n");
 export const REQUIRE_E2E_COPY = "Require e2e";
 export const REQUIRE_E2E_HINT_COPY =
-  "Off: while this project has no e2e, normal-risk cards skip Test and go to Merge (strict cards still stop and ask). On: they stop in Test until e2e is set up.";
+  "Off: while this project has no e2e, normal-risk cards skip Test and go to Merge (strict cards still stop and ask). On: they stop in Test until e2e is set up, unless unit tests stand in (that setting wins).";
 /** AFT-563: a normal card's activity when its project has no e2e and its approve skipped Test. */
 export const NO_E2E_TEST_SKIPPED_LINE = "No e2e set up: Test skipped";
 /** AFT-563: the once-per-project question about a discovered package.json e2e script. */

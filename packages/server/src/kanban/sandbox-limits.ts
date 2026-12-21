@@ -14,7 +14,7 @@
 
 /** What cannot run in the sandbox, by design. */
 const CANNOT_RUN =
-  "setuid tools such as /bin/ps cannot run (tests that need them skip themselves here: name the skipped ones in your summary); the app or Electron cannot launch; and the iOS Simulator is out of reach (xcodebuild for a simulator, simctl, the iPhone app's e2e); Docker is out of reach too (its socket, docker.sock, stays outside the sandbox: docker build, docker compose and containerised tests run in the Test stage). Unix sockets under the worktree and the sandbox's temp dir work (a test runner's or dev server's IPC)";
+  "setuid tools such as /bin/ps cannot run (tests that need them skip themselves here: name the skipped ones in your summary); the app or Electron cannot launch; and the iOS Simulator is out of reach (xcodebuild for a simulator, simctl, the iPhone app's e2e); Docker is out of reach too (its socket, docker.sock, stays outside the sandbox: docker build, docker compose and containerised tests run in the Test stage only when the project has “Run the test suite outside the sandbox” on (Board → Tests); otherwise the Test stage is sandboxed too and Docker fails there the same way). Unix sockets under the worktree and the sandbox's temp dir work (a test runner's or dev server's IPC)";
 
 /** What cannot be read, by design, and where the same facts are instead. */
 const CANNOT_READ =

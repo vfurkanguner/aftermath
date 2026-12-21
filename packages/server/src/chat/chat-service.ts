@@ -92,7 +92,7 @@ import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.j
 import { makeCreatorNotices } from "./creator-notice.js";
 import { turnPromptAndInput } from "./turn-prompt.js";
 import { boardRunTurnContext } from "../kanban/board-plugins.js";
-import { suiteSandboxFor } from "../kanban/test-run.js";
+import { SANDBOXED_TOOL_ENV, suiteSandboxFor, suiteTempEnv } from "../kanban/test-run.js";
 import { suggestionToStore } from "./suggestions.js";
 import * as Cards from "../db/cards.js";
 import * as McpAppViews from "../db/mcp-app-views.js";
@@ -1050,8 +1050,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       const env = turnJobEnvs.get(t.threadId);
       // No env recorded for the turn: no tool (a job never falls back to the server's env).
       if (env === undefined) return [];
+      // A sandboxed job gets what a sandboxed suite gets (AFT-597): a TMPDIR where unix sockets
+      // may open (tsx's IPC pipe) and watchman off (jest would spawn it through launchctl).
+      const jobEnv = policy === null ? env : { ...env, ...SANDBOXED_TOOL_ENV, ...suiteTempEnv(policy) };
       return [
-        boardJobs.toolServer({ threadId: t.threadId, cwd: t.cwd, sandbox: policy === null ? undefined : suiteSandboxFor(policy), env }),
+        boardJobs.toolServer({
+          threadId: t.threadId,
+          cwd: t.cwd,
+          sandbox: policy === null ? undefined : suiteSandboxFor(policy),
+          env: jobEnv,
+        }),
       ];
     });
     const turnPromptProviders: TurnPromptProvider[] = [];
@@ -1425,6 +1433,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             }
             const policy = sandboxPolicyFor({
               cwd: realCwd,
+              // AFT-615: sockets in the cwd only for a worktree turn (its row says so), never a root chat's.
+              cwdSockets: commonDir !== null,
               worktreeGitCommonDir: commonDir,
               // `excluded` entries are denied writes: the root thread's `.aftermath`, then R9-8's.
               excluded: [...excluded, ...gitDeny],
@@ -1672,6 +1682,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ...childEnvFor({ ...ready.account, configDir: null }, undefined, childEnvOptionsFor(agentEnvAllow)),
               // AFT-610: a job runs the agent's command, so it gets what the agent may read: the
               // vars, never the BYOK key (the CLI's own credential, scrubbed from its tools too).
+              // Decision (AFT-615): a job never gets the project's secrets, even one the owner asked
+              // for; its log reaches the agent. A command that needs a secret runs in the setup
+              // script, the Test stage or a merge check (the Secrets hint says so).
               ...withoutByokKey(projectEnvFor(projectEnv, undefined)),
               ...E2E_TELEMETRY_ENV,
             });

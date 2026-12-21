@@ -5,6 +5,7 @@ import { Data, Effect } from "effect";
 import type { WorktreeError } from "@aftermath/contracts";
 import { gitBinary } from "./binary.js";
 import { gitBaseEnv } from "./env.js";
+import { withGitDetail } from "./project-git-dir.js";
 import { GIT_MAX_BUFFER, projectReadContext } from "./worktree.js";
 
 /*
@@ -342,7 +343,10 @@ const classify = (e: RemoteRunError, realRoot: string): RemoteError => {
 
 const fromWorktreeError = (e: WorktreeError): RemoteError =>
   e.reason === "unsafe-repo"
-    ? new RemoteError({ reason: "unsafe-repo", message: "the project's .git is not in a shape the app trusts" })
+    ? new RemoteError({
+        reason: "unsafe-repo",
+        message: withGitDetail("the project's .git is not in a shape the app trusts", e.detail),
+      })
     : e.reason === "git-timeout"
       ? new RemoteError({ reason: "timeout", message: "git did not answer" })
       : new RemoteError({ reason: "no-git", message: "not a git checkout" });

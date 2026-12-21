@@ -152,5 +152,8 @@ test("a root that is itself a linked worktree: unsafe-repo, no git run", async (
   const p = project();
   const linked = join(dir, `linked-${n}`);
   git(p, "worktree", "add", "-q", linked, "-b", `linked-${n}`);
-  expect(await status(linked)).toEqual({ state: "unsafe-repo" });
+  // AFT-615: the status carries the failed check's detail (the Git page and a skipped sync show it).
+  const got = await status(linked);
+  expect(got.state).toBe("unsafe-repo");
+  expect(got.state === "unsafe-repo" && typeof got.detail === "string" && got.detail.length > 0).toBe(true);
 });

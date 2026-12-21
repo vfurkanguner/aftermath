@@ -86,6 +86,14 @@ const branch = (over: Partial<Extract<ProjectGitStatus, { state: "branch" }>> = 
   ...over,
 });
 
+test("AFT-615: a sync skipped for an untrusted .git names the check that failed", () => {
+  expect(syncDecision({ state: "unsafe-repo" })).toEqual({ kind: "skip", reason: "the project's .git is not in a shape the app trusts" });
+  expect(syncDecision({ state: "unsafe-repo", detail: "core.hooksPath = x in /p/.git/config runs git hooks" })).toEqual({
+    kind: "skip",
+    reason: "the project's .git is not in a shape the app trusts. core.hooksPath = x in /p/.git/config runs git hooks",
+  });
+});
+
 test("syncDecision: fast-forward only when clean, on its upstream, nothing ahead and something behind", () => {
   expect(syncDecision(branch())).toEqual({ kind: "ff" });
   expect(syncDecision(branch({ dirty: 2 }))).toEqual({ kind: "skip", reason: "3 behind — local changes" });

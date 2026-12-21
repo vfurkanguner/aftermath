@@ -323,7 +323,7 @@ const withAttachments = (ids: readonly string[] | undefined) =>
 
 /** §11.8's copy for a worktree chat's failed create, by `WorktreeError` reason (fixed text). */
 const WORKTREE_ERROR_COPY: Readonly<Record<string, string>> = {
-  "unsafe-repo": "This project's .git is not a folder",
+  "unsafe-repo": "This project's .git is not in a shape the app can trust",
   "not-git": "Not a git repository",
   "no-commits": "The repository has no commits yet",
 };

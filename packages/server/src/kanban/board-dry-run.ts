@@ -11,6 +11,7 @@ import type {
 import { Cause, Effect, Queue, Stream } from "effect";
 import { type CheckOutcome, checkCacheEnv, runCheck, tailLines } from "./merge-checks.js";
 import { defaultPinnedCheckEnv, resolveChecks, unitTestSourceAt } from "./merge-queue.js";
+import { projectName } from "./package-manager-pin.js";
 import { type ModulesSync, syncWorktreeModules } from "./worktree-modules.js";
 import { runWorktreeSetup, type WorktreeSetup } from "./worktree-setup.js";
 
@@ -209,7 +210,7 @@ export const dryRunBoardSetup = (spec: DryRunSpec): Stream.Stream<DryRunEvent> =
                         : (
                             spec.runSetup ??
                             ((worktree, command, baseSha) =>
-                              runWorktreeSetup({ worktree, command, baseSha }))
+                              runWorktreeSetup({ worktree, command, baseSha, where: { project: projectName(spec.root) } }))
                           )(path, setupCommand, head),
                       (s) =>
                         s.kind === "failed"
@@ -234,7 +235,7 @@ export const dryRunBoardSetup = (spec: DryRunSpec): Stream.Stream<DryRunEvent> =
               }
               const pinned = ready
                 ? yield* Effect.promise(() =>
-                    (spec.pinnedEnv ?? defaultPinnedCheckEnv)(spec.root, path).catch(() => null),
+                    (spec.pinnedEnv ?? ((root, tree) => defaultPinnedCheckEnv(root, tree, { project: projectName(root) })))(spec.root, path).catch(() => null),
                   )
                 : null;
               for (const check of resolved) {

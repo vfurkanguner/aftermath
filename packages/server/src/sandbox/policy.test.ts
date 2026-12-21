@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { policyIsSound } from "@aftermath/agent-claude";
@@ -24,6 +24,10 @@ beforeAll(() => {
   mkdirSync(join(home, ".claude"), { recursive: true });
   mkdirSync(p("repo/.claude/agents"), { recursive: true });
   mkdirSync(p("repo/src"), { recursive: true });
+  mkdirSync(p("checkout/.git"), { recursive: true });
+  // AFT-615 review: a `.git` file a sandboxed agent could plant in a root chat's folder.
+  mkdirSync(p("planted"), { recursive: true });
+  writeFileSync(p("planted/.git"), "gitdir: x\n");
   // AFT-597 review: a project reached through a symlink.
   symlinkSync(p("repo"), p("repo-link"));
 });
@@ -47,9 +51,11 @@ test.each([
   expect(validateExtraWritePath(path(), home, [])).toBe("claude-dir");
 });
 
-const policyFor = (extraWritePaths: ReadonlyArray<string>) =>
+const policyFor = (extraWritePaths: ReadonlyArray<string>, cwdSockets = true) =>
   sandboxPolicyFor({
     cwd: p("repo/src"),
+    // A card worktree (the caller's row says so).
+    cwdSockets,
     worktreeGitCommonDir: null,
     excluded: [],
     prefs: { extraWritePaths },
@@ -409,12 +415,12 @@ test("unixSocketDirsFor: none on Linux (its sandbox cannot filter sockets by pat
 });
 
 test("unixSocketDirsFor: the worktree and the CLI's temp dir, each only inside a write root", () => {
-  expect(unixSocketDirsFor("darwin", "/work/repo", ["/work/repo", "/private/tmp"], 501)).toEqual([
+  expect(unixSocketDirsFor("darwin", "/work/repo", ["/work/repo", "/private/tmp"], 501, true)).toEqual([
     "/work/repo",
     "/private/tmp/claude-501",
   ]);
   // No `/private/tmp` write root: the CLI's dir is left out, never opened on its own.
-  expect(unixSocketDirsFor("darwin", "/work/repo", ["/work/repo"], 501)).toEqual(["/work/repo"]);
+  expect(unixSocketDirsFor("darwin", "/work/repo", ["/work/repo"], 501, true)).toEqual(["/work/repo"]);
 });
 
 /*
@@ -426,6 +432,7 @@ test("unixSocketDirsFor: the worktree and the CLI's temp dir, each only inside a
 test("a cwd reached through a symlink still gives a policy the adapter accepts", () => {
   const result = sandboxPolicyFor({
     cwd: p("repo-link/src"),
+    cwdSockets: true,
     worktreeGitCommonDir: null,
     excluded: [],
     prefs: { extraWritePaths: [] },
@@ -446,14 +453,30 @@ test("unixSocketDirsFor never offers a symlinked cwd's real path that no write r
   // `repo-link` -> `repo`: the only write root is the link's spelling, so `repo/src` (the real
   // path) is under none as spelled, and the adapter would refuse it.
   const allowWrite = [p("repo-link")];
-  const dirs = unixSocketDirsFor("darwin", p("repo-link/src"), allowWrite, 501);
+  const dirs = unixSocketDirsFor("darwin", p("repo-link/src"), allowWrite, 501, true);
   expect(dirs).toEqual([p("repo-link/src")]);
   expect(policyIsSound({ allowWrite, denyWrite: [], denyRead: [], allowRead: [], allowUnixSockets: dirs })).toBe(true);
 });
 
+test("AFT-615: the cwd is a socket dir only when the caller says it is the app's worktree; a planted .git file changes nothing", () => {
+  const allowWrite = [p("checkout"), p("repo"), p("planted"), "/private/tmp"];
+  // Not said: never, whatever the folder holds (a .git folder, none, or a .git file the agent wrote).
+  for (const cwd of [p("checkout"), p("repo"), p("planted")]) {
+    expect(unixSocketDirsFor("darwin", cwd, allowWrite, 501)).toEqual(["/private/tmp/claude-501"]);
+  }
+  expect(unixSocketDirsFor("darwin", p("repo/src"), allowWrite, 501, true)).toEqual([p("repo/src"), "/private/tmp/claude-501"]);
+});
+
+test.runIf(process.platform === "darwin")("AFT-615: a root chat's policy (no cwdSockets) opens no socket dir in its cwd", () => {
+  const result = policyFor([], false);
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(result.policy.allowUnixSockets ?? []).not.toContain(p("repo/src"));
+});
+
 test("unixSocketDirsFor keeps a dir only when a write root holds it as spelled", () => {
   // `/var/folders/...` is `/private/var/folders/...` really: the real spelling is under no root.
-  expect(unixSocketDirsFor("darwin", "/var/folders/x/T/w", ["/var/folders/x/T", "/private/tmp"], 501)).toEqual([
+  expect(unixSocketDirsFor("darwin", "/var/folders/x/T/w", ["/var/folders/x/T", "/private/tmp"], 501, true)).toEqual([
     "/var/folders/x/T/w",
     "/private/tmp/claude-501",
   ]);

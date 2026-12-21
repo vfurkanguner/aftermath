@@ -283,6 +283,7 @@ export const SUITE_SCRIPT_NAMES = ["e2e", "test:e2e"] as const;
  * AFT-599: the package.json e2e script a project without an E2E command or config file runs as
  * its suite: an `e2e` (else `test:e2e`) script of the e2e project folder setting's package when it
  * is set, else of the first package that has one (root first, as `discoverE2eScripts` lists them).
+ * With the folder set, only packages inside it count: none there is null, not another package's.
  * None when the owner answered the banner's "Use `…` as this project's e2e?" with "Not now"
  * (`scriptAsked` with no command): that answer is the owner's, and the script is then only offered
  * again in the Tests settings.
@@ -300,11 +301,15 @@ export const suiteScriptOf = (
     return null;
   };
   const folder = safeProjectFolder(settings.projectFolder);
+  let candidates = scripts;
   if (folder !== null && folder !== "") {
     const inFolder = suiteIn(folder);
     if (inFolder !== null) return inFolder;
+    // AFT-615: with a folder set, never another package's suite outside it (null: set up e2e).
+    const root = normalize(folder).replace(/\/+$/, "");
+    candidates = scripts.filter((s) => normalize(s.folder).startsWith(`${root}/`));
   }
-  for (const f of new Set(scripts.map((s) => s.folder))) {
+  for (const f of new Set(candidates.map((s) => s.folder))) {
     const found = suiteIn(f);
     if (found !== null) return found;
   }

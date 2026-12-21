@@ -418,6 +418,8 @@ export const LIGHT_DONE_LINE = "Review approved → Merge (light change: no Test
 export const LIGHT_DONE_FALLBACK_LINE = "Light change, but its work could not be committed after the review → Test (e2e)";
 /** A strict card the policy holds for the owner's Merge. */
 export const STRICT_OWNER_HOLD_LINE = "Strict change: tests passed → waits in Merge for the owner's Merge";
+/** AFT-615: a strict card the policy holds that skipped Test (unit tests stand in). */
+export const STRICT_OWNER_HOLD_NO_E2E_LINE = "Strict change: no Test (e2e) step → waits in Merge for the owner's Merge";
 
 /** The review prompt's risk section: what this level asks of the reviewer. */
 export const reviewRiskSection = (risk: CardRisk | null): string | null => {
