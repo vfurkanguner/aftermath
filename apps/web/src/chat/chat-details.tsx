@@ -18,7 +18,7 @@ import { useThreadSnapshot } from "@/data/use-thread";
 import { setThreadPanelsProject } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { isRemoteWindow, remoteHost } from "@/remote/remote-config";
-import { openInEditor } from "@/side/editor/open-in-editor";
+import { openInEditorLater } from "@/side/editor/open-later";
 import { openCardTarget } from "@/spotlight/openers";
 import { formatCost, formatCostExact, formatTokens, formatTokensExact } from "@/usage/format";
 import { modelLabelOf } from "./composer-controls";
@@ -154,7 +154,7 @@ function PinnedFiles({ thread }: { thread: Thread }) {
             <button
               type="button"
               title={`Open ${p}`}
-              onClick={() => openInEditor({ threadId: thread.id, path: p, line: null })}
+              onClick={() => openInEditorLater({ threadId: thread.id, path: p, line: null })}
               className="flex h-7 min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left"
             >
               <Icon name="file" size="sm" className="shrink-0 text-s3-muted" aria-hidden="true" />

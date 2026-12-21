@@ -108,7 +108,7 @@ const isHttpUrl = (raw: string): boolean => {
 };
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
-import { Cause, Context, Duration, Effect, Exit, Layer, Option, PubSub, Stream } from "effect";
+import { Cause, Context, Deferred, Duration, Effect, Exit, Layer, Option, PubSub, Scope, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { AccountService } from "../accounts/account-service.js";
 import { resolveAccountFor } from "../accounts/resolve.js";
@@ -764,7 +764,9 @@ export const boardServiceLayer = (
         for (const w of worktrees) if (w.cardId !== null) byCard.set(w.cardId, w);
         const positions = queuePositions(cards);
         const reasons = yield* failureReasonsOf(cards);
-        const passed = yield* CardRuns.passedTestSummaries(projectId).pipe(withDb);
+        const passed = cards.some((c) => c.column === "done" || c.column === "merge")
+          ? yield* CardRuns.passedTestSummaries(projectId).pipe(withDb)
+          : new Map();
         const nowMs = Date.now();
         const autoPull = yield* engine.autoPullOf(projectId);
         const mergePositions = mergeQueuePositions(cards);
@@ -785,7 +787,8 @@ export const boardServiceLayer = (
         // Goals 3: each planned goal's plan state (the drawer re-reads the plan when it moves).
         const plans = cards.some((c) => c.kind === "goal") ? yield* goalPlanSummaries(projectId) : new Map<string, GoalPlanSummary>();
         // Owner 2026-12-14: when each Done card finished (the Done column sorts by it).
-        const finished = yield* Cards.doneSince(cards.filter((c) => c.column === "done").map((c) => c.id)).pipe(withDb);
+        const doneIds = cards.filter((c) => c.column === "done").map((c) => c.id);
+        const finished = doneIds.length > 0 ? yield* Cards.doneSince(doneIds).pipe(withDb) : new Map<string, string>();
         const waitedOn = waitedOnIds(cards);
         const board: Board = {
           projectId,
@@ -830,74 +833,128 @@ export const boardServiceLayer = (
     const snapshot: BoardServiceShape["snapshot"] = (projectId) =>
       requireProject(projectId).pipe(Effect.andThen(timedBoard(projectId)), Effect.map((b) => b.board));
 
+    // Share one `buildBoard(projectId, false)` across the 3 background watchers (`boardNotices`,
+    // `creatorNotices`, `rulesWatch`) when they wake on the same board-signal turn; expires
+    // immediately after the current microtask so later reads always hit SQLite.
+    const noticeCache = new Map<string, { readonly wsGen: number; readonly board: Board }>();
     const noticeSnapshot: BoardServiceShape["noticeSnapshot"] = (projectId) =>
-      requireProject(projectId).pipe(Effect.andThen(buildBoard(projectId, false)));
+      requireProject(projectId).pipe(
+        Effect.andThen(
+          Effect.suspend(() => {
+            const wsGen = hub.workspaceGeneration();
+            const hit = noticeCache.get(projectId);
+            if (hit !== undefined && hit.wsGen === wsGen) return Effect.succeed(hit.board);
+            return buildBoard(projectId, false).pipe(
+              Effect.tap((board) =>
+                Effect.sync(() => {
+                  if (hub.workspaceGeneration() === wsGen) {
+                    const entry = { wsGen, board };
+                    noticeCache.set(projectId, entry);
+                    queueMicrotask(() => {
+                      if (noticeCache.get(projectId) === entry) noticeCache.delete(projectId);
+                    });
+                  }
+                }),
+              ),
+            );
+          }),
+        ),
+      );
+
+    interface ProjectWatchHub {
+      refs: number;
+      readonly scope: Scope.Closeable;
+      readonly out: PubSub.PubSub<Board>;
+      readonly first: Deferred.Deferred<Board>;
+      latest: { readonly board: Board; readonly encoded: string } | null;
+    }
+    const watchHubs = new Map<string, ProjectWatchHub>();
+
+    const acquireWatchHub = (projectId: string) =>
+      Effect.acquireRelease(
+        Effect.gen(function* () {
+          watchers += 1;
+          const existing = watchHubs.get(projectId);
+          if (existing !== undefined) {
+            existing.refs += 1;
+            return existing;
+          }
+          const scope = yield* Scope.make();
+          const out = yield* PubSub.sliding<Board>(WAKE_CAPACITY);
+          const first = yield* Deferred.make<Board>();
+          const entry: ProjectWatchHub = { refs: 1, scope, out, first, latest: null };
+          watchHubs.set(projectId, entry);
+          // Subscribed before the first read: a change during it is never lost.
+          const wake = yield* PubSub.sliding<void>(WAKE_CAPACITY);
+          yield* Scope.addFinalizer(scope, PubSub.shutdown(wake));
+          yield* Scope.addFinalizer(scope, PubSub.shutdown(out));
+          const woken = yield* PubSub.subscribe(wake).pipe(Scope.provide(scope));
+          const signals = yield* engine.subscribe.pipe(Scope.provide(scope));
+          const poke = PubSub.publish(wake, undefined).pipe(Effect.asVoid);
+          yield* Stream.fromSubscription(signals)
+            .pipe(Stream.runForEach((p) => (p === projectId || p === ALL_PROJECTS ? poke : Effect.void)), Effect.forkIn(scope));
+          // A thread status flip (running / needs-approval / idle) changes a card's badge.
+          yield* hub
+            .watchWorkspace(Effect.void)
+            .pipe(Stream.drop(1), Stream.runForEach(() => poke), Effect.forkIn(scope));
+          // The Test column's flaky badge counts the last 7 days: when the oldest flake leaves the
+          // window it changes with nothing else changing, so the board is re-read then (checked at
+          // least hourly: a newer flake's expiry is learnt then). Unchanged boards send nothing.
+          yield* Effect.forever(
+            flakyBadgeExpiresInMs(projectId).pipe(
+              withDb,
+              Effect.orElseSucceed(() => null),
+              Effect.flatMap((ms) =>
+                ms === null || ms > FLAKY_BADGE_RECHECK_MS
+                  ? Effect.sleep(Duration.millis(FLAKY_BADGE_RECHECK_MS))
+                  : Effect.sleep(Duration.millis(ms + 1_000)).pipe(Effect.andThen(poke)),
+              ),
+            ),
+          ).pipe(Effect.forkIn(scope));
+          // Trailing edge: one shared producer per project builds and JSON-diffs once for all subscribers.
+          yield* Effect.gen(function* () {
+            const initial = yield* timedBoard(projectId).pipe(
+              Effect.catchCause((cause) => Deferred.failCause(first, cause).pipe(Effect.andThen(Effect.failCause(cause)))),
+            );
+            entry.latest = initial;
+            yield* Deferred.succeed(first, initial.board);
+            yield* Effect.forever(
+              PubSub.take(woken).pipe(
+                Effect.andThen(Effect.sleep(Duration.millis(BOARD_EMIT_COALESCE_MS))),
+                Effect.andThen(PubSub.takeUpTo(woken, WAKE_CAPACITY)),
+                Effect.andThen(timedBoard(projectId)),
+                Effect.flatMap((built) => {
+                  if (built.encoded === entry.latest?.encoded) return Effect.void;
+                  entry.latest = built;
+                  return PubSub.publish(out, built.board).pipe(Effect.asVoid);
+                }),
+              ),
+            );
+          }).pipe(Effect.forkIn(scope));
+          return entry;
+        }),
+        (entry) =>
+          Effect.gen(function* () {
+            watchers -= 1;
+            entry.refs -= 1;
+            if (entry.refs <= 0) {
+              if (watchHubs.get(projectId) === entry) watchHubs.delete(projectId);
+              yield* Scope.close(entry.scope, Exit.void);
+            }
+          }),
+      );
 
     const watch: BoardServiceShape["watch"] = (projectId) =>
       Stream.unwrap(
         Effect.gen(function* () {
           yield* requireProject(projectId);
-          yield* Effect.acquireRelease(
-            Effect.sync(() => {
-              watchers += 1;
-            }),
-            () =>
-              Effect.sync(() => {
-                watchers -= 1;
-              }),
-          );
-          // Subscribed before the first read: a change during it is never lost.
-          const wake = yield* PubSub.sliding<void>(WAKE_CAPACITY);
-          yield* Effect.addFinalizer(() => PubSub.shutdown(wake));
-          const woken = yield* PubSub.subscribe(wake);
-          const signals = yield* engine.subscribe;
-          const poke = PubSub.publish(wake, undefined).pipe(Effect.asVoid);
-          yield* Effect.forkScoped(
-            Stream.fromSubscription(signals).pipe(
-              Stream.runForEach((p) => (p === projectId || p === ALL_PROJECTS ? poke : Effect.void)),
-            ),
-          );
-          // A thread status flip (running / needs-approval / idle) changes a card's badge.
-          yield* Effect.forkScoped(
-            hub.watchWorkspace(Effect.void).pipe(Stream.drop(1), Stream.runForEach(() => poke)),
-          );
-          // The Test column's flaky badge counts the last 7 days: when the oldest flake leaves the
-          // window it changes with nothing else changing, so the board is re-read then (checked at
-          // least hourly: a newer flake's expiry is learnt then). Unchanged boards send nothing.
-          yield* Effect.forkScoped(
-            Effect.forever(
-              flakyBadgeExpiresInMs(projectId).pipe(
-                withDb,
-                Effect.orElseSucceed(() => null),
-                Effect.flatMap((ms) =>
-                  ms === null || ms > FLAKY_BADGE_RECHECK_MS
-                    ? Effect.sleep(Duration.millis(FLAKY_BADGE_RECHECK_MS))
-                    : Effect.sleep(Duration.millis(ms + 1_000)).pipe(Effect.andThen(poke)),
-                ),
-              ),
-            ),
-          );
-          let last = "";
-          const emitIfChanged = (built: { board: Board; encoded: string }) =>
-            Effect.sync(() => {
-              if (built.encoded === last) return Option.none<Board>();
-              last = built.encoded;
-              return Option.some(built.board);
-            });
-          // Trailing edge: a change waits `BOARD_EMIT_COALESCE_MS` for more, then one snapshot
-          // covers them all. An unchanged snapshot is not sent (no frames while idle).
-          const sample = PubSub.take(woken).pipe(
-            Effect.andThen(Effect.sleep(Duration.millis(BOARD_EMIT_COALESCE_MS))),
-            Effect.andThen(PubSub.takeUpTo(woken, WAKE_CAPACITY)),
-            Effect.andThen(timedBoard(projectId)),
-            Effect.flatMap(emitIfChanged),
-          );
+          const hubEntry = yield* acquireWatchHub(projectId);
+          // Subscribe to updates BEFORE reading the initial snapshot so nothing emitted in between is missed.
+          const sub = yield* PubSub.subscribe(hubEntry.out);
+          const initialBoard = hubEntry.latest !== null ? hubEntry.latest.board : yield* Deferred.await(hubEntry.first);
           return Stream.concat(
-            Stream.fromEffect(timedBoard(projectId).pipe(Effect.flatMap(emitIfChanged))),
-            Stream.fromEffectRepeat(sample),
-          ).pipe(
-            Stream.filter(Option.isSome),
-            Stream.map((b) => b.value),
+            Stream.make(initialBoard),
+            Stream.fromSubscription(sub).pipe(Stream.filter((b) => b !== initialBoard)),
           );
         }),
       );

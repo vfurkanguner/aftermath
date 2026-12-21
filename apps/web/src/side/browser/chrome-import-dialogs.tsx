@@ -14,51 +14,28 @@ import {
   chromeBridge,
   failureCopy,
   importProjectIds,
-  onAskChromeImport,
-  onOpenChromeImport,
   openChromeImport,
-  removeChromeImport,
   saveBrowserPrefs,
   setChromeImportStatus,
-  useChromeImportStatus,
 } from "./chrome-import-store";
 
 /*
- * Chrome session import's two dialogs (card 2026-12-14), mounted once for the window:
+ * Chrome session import's two dialogs (card 2026-12-14), loaded lazily by `ChromeImportHost`:
  * - the ask-once "Use your Chrome sign-ins here?" (Import from Chrome / Not now / Don't ask again),
  *   shown the first time the browser pane opens; any answer is stored, so it never asks again;
  * - the import itself: the Chrome profile (names and pictures from Chrome's `Local State`), then the
  *   sites (all, or a searchable list with cookie counts), then Import (macOS asks for the Keychain).
  */
 
-export function ChromeImportHost() {
-  // Off (by the owner, or a team policy locking it off): no imported sign-in stays in any browser.
-  const settings = useAppSettings();
-  const status = useChromeImportStatus();
-  const off = settings !== null && !settings.browser.chromeImport;
-  const imported = status.lastImport !== null || status.projects.length > 0;
-  useEffect(() => {
-    if (off && imported) void removeChromeImport();
-  }, [off, imported]);
-  return (
-    <>
-      <AskOnceDialog />
-      <ImportDialog />
-    </>
-  );
-}
-
-function AskOnceDialog() {
-  const [open, setOpen] = useState(false);
-  useEffect(() => onAskChromeImport(() => setOpen(true)), []);
+export function AskOnceDialog({ onClose }: { readonly onClose: () => void }) {
   const answer = (prompt: "not-now" | "never" | "accepted"): void => {
-    setOpen(false);
+    onClose();
     void saveBrowserPrefs({ chromeImportPrompt: prompt });
     if (prompt === "accepted") openChromeImport();
   };
   return (
     <Dialog
-      open={open}
+      open
       onOpenChange={(next) => {
         // Escape or the overlay: the same as Not now (still stored: it never asks again by itself).
         if (!next) answer("not-now");
@@ -90,8 +67,7 @@ function AskOnceDialog() {
 
 type Step = { readonly kind: "profiles" } | { readonly kind: "sites"; readonly profile: ChromeProfileView };
 
-function ImportDialog() {
-  const [open, setOpen] = useState(false);
+export function ImportDialog({ onClose }: { readonly onClose: () => void }) {
   const [step, setStep] = useState<Step>({ kind: "profiles" });
   const [profiles, setProfiles] = useState<readonly ChromeProfileView[] | null>(null);
   const [sites, setSites] = useState<readonly { site: string; cookies: number }[] | null>(null);
@@ -136,18 +112,9 @@ function ImportDialog() {
     });
   };
 
-  useEffect(
-    () =>
-      onOpenChromeImport(() => {
-        setOpen(true);
-        setStep({ kind: "profiles" });
-        setAllSites(true);
-        setPicked(new Set());
-        setQuery("");
-        loadProfiles();
-      }),
-    [],
-  );
+  useEffect(() => {
+    loadProfiles();
+  }, []);
 
   const run = (profile: ChromeProfileView): void => {
     const b = chromeBridge();
@@ -162,7 +129,7 @@ function ImportDialog() {
           return;
         }
         setChromeImportStatus(r.status);
-        setOpen(false);
+        onClose();
       })
       .finally(() => setBusy(false));
   };
@@ -177,7 +144,7 @@ function ImportDialog() {
     });
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
+    <Dialog open onOpenChange={(next) => !busy && !next && onClose()}>
       <DialogContent data-testid="chrome-import" data-step={step.kind} className="sm:max-w-lg">
         <DialogHeader>
           <div className="flex items-center gap-3">
@@ -255,7 +222,7 @@ function ImportDialog() {
               </Button>
             </>
           ) : (
-            <Button variant="secondary" onClick={() => setOpen(false)}>
+            <Button variant="secondary" onClick={onClose}>
               {COPY.cancel}
             </Button>
           )}

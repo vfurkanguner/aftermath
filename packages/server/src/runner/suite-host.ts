@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { chmod, lstat, mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import {
   RUNNER_FILE_MAX_BYTES,
@@ -197,9 +197,157 @@ export const runnerSandboxPolicy = (p: {
   };
 };
 
+/** Maximum cached base dependency snapshots kept per project on a runner host. */
+const DEPS_CACHE_MAX_ENTRIES = 2;
+const COW_TIMEOUT_MS = 60_000;
+
+/** CoW directory clone (`cp -Rc` on macOS, `cp -a --reflink=auto` on Linux). */
+const cowCloneDir = (from: string, to: string): Promise<boolean> => {
+  if (process.platform !== "darwin" && process.platform !== "linux") return Promise.resolve(false);
+  const args = process.platform === "darwin" ? ["-Rc", from, to] : ["-a", "--reflink=auto", from, to];
+  return new Promise((resolve) => {
+    execFile("/bin/cp", args, { timeout: COW_TIMEOUT_MS }, (err) => resolve(err === null));
+  });
+};
+
+const isRealDirectory = async (path: string): Promise<boolean> => {
+  const st = await lstat(path).catch(() => null);
+  return st !== null && st.isDirectory();
+};
+
+/**
+ * Computes a content hash for the base commit's dependency inputs (package manager, lockfile,
+ * tracked `package.json` files, and pm config files) plus workspace relative directories.
+ */
+const baseDepsFingerprint = async (
+  worktree: string,
+  pmName: string,
+  lockfile: string,
+): Promise<{ readonly key: string; readonly dirs: ReadonlyArray<string> } | null> => {
+  const lockBytes = await readFile(join(worktree, lockfile)).catch(() => null);
+  if (lockBytes === null) return null;
+  const listed = await git(worktree, ["ls-files", "-z", "--", ":(glob)**/package.json"]);
+  if (!listed.ok) return null;
+  const pkgPaths = listed.out
+    .split("\0")
+    .filter((p) => p !== "")
+    .sort();
+  const hash = createHash("sha256");
+  hash.update(`${pmName}\0${lockfile}\0`);
+  hash.update(lockBytes);
+  const dirs = new Set<string>([""]);
+  const pkgReads = await Promise.all(
+    pkgPaths.map(async (rel) => ({ rel, bytes: await readFile(join(worktree, rel)).catch(() => null) })),
+  );
+  for (const { rel, bytes } of pkgReads) {
+    if (bytes === null) return null;
+    hash.update(`\0pkg:${rel}\0`);
+    hash.update(bytes);
+    const d = dirname(rel);
+    dirs.add(d === "." ? "" : d);
+  }
+  const { rules } = installRulesOf(pmName);
+  const cfgFiles = [...new Set([...rules.configFiles, "pnpm-workspace.yaml"])].sort();
+  const cfgReads = await Promise.all(
+    cfgFiles.map(async (rel) => ({ rel, bytes: await readFile(join(worktree, rel)).catch(() => null) })),
+  );
+  for (const { rel, bytes } of cfgReads) {
+    if (bytes !== null) {
+      hash.update(`\0cfg:${rel}\0`);
+      hash.update(bytes);
+    }
+  }
+  return { key: hash.digest("hex").slice(0, 32), dirs: [...dirs].sort() };
+};
+
+/** Restores cached base `node_modules` directories into `worktree` via CoW clone; false on miss or failure. */
+const restoreDepsCache = async (cacheDir: string, worktree: string): Promise<boolean> => {
+  const raw = await readFile(join(cacheDir, "manifest.json"), "utf8").catch(() => null);
+  if (raw === null) return false;
+  let dirs: string[];
+  try {
+    const parsed = JSON.parse(raw) as { dirs?: unknown };
+    if (!Array.isArray(parsed.dirs) || !parsed.dirs.every((d) => typeof d === "string")) return false;
+    dirs = parsed.dirs;
+  } catch {
+    return false;
+  }
+  if (dirs.length === 0) return false;
+  const results = await Promise.all(
+    dirs.map(async (rel, idx) => {
+      const src = join(cacheDir, `nm-${idx}`);
+      const dest = join(worktree, rel, "node_modules");
+      await mkdir(dirname(dest), { recursive: true });
+      const ok = await cowCloneDir(src, dest);
+      if (!ok) await rm(dest, { recursive: true, force: true }).catch(() => undefined);
+      return ok;
+    }),
+  );
+  if (results.every(Boolean)) {
+    const now = new Date();
+    await utimes(cacheDir, now, now).catch(() => undefined);
+    return true;
+  }
+  await Promise.all(dirs.map((rel) => rm(join(worktree, rel, "node_modules"), { recursive: true, force: true }).catch(() => undefined)));
+  return false;
+};
+
+/** Saves freshly installed base `node_modules` directories into `cacheRoot/<key>` via atomic CoW clone. */
+const saveDepsCache = async (
+  cacheRoot: string,
+  key: string,
+  worktree: string,
+  candidateDirs: ReadonlyArray<string>,
+): Promise<void> => {
+  if (!(await isRealDirectory(join(worktree, "node_modules")))) return;
+  const presentDirs: string[] = [];
+  const checks = await Promise.all(
+    candidateDirs.map(async (rel) => ({ rel, exists: await isRealDirectory(join(worktree, rel, "node_modules")) })),
+  );
+  for (const c of checks) if (c.exists) presentDirs.push(c.rel);
+  if (presentDirs.length === 0) return;
+
+  const finalDir = join(cacheRoot, key);
+  if (await isRealDirectory(finalDir)) return;
+  const staging = join(cacheRoot, `.tmp-${key}-${process.pid}-${Date.now()}`);
+  try {
+    await mkdir(staging, { recursive: true });
+    const cloned = await Promise.all(
+      presentDirs.map((rel, idx) => cowCloneDir(join(worktree, rel, "node_modules"), join(staging, `nm-${idx}`))),
+    );
+    if (!cloned.every(Boolean)) {
+      await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+      return;
+    }
+    await writeFile(join(staging, "manifest.json"), JSON.stringify({ dirs: presentDirs }));
+    await rename(staging, finalDir).catch(async () => {
+      await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    });
+    // Keep at most `DEPS_CACHE_MAX_ENTRIES` newest snapshots per project so runner disk stays bounded.
+    const entries = await readdir(cacheRoot, { withFileTypes: true }).catch(() => []);
+    const cached = (
+      await Promise.all(
+        entries
+          .filter((e) => e.isDirectory() && !e.name.startsWith(".tmp-"))
+          .map(async (e) => {
+            const p = join(cacheRoot, e.name);
+            const st = await stat(p).catch(() => null);
+            return { name: e.name, path: p, mtimeMs: st?.mtimeMs ?? 0 };
+          }),
+      )
+    ).sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const stale of cached.slice(DEPS_CACHE_MAX_ENTRIES)) {
+      if (stale.name === key) continue;
+      await rm(stale.path, { recursive: true, force: true }).catch(() => undefined);
+    }
+  } catch {
+    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+  }
+};
+
 /** Every file under `dir` (relative, `/`-separated), the largest left out past the caps. */
 export const reportFilesOf = async (dir: string): Promise<RunnerFile[]> => {
-  const out: RunnerFile[] = [];
+  const paths: string[] = [];
   const walk = async (at: string): Promise<void> => {
     let entries;
     try {
@@ -208,17 +356,31 @@ export const reportFilesOf = async (dir: string): Promise<RunnerFile[]> => {
       return;
     }
     for (const e of entries) {
-      if (out.length >= RUNNER_FILES_MAX) return;
       const path = join(at, e.name);
       if (e.isDirectory()) await walk(path);
-      else if (e.isFile()) {
-        const size = (await stat(path)).size;
-        if (size > RUNNER_FILE_MAX_BYTES) continue;
-        out.push({ path: relative(dir, path).split(sep).join("/"), content: (await readFile(path)).toString("base64") });
-      }
+      else if (e.isFile()) paths.push(path);
     }
   };
   await walk(dir);
+  const out: RunnerFile[] = [];
+  const CONCURRENCY = 16;
+  for (let i = 0; i < paths.length && out.length < RUNNER_FILES_MAX; i += CONCURRENCY) {
+    const batch = paths.slice(i, i + CONCURRENCY);
+    const items = await Promise.all(
+      batch.map(async (path): Promise<RunnerFile | null> => {
+        const st = await stat(path).catch(() => null);
+        if (st === null || st.size > RUNNER_FILE_MAX_BYTES) return null;
+        const buf = await readFile(path).catch(() => null);
+        if (buf === null) return null;
+        return { path: relative(dir, path).split(sep).join("/"), content: buf.toString("base64") };
+      }),
+    );
+    for (const item of items) {
+      if (item === null) continue;
+      out.push(item);
+      if (out.length >= RUNNER_FILES_MAX) break;
+    }
+  }
   return out;
 };
 
@@ -248,27 +410,51 @@ export const runRunnerJob = (deps: RunnerDeps, job: RunnerSuiteJob, bundle: stri
     const isRepo = yield* Effect.promise(() => stat(join(mirror, "HEAD")).then(() => true, () => false));
     if (!isRepo) yield* gitOrRefuse("fetch", dirname(mirror), ["init", "--bare", "--quiet", mirror]);
     yield* gitOrRefuse("fetch", mirror, ["fetch", "--quiet", bundle, `+${RUNNER_REF_PREFIX}/*:${RUNNER_REF_PREFIX}/*`]);
-    for (const sha of [job.sha, job.baseSha]) yield* gitOrRefuse("fetch", mirror, ["cat-file", "-e", `${sha}^{commit}`]);
+    yield* Effect.all(
+      [job.sha, job.baseSha].map((sha) => gitOrRefuse("fetch", mirror, ["cat-file", "-e", `${sha}^{commit}`])),
+      { concurrency: 2 },
+    );
     yield* Effect.promise(() => rm(worktree, { recursive: true, force: true }));
     yield* Effect.promise(() => mkdir(dirname(worktree), { recursive: true }));
     yield* gitOrRefuse("checkout", mirror, ["worktree", "add", "--detach", "--force", worktree, job.baseSha]);
     // 2. The declared worktree files (AFT-596), as the board's Mac has them.
-    for (const f of job.worktreeFiles) {
-      const path = join(worktree, ...f.path.split("/"));
-      yield* Effect.tryPromise({
-        try: async () => {
-          await mkdir(dirname(path), { recursive: true });
-          await writeFile(path, Buffer.from(f.content, "base64"), { mode: f.mode });
-          await chmod(path, f.mode);
-        },
-        catch: () => new Refused("files", f.path),
-      });
-    }
+    yield* Effect.forEach(
+      job.worktreeFiles,
+      (f) => {
+        const path = join(worktree, ...f.path.split("/"));
+        return Effect.tryPromise({
+          try: async () => {
+            await mkdir(dirname(path), { recursive: true });
+            await writeFile(path, Buffer.from(f.content, "base64"), { mode: f.mode });
+            await chmod(path, f.mode);
+          },
+          catch: () => new Refused("files", f.path),
+        });
+      },
+      { concurrency: 16 },
+    );
     // 3. The install from the lockfile, then the owner's setup, on the base commit. (The declared
     // files are gitignored, as node_modules is: the tree still reads as its base's to the setup.)
+    // Real installs reuse a per-project CoW `node_modules` cache keyed by the base commit's inputs.
     const pm = yield* detectPackageManager(worktree);
     const install = installCommandFor(pm.name, pm.lockfile);
-    if (install !== null) yield* commandOrRefuse("install", worktree, install);
+    if (install !== null) {
+      const cacheRoot = join(deps.root, "projects", job.projectId, "deps-cache");
+      const fp =
+        deps.runCommand === undefined && pm.lockfile !== null
+          ? yield* Effect.promise(() => baseDepsFingerprint(worktree, pm.name, pm.lockfile!))
+          : null;
+      const restored =
+        fp !== null
+          ? yield* Effect.promise(() => restoreDepsCache(join(cacheRoot, fp.key), worktree))
+          : false;
+      if (!restored) {
+        yield* commandOrRefuse("install", worktree, install);
+        if (fp !== null) {
+          yield* Effect.promise(() => saveDepsCache(cacheRoot, fp.key, worktree, fp.dirs));
+        }
+      }
+    }
     const setup = yield* runWorktreeSetup({
       worktree,
       command: job.setupCommand,

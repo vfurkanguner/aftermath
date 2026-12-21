@@ -15,7 +15,7 @@ import { MotionRoot } from "@/motion/motion-root";
 import { SpotlightHost } from "@/spotlight/spotlight-host";
 import { OnboardingHost } from "@/onboarding/onboarding-host";
 import { PairingPrompt } from "@/settings/pairing-prompt";
-import { ChromeImportHost } from "@/side/browser/chrome-import-dialogs";
+import { ChromeImportHost } from "@/side/browser/chrome-import-host";
 import { SettingsDialog } from "@/settings/settings-dialog-host";
 import { AppLinkHost } from "@/org/join-link-sheet";
 import { BoardSheets } from "@/board/board-sheets-host";

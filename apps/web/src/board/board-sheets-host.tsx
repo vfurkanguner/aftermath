@@ -1,6 +1,8 @@
-import { BoardSetupSheet } from "./board-setup-sheet";
+import { lazyComponent } from "@/lib/lazy-component";
 import { useBoardSheet } from "./board-sheets";
-import { NewBoardSheet } from "./new-board-sheet";
+
+const BoardSetupSheet = lazyComponent(() => import("./board-setup-sheet").then((m) => m.BoardSetupSheet));
+const NewBoardSheet = lazyComponent(() => import("./new-board-sheet").then((m) => m.NewBoardSheet));
 
 /** The New board and Board setup sheets (`board-sheets.ts`), mounted once at the app's root. */
 export function BoardSheets() {

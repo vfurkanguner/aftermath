@@ -12,14 +12,16 @@ import { useAppSettings } from "@/data/accounts";
 import { useAgents, useProject, useThreadMeta } from "@/data/store";
 import { useThreadSelector } from "@/data/use-thread";
 import { composerSuggestion } from "./suggestion";
+import { lazyComponent } from "@/lib/lazy-component";
 import { HomeScreen } from "@/shell/home-screen";
-import { ChatDetails } from "./chat-details";
 import { ChatHeader, type ReviewToggle } from "./chat-header";
 import { Composer, type DraftValues } from "./composer";
 import { PendingApprovals } from "./pending-approvals";
 import { MoveBanner } from "./thread-move";
 import { TURN_SCROLL_CLASS, TurnList } from "./turn-list";
 import { TurnRail } from "./turn-rail/turn-rail";
+
+const ChatDetails = lazyComponent(() => import("./chat-details").then((m) => m.ChatDetails));
 
 export function ChatArea({
   params,
