@@ -596,6 +596,37 @@ test("pipeline-review-approve-empty-diff", async () => {
   evidence("pipeline-review-approve-empty-diff", { cardId: c.id, refused: true, runs: await runsOf(e, c.id) });
 });
 
+// AFT-614 (follow-up of AFT-605): a run that committed nothing, approved by the reviewer, closes as
+// "already on main" only when a commit main holds is named (here in the card's comment), one that
+// came after the branch was cut. How it could fail: the reviewer's word alone closes an empty run
+// (the test above), or the review's update from main merges the landed commit into the branch and
+// the named commit is then dismissed as one the branch already had, leaving the card in Review.
+test("pipeline-review-empty-run-named-main-commit-closes", async () => {
+  test.setTimeout(PIPELINE_MS * 2);
+  const e = await setupP13(tr, PIPELINE_ENV);
+  const c = await rpcCard(e.page, e.projectId, "pipe-nochange landed");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitRuns(e, c.id, ["first:completed"]);
+  await expect(card(e.page, "pipe-nochange landed")).toHaveAttribute("data-badge", "needs-decision", { timeout: UI_MS });
+  // The card's work lands on main through another card…
+  const gitAt = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd }).toString().trim();
+  writeFileSync(join(e.repo, "landed.txt"), "the work, from another card\n");
+  gitAt(e.repo, "add", "landed.txt");
+  gitAt(e.repo, "commit", "-q", "-m", "another card: the work");
+  const landed = gitAt(e.repo, "rev-parse", "HEAD");
+  // …and the card names that commit, so the review's approve of the empty diff has its proof.
+  expect((await rawRpc(e.page, "AddCardComment", { cardId: c.id, body: `Done on main in ${landed.slice(0, 10)}.` })).ok).toBe(true);
+  await rpcMove(e.page, c.id, "review", 0);
+  // What the owner sees: the card in Done, with no review-error badge.
+  await expect.poll(async () => (await pipelineDetail(e, c.id)).card.column, { timeout: PIPELINE_MS }).toBe("done");
+  await waitColumn(e.page, "pipe-nochange landed", "done");
+  await expect(card(e.page, "pipe-nochange landed")).not.toHaveAttribute("data-badge", "review-error");
+  const d = await pipelineDetail(e, c.id);
+  expect(d.activity.map((a) => a.text)).toContain(`Already on main in ${landed.slice(0, 9)}: closed as merged, no merge made`);
+  evidence("pipeline-review-empty-run-named-main-commit-closes", { cardId: c.id, column: "done", runs: await runsOf(e, c.id) });
+});
+
 // Harness 2026-12-14 (cards 019998a8, 324a5b2d): the card's fix reached main through another card.
 // How it could fail: its branch has no net diff against main, the reviewer cannot approve "nothing",
 // the review ends without a verdict twice and the card sits in Review with review-error; Done is
