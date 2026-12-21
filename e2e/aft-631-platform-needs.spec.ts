@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -129,4 +129,62 @@ test("platform-needs-linux-test-run-fails-on-mac-work-and-smokes-with-a-linux-sp
   const mac = select.selectSpecs({ changed, specs, captureBrowserInstalled: true, os: "darwin" });
   expect(mac.run.map((r) => r.name)).toEqual(["phase-6.spec.ts"]);
   expect(select.wrongOsResult(mac, [], "darwin")).toBeNull();
+});
+
+/*
+ * Placement (AFT-628's router) asks the project's `aftermath.runner.osFor` what a card's change
+ * needs before it sends the suite to a runner. Run here exactly as the router runs it: the
+ * command from Aftermath's root package.json, in Aftermath's checkout, with `--tree <card tree>
+ * --base <commit>`, against a card tree holding the real e2e suite.
+ */
+test("platform-needs-placement-sends-only-linux-capable-changes-to-linux", () => {
+  test.setTimeout(120_000);
+  const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { aftermath: { runner: { os: string[]; osFor: string[] } } };
+  expect(pkg.aftermath.runner.os).toEqual(["darwin"]);
+  const [cmd, ...args] = pkg.aftermath.runner.osFor;
+  expect(cmd).toBe("node");
+
+  const tree = mkdtempSync(join(tmpdir(), "aft-631-card-"));
+  try {
+    const git = (...a: string[]) => {
+      const r = spawnSync("git", ["-C", tree, "-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout.trim();
+    };
+    git("init", "-q");
+    cpSync(join(ROOT, "e2e"), join(tree, "e2e"), { recursive: true, filter: (src) => !/[/\\](artifacts|test-results|\.browsers|\.packaged|fixtures)([/\\]|$)/.test(src) });
+    mkdirSync(join(tree, "apps/desktop/src"), { recursive: true });
+    writeFileSync(join(tree, "apps/desktop/src/main.ts"), "export const boot = 1;\n");
+    git("add", "-A");
+    git("commit", "-qm", "base");
+    const base = git("rev-parse", "HEAD");
+    const needs = () => {
+      const r = spawnSync(process.execPath, [...args, "--tree", tree, "--base", base], { cwd: ROOT, encoding: "utf8", timeout: 90_000 });
+      expect(r.status, r.stderr).toBe(0);
+      return JSON.parse(r.stdout.trim().split("\n").at(-1)!) as { os: string[]; why: string[] };
+    };
+
+    // Only a Linux-capable spec changed: a Linux runner may take it.
+    writeFileSync(join(tree, "e2e/own-server-cli.spec.ts"), `${readFileSync(join(tree, "e2e/own-server-cli.spec.ts"), "utf8")}\n// touched\n`);
+    expect(needs().os).toEqual(["darwin", "linux"]);
+
+    // Electron main-process code that maps to no spec: the Mac smokes it with the app, so the Mac's.
+    git("checkout", "-q", "--", ".");
+    // A name no spec holds (built here, so not even this spec's own text names it).
+    const fresh = ["zz", "Unnamed", String(Date.now())].join("");
+    writeFileSync(join(tree, "apps/desktop/src/main.ts"), `export const boot = 1;\nexport const ${fresh} = 1;\n`);
+    const app = needs();
+    expect(app.os).toEqual(["darwin"]);
+    expect(app.why.join("\n")).toContain("phase-1.spec.ts (the smoke set: nothing else maps): needs macOS: launches the Electron app");
+
+    // An iPhone app change: Xcode's checks are never placed on Linux.
+    git("checkout", "-q", "--", ".");
+    mkdirSync(join(tree, "apps/ios/Aftermath"), { recursive: true });
+    writeFileSync(join(tree, "apps/ios/Aftermath/App.swift"), "// app\n");
+    const ios = needs();
+    expect(ios.os).toEqual(["darwin"]);
+    expect(ios.why.join("\n")).toContain("iPhone app builds for the simulator (xcodebuild): needs macOS");
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
 });
