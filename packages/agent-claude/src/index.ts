@@ -10,6 +10,7 @@ import {
   foreignMcpCall,
   type AccountContext,
   type AgentAdapter,
+  type AgentInfo,
   type AgentBackgroundListener,
   type AgentEvent,
   type ApproveOutcome,
@@ -20,6 +21,7 @@ import {
   type TurnInput,
   turnDenyRules,
 } from "@aftermath/contracts";
+import { claudeModelsFromSdk, sdkEffort } from "./models.js";
 import type {
   CanUseTool,
   HookCallback,
@@ -824,6 +826,9 @@ const opensUnpromptedTurn = (msg: SDKMessage): boolean =>
 
 export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter => {
   const sessions = new Map<string, Session>();
+  /** AFT-642: the picker's info; its models take the SDK catalog's efforts once read. */
+  const info: { -readonly [K in keyof AgentInfo]: AgentInfo[K] } = { id: "claude", label: "Claude", models: CLAUDE_MODELS, scripted: false };
+  let catalogRead = false;
   let background: AgentBackgroundListener | undefined;
 
   const notifySubagent = (threadId: string, signal: SubagentSignal): void => {
@@ -1237,6 +1242,16 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
 
       // Attach: the callbacks now answer for this turn.
       cancelIdle(s);
+      // AFT-642: an effort changed since the last turn reaches the open child, as `/effort` does.
+      if (reusable && sdkEffort(s.ctx.effort) !== sdkEffort(ctx.effort)) {
+        try {
+          void s.query.applyFlagSettings?.({ effortLevel: sdkEffort(ctx.effort) ?? null })?.catch(() => {
+            // A child that cannot switch keeps its effort for this turn.
+          });
+        } catch {
+          // As above.
+        }
+      }
       s.ctx = ctx;
       s.discarding = false;
       // A new turn: the last one's suggestion, if it still comes, is stale.
@@ -1482,6 +1497,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
       cwd: ctx.cwd,
       resume: ctx.resumeSessionId ?? undefined,
       ...(ctx.model === DEFAULT_MODEL_ID ? {} : { model: ctx.model }),
+      // AFT-642: the thread's effort; a later turn's change goes to the open child (applyFlagSettings).
+      ...(sdkEffort(ctx.effort) === undefined ? {} : { effort: sdkEffort(ctx.effort) }),
       // AFT-612: a board run loads the project's settings, CLAUDE.md and skills and only the
       // plugins the project allowed; never the plugins, hooks, skills or CLAUDE.md of the owner's
       // user config. An owner chat keeps the full setup.
@@ -1598,6 +1615,22 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     };
     holder.session = session;
     sessions.set(ctx.threadId, session);
+    // AFT-642: the account's catalog says which efforts each model takes (read once per adapter).
+    if (!catalogRead) {
+      catalogRead = true;
+      try {
+        void q.supportedModels?.()?.then(
+          (list) => {
+            info.models = claudeModelsFromSdk(CLAUDE_MODELS, list);
+          },
+          () => {
+            catalogRead = false;
+          },
+        );
+      } catch {
+        catalogRead = false;
+      }
+    }
     void pump(session);
     return { ok: true, session };
   };
@@ -1742,7 +1775,9 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     });
 
   return {
-    info: { id: "claude", label: "Claude", models: CLAUDE_MODELS, scripted: false },
+    get info(): AgentInfo {
+      return info;
+    },
     startTurn,
     draftText,
     planUsage,
@@ -1802,6 +1837,8 @@ export interface ReplayedOptions {
   readonly systemPromptAppend: string | null;
   /** The `disallowedTools` option; null without one. */
   readonly disallowedTools: string[] | null;
+  /** AFT-642: the `effort` option; null without one. */
+  readonly effort: string | null;
 }
 
 export interface ReplayOptions {
@@ -1838,6 +1875,7 @@ const replayedOptions = (options: Options | undefined): ReplayedOptions => {
     sdkMcp,
     systemPromptAppend: systemPromptAppendOf(options?.systemPrompt),
     disallowedTools: options?.disallowedTools === undefined ? null : [...options.disallowedTools],
+    effort: options?.effort ?? null,
   };
 };
 

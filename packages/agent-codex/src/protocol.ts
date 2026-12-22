@@ -72,6 +72,8 @@ export interface TurnStartParams {
   /** Absent when the thread's permission profile applies. */
   readonly sandboxPolicy?: SandboxPolicy;
   readonly model?: string;
+  /** AFT-642: the reasoning effort for this turn (and, in Codex, the ones after it). */
+  readonly effort?: string;
 }
 
 export type TurnStatus = "completed" | "interrupted" | "failed" | "inProgress";
@@ -88,6 +90,9 @@ export interface ModelInfo {
   readonly displayName?: string;
   readonly isDefault?: boolean;
   readonly hidden?: boolean;
+  /** AFT-642: the reasoning efforts the model takes, and the one it uses unasked. */
+  readonly supportedReasoningEfforts?: ReadonlyArray<{ readonly reasoningEffort: string; readonly description?: string }>;
+  readonly defaultReasoningEffort?: string | null;
 }
 
 export interface ModelListResult {

@@ -22,3 +22,9 @@ test("a turn-started written before the field decodes, and one with it round-tri
   });
   expect(decode(turnStartedBody(thread))).toEqual(turnStartedBody(thread));
 });
+
+test("AFT-642: turn-started records the effort the turn ran with; none without one", () => {
+  expect(turnStartedBody({ ...thread, effort: "low" })).toMatchObject({ type: "turn-started", effort: "low" });
+  expect(turnStartedBody(thread)).not.toHaveProperty("effort");
+  expect(decode(turnStartedBody({ ...thread, effort: "low" }))).toEqual(turnStartedBody({ ...thread, effort: "low" }));
+});

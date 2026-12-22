@@ -163,13 +163,14 @@ const withoutByokKey = (env: Readonly<Record<string, string>>): Record<string, s
  * the turn runs on, for the chat's "account changed" line.
  */
 export const turnStartedBody = (
-  thread: Pick<ThreadRow, "agent" | "model" | "permissionMode" | "accountId">,
+  thread: Pick<ThreadRow, "agent" | "model" | "permissionMode" | "accountId"> & { readonly effort?: string | undefined },
 ): Extract<EventBody, { type: "turn-started" }> => ({
   type: "turn-started",
   agent: thread.agent,
   model: thread.model,
   permissionMode: thread.permissionMode,
   ...(thread.accountId === "" ? {} : { accountId: thread.accountId }),
+  ...(thread.effort === undefined ? {} : { effort: thread.effort }),
 });
 
 export const credentialHoldApplies = (turn: {
@@ -565,6 +566,7 @@ export interface ChatServiceShape {
     readonly projectId?: string | null | undefined;
     readonly agent: AgentId;
     readonly model: string;
+    readonly effort?: string | undefined;
     readonly permissionMode: PermissionMode;
     readonly title: string;
     readonly accountId?: string | undefined;
@@ -608,6 +610,8 @@ export interface ChatServiceShape {
     threadId: string,
     mode: PermissionMode,
   ) => Effect.Effect<Thread, NotFound | ThreadBusy>;
+  /** AFT-642: the thread's effort for its next turn (null: the model's default). */
+  readonly setEffort: (threadId: string, effort: string | null) => Effect.Effect<Thread, NotFound | ThreadBusy>;
   /**
    * Persists the thread's sandbox mode; the next turn uses it, a running one never changes.
    * `ThreadBusy` while a thread move holds the thread (see `setMoveHold`).
@@ -850,6 +854,8 @@ export interface ChatServiceShape {
     readonly projectId: string;
     readonly agent: AgentId;
     readonly model: string;
+    /** AFT-642: the effort its turns run with (a board column's); absent: the model's default. */
+    readonly effort?: string | undefined;
     readonly permissionMode: PermissionMode;
     readonly title: string;
     readonly accountId: string;
@@ -1793,6 +1799,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               turnId,
               cwd,
               model: thread.model,
+              ...(thread.effort === undefined ? {} : { effort: thread.effort }),
               // The mode the turn starts in; an approved plan moves the thread on from it mid-turn.
               ...(thread.permissionMode === "plan" ? { planMode: true } : {}),
               resumeSessionId,
@@ -2488,6 +2495,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           title,
           agent: p.agent,
           model: p.model,
+          ...(p.effort === undefined ? {} : { effort: p.effort }),
           permissionMode: p.permissionMode,
           accountId,
           // A worktree chat's row is bound in this insert's transaction, before the emit below.
@@ -2805,6 +2813,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return yield* threadView(threadId);
       });
 
+    /** AFT-642: allowed while a turn runs; the next turn reads it (the running one keeps its own). */
+    const setEffort = (threadId: string, effort: string | null) =>
+      Effect.gen(function* () {
+        yield* getThread(threadId);
+        yield* notMoveHeld(threadId);
+        yield* Threads.setEffort(threadId, effort).pipe(withDb);
+        yield* hub.workspaceChanged;
+        return yield* threadView(threadId);
+      });
+
     const setSandbox = (threadId: string, mode: SandboxMode) =>
       Effect.gen(function* () {
         yield* getThread(threadId);
@@ -2916,6 +2934,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       moveCardThreadAccount,
       deleteThread,
       setPermissionMode,
+      setEffort,
       setSandbox,
       // AFT-587: a fill-in (the agent has no such command) runs in Aftermath, never as a turn.
       sendMessage: (threadId, text, attachmentIds, actor, actorIsOwner) =>

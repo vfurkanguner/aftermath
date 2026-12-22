@@ -466,6 +466,110 @@ test("composer-model-versions", async () => {
 });
 
 /*
+ * AFT-642: the model chip is its own chip again: the provider's mark, the model, then the effort
+ * (`[mark] Opus 5.5 · High ⌄`); the permission mode is a chip of its own beside it.
+ */
+const pickModel = async (page: Page, draft: Locator, label: string): Promise<void> => {
+  await draft.getByTestId("agent-picker").click();
+  await page.locator('[data-testid="model-menu"][data-agent="claude"]').getByRole("option", { name: label, exact: true }).click();
+};
+const pickEffort = async (page: Page, effort: string): Promise<void> => {
+  await page.locator(`[data-testid="effort-option"][data-effort="${effort}"]`).click();
+  await page.keyboard.press("Escape");
+};
+
+test("composer-model-chip-shows-provider-model-effort", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-model-chip-shows-provider-model-effort";
+  const { page, draft } = await withDraft();
+  await pickModel(page, draft, "Opus 5.5");
+  const chip = draft.getByTestId("agent-picker");
+  await expect(chip.locator('[data-agent-mark="claude"]')).toBeVisible();
+  await expect(chip.getByTestId("model-picker")).toHaveText("Opus 5.5");
+  await expect(chip.getByTestId("effort-label")).toHaveText("High");
+  await expect(chip).toHaveAttribute("aria-label", "Model: Claude Opus 5.5, effort High");
+  // The mode is its own chip, outside the model chip.
+  await expect(chip.getByTestId("permission-toggle")).toHaveCount(0);
+  await expect(draft.getByTestId("permission-toggle")).toBeVisible();
+  await screenshot(page, t, "chip");
+  evidence(t, { chip: "Opus 5.5 · High" });
+});
+
+test("composer-effort-picked-reaches-the-agent", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-effort-picked-reaches-the-agent";
+  const { launched, page, draft } = await withDraft();
+  await pickModel(page, draft, "Opus 5.5");
+  await draft.getByTestId("agent-picker").click();
+  await expect(page.getByTestId("effort-control")).toBeVisible({ timeout: UI_MS });
+  await expect(page.locator('[data-testid="effort-option"][data-default="true"]')).toHaveAttribute("data-effort", "high");
+  await screenshot(page, t, "menu");
+  await pickEffort(page, "low");
+  await expect(draft.getByTestId("effort-label")).toHaveText("Low");
+  await send(page, "echo-options");
+  await expect(page.getByTestId("message-assistant").first()).toContainText('"effort":"low"', { timeout: TURN_MS });
+  expect(dbAll<{ effort: string | null }>(launched.dataDir, "SELECT effort FROM threads")).toEqual([{ effort: "low" }]);
+  await screenshot(page, t, "sent");
+  evidence(t, { effort: "low" });
+});
+
+test("composer-effort-hidden-without-support", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-effort-hidden-without-support";
+  const { page, draft } = await withDraft();
+  await pickModel(page, draft, "Haiku 5.5");
+  await expect(draft.getByTestId("effort-label")).toHaveCount(0);
+  await draft.getByTestId("agent-picker").click();
+  await expect(page.getByTestId("agent-model-menu")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("effort-control")).toHaveCount(0);
+  await screenshot(page, t, "no-effort");
+  evidence(t, { model: "Haiku 5.5", effort: null });
+});
+
+test("composer-thread-effort-editable", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-thread-effort-editable";
+  const { launched, page, draft } = await withDraft();
+  await pickModel(page, draft, "Opus 5.5");
+  await send(page, "echo thread effort");
+  const thread = page.locator('[data-testid="chat-panel"][data-thread-id]').first();
+  await expect(thread.getByTestId("message-user")).toHaveCount(1, { timeout: TURN_MS });
+  const controls = thread.getByTestId("composer-controls");
+  await expect(controls.getByTestId("agent-picker")).toHaveAttribute("data-fixed", "true");
+  await expect(controls.getByTestId("model-picker")).toHaveText("Opus 5.5");
+  // The model is fixed; the effort still opens and changes for the next turn.
+  await controls.getByTestId("effort-picker").click();
+  await pickEffort(page, "max");
+  await expect(controls.getByTestId("effort-label")).toHaveText("Max");
+  await expect.poll(() => dbAll<{ effort: string | null }>(launched.dataDir, "SELECT effort FROM threads"), { timeout: UI_MS }).toEqual([
+    { effort: "max" },
+  ]);
+  await screenshot(page, t, "thread-effort");
+  evidence(t, { effort: "max" });
+});
+
+test("composer-effort-remembered-for-new-drafts", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-effort-remembered-for-new-drafts";
+  const { page, draft } = await withDraft();
+  await pickModel(page, draft, "Opus 5.5");
+  await draft.getByTestId("agent-picker").click();
+  await pickEffort(page, "medium");
+  await send(page, "echo remembered");
+  await expect(page.getByTestId("message-user")).toHaveCount(1, { timeout: TURN_MS });
+  // A new chat's draft on the same model starts at the effort picked last for it.
+  await page.reload();
+  await expect(page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_MS });
+  await page.getByTestId("new-chat").first().click();
+  const next = page.locator('[data-panel-kind="draft"]').first();
+  await expect(next.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  await pickModel(page, next, "Opus 5.5");
+  await expect(next.getByTestId("effort-label")).toHaveText("Medium");
+  await screenshot(page, t, "remembered");
+  evidence(t, { effort: "medium" });
+});
+
+/*
  * UI v2 audit follow-up (2026-12-14, §2): a Mermaid diagram already on screen redraws in the new
  * theme's colours when `<html data-theme>` changes, without remounting. It used to keep the old
  * theme's SVG (a graphite node on a daylight page) until the message remounted.

@@ -1,16 +1,18 @@
-import { type AgentInfo, type AgentModel, isGeneralProject } from "@aftermath/contracts";
+import { type AgentInfo, type AgentModel, effortLabel, isGeneralProject } from "@aftermath/contracts";
 import { AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxGroup, type ComboboxOption } from "@/components/ui/combobox";
 import { Icon } from "@/components/ui/icon";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { useProjectHead } from "@/data/project-head";
 import { useWorkspace } from "@/data/store";
 import { cn } from "@/lib/utils";
 
 /*
  * The composer's controls (UI v3, ComposerSlack.dc.html): inside the message box's bottom row,
- * soft chips: the account, the project (a draft only), the mode with the agent and model, the
- * machine chip on a root chat (where it runs, `machine-picker.tsx`), then Worktree (a draft only).
+ * soft chips: the account, the project (a draft only), the mode, the model (its provider's mark,
+ * the model and the effort; AFT-642), the machine chip on a root chat (where it runs, `machine-picker.tsx`), then Worktree (a draft only).
  * Every chip has one style (`.s3-chip`): 28 px tall, the 12 px text role, 8 px round, a soft fill.
  */
 
@@ -123,9 +125,8 @@ export function ProjectChip({
 
 /** The models that follow a family's newest version (the CLI's aliases) go under their own label. */
 const LATEST_SUFFIX = " (latest)";
-const AGENT_MENU_LABEL = "Agent and model";
-const FIXED_AGENT_PREFIX = "Agent: ";
-const FIXED_MODEL_PREFIX = "Model: ";
+const AGENT_MENU_LABEL = "Model";
+const EFFORT_LABEL = "Effort";
 
 /** An agent's models split into the pinned ones and those that follow the newest version. */
 export const groupModels = (
@@ -139,84 +140,175 @@ export const groupModels = (
 export const modelLabelOf = (agent: AgentInfo | undefined, model: string): string =>
   agent?.models.find((m) => m.id === model)?.label ?? model;
 
+/**
+ * AFT-642: the effort the chip shows: the chosen one when the model takes it, else the model's
+ * default; null when the model takes no effort (no effort text, no control).
+ */
+export const shownEffort = (model: AgentModel | undefined, chosen: string | null | undefined): string | null => {
+  const efforts = model?.efforts;
+  if (efforts === undefined || efforts.length === 0) return null;
+  if (chosen !== null && chosen !== undefined && efforts.includes(chosen)) return chosen;
+  return model?.defaultEffort ?? null;
+};
+
+/** AFT-642: the chip's accessible name: "Model: Claude Opus 5.5, effort High". */
+export const modelChipLabel = (agentLabel: string, modelLabel: string, effort: string | null): string =>
+  `Model: ${agentLabel} ${modelLabel}${effort === null ? "" : `, effort ${effortLabel(effort)}`}`;
+
 /** A combobox value for an agent's model: both ids, so one list holds every agent's models. */
 const SEP = "\u0001";
 const modelValue = (agent: string, model: string): string => `${agent}${SEP}${model}`;
 
-const PILL_CLASS = "flex h-7 min-w-0 shrink items-center rounded-md text-ui-sm text-text";
+/**
+ * AFT-642: the Effort control under the model list: the levels the model takes, lowest first, as
+ * segments (the arrows move between them); the model's default is marked.
+ */
+export function EffortControl({
+  model,
+  effort,
+  onChange,
+}: {
+  readonly model: AgentModel;
+  readonly effort: string | null;
+  readonly onChange: (effort: string) => void;
+}) {
+  const efforts = model.efforts ?? [];
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-ui-xs text-text-muted">
+        {EFFORT_LABEL}
+        <span className="text-text-muted"> · applies from the next turn</span>
+      </span>
+      <SegmentedControl
+        size="sm"
+        aria-label={EFFORT_LABEL}
+        data-testid="effort-control"
+        value={effort ?? ""}
+        onValueChange={onChange}
+        className="w-full"
+      >
+        {efforts.map((e) => (
+          <SegmentedControlItem
+            key={e}
+            value={e}
+            data-testid="effort-option"
+            data-effort={e}
+            data-default={e === model.defaultEffort ? "true" : undefined}
+            title={e === model.defaultEffort ? `${effortLabel(e)} (default)` : effortLabel(e)}
+          >
+            {effortLabel(e)}
+            {e === model.defaultEffort ? <span aria-hidden="true" className="size-1 shrink-0 rounded-full bg-current opacity-60" /> : null}
+          </SegmentedControlItem>
+        ))}
+      </SegmentedControl>
+    </div>
+  );
+}
+
+const CHIP_FACE_CLASS = "min-w-0 shrink";
 
 /**
- * The pill's face (UI v3, ComposerSlack "Ask · Opus 5.5"): after the mode, a muted "·" and the
- * model. The agent's name is the control's text for assistive tech; its mark shows for an agent
- * other than Claude, whom the placeholder already names.
+ * The chip's face: the provider's mark (always shown), the model, then the effort. A narrow panel
+ * drops the effort text first, then the model's; the mark stays.
  */
-function PillFace({
+function ChipFace({
   agent,
-  agentLabel,
   modelLabel,
   fixed,
 }: {
-  agent: AgentInfo["id"];
-  agentLabel: string;
-  modelLabel: string;
-  fixed: boolean;
+  readonly agent: AgentInfo["id"];
+  readonly modelLabel: string;
+  readonly fixed: boolean;
 }) {
   return (
     <>
-      <span className="flex shrink-0 items-center gap-1.5 pl-0.5">
-        <span aria-hidden="true" className="text-text-muted">·</span>
-        {agent === "claude" ? null : <AgentMark kind={agent} className="size-4 [&_svg]:size-3" />}
-        <span className="sr-only">
-          {fixed ? FIXED_AGENT_PREFIX : null}
-          {agentLabel}
-        </span>
-      </span>
-      <span className="flex min-w-0 items-center gap-1.5 pr-2 pl-1.5">
-        <span
-          data-testid="model-picker"
-          data-fixed={fixed ? "true" : undefined}
-          className="min-w-0 truncate text-text-muted"
-        >
-          {fixed ? <span className="sr-only">{FIXED_MODEL_PREFIX}</span> : null}
-          {modelLabel}
-        </span>
-        {fixed ? null : (
-          <Icon name="chevronDown" size="sm" className="text-text-muted" aria-hidden="true" />
-        )}
+      <AgentMark kind={agent} className="size-4 [&_svg]:size-3" />
+      <span
+        data-testid="model-picker"
+        data-fixed={fixed ? "true" : undefined}
+        className="min-w-0 truncate @max-sm/panel:hidden"
+      >
+        {modelLabel}
       </span>
     </>
   );
 }
 
+function EffortText({ effort }: { readonly effort: string }) {
+  return (
+    <span className="flex shrink-0 items-center gap-1.5 text-text-muted @max-md/panel:hidden">
+      <span aria-hidden="true">·</span>
+      <span data-testid="effort-label">{effortLabel(effort)}</span>
+    </span>
+  );
+}
+
 /**
- * The agent and model pill: "Claude | Opus 5.5". On a draft it opens a nested menu: the agents
- * first, each opening its models (the current agent's open with the menu). Picking a model of
- * another agent switches both. A thread's agent and model are fixed: the pill reads as text.
+ * AFT-642: the model chip, `[mark] Opus 5.5 · High ⌄`, its own chip beside the mode. On a draft
+ * it opens one searchable list of every agent's models, grouped under the agent's mark and name,
+ * with the Effort control under it; picking a model of another agent switches both. A thread's
+ * agent and model are fixed: the chip reads as text, and only its effort opens.
  */
 export function AgentModelPill({
   agents,
   agent,
   model,
+  effort,
   onChange,
+  onEffortChange,
 }: {
   readonly agents: ReadonlyArray<AgentInfo>;
   readonly agent: AgentInfo["id"];
   readonly model: string;
-  /** Absent: the choice is fixed (a thread). */
+  /** The chosen effort; absent or null: the model's default. */
+  readonly effort?: string | null | undefined;
+  /** Absent: the agent and model are fixed (a thread). */
   readonly onChange?: (agent: AgentInfo["id"], model: string) => void;
+  /** Absent: the effort is fixed too. */
+  readonly onEffortChange?: (effort: string) => void;
 }) {
   const info = agents.find((a) => a.id === agent);
   const agentLabel = info?.label ?? agent;
   const modelLabel = modelLabelOf(info, model);
+  const modelInfo = info?.models.find((m) => m.id === model);
+  const shown = shownEffort(modelInfo, effort);
+  const label = modelChipLabel(agentLabel, modelLabel, shown);
+  const title = `${agentLabel} · ${modelLabel}${shown === null ? "" : ` · ${effortLabel(shown)}`}`;
+  const effortControl =
+    shown === null || modelInfo === undefined || onEffortChange === undefined ? null : (
+      <EffortControl model={modelInfo} effort={shown} onChange={onEffortChange} />
+    );
   if (onChange === undefined) {
     return (
       <span
         data-testid="agent-picker"
         data-fixed="true"
-        title={`${FIXED_AGENT_PREFIX}${agentLabel} · ${FIXED_MODEL_PREFIX}${modelLabel}`}
-        className={PILL_CLASS}
+        role="group"
+        aria-label={label}
+        title={title}
+        className={cn(CHIP_CLASS, "inline-flex items-center", CHIP_FACE_CLASS)}
       >
-        <PillFace agent={agent} agentLabel={agentLabel} modelLabel={modelLabel} fixed />
+        <ChipFace agent={agent} modelLabel={modelLabel} fixed />
+        {shown === null ? null : effortControl === null ? (
+          <EffortText effort={shown} />
+        ) : (
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                data-testid="effort-picker"
+                aria-label={`Effort: ${effortLabel(shown)}`}
+                className="flex shrink-0 items-center gap-1 rounded-sm hover:text-text focus-visible:outline-2 focus-visible:outline-text-muted"
+              >
+                <EffortText effort={shown} />
+                <Icon name="chevronDown" size="sm" className="text-text-muted" aria-hidden="true" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent side="top" align="start" className="w-64 p-3">
+              {effortControl}
+            </PopoverContent>
+          </Popover>
+        )}
       </span>
     );
   }
@@ -262,22 +354,24 @@ export function AgentModelPill({
         const at = v.indexOf(SEP);
         onChange(v.slice(0, at) as AgentInfo["id"], v.slice(at + 1));
       }}
+      footer={effortControl}
       side="top"
       contentTestId="agent-model-menu"
-      contentClassName="w-64"
+      contentClassName="w-72"
       trigger={
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           data-testid="agent-picker"
-          aria-label={`Agent and model: ${agentLabel}, ${modelLabel}`}
-          title={`${agentLabel} · ${modelLabel}`}
-          className={cn(
-            PILL_CLASS,
-            "cursor-default rounded-l-none hover:bg-s3-fill-2 focus-visible:outline-2 focus-visible:outline-text-muted data-[state=open]:bg-s3-fill-2",
-          )}
+          aria-label={label}
+          title={title}
+          className={cn(CHIP_CLASS, CHIP_FACE_CLASS, "data-[state=open]:bg-s3-fill-2")}
         >
-          <PillFace agent={agent} agentLabel={agentLabel} modelLabel={modelLabel} fixed={false} />
-        </button>
+          <ChipFace agent={agent} modelLabel={modelLabel} fixed={false} />
+          {shown === null ? null : <EffortText effort={shown} />}
+          <Icon name="chevronDown" size="sm" className="text-text-muted" aria-hidden="true" />
+        </Button>
       }
     />
   );

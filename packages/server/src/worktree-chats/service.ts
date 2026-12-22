@@ -63,6 +63,8 @@ export interface CreateWorktreeChat {
   readonly projectId: string;
   readonly agent: AgentId;
   readonly model: string;
+  /** AFT-642: the effort its turns run with; absent: the model's default. */
+  readonly effort?: string | undefined;
   readonly permissionMode: PermissionMode;
   readonly title: string;
   readonly accountId?: string | undefined;
@@ -225,6 +227,7 @@ export const worktreeChatServiceLayer = Layer.effect(
                 projectId: p.projectId,
                 agent: p.agent,
                 model: p.model,
+                ...(p.effort === undefined ? {} : { effort: p.effort }),
                 permissionMode: p.permissionMode,
                 title,
                 accountId,

@@ -291,6 +291,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   DeleteThread: project("thread"),
   SetPermissionMode: project("thread"),
   SetThreadSandbox: project("thread"),
+  SetThreadEffort: project("thread"),
   SendMessage: project("thread-attachments"),
   // The queue is the thread's: whoever may send in it may queue. This class only admits the
   // thread; who may edit, remove or send now a given message is checked per message on the server

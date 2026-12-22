@@ -2444,6 +2444,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const columnsByProject = yield* readAllBoardColumns.pipe(withDb);
     const columnsOf = (projectId: string): ReadonlyArray<BoardColumnDef> => columnsByProject.get(projectId) ?? defaultBoardColumns();
     /** P7b: the board column a card sits in. */
+    /** AFT-642: the card's column effort, when the column's agent is the card's own (else none). */
+    const cardColumnEffort = (card: Pick<CardRow, "projectId" | "column" | "columnDefId" | "agent">): { readonly effort?: string } => {
+      const agent = columnOfCard(card)?.agent;
+      return agent?.effort === undefined || agent.provider !== card.agent ? {} : { effort: agent.effort };
+    };
     const columnOfCard = (card: Pick<CardRow, "projectId" | "column" | "columnDefId">) =>
       resolveCardColumn(columnsOf(card.projectId), card.column, card.columnDefId ?? null);
     /** P7b: the card sits in a column that waits for a person to move it on (`ask`). */
@@ -5863,6 +5868,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               projectId: card.value.projectId,
               agent: reviewAgent,
               model: columnPick !== undefined ? columnPick.model : ownAgent ? card.value.model : DEFAULT_MODEL_ID,
+              // AFT-642: the column's effort, when it names one.
+              ...(columnPick?.effort === undefined ? {} : { effort: columnPick.effort }),
               permissionMode: card.value.permissionMode,
               title: `${REVIEW_THREAD_TITLE_PREFIX}${card.value.title}`.slice(0, TITLE_MAX),
               accountId: reviewAccountId,
@@ -5935,6 +5942,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               projectId: card.value.projectId,
               agent: card.value.agent,
               model: card.value.model,
+              // AFT-642: the column's effort, when its agent is the card's own.
+              ...cardColumnEffort(card.value),
               permissionMode: card.value.permissionMode,
               title: card.value.title,
               // The card's own account, never the default one.
