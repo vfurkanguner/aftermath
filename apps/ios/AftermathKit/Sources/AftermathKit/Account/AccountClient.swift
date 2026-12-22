@@ -83,7 +83,7 @@ public struct AccountClient: Sendable {
         let (data, response) = try await send(request)
         if response.statusCode == 401 { throw AccountError.unauthorized }
         guard response.statusCode == 200 else { throw AccountError.refused("the Mac list answered \(response.statusCode)") }
-        return try MacDirectory.parse(data)
+        return try MacDirectory.parse(data, allowEmptyRoutes: true)
     }
 
     /// AFT-546: a one-minute ticket for `hostId`'s relay room (`POST /relay/ticket`, role client).

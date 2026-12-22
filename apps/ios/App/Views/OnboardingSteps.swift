@@ -311,7 +311,20 @@ struct ChooseMacStep: View {
             .padding(.bottom, Theme.Space.s4)
         }
         .refreshable { await account.loadMacs() }
-        .task { if account.macsState == .idle { await account.loadMacs() } }
+        .task {
+            if !model.hosts.isEmpty {
+                connected()
+                return
+            }
+            if account.macsState == .idle {
+                await account.loadMacs()
+            }
+            await model.autoConnectDirectoryMacs()
+            if !model.hosts.isEmpty { connected() }
+        }
+        .onChange(of: model.hosts.count) { _, count in
+            if count > 0 { connected() }
+        }
     }
 
     private func choose(_ entry: MacListEntry) {

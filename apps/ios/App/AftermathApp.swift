@@ -46,6 +46,7 @@ struct AftermathApp: App {
                 // Any background → active transition treats the sockets as dead (spec §7.2).
                 if new == .active, old != .active {
                     model.reconnectAll()
+                    model.syncAccountMacsIfNeeded()
                     model.refreshPushRegistrationIfNeeded()
                 }
             }

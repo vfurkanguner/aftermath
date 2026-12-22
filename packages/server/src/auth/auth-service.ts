@@ -202,6 +202,8 @@ export interface AuthServiceShape {
    */
   readonly setDirectoryRow: (row: () => MacRow | undefined) => void;
   readonly directoryChanged: () => void;
+  /** Fires whenever this Mac's directory row is successfully published to the auth Worker. */
+  readonly onDirectoryPublished?: (cb: () => void) => () => void;
   /**
    * Cloud 2 (Machines): a host admission token for a cloud host or server (`/host-token`), and the
    * account's directory (its Macs, cloud hosts and servers). Undefined without a Worker token.
@@ -524,6 +526,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
 
       // ---- the directory row (spec 2026-12-11): written at sign-in, on a change, daily; deleted at sign-out
       let rowOf: () => MacRow | undefined = () => undefined;
+      const directoryPublishedListeners = new Set<() => void>();
       /** The row last written, as JSON (a change writes again), and when. */
       let written: { key: string; at: number } | undefined;
       let syncing: Promise<void> = Promise.resolve();
@@ -547,6 +550,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           if (await worker.putMac(row)) {
             written = { key, at: Date.now() };
             rememberHost(row.hostId);
+            for (const listener of directoryPublishedListeners) listener();
           }
         };
         syncing = syncing.then(run, run).catch(() => undefined);
@@ -1071,6 +1075,12 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           void syncDirectory(false);
         },
         directoryChanged: () => void syncDirectory(false),
+        onDirectoryPublished: (cb) => {
+          directoryPublishedListeners.add(cb);
+          return () => {
+            directoryPublishedListeners.delete(cb);
+          };
+        },
         machineHostToken: (hostId, nonce) =>
           Effect.promise(() => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.hostToken(hostId, nonce))),
         relayTicket: (hostId, role) => (worker === undefined || tokens?.get() == null ? Promise.resolve(undefined) : worker.relayTicket(hostId, role)),

@@ -36,6 +36,11 @@ final class AppModel {
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     @ObservationIgnored private var pushVerified = false
     @ObservationIgnored private var lastPushRegisterAt: Date?
+    @ObservationIgnored private var lastAccountSyncAt: Date?
+    @ObservationIgnored private var autoConnectTask: Task<Void, Never>?
+    /// Macs the user deliberately refused or that rejected admission this session (not retried until refresh/manual tap).
+    @ObservationIgnored private var autoConnectRefused: Set<String> = []
+    private static let manuallyUnpairedKey = "AftermathManuallyUnpairedHostIds"
 
     /// A notification tapped (or an action that failed): the thread to open.
     var openThread: OpenThread?
@@ -56,15 +61,19 @@ final class AppModel {
         account = AccountModel(secrets: shared)
         hosts = store.hosts().sorted { $0.pairedAt < $1.pairedAt }.map(makeHost)
         if hosts.isEmpty { tab = .macs }
-        account.admitted = { [weak self] host, pushKey in self?.paired(host, pushKey: pushKey) }
+        account.admitted = { [weak self] host, pushKey, switchTab in self?.paired(host, pushKey: pushKey, switchTab: switchTab) }
         account.learnedRoutes = { [weak self] hostId, routes in self?.learn(routes: routes, hostId: hostId) }
+        account.onDirectoryLoaded = { [weak self] in self?.scheduleAutoConnect() }
         account.onSignedIn = { [weak self] in
             self?.pushVerified = false
+            self?.autoConnectRefused = []
             self?.registerPushWithAccount()
         }
         account.onSignedOut = { [weak self] in
             self?.pushVerified = false
             self?.lastPushRegisterAt = nil
+            self?.autoConnectRefused = []
+            self?.clearManuallyUnpaired()
         }
         // First launch: the setup, unless this iPhone already has a Mac (an older build paired it).
         if !Self.onboardingDone, hosts.isEmpty, keyFailure == nil { onboarding = .welcome }
@@ -136,10 +145,68 @@ final class AppModel {
         onboarding = nil
     }
 
-    /// On launch: the account's session and Mac list.
+    /// On launch: the account's session and Mac list (which auto-connects same-account Macs).
     func launchAccount() async {
+        lastAccountSyncAt = Date()
         await account.launch()
         registerPushWithAccount()
+    }
+
+    /// Foreground sync: refreshes the account directory at most every 30 s so newly online Macs on
+    /// the same account connect automatically without manual pairing.
+    func syncAccountMacsIfNeeded() {
+        guard account.signedIn else { return }
+        if let last = lastAccountSyncAt, Date().timeIntervalSince(last) < 30 { return }
+        lastAccountSyncAt = Date()
+        Task { await account.loadMacs() }
+    }
+
+    private var manuallyUnpairedHostIds: Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: Self.manuallyUnpairedKey) ?? [])
+    }
+
+    private func markManuallyUnpaired(_ hostId: String) {
+        var ids = manuallyUnpairedHostIds
+        ids.insert(hostId)
+        UserDefaults.standard.set(Array(ids), forKey: Self.manuallyUnpairedKey)
+    }
+
+    private func unmarkManuallyUnpaired(_ hostId: String) {
+        var ids = manuallyUnpairedHostIds
+        if ids.remove(hostId) != nil {
+            UserDefaults.standard.set(Array(ids), forKey: Self.manuallyUnpairedKey)
+        }
+    }
+
+    private func clearManuallyUnpaired() {
+        UserDefaults.standard.removeObject(forKey: Self.manuallyUnpairedKey)
+    }
+
+    /// Serialized auto-admission for Macs signed into the same Aftermath account.
+    func scheduleAutoConnect() {
+        guard autoConnectTask == nil else { return }
+        autoConnectTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.autoConnectTask = nil }
+            await self.autoConnectDirectoryMacs()
+        }
+    }
+
+    func autoConnectDirectoryMacs() async {
+        guard account.signedIn, let key = deviceKey else { return }
+        let unpaired = manuallyUnpairedHostIds
+        let candidates = MacListEntry.entries(account.directory, paired: hosts.map(\.paired))
+            .filter { $0.status == .new && !unpaired.contains($0.id) && !autoConnectRefused.contains($0.id) }
+            .map(\.mac)
+        for mac in candidates {
+            if Task.isCancelled || !account.signedIn { return }
+            if hosts.contains(where: { $0.id == mac.hostId }) { continue }
+            let hadHosts = !hosts.isEmpty
+            let outcome = await account.connect(mac, deviceKey: key, statics: store, switchTab: !hadHosts)
+            if outcome == .refused {
+                autoConnectRefused.insert(mac.hostId)
+            }
+        }
     }
 
     /// The APNs token with the account's Worker (AFT-552), once iOS handed it over and an account is signed in.
@@ -161,6 +228,8 @@ final class AppModel {
 
     /// Pull-to-refresh on the host list: the account's Macs again, and every connection redialed.
     func refresh() async {
+        autoConnectRefused = []
+        lastAccountSyncAt = Date()
         reconnectAll()
         await account.loadMacs()
     }
@@ -168,9 +237,12 @@ final class AppModel {
     /// Connects to one of the account's Macs (onboarding and the host list).
     func connect(_ mac: DirectoryMac) async -> AccountModel.ConnectOutcome {
         guard let key = deviceKey else { return .failed(keyFailure ?? "This iPhone has no key.") }
+        // Explicit user tap overrides any earlier manual-unpair skip or session refusal.
+        unmarkManuallyUnpaired(mac.hostId)
+        autoConnectRefused.remove(mac.hostId)
         // Already here (by QR or the account): admitting again would replace its working static.
         if hosts.contains(where: { $0.id == mac.hostId }) { return .connected }
-        return await account.connect(mac, deviceKey: key, statics: store)
+        return await account.connect(mac, deviceKey: key, statics: store, switchTab: true)
     }
 
     /// Routes the directory lists for a Mac already on this iPhone (a Mac on a new network).
@@ -229,7 +301,9 @@ final class AppModel {
     }
 
     /// A finished pairing (QR) or account admission: stored, and its connection started.
-    func paired(_ host: PairedHost, pushKey: SymmetricKey?) {
+    func paired(_ host: PairedHost, pushKey: SymmetricKey?, switchTab: Bool = true) {
+        unmarkManuallyUnpaired(host.hostId)
+        autoConnectRefused.remove(host.hostId)
         try? store.save(host)
         if let pushKey { try? store.savePushKey(pushKey, hostId: host.hostId) }
         if let old = hosts.first(where: { $0.id == host.hostId }) {
@@ -237,8 +311,13 @@ final class AppModel {
             hosts.removeAll { $0.id == host.hostId }
         }
         hosts.append(makeHost(host))
-        // The new Mac's chats show (as the single-Mac app opened straight into them).
-        choose(hostId: host.hostId)
+        // The new Mac's chats show on explicit connect / first Mac; background auto-connect of a
+        // second Mac does not hijack the active tab.
+        if switchTab {
+            choose(hostId: host.hostId)
+        } else if chosenHostId == nil {
+            chosenHostId = host.hostId
+        }
         // Spec §5.3 step 4: after pairing, ask for notifications and register for push. During
         // the setup its own last step asks instead.
         if onboarding == nil { PushCoordinator.shared.requestPermission() }
@@ -283,6 +362,7 @@ final class AppModel {
     /// Drops a host from this iPhone: its connection, and its Keychain entries (the pairing and
     /// its push key). The device key stays: it is this iPhone's, not the host's.
     func forget(_ host: HostModel) {
+        markManuallyUnpaired(host.id)
         host.stop()
         try? store.remove(host.id)
         hosts.removeAll { $0.id == host.id }

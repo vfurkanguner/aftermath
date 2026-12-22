@@ -161,6 +161,34 @@ test("a refused host ticket is asked for again only after the long backoff, not 
   expect(asked).toBeLessThanOrEqual(3);
 });
 
+test("onNudge cancels a refused host ticket's long backoff and retries immediately", async () => {
+  let asked = 0;
+  let wake: (() => void) | undefined;
+  const scope = await Effect.runPromise(Scope.make());
+  cleanups.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  await Effect.runPromise(
+    RelayHostAcceptor({
+      hostId: HOST_ID,
+      tickets: async () => {
+        asked += 1;
+        return undefined;
+      },
+      refusedBackoffMs: [60_000],
+      onNudge: (cb) => {
+        wake = cb;
+        return () => {
+          wake = undefined;
+        };
+      },
+    }).pipe(Scope.provide(scope)),
+  );
+  await new Promise((r) => setTimeout(r, 30));
+  expect(asked).toBe(1);
+  wake?.();
+  await new Promise((r) => setTimeout(r, 30));
+  expect(asked).toBe(2);
+});
+
 test("relayDuplex pauses writes when ws.bufferedAmount exceeds the high-water mark and resumes once drained", async () => {
   const { EventEmitter } = await import("node:events");
   const { relayDuplex, RELAY_HIGH_WATER_BYTES } = await import("./relay-link.js");

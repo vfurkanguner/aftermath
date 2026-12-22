@@ -117,7 +117,7 @@ public struct AccountAdmission: Sendable {
     /// Tries each route in order. A fresh static every time: an old one the Mac still knows would
     /// get it a plain session with no answer, and one it removed would never be let in.
     public func admit(_ mac: DirectoryMac, idToken: String, account: String) async throws -> Admitted {
-        guard let rs = NoiseKeys.pubBytes(mac.noisePub), !mac.routes.isEmpty else { throw AdmissionError.badRow }
+        guard let rs = NoiseKeys.pubBytes(mac.noisePub), (!mac.routes.isEmpty || relayTickets != nil) else { throw AdmissionError.badRow }
         statics.forgetNoiseStatic(hostId: mac.hostId)
         let s = try statics.noiseStatic(hostId: mac.hostId)
         let pushKex = P256.KeyAgreement.PrivateKey()

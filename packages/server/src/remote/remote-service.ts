@@ -264,6 +264,8 @@ const LAST_SIGN_OUT_KEY = "remote.lastSignOutAt";
 const REACH_KEY = "remote.reach";
 /** Tailscale spec: "Only my Tailscale devices" (`on` | `off`; absent: on). */
 const SAME_USER_KEY = "remote.sameTailnetUser";
+/** Set to `"1"` only when the owner explicitly switches Remote Access off; cleared on On or sign-out. */
+const EXPLICITLY_DISABLED_KEY = "remote.explicitlyDisabled";
 const NO_TAILSCALE: Tailscale = makeTailscale({ e2e: true });
 const LOCAL_SUFFIX = /\.local\.?$/;
 const log = (line: string) => console.error(`[remote] ${line}`);
@@ -723,11 +725,20 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           const relayed =
             config.relayTickets === undefined
               ? undefined
-              : secureAcceptor(yield* RelayHostAcceptor({ hostId: id.hostId, tickets: config.relayTickets, log, direct: config.directNet }).pipe(Scope.provide(scope)), {
-                  ...noiseOptions,
-                  maxPending: DIRECT_PENDING_MAX,
-                  noiseOnly: true,
-                });
+              : secureAcceptor(
+                  yield* RelayHostAcceptor({
+                    hostId: id.hostId,
+                    tickets: config.relayTickets,
+                    log,
+                    direct: config.directNet,
+                    onNudge: auth.onDirectoryPublished,
+                  }).pipe(Scope.provide(scope)),
+                  {
+                    ...noiseOptions,
+                    maxPending: DIRECT_PENDING_MAX,
+                    noiseOnly: true,
+                  },
+                );
           const remotes = [direct, relayed].flatMap((a) => (a === undefined ? [] : [a.accept]));
           const acceptor = remotes.length === 0 ? lanAcceptor : { port: lanAcceptor.port, accept: Stream.mergeAll([lanAcceptor.accept, ...remotes], { concurrency: "unbounded" }) };
           if (acceptor.port !== port) {
@@ -848,7 +859,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         yield* withSql(setHostEnabled(true));
       });
 
-      const setOn: RemoteServiceShape["setOn"] = (on) =>
+      const setEnabled = (on: boolean, recordExplicitOff: boolean): Effect.Effect<void, NotSignedIn | RemoteUnavailable> =>
         Semaphore.withPermit(
           lock,
           on
@@ -859,14 +870,21 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
                 starting = null;
                 // Cancelled by a sign-out: this On did not happen because the owner signed out.
                 if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* new NotSignedIn();
-                return yield* exit;
+                const res = yield* exit;
+                yield* withSql(settingsDb.set(EXPLICITLY_DISABLED_KEY, "")).pipe(safely("clearing remote explicit-off flag"));
+                return res;
               })
             : Effect.gen(function* () {
                 rebindPending = false;
                 yield* stop;
                 if (identity !== undefined) yield* withSql(setHostEnabled(false));
+                yield* withSql(settingsDb.set(EXPLICITLY_DISABLED_KEY, recordExplicitOff ? "1" : "")).pipe(
+                  safely("recording remote explicit-off flag"),
+                );
               }),
         ).pipe(Effect.ensuring(publish));
+
+      const setOn: RemoteServiceShape["setOn"] = (on) => setEnabled(on, true);
 
       /**
        * Every step stands on its own (fix round 1, I2): a database failure ending the pairings is
@@ -897,7 +915,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         Effect.suspend(() => (starting === null ? Effect.void : Fiber.interrupt(starting))).pipe(
           Effect.andThen(endPairingsOnSignOut),
           safely("ending remote access at sign-out"),
-          Effect.ensuring(setOn(false).pipe(Effect.asVoid, safely("turning remote access off at sign-out"))),
+          Effect.ensuring(setEnabled(false, false).pipe(Effect.asVoid, safely("turning remote access off at sign-out"))),
           safely("sign-out"),
         ),
       ).pipe(Effect.forkScoped);
@@ -917,17 +935,35 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         }
         yield* withSql(endPairingsMadeBy(ENDED_HOST_SIGNED_OUT, at));
       }).pipe(safely("ending the pairings of the last sign-out"));
+      /**
+       * Same-account auto-connect: when signed into an Aftermath Worker account on this Mac, turn
+       * Remote Access on automatically (so the Mac publishes to the account directory and admits
+       * the owner's iPhone without manual pairing), unless the owner explicitly turned it off.
+       */
+      const autoEnableForAccount = Effect.gen(function* () {
+        if (running !== null || config.sealer === undefined) return;
+        if (!(yield* auth.signedIn)) return;
+        if ((yield* auth.connectedAccount) === undefined) return;
+        const explicitOff = Option.getOrUndefined(yield* withSql(settingsDb.get(EXPLICITLY_DISABLED_KEY)));
+        if (explicitOff === "1") return;
+        yield* setEnabled(true, false).pipe(
+          Effect.catch(() => Effect.sync(() => log("remote access could not auto-enable for signed-in account"))),
+        );
+      }).pipe(safely("auto-enabling remote access for signed-in account"));
+
       // Remote final wave I1: a pending end is retried at boot and at each sign-in (with the check above).
       yield* finishPendingEnd.pipe(Effect.asVoid);
       yield* endPairingsBeforeSignIn;
       yield* Stream.runForEach(
         auth.state.pipe(Stream.filter((s) => s.signedIn)),
-        () => finishPendingEnd.pipe(Effect.asVoid, Effect.andThen(endPairingsBeforeSignIn)),
+        () => finishPendingEnd.pipe(Effect.asVoid, Effect.andThen(endPairingsBeforeSignIn), Effect.andThen(autoEnableForAccount)),
       ).pipe(Effect.forkScoped);
 
-      // A relaunch while signed in, with remote access left on: back on, on the same port.
+      // A relaunch while signed in, with remote access left on (or with a Worker account unless explicitly turned off): back on.
       if ((stored?.enabled === true && (yield* auth.signedIn)) || config.direct !== undefined) {
-        yield* setOn(true).pipe(Effect.catch(() => Effect.sync(() => log("remote access could not resume"))));
+        yield* setEnabled(true, false).pipe(Effect.catch(() => Effect.sync(() => log("remote access could not resume"))));
+      } else {
+        yield* autoEnableForAccount;
       }
 
       /**

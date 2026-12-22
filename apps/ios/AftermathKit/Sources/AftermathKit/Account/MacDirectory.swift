@@ -24,9 +24,11 @@ public struct DirectoryMac: Codable, Equatable, Sendable, Identifiable {
 }
 
 public enum MacDirectory {
-    /// `{ macs: [...] }`. A row this app cannot use (no valid Noise key, no route) is left out
-    /// rather than failing the list; a body that is not the list throws.
-    public static func parse(_ data: Data) throws -> [DirectoryMac] {
+    /// `{ macs: [...] }`. A row this app cannot use (no valid Noise key, or no route when
+    /// `allowEmptyRoutes` is false) is left out rather than failing the list; a body that is not
+    /// the list throws. When signed in with relay tickets, `allowEmptyRoutes: true` lets Macs
+    /// reachable only via relay appear.
+    public static func parse(_ data: Data, allowEmptyRoutes: Bool = false) throws -> [DirectoryMac] {
         guard let m = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let rows = m["macs"] as? [Any] else {
             throw AccountError.badAnswer
         }
@@ -40,7 +42,7 @@ public enum MacDirectory {
             for route in (r["routes"] as? [Any] ?? []).compactMap({ $0 as? String }) where isRoute(route) && !routes.contains(route) {
                 routes.append(route)
             }
-            guard !routes.isEmpty else { return nil }
+            guard allowEmptyRoutes || !routes.isEmpty else { return nil }
             let updatedAt = (r["updatedAt"] as? NSNumber)?.intValue ?? 0
             return DirectoryMac(hostId: hostId, name: name, noisePub: noisePub, routes: routes, updatedAt: updatedAt)
         }

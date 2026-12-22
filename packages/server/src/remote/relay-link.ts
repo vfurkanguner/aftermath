@@ -225,6 +225,8 @@ export interface RelayHostOptions {
   readonly onState?: ((connected: boolean) => void) | undefined;
   /** AFT-551: answers a device's punch through the room, and hands on its direct stream like a relayed one. */
   readonly direct?: DirectNet | undefined;
+  /** Optional wake-up subscription (e.g. directory row published) that cancels refusal backoff and connects immediately. */
+  readonly onNudge?: ((wake: () => void) => () => void) | undefined;
 }
 
 /** The relay as a `RemoteAcceptor`: each device the room pairs, as a duplex. Runs until the scope closes. */
@@ -282,7 +284,18 @@ export const RelayHostAcceptor = (o: RelayHostOptions): Effect.Effect<RemoteAcce
       const ms = refused ? (refusedBackoff[Math.min(refusals, refusedBackoff.length - 1)] ?? 120_000) : (backoff[Math.min(failures, backoff.length - 1)] ?? 5000);
       if (refused) refusals += 1;
       else failures += 1;
-      retry = setTimeout(() => void connect(), ms);
+      retry = setTimeout(() => {
+        retry = undefined;
+        void connect();
+      }, ms);
+    };
+
+    const nudge = () => {
+      if (stopped || control !== undefined || retry === undefined) return;
+      clearTimeout(retry);
+      retry = undefined;
+      refusals = 0;
+      void connect();
     };
 
     const connect = async (): Promise<void> => {
@@ -320,11 +333,14 @@ export const RelayHostAcceptor = (o: RelayHostOptions): Effect.Effect<RemoteAcce
       });
     };
 
+    const unsubNudge = o.onNudge?.(nudge);
     void connect();
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         stopped = true;
+        unsubNudge?.();
         clearTimeout(retry);
+        retry = undefined;
         control?.terminate();
         for (const ws of data) ws.terminate();
         for (const stream of streams) stream.destroy();

@@ -40,9 +40,11 @@ final class AccountModel {
     /// The ways to sign in the Worker offers (everything until its discovery answers).
     private(set) var offer: AccountOffer = .all
 
-    /// Set by `AppModel`: where an admitted Mac goes, and routes for Macs it already has.
-    @ObservationIgnored var admitted: (PairedHost, SymmetricKey?) -> Void = { _, _ in }
+    /// Set by `AppModel`: where an admitted Mac goes (`switchTab` false for background auto-connect),
+    /// routes for Macs it already has, and directory refresh notification.
+    @ObservationIgnored var admitted: (PairedHost, SymmetricKey?, Bool) -> Void = { _, _, _ in }
     @ObservationIgnored var learnedRoutes: (String, [String]) -> Void = { _, _ in }
+    @ObservationIgnored var onDirectoryLoaded: () -> Void = {}
     @ObservationIgnored var onSignedIn: () -> Void = {}
     @ObservationIgnored var onSignedOut: () -> Void = {}
 
@@ -157,6 +159,7 @@ final class AccountModel {
             directory = macs
             macsState = .loaded
             for mac in macs { learnedRoutes(mac.hostId, mac.routes) }
+            onDirectoryLoaded()
         } catch AccountError.signedOut {
             apply(nil)
             directory = []
@@ -186,7 +189,7 @@ final class AccountModel {
 
     /// Admits this iPhone to `mac` with the account's ID token, over Noise pinned to the
     /// directory's key. On success the Mac is stored and its connection starts.
-    func connect(_ mac: DirectoryMac, deviceKey: any DeviceKey, statics: NoiseStatics) async -> ConnectOutcome {
+    func connect(_ mac: DirectoryMac, deviceKey: any DeviceKey, statics: NoiseStatics, switchTab: Bool = true) async -> ConnectOutcome {
         guard let service else { return .failed(AccountError.notConfigured.message) }
         connecting = mac.hostId
         defer { connecting = nil }
@@ -195,7 +198,7 @@ final class AccountModel {
             guard let sub = await service.session?.sub else { return .failed(AccountError.signedOut.message) }
             let admission = AccountAdmission(statics: statics, deviceKey: deviceKey, deviceName: UIDevice.current.name, relayTickets: relayTickets)
             let result = try await admission.admit(mac, idToken: idToken, account: sub)
-            admitted(result.host, result.pushKey)
+            admitted(result.host, result.pushKey, switchTab)
             return .connected
         } catch let e as AdmissionError {
             switch e {
