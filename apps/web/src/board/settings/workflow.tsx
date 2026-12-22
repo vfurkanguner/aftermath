@@ -28,7 +28,7 @@ import { Input } from "@/components/ui/input";
 import { Section, SectionGroup } from "@/components/ui/section";
 import { Textarea } from "@/components/ui/textarea";
 import { setBoardColumns, useBoardColumns } from "@/data/board-columns";
-import { cachedMachine, useProjectPlacement } from "@/data/board-placement";
+import { cachedMachine, useKnownMachinesVersion, useProjectPlacement } from "@/data/board-placement";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import { ColumnMachinePicker } from "../column-machine-picker";
@@ -111,6 +111,7 @@ function ColumnList({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const projectPlacement = useProjectPlacement(projectId);
+  useKnownMachinesVersion();
   // P8a: a column is dragged among its own stage's columns (its `countsAs` never changes).
   const [drag, setDrag] = useState<{ readonly from: number; readonly over: number | null } | null>(null);
   const reorder = async (from: number, to: number): Promise<void> => {
@@ -306,7 +307,6 @@ function ColumnPage({
   });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const projectPlacement = useProjectPlacement(projectId);
   const [agents, setAgents] = useState<ReadonlyArray<AgentInfo>>([]);
   const prompt = useRef<HTMLTextAreaElement>(null);
   useDirty("column", JSON.stringify(original === undefined ? { id: "", name: "", countsAs: "review" } : original) !== JSON.stringify(draft));

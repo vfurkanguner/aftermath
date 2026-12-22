@@ -6,7 +6,7 @@ import {
 import { closeSettings, openSettingsTab } from "@/settings/settings-store";
 import type { DockviewApi, IDockviewPanel } from "dockview-react";
 import { useSyncExternalStore } from "react";
-import { addProject, discardUnsent, getThreadMeta } from "@/data/store";
+import { addProject, discardUnsent, getThreadMeta, isGeneralProjectId, onWorkspace } from "@/data/store";
 import {
   addKnownTerminalIds,
   closeTerminal,
@@ -170,9 +170,9 @@ export const isProjectless = (p: DockPanelParams): p is ProjectlessParams =>
   p.kind === "settings" ||
   p.kind === "account-terminal";
 
-/** The project a panel belongs to; `null` for none and for a project-less panel. */
+/** The project a panel belongs to; `null` for none, project-less panels, and hidden General chats. */
 export const projectIdOf = (p: DockPanelParams | null): string | null =>
-  p === null || isProjectless(p) ? null : p.projectId;
+  p === null || isProjectless(p) || isGeneralProjectId(p.projectId) ? null : p.projectId;
 
 const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean =>
   a.size === b.size && [...a].every((id) => b.has(id));
@@ -192,11 +192,12 @@ const computeState = (api: DockviewApi | null): DockState => {
   };
 };
 
-/** The chat `panel` shows, `null` for any other kind of panel. */
+/** The project-scoped chat `panel` shows, `null` for non-chats and project-free daily chats. */
 const chatOf = (panel: IDockviewPanel | undefined): ActiveChat | null => {
   const p = panelParams(panel);
   if (panel === undefined || p === null) return null;
   if (p.kind === "thread") {
+    if (isGeneralProjectId(p.projectId)) return null;
     return {
       key: p.threadId,
       projectId: p.projectId,
@@ -205,7 +206,7 @@ const chatOf = (panel: IDockviewPanel | undefined): ActiveChat | null => {
     };
   }
   if (p.kind === "draft") {
-    if (p.projectId === null) return null;
+    if (p.projectId === null || isGeneralProjectId(p.projectId)) return null;
     return {
       key: draftKey(panel.id),
       projectId: p.projectId,
@@ -224,7 +225,7 @@ const chatOf = (panel: IDockviewPanel | undefined): ActiveChat | null => {
 const liveChat = (c: ActiveChat | null): ActiveChat | null => {
   if (c === null || c.threadId !== null || !c.key.startsWith(DRAFT_KEY_PREFIX)) return c;
   const panel = dockApi?.getPanel(c.key.slice(DRAFT_KEY_PREFIX.length));
-  return chatOf(panel) ?? c;
+  return panel === undefined ? c : chatOf(panel);
 };
 
 /** Whether a chat still has a dock panel: its thread's, or its draft's. */
@@ -364,6 +365,10 @@ const dockTerminalIds = (): ReadonlySet<string> => {
   return ids;
 };
 addKnownTerminalIds(dockTerminalIds);
+// Re-evaluate `activeProjectId` / `activeChat` once workspace metadata arrives (e.g. restored General panels).
+onWorkspace(() => {
+  if (dockApi !== null) refresh();
+});
 
 /** The dock, for the tab menu's moves and closes (`tab-actions`); `null` before it exists. */
 export const getDockApi = (): DockviewApi | null => dockApi;
@@ -895,9 +900,9 @@ export const terminalShortcut = (fallbackProjectId?: string): void => {
     }
     return;
   }
-  if (isProjectless(p) || p.projectId === null) {
-    // Project-less panels and project-free drafts fall back to the first real project's terminal.
-    if (fallbackProjectId !== undefined)
+  if (isProjectless(p) || p.projectId === null || isGeneralProjectId(p.projectId)) {
+    // Project-less panels and project-free chats fall back to the first real project's terminal.
+    if (fallbackProjectId !== undefined && !isGeneralProjectId(fallbackProjectId))
       openTerminal({ projectId: fallbackProjectId, split: "within" });
     return;
   }
@@ -1076,7 +1081,7 @@ export const activeChatPanelId = (): string | null => {
 export const toggleActiveReview = (): void => {
   const active = dockApi?.activePanel;
   const p = panelParams(active);
-  if (active === undefined || p?.kind !== "thread") return;
+  if (active === undefined || p?.kind !== "thread" || isGeneralProjectId(p.projectId)) return;
   active.api.updateParameters({ ...p, reviewOpen: p.reviewOpen !== true });
 };
 
@@ -1176,7 +1181,7 @@ export const openScm = (projectId: string): void => {
 
 /** ⌘B: the active panel's project (chat, terminal or board), else `fallbackProjectId`, else nothing. */
 export const boardShortcut = (fallbackProjectId?: string): void => {
-  const projectId = activeProjectId() ?? fallbackProjectId;
+  const projectId = activeProjectId() ?? (isGeneralProjectId(fallbackProjectId) ? undefined : fallbackProjectId);
   if (projectId !== undefined) openBoard(projectId);
 };
 

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CODEX_LIVE_COPY, elsewhereCopy, type OutsideSession, type OutsideSessionPreview, type ThreadEvent } from "@aftermath/contracts";
+import { CODEX_LIVE_COPY, elsewhereCopy, isGeneralProject, type OutsideSession, type OutsideSessionPreview, type ThreadEvent } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ListItem } from "@/components/ui/list-item";
@@ -79,7 +79,13 @@ const sourceOf = (session: OutsideSession): { readonly source?: "codex" } => (se
 /** The From terminal dock panel: the list on the left, the picked session's preview beside it. */
 export function FromTerminalPanel() {
   const workspace = useWorkspace();
-  const projects = useMemo(() => (workspace?.projects ?? []).map(({ project }) => ({ id: project.id, name: project.name })), [workspace]);
+  const projects = useMemo(
+    () =>
+      (workspace?.projects ?? [])
+        .filter(({ project }) => !isGeneralProject(project))
+        .map(({ project }) => ({ id: project.id, name: project.name })),
+    [workspace],
+  );
   const projectIds = useMemo(() => projects.map((p) => p.id), [projects]);
   const lists = useOutsideLists(projectIds, true);
   useOutsidePanelOpen();

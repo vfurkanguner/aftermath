@@ -398,7 +398,8 @@ function useUsage(): {
   const stale =
     selectedId !== undefined &&
     limits !== null &&
-    (selectedLimits.length === 0 || anyExpired || now - newestObserved > 5 * 60_000);
+    selectedLimits.length > 0 &&
+    (anyExpired || now - newestObserved > 5 * 60_000);
   return { accountId: selectedId, items, accounts, updatedAt: usageUpdatedAt(rateLimits, accounts), stale, now };
 }
 
@@ -419,8 +420,9 @@ export function StatusBar() {
   const machines = useMachines();
   const firstProjectId = useFirstProjectId();
 
-  // When switching to a Claude account whose plan data is missing, expired, or older than 5 min,
-  // automatically fetch its current usage (throttled per account to at most once every 2 minutes).
+  // When a Claude account's previously fetched plan data has expired or is older than 5 min,
+  // automatically refresh its current usage (throttled per account to at most once every 2 minutes).
+  // Never auto-probe an account that has no stored readings yet (e.g. before its first turn).
   useEffect(() => {
     if (accountId === undefined || !usage.stale) return;
     const last = autoCheckedRef.current.get(accountId) ?? 0;

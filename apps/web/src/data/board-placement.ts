@@ -20,9 +20,22 @@ import { isRemoteWindow } from "@/remote/remote-config";
 type Listener = () => void;
 
 const placements = new Map<string, ProjectPlacement>();
+const defaultPlacements = new Map<string, ProjectPlacement>();
+const watchedProjects = new Map<string, number>();
 const inFlight = new Set<string>();
 const listeners = new Set<Listener>();
 const machineMeta = new Map<string, { readonly name: string; readonly kind: Machine["kind"] }>();
+let machineMetaVersion = 0;
+let reconnectHookInstalled = false;
+
+const fallbackPlacement = (projectId: string): ProjectPlacement => {
+  let cached = defaultPlacements.get(projectId);
+  if (cached === undefined) {
+    cached = defaultProjectPlacement(projectId);
+    defaultPlacements.set(projectId, cached);
+  }
+  return cached;
+};
 
 const notify = (): void => {
   for (const l of listeners) l();
@@ -45,11 +58,21 @@ export const rememberMachines = (list: ReadonlyArray<Machine>): void => {
       changed = true;
     }
   }
-  if (changed) notify();
+  if (changed) {
+    machineMetaVersion += 1;
+    notify();
+  }
 };
 
 export const cachedMachine = (id: string): { readonly name: string; readonly kind: Machine["kind"] } | undefined =>
   machineMeta.get(id);
+
+export const useKnownMachinesVersion = (): number =>
+  useSyncExternalStore(
+    subscribe,
+    () => machineMetaVersion,
+    () => machineMetaVersion,
+  );
 
 let metaProbeRunning = false;
 /**
@@ -69,24 +92,26 @@ const probeMissingMachineNames = (p: ProjectPlacement): void => {
   const needsNames = all.some((c) => c.scope === "chosen" && c.machineIds.some((id) => !machineMeta.has(id)));
   if (!needsNames) return;
   metaProbeRunning = true;
+  let done = false;
   let stop: (() => void) | undefined;
+  const finish = (): void => {
+    if (done) return;
+    done = true;
+    metaProbeRunning = false;
+    stop?.();
+  };
   stop = onConnected((client) =>
     Stream.runHead(client.WatchMachines({})).pipe(
       Effect.tap((opt) =>
         Effect.sync(() => {
-          metaProbeRunning = false;
           if (opt._tag === "Some") rememberMachines(opt.value);
-          stop?.();
+          finish();
         }),
       ),
-      Effect.catchCause(() =>
-        Effect.sync(() => {
-          metaProbeRunning = false;
-          stop?.();
-        }),
-      ),
+      Effect.catchCause(() => Effect.sync(finish)),
     ),
   );
+  if (done) stop();
 };
 
 const ensureLoaded = (projectId: string): void => {
@@ -101,11 +126,28 @@ const ensureLoaded = (projectId: string): void => {
   });
 };
 
+const ensureReconnectHook = (): void => {
+  if (reconnectHookInstalled) return;
+  reconnectHookInstalled = true;
+  onConnected(() =>
+    Effect.sync(() => {
+      for (const projectId of watchedProjects.keys()) ensureLoaded(projectId);
+    }),
+  );
+};
+
 export const useProjectPlacement = (projectId: string): ProjectPlacement => {
   useEffect(() => {
+    ensureReconnectHook();
+    watchedProjects.set(projectId, (watchedProjects.get(projectId) ?? 0) + 1);
     ensureLoaded(projectId);
+    return () => {
+      const next = (watchedProjects.get(projectId) ?? 1) - 1;
+      if (next <= 0) watchedProjects.delete(projectId);
+      else watchedProjects.set(projectId, next);
+    };
   }, [projectId]);
-  const read = useCallback(() => placements.get(projectId) ?? defaultProjectPlacement(projectId), [projectId]);
+  const read = useCallback(() => placements.get(projectId) ?? fallbackPlacement(projectId), [projectId]);
   return useSyncExternalStore(subscribe, read, read);
 };
 

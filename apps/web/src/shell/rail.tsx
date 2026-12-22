@@ -1,4 +1,4 @@
-import type { Thread } from "@aftermath/contracts";
+import { isGeneralProject, type Project, type Thread } from "@aftermath/contracts";
 import { type ReactNode, useMemo, useState } from "react";
 import { useWorkspaceSelector } from "@/data/store";
 import { openPlugins, openSettings, openSkills, openThread } from "@/dock/dock-store";
@@ -308,14 +308,17 @@ function NeedsYouBell({ waiting }: { readonly waiting: ReadonlyArray<WaitingChat
   );
 }
 
-const selectRailBoards = (workspace: { readonly projects: ReadonlyArray<{ readonly project: { readonly id: string; readonly name: string; readonly path: string; readonly archivedAt?: string | undefined } }> } | null): ReadonlyArray<OrgBoard> =>
+const selectRailBoards = (workspace: { readonly projects: ReadonlyArray<{ readonly project: Project }> } | null): ReadonlyArray<OrgBoard> =>
   (workspace?.projects ?? [])
-    .filter(({ project }) => project.archivedAt === undefined)
+    .filter(({ project }) => project.archivedAt === undefined && !isGeneralProject(project))
     .map(({ project }) => ({ id: project.id, name: project.name, path: project.path }));
 
-const selectWaitingChats = (workspace: { readonly projects: ReadonlyArray<{ readonly project: { readonly name: string }; readonly threads: ReadonlyArray<Thread> }> } | null): ReadonlyArray<WaitingChat> =>
+const selectWaitingChats = (workspace: { readonly projects: ReadonlyArray<{ readonly project: Project; readonly threads: ReadonlyArray<Thread> }> } | null): ReadonlyArray<WaitingChat> =>
   (workspace?.projects ?? []).flatMap(({ project, threads }) =>
-    needsYouChats([{ threads }]).map((t) => ({ ...t, projectName: project.name })),
+    needsYouChats([{ threads }]).map((t) => ({
+      ...t,
+      projectName: isGeneralProject(project) ? "Daily chat" : project.name,
+    })),
   );
 
 export function Rail() {

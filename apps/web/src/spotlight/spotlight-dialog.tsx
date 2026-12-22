@@ -1,5 +1,6 @@
 import {
   FILE_QUERY_MIN_CHARS,
+  isGeneralProject,
   SEARCH_KINDS,
   SEARCH_QUERY_MAX_CHARS,
   type SearchHit,
@@ -147,19 +148,27 @@ function SpotlightBody({
   const { result, loading, failed } = useSearch(parsed.query, kinds, scopeProjectId, worktreeThreadId);
 
   const projectNames = useMemo(
-    () => new Map((workspace?.projects ?? []).map((e) => [e.project.id, e.project.name] as const)),
+    () =>
+      new Map(
+        (workspace?.projects ?? []).map(
+          (e) => [e.project.id, isGeneralProject(e.project) ? "Daily chat" : e.project.name] as const,
+        ),
+      ),
     [workspace],
   );
   const recent = useMemo(() => recentThreads(workspace), [workspace]);
   // Card keys: "AFT-123" (any case) offers that card first, in every scope that holds cards.
   const keyTarget =
     parsed.scope === "all" || parsed.scope === "cards"
-      ? cardKeyTarget(parsed.query, (workspace?.projects ?? []).map((e) => e.project))
+      ? cardKeyTarget(
+          parsed.query,
+          (workspace?.projects ?? []).filter((e) => !isGeneralProject(e.project)).map((e) => e.project),
+        )
       : null;
   const hostOwner = useIsHostOwner();
   const ctx: CommandContext = {
     activeProjectId: dock.activeProjectId,
-    fallbackProjectId: workspace?.projects[0]?.project.id,
+    fallbackProjectId: workspace?.projects.find((e) => !isGeneralProject(e.project))?.project.id,
     activeKind: activePanelKind(),
     hasPanels: hasDockPanels(),
     hostOwner,

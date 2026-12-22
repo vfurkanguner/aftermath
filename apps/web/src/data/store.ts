@@ -162,14 +162,18 @@ const workspaceIndex = (workspace: Workspace): WorkspaceIndex => {
  * once per workspace snapshot and keeps the previous reference when structurally unchanged.
  */
 export const useWorkspaceSelector = <T>(select: (workspace: Workspace | null) => T): T => {
-  const last = useRef<{ workspace: Workspace | null | undefined; value: T } | null>(null);
+  const last = useRef<{
+    workspace: Workspace | null | undefined;
+    select: (workspace: Workspace | null) => T;
+    value: T;
+  } | null>(null);
   const snapshot = (): T => {
     const workspace = state.workspace;
     const prev = last.current;
-    if (prev !== null && prev.workspace === workspace) return prev.value;
+    if (prev !== null && prev.workspace === workspace && prev.select === select) return prev.value;
     const next = select(workspace);
     const value = prev !== null && valueEqual(prev.value, next) ? prev.value : next;
-    last.current = { workspace, value };
+    last.current = { workspace, select, value };
     return value;
   };
   return useSyncExternalStore(subscribe, snapshot, snapshot);
@@ -185,6 +189,10 @@ export const getThreadMeta = (threadId: string): Thread | undefined =>
 /** The workspace's record of a project, outside React (undefined when unknown). */
 export const getProjectMeta = (projectId: string): Project | undefined =>
   state.workspace === null ? undefined : workspaceIndex(state.workspace).projectsById.get(projectId)?.project;
+
+/** Whether `projectId` belongs to the hidden project-free General workspace. */
+export const isGeneralProjectId = (projectId: string | null | undefined): boolean =>
+  projectId !== null && projectId !== undefined && isGeneralProject(getProjectMeta(projectId));
 
 /** Whether the workspace has this project right now, outside React (false before it loads). */
 export const hasProject = (projectId: string): boolean =>

@@ -138,21 +138,13 @@ test("ui-9-empty-states", async () => {
   const action = thread.getByTestId("empty-thread-action");
   await expect(action).toHaveRole("button");
   await expect(action).toHaveText("Add a project");
-  // The shared composer with no project: nothing to write into yet, and the send says why.
-  await expect(thread.getByTestId("composer-input")).toBeDisabled();
-  await expect(thread.getByTestId("attach-button")).toBeDisabled();
+  // The shared composer with no git project: daily chats still work immediately ("No project"),
+  // with send enabled only once a message is typed and no project-required blocker.
+  await expect(thread.getByTestId("composer-input")).toBeEnabled();
+  await expect(thread.getByTestId("attach-button")).toBeEnabled();
   await expect(thread.getByTestId("composer-send")).toBeDisabled();
-  const blocked = thread.getByTestId("composer-send-blocked");
-  await expect(blocked).toHaveAttribute("aria-label", "Add a project to start");
-  // Hovering the greyed-out send shows the reason on screen.
-  await blocked.hover();
-  const hint = page.getByRole("tooltip").filter({ hasText: "Add a project to start" });
-  await expect(hint.first()).toBeVisible({ timeout: UI_MS });
-  // The pointer leaves and Escape dismisses it, so the hint never sits over the layout measured below.
-  await thread.getByTestId("empty-thread-illustration").hover();
-  await page.keyboard.press("Escape");
-  await expect(hint).toHaveCount(0, { timeout: UI_MS });
-  await expect(thread.getByTestId("composer-project")).toHaveCount(0);
+  await expect(thread.getByTestId("composer-send-blocked")).toHaveCount(0);
+  await expect(thread.getByTestId("composer-project")).toContainText("No project");
 
   // The minimum window: illustration, heading and button above the composer, none overlapping.
   await setContentSize(app, page, WINDOW_MIN.width, WINDOW_MIN.height);

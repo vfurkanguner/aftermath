@@ -198,7 +198,7 @@ test("onboarding-first-launch", async () => {
     const row = agents.and(page.locator(`[data-agent="${id}"]`));
     const state = await row.getAttribute("data-state");
     const install = row.getByTestId("onboarding-agent-install");
-    if (id === "codex") {
+    if (id === "codex" || id === "antigravity" || id === "muse") {
       expect(["ready", "needs-login", "missing"], `${id}: ${state}`).toContain(state);
       if (state === "missing") await expect(install).toHaveAttribute("href", /^https:\/\//);
       if (state === "needs-login") await expect(row.getByTestId("onboarding-agent-login")).toBeVisible();

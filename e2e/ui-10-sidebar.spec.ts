@@ -149,11 +149,11 @@ test("ui10-sidebar-details", async () => {
     // An idle chat (a card chat whose run failed shows the failed glyph instead): a hollow dot.
     const idle = page.locator('[data-testid="thread-row"][data-status="idle"]:not([data-parent-id]):has([data-status-glyph="idle"])').first();
     await expect(idle).toBeVisible();
-    // Rows are one roomy line (UI v3, roomier 2026-12-19: 40 px), all the same height: equal spacing down the list.
+    // Rows are one compact line (h-8: 32 px), all the same height: equal spacing down the list.
     const heights = await page
       .locator('[data-testid="thread-tree"] [data-testid="thread-row"][data-status="idle"][aria-level="1"]')
       .evaluateAll((els) => [...new Set(els.map((el) => Math.round(el.getBoundingClientRect().height)))]);
-    expect(heights).toEqual([40]);
+    expect(heights).toEqual([32]);
     // The summary: the waiting chat, counted; no running count badge.
     await expect(page.getByTestId("sidebar-needs-you")).toHaveAttribute("data-count", "1");
     await expect(page.getByTestId("sidebar-running")).toHaveCount(0);

@@ -50,6 +50,7 @@ import { noteFileName, noteTitleOf, useNotesWhen } from "@/data/notes";
 import { cn } from "@/lib/utils";
 import {
   interrupt,
+  isGeneralProjectId,
   queueMessage,
   removeQueued,
   send,
@@ -609,7 +610,7 @@ const ComposerModeControls = memo(function ComposerModeControls({
           {SCRIPTED_LABEL}
         </span>
       ) : null}
-      {isDraft && draftProjectId !== null ? (
+      {isDraft && draftProjectId !== null && !isGeneralProjectId(draftProjectId) ? (
         <WorktreeToggle
           projectId={draftProjectId}
           on={draftWorktree}
@@ -822,7 +823,8 @@ export function Composer({
   const inputAnchor = `--composer-input-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const [mention, setMention] = useState<{ at: number; query: string; active: number } | null>(null);
   /** The chat's project (a draft's chosen one), whose notes the `@` menu lists with the Global ones. */
-  const notesProjectId = isDraft ? target.projectId : (threadMeta?.projectId ?? null);
+  const rawNotesProjectId = isDraft ? target.projectId : (threadMeta?.projectId ?? null);
+  const notesProjectId = isGeneralProjectId(rawNotesProjectId) ? null : rawNotesProjectId;
   const projectNotes = useNotesWhen(notesProjectId, mention !== null);
   const globalNotes = useNotesWhen(null, mention !== null);
   const mentionMatches: MentionItem[] = (() => {

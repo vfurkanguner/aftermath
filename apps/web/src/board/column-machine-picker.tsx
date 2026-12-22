@@ -182,6 +182,16 @@ export function ColumnMachinePicker({
   });
   actionsMap.set(ANY_MACHINE, () => apply(keepNeeds("any", [])));
 
+  if (machines === null && singleChosenId !== undefined && (!isCustomColumn || ownOverride)) {
+    options.push({
+      value: singleChosenId,
+      label: summary.label,
+      icon: summary.icon,
+      group: "Your machines",
+      testId: `column-machine-option-${singleChosenId}`,
+    });
+  }
+
   if (machines !== null) {
     const { own, cloud } = groupMachines(machines);
     for (const m of own) {
@@ -245,9 +255,11 @@ export function ColumnMachinePicker({
   const title = `Runner machine: ${summary.label}${hasRequirements ? " (with requirements)" : ""}`;
 
   if (variant === "setting") {
+    const settingLabel = isCustomColumn && !ownOverride ? `Follow ${stageLabel} (${summary.label})` : summary.label;
     return (
       <Combobox
         aria-label={`Machine for ${stageLabel}`}
+        placeholder={settingLabel}
         searchPlaceholder="Search machines…"
         options={options}
         actions={comboboxActions}
@@ -257,19 +269,13 @@ export function ColumnMachinePicker({
         onOpenChange={setOpen}
         loading={machines === null}
         disabled={busy}
+        icon={summary.icon}
         size="sm"
         className="max-w-60"
         contentClassName="w-72"
         data-testid={`column-machine-setting-${columnId}`}
         contentTestId={`column-machine-menu-${columnId}`}
-        renderValue={() => (
-          <span className="flex min-w-0 items-center gap-1.5">
-            <Icon name={summary.icon} size="sm" className="shrink-0 text-text-muted" aria-hidden="true" />
-            <span className="truncate">
-              {isCustomColumn && !ownOverride ? `Follow ${stageLabel} (${summary.label})` : summary.label}
-            </span>
-          </span>
-        )}
+        renderValue={() => settingLabel}
       />
     );
   }

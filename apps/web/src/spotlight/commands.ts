@@ -180,7 +180,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
     shortcut: null,
     keywords: ["diff", "changes"],
     run: () => toggleActiveReview(),
-    enabled: (ctx) => ctx.activeKind === "thread",
+    enabled: (ctx) => ctx.activeKind === "thread" && ctx.activeProjectId !== null,
   },
   {
     id: "toggle-sidebar",

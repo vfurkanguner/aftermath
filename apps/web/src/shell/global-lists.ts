@@ -132,8 +132,8 @@ let outsidePanels = 0;
 const outside = keyedSource<OutsideSession>((projectId, put) => {
   let live = true;
   let last: ReadonlyArray<OutsideSession> | null = null;
-  const load = async () => {
-    const r = await call((c) => c.ListOutsideSessions({ projectId }));
+  const load = async (fresh = false) => {
+    const r = await call((c) => c.ListOutsideSessions(fresh ? { projectId, fresh: true } : { projectId }));
     if (!live) return;
     if (r.ok) {
       last = r.value;
@@ -160,7 +160,7 @@ const outside = keyedSource<OutsideSession>((projectId, put) => {
     },
     reload: () => {
       readAt = Date.now();
-      void load();
+      void load(true);
     },
   };
 });

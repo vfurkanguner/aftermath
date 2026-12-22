@@ -3,6 +3,7 @@ import type { IDockviewPanelProps } from "dockview-react";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatArea } from "@/chat/chat-area";
 import type { ReviewToggle } from "@/chat/chat-header";
+import { isGeneralProjectId } from "@/data/store";
 import { loadedReviewPane, loadReviewPane } from "@/review/load";
 import {
   claimThread,
@@ -110,7 +111,8 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
     return () => cancelAnimationFrame(frame);
   }, [panelId]);
 
-  const reviewOpen = params?.kind === "thread" && params.reviewOpen === true;
+  const reviewOpen =
+    params?.kind === "thread" && params.reviewOpen === true && !isGeneralProjectId(params.projectId);
   // The layout autosaves panel params, so the pane's state survives a restart.
   const onToggle = useCallback(() => {
     if (params?.kind !== "thread") return;
@@ -182,7 +184,7 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
           onComposerHidden={onComposerHidden}
         />
       </div>
-      {reviewOpen && threadId !== undefined && params.projectId !== null ? (
+      {reviewOpen && threadId !== undefined && params.projectId !== null && !isGeneralProjectId(params.projectId) ? (
         <div data-testid="review-column" className={REVIEW_COLUMN_CLASS}>
           {ReviewPane !== null ? (
             <ReviewPane

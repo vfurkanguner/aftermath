@@ -306,7 +306,7 @@ function useLibraryWritesGate(ctx: StickContext, held: () => boolean): (top: num
       if (set !== undefined) set.call(ctx.state, top);
       else ctx.state.scrollTop = top;
     },
-    [ctx],
+    [ctx.state],
   );
 }
 
@@ -317,6 +317,9 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
   // to it for the length of the flash, and the flashed turn carries `am-flash`.
   const revealing = useRef(false);
   const [flashed, setFlashed] = useState<string | null>(null);
+  const ctxRef = useRef(ctx);
+  ctxRef.current = ctx;
+  const layoutSnapRef = useRef<{ top: number; following: boolean } | null>(null);
   const virtualRef = useRef(virtual);
   virtualRef.current = virtual;
   const turnsRef = useRef(turns);
@@ -505,8 +508,8 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
   const settleUntil = useRef(0);
   const settleFrame = useRef<number | null>(null);
   const followingBottom = useCallback(
-    (): boolean => visible && ctx.state.isAtBottom && !ctx.state.escapedFromLock && !revealing.current,
-    [visible, ctx],
+    (): boolean => visible && ctxRef.current.state.isAtBottom && !ctxRef.current.state.escapedFromLock && !revealing.current,
+    [visible],
   );
   const pin = useCallback((): void => {
     const el = scrollElement();
@@ -767,7 +770,6 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
 
   // Preserve scroll position across synchronous dockview DOM reparenting (splits, moves, closing splits).
   useEffect(() => {
-    let snap: { top: number; following: boolean } | null = null;
     const remeasureAll = (): void => {
       const list = listRef.current;
       if (list === null) return;
@@ -778,33 +780,36 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
       beforeMutate: () => {
         const el = scrollElement();
         if (!visible || el === null || !el.isConnected || el.clientHeight === 0) {
-          snap = null;
+          layoutSnapRef.current = null;
           return;
         }
+        const cur = ctxRef.current;
         const following =
-          !revealing.current && (resizing.current ? followDuringResize.current : ctx.state.isAtBottom && !ctx.state.escapedFromLock);
-        snap = { top: el.scrollTop, following };
+          !revealing.current && (resizing.current ? followDuringResize.current : cur.state.isAtBottom && !cur.state.escapedFromLock);
+        layoutSnapRef.current = { top: el.scrollTop, following };
         kept.current = { top: el.scrollTop, escaped: !following };
       },
       afterMutate: () => {
         const el = scrollElement();
+        const snap = layoutSnapRef.current;
         if (snap === null || !visible || el === null || !el.isConnected || el.clientHeight === 0) return;
+        const cur = ctxRef.current;
         remeasureAll();
         if (snap.following) {
           const bottom = Math.max(0, el.scrollHeight - el.clientHeight);
-          ctx.state.escapedFromLock = false;
+          cur.state.escapedFromLock = false;
           writeScrollTop(bottom);
-          ctx.state.lastScrollTop = el.scrollTop;
-          void ctx.scrollToBottom({ animation: "instant", ignoreEscapes: true });
+          cur.state.lastScrollTop = el.scrollTop;
+          void cur.scrollToBottom({ animation: "instant", ignoreEscapes: true });
           settle();
         } else {
           writeRestored(snap.top);
-          ctx.state.lastScrollTop = el.scrollTop;
-          ctx.stopScroll();
+          cur.state.lastScrollTop = el.scrollTop;
+          cur.stopScroll();
         }
       },
     });
-  }, [visible, ctx, kept, scrollElement, writeScrollTop, writeRestored, settle, virtualizer]);
+  }, [visible, kept, scrollElement, writeScrollTop, writeRestored, settle, virtualizer]);
 
   // Observe viewport size (`scrollRef`) changes (SidePanel/Sidebar width transitions, split sash
   // drags, composer height changes): `use-stick-to-bottom` only observes `contentRef`, so viewport
@@ -820,8 +825,9 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
       const w = el.clientWidth;
       const h = el.clientHeight;
       if (w === lastW && h === lastH) return;
+      const cur = ctxRef.current;
       if (!resizing.current) {
-        followDuringResize.current = !revealing.current && ctx.state.isAtBottom && !ctx.state.escapedFromLock;
+        followDuringResize.current = !revealing.current && cur.state.isAtBottom && !cur.state.escapedFromLock;
       }
       lastW = w;
       lastH = h;
@@ -832,13 +838,13 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
       }, 60);
       if (followDuringResize.current) {
         const bottom = Math.max(0, el.scrollHeight - el.clientHeight);
-        ctx.state.escapedFromLock = false;
+        cur.state.escapedFromLock = false;
         writeScrollTop(bottom);
-        ctx.state.lastScrollTop = el.scrollTop;
-        if (!ctx.state.isAtBottom) void ctx.scrollToBottom({ animation: "instant", ignoreEscapes: true });
+        cur.state.lastScrollTop = el.scrollTop;
+        if (!cur.state.isAtBottom) void cur.scrollToBottom({ animation: "instant", ignoreEscapes: true });
       } else {
         // Keep `lastScrollTop` synced so browser clamping during resize does not flip stick-to-bottom state.
-        ctx.state.lastScrollTop = el.scrollTop;
+        cur.state.lastScrollTop = el.scrollTop;
       }
     });
     ro.observe(el);
@@ -847,7 +853,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
       clearTimeout(clearTimer);
       resizing.current = false;
     };
-  }, [visible, ctx, scrollElement, writeScrollTop]);
+  }, [visible, scrollElement, writeScrollTop]);
 
   // An in-message jump (a footnote link) lets go of the bottom before it scrolls, like a reveal:
   // otherwise the follow's spring, still settling after the last turn, pulls the view back down.

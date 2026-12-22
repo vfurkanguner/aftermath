@@ -382,7 +382,11 @@ export function AgentsStep() {
   const action = (id: DetectableAgent, state: AgentState): ReactNode => {
     if (state === "ready")
       return (
-        <Chip data-testid="onboarding-agents-status" data-ready="true" icon={<Icon name="check" size="auto" className="size-3" />}>
+        <Chip
+          data-testid={id === "claude" ? "onboarding-agents-status" : undefined}
+          data-ready={id === "claude" ? "true" : undefined}
+          icon={<Icon name="check" size="auto" className="size-3" />}
+        >
           {COPY_READY}
         </Chip>
       );
@@ -451,9 +455,9 @@ export function AgentsStep() {
         </div>
       </Group>
       <div className="flex items-center justify-end gap-2">
-        {(adder.error ?? codexAdder.error) === null ? null : (
+        {(adder.error ?? codexAdder.error ?? antigravityAdder.error ?? museAdder.error) === null ? null : (
           <span data-testid="onboarding-agent-error" className="mr-auto text-ui-sm text-status-danger">
-            {adder.error ?? codexAdder.error}
+            {adder.error ?? codexAdder.error ?? antigravityAdder.error ?? museAdder.error}
           </span>
         )}
         <Button data-testid="onboarding-agent-refresh" variant="quiet" size="compact" onClick={recheck}>
