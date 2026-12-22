@@ -31,3 +31,8 @@ test("a thread that never moved has no move in its view", () => {
   expect(toThread(row, "idle", false).move).toBeUndefined();
   expect("move" in toThread(row, "idle", false)).toBe(false);
 });
+
+test("AFT-642: the workspace view carries the thread's effort; none without one", () => {
+  expect(toThread({ ...row, effort: "max" }, "idle", false).effort).toBe("max");
+  expect("effort" in toThread(row, "idle", false)).toBe(false);
+});

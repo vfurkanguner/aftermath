@@ -435,6 +435,7 @@ export const toThread = (
   title: row.title,
   agent: row.agent,
   model: row.model,
+  ...(row.effort === undefined ? {} : { effort: row.effort }),
   permissionMode: row.permissionMode,
   status,
   accountId: row.accountId,
