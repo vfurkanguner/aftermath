@@ -2,6 +2,7 @@ import type { ThreadStatus } from "@aftermath/contracts";
 import type { ComponentProps } from "react";
 import { cn } from "@/lib/utils";
 import { Icon, type IconName, type IconTone } from "@/components/ui/icon";
+import { Spinner } from "@/components/ui/spinner";
 
 /*
  * The run-state lamp: the one 6 px dot language used wherever an agent's state is shown (dock
@@ -103,7 +104,11 @@ export function RunIcon({
       className={cn("inline-flex shrink-0", look.tone, className)}
       {...rest}
     >
-      <Icon name={look.name} size="sm" weight={look.weight} />
+      {state === "running" ? (
+        <Spinner aria-hidden="true" role={undefined} aria-label={undefined} className="size-3.5" />
+      ) : (
+        <Icon name={look.name} size="sm" weight={look.weight} />
+      )}
     </span>
   );
 }
@@ -118,7 +123,7 @@ export function RunIcon({
 export type StatusGlyphState = "running" | "needs-you" | "failed" | "idle" | "scheduled";
 
 const GLYPH_TONE: Readonly<Record<StatusGlyphState, string>> = {
-  running: "text-status-running motion-safe:animate-spin",
+  running: "text-status-running",
   "needs-you": "text-text",
   failed: "text-text",
   idle: "text-text-muted",
@@ -138,8 +143,10 @@ const glyphPaths = (state: StatusGlyphState) => {
     case "running":
       return (
         <>
-          <circle cx="7" cy="7" r="5.25" strokeWidth="1.5" strokeOpacity=".25" />
-          <path d="M7 1.75a5.25 5.25 0 0 1 4.55 7.88" strokeWidth="1.5" />
+          <circle cx="4" cy="4" r="2" fill="currentColor" stroke="none" />
+          <circle cx="10" cy="4" r="2" fill="currentColor" stroke="none" />
+          <circle cx="10" cy="10" r="2" fill="currentColor" stroke="none" />
+          <circle cx="4" cy="10" r="2" fill="currentColor" stroke="none" />
         </>
       );
     case "needs-you":
@@ -189,7 +196,15 @@ export function StatusGlyph({
       className={cn("inline-flex size-3 shrink-0", GLYPH_TONE[state], className)}
       {...rest}
     >
-      <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" className="size-full" aria-hidden="true">
+      <svg
+        viewBox="0 0 14 14"
+        fill="none"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        className={cn("size-full", state === "running" && "am-dot-grid")}
+        aria-hidden="true"
+      >
         {glyphPaths(state)}
       </svg>
     </span>

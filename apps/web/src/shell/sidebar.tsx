@@ -403,7 +403,7 @@ const ThreadRow = memo(function ThreadRow({
           else stop();
         }}
         className={cn(
-          "h-10 w-full rounded-md border bg-surface px-3 text-ui-base text-text outline-none focus:border-ring",
+          "h-8 w-full rounded-md border bg-surface px-2.5 text-ui-base text-text outline-none focus:border-ring",
           invalid ? "border-danger" : "border-border",
         )}
       />
@@ -455,11 +455,11 @@ const ThreadRow = memo(function ThreadRow({
       }
       onDoubleClick={() => setEditing(true)}
       className={cn(
-        // UI v3 (SidebarSlack.dc.html), roomier (2026-12-19): one 40 px line, the glyph, the title, the time.
-        "flex h-10 w-full items-center gap-2.5 truncate rounded-md px-3 text-left text-ui-base text-text hover:bg-s3-fill",
+        // Minimal sidebar row: compact height/padding and no separate active background box.
+        "flex h-8 w-full items-center gap-2 truncate rounded-md px-2.5 text-left text-ui-base hover:bg-s3-fill",
         ROW_FOCUS,
-        active ? "bg-s3-fill-2 hover:bg-s3-fill-2" : open && "bg-s3-fill",
-        menuOpen && !active && "bg-s3-fill",
+        active ? "font-medium text-text" : "text-text-muted hover:text-text",
+        menuOpen && !active && "bg-s3-fill text-text",
       )}
     >
       {/* A fixed slot: spinner, needs-you, failed or a hollow dot, so every title lines up. */}
@@ -544,7 +544,7 @@ const ThreadRow = memo(function ThreadRow({
             aria-label={`Chat options for ${thread.title}`}
             // Over the meta: hovering swaps the time (and pin) for the menu.
             className={cn(
-              "absolute top-1.5 right-1.5 size-6 text-text-muted opacity-0 hover:text-text group-hover/thread:opacity-100 focus-visible:opacity-100",
+              "absolute top-1/2 right-1 size-6 -translate-y-1/2 text-text-muted opacity-0 hover:text-text group-hover/thread:opacity-100 focus-visible:opacity-100",
               menuOpen && "opacity-100",
             )}
           >
@@ -670,11 +670,11 @@ const ChildRow = memo(function ChildRow({
           openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
         }
         className={cn(
-          "flex h-8 w-full items-center gap-2 rounded-md pl-2 text-left text-ui-base text-text-muted hover:bg-s3-fill hover:text-text",
+          "flex h-7 w-full items-center gap-2 rounded-md pl-2 text-left text-ui-base text-text-muted hover:bg-s3-fill hover:text-text",
           ROW_FOCUS,
           // The status word holds the menu's place at rest; the menu takes it on hover.
           deletable && state.text === "" ? "pr-8" : "pr-2",
-          active ? "bg-s3-fill-2 text-text hover:bg-s3-fill-2" : open && "bg-s3-fill",
+          active && "font-medium text-text",
           menuOpen && !active && "bg-s3-fill text-text",
         )}
       >
@@ -1035,9 +1035,9 @@ function ThreadListScroller({ children, testId = "sidebar-list" }: { children: R
   );
 }
 
-/** A list row under the tabs (UI v3, roomier 2026-12-19): 40 px, 12 px sides, the 18 px icon slot, 10 px gaps. */
+/** A compact list row under the tabs: 32 px height, 10 px sides, minimal styling. */
 const LIST_ROW = cn(
-  "flex h-10 w-full min-w-0 items-center gap-2.5 rounded-md px-3 text-left text-ui-base text-text hover:bg-s3-fill",
+  "flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-ui-base text-text hover:bg-s3-fill",
   ROW_FOCUS,
 );
 
@@ -1122,7 +1122,7 @@ function ProjectAccordion({
         <div
           data-testid="sidebar-project-header"
           data-project-id={projectId}
-          className="flex h-10 min-w-0 items-center gap-1 rounded-md pr-2 hover:bg-s3-fill"
+          className="flex h-8 min-w-0 items-center gap-1 rounded-md pr-2 hover:bg-s3-fill"
         >
           <button
             type="button"
@@ -1133,7 +1133,7 @@ function ProjectAccordion({
             aria-label={lamp === "idle" ? name : `${name}, ${activityText(activity)}`}
             title={`${name}\n${path}`}
             onClick={() => setProjectAccordion(projectId, !open)}
-            className={cn("flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-md pl-3 text-left text-ui-base text-text", ROW_FOCUS)}
+            className={cn("flex h-full min-w-0 flex-1 items-center gap-2 rounded-md pl-2.5 text-left text-ui-base text-text", ROW_FOCUS)}
           >
             <span aria-hidden="true" className="flex size-4.5 shrink-0 items-center justify-center text-s3-muted">
               <Icon name={open ? "folderOpen" : "folder"} size="sm" />
@@ -1162,8 +1162,8 @@ function ProjectAccordion({
               title={thread.title}
               onClick={(e) => openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)}
               className={cn(
-                "flex h-9 w-full min-w-0 items-center gap-2 rounded-md pr-3 pl-10 text-left text-ui-base text-text hover:bg-s3-fill",
-                activeThreadId === thread.id && "bg-s3-fill-2 hover:bg-s3-fill-2",
+                "flex h-8 w-full min-w-0 items-center gap-2 rounded-md pr-2.5 pl-8 text-left text-ui-base hover:bg-s3-fill",
+                activeThreadId === thread.id ? "font-medium text-text" : "text-text-muted hover:text-text",
                 ROW_FOCUS,
               )}
             >

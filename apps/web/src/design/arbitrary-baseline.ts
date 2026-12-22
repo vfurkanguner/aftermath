@@ -14,7 +14,6 @@ export const ARBITRARY_BASELINE: Readonly<Record<string, number>> = {
   "chat/queued-messages.tsx": 8,
   "chat/sandbox-toggle.tsx": 5,
   "chat/tool-row.tsx": 4,
-  "chat/turn-chrome.tsx": 1,
   "chat/turn-rail/preview-card.tsx": 3,
   "chat/turn.tsx": 1,
   "chat/worktree-menu.tsx": 3,

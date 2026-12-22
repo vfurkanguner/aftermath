@@ -2,7 +2,7 @@ import type { PartView } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
 import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
 import { useEffect, useState } from "react";
-import { AftermathMark } from "./aftermath-mark";
+import { Spinner } from "@/components/ui/spinner";
 import { isShellPart, type ToolPart } from "./tool-row";
 import { Icon } from "@/components/ui/icon";
 
@@ -51,7 +51,7 @@ export function TurnRunning({ turnId, label, children }: { turnId: string; label
   const elapsed = useElapsed(turnId);
   return (
     <div data-testid="turn-running" className="flex items-center gap-2.5 text-text-muted">
-      <AftermathMark animated className="h-4 w-[23px] text-text" />
+      <Spinner aria-hidden="true" role={undefined} aria-label={undefined} className="size-3.5 text-text" />
       {children ?? <span data-testid="turn-activity">{label}</span>}
       {/* Hidden from assistive tech: the line sits in the conversation's live log, and a clock
           re-rendered every second would be announced every second. The activity label speaks. */}
