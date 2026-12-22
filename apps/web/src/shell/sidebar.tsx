@@ -109,6 +109,7 @@ import { addLocalProject } from "./add-local-project";
 import { ProjectContextMenu } from "./project-git-line";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/segmented-control";
 import { parseSidebarTab, setSidebarTab, useSidebarTab } from "./sidebar-tab";
+import { endThreadDrag, pinDropHandlers, type PinZone, startThreadDrag, useThreadDrag } from "./sidebar-pin-drag";
 
 /** The open sidebar's width: the CSS variable the content is laid out with. */
 const SIDEBAR_OPEN_WIDTH = "var(--sidebar-width)";
@@ -454,6 +455,11 @@ const ThreadRow = memo(function ThreadRow({
         openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
       }
       onDoubleClick={() => setEditing(true)}
+      // AFT-639: dragged to Pinned it pins, to Chats it unpins (the menu's Pin/Unpin stays the
+      // keyboard's way). Card chats move with their parent; rename's input never drags.
+      draggable
+      onDragStart={(e) => startThreadDrag(e, { id: thread.id, pinned })}
+      onDragEnd={endThreadDrag}
       className={cn(
         // Minimal sidebar row: compact height/padding and no separate active background box.
         "flex h-8 w-full items-center gap-2 truncate rounded-md px-2.5 text-left text-ui-base hover:bg-s3-fill",
@@ -1239,8 +1245,16 @@ function ScheduledNavRow({ count }: { count: number }) {
  */
 function PinnedSection({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(true);
+  // A chat dropped anywhere on it (its heading too, folded or not) is pinned.
+  const [over, drop] = usePinDrop("pinned");
   return (
-    <section data-testid="sidebar-pinned" aria-label="Pinned" className="flex max-h-1/3 min-h-0 shrink-0 flex-col gap-px overflow-y-auto">
+    <section
+      data-testid="sidebar-pinned"
+      aria-label="Pinned"
+      data-drop-over={over ? "true" : undefined}
+      {...drop}
+      className={cn("flex max-h-1/3 min-h-0 shrink-0 flex-col gap-px overflow-y-auto rounded-md", over && DROP_OVER)}
+    >
       <button
         type="button"
         data-testid="sidebar-pinned-header"
@@ -1259,6 +1273,50 @@ function PinnedSection({ children }: { children: ReactNode }) {
       <div hidden={!open} className="flex flex-col">
         {children}
       </div>
+    </section>
+  );
+}
+
+/** The outline of a section a dragged chat would be dropped on (AFT-639). */
+const DROP_OVER = "bg-s3-fill ring-1 ring-ring/60 ring-inset";
+
+/**
+ * A section's drop handlers for a dragged chat (AFT-639) and whether one is over it: a drop that
+ * changes the chat's pin calls `setPinned`, and the keyboard follows the row to its new tree.
+ */
+function usePinDrop(zone: PinZone) {
+  const [over, setOver] = useState(false);
+  const handlers = useMemo(
+    () =>
+      pinDropHandlers(
+        zone,
+        (id, pin) => void setPinned(id, pin).then(() => focusMovedRow(id, pin ? "Pinned" : "Recent")),
+        setOver,
+      ),
+    [zone],
+  );
+  return [over, handlers] as const;
+}
+
+/**
+ * While a chat from Chats is dragged and nothing is pinned yet (so there is no Pinned section),
+ * a Pinned drop zone stands in for it; it goes with the drag.
+ */
+function PinnedDropZone() {
+  const [over, drop] = usePinDrop("pinned");
+  return (
+    <section
+      data-testid="sidebar-pinned-drop"
+      aria-label="Pinned"
+      data-drop-over={over ? "true" : undefined}
+      {...drop}
+      className={cn(
+        "flex h-9 shrink-0 items-center gap-1.5 rounded-md border border-dashed border-border px-2 text-ui-base font-medium text-s3-muted",
+        over && DROP_OVER,
+      )}
+    >
+      <Icon name="pin" size="auto" aria-hidden="true" className="size-3.5" />
+      Drop here to pin
     </section>
   );
 }
@@ -1354,6 +1412,9 @@ export function Sidebar({ app }: { app: AppInfoState }) {
     openDraft(projectId, { focusComposer: true });
   };
   const hasAnyChats = pinned.length > 0 || recent.length > 0;
+  const dragging = useThreadDrag();
+  const [overChats, chatsDrop] = usePinDrop("chats");
+  const [overChatsTab, chatsTabDrop] = usePinDrop("chats");
   return (
     <aside
       id={SIDEBAR_ID}
@@ -1457,7 +1518,9 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           </div>
         ) : (
           <>
-            {pinned.length === 0 ? null : (
+            {pinned.length === 0 ? (
+              dragging !== null && !dragging.pinned ? <PinnedDropZone /> : null
+            ) : (
               <PinnedSection>
                 <RecentTree
                   label="Pinned"
@@ -1480,7 +1543,15 @@ export function Sidebar({ app }: { app: AppInfoState }) {
               className="flex min-h-0 flex-1 flex-col gap-0"
             >
               <TabsList variant="underline" aria-label="Sidebar view" className="gap-5.5 px-3">
-                <TabsTrigger variant="underline" value="recents" data-testid="sidebar-tab-recents">
+                {/* Under Projects, a pinned chat dropped on the Chats tab is unpinned (AFT-639). */}
+                <TabsTrigger
+                  variant="underline"
+                  value="recents"
+                  data-testid="sidebar-tab-recents"
+                  data-drop-over={overChatsTab ? "true" : undefined}
+                  {...chatsTabDrop}
+                  className={cn(overChatsTab && "rounded-t-md bg-s3-fill")}
+                >
                   Chats
                 </TabsTrigger>
                 <TabsTrigger variant="underline" value="projects" data-testid="sidebar-tab-projects">
@@ -1492,7 +1563,10 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                 forceMount
                 hidden={tab !== "recents"}
                 data-testid="sidebar-tab-panel-recents"
-                className="mt-0 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
+                data-drop-over={overChats ? "true" : undefined}
+                // A pinned chat dropped anywhere on the Chats list is unpinned (AFT-639).
+                {...chatsDrop}
+                className={cn("mt-0 flex min-h-0 flex-1 flex-col rounded-md data-[state=inactive]:hidden", overChats && DROP_OVER)}
               >
                 <ThreadListScroller>
                   {/* Every project's chats mixed, newest first; each row's hover names its project. */}
