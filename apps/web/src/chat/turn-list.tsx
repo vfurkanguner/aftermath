@@ -4,6 +4,7 @@ import { useThreadCommandNames } from "@/data/composer-commands";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { useThread } from "@/data/use-thread";
 import { cn } from "@/lib/utils";
+import { isMutatingLayout, registerLayoutScrollParticipant } from "@/dock/layout-scroll-guard";
 import { defaultRangeExtractor, type Range, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { memo, type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
@@ -189,8 +190,8 @@ function useKeptScroll(ctx: StickContext, visible: boolean): RefObject<KeptScrol
     const onScroll = (): void => {
       clearTimeout(timer);
       timer = setTimeout(() => {
-        // A detached (hidden) panel reads as scrolled to 0: never keep that.
-        if (!shown.current || !el.isConnected || el.clientHeight === 0) return;
+        // A detached (hidden) panel or a pane mid-layout-reparent reads as scrolled to 0: never keep that.
+        if (!shown.current || !el.isConnected || el.clientHeight === 0 || isMutatingLayout()) return;
         kept.current = { top: el.scrollTop, escaped: !ctx.state.isAtBottom };
       }, ESCAPE_VERDICT_DELAY_MS);
     };
@@ -450,6 +451,11 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
     });
   }
 
+  // Tracks viewport-resize transitions (SidePanel/Sidebar width animation, split sash drags,
+  // composer height changes) so browser scroll clamps are never misread as a user scroll-up.
+  const resizing = useRef(false);
+  const followDuringResize = useRef(false);
+
   // A scroll up that is not a wheel (the scrollbar, keys) escapes `use-stick-to-bottom` only in a
   // timer that skips any scroll made while the content resized, and here the turns scrolled into
   // view are measured (resized) at once, so the follow would pull the reader back down. Nothing
@@ -460,18 +466,26 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
     if (el === null) return;
     let lastTop = el.scrollTop;
     let lastHeight = el.scrollHeight;
+    let lastClientWidth = el.clientWidth;
+    let lastClientHeight = el.clientHeight;
     const onScroll = (): void => {
-      const { scrollTop, scrollHeight } = el;
+      const { scrollTop, scrollHeight, clientWidth, clientHeight } = el;
+      const sameViewport = clientWidth === lastClientWidth && clientHeight === lastClientHeight;
       if (
         virtualRef.current &&
         ctx.state.isAtBottom &&
         el.isConnected &&
+        sameViewport &&
+        !isMutatingLayout() &&
+        !resizing.current &&
         scrollTop < lastTop &&
         scrollHeight >= lastHeight
       )
         ctx.stopScroll();
       lastTop = scrollTop;
       lastHeight = scrollHeight;
+      lastClientWidth = clientWidth;
+      lastClientHeight = clientHeight;
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
@@ -737,10 +751,103 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept, known
     // A reader following the bottom is put back there before paint, in flow as well: the detach
     // reset the scroll to 0, and `use-stick-to-bottom`'s smooth follow would animate down from the top.
     if (!restored) {
-      toBottom(scrollElement());
+      const el = scrollElement();
+      if (el !== null) {
+        const bottom = Math.max(0, el.scrollHeight - el.clientHeight);
+        ctx.state.escapedFromLock = false;
+        writeScrollTop(bottom);
+        ctx.state.lastScrollTop = el.scrollTop;
+        void ctx.scrollToBottom({ animation: "instant", ignoreEscapes: true });
+      } else {
+        toBottom(el);
+      }
       settle();
     }
   });
+
+  // Preserve scroll position across synchronous dockview DOM reparenting (splits, moves, closing splits).
+  useEffect(() => {
+    let snap: { top: number; following: boolean } | null = null;
+    const remeasureAll = (): void => {
+      const list = listRef.current;
+      if (list === null) return;
+      for (const node of list.querySelectorAll<HTMLElement>(":scope > [data-index]"))
+        virtualizer.measureElement(node);
+    };
+    return registerLayoutScrollParticipant({
+      beforeMutate: () => {
+        const el = scrollElement();
+        if (!visible || el === null || !el.isConnected || el.clientHeight === 0) {
+          snap = null;
+          return;
+        }
+        const following =
+          !revealing.current && (resizing.current ? followDuringResize.current : ctx.state.isAtBottom && !ctx.state.escapedFromLock);
+        snap = { top: el.scrollTop, following };
+        kept.current = { top: el.scrollTop, escaped: !following };
+      },
+      afterMutate: () => {
+        const el = scrollElement();
+        if (snap === null || !visible || el === null || !el.isConnected || el.clientHeight === 0) return;
+        remeasureAll();
+        if (snap.following) {
+          const bottom = Math.max(0, el.scrollHeight - el.clientHeight);
+          ctx.state.escapedFromLock = false;
+          writeScrollTop(bottom);
+          ctx.state.lastScrollTop = el.scrollTop;
+          void ctx.scrollToBottom({ animation: "instant", ignoreEscapes: true });
+          settle();
+        } else {
+          writeRestored(snap.top);
+          ctx.state.lastScrollTop = el.scrollTop;
+          ctx.stopScroll();
+        }
+      },
+    });
+  }, [visible, ctx, kept, scrollElement, writeScrollTop, writeRestored, settle, virtualizer]);
+
+  // Observe viewport size (`scrollRef`) changes (SidePanel/Sidebar width transitions, split sash
+  // drags, composer height changes): `use-stick-to-bottom` only observes `contentRef`, so viewport
+  // shrinks/grows would otherwise break bottom-lock or misread browser scroll clamps as scroll-up.
+  useEffect(() => {
+    const el = scrollElement();
+    if (el === null || typeof ResizeObserver !== "function") return;
+    let lastW = el.clientWidth;
+    let lastH = el.clientHeight;
+    let clearTimer: ReturnType<typeof setTimeout> | undefined;
+    const ro = new ResizeObserver(() => {
+      if (!el.isConnected || el.clientHeight === 0 || !visible) return;
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w === lastW && h === lastH) return;
+      if (!resizing.current) {
+        followDuringResize.current = !revealing.current && ctx.state.isAtBottom && !ctx.state.escapedFromLock;
+      }
+      lastW = w;
+      lastH = h;
+      resizing.current = true;
+      clearTimeout(clearTimer);
+      clearTimer = setTimeout(() => {
+        resizing.current = false;
+      }, 60);
+      if (followDuringResize.current) {
+        const bottom = Math.max(0, el.scrollHeight - el.clientHeight);
+        ctx.state.escapedFromLock = false;
+        writeScrollTop(bottom);
+        ctx.state.lastScrollTop = el.scrollTop;
+        if (!ctx.state.isAtBottom) void ctx.scrollToBottom({ animation: "instant", ignoreEscapes: true });
+      } else {
+        // Keep `lastScrollTop` synced so browser clamping during resize does not flip stick-to-bottom state.
+        ctx.state.lastScrollTop = el.scrollTop;
+      }
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      clearTimeout(clearTimer);
+      resizing.current = false;
+    };
+  }, [visible, ctx, scrollElement, writeScrollTop]);
 
   // An in-message jump (a footnote link) lets go of the bottom before it scrolls, like a reveal:
   // otherwise the follow's spring, still settling after the last turn, pulls the view back down.

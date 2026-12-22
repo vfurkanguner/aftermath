@@ -46,6 +46,7 @@ import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
 import { sideColumnShortcut } from "@/side/side-keys";
 import { modalDialogOpen } from "@/lib/modal-open";
 import { installTabActions, moveActiveTab, reopenClosedTab } from "./tab-actions";
+import { installLayoutScrollGuard } from "./layout-scroll-guard";
 import { lazyComponent } from "@/lib/lazy-component";
 import { RenameTabDialogHost } from "./tab-menu";
 import { TerminalTab } from "./terminal-tab";
@@ -159,6 +160,9 @@ export function DockArea() {
 
   // UI 6: the tab menu's closed-tab memory and pinned-first order.
   useEffect(() => (api === null ? undefined : installTabActions(api)), [api]);
+
+  // Preserve chat scroll positions when dockview reparents visible panes on split/move/close.
+  useEffect(() => (api === null ? undefined : installLayoutScrollGuard(api)), [api]);
 
   // The app menu's File › Reopen Closed Tab (the desktop shell only).
   useEffect(

@@ -215,7 +215,9 @@ function ThreadConversation({
   /** The composer is folded: its floating button sits over the log's end, which makes room for it. */
   composerHidden: boolean;
 }) {
-  const stick = useStickToBottom({ initial: "instant", resize: "smooth" });
+  // Instant resize pinning prevents smooth-spring lag from losing bottom lock across multi-frame
+  // SidePanel/Sidebar width transitions and split pane resizes.
+  const stick = useStickToBottom({ initial: "instant", resize: "instant" });
   // The instance's state lives here, and its near-bottom flag is not in the log's context: each
   // flip re-renders this component. The rail and the list are memoised elements, so a flip reaches
   // neither (review R1-M2); state they need comes through their own props or the log's context.
@@ -225,7 +227,7 @@ function ThreadConversation({
       <ConversationContent
         // The list only ever scrolls vertically: `use-stick-to-bottom` sets `overflow: auto` inline,
         // so one over-wide line would otherwise let a trackpad swipe shift the whole chat sideways.
-        scrollClassName={`${TURN_SCROLL_CLASS} !overflow-x-hidden`}
+        scrollClassName={`${TURN_SCROLL_CLASS} !overflow-x-hidden [overflow-anchor:none]`}
         className={cn(
           // UI v3 (ChatSlack), roomier (2026-12-19): a centred 760 px column, 24 px in from its sides.
           "mx-auto w-full max-w-190 gap-8 px-6 @max-[480px]/panel:px-3",
