@@ -61,7 +61,9 @@ const PATH_END = "__AFTERMATH_PATH_END__";
 
 const newestVersionBin = (root: string, suffix: string): string | null => {
   try {
-    const entries = readdirSync(root).filter((e) => !e.startsWith(".")).sort().reverse();
+    const entries = readdirSync(root)
+      .filter((e) => !e.startsWith("."))
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
     for (const entry of entries) {
       const bin = join(root, entry, suffix);
       if (existsSync(bin)) return bin;
@@ -197,11 +199,16 @@ const runShellPath = (args: string[], timeoutMs: number): Promise<string[] | nul
  * Code, nvm, volta, fnm, mise, bun, etc. install) are captured, falling back to non-interactive
  * `-l -c` if the interactive profile fails or stalls.
  */
+const INTERACTIVE_SHELL_TIMEOUT_MS = 3_000;
+const FALLBACK_SHELL_TIMEOUT_MS = 2_000;
+
 const lookup = async (): Promise<string[] | null> => {
   const cmd = `printf '${PATH_START}'; ${PRINTENV} PATH; printf '${PATH_END}\\n'`;
-  const interactive = await runShellPath(["-i", "-l", "-c", cmd], SHELL_TIMEOUT_MS);
+  // Budget both attempts within `SHELL_TIMEOUT_MS` (5 s) so `READY_DEADLINE_MS` (6 s) always
+  // covers falling back to non-interactive `-l -c` when an interactive `~/.zshrc` stalls.
+  const interactive = await runShellPath(["-i", "-l", "-c", cmd], INTERACTIVE_SHELL_TIMEOUT_MS);
   if (interactive !== null) return interactive;
-  return runShellPath(["-l", "-c", cmd], SHELL_TIMEOUT_MS);
+  return runShellPath(["-l", "-c", cmd], FALLBACK_SHELL_TIMEOUT_MS);
 };
 
 let failures = 0;

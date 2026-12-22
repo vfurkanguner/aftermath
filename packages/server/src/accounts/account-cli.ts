@@ -252,6 +252,6 @@ export const runAuthStatus = (command: AccountCommand, kind: AccountKind = "clau
         });
       });
     } catch {
-      done({ ok: false, identity: null });
+      done({ ok: false, identity: null, inconclusive: true });
     }
   });

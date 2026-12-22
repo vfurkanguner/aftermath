@@ -73,7 +73,7 @@ export const elsewhereOf = (root: string, cwd: string | undefined): string | nul
 };
 
 export interface OutsideSessionsShape {
-  readonly list: (projectId: string) => Effect.Effect<ReadonlyArray<OutsideSession>, NotFound | OutsideSessionsUnavailable>;
+  readonly list: (projectId: string, fresh?: boolean) => Effect.Effect<ReadonlyArray<OutsideSession>, NotFound | OutsideSessionsUnavailable>;
   readonly preview: (
     projectId: string,
     accountId: string,
@@ -212,10 +212,10 @@ export const makeOutsideSessions = (opts: OutsideSessionsOptions = {}) =>
 
     const isLive = (info: SessionInfo): boolean => now() - info.lastModified < OUTSIDE_SESSION_LIVE_MS;
 
-    const list: OutsideSessionsShape["list"] = (projectId) =>
+    const list: OutsideSessionsShape["list"] = (projectId, fresh = false) =>
       Effect.gen(function* () {
         const root = yield* projectRoot(projectId);
-        const hit = cache.get(projectId);
+        const hit = fresh ? undefined : cache.get(projectId);
         if (hit !== undefined && now() - hit.at < LIST_CACHE_MS) return hit.value;
         const all = yield* claudeAccounts;
         const results = yield* Effect.forEach(

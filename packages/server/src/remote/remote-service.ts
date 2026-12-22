@@ -939,17 +939,29 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
        * Same-account auto-connect: when signed into an Aftermath Worker account on this Mac, turn
        * Remote Access on automatically (so the Mac publishes to the account directory and admits
        * the owner's iPhone without manual pairing), unless the owner explicitly turned it off.
+       * Checked under `lock` so a concurrent `setOn(false)` cannot be undone.
        */
-      const autoEnableForAccount = Effect.gen(function* () {
-        if (running !== null || config.sealer === undefined) return;
-        if (!(yield* auth.signedIn)) return;
-        if ((yield* auth.connectedAccount) === undefined) return;
-        const explicitOff = Option.getOrUndefined(yield* withSql(settingsDb.get(EXPLICITLY_DISABLED_KEY)));
-        if (explicitOff === "1") return;
-        yield* setEnabled(true, false).pipe(
-          Effect.catch(() => Effect.sync(() => log("remote access could not auto-enable for signed-in account"))),
-        );
-      }).pipe(safely("auto-enabling remote access for signed-in account"));
+      const autoEnableForAccount = Semaphore.withPermit(
+        lock,
+        Effect.gen(function* () {
+          if (running !== null || config.sealer === undefined) return;
+          if (!(yield* auth.signedIn)) return;
+          if ((yield* auth.connectedAccount) === undefined) return;
+          const explicitOff = Option.getOrUndefined(yield* withSql(settingsDb.get(EXPLICITLY_DISABLED_KEY)));
+          if (explicitOff === "1") return;
+          const fiber = yield* Effect.forkChild(turnOn);
+          starting = fiber;
+          const exit = yield* Fiber.await(fiber);
+          starting = null;
+          if (Exit.isFailure(exit)) {
+            if (!Cause.hasInterruptsOnly(exit.cause)) {
+              log("remote access could not auto-enable for signed-in account");
+            }
+            return;
+          }
+          yield* withSql(settingsDb.set(EXPLICITLY_DISABLED_KEY, "")).pipe(safely("clearing remote explicit-off flag"));
+        }),
+      ).pipe(Effect.ensuring(publish), safely("auto-enabling remote access for signed-in account"));
 
       // Remote final wave I1: a pending end is retried at boot and at each sign-in (with the check above).
       yield* finishPendingEnd.pipe(Effect.asVoid);

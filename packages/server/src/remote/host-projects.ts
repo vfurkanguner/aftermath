@@ -19,12 +19,13 @@ export const HOST_PROJECTS_TIMEOUT_MS = 10_000;
 
 const bracket = (address: string): string => (address.includes(":") ? `[${address}]` : address);
 
-/** The projects in a `WatchWorkspace` view (anything malformed is left out). */
+/** The projects in a `WatchWorkspace` view (anything malformed or the built-in General workspace is left out). */
 export const projectsOfView = (view: unknown): HostProject[] => {
   const projects = (view as { projects?: unknown } | null)?.projects;
   if (!Array.isArray(projects)) return [];
   return projects.flatMap((p) => {
-    const project = (p as { project?: { id?: unknown; name?: unknown } } | null)?.project;
+    const project = (p as { project?: { id?: unknown; name?: unknown; kind?: unknown } } | null)?.project;
+    if (project?.kind === "general") return [];
     return typeof project?.id === "string" && typeof project.name === "string" ? [{ projectId: project.id, name: project.name }] : [];
   });
 };

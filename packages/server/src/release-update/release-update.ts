@@ -151,8 +151,8 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
       } else {
         if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
         const nextEtag = res.headers?.get?.("etag") ?? null;
-        if (nextEtag !== null) etag = nextEtag;
         releases = await res.json();
+        if (nextEtag !== null) etag = nextEtag;
       }
       consecutiveFailures = 0;
       clearTimeout(retryTimer);

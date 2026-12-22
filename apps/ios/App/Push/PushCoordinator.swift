@@ -136,12 +136,19 @@ final class PushCoordinator: NSObject, UNUserNotificationCenterDelegate {
 
     /// The action's one request; a failure posts a local notification that opens the thread.
     nonisolated static func answer(hostId: String, threadId: String, requestId: String, decision: RpcOnce.Decision) async {
-        let store = HostStore(store: SharedKeychain.store())
+        let shared = SharedKeychain.store()
+        let store = HostStore(store: shared)
         guard let host = store.hosts().first(where: { $0.hostId == hostId }) else { return }
+        let relayTickets: RelayTickets? = AccountConfig.fromBundle().flatMap { config in
+            let tokens = AccountTokenStore(store: shared)
+            guard tokens.load(issuer: config.issuer) != nil else { return nil }
+            let service = AccountService(client: AccountClient(config: config), store: tokens)
+            return { id in try await service.relayTicket(hostId: id) }
+        }
         let outcome: RpcOnce.Outcome
         if let key = try? DeviceKeyStore.loadOrCreate(store: KeychainStore(), soft: AppModel.useSoftKeys) {
-            let post = RpcOnce.post(for: host, noise: .tcp(statics: store), plain: RpcOnce.urlSessionPost())
-            outcome = await RpcOnce.send(host: host, key: key, threadId: threadId, requestId: requestId, decision: decision, post: post)
+            let post = RpcOnce.post(for: host, noise: .tcp(statics: store, relayTickets: relayTickets), plain: RpcOnce.urlSessionPost())
+            outcome = await RpcOnce.send(host: host, key: key, threadId: threadId, requestId: requestId, decision: decision, includeRelay: relayTickets != nil, post: post)
         } else {
             outcome = .unreachable
         }

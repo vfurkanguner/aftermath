@@ -122,7 +122,13 @@ export const excludedFor = (threadId: string) =>
       Effect.catch(() => Effect.succeed(null)),
     );
     if (workdir === null || workdir.kind === "worktree") return none;
+    const project = yield* Projects.get(thread.value.projectId);
     const root = yield* real(workdir.path);
-    const excluded: ReadonlyArray<string> = [join(root, AFTERMATH_DIR)];
+    const excluded: string[] = [join(root, AFTERMATH_DIR)];
+    // Project-free General workspace has no `.git`: guard `<root>/.git` from Write/Edit in auto mode
+    // so an agent cannot silently plant `.git/config` or hooks.
+    if (Option.isSome(project) && project.value.kind === "general") {
+      excluded.push(join(root, ".git"));
+    }
     return excluded;
   });

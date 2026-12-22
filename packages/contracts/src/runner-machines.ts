@@ -185,22 +185,28 @@ export const parseProjectPlacement = (projectId: string, raw: string | undefined
     const decoded = decodeColumn((json as Record<string, unknown>)[column]);
     if (decoded._tag === "Some") out[column] = decoded.value;
   }
+const FORBIDDEN_MAP_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const NON_RUNNABLE_STAGES = new Set(["backlog", "todo", "done"]);
+
+const safeKey = (key: string, maxLen: number): boolean =>
+  key.trim() !== "" && key.length <= maxLen && !FORBIDDEN_MAP_KEYS.has(key);
+
   // Per-custom-column overrides, checked one by one (a broken one is dropped).
   const rawColumns = (json as Record<string, unknown>).columns;
-  const columns: Record<string, ColumnPlacement> = {};
+  const columns: Record<string, ColumnPlacement> = Object.create(null);
   if (rawColumns !== null && typeof rawColumns === "object" && !Array.isArray(rawColumns)) {
     for (const [key, value] of Object.entries(rawColumns).slice(0, COLUMN_PLACEMENTS_MAX)) {
-      if (key.trim() === "" || key.length > COLUMN_PLACEMENT_ID_MAX) continue;
+      if (!safeKey(key, COLUMN_PLACEMENT_ID_MAX) || NON_RUNNABLE_STAGES.has(key)) continue;
       const decoded = decodeColumn(value);
       if (decoded._tag === "Some") columns[key] = decoded.value;
     }
   }
   // AFT-629: each merge check's own placement, checked one by one (a broken one is dropped).
   const rawChecks = (json as Record<string, unknown>).mergeChecks;
-  const mergeChecks: Record<string, ColumnPlacement> = {};
+  const mergeChecks: Record<string, ColumnPlacement> = Object.create(null);
   if (rawChecks !== null && typeof rawChecks === "object" && !Array.isArray(rawChecks)) {
     for (const [key, value] of Object.entries(rawChecks).slice(0, MERGE_CHECK_PLACEMENTS_MAX)) {
-      if (key.trim() === "" || key.length > MERGE_CHECK_KEY_MAX) continue;
+      if (!safeKey(key, MERGE_CHECK_KEY_MAX)) continue;
       const decoded = decodeColumn(value);
       if (decoded._tag === "Some") mergeChecks[key] = decoded.value;
     }

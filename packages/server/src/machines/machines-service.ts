@@ -9,6 +9,7 @@ import {
   type HostHealth,
   type LocalNetworkState,
   BOARD_PLACEMENT_KEY_PREFIX,
+  COLUMN_PLACEMENTS_MAX,
   type ColumnPlacement,
   DEFAULT_COLUMN_PLACEMENT,
   type MachineCapabilities,
@@ -636,6 +637,8 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       return updated;
     });
 
+  const FORBIDDEN_COLUMN_KEYS = new Set(["__proto__", "constructor", "prototype", "backlog", "todo", "done"]);
+
   /** Sets a board column's placement by column id (built-in stage or custom column override; null clears override). */
   const setColumnPlacement = (projectId: string, columnId: string, next: ColumnPlacement | null) =>
     Effect.gen(function* () {
@@ -645,8 +648,14 @@ export const makeMachinesService = (deps: MachinesDeps) => {
         return yield* setPlacement(projectId, stage, next ?? DEFAULT_COLUMN_PLACEMENT);
       }
       const current = yield* placement(projectId);
-      const rest = Object.fromEntries(Object.entries(current.columns ?? {}).filter(([k]) => k !== key));
-      const columns = next === null || key === "" ? rest : { ...rest, [key]: sanitizePlacement(next) };
+      if (key === "" || FORBIDDEN_COLUMN_KEYS.has(key)) return current;
+      const entries = Object.entries(current.columns ?? {}).filter(([k]) => k !== key);
+      if (next !== null) {
+        // Keep the newest override within `COLUMN_PLACEMENTS_MAX` instead of silently truncating it.
+        while (entries.length >= COLUMN_PLACEMENTS_MAX) entries.shift();
+        entries.push([key, sanitizePlacement(next)]);
+      }
+      const columns = Object.fromEntries(entries);
       const { columns: _old, ...base } = current;
       const updated: ProjectPlacement = Object.keys(columns).length === 0 ? base : { ...base, columns };
       yield* withSql(Settings.set(placementKey(projectId), projectPlacementText(updated))).pipe(Effect.orDie);

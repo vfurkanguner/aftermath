@@ -91,7 +91,7 @@ export const CODEX_LIVE_COPY = "Still active in Codex: continue it here once it 
 export const OutsideSessionRpcs = RpcGroup.make(
   /** The project's outside sessions over every live Claude account, newest first. */
   Rpc.make("ListOutsideSessions", {
-    payload: { projectId: Schema.String },
+    payload: { projectId: Schema.String, fresh: Schema.optional(Schema.Boolean) },
     success: Schema.Array(OutsideSession),
     error: Schema.Union([NotFound, OutsideSessionsUnavailable, DbError]),
   }),

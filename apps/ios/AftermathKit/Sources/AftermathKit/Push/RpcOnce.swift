@@ -48,9 +48,13 @@ public enum RpcOnce {
 
     public typealias Post = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
-    public static func send(host: PairedHost, key: any DeviceKey, threadId: String, requestId: String, decision: Decision, post: Post) async -> Outcome {
+    public static func send(host: PairedHost, key: any DeviceKey, threadId: String, requestId: String, decision: Decision, includeRelay: Bool = false, post: Post) async -> Outcome {
         let signer = RequestSigner(hostId: host.hostId, deviceId: host.deviceId, key: key)
-        for route in host.dialOrder {
+        var routes = host.dialOrder
+        if includeRelay, host.hostNoisePub != nil, !routes.contains(RelayRoute.route) {
+            routes.append(RelayRoute.route)
+        }
+        for route in routes {
             // A fresh signature (and nonce) per attempt: a nonce is good for one request only.
             guard let request = try? self.request(route: route, signer: signer, threadId: threadId, requestId: requestId, decision: decision) else { continue }
             guard let (data, response) = try? await post(request) else { continue }

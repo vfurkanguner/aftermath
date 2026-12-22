@@ -226,6 +226,10 @@ export const accountServiceLayer = (
       const identities = new Map<string, AccountIdentity>();
       /** Bumped when an account's login or logout terminal opens: older reads are stale. */
       const identityEpochs = new Map<string, number>();
+      /** Last epoch at which an identity check completed for an account (avoids re-spawning when identity is null). */
+      const identityCheckedEpoch = new Map<string, number>();
+      /** Accounts with a background identity-only check currently in flight. */
+      const inFlightIdentity = new Set<string>();
 
       const isLive = (row: AccountRow | undefined): row is AccountRow => row !== undefined && row.removedAt === null;
 
@@ -571,11 +575,31 @@ export const accountServiceLayer = (
 
       const markStatus: AccountServiceShape["markStatus"] = (id, status, credentialWarning) =>
         writeStatus(id, status, credentialWarning).pipe(
-          Effect.tap(() =>
-            status === "ok" && !identities.has(id) && isLive(rows.get(id))
-              ? Effect.forkDetach(checkLogin(id, true).pipe(Effect.ignore))
-              : Effect.void,
-          ),
+          Effect.tap(() => {
+            const row = rows.get(id);
+            const epoch = identityEpochs.get(id) ?? 0;
+            if (
+              status !== "ok" ||
+              !isLive(row) ||
+              row.kind !== "claude" ||
+              identities.has(id) ||
+              inFlightIdentity.has(id) ||
+              identityCheckedEpoch.get(id) === epoch
+            ) {
+              return Effect.void;
+            }
+            inFlightIdentity.add(id);
+            return Effect.forkDetach(
+              checkLogin(id, true).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    inFlightIdentity.delete(id);
+                  }),
+                ),
+                Effect.ignore,
+              ),
+            );
+          }),
         );
 
       const checkLogin: AccountServiceShape["checkLogin"] = (id, identityOnly = false) =>
@@ -609,12 +633,18 @@ export const accountServiceLayer = (
           // of the old login, so it leaves both identity and status to the check that follows.
           const current = (identityEpochs.get(id) ?? 0) === epoch && isLive(rows.get(id));
           if (!current) return yield* get(id);
+          identityCheckedEpoch.set(id, epoch);
+          const identityChanged = JSON.stringify(known) !== JSON.stringify(identity);
           if (identity === null) identities.delete(id);
           else identities.set(id, identity);
           const before = rows.get(id);
-          if (!identityOnly) yield* writeStatus(id, ok ? "ok" : "needs-login", undefined);
+          const nextStatus = ok ? "ok" : "needs-login";
+          if ((known !== null && identityChanged) || (!identityOnly && before !== undefined && before.status !== nextStatus)) {
+            registry.get(row.kind).closeAccount?.(row.id);
+          }
+          if (!identityOnly) yield* writeStatus(id, nextStatus, undefined);
           // `writeStatus` publishes only a status change; a new identity alone needs its own frame.
-          if (rows.get(id) === before && JSON.stringify(known) !== JSON.stringify(identity)) {
+          if (rows.get(id) === before && identityChanged) {
             yield* PubSub.publish(hub, liveList());
           }
           return yield* get(id);

@@ -140,14 +140,25 @@ export const ensureGeneral = (dir?: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const physical = ensureGeneralDir(dir);
-    const existing = yield* sql<{ readonly id: string }>`SELECT id FROM projects WHERE kind = 'general' LIMIT 1`;
+    const existing = yield* sql<{ readonly id: string; readonly path: string }>`SELECT id, path FROM projects WHERE kind = 'general' LIMIT 1`;
     if (existing[0] !== undefined) {
+      if (existing[0].path !== physical) {
+        const collision = yield* sql<{ readonly id: string }>`SELECT id FROM projects WHERE path = ${physical} AND id != ${existing[0].id} LIMIT 1`;
+        if (collision.length === 0) {
+          yield* sql`UPDATE projects SET path = ${physical} WHERE id = ${existing[0].id}`.pipe(Effect.ignore);
+        } else {
+          ensureGeneralDir(existing[0].path);
+        }
+      }
       const row = yield* Effect.fromOption(yield* byId(existing[0].id));
       return withKey(row, yield* keys, yield* extras, yield* kinds);
     }
+    // Avoid UNIQUE(path) collision if a regular project happens to be registered at `physical`.
+    const collision = yield* sql<{ readonly id: string }>`SELECT id FROM projects WHERE path = ${physical} LIMIT 1`;
+    const targetPath = collision.length === 0 ? physical : ensureGeneralDir(`${physical}-workspace`);
     const id = crypto.randomUUID();
     yield* sql`INSERT INTO projects (id, name, path, created_at, kind)
-      VALUES (${id}, 'General', ${physical}, ${new Date().toISOString()}, 'general')
+      VALUES (${id}, 'General', ${targetPath}, ${new Date().toISOString()}, 'general')
       ON CONFLICT DO NOTHING`;
     const found = yield* sql<{ readonly id: string }>`SELECT id FROM projects WHERE kind = 'general' LIMIT 1`;
     const targetId = found[0]?.id ?? id;

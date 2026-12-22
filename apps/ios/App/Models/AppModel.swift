@@ -38,6 +38,7 @@ final class AppModel {
     @ObservationIgnored private var lastPushRegisterAt: Date?
     @ObservationIgnored private var lastAccountSyncAt: Date?
     @ObservationIgnored private var autoConnectTask: Task<Void, Never>?
+    @ObservationIgnored private var needsAutoConnectRescan = false
     /// Macs the user deliberately refused or that rejected admission this session (not retried until refresh/manual tap).
     @ObservationIgnored private var autoConnectRefused: Set<String> = []
     private static let manuallyUnpairedKey = "AftermathManuallyUnpairedHostIds"
@@ -61,7 +62,12 @@ final class AppModel {
         account = AccountModel(secrets: shared)
         hosts = store.hosts().sorted { $0.pairedAt < $1.pairedAt }.map(makeHost)
         if hosts.isEmpty { tab = .macs }
-        account.admitted = { [weak self] host, pushKey, switchTab in self?.paired(host, pushKey: pushKey, switchTab: switchTab) }
+        account.admitted = { [weak self] host, pushKey, switchTab in
+            guard let self else { return }
+            // Ignore a late background auto-connect that finished after sign-out or manual unpair.
+            if !switchTab && (!self.account.signedIn || self.manuallyUnpairedHostIds.contains(host.hostId)) { return }
+            self.paired(host, pushKey: pushKey, switchTab: switchTab)
+        }
         account.learnedRoutes = { [weak self] hostId, routes in self?.learn(routes: routes, hostId: hostId) }
         account.onDirectoryLoaded = { [weak self] in self?.scheduleAutoConnect() }
         account.onSignedIn = { [weak self] in
@@ -70,6 +76,9 @@ final class AppModel {
             self?.registerPushWithAccount()
         }
         account.onSignedOut = { [weak self] in
+            self?.autoConnectTask?.cancel()
+            self?.autoConnectTask = nil
+            self?.needsAutoConnectRescan = false
             self?.pushVerified = false
             self?.lastPushRegisterAt = nil
             self?.autoConnectRefused = []
@@ -184,15 +193,27 @@ final class AppModel {
 
     /// Serialized auto-admission for Macs signed into the same Aftermath account.
     func scheduleAutoConnect() {
-        guard autoConnectTask == nil else { return }
+        if autoConnectTask != nil {
+            needsAutoConnectRescan = true
+            return
+        }
         autoConnectTask = Task { [weak self] in
             guard let self else { return }
             defer { self.autoConnectTask = nil }
-            await self.autoConnectDirectoryMacs()
+            repeat {
+                self.needsAutoConnectRescan = false
+                await self.autoConnectDirectoryMacs()
+            } while self.needsAutoConnectRescan && !Task.isCancelled && self.account.signedIn
         }
     }
 
-    func autoConnectDirectoryMacs() async {
+    /// Runs or joins the serialized auto-connect pass (used by onboarding so it never races `scheduleAutoConnect`).
+    func runAutoConnectIfNeeded() async {
+        scheduleAutoConnect()
+        await autoConnectTask?.value
+    }
+
+    private func autoConnectDirectoryMacs() async {
         guard account.signedIn, let key = deviceKey else { return }
         let unpaired = manuallyUnpairedHostIds
         let candidates = MacListEntry.entries(account.directory, paired: hosts.map(\.paired))
@@ -200,7 +221,7 @@ final class AppModel {
             .map(\.mac)
         for mac in candidates {
             if Task.isCancelled || !account.signedIn { return }
-            if hosts.contains(where: { $0.id == mac.hostId }) { continue }
+            if hosts.contains(where: { $0.id == mac.hostId }) || manuallyUnpairedHostIds.contains(mac.hostId) { continue }
             let hadHosts = !hosts.isEmpty
             let outcome = await account.connect(mac, deviceKey: key, statics: store, switchTab: !hadHosts)
             if outcome == .refused {
@@ -237,6 +258,9 @@ final class AppModel {
     /// Connects to one of the account's Macs (onboarding and the host list).
     func connect(_ mac: DirectoryMac) async -> AccountModel.ConnectOutcome {
         guard let key = deviceKey else { return .failed(keyFailure ?? "This iPhone has no key.") }
+        // Cancel any background auto-connect pass so it cannot race on Keychain Noise static keys.
+        autoConnectTask?.cancel()
+        await autoConnectTask?.value
         // Explicit user tap overrides any earlier manual-unpair skip or session refusal.
         unmarkManuallyUnpaired(mac.hostId)
         autoConnectRefused.remove(mac.hostId)

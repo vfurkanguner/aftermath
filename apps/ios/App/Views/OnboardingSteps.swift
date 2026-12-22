@@ -268,6 +268,13 @@ struct ChooseMacStep: View {
     let pairWithQR: () -> Void
     @Environment(AppModel.self) private var model
     @State private var failure: String?
+    @State private var didAdvance = false
+
+    private func advanceOnce() {
+        guard !didAdvance else { return }
+        didAdvance = true
+        connected()
+    }
 
     var body: some View {
         let account = model.account
@@ -313,29 +320,29 @@ struct ChooseMacStep: View {
         .refreshable { await account.loadMacs() }
         .task {
             if !model.hosts.isEmpty {
-                connected()
+                advanceOnce()
                 return
             }
             if account.macsState == .idle {
                 await account.loadMacs()
             }
-            await model.autoConnectDirectoryMacs()
-            if !model.hosts.isEmpty { connected() }
+            await model.runAutoConnectIfNeeded()
+            if !model.hosts.isEmpty { advanceOnce() }
         }
         .onChange(of: model.hosts.count) { _, count in
-            if count > 0 { connected() }
+            if count > 0 { advanceOnce() }
         }
     }
 
     private func choose(_ entry: MacListEntry) {
         failure = nil
         if entry.status == .added {
-            connected()
+            advanceOnce()
             return
         }
         Task {
             switch await model.connect(entry.mac) {
-            case .connected: connected()
+            case .connected: advanceOnce()
             case .noAnswer: noAnswer(entry.mac)
             case .refused: failure = refusedWords(entry.mac.name)
             case let .failed(why): failure = why
@@ -382,6 +389,13 @@ struct NoAnswerStep: View {
     let pairWithQR: () -> Void
     @Environment(AppModel.self) private var model
     @State private var failure: String?
+    @State private var didAdvance = false
+
+    private func advanceOnce() {
+        guard !didAdvance else { return }
+        didAdvance = true
+        connected()
+    }
 
     var body: some View {
         let busy = model.account.connecting != nil

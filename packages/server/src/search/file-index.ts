@@ -335,13 +335,13 @@ export const makeFileIndex = (
       const running = inflight.get(projectId);
       if (running !== undefined) return yield* Deferred.await(running);
       const sql = yield* SqlClient.SqlClient;
-      const rows = yield* sql.unsafe<Row>(
-        `SELECT p.path AS root, s.refreshed_ms, s.truncated
+      const rows = yield* sql.unsafe<Row & { readonly kind?: string | null }>(
+        `SELECT p.path AS root, p.kind AS kind, s.refreshed_ms, s.truncated
           FROM projects p LEFT JOIN file_index_state s ON s.project_id = p.id WHERE p.id = ?`,
         [projectId],
       );
       const row = rows[0];
-      if (row === undefined) return { truncated: false };
+      if (row === undefined || row.kind === "general") return { truncated: false };
       const root = String(row.root);
       return yield* ensureKey(projectId, row, () => projectGitDir(root));
     }).pipe(
@@ -413,7 +413,7 @@ export const makeFileIndex = (
   const projectIds: FileIndexShape["projectIds"] = () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      const rows = yield* sql.unsafe<Row>(`SELECT id FROM projects`);
+      const rows = yield* sql.unsafe<Row>(`SELECT id FROM projects WHERE kind != 'general'`);
       return rows.map((row) => String(row.id));
     }).pipe(
       Effect.catchTag("SqlError", () => Effect.fail(new SearchFailed({ reason: "db" }))),

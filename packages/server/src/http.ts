@@ -183,7 +183,8 @@ import { terminalToolsProvider } from "./terminal/mcp-tools.js";
 import { setCorepackHome } from "./kanban/package-manager-pin.js";
 import { setWorktreesHome, worktreesHomeFor } from "./git/worktree-location.js";
 import { generalDirFor, setGeneralDir } from "./general-dir.js";
-import { usageServiceLayer } from "./usage/usage-service.js";
+import { loginPathReady } from "./login-path.js";
+import { UsageService, usageServiceLayer } from "./usage/usage-service.js";
 import { worktreeChatServiceLayer } from "./worktree-chats/service.js";
 
 const HTTP_UNAUTHORIZED = 401;
@@ -861,10 +862,12 @@ export const startServer = (
         ),
       openSignInTerminal: (action, size) =>
         Effect.gen(function* () {
+          yield* Effect.promise(loginPathReady);
           const def = yield* defaultClaude;
           const { account, command } = yield* accountService
             .terminalCommand(def.id, action)
             .pipe(Effect.mapError(() => new TerminalUnavailable({ reason: "spawn-failed" })));
+          yield* Context.get(engine, UsageService).clearAccountLimits(def.id).pipe(Effect.ignore);
           // A test run without the stand-in CLI: nothing is spawned.
           if (command === null) return yield* new TerminalUnavailable({ reason: "spawn-failed" });
           return yield* terminalService.openAccountTerminal(account, command, size);
@@ -1778,7 +1781,7 @@ export const startServer = (
       }
       // Scheduled tasks: recovery, then the tick loop (its first tick claims what came due while off).
       yield* scheduler.start.pipe(Scope.provide(scope));
-      let lastWakeUpdateCheck = 0;
+      let lastWakeUpdateCheck = Date.now();
       const triggerReleaseCheck = (minGapMs: number): Effect.Effect<void> =>
         releaseUpdater === undefined
           ? Effect.void

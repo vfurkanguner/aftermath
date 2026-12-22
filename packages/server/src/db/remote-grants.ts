@@ -68,7 +68,7 @@ export const grantsOf = (accountId: string) =>
 /** Every project id, sorted (the owner's grants: all of them). */
 export const allProjectIds = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql<{ id: string }>`SELECT id FROM projects ORDER BY id`;
+  const rows = yield* sql<{ id: string }>`SELECT id FROM projects WHERE kind != 'general' ORDER BY id`;
   return rows.map((r) => r.id);
 }).pipe(Effect.orDie);
 
@@ -89,7 +89,7 @@ export const replaceGrants = (accountId: string, projectIds: ReadonlyArray<strin
           SELECT project_id AS projectId, permissions FROM remote_grants WHERE account_id = ${accountId}`;
         const before = new Set(rows.map((r) => r.projectId));
         const storedBefore = new Map(rows.map((r) => [r.projectId, r.permissions]));
-        const known = new Set((yield* sql<{ id: string }>`SELECT id FROM projects`).map((r) => r.id));
+        const known = new Set((yield* sql<{ id: string }>`SELECT id FROM projects WHERE kind != 'general'`).map((r) => r.id));
         const set = permissions === undefined ? undefined : projectPart(permissions);
         const after = new Set(set !== undefined && set.length === 0 ? [] : projectIds.filter((id) => known.has(id)));
         const granted = [...after].filter((id) => !before.has(id)).sort();
@@ -113,7 +113,7 @@ const one = (rows: ReadonlyArray<{ projectId: string }>): string | undefined => 
 export const projectExists = (projectId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ id: string }>`SELECT id FROM projects WHERE id = ${projectId}`;
+    const rows = yield* sql<{ id: string }>`SELECT id FROM projects WHERE id = ${projectId} AND kind != 'general'`;
     return rows.length > 0;
   }).pipe(Effect.orDie);
 

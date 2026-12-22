@@ -37,6 +37,8 @@ final class AccountModel {
     private(set) var macsState: MacsState = .idle
     /// The Mac being connected to (its row shows a spinner).
     private(set) var connecting: String?
+    /// Serializes admission per host so concurrent auto-connect and tap cannot overwrite Keychain Noise statics.
+    @ObservationIgnored private var connectingHosts: Set<String> = []
     /// The ways to sign in the Worker offers (everything until its discovery answers).
     private(set) var offer: AccountOffer = .all
 
@@ -162,6 +164,7 @@ final class AccountModel {
             onDirectoryLoaded()
         } catch AccountError.signedOut {
             apply(nil)
+            onSignedOut()
             directory = []
             macsState = .idle
         } catch {
@@ -191,13 +194,19 @@ final class AccountModel {
     /// directory's key. On success the Mac is stored and its connection starts.
     func connect(_ mac: DirectoryMac, deviceKey: any DeviceKey, statics: NoiseStatics, switchTab: Bool = true) async -> ConnectOutcome {
         guard let service else { return .failed(AccountError.notConfigured.message) }
+        guard !connectingHosts.contains(mac.hostId) else { return .noAnswer }
+        connectingHosts.insert(mac.hostId)
         connecting = mac.hostId
-        defer { connecting = nil }
+        defer {
+            connectingHosts.remove(mac.hostId)
+            if connecting == mac.hostId { connecting = connectingHosts.first }
+        }
         do {
             let idToken = try await service.idToken()
             guard let sub = await service.session?.sub else { return .failed(AccountError.signedOut.message) }
             let admission = AccountAdmission(statics: statics, deviceKey: deviceKey, deviceName: UIDevice.current.name, relayTickets: relayTickets)
             let result = try await admission.admit(mac, idToken: idToken, account: sub)
+            guard signedIn else { return .failed(AccountError.signedOut.message) }
             admitted(result.host, result.pushKey, switchTab)
             return .connected
         } catch let e as AdmissionError {

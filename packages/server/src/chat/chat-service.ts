@@ -2194,20 +2194,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           }
           return Effect.void;
         });
-        // Re-read thread & project under the claimed turn lock so a concurrent `SetThreadAccount`
-        // cannot cause a TOCTOU mismatch between the spawned account and DB attribution.
-        const { thread, project } = yield* Effect.gen(function* () {
-          const latestThread = yield* getThread(threadId);
-          const latestProject = yield* Projects.get(latestThread.projectId).pipe(withDb);
-          if (Option.isNone(latestProject)) {
-            return yield* Effect.fail(new NotFound({ what: "project", id: latestThread.projectId }));
-          }
-          return { thread: latestThread, project: latestProject };
-        }).pipe(Effect.onError(() => Effect.sync(() => { turns.delete(threadId); })));
 
         // Set once the binding exists and no message carries it yet: only then is an unbind right.
         let bound = false;
         const start = Effect.gen(function* () {
+          // Re-read thread & project under the claimed turn lock (inside the uninterruptible region)
+          // so a concurrent `SetThreadAccount` cannot cause a TOCTOU mismatch and fiber interruption
+          // can never leak the turn lock.
+          const thread = yield* getThread(threadId);
+          const project = yield* Projects.get(thread.projectId).pipe(withDb);
+          if (Option.isNone(project)) {
+            return yield* Effect.fail(new NotFound({ what: "project", id: thread.projectId }));
+          }
           // Before anything is written: a rejected binding appends nothing.
           const turnAttachments = yield* attachments.bindForTurn(attachmentIds, threadId, turn.turnId);
           bound = turnAttachments.length > 0;

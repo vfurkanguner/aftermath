@@ -238,6 +238,8 @@ export const RelayHostAcceptor = (o: RelayHostOptions): Effect.Effect<RemoteAcce
     let stopped = false;
     let control: WebSocket | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let connecting = false;
+    let nudgePending = false;
     let failures = 0;
     let refusals = 0;
     const data = new Set<WebSocket>();
@@ -291,7 +293,12 @@ export const RelayHostAcceptor = (o: RelayHostOptions): Effect.Effect<RemoteAcce
     };
 
     const nudge = () => {
-      if (stopped || control !== undefined || retry === undefined) return;
+      if (stopped || control !== undefined) return;
+      if (connecting) {
+        nudgePending = true;
+        return;
+      }
+      if (retry === undefined) return;
       clearTimeout(retry);
       retry = undefined;
       refusals = 0;
@@ -300,9 +307,20 @@ export const RelayHostAcceptor = (o: RelayHostOptions): Effect.Effect<RemoteAcce
 
     const connect = async (): Promise<void> => {
       if (stopped) return;
+      connecting = true;
+      nudgePending = false;
       const ticket = await o.tickets(o.hostId, "host").catch(() => undefined);
+      connecting = false;
       if (stopped) return;
-      if (ticket === undefined) return schedule(true);
+      if (ticket === undefined) {
+        if (nudgePending) {
+          nudgePending = false;
+          refusals = 0;
+          void connect();
+          return;
+        }
+        return schedule(true);
+      }
       const ws = openSocket(relayRoomUrl(ticket.url, o.hostId, { ticket: ticket.ticket }));
       control = ws;
       let ping: ReturnType<typeof setInterval> | undefined;

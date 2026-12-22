@@ -8,7 +8,7 @@ export const outsideSessionsHandlersLayer = OutsideSessionRpcs.toLayer(
   Effect.gen(function* () {
     const outside = yield* OutsideSessionsService;
     return {
-      ListOutsideSessions: ({ projectId }) => outside.list(projectId).pipe(dbBoundary("ListOutsideSessions")),
+      ListOutsideSessions: ({ projectId, fresh }) => outside.list(projectId, fresh).pipe(dbBoundary("ListOutsideSessions")),
       PreviewOutsideSession: ({ projectId, accountId, sessionId, source }) =>
         outside.preview(projectId, accountId, sessionId, source).pipe(dbBoundary("PreviewOutsideSession")),
       ImportOutsideSession: ({ projectId, accountId, sessionId, source }) =>
