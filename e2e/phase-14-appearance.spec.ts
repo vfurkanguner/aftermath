@@ -576,6 +576,37 @@ test("composer-effort-remembered-for-new-drafts", async () => {
   evidence(t, { effort: "medium" });
 });
 
+test("composer-model-chip-keyboard", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-model-chip-keyboard";
+  const { page, draft } = await withDraft();
+  await pickModel(page, draft, "Opus 5.5");
+  await expect(page.getByTestId("agent-model-menu")).toHaveCount(0, { timeout: UI_MS });
+  // The chip takes focus and Enter opens it.
+  const chip = draft.getByTestId("agent-picker");
+  await chip.focus();
+  await expect(chip).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("agent-model-menu")).toBeVisible({ timeout: UI_MS });
+  // The arrows move between the effort segments, choosing as they go: High → Extra high → High.
+  const current = page.locator('[data-testid="effort-option"][aria-checked="true"]');
+  await expect(current).toHaveAttribute("data-effort", "high");
+  await current.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(current).toHaveAttribute("data-effort", "xhigh");
+  await expect(page.locator('[data-testid="effort-option"][data-effort="xhigh"]')).toBeFocused();
+  await expect(chip.getByTestId("effort-label")).toHaveText("Extra high");
+  await page.keyboard.press("ArrowLeft");
+  await expect(current).toHaveAttribute("data-effort", "high");
+  await page.keyboard.press("ArrowLeft");
+  await expect(current).toHaveAttribute("data-effort", "medium");
+  await screenshot(page, t, "keyboard");
+  await page.keyboard.press("Escape");
+  await expect(chip.getByTestId("effort-label")).toHaveText("Medium");
+  await expect(chip).toHaveAttribute("aria-label", "Model: Claude Opus 5.5, effort Medium");
+  evidence(t, { effort: "medium" });
+});
+
 /*
  * UI v2 audit follow-up (2026-12-14, §2): a Mermaid diagram already on screen redraws in the new
  * theme's colours when `<html data-theme>` changes, without remounting. It used to keep the old
