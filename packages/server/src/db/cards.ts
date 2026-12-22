@@ -336,9 +336,12 @@ export const insert = (c: {
     const task = c.createdByTask;
     const account = c.createdByAccount;
     // Card keys: the project's next number, taken in the same transaction as the insert (a failed
-    // insert gives it back; a deleted card never does).
+    // insert gives it back; a deleted card never does). Never below the project's highest number:
+    // a sequence left behind its cards (2026-12-22: 635 with AFT-638 on the board, a project row
+    // restored older than its cards) would otherwise hit `cards_project_number` on every create.
     yield* sql.withTransaction(Effect.gen(function* () {
-    const taken = yield* sql<{ readonly n: number }>`UPDATE projects SET next_card_number = next_card_number + 1
+    const taken = yield* sql<{ readonly n: number }>`UPDATE projects SET next_card_number = MAX(next_card_number,
+        (SELECT COALESCE(MAX(number), 0) + 1 FROM cards WHERE cards.project_id = projects.id)) + 1
       WHERE id = ${c.projectId} RETURNING next_card_number - 1 AS n`;
     const number = taken[0]?.n ?? null;
     yield* sql`INSERT INTO cards (id, project_id, number, column_id, rank, title, description, agent, model, permission_mode, account_id,

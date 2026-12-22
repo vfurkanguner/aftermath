@@ -121,6 +121,23 @@ test("a new project gets its key; numbers increment and are never reused after a
   expect(out.clash._tag).toBe("Failure");
 });
 
+test("a sequence left behind its cards (a restored project row) skips past the highest number", async () => {
+  const out = await boot(
+    freshDir(),
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const p = yield* Projects.insertOrGet({ name: "aftermath", path: "/tmp/a" });
+      for (const id of ["a", "b", "c", "d"]) yield* Cards.insert(base(p.id, id));
+      // 2026-12-22: next_card_number 635 with AFT-638 on the board made every create fail.
+      yield* sql`UPDATE projects SET next_card_number = 2 WHERE id = ${p.id}`;
+      const e = yield* Cards.insert(base(p.id, "e"));
+      const f = yield* Cards.insert(base(p.id, "f"));
+      return { e, f };
+    }),
+  );
+  expect([out.e.key, out.f.key]).toEqual(["AFT-5", "AFT-6"]);
+});
+
 test("lookup by key (any case), the board tools' key params, and a renamed project key", async () => {
   const out = await boot(
     freshDir(),
