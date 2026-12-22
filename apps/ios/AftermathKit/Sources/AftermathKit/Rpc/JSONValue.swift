@@ -176,10 +176,11 @@ struct LossyArray<Item: Decodable>: Decodable {
         var out: [Item] = []
         if let count = c.count { out.reserveCapacity(count) }
         while !c.isAtEnd {
+            if (try? c.decodeNil()) == true { continue }
             if let item = try? c.decode(Item.self) {
                 out.append(item)
-            } else {
-                _ = try? c.decode(JSONSkip.self)
+            } else if (try? c.decode(JSONSkip.self)) == nil {
+                break
             }
         }
         elements = out

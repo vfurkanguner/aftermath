@@ -1840,7 +1840,7 @@ export const branchStates = (
     const opts = { readOnly: true, notEngine: true } as const;
     const rawRefs = yield* runGit(
       realRoot,
-      ["for-each-ref", "--format=%(refname:short)%00%(objectname)", BRANCH_REF_PREFIX],
+      ["for-each-ref", "--format=%(refname:lstrip=2)%00%(objectname)", BRANCH_REF_PREFIX],
       env,
       opts,
     ).pipe(Effect.catch(toWorktreeError));
@@ -1876,7 +1876,7 @@ export const branchStates = (
         Effect.gen(function* () {
           const merged = yield* runGit(
             realRoot,
-            ["for-each-ref", `--merged=${target}`, "--format=%(refname:short)", BRANCH_REF_PREFIX],
+            ["for-each-ref", `--merged=${target}`, "--format=%(refname:lstrip=2)", BRANCH_REF_PREFIX],
             env,
             opts,
           ).pipe(

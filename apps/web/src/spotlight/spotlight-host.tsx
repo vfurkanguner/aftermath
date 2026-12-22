@@ -113,28 +113,39 @@ export function SpotlightHost() {
   }, []);
 
   const [DialogComp, setDialogComp] = useState<ComponentType<SpotlightDialogProps> | null>(() => loadedDialog);
+  // Read module-level `loadedDialog` directly too so an idle prefetch that settled after mount
+  // renders synchronously inside `show()`'s `flushSync` (keeping `inputRef.current.focus()` instant).
+  const ActiveDialog = DialogComp ?? loadedDialog;
   useEffect(() => {
-    if (!open || DialogComp !== null) return;
+    if (!open || ActiveDialog !== null) return;
     let alive = true;
     void loadSpotlightDialog().then(
       (comp) => {
         if (alive) setDialogComp(() => comp);
       },
-      () => undefined,
+      () => {
+        // Reset open state if the chunk fails to load so `⌘K` never wedges permanently.
+        if (alive) {
+          openRef.current = false;
+          setOpen(false);
+        }
+      },
     );
     return () => {
       alive = false;
     };
-  }, [open, DialogComp]);
+  }, [open, ActiveDialog]);
 
   // If ⌘K opened before the idle prefetch finished, focus the input as soon as the dialog mounts.
   useLayoutEffect(() => {
-    if (open && DialogComp !== null) inputRef.current?.focus();
-  }, [open, DialogComp, bodyKey]);
+    if (open && ActiveDialog !== null) inputRef.current?.focus();
+  }, [open, ActiveDialog, bodyKey]);
 
-  if (!open || DialogComp === null) return null;
+  // Keep `<ActiveDialog>` mounted once loaded so Radix Dialog's `onCloseAutoFocus` always runs on
+  // close (restoring focus to the opener and running any picked action queued in `pending`).
+  if (ActiveDialog === null) return null;
   return (
-    <DialogComp
+    <ActiveDialog
       open={open}
       initialQuery={initialQuery}
       bodyKey={bodyKey}

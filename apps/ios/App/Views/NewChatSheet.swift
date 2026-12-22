@@ -72,6 +72,7 @@ struct NewChatSheet: View {
         .onDisappear {
             DraftStore.flushPending()
             guard !showCamera, !showFiles else { return }
+            model.cancelPendingAttachments()
             model.discardUploaded()
         }
         // Opened offline: the options are read once the host is back. Back after a drop (the Mac may
@@ -84,8 +85,11 @@ struct NewChatSheet: View {
         .onChange(of: picked) { _, items in Task { await take(items) } }
         .fullScreenCover(isPresented: $showCamera) {
             CameraPicker { image in
+                let token = model.beginAttachmentWork()
                 Task {
+                    defer { model.endAttachmentWork() }
                     let jpeg = await Task.detached(priority: .userInitiated) { PhotoPrep.jpeg(image) }.value
+                    guard model.isAttachmentWorkCurrent(epoch: token.epoch, hostId: token.hostId) else { return }
                     if let data = jpeg { model.addPhoto(data, name: "Photo.jpg", mime: "image/jpeg") }
                 }
             }
@@ -325,9 +329,13 @@ struct NewChatSheet: View {
 
     private func take(_ items: [PhotosPickerItem]) async {
         guard !items.isEmpty else { return }
+        let token = model.beginAttachmentWork()
+        defer { model.endAttachmentWork() }
         for item in items {
+            guard model.isAttachmentWorkCurrent(epoch: token.epoch, hostId: token.hostId) else { break }
             guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
             let jpeg = await Task.detached(priority: .userInitiated) { PhotoPrep.jpeg(from: data) }.value
+            guard model.isAttachmentWorkCurrent(epoch: token.epoch, hostId: token.hostId) else { break }
             if let jpeg {
                 model.addPhoto(jpeg, name: "Photo.jpg", mime: "image/jpeg")
             }
@@ -586,6 +594,7 @@ struct DraftThumb: View {
             let decoded = await Task.detached(priority: .userInitiated) {
                 ImageDownsampler.downsample(url: url, maxPixelSize: maxPixels)
             }.value
+            guard !Task.isCancelled else { return }
             if let decoded {
                 ImageDownsampler.store(decoded, for: key)
                 image = decoded

@@ -641,7 +641,6 @@ export const attachmentStoreLayer = (dataDir: string, prefs: () => AttachmentPre
         );
         const flatFiles = new Set<string>();
         for (const e of topEntries) if (e.isFile()) flatFiles.add(e.name);
-        if (flatFiles.size === 0) return 0;
 
         let moved = 0;
         for (const row of yield* Attachments.listPlacements().pipe(withDb)) {

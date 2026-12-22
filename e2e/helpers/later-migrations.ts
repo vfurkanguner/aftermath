@@ -121,8 +121,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0089_card_acceptance`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 89;
+/** The newest migration this helper undoes (`0092_general_project`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 92;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -154,6 +154,58 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
       dropped.push(`${table}.${column}`);
     }
   };
+  const dropIndexes = (indexes: ReadonlyArray<string>): void => {
+    for (const idx of indexes) {
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?").get(idx) === undefined) continue;
+      db.exec(`DROP INDEX "${idx}"`);
+      dropped.push(idx);
+    }
+  };
+  const dropTriggers = (triggers: ReadonlyArray<string>): void => {
+    for (const trg of triggers) {
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(trg) === undefined) continue;
+      db.exec(`DROP TRIGGER "${trg}"`);
+      dropped.push(trg);
+    }
+  };
+  // 0092: project-free General workspace (`projects.kind` + partial unique index).
+  dropIndexes(["projects_one_general"]);
+  dropColumns([["projects", "kind"]]);
+  // 0091: perf indexes, materialized `threads.last_seq`/`last_turn_errored`, and `usage_models.turn_id`.
+  dropTriggers([
+    "messages_thread_last_seq_ai",
+    "messages_thread_last_errored_ai",
+    "messages_thread_state_ad",
+    "usage_models_turn_id_ai",
+  ]);
+  dropIndexes([
+    "card_runs_turn_id",
+    "card_runs_card_kind_seq",
+    "card_runs_ended_at",
+    "threads_agent_session",
+    "card_transitions_card_field_value_at",
+    "cards_created_by_thread",
+    "cards_created_by_task_run",
+    "cards_project_source_url",
+    "review_findings_source_card",
+    "usage_models_at",
+    "usage_models_account_at",
+  ]);
+  dropColumns([
+    ["threads", "last_seq"],
+    ["threads", "last_turn_errored"],
+    ["usage_models", "turn_id"],
+  ]);
+  // 0090: loops columns on `scheduled_tasks` and `scheduled_task_runs`.
+  dropIndexes(["scheduled_tasks_loop_thread"]);
+  dropColumns([
+    ["scheduled_tasks", "loop_thread_id"],
+    ["scheduled_tasks", "loop_mode"],
+    ["scheduled_tasks", "loop_expires_at"],
+    ["scheduled_tasks", "loop_reason"],
+    ["scheduled_tasks", "loop_ended_reason"],
+    ["scheduled_task_runs", "no_change"],
+  ]);
   // 0089: two columns of `cards` (acceptance tests and the owner's gate on them).
   dropColumns([["cards", "acceptance"], ["cards", "acceptance_gate"]]);
   // 0088: two columns of `projects` (board archive and icon).

@@ -56,6 +56,7 @@ final class NewChatModel {
         guard other.id != host.id else { return }
         // What the old host holds for this draft (a Send that only warned) goes with it.
         discardUploaded()
+        draftEpoch += 1
         host = other
         draft = DraftStore.chat(other.id) ?? NewChatDraft()
         error = nil
@@ -98,7 +99,30 @@ final class NewChatModel {
         draft.choice = c
     }
 
-    var canSend: Bool { draft.canSend && choice != nil && !sending && host.isConnected }
+    var canSend: Bool { draft.canSend && choice != nil && !sending && attachingCount == 0 && host.isConnected }
+
+    /// Incremented on host switch, send completion, or sheet dismiss so stale async file/photo
+    /// attachment tasks never mutate another host's or the next chat's draft.
+    private(set) var draftEpoch: Int = 0
+    /// Number of in-flight async file/photo attachment preparations blocking Send.
+    private(set) var attachingCount: Int = 0
+
+    func beginAttachmentWork() -> (epoch: Int, hostId: String) {
+        attachingCount += 1
+        return (draftEpoch, host.id)
+    }
+
+    func endAttachmentWork() {
+        attachingCount = max(0, attachingCount - 1)
+    }
+
+    func isAttachmentWorkCurrent(epoch: Int, hostId: String) -> Bool {
+        draftEpoch == epoch && host.id == hostId
+    }
+
+    func cancelPendingAttachments() {
+        draftEpoch += 1
+    }
 
     /// What each attachment uploaded to: kept between a Send that only warned and the next, so the
     /// second Send doesn't upload again. Keyed by the draft attachment's id.
@@ -126,12 +150,21 @@ final class NewChatModel {
     /// judges each by its bytes at Send.
     func addFiles(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
+        let token = beginAttachmentWork()
         Task {
+            defer { endAttachmentWork() }
             for url in urls {
+                guard isAttachmentWorkCurrent(epoch: token.epoch, hostId: token.hostId) else { return }
                 guard canAttachMore else { error = NewChat.attachmentsFull; return }
                 guard let kept = await DraftStore.keepAsync(fileAt: url) else {
-                    error = "\(url.lastPathComponent) couldn't be read."
+                    if isAttachmentWorkCurrent(epoch: token.epoch, hostId: token.hostId) {
+                        error = "\(url.lastPathComponent) couldn't be read."
+                    }
                     continue
+                }
+                guard isAttachmentWorkCurrent(epoch: token.epoch, hostId: token.hostId) else {
+                    DraftStore.removeFile(kept.file)
+                    return
                 }
                 guard canAttachMore else {
                     DraftStore.removeFile(kept.file)
@@ -203,6 +236,7 @@ final class NewChatModel {
             status = "Starting…"
             let result = try await NewChat.start(text: text, projectId: projectId, choice: choice, attachmentIds: ids, via: client)
             // The attachments went with it; the next chat keeps the project and the choices.
+            draftEpoch += 1
             DraftStore.clearChat(host.id)
             draft = NewChatDraft(projectId: projectId, choice: draft.choice)
             uploaded = [:]

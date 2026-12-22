@@ -32,7 +32,11 @@ final class StreamReader: @unchecked Sendable {
 
     private func compactIfNeeded() {
         if offset == buffer.count {
-            buffer.removeAll(keepingCapacity: true)
+            if buffer.count > Self.compactThreshold * 4 {
+                buffer = Data()
+            } else {
+                buffer.removeAll(keepingCapacity: true)
+            }
             offset = 0
         } else if offset >= Self.compactThreshold, offset * 2 >= buffer.count {
             buffer.removeSubrange(buffer.startIndex ..< buffer.startIndex + offset)

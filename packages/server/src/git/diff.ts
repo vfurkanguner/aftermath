@@ -1090,11 +1090,9 @@ const run = (
     if (revPaths === null) return { state: "no-git" as const };
     const [, ownerObjectDir = "", ownerIndex = ""] = revPaths.trimEnd().split("\n");
 
-    // Independent read-only lookups, side by side (partial clone + filter drivers in one config call).
-    const [sha, { partialClone, drivers }] = yield* Effect.all(
-      [resolveBaseSha(workdir, ownerEnv, base), repoConfigOf(workdir, ownerEnv)],
-      { concurrency: "unbounded" },
-    );
+    // Check partial-clone support fail-closed BEFORE any object-peeling `HEAD^{commit}` lookup
+    // (`branch-point` needs no git call, so only that case can run alongside `repoConfigOf`).
+    const { partialClone, drivers } = yield* repoConfigOf(workdir, ownerEnv);
     // A partial clone on a git that ignores GIT_NO_LAZY_FETCH could fetch (network, and the
     // repo's ssh/credential/uploadpack config): refused, fail closed.
     if (partialClone) {
@@ -1103,6 +1101,7 @@ const run = (
         return yield* Effect.fail(new GitRunError("unsupported"));
       }
     }
+    const sha = yield* resolveBaseSha(workdir, ownerEnv, base);
     // The empty tree of this repo's hash algorithm; `hash-object` without -w writes nothing.
     const baseTree =
       sha ??

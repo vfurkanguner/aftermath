@@ -295,11 +295,16 @@ export const sameDependencies = async (p: {
   readonly mergePath: string;
   readonly mergedPackages: ReadonlyArray<string>;
   readonly rootPackages: ReadonlyArray<string>;
+  readonly packageManager?: ProjectPackageManager;
 }): Promise<boolean> => {
   const a = [...new Set(p.mergedPackages)].sort();
   const b = [...new Set(p.rootPackages)].sort();
   if (a.length !== b.length || a.some((x, i) => x !== b[i])) return false;
-  for (const rel of [...DEPENDENCY_FILES, ...a]) {
+  const pmFiles =
+    p.packageManager === undefined
+      ? DEPENDENCY_FILES
+      : [...PACKAGE_MANAGER_INSTALLS[p.packageManager].lockfiles, ...PACKAGE_MANAGER_INSTALLS[p.packageManager].configFiles];
+  for (const rel of new Set([...pmFiles, ...a])) {
     if (!(await sameBytes(join(p.root, rel), join(p.mergePath, rel)))) return false;
   }
   return true;
@@ -482,7 +487,13 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
       (pm === "pnpm" || pm === "npm") &&
       spec.rootPackages !== null &&
       (yield* Effect.promise(() =>
-        sameDependencies({ root: spec.root, mergePath, mergedPackages: spec.mergedPackages ?? [], rootPackages: spec.rootPackages ?? [] }),
+        sameDependencies({
+          root: spec.root,
+          mergePath,
+          mergedPackages: spec.mergedPackages ?? [],
+          rootPackages: spec.rootPackages ?? [],
+          packageManager: pm,
+        }),
       ));
     const current =
       same &&
@@ -494,11 +505,14 @@ export const prepareDependencies = (spec: DepsSpec): Effect.Effect<DepsOutcome> 
           ]);
           return lock !== null && installed !== null && installIsCurrent(lock, installed);
         }
-        // npm: verify root lockfile exists and `node_modules/.package-lock.json` is at least as fresh & has matching lockfileVersion/packages.
-        const [lockStat, hiddenStat] = await Promise.all([
+        // npm: refuse clone if npm-shrinkwrap.json is present (takes precedence over package-lock.json);
+        // otherwise verify root package-lock.json exists and matches `node_modules/.package-lock.json`.
+        const [shrinkwrapStat, lockStat, hiddenStat] = await Promise.all([
+          stat(join(spec.root, "npm-shrinkwrap.json")).catch(() => null),
           stat(join(spec.root, "package-lock.json")).catch(() => null),
           stat(join(spec.root, "node_modules", ".package-lock.json")).catch(() => null),
         ]);
+        if (shrinkwrapStat !== null) return false;
         if (lockStat === null || hiddenStat === null || !lockStat.isFile() || !hiddenStat.isFile()) return false;
         if (hiddenStat.mtimeMs < lockStat.mtimeMs) return false;
         const [lockRaw, hiddenRaw] = await Promise.all([

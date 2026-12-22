@@ -189,6 +189,18 @@ export const writeOutsideSession = (record: OutsideSessionRecord) =>
       Effect.gen(function* () {
         yield* sql.unsafe(DROP_ENTRIES, [key]);
         yield* sql.unsafe(INSERT_ENTRY, [OUTSIDE_SESSION_KIND, key, record.projectId, key, null, record.lastModified, title, ""]);
+        // Track the in-progress session immediately with sentinel `last_modified = -1` so an
+        // interruption mid-chunk always re-indexes on next pass or gets cleaned up if deleted.
+        yield* sql.unsafe(UPSERT_STATE, [
+          key,
+          record.source,
+          record.sessionId,
+          record.projectId,
+          record.accountId,
+          title,
+          record.extracted.messageCount,
+          -1,
+        ]);
       }),
     );
     for (let i = 0; i < bodies.length; i += OUTSIDE_WRITE_CHUNK) {

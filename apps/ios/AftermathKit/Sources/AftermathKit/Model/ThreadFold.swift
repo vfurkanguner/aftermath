@@ -237,10 +237,10 @@ public struct ThreadView: Equatable, Sendable {
         let existing = turns[t].parts[i]
         turns[t].parts[i] = .notice(seq: 0, text: "")
         switch existing {
-        case var .text(id, old, p):
+        case .text(let id, var old, let p):
             old.append(text)
             turns[t].parts[i] = .text(partId: id, text: old, parent: p)
-        case var .reasoning(id, old, p):
+        case .reasoning(let id, var old, let p):
             old.append(text)
             turns[t].parts[i] = .reasoning(partId: id, text: old, parent: p)
         default:

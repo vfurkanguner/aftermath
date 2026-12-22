@@ -1285,6 +1285,8 @@ export interface KanbanEngineShape {
   readonly withGit: <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
   /** Signals the project's board watchers (`ALL_PROJECTS`: every board). */
   readonly changed: (projectId: string) => Effect.Effect<void>;
+  /** Monotonic counter incremented on every `changed` call (for synchronous snapshot caches). */
+  readonly signalGeneration: () => number;
   /** A subscription to board change signals (project ids, or `ALL_PROJECTS`). */
   readonly subscribe: Effect.Effect<PubSub.Subscription<string>, never, Scope.Scope>;
   /** P7f: each "main is red" card the nightly opens (`reportMainRed`), for the board's rules (`rules-watch.ts`). */
@@ -2883,12 +2885,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
 
     let lastBroadcastSlots = 0;
     let lastBroadcastTestSlots = 0;
+    let signalGen = 0;
     /**
      * The project's boards; every board too when the slots in use changed (`runningAll`), or the
      * test slots held (global: another project's waiting Test card now reads "(N running)").
      */
     const changed = (projectId: string) =>
       Effect.suspend(() => {
+        signalGen += 1;
         const used = usedSlots();
         const tests = activeTests.size;
         const all = used !== lastBroadcastSlots || tests !== lastBroadcastTestSlots;
@@ -10414,6 +10418,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       withProject,
       withGit,
       changed,
+      signalGeneration: () => signalGen,
       subscribe: PubSub.subscribe(signals),
       mainRedOpened: PubSub.subscribe(mainRedSignals),
       liveRunOf,

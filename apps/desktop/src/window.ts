@@ -32,6 +32,29 @@ const BACKGROUND_FILE = "window-background";
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 const backgroundFile = (): string => path.join(app.getPath("userData"), BACKGROUND_FILE);
 let cachedBackground: string | null = null;
+let bgWritePending = false;
+let bgWriting = false;
+const persistBackground = (): void => {
+  if (bgWriting) {
+    bgWritePending = true;
+    return;
+  }
+  bgWriting = true;
+  const target = cachedBackground;
+  if (target === null) {
+    bgWriting = false;
+    return;
+  }
+  void writeFile(backgroundFile(), target, { mode: 0o600 })
+    .catch(() => undefined)
+    .finally(() => {
+      bgWriting = false;
+      if (bgWritePending) {
+        bgWritePending = false;
+        persistBackground();
+      }
+    });
+};
 /** The saved theme background, else the default dark one; never anything but `#rrggbb`. Cached in memory. */
 const savedBackground = (): string => {
   if (cachedBackground !== null) return cachedBackground;
@@ -191,7 +214,7 @@ export const createShellWindow = (
     win.setBackgroundColor(color);
     if (color === savedBackground()) return;
     cachedBackground = color;
-    void writeFile(backgroundFile(), color, { mode: 0o600 }).catch(() => undefined);
+    persistBackground();
   });
   // `dialog.showOpenDialog` is looked up at call time: E2E replaces it in the main process.
   win.webContents.ipc.handle(PICK_FOLDER_CHANNEL, async (event): Promise<string | null> => {

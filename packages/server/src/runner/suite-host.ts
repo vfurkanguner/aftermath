@@ -241,6 +241,24 @@ const baseDepsFingerprint = async (
   );
   for (const { rel, bytes } of pkgReads) {
     if (bytes === null) return null;
+    // Opt out of CoW `node_modules` caching when a package defines install lifecycle scripts that
+    // may generate files outside `node_modules` (e.g. codegen, `.svelte-kit`, custom Prisma outputs).
+    try {
+      const pkg = JSON.parse(bytes.toString("utf8")) as { scripts?: Record<string, unknown> };
+      const scripts = pkg?.scripts;
+      if (
+        scripts !== undefined &&
+        typeof scripts === "object" &&
+        scripts !== null &&
+        (typeof scripts.postinstall === "string" ||
+          typeof scripts.install === "string" ||
+          typeof scripts.prepare === "string")
+      ) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
     hash.update(`\0pkg:${rel}\0`);
     hash.update(bytes);
     const d = dirname(rel);
@@ -254,6 +272,20 @@ const baseDepsFingerprint = async (
   for (const { rel, bytes } of cfgReads) {
     if (bytes !== null) {
       hash.update(`\0cfg:${rel}\0`);
+      hash.update(bytes);
+    }
+  }
+  for (const cfgDir of rules.configDirs) {
+    const absDir = join(worktree, cfgDir);
+    const entries = await readdir(absDir, { recursive: true, withFileTypes: true }).catch(() => []);
+    const rels = entries
+      .filter((e) => !e.isDirectory())
+      .map((e) => relative(worktree, join(e.parentPath, e.name)))
+      .sort();
+    for (const rel of rels) {
+      const bytes = await readFile(join(worktree, rel)).catch(() => null);
+      if (bytes === null) return null;
+      hash.update(`\0cfgdir:${rel}\0`);
       hash.update(bytes);
     }
   }
@@ -278,6 +310,8 @@ const restoreDepsCache = async (cacheDir: string, worktree: string): Promise<boo
       const src = join(cacheDir, `nm-${idx}`);
       const dest = join(worktree, rel, "node_modules");
       await mkdir(dirname(dest), { recursive: true });
+      // Ensure `dest` is absent before `cp -Rc` so a pre-existing directory can never nest `nm-<i>` inside it.
+      await rm(dest, { recursive: true, force: true }).catch(() => undefined);
       const ok = await cowCloneDir(src, dest);
       if (!ok) await rm(dest, { recursive: true, force: true }).catch(() => undefined);
       return ok;

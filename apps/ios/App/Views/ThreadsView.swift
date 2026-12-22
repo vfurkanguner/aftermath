@@ -248,8 +248,12 @@ struct ChatItem: Identifiable, Equatable {
         }
         return keyed.sorted { a, b in
             if a.waits != b.waits { return a.waits }
-            if let da = a.date, let db = b.date, da != db { return da > db }
-            return a.offset < b.offset
+            switch (a.date, b.date) {
+            case let (da?, db?) where da != db: return da > db
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return a.offset < b.offset
+            }
         }.map(\.item)
     }
 

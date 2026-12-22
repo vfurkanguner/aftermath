@@ -23,7 +23,7 @@ export interface JoinLinkDialogProps {
 export function JoinLinkDialog({ request, onDone }: JoinLinkDialogProps) {
   const [sheet, setSheet] = useState<Sheet>({ phase: "loading", token: request.token });
   const current = useRef<string | null>(null);
-  const { state: auth } = useSignIn();
+  const { state: auth, loaded: authLoaded } = useSignIn();
   const settingsOpen = useSettingsTab() !== null;
 
   const preview = useCallback((token: string) => {
@@ -44,12 +44,15 @@ export function JoinLinkDialog({ request, onDone }: JoinLinkDialogProps) {
 
   const signedIn = auth.signedIn;
   const waiting = sheet.phase === "sign-in" ? sheet.token : null;
-  const wasSignedIn = useRef(signedIn);
+  const wasSignedIn = useRef<boolean | null>(null);
   useEffect(() => {
-    const became = signedIn && !wasSignedIn.current;
+    // Ignore initial `AuthState` hydration so lazy-mounting the dialog never misreads an already
+    // signed-in session as a fresh `signed out -> signed in` transition.
+    if (!authLoaded) return;
+    const prev = wasSignedIn.current;
     wasSignedIn.current = signedIn;
-    if (became && waiting !== null) preview(waiting);
-  }, [signedIn, waiting, preview]);
+    if (prev === false && signedIn && waiting !== null) preview(waiting);
+  }, [authLoaded, signedIn, waiting, preview]);
 
   const close = () => {
     current.current = null;

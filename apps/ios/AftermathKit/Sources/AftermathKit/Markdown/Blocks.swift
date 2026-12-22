@@ -22,24 +22,36 @@ public struct ListItem: Equatable, Sendable {
 
 public enum Markdown {
     /// Splits `text` into lines as zero-copy `Substring` slices, normalizing trailing `\r` without
-    /// duplicating the entire string.
+    /// duplicating the entire string. Iterates UTF-8 bytes so CRLF (`\r\n`, a single Swift `Character`)
+    /// is split accurately and without per-character grapheme breaking.
     static func splitLines(_ text: String) -> [Substring] {
         var lines: [Substring] = []
-        var start = text.startIndex
+        let utf8 = text.utf8
+        var start = utf8.startIndex
         var i = start
-        while i < text.endIndex {
-            if text[i] == "\n" {
-                let end = i > start && text[text.index(before: i)] == "\r" ? text.index(before: i) : i
+        while i < utf8.endIndex {
+            if utf8[i] == 0x0A { // '\n'
+                let end: String.Index
+                if i > start {
+                    let prev = utf8.index(before: i)
+                    end = utf8[prev] == 0x0D ? prev : i // '\r'
+                } else {
+                    end = i
+                }
                 lines.append(text[start ..< end])
-                i = text.index(after: i)
+                i = utf8.index(after: i)
                 start = i
             } else {
-                i = text.index(after: i)
+                i = utf8.index(after: i)
             }
         }
-        let end = text.endIndex > start && text[text.index(before: text.endIndex)] == "\r"
-            ? text.index(before: text.endIndex)
-            : text.endIndex
+        let end: String.Index
+        if utf8.endIndex > start {
+            let prev = utf8.index(before: utf8.endIndex)
+            end = utf8[prev] == 0x0D ? prev : utf8.endIndex
+        } else {
+            end = utf8.endIndex
+        }
         lines.append(text[start ..< end])
         return lines
     }
@@ -50,13 +62,20 @@ public enum Markdown {
     public static func splitStreaming(_ text: String) -> (stable: String, tail: String) {
         var openFence: Substring? = nil
         var lastBoundary: String.Index? = nil
-        var start = text.startIndex
+        let utf8 = text.utf8
+        var start = utf8.startIndex
         var i = start
-        while i < text.endIndex {
-            if text[i] == "\n" {
-                let end = i > start && text[text.index(before: i)] == "\r" ? text.index(before: i) : i
+        while i < utf8.endIndex {
+            if utf8[i] == 0x0A { // '\n'
+                let end: String.Index
+                if i > start {
+                    let prev = utf8.index(before: i)
+                    end = utf8[prev] == 0x0D ? prev : i
+                } else {
+                    end = i
+                }
                 let line = trimSpaces(text[start ..< end])
-                let next = text.index(after: i)
+                let next = utf8.index(after: i)
                 if let fence = openFence {
                     if line.hasPrefix(fence) { openFence = nil }
                 } else if let opened = fenceOpen(line) {
@@ -64,7 +83,14 @@ public enum Markdown {
                 } else if line.isEmpty {
                     // Only split on a blank line when the following line does not continue a list.
                     let rest = text[next...]
-                    let nextLineEnd = rest.firstIndex(of: "\n") ?? text.endIndex
+                    let nextLf = rest.utf8.firstIndex(of: 0x0A) ?? utf8.endIndex
+                    let nextLineEnd: String.Index
+                    if nextLf > next {
+                        let prev = utf8.index(before: nextLf)
+                        nextLineEnd = utf8[prev] == 0x0D ? prev : nextLf
+                    } else {
+                        nextLineEnd = nextLf
+                    }
                     let nextLine = text[next ..< nextLineEnd]
                     if listMarker(nextLine) == nil {
                         lastBoundary = next
@@ -73,7 +99,7 @@ public enum Markdown {
                 i = next
                 start = next
             } else {
-                i = text.index(after: i)
+                i = utf8.index(after: i)
             }
         }
         guard let split = lastBoundary, split > text.startIndex else {

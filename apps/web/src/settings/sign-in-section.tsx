@@ -67,15 +67,21 @@ const SIGNED_OUT: AuthState = { signedIn: false, name: null, email: null, method
  * Who is signed in (`AuthState`) and the newest attempt (`AuthAttempt`): both pushed by the server,
  * re-subscribed on every reconnect. Neither ever carries a token.
  */
-export function useSignIn(): { state: AuthState; attempt: AuthAttemptState["status"] } {
+export function useSignIn(): { state: AuthState; attempt: AuthAttemptState["status"]; loaded: boolean } {
   const [state, setState] = useState<AuthState>(SIGNED_OUT);
+  const [loaded, setLoaded] = useState(false);
   const [attempt, setAttempt] = useState<AuthAttemptState["status"]>("idle");
   useEffect(
     () =>
       onConnected((client) =>
         Effect.all(
           [
-            Stream.runForEach(client.AuthState({}), (next) => Effect.sync(() => setState(next))),
+            Stream.runForEach(client.AuthState({}), (next) =>
+              Effect.sync(() => {
+                setState(next);
+                setLoaded(true);
+              }),
+            ),
             Stream.runForEach(client.AuthAttempt({}), (next) => Effect.sync(() => setAttempt(next.status))),
           ],
           { concurrency: "unbounded", discard: true },
@@ -83,7 +89,7 @@ export function useSignIn(): { state: AuthState; attempt: AuthAttemptState["stat
       ),
     [],
   );
-  return { state, attempt };
+  return { state, attempt, loaded };
 }
 
 /**

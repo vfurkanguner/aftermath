@@ -1052,13 +1052,13 @@ export const checkMainHealth = (deps: MergeDeps, projectId: string): Effect.Effe
     // `readHeads` (3 spawns) whenever main's HEAD commit is already judged or known-unknown.
     if (projectGitDir(root).ok) {
       const fast = Option.getOrNull(
-        yield* runRemoteGit(root, ["rev-parse", "--symbolic-full-name", "HEAD", "HEAD^{commit}"], gitBaseEnv(), {
+        yield* runRemoteGit(root, ["rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD"], gitBaseEnv(), {
           mode: "local",
           readOnly: true,
         }).pipe(Effect.option),
       );
       if (fast !== null) {
-        const [ref = "", sha = ""] = fast.trim().split("\n");
+        const [sha = "", ref = ""] = fast.trim().split("\n");
         if (ref.startsWith("refs/heads/") && FAST_HEAD_SHA.test(sha)) {
           noteMainHead(projectId, sha);
           const before = mainHealthOf(projectId);

@@ -401,9 +401,14 @@ if (!app.requestSingleInstanceLock()) {
         if (stoppedWith !== undefined) await showError(opened, STOPPED_TITLE, stoppedWith);
       }
     } catch (error) {
+      // Closing the pre-created boot window mid-load rejects `loadURL`/`loadFile` with ERR_ABORTED
+      // even though the server is already healthy (Dock click reopens it cleanly).
+      if (server !== undefined && bootWindow.win.isDestroyed()) return;
       const message = error instanceof Error ? error.message : String(error);
       console.error(`[desktop] server failed to start: ${message}`);
-      window = await bootWindow.load({ error: message });
+      window = bootWindow.win.isDestroyed()
+        ? await openWindow({ error: message })
+        : await bootWindow.load({ error: message });
     }
   });
 }

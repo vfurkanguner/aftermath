@@ -60,9 +60,9 @@ const whenIdle = (step: () => void): void => {
 let started = false;
 let ready = 0;
 
-/** Test-only count of preloaded languages (counts only). */
+/** Test-only count of preloaded languages (0/0 while preload has not been scheduled on a chat-free screen). */
 export const highlighterDiagnostics = (): { languages: number; ready: number } => ({
-  languages: PRELOAD_SAMPLES.length,
+  languages: started ? PRELOAD_SAMPLES.length : 0,
   ready,
 });
 

@@ -31,6 +31,22 @@ final class Wave4DPerfTests: XCTestCase {
         let (s3, t3) = Markdown.splitStreaming(trailingBlank)
         XCTAssertEqual(s3, trailingBlank)
         XCTAssertEqual(t3, "")
+
+        // CRLF line endings (a single Swift Character under UAX #29) must split accurately too.
+        let crlf = "# Heading\r\n\r\n- item 1\r\n- item 2\r\n\r\nTrailing\r\nline"
+        let (s4, t4) = Markdown.splitStreaming(crlf)
+        XCTAssertEqual(s4, "# Heading\r\n\r\n- item 1\r\n- item 2\r\n\r\n")
+        XCTAssertEqual(t4, "Trailing\r\nline")
+        XCTAssertEqual(Markdown.blocks(s4) + Markdown.blocks(t4), Markdown.blocks(crlf))
+        let crlfBlocks = Markdown.blocks("# Title\r\n\r\n- a\r\n- b")
+        XCTAssertEqual(crlfBlocks.count, 2)
+    }
+
+    func testLossyArraySkipsNullAndInvalidItems() throws {
+        struct Item: Decodable, Equatable { let id: Int }
+        let raw = Data(#"[{"id":1},null,{"bad":true},{"id":2}]"#.utf8)
+        let decoded = try JSONDecoder().decode(LossyArray<Item>.self, from: raw)
+        XCTAssertEqual(decoded.elements, [Item(id: 1), Item(id: 2)])
     }
 
     func testStreamReaderIncrementalUntilAndCompaction() async throws {

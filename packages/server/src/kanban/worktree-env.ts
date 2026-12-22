@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { cp, lstat, mkdir, readFile, readdir, realpath, rm } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm } from "node:fs/promises";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
@@ -111,16 +111,23 @@ const gitIgnoredSet = (tree: string, queries: ReadonlyArray<string>): Promise<Re
         child.stdin.end(`${queries.join("\0")}\0`);
       });
 
-/** CoW clone (`cp -Rc` on macOS, `cp -a --reflink=auto` on Linux) for directories, falling back to `fs.cp`. */
+/** CoW clone (`cp -Rc` on macOS, `cp -a --reflink=auto` on Linux) for directories via atomic sibling temp path, falling back to `fs.cp`. */
 const copyPathFast = async (from: string, to: string, isDir: boolean): Promise<void> => {
   if (isDir && (process.platform === "darwin" || process.platform === "linux")) {
-    const args = process.platform === "darwin" ? ["-Rc", from, to] : ["-a", "--reflink=auto", from, to];
+    const tmp = `${to}.tmp-${randomUUID().slice(0, 8)}`;
+    const args = process.platform === "darwin" ? ["-Rc", from, tmp] : ["-a", "--reflink=auto", from, tmp];
     const cloned = await new Promise<boolean>((resolve) => {
       execFile("/bin/cp", args, { timeout: 60_000 }, (err) => resolve(err === null));
     });
-    if (cloned) return;
-    // Remove any partial destination left by a failed `cp` before falling back to `fs.cp` (`force: false`).
-    await rm(to, { recursive: true, force: true }).catch(() => undefined);
+    if (cloned) {
+      try {
+        await rename(tmp, to);
+        return;
+      } catch {
+        // Target may already exist or rename failed: clean up only our temp copy and fall back.
+      }
+    }
+    await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
   }
   await cp(from, to, { recursive: true, errorOnExist: false, force: false, verbatimSymlinks: true });
 };
@@ -166,8 +173,9 @@ export const copyWorktreeFiles = (spec: {
       readonly query: string;
     }
     const candidates: Candidate[] = [];
+    const uniqueFiles = [...new Set(spec.files)];
     const prelim = await Promise.all(
-      spec.files.map(async (path) => {
+      uniqueFiles.map(async (path) => {
         if (worktreeFileInvalid(path) !== null) return { kind: "missing" as const, path };
         const from = join(spec.root, path);
         const to = join(spec.tree, path);
@@ -195,23 +203,46 @@ export const copyWorktreeFiles = (spec: {
       else toCopy.push(c);
     }
 
-    const results = await Promise.all(
-      toCopy.map(async (c) => {
-        if (realTreeRoot === null || !(await insideTreeRoot(realTreeRoot, dirname(c.to)))) {
-          return { path: c.path, ok: false };
-        }
-        const ok = await mkdir(dirname(c.to), { recursive: true })
-          .then(() => insideTreeRoot(realTreeRoot, dirname(c.to)))
-          .then((inside) => (inside ? Promise.resolve() : Promise.reject(new Error("outside"))))
-          .then(() => copyPathFast(c.from, c.to, c.isDir))
-          .then(
-            () => true,
-            () => false,
-          );
-        return { path: c.path, ok };
-      }),
-    );
-    for (const r of results) (r.ok ? copied : missing).push(r.path);
+    // Separate entries whose ancestor directory is also being copied so concurrent `mkdir`/`cp`
+    // can never race or nest directories; copy disjoint top-level entries in parallel first.
+    const toCopyDirPaths = new Set(toCopy.filter((c) => c.isDir).map((c) => c.path));
+    const hasAncestorInBatch = (p: string): boolean => {
+      let cur = dirname(p);
+      while (cur !== "." && cur !== "" && cur !== "/") {
+        if (toCopyDirPaths.has(cur)) return true;
+        const up = dirname(cur);
+        if (up === cur) break;
+        cur = up;
+      }
+      return false;
+    };
+    const independent = toCopy.filter((c) => !hasAncestorInBatch(c.path));
+    const nested = toCopy.filter((c) => hasAncestorInBatch(c.path));
+
+    const runCopy = async (c: Candidate): Promise<{ readonly path: string; readonly outcome: "copied" | "present" | "missing" }> => {
+      if (realTreeRoot === null || !(await insideTreeRoot(realTreeRoot, dirname(c.to)))) {
+        return { path: c.path, outcome: "missing" };
+      }
+      if (await exists(c.to)) return { path: c.path, outcome: "present" };
+      const ok = await mkdir(dirname(c.to), { recursive: true })
+        .then(() => insideTreeRoot(realTreeRoot, dirname(c.to)))
+        .then((inside) => (inside ? Promise.resolve() : Promise.reject(new Error("outside"))))
+        .then(() => copyPathFast(c.from, c.to, c.isDir))
+        .then(
+          () => true,
+          () => false,
+        );
+      return { path: c.path, outcome: ok ? "copied" : "missing" };
+    };
+
+    const firstResults = await Promise.all(independent.map(runCopy));
+    const nestedResults: Array<{ readonly path: string; readonly outcome: "copied" | "present" | "missing" }> = [];
+    for (const c of nested) nestedResults.push(await runCopy(c));
+    for (const r of [...firstResults, ...nestedResults]) {
+      if (r.outcome === "copied") copied.push(r.path);
+      else if (r.outcome === "present") present.push(r.path);
+      else missing.push(r.path);
+    }
     return { copied, present, missing, notIgnored };
   }).pipe(Effect.catchCause(() => Effect.succeed<CopiedFiles>({ copied: [], present: [], missing: [...spec.files], notIgnored: [] })));
 

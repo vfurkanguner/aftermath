@@ -229,9 +229,13 @@ export const startMachineSampler = (opts?: {
   const intervalMs = opts?.intervalMs ?? MACHINE_SAMPLE_MS;
   let current: MachinePressure | null = null;
   let last: { atMs: number; swapOutBytes: number } | null = null;
+  let generation = 0;
+  let stopped = false;
   const listeners = new Set<() => void>();
   const sample = async () => {
+    const gen = generation;
     const raw = await read().catch((): RawReading => ({ memoryPressureLevel: null, swap: null, swapOutBytes: null }));
+    if (stopped || gen !== generation) return;
     const atMs = now();
     let rate: number | null = null;
     if (raw.swapOutBytes !== null) {
@@ -251,7 +255,6 @@ export const startMachineSampler = (opts?: {
     if (changed) for (const fn of listeners) fn();
   };
   let busy = false;
-  let stopped = false;
   let timer: ReturnType<typeof setInterval> | null = null;
   const triggerSample = () => {
     if (busy || stopped) return;
@@ -267,6 +270,7 @@ export const startMachineSampler = (opts?: {
     triggerSample();
   };
   const stopTimer = () => {
+    generation += 1;
     if (timer !== null) {
       clearInterval(timer);
       timer = null;

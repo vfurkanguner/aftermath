@@ -70,6 +70,9 @@ struct NewCardSheet: View {
             model.options.load(model.host)
             titleFocused = true
         }
+        .onDisappear {
+            DraftStore.flushPending()
+        }
         .onChange(of: model.host.isConnected) { _, connected in
             if connected, model.options.options == nil { model.options.load(model.host) }
         }

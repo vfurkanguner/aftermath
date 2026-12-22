@@ -115,9 +115,11 @@ struct AttachmentImage: View {
         let maxPixels = Theme.Size.attachment * max(1, displayScale)
         do {
             let data = try await Media.loader.attachment(attachment.id, on: host.connection)
+            guard !Task.isCancelled else { return }
             let decoded = await Task.detached(priority: .userInitiated) {
                 ImageDownsampler.downsample(data: data, maxPixelSize: maxPixels)
             }.value
+            guard !Task.isCancelled else { return }
             if let img = decoded {
                 ImageDownsampler.store(img, for: cacheKey)
                 image = img
@@ -126,6 +128,7 @@ struct AttachmentImage: View {
                 failed = "Not an image"
             }
         } catch {
+            if error is CancellationError || Task.isCancelled { return }
             failed = ThreadModel.words(error)
         }
     }
