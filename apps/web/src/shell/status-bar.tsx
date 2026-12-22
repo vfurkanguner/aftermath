@@ -224,7 +224,7 @@ function UsagePopover({
   const ago = updatedAt === null ? "" : shortAgo(updatedAt, now);
   return (
     <>
-      <div className="flex h-8 items-center px-3 text-ui-sm">
+      <div className="flex h-8 shrink-0 items-center px-3 text-ui-sm">
         <span className="flex-1 font-medium text-text">Usage</span>
         {ago === "" ? null : (
           <span className="text-ui-xs text-text-muted">
@@ -237,29 +237,35 @@ function UsagePopover({
           No plan usage reported yet.
         </div>
       ) : (
-        accounts.map((a, i) => (
-          <div
-            key={a.accountId}
-            data-testid="status-usage-account"
-            data-account-id={a.accountId}
-            className={cn("flex flex-col gap-2 px-3 py-2.5", i > 0 && "border-t border-sidebar-line")}
-          >
-            <div className="flex items-center gap-2.5">
-              <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-surface-2">
-                <AgentLogoMark agent={a.kind} size="sm" />
-              </span>
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="truncate text-ui-base font-medium text-text">{a.name}</span>
-                <span className="truncate text-ui-xs text-text-muted">{a.detail}</span>
-              </span>
+        <div data-testid="status-usage-accounts-list" className="min-h-0 max-h-128 overflow-y-auto">
+          {accounts.map((a, i) => (
+            <div
+              key={a.accountId}
+              data-testid="status-usage-account"
+              data-account-id={a.accountId}
+              className={cn("flex flex-col gap-2 px-3 py-2.5", i > 0 && "border-t border-sidebar-line")}
+            >
+              <div className="flex items-center gap-2.5">
+                <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-surface-2">
+                  <AgentLogoMark agent={a.kind} size="sm" />
+                </span>
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="truncate text-ui-base font-medium text-text">{a.name}</span>
+                  <span className="truncate text-ui-xs text-text-muted">{a.detail}</span>
+                </span>
+              </div>
+              {a.meters.length === 0 ? (
+                <div data-testid="status-usage-no-reading" className="text-ui-xs text-text-muted">
+                  No usage reading yet
+                </div>
+              ) : (
+                a.meters.map((m) => <UsageMeterRow key={m.window} meter={m} />)
+              )}
             </div>
-            {a.meters.map((m) => (
-              <UsageMeterRow key={m.window} meter={m} />
-            ))}
-          </div>
-        ))
+          ))}
+        </div>
       )}
-      <div className="flex h-9 items-center gap-2 border-t border-sidebar-line px-1.5 text-ui-sm">
+      <div className="flex h-9 shrink-0 items-center gap-2 border-t border-sidebar-line px-1.5 text-ui-sm">
         <button
           type="button"
           data-testid="status-usage-accounts"

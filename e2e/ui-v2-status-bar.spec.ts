@@ -12,7 +12,7 @@
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent.
 import { expect, type Page, test } from "@playwright/test";
-import { seedDemoWorkspace } from "./helpers/demo-seed";
+import { SECOND_ACCOUNT, seedDemoWorkspace } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { closeApp, disposeTracker, homeOf, launchTracked, newTracker, UI_MS, type P10Env } from "./helpers/phase10";
 import { createReporter } from "./helpers/report";
@@ -149,6 +149,10 @@ test("status-bar-actions", async () => {
   // Above the chip, growing upward from the bar.
   const popBox = (await pop.boundingBox())!;
   expect(popBox.y + popBox.height).toBeLessThanOrEqual((await bar.boundingBox())!.y);
+  // Every signed-in account is listed, in a list that scrolls; one with no reading yet says so.
+  await expect(pop.getByTestId("status-usage-accounts-list")).toHaveCSS("overflow-y", "auto");
+  const work = pop.locator(`[data-testid="status-usage-account"][data-account-id="${SECOND_ACCOUNT.id}"]`);
+  await expect(work.getByTestId("status-usage-no-reading")).toHaveText("No usage reading yet");
   await screenshot(page, "status-bar-actions", "usage-popover");
   await pop.getByTestId("open-usage").click();
   await expect(pop).toBeHidden({ timeout: UI_MS });
