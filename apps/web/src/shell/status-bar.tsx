@@ -224,7 +224,7 @@ function UsagePopover({
   const ago = updatedAt === null ? "" : shortAgo(updatedAt, now);
   return (
     <>
-      <div className="flex h-8 items-center px-3 text-ui-sm">
+      <div className="flex h-8 shrink-0 items-center px-3 text-ui-sm">
         <span className="flex-1 font-medium text-text">Usage</span>
         {ago === "" ? null : (
           <span className="text-ui-xs text-text-muted">
@@ -237,7 +237,7 @@ function UsagePopover({
           No plan usage reported yet.
         </div>
       ) : (
-        <div data-testid="status-usage-accounts-list" className="max-h-[min(32rem,70vh)] overflow-y-auto">
+        <div data-testid="status-usage-accounts-list" className="min-h-0 max-h-128 overflow-y-auto">
           {accounts.map((a, i) => (
             <div
               key={a.accountId}
@@ -265,7 +265,7 @@ function UsagePopover({
           ))}
         </div>
       )}
-      <div className="flex h-9 items-center gap-2 border-t border-sidebar-line px-1.5 text-ui-sm">
+      <div className="flex h-9 shrink-0 items-center gap-2 border-t border-sidebar-line px-1.5 text-ui-sm">
         <button
           type="button"
           data-testid="status-usage-accounts"
