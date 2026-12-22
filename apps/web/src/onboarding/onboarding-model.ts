@@ -97,8 +97,8 @@ export const pickedWorkspace = (stored: OnboardingWorkspaceChoice | undefined, m
  * Only Claude Code runs in Aftermath today, so it is the only one that can be the default.
  */
 
-/** Agents Aftermath can run (and so make the default). */
-export const RUNNABLE_AGENTS: ReadonlySet<DetectableAgent> = new Set(["claude", "codex"]);
+/** Agents Aftermath can run (and so sign in / make ready). */
+export const RUNNABLE_AGENTS: ReadonlySet<DetectableAgent> = new Set(["claude", "codex", "antigravity", "muse"]);
 
 /**
  * `ready`: installed and logged in. `needs-login`: runnable, but no account is logged in.

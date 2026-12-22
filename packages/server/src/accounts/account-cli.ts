@@ -182,6 +182,8 @@ export interface AuthStatus {
   readonly ok: boolean;
   /** Who it is logged in as (`--json` output); `null` when not logged in or not reported. */
   readonly identity: AccountIdentity | null;
+  /** True when the check timed out or failed to spawn (inconclusive — keep existing status). */
+  readonly inconclusive?: boolean;
 }
 
 /**
@@ -219,26 +221,34 @@ export const runAuthStatus = (command: AccountCommand, kind: AccountKind = "clau
         outBytes += chunk.length;
         if (outBytes <= AUTH_STATUS_MAX_BYTES) out.push(chunk);
       });
-      child.once("error", () => done({ ok: false, identity: null }));
-      const finish = (code: number | null): void => {
-        const ok = code === EXIT_OK;
-        const identity =
-          kind === "claude" && ok && outBytes <= AUTH_STATUS_MAX_BYTES
-            ? parseAuthIdentity(Buffer.concat(out).toString("utf8"))
-            : null;
+      child.once("error", () => done({ ok: false, identity: null, inconclusive: true }));
+      const finish = (code: number | null, signal: NodeJS.Signals | null = null): void => {
+        // Timed-out or signal-killed check is inconclusive: do not flip a healthy account to needs-login.
+        if (code === null || signal !== null) return done({ ok: false, identity: null, inconclusive: true });
+        let ok = code === EXIT_OK;
+        const raw = kind === "claude" && outBytes <= AUTH_STATUS_MAX_BYTES ? Buffer.concat(out).toString("utf8") : "";
+        if (kind === "claude" && ok && raw.trim() !== "") {
+          try {
+            const parsed = JSON.parse(raw) as { loggedIn?: unknown };
+            if (parsed.loggedIn === false) ok = false;
+          } catch {
+            // Non-JSON output: keep exit-code verdict.
+          }
+        }
+        const identity = kind === "claude" && ok ? parseAuthIdentity(raw) : null;
         done({ ok, identity });
       };
       // `close` waits for stdout to end, which a descendant still holding the pipe could delay
       // forever: past a short grace after `exit`, settle with what was read and let the pipe go.
-      child.once("exit", (code) => {
+      child.once("exit", (code, signal) => {
         if (pid !== undefined) agentChildHooks.onChildExited(pid);
         const grace = setTimeout(() => {
           child.stdout?.destroy();
-          finish(code);
+          finish(code, signal);
         }, STDOUT_GRACE_MS);
         child.once("close", () => {
           clearTimeout(grace);
-          finish(code);
+          finish(code, signal);
         });
       });
     } catch {

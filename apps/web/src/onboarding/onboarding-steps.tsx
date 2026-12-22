@@ -6,7 +6,7 @@ import {
   type OnboardingWorkspaceChoice,
   type SignInOptions,
 } from "@aftermath/contracts";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AgentLogo, AgentLogoMark } from "@/components/agent-logo";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils";
 import { useAddAccount } from "@/settings/accounts-section";
 import { useSignIn } from "@/settings/sign-in-section";
 import { planName } from "@/usage/plan-left";
-import { type AgentState, agentState, type OrgMatch, pickedWorkspace, workEmailDomain } from "./onboarding-model";
+import { type AgentState, agentState, type OrgMatch, pickedWorkspace, RUNNABLE_AGENTS, workEmailDomain } from "./onboarding-model";
 import { pauseOnboarding } from "./onboarding-store";
 import { Chip, Group, GROUP_ROW } from "./onboarding-ui";
 import { SignInScreens } from "./sign-in-screens";
@@ -283,12 +283,12 @@ function useDefaultModel(): string | null {
 }
 
 /** This Mac's agents (`DetectAgents`, a file check), `null` until the first answer. */
-function useDetectedAgents(): { readonly agents: ReadonlyArray<DetectedAgent> | null; readonly recheck: () => void } {
+function useDetectedAgents(): { readonly agents: ReadonlyArray<DetectedAgent> | null; readonly round: number; readonly recheck: () => void } {
   const [agents, setAgents] = useState<ReadonlyArray<DetectedAgent> | null>(null);
   const [round, setRound] = useState(0);
   useEffect(() => {
     let live = true;
-    void call((c) => c.DetectAgents({})).then((r) => {
+    void call((c) => c.DetectAgents({ refresh: round > 0 })).then((r) => {
       // A refusal (an older host): every agent shown as not found rather than checking forever.
       if (live) setAgents(r.ok ? r.value : DETECTABLE_AGENTS.map((id) => ({ id, found: false, path: null })));
     });
@@ -296,40 +296,67 @@ function useDetectedAgents(): { readonly agents: ReadonlyArray<DetectedAgent> | 
       live = false;
     };
   }, [round]);
-  return { agents, recheck: () => setRound((n) => n + 1) };
+  return { agents, round, recheck: () => setRound((n) => n + 1) };
 }
 
+type RunnableOnboardingAgent = "claude" | "codex" | "antigravity" | "muse";
+const isRunnableOnboardingAgent = (id: DetectableAgent): id is RunnableOnboardingAgent => RUNNABLE_AGENTS.has(id);
+
 /**
- * The agents found on this Mac: Claude Code, Codex, Gemini CLI and Antigravity, each with its real
- * logo, its state and what to do next (sign in, install), then the default for new chats. Claude
- * Code and Codex run in Aftermath: each one's state comes from its accounts (the accounts
- * feature), and Sign in opens that agent's own login. Claude Code stays the default agent; its
- * default account's plan shows once signed in.
+ * The agents found on this Mac: Claude Code, Codex, Gemini CLI, Antigravity and Muse, each with its
+ * real logo, its state and what to do next (sign in, install), then the default for new chats.
  */
 export function AgentsStep() {
   const accounts = useAccounts();
   const detected = useDetectedAgents();
   const defaultModel = useDefaultModel();
-  const adder = useAddAccount("claude", accounts ?? []);
+  const claudeAdder = useAddAccount("claude", accounts ?? []);
   const codexAdder = useAddAccount("codex", accounts ?? []);
+  const antigravityAdder = useAddAccount("antigravity", accounts ?? []);
+  const museAdder = useAddAccount("muse", accounts ?? []);
+  const adders: Readonly<Record<RunnableOnboardingAgent, ReturnType<typeof useAddAccount>>> = {
+    claude: claudeAdder,
+    codex: codexAdder,
+    antigravity: antigravityAdder,
+    muse: museAdder,
+  };
+  const checkedRound = useRef<Set<string>>(new Set());
   // A fresh read on arrival: a login finished in a terminal while the step was away.
   useEffect(() => void refreshAccounts(), []);
-  const accountsOf = (kind: "claude" | "codex") => (accounts ?? []).filter((a) => a.kind === kind);
+  // Auto-check login status once per round for installed runnable agents whose accounts are still
+  // `"unknown"` (e.g. fresh install where Claude Code / Codex / Antigravity is already signed in).
+  useEffect(() => {
+    if (detected.agents === null || accounts === null) return;
+    for (const det of detected.agents) {
+      if (!det.found || !isRunnableOnboardingAgent(det.id)) continue;
+      const ofKind = accounts.filter((a) => a.kind === det.id);
+      if (ofKind.some((a) => a.status === "ok")) continue;
+      const target = ofKind.find((a) => a.isDefault && a.status === "unknown") ?? ofKind.find((a) => a.status === "unknown");
+      if (target === undefined) continue;
+      const key = `${detected.round}:${target.id}`;
+      if (checkedRound.current.has(key)) continue;
+      checkedRound.current.add(key);
+      void call((c) => c.CheckAccountLogin({ accountId: target.id }));
+    }
+  }, [detected.agents, detected.round, accounts]);
+  const accountsOf = (kind: RunnableOnboardingAgent) => (accounts ?? []).filter((a) => a.kind === kind);
   const claudeAccounts = accountsOf("claude");
   const foundOf = (id: DetectableAgent): boolean | null => detected.agents?.find((a) => a.id === id)?.found ?? (detected.agents === null ? null : false);
   const stateOf = (id: DetectableAgent): AgentState =>
-    id === "claude" || id === "codex"
+    isRunnableOnboardingAgent(id)
       ? agentState(id, foundOf(id), accounts === null ? null : accountsOf(id).map((a) => a.status))
       : agentState(id, foundOf(id), null);
   const claudeState = stateOf("claude");
   const ready = claudeState === "ready";
   // The account to sign in: the default one, else the first; none yet → a new account.
-  const toLogInOf = (kind: "claude" | "codex") => {
+  const toLogInOf = (kind: RunnableOnboardingAgent) => {
     const ofKind = accountsOf(kind);
     return ofKind.find((a) => a.isDefault && a.status !== "ok") ?? ofKind.find((a) => a.status !== "ok") ?? null;
   };
   const plan = planName((claudeAccounts.find((a) => a.isDefault && a.status === "ok") ?? claudeAccounts.find((a) => a.status === "ok"))?.identity?.plan);
-  const signIn = (kind: "claude" | "codex") => {
+  const anyAdderBusy = claudeAdder.busy || codexAdder.busy || antigravityAdder.busy || museAdder.busy;
+  const adder = claudeAdder;
+  const signIn = (kind: RunnableOnboardingAgent) => {
     const existing = toLogInOf(kind);
     if (existing !== null) {
       openAccountTerminal(existing.id, "login");
@@ -337,7 +364,7 @@ export function AgentsStep() {
       return;
     }
     // Steps aside for the login terminal; a refusal stays here, its reason shown.
-    void (kind === "codex" ? codexAdder : adder).add().then((made) => made && pauseOnboarding());
+    void adders[kind].add().then((made) => made && pauseOnboarding());
   };
   const recheck = () => {
     detected.recheck();
@@ -359,7 +386,7 @@ export function AgentsStep() {
           {COPY_READY}
         </Chip>
       );
-    if (state === "needs-login" && (id === "claude" || id === "codex"))
+    if (state === "needs-login" && isRunnableOnboardingAgent(id))
       return (
         <Button
           data-testid="onboarding-agent-login"
@@ -367,7 +394,7 @@ export function AgentsStep() {
           size="compact"
           className="px-2.5 font-semibold"
           title={COPY_ADD_AGENT_HINT}
-          disabled={adder.busy || codexAdder.busy}
+          disabled={anyAdderBusy}
           onClick={() => signIn(id)}
         >
           {toLogInOf(id) === null ? COPY_ADD_AGENT : COPY_LOG_IN}

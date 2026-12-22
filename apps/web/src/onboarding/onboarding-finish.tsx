@@ -347,8 +347,13 @@ export function DoneDialog({ prefs }: { readonly prefs: OnboardingPrefs }) {
   const listed = visibleSteps(accountSignIn).filter((s) => s !== "welcome" && s !== "sign-in");
   const projects = workspace?.projects ?? [];
   const first = projects[0]?.project ?? null;
-  const readyOf = (kind: "claude" | "codex") => (accounts ?? []).some((a) => a.kind === kind && a.status === "ok");
-  const agents = [...(readyOf("claude") ? ["Claude Code"] : []), ...(readyOf("codex") ? ["Codex"] : [])];
+  const readyOf = (kind: "claude" | "codex" | "antigravity" | "muse") => (accounts ?? []).some((a) => a.kind === kind && a.status === "ok");
+  const agents = [
+    ...(readyOf("claude") ? ["Claude Code"] : []),
+    ...(readyOf("codex") ? ["Codex"] : []),
+    ...(readyOf("antigravity") ? ["Antigravity"] : []),
+    ...(readyOf("muse") ? ["Muse"] : []),
+  ];
   const { others, cloud } = machineGroups(machines ?? []);
   const where = [COPY_THIS_MAC, ...others.filter((m) => m.connected).map((m) => m.name), ...(cloud.length > 0 ? [COPY_CLOUD] : [])];
 

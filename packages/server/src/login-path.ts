@@ -20,8 +20,9 @@
  *   children get, never the start PATH alone.
  */
 import { spawn } from "node:child_process";
-import { userInfo } from "node:os";
-import { delimiter, isAbsolute } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
+import { delimiter, isAbsolute, join } from "node:path";
 import { gitBaseEnv } from "./git/env.js";
 
 /** macOS's default login shell; elsewhere (a Linux host with no passwd shell) the POSIX one. */
@@ -55,21 +56,69 @@ const loginShell = (): string => {
 
 const splitPath = (path: string): string[] => path.split(delimiter).filter((dir) => isAbsolute(dir));
 
+const PATH_START = "__AFTERMATH_PATH_START__";
+const PATH_END = "__AFTERMATH_PATH_END__";
+
+const newestVersionBin = (root: string, suffix: string): string | null => {
+  try {
+    const entries = readdirSync(root).filter((e) => !e.startsWith(".")).sort().reverse();
+    for (const entry of entries) {
+      const bin = join(root, entry, suffix);
+      if (existsSync(bin)) return bin;
+    }
+  } catch {
+    // Missing or unreadable version-manager directory.
+  }
+  return null;
+};
+
+/**
+ * Standard CLI bin directories on macOS/Linux that installers write into `~/.zshrc` (often missed
+ * by non-interactive shells or when a login shell times out). Only existing directories are added.
+ */
+export const fallbackPathDirs = (home: string = homedir()): string[] => {
+  const candidates = [
+    "/opt/homebrew/bin",
+    "/opt/homebrew/sbin",
+    "/usr/local/bin",
+    join(home, ".local/bin"),
+    join(home, ".claude/local"),
+    join(home, ".volta/bin"),
+    join(home, ".local/share/mise/shims"),
+    join(home, ".asdf/shims"),
+    join(home, ".bun/bin"),
+    join(home, "Library/pnpm"),
+    join(home, ".npm-global/bin"),
+    newestVersionBin(join(home, ".nvm/versions/node"), "bin"),
+    newestVersionBin(join(home, ".fnm/node-versions"), "installation/bin"),
+  ];
+  return candidates.filter((dir): dir is string => dir !== null && isAbsolute(dir) && existsSync(dir));
+};
+
 /**
  * The PATH a child gets: the start PATH's own additions (any dir outside launchd's default, e.g. a
  * dir the launcher put first on purpose) keep their precedence, then the login-shell PATH, then
- * the rest of the start PATH; each dir once. Without a resolved login PATH it is the start PATH.
+ * fallback bin dirs, then the rest of the start PATH; each dir once.
  */
-export const mergeChildPath = (startup: string, login: ReadonlyArray<string> | undefined): string => {
+export const mergeChildPath = (
+  startup: string,
+  login: ReadonlyArray<string> | undefined,
+  fallbacks: ReadonlyArray<string> = [],
+): string => {
   const start = splitPath(startup);
-  if (login === undefined || login.length === 0) return start.join(delimiter);
   const system = new Set(LAUNCHD_PATH_DIRS);
-  const ordered = [...start.filter((dir) => !system.has(dir)), ...login, ...start];
+  if ((login === undefined || login.length === 0) && fallbacks.length === 0) return start.join(delimiter);
+  const ordered = [
+    ...start.filter((dir) => !system.has(dir)),
+    ...(login ?? []),
+    ...fallbacks.filter((dir) => isAbsolute(dir)),
+    ...start,
+  ];
   return [...new Set(ordered)].join(delimiter);
 };
 
 /** The PATH every child of the server gets (and `process.env.PATH` once resolved). */
-export const childPath = (): string => mergeChildPath(STARTUP_PATH, resolved);
+export const childPath = (): string => mergeChildPath(STARTUP_PATH, resolved, fallbackPathDirs());
 
 /** R9-7c's input: the absolute dirs of `childPath()`. */
 export const childPathDirs = (): string[] => splitPath(childPath());
@@ -87,8 +136,18 @@ const killGroup = (pid: number | undefined): void => {
   }
 };
 
-/** One login-shell run, bounded by `SHELL_TIMEOUT_MS` and `SHELL_MAX_BYTES`; null on any failure. */
-const lookup = (): Promise<string[] | null> =>
+const parseDelimitedPath = (output: string): string[] | null => {
+  const startIdx = output.lastIndexOf(PATH_START);
+  const endIdx = startIdx >= 0 ? output.indexOf(PATH_END, startIdx + PATH_START.length) : -1;
+  const raw =
+    startIdx >= 0 && endIdx >= 0
+      ? output.slice(startIdx + PATH_START.length, endIdx)
+      : output.trimEnd().split("\n").pop() ?? "";
+  const dirs = splitPath(raw.trim());
+  return dirs.length === 0 ? null : dirs;
+};
+
+const runShellPath = (args: string[], timeoutMs: number): Promise<string[] | null> =>
   new Promise((done) => {
     let settled = false;
     let bytes = 0;
@@ -101,7 +160,7 @@ const lookup = (): Promise<string[] | null> =>
     };
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(loginShell(), ["-l", "-c", `${PRINTENV} PATH`], {
+      child = spawn(loginShell(), args, {
         env: gitBaseEnv(),
         stdio: ["ignore", "pipe", "ignore"],
         detached: true,
@@ -113,7 +172,7 @@ const lookup = (): Promise<string[] | null> =>
     const timer = setTimeout(() => {
       killGroup(child.pid);
       finish(null);
-    }, SHELL_TIMEOUT_MS);
+    }, timeoutMs);
     timer.unref();
     child.stdout?.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
@@ -128,12 +187,22 @@ const lookup = (): Promise<string[] | null> =>
       // A profile script may have left a background child in the group: it goes with the shell.
       killGroup(child.pid);
       if (code !== 0) return finish(null);
-      // Profile scripts may print first; PATH is the last line.
-      const last = Buffer.concat(chunks).toString("utf8").trimEnd().split("\n").pop() ?? "";
-      const dirs = splitPath(last);
-      finish(dirs.length === 0 ? null : dirs);
+      finish(parseDelimitedPath(Buffer.concat(chunks).toString("utf8")));
     });
   });
+
+/**
+ * One login-shell run, bounded by `SHELL_TIMEOUT_MS` and `SHELL_MAX_BYTES`; null on any failure.
+ * Tries an interactive login shell first so `~/.zshrc` / `~/.bashrc` PATH exports (where Claude
+ * Code, nvm, volta, fnm, mise, bun, etc. install) are captured, falling back to non-interactive
+ * `-l -c` if the interactive profile fails or stalls.
+ */
+const lookup = async (): Promise<string[] | null> => {
+  const cmd = `printf '${PATH_START}'; ${PRINTENV} PATH; printf '${PATH_END}\\n'`;
+  const interactive = await runShellPath(["-i", "-l", "-c", cmd], SHELL_TIMEOUT_MS);
+  if (interactive !== null) return interactive;
+  return runShellPath(["-l", "-c", cmd], SHELL_TIMEOUT_MS);
+};
 
 let failures = 0;
 let failedAt: number | undefined;

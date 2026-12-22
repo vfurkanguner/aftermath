@@ -37,6 +37,7 @@ import type { ServerConfig } from "../config.js";
 import * as Accounts from "../db/accounts.js";
 import type { AccountRow } from "../db/accounts.js";
 import * as Settings from "../db/settings.js";
+import { loginPathReady } from "../login-path.js";
 import { CACHE_WRITE_DIRS, TEMP_WRITE_DIRS } from "../sandbox/policy.js";
 import type { AccountCommand } from "../terminal/terminal-service.js";
 import { authCommand, runAuthStatus } from "./account-cli.js";
@@ -531,6 +532,7 @@ export const accountServiceLayer = (
             links.delete(id);
             mcpShares.delete(id);
             identities.delete(id);
+            registry.get(row.kind).closeAccount?.(id);
             log("removed (dir kept)");
             yield* changed(id);
           }),
@@ -568,10 +570,17 @@ export const accountServiceLayer = (
         );
 
       const markStatus: AccountServiceShape["markStatus"] = (id, status, credentialWarning) =>
-        writeStatus(id, status, credentialWarning);
+        writeStatus(id, status, credentialWarning).pipe(
+          Effect.tap(() =>
+            status === "ok" && !identities.has(id) && isLive(rows.get(id))
+              ? Effect.forkDetach(checkLogin(id, true).pipe(Effect.ignore))
+              : Effect.void,
+          ),
+        );
 
       const checkLogin: AccountServiceShape["checkLogin"] = (id, identityOnly = false) =>
         Effect.gen(function* () {
+          yield* Effect.promise(loginPathReady);
           const row = yield* liveRowOf(id);
           const account = { id: row.id, kind: row.kind, configDir: row.configDir };
           const command = authCommand(account, "status", registry.get(row.kind).accountRecipe, config);
@@ -593,20 +602,19 @@ export const accountServiceLayer = (
                     loginName(row.configDir ?? homedir(), status.identity!.email!),
                   ),
                 };
-          // A background read that failed changes nothing: the status stays the last real check's.
-          if (identityOnly && !ok) return yield* get(id);
+          // A background read or an inconclusive timeout/spawn error changes nothing: keep last real status.
+          if ((identityOnly && !ok) || status.inconclusive === true) return yield* get(id);
           const known = identities.get(id) ?? null;
           // A login or logout terminal opened meanwhile (or the account went): this read may be
-          // of the old login, so it leaves the identity to the check that follows.
+          // of the old login, so it leaves both identity and status to the check that follows.
           const current = (identityEpochs.get(id) ?? 0) === epoch && isLive(rows.get(id));
-          if (current) {
-            if (identity === null) identities.delete(id);
-            else identities.set(id, identity);
-          }
+          if (!current) return yield* get(id);
+          if (identity === null) identities.delete(id);
+          else identities.set(id, identity);
           const before = rows.get(id);
           if (!identityOnly) yield* writeStatus(id, ok ? "ok" : "needs-login", undefined);
           // `writeStatus` publishes only a status change; a new identity alone needs its own frame.
-          if (current && rows.get(id) === before && JSON.stringify(known) !== JSON.stringify(identity)) {
+          if (rows.get(id) === before && JSON.stringify(known) !== JSON.stringify(identity)) {
             yield* PubSub.publish(hub, liveList());
           }
           return yield* get(id);
@@ -625,9 +633,12 @@ export const accountServiceLayer = (
 
       const terminalCommand: AccountServiceShape["terminalCommand"] = (id, action) =>
         Effect.map(liveRowOf(id), (row) => {
-          // A login or logout terminal may change who it is: the shown identity waits for a check,
-          // and a check already running when it opened no longer writes one.
+          // A login or logout terminal may change who it is: close any warm sessions holding the
+          // old token, drop cached identity, and bump the epoch so in-flight checks cannot overwrite.
           identityEpochs.set(row.id, (identityEpochs.get(row.id) ?? 0) + 1);
+          if (action === "login" || action === "login-code" || action === "logout") {
+            registry.get(row.kind).closeAccount?.(row.id);
+          }
           if (identities.delete(row.id)) Effect.runFork(Effect.suspend(() => PubSub.publish(hub, liveList())));
           const account = { id: row.id, kind: row.kind, configDir: row.configDir };
           return { account, command: authCommand(account, action, registry.get(row.kind).accountRecipe, config) };

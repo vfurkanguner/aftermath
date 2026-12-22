@@ -139,7 +139,8 @@ export const usageAccounts = (
       const detail = [KIND_NAME[kind], plan === null ? null : capitalised(plan), a.id === selected?.id ? "in use" : null]
         .filter((s): s is string => s !== null)
         .join(" · ");
-      return [{ accountId: a.id, kind, name: a.name, detail, meters }];
+      const label = a.identity?.name ?? a.identity?.email ?? a.name;
+      return [{ accountId: a.id, kind, name: label, detail, meters }];
     });
   });
 

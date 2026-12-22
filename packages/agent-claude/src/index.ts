@@ -1726,7 +1726,10 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
             const aborted = new Promise<never>((_, reject) =>
               abort.signal.addEventListener("abort", () => reject(new Error("the usage check timed out")), { once: true }),
             );
-            return planUsageFromSdk(await Promise.race([ask.call(q, { skipBehaviors: true }), aborted]));
+            const askPromise = ask.call(q, { skipBehaviors: true });
+            // Prevent unhandled rejection when timeout/abort wins the race and `finally` closes `q`.
+            askPromise.catch(() => {});
+            return planUsageFromSdk(await Promise.race([askPromise, aborted]));
           } finally {
             clearTimeout(timer);
             signal.removeEventListener("abort", stop);
@@ -1762,6 +1765,9 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     closeThread: (threadId) => {
       const s = sessions.get(threadId);
       if (s !== undefined) closeSession(s);
+    },
+    closeAccount: (accountId) => {
+      for (const s of [...sessions.values()]) if (s.ctx.account.id === accountId) closeSession(s);
     },
     closeAll: () => {
       for (const s of [...sessions.values()]) closeSession(s);

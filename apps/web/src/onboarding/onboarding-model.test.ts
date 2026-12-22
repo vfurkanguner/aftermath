@@ -150,10 +150,16 @@ describe("agentState", () => {
     expect(agentState("codex", false, ["unknown"])).toBe("missing");
     expect(agentState("codex", true, null)).toBe("checking");
   });
+  it("reads Antigravity and Muse from their accounts too: Aftermath runs them", () => {
+    expect(agentState("antigravity", false, ["ok"])).toBe("ready");
+    expect(agentState("antigravity", true, ["unknown"])).toBe("needs-login");
+    expect(agentState("muse", false, ["ok"])).toBe("ready");
+    expect(agentState("muse", true, ["unknown"])).toBe("needs-login");
+  });
   it("shows the agents Aftermath can't run yet as found or not", () => {
     expect(agentState("gemini", false, null)).toBe("absent");
     expect(agentState("gemini", true, null)).toBe("found");
-    expect(agentState("antigravity", null, null)).toBe("checking");
+    expect(agentState("gemini", null, null)).toBe("checking");
   });
 });
 

@@ -1,7 +1,9 @@
 import { AccountRpcs, TerminalUnavailable } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { dbBoundary, dbBoundaryStream } from "../handlers/chat.js";
+import { loginPathReady } from "../login-path.js";
 import { TerminalService } from "../terminal/terminal-service.js";
+import { UsageService } from "../usage/usage-service.js";
 import { AccountService } from "./account-service.js";
 import { CodexKeys } from "./codex-keys.js";
 import { detectInstalledAgents } from "./detect-agents.js";
@@ -15,15 +17,19 @@ export const accountHandlersLayer = AccountRpcs.toLayer(
     const accounts = yield* AccountService;
     const terminals = yield* TerminalService;
     const codexKeys = yield* CodexKeys;
+    const usage = yield* UsageService;
     return {
-      DetectAgents: () => Effect.promise(detectInstalledAgents),
+      DetectAgents: ({ refresh }) => Effect.promise(() => detectInstalledAgents({ refresh: refresh === true })),
       WatchAccounts: () => accounts.changes.pipe(dbBoundaryStream("WatchAccounts")),
       CreateAccount: ({ kind, name, configDir, shareSetup }) =>
         accounts.create({ kind, name, configDir, shareSetup }).pipe(dbBoundary("CreateAccount")),
       RenameAccount: ({ accountId, name }) => accounts.rename(accountId, name).pipe(dbBoundary("RenameAccount")),
       SetDefaultAccount: ({ kind, accountId }) =>
         accounts.setDefault(kind, accountId).pipe(dbBoundary("SetDefaultAccount")),
-      RemoveAccount: ({ accountId }) => accounts.remove(accountId).pipe(dbBoundary("RemoveAccount")),
+      RemoveAccount: ({ accountId }) =>
+        accounts
+          .remove(accountId)
+          .pipe(Effect.tap(() => usage.clearAccountLimits(accountId)), dbBoundary("RemoveAccount")),
       RelinkAccountSetup: ({ accountId, entry }) =>
         accounts.relink(accountId, entry).pipe(dbBoundary("RelinkAccountSetup")),
       CheckAccountLogin: ({ accountId, identityOnly }) => accounts.checkLogin(accountId, identityOnly === true).pipe(dbBoundary("CheckAccountLogin")),
@@ -36,7 +42,11 @@ export const accountHandlersLayer = AccountRpcs.toLayer(
       GetAntigravitySignIn: ({ accountId }) => codexKeys.antigravityState(accountId).pipe(dbBoundary("GetAntigravitySignIn")),
       OpenAccountTerminal: ({ accountId, action, cols, rows }) =>
         Effect.gen(function* () {
+          yield* Effect.promise(loginPathReady);
           const { account, command } = yield* accounts.terminalCommand(accountId, action);
+          if (action === "login" || action === "login-code" || action === "logout") {
+            yield* usage.clearAccountLimits(accountId);
+          }
           // No action for this agent, or a test run without the stand-in CLI: nothing is spawned.
           if (command === null) {
             console.error("[server] accounts: terminal refused (no CLI may run)");

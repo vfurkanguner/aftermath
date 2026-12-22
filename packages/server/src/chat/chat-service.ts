@@ -1926,7 +1926,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   ? Effect.sync(() => {
                       if (event.status === "rejected" && event.resetsAt !== null) rejectedUntil = event.resetsAt;
                     }).pipe(
-                      Effect.andThen(usage.recordRateLimit(thread.agent, event, threadId)),
+                      Effect.andThen(usage.recordRateLimit(thread.agent, event, threadId, ready.account.id)),
                       Effect.catchCause(() => log("rate limit not stored (database)")),
                     )
                   : Effect.void,
@@ -2143,14 +2143,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             }),
           );
         }
-        const thread = yield* getThread(threadId);
-        const project = yield* Projects.get(thread.projectId).pipe(withDb);
-        if (Option.isNone(project)) {
-          return yield* Effect.fail(new NotFound({ what: "project", id: thread.projectId }));
-        }
+        const initialThread = yield* getThread(threadId);
         const turn: RunningTurn = {
           turnId: randomUUID(),
-          agent: thread.agent,
+          agent: initialThread.agent,
           origin,
           interrupted: false,
           ending: false,
@@ -2178,6 +2174,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           }
           return Effect.void;
         });
+        // Re-read thread & project under the claimed turn lock so a concurrent `SetThreadAccount`
+        // cannot cause a TOCTOU mismatch between the spawned account and DB attribution.
+        const { thread, project } = yield* Effect.gen(function* () {
+          const latestThread = yield* getThread(threadId);
+          const latestProject = yield* Projects.get(latestThread.projectId).pipe(withDb);
+          if (Option.isNone(latestProject)) {
+            return yield* Effect.fail(new NotFound({ what: "project", id: latestThread.projectId }));
+          }
+          return { thread: latestThread, project: latestProject };
+        }).pipe(Effect.onError(() => Effect.sync(() => { turns.delete(threadId); })));
 
         // Set once the binding exists and no message carries it yet: only then is an unbind right.
         let bound = false;
@@ -2653,7 +2659,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const current = yield* getThread(threadId);
           const sessionId = current.agentSessionId;
           if (sessionId !== null) {
-            const source = yield* accounts.contextFor(current.accountId).pipe(Effect.option);
+            // Use `accounts.get` (includes soft-deleted accounts whose config dir stays on disk)
+            // so switching a chat off a removed account preserves its Claude conversation context.
+            const source = yield* accounts.get(current.accountId).pipe(Effect.option);
             // Only Claude's transcript layout is known here: a Codex session is not copied (its
             // next turn starts a fresh Codex thread on the new account, with the usual notice).
             const copied = Option.isSome(source) && current.agent === "claude"

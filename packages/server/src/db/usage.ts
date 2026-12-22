@@ -379,6 +379,8 @@ export const upsertRateLimit = (
   threadId?: string,
   /** UI 3: the account itself (a usage check has no thread); wins over `threadId`. */
   forAccount?: string,
+  /** Authoritative `/usage` check: `null` `resetsAt` clears stale expired reset times. */
+  authoritative = false,
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -396,11 +398,19 @@ export const upsertRateLimit = (
             used_pct = CASE
               WHEN excluded.used_pct IS NOT NULL THEN excluded.used_pct
               WHEN excluded.status = rate_limits.status
-                AND (excluded.resets_at IS NULL OR excluded.resets_at = rate_limits.resets_at)
+                AND (
+                  excluded.resets_at IS NULL
+                  OR rate_limits.resets_at IS NULL
+                  OR ABS(julianday(excluded.resets_at) - julianday(rate_limits.resets_at)) * 86400 <= 5
+                )
                 AND (rate_limits.resets_at IS NULL OR julianday(rate_limits.resets_at) > julianday('now'))
                 THEN rate_limits.used_pct
             END,
-            resets_at = COALESCE(excluded.resets_at, rate_limits.resets_at),
+            resets_at = ${
+              authoritative
+                ? "excluded.resets_at"
+                : "COALESCE(excluded.resets_at, CASE WHEN rate_limits.resets_at IS NOT NULL AND julianday(rate_limits.resets_at) > julianday('now') THEN rate_limits.resets_at END)"
+            },
             agent = excluded.agent,
             observed_at = excluded.observed_at`,
           // `null` binds as SQL NULL.
@@ -435,11 +445,18 @@ export const upsertRateLimit = (
  * reported (`planCheckCovers`: a model-scoped window renamed or dropped, `seven_day_opus` gone)
  * are cleared, so the card does not show a stale meter until its reset. True when any was.
  */
-export const dropUnreportedPlanWindows = (accountId: string, reported: ReadonlyArray<string>) =>
+export const dropUnreportedPlanWindows = (
+  accountId: string,
+  reported: ReadonlyArray<string>,
+  opts?: { readonly includeModelScoped?: boolean },
+) =>
   Effect.gen(function* () {
+    const includeModelScoped = opts?.includeModelScoped !== false;
     const rows = yield* query(`SELECT "window" AS window FROM rate_limits WHERE account_id = ?`, [accountId]);
     const keep = new Set(reported);
-    const stale = rows.map((r) => String(r.window)).filter((w) => planCheckCovers(w) && !keep.has(w));
+    const stale = rows
+      .map((r) => String(r.window))
+      .filter((w) => planCheckCovers(w) && (includeModelScoped || !w.startsWith("seven_day_model:")) && !keep.has(w));
     if (stale.length === 0) return false;
     yield* query(
       `DELETE FROM rate_limits WHERE account_id = ? AND "window" IN (SELECT value FROM json_each(?))`,
@@ -447,6 +464,10 @@ export const dropUnreportedPlanWindows = (accountId: string, reported: ReadonlyA
     );
     return true;
   }).pipe(Effect.orDie);
+
+/** Removes stored plan rate limits for an account (used on re-login, logout, or account removal). */
+export const clearAccountRateLimits = (accountId: string) =>
+  query(`DELETE FROM rate_limits WHERE account_id = ?`, [accountId]).pipe(Effect.asVoid, Effect.orDie);
 
 const decodeRateLimit = Schema.decodeUnknownOption(RateLimitStatus);
 
@@ -477,15 +498,15 @@ export const rateLimits = (accountId?: string) =>
  * whole summary. An append landing between two reads publishes a change, which recomputes the
  * summary, so a watcher always converges on a consistent one.
  */
-/** Fast watermark of turn-usage rows so rate-limit-only ticks can skip recomputing heavy usage aggregates. */
+/** Fast watermark of turn-usage and account metadata rows so rate-limit-only ticks can skip heavy aggregates while account renames/removals invalidate cleanly. */
 export const usageWatermark = () =>
   query(
     `SELECT COALESCE((SELECT MAX(at_ms) FROM usage_turns), 0) AS maxAt,
       (SELECT COUNT(*) FROM usage_turns) AS rowCount,
-      (SELECT COUNT(*) FROM accounts) AS acctCount`,
+      COALESCE((SELECT GROUP_CONCAT(id || ':' || name || ':' || COALESCE(removed_at, ''), '|') FROM accounts), '') AS accts`,
     [],
   ).pipe(
-    Effect.map((rows) => `${num(rows[0]?.maxAt)}:${num(rows[0]?.rowCount)}:${num(rows[0]?.acctCount)}`),
+    Effect.map((rows) => `${num(rows[0]?.maxAt)}:${num(rows[0]?.rowCount)}:${String(rows[0]?.accts ?? "")}`),
     Effect.orDie,
   );
 

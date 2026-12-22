@@ -422,6 +422,11 @@ export interface PlanUsageWindow {
 export interface PlanUsageReport {
   readonly available: boolean;
   readonly windows: ReadonlyArray<PlanUsageWindow>;
+  /**
+   * True when the SDK returned `model_scoped` as an array (fresh response); false when `undefined`
+   * (cached SDK response that omits model-scoped buckets, so existing `seven_day_model:*` rows must be kept).
+   */
+  readonly modelScopedKnown?: boolean;
   readonly extraUsage: {
     readonly enabled: boolean;
     readonly spent: number | null;
@@ -469,6 +474,8 @@ export interface AgentAdapter {
    * background subagents with it): the thread is deleted or moves to another account.
    */
   readonly closeThread?: (threadId: string) => void;
+  /** Ends any warm sessions currently running under `accountId` (e.g. after in-place login/logout/remove). */
+  readonly closeAccount?: (accountId: string) => void;
   /** Ends everything the agent keeps running between turns, for every thread (server shutdown). */
   readonly closeAll?: () => void;
 }

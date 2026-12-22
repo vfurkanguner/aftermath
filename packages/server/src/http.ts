@@ -4,7 +4,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { AftermathRpcs, DEVICE_PATH, FILES_PATH, FRAME_PATH, PLAN_TOOL, QUESTION_TOOL, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { BONJOUR_SERVICE_TYPE, LAN_BIND_HOST, type RemoteReach, serverPairLinkText } from "@aftermath/contracts";
-import { ATTACHMENT_DEFAULTS, type AttachmentPrefs, REMOTE_TEST_REPORT_COPY_DIR, TerminalUnavailable } from "@aftermath/contracts";
+import { ATTACHMENT_DEFAULTS, type AttachmentPrefs, DEFAULT_CLAUDE_ACCOUNT_ID, REMOTE_TEST_REPORT_COPY_DIR, TerminalUnavailable } from "@aftermath/contracts";
 import { capAccessLayer } from "./remote/cap-access.js";
 import { NodeHttpServer } from "@effect/platform-node";
 import { Context, Duration, Effect, Exit, Layer, Option, Scope, Stream } from "effect";
@@ -839,7 +839,11 @@ export const startServer = (
     chatService.addTurnTools(terminalToolsProvider({ open: terminalService.open, write: (id, data) => terminalService.write(id, data) }));
     // The control plane's last answer (a managed host's heartbeat, set below); none elsewhere.
     let controlAnswer: () => ControlAnswer | undefined = () => undefined;
-    const defaultClaude = accountService.defaultFor("claude");
+    // Host `agentCredentialEnv` applies only to the seeded default Claude account (`configDir === null`),
+    // so Settings → Agent account must bind to `DEFAULT_CLAUDE_ACCOUNT_ID`, not the global default picker.
+    const defaultClaude = accountService.get(DEFAULT_CLAUDE_ACCOUNT_ID).pipe(
+      Effect.catchTag("AccountNotFound", () => accountService.defaultFor("claude")),
+    );
     const agentCredentials = makeAgentCredentialsService({
       sql: Context.get(db, SqlClient.SqlClient),
       sealer: opts.secrets?.sealer,

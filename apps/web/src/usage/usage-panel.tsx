@@ -273,9 +273,28 @@ function usePanelVisible(api: IDockviewPanelProps<DockPanelParams>["api"]): bool
 export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
   const [range, setRange] = useState<UsageRange>(DEFAULT_RANGE);
   const [accountId, setAccountId] = useState<string | null>(null);
+  const liveAccounts = useAccounts();
   const { summary, state, failed, retry } = useUsageSummary(range, accountId);
+  const [shownAccountId, setShownAccountId] = useState<string | null>(null);
+  useEffect(() => {
+    if (state !== "loading") setShownAccountId(accountId);
+  }, [state, accountId]);
   const visible = usePanelVisible(api);
   const timeZone = summary?.timeZone ?? currentTimeZone();
+  // Merge live accounts with summary accounts so switching ranges (e.g. 30d -> Today) never hides
+  // the filter dropdown or traps the user on an account with zero turns in the new range.
+  const filterAccounts = useMemo(() => {
+    const byId = new Map<string, { accountId: string; label: string }>();
+    for (const a of liveAccounts ?? []) {
+      byId.set(a.id, { accountId: a.id, label: a.identity?.name ?? a.identity?.email ?? a.name });
+    }
+    for (const a of summary?.byAccount ?? []) {
+      const live = (liveAccounts ?? []).find((x) => x.id === a.accountId);
+      const label = live !== undefined ? (live.identity?.name ?? live.identity?.email ?? live.name) : accountLabel(a);
+      byId.set(a.accountId, { accountId: a.accountId, label });
+    }
+    return [...byId.values()];
+  }, [liveAccounts, summary]);
   return (
     <div data-testid="usage-panel" data-state={state} className="@container/usage flex h-full min-h-0 flex-col bg-bg">
       <PageHeader icon="usage" title="Usage">
@@ -288,7 +307,7 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
             computing failed — partial
           </span>
         ) : null}
-        {summary !== null && summary.byAccount.length > 0 ? (
+        {filterAccounts.length > 0 || accountId !== null ? (
           <Select value={accountId ?? ALL_ACCOUNTS} onValueChange={(v) => setAccountId(v === ALL_ACCOUNTS ? null : v)}>
             <SelectTrigger
               data-testid="usage-account-filter"
@@ -301,9 +320,9 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={ALL_ACCOUNTS}>All accounts</SelectItem>
-              {summary.byAccount.map((a) => (
+              {filterAccounts.map((a) => (
                 <SelectItem key={a.accountId} value={a.accountId}>
-                  {accountLabel(a)}
+                  {a.label}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -313,7 +332,7 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
       </PageHeader>
       <PageBody className="max-w-245">
         {summary !== null ? (
-          <Body summary={summary} range={summary.range} visible={visible} accountId={accountId} />
+          <Body summary={summary} range={summary.range} visible={visible} accountId={state === "loading" ? shownAccountId : accountId} />
         ) : failed ? (
           <EmptyState
             data-testid="usage-error"

@@ -45,6 +45,20 @@ const shareSettings = (prev: AppSettings | null, next: AppSettings): AppSettings
 
 const accounts: Shared<ReadonlyArray<Account>> = { value: null, listeners: new Set(), dispose: null };
 const settings: Shared<AppSettings> = { value: null, listeners: new Set(), dispose: null };
+/**
+ * Guards optimistic `selectAccount` switches against stale in-flight `WatchAccounts` frames:
+ * while a `SetDefaultAccount` RPC for `kind` is pending, incoming snapshots preserve the latest
+ * optimistically chosen `accountId` until that RPC settles.
+ */
+const pendingDefaults = new Map<Account["kind"], { readonly accountId: string; readonly seq: number }>();
+let pendingDefaultSeq = 0;
+
+const applyPendingDefaults = (list: ReadonlyArray<Account>): ReadonlyArray<Account> => {
+  if (pendingDefaults.size === 0) return list;
+  let result = list;
+  for (const { accountId } of pendingDefaults.values()) result = withDefault(result, accountId);
+  return result;
+};
 
 /** Diagnostics, counts only: open shared `WatchAccounts` / `WatchSettings` subscriptions. */
 export const accountsDiagnostics = (): {
@@ -83,7 +97,7 @@ const subscribeTo =
 const subscribeAccounts = subscribeTo(accounts, () =>
   onConnected((client) =>
     Stream.runForEach(client.WatchAccounts({}), (next) =>
-      Effect.sync(() => publish(accounts, shareAccounts(accounts.value, next))),
+      Effect.sync(() => publish(accounts, shareAccounts(accounts.value, applyPendingDefaults(next)))),
     ),
   ),
 );
@@ -110,7 +124,7 @@ const settingsSnapshot = (): AppSettings | null => settings.value;
 export const refreshAccounts = async (): Promise<void> => {
   const r = await call((client) => client.WatchAccounts({}).pipe(Stream.runHead));
   if (!r.ok || Option.isNone(r.value) || accounts.dispose === null) return;
-  publish(accounts, shareAccounts(accounts.value, r.value.value));
+  publish(accounts, shareAccounts(accounts.value, applyPendingDefaults(r.value.value)));
 };
 
 /**
@@ -136,8 +150,11 @@ export const selectAccount = (accountId: string): void => {
   const list = accounts.value;
   const account = list?.find((a) => a.id === accountId);
   if (list === null || account === undefined || account.isDefault) return;
+  const seq = ++pendingDefaultSeq;
+  pendingDefaults.set(account.kind, { accountId, seq });
   publish(accounts, withDefault(list, accountId));
   void call((c) => c.SetDefaultAccount({ kind: account.kind, accountId })).then((r) => {
+    if (pendingDefaults.get(account.kind)?.seq === seq) pendingDefaults.delete(account.kind);
     if (!r.ok) void refreshAccounts();
   });
 };

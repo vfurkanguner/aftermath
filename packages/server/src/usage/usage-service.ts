@@ -59,6 +59,7 @@ export interface UsageServiceShape {
     agent: AgentId,
     signal: RateLimitSignal,
     threadId?: string,
+    forAccount?: string,
   ) => Effect.Effect<void>;
   /**
    * UI 3: stores a usage check's windows under `accountId` (status `rejected` at 100 % used,
@@ -69,6 +70,8 @@ export interface UsageServiceShape {
     accountId: string,
     report: PlanUsageReport,
   ) => Effect.Effect<void>;
+  /** Clears stored plan rate limits and extra-usage state for `accountId` (on re-login/logout/remove). */
+  readonly clearAccountLimits: (accountId: string) => Effect.Effect<void>;
   /** UI 3: every account's plan windows and extra usage. */
   readonly planLimits: Effect.Effect<PlanLimits>;
   /** UI 3: `planLimits` at once, then after changes, coalesced as `watch`. */
@@ -284,6 +287,8 @@ export const usageServiceLayer = Layer.effect(
 
     const recordPlanUsage: UsageServiceShape["recordPlanUsage"] = (agent, accountId, report) =>
       Effect.gen(function* () {
+        // Guard against transient empty responses wiping valid stored plan windows/extras.
+        if (report.windows.length === 0 && report.extraUsage === null) return;
         const observedAt = new Date().toISOString();
         for (const w of report.windows) {
           const signal: RateLimitSignal = {
@@ -293,21 +298,31 @@ export const usageServiceLayer = Layer.effect(
             usedPct: w.usedPct,
             resetsAt: w.resetsAt,
           };
-          yield* Usage.upsertRateLimit(agent, signal, observedAt, undefined, accountId).pipe(withDb);
+          yield* Usage.upsertRateLimit(agent, signal, observedAt, undefined, accountId, true).pipe(withDb);
         }
-        // A window the check speaks for but no longer reports is not current any more.
-        yield* Usage.dropUnreportedPlanWindows(
-          accountId,
-          report.windows.map((w) => w.window),
-        ).pipe(withDb);
+        // Only drop model-scoped windows when the SDK explicitly reported `model_scoped` (not a cache hit).
+        if (report.windows.length > 0) {
+          yield* Usage.dropUnreportedPlanWindows(
+            accountId,
+            report.windows.map((w) => w.window),
+            { includeModelScoped: report.modelScopedKnown !== false },
+          ).pipe(withDb);
+        }
         if (report.extraUsage === null) extras.delete(accountId);
         else extras.set(accountId, { accountId, ...report.extraUsage, observedAt });
         // Always: the panel's "as of" moves even when every value is the same (rate-limit-only notify keeps usage aggregate cache warm).
         yield* notifyWatchers;
       });
 
-    const recordRateLimit: UsageServiceShape["recordRateLimit"] = (agent, signal, threadId) =>
-      Usage.upsertRateLimit(agent, signal, new Date().toISOString(), threadId).pipe(
+    const clearAccountLimits: UsageServiceShape["clearAccountLimits"] = (accountId) =>
+      Usage.clearAccountRateLimits(accountId).pipe(
+        withDb,
+        Effect.andThen(Effect.sync(() => extras.delete(accountId))),
+        Effect.andThen(notifyWatchers),
+      );
+
+    const recordRateLimit: UsageServiceShape["recordRateLimit"] = (agent, signal, threadId, forAccount) =>
+      Usage.upsertRateLimit(agent, signal, new Date().toISOString(), threadId, forAccount).pipe(
         withDb,
         Effect.flatMap((didChange) => (didChange ? notifyWatchers : Effect.void)),
       );
@@ -318,6 +333,7 @@ export const usageServiceLayer = Layer.effect(
       watch,
       recordRateLimit,
       recordPlanUsage,
+      clearAccountLimits,
       planLimits,
       watchPlan: sampled("plan", planLimits, () => planLimits),
       baselineFor: (threadId, sessionId) => Usage.baselineFor(threadId, sessionId).pipe(withDb),

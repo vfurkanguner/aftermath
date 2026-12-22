@@ -115,7 +115,8 @@ export function AccountTerminalPanel(props: IDockviewPanelProps<DockPanelParams>
   const onGone = useCallback(() => {
     setExit((prev) => (prev === null ? "gone" : prev));
     setExited(panelId, true);
-  }, [panelId]);
+    if (accountId !== undefined) void call((c) => c.CheckAccountLogin({ accountId }));
+  }, [panelId, accountId]);
   const reopen = useCallback(() => {
     if (accountId === undefined) return;
     // The ended shell's panel closes (its PTY is dead; closing is idempotent on the server).

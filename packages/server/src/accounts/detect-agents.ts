@@ -1,8 +1,9 @@
+import { claudeExecutablePath } from "@aftermath/agent-claude";
 import { DETECTABLE_AGENTS, type DetectableAgent, type DetectedAgent } from "@aftermath/contracts";
 import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { childPathDirs, loginPathReady } from "../login-path.js";
+import { childPathDirs, loginPathReady, refreshLoginPath } from "../login-path.js";
 
 /*
  * Onboarding's "Agents on this Mac" (UI v2): which coding agents are installed. A file check only:
@@ -11,13 +12,13 @@ import { childPathDirs, loginPathReady } from "../login-path.js";
  * Applications counts too.
  */
 
-/** The command each agent installs. */
-const COMMANDS: Readonly<Record<DetectableAgent, string>> = {
-  claude: "claude",
-  codex: "codex",
-  gemini: "gemini",
-  antigravity: "antigravity",
-  muse: "muse",
+/** The command(s) each agent installs, in preference order. */
+const COMMANDS: Readonly<Record<DetectableAgent, ReadonlyArray<string>>> = {
+  claude: ["claude"],
+  codex: ["codex"],
+  gemini: ["gemini"],
+  antigravity: ["agy", "antigravity"],
+  muse: ["muse"],
 };
 
 /** Where an app bundle may sit, besides the PATH (`~` is the owner's home). */
@@ -32,14 +33,20 @@ export interface DetectInputs {
   readonly isExecutable: (path: string) => boolean;
   /** Whether `path` is a directory (an app bundle). */
   readonly isDir: (path: string) => boolean;
+  /** Optional bundled CLI paths shipped with Aftermath (e.g. Claude Code SDK binary). */
+  readonly bundled?: Readonly<Partial<Record<DetectableAgent, string | undefined>>>;
 }
 
 /** Each agent, in the onboarding's order, found or not, and where. Pure over its inputs. */
-export const detectAgents = ({ pathDirs, home, isExecutable, isDir }: DetectInputs): DetectedAgent[] =>
+export const detectAgents = ({ pathDirs, home, isExecutable, isDir, bundled }: DetectInputs): DetectedAgent[] =>
   DETECTABLE_AGENTS.map((id) => {
-    const onPath = pathDirs.map((dir) => join(dir, COMMANDS[id])).find(isExecutable);
+    const onPath = COMMANDS[id]
+      .flatMap((cmd) => pathDirs.map((dir) => join(dir, cmd)))
+      .find(isExecutable);
     const bundle = (APP_BUNDLES[id] ?? []).map((p) => (p.startsWith("~/") ? join(home, p.slice(2)) : p)).find(isDir);
-    const path = onPath ?? bundle ?? null;
+    const bundledBin = bundled?.[id];
+    const shipped = bundledBin !== undefined && isExecutable(bundledBin) ? bundledBin : undefined;
+    const path = onPath ?? bundle ?? shipped ?? null;
     return { id, found: path !== null, path };
   });
 
@@ -62,7 +69,14 @@ const isDir = (path: string): boolean => {
 };
 
 /** This Mac's agents, once the login-shell PATH is known (or its wait gave up). */
-export const detectInstalledAgents = async (): Promise<DetectedAgent[]> => {
-  await loginPathReady();
-  return detectAgents({ pathDirs: childPathDirs(), home: homedir(), isExecutable, isDir });
+export const detectInstalledAgents = async (opts?: { readonly refresh?: boolean }): Promise<DetectedAgent[]> => {
+  if (opts?.refresh) await refreshLoginPath();
+  else await loginPathReady();
+  return detectAgents({
+    pathDirs: childPathDirs(),
+    home: homedir(),
+    isExecutable,
+    isDir,
+    bundled: { claude: claudeExecutablePath() },
+  });
 };

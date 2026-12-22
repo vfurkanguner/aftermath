@@ -42,4 +42,18 @@ describe("detectAgents", () => {
     const found = detectAgents(inputs([], ["/Applications/Codex.app"]));
     expect(found.find((a) => a.id === "codex")?.found).toBe(false);
   });
+
+  it("finds Antigravity via its agy CLI binary", () => {
+    const found = detectAgents(inputs(["/Users/me/.local/bin/agy"]));
+    expect(found.find((a) => a.id === "antigravity")).toEqual({ id: "antigravity", found: true, path: "/Users/me/.local/bin/agy" });
+  });
+
+  it("falls back to Aftermath's bundled Claude binary when PATH has no claude", () => {
+    const bundledClaude = "/Applications/Aftermath.app/Contents/Resources/app.asar.unpacked/claude";
+    const found = detectAgents({
+      ...inputs([bundledClaude]),
+      bundled: { claude: bundledClaude },
+    });
+    expect(found.find((a) => a.id === "claude")).toEqual({ id: "claude", found: true, path: bundledClaude });
+  });
 });

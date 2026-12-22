@@ -1,6 +1,6 @@
 import type { Machine, McpServersList } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentLogoMark } from "@/components/agent-logo";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -56,8 +56,8 @@ import {
 
 /** How often the counts without a live stream (terminals, MCP servers) are asked again. */
 const POLL_MS = 30_000;
-/** setTimeout's longest wait; a later reset is looked at again after it. */
-const MAX_TIMEOUT_MS = 2_147_483_647;
+/** Cap usage-reset timer so macOS sleep/App Nap cannot leave expired percentages frozen. */
+const RESET_WAKE_CAP_MS = 60_000;
 
 const FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
 /** Every item: 24 px high (the hit-target floor) in the 32 px bar, the design's 7 px sides. */
@@ -361,8 +361,15 @@ function UsageChip({ items, accounts, updatedAt, now }: {
   );
 }
 
-/** The plan windows and accounts the chip and its popover read, with a re-render at the next reset. */
-function useUsage(): { readonly accountId: string | undefined; readonly items: UsageChipItem[]; readonly accounts: UsageAccount[]; readonly updatedAt: string | null; readonly now: number } {
+/** The plan windows and accounts the chip and its popover read, with a re-render at the next reset or wake. */
+function useUsage(): {
+  readonly accountId: string | undefined;
+  readonly items: UsageChipItem[];
+  readonly accounts: UsageAccount[];
+  readonly updatedAt: string | null;
+  readonly stale: boolean;
+  readonly now: number;
+} {
   const limits = usePlanLimits();
   const accountList = useAccounts();
   const rateLimits = useMemo(() => limits?.rateLimits ?? [], [limits]);
@@ -370,13 +377,29 @@ function useUsage(): { readonly accountId: string | undefined; readonly items: U
   useEffect(() => setNow(Date.now()), [rateLimits]);
   const next = nextReset(rateLimits, now);
   useEffect(() => {
-    if (next === null) return;
-    const id = setTimeout(() => setNow(Date.now()), Math.min(MAX_TIMEOUT_MS, Math.max(0, next - Date.now()) + 1000));
-    return () => clearTimeout(id);
-  }, [next]);
+    const wake = (): void => setNow(Date.now());
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    // Cap timeout at RESET_WAKE_CAP_MS so macOS sleep/App Nap cannot leave expired percentages frozen on the chip.
+    const delay = next === null ? RESET_WAKE_CAP_MS : Math.min(RESET_WAKE_CAP_MS, Math.max(0, next - Date.now()) + 1000);
+    const id = setTimeout(wake, delay);
+    return () => {
+      clearTimeout(id);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("focus", wake);
+    };
+  }, [next, now]);
   const items = usageChipItems(accountList, rateLimits, now);
   const accounts = usageAccounts(accountList, rateLimits, now);
-  return { accountId: selectedClaudeAccount(accountList)?.id, items, accounts, updatedAt: usageUpdatedAt(rateLimits, accounts), now };
+  const selectedId = selectedClaudeAccount(accountList)?.id;
+  const selectedLimits = selectedId === undefined ? [] : rateLimits.filter((r) => r.accountId === selectedId);
+  const newestObserved = selectedLimits.reduce((max, r) => Math.max(max, Date.parse(r.observedAt) || 0), 0);
+  const anyExpired = selectedLimits.some((r) => r.resetsAt !== null && Date.parse(r.resetsAt) <= now);
+  const stale =
+    selectedId !== undefined &&
+    limits !== null &&
+    (selectedLimits.length === 0 || anyExpired || now - newestObserved > 5 * 60_000);
+  return { accountId: selectedId, items, accounts, updatedAt: usageUpdatedAt(rateLimits, accounts), stale, now };
 }
 
 export function StatusBar() {
@@ -389,18 +412,34 @@ export function StatusBar() {
   useEffect(() => onConnected(() => Effect.sync(() => setConnectedAt(Date.now()))), []);
   const [tick, setTick] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
+  const refreshSeq = useRef(0);
+  const autoCheckedRef = useRef<Map<string, number>>(new Map());
   const terminals = useTerminalCount(tick, connectedAt);
   const mcp = useMcpCount(tick, connectedAt);
   const machines = useMachines();
   const firstProjectId = useFirstProjectId();
 
+  // When switching to a Claude account whose plan data is missing, expired, or older than 5 min,
+  // automatically fetch its current usage (throttled per account to at most once every 2 minutes).
+  useEffect(() => {
+    if (accountId === undefined || !usage.stale) return;
+    const last = autoCheckedRef.current.get(accountId) ?? 0;
+    if (Date.now() - last < 2 * 60_000) return;
+    autoCheckedRef.current.set(accountId, Date.now());
+    void checkPlanUsage(accountId);
+  }, [accountId, usage.stale]);
+
   const refresh = useCallback((): void => {
     setTick((t) => t + 1);
+    if (!remote) void call((c) => c.CheckReleaseUpdate({}));
     if (accountId === undefined) return;
     // Usage's own "Check now": the plan watchers then carry the new share to the chip.
+    const seq = ++refreshSeq.current;
     setRefreshing(true);
-    void checkPlanUsage(accountId).finally(() => setRefreshing(false));
-  }, [accountId]);
+    void checkPlanUsage(accountId).finally(() => {
+      if (refreshSeq.current === seq) setRefreshing(false);
+    });
+  }, [accountId, remote]);
 
   const warnings = sandboxWarnings(settings?.sandboxPathIssues);
   const keepingAwake = settings?.keepingAwake;

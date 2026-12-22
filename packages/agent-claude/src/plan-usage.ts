@@ -21,8 +21,13 @@ const MINOR_PER_MAJOR = 100;
 const record = (v: unknown): Record<string, unknown> | null =>
   typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
-const iso = (v: unknown): string | null =>
-  typeof v === "string" && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null;
+const iso = (v: unknown): string | null => {
+  if (typeof v !== "string") return null;
+  const ms = Date.parse(v);
+  // Truncate sub-second milliseconds so `/api/oauth/usage` timestamps match turn `rate_limit_event`
+  // epoch-second timestamps (`.000Z`) consistently.
+  return Number.isNaN(ms) ? null : new Date(Math.floor(ms / 1000) * 1000).toISOString();
+};
 
 const windowOf = (name: string, v: unknown): PlanUsageWindow | null => {
   const w = record(v);
@@ -54,8 +59,9 @@ export const planUsageFromSdk = (answer: unknown): PlanUsageReport => {
     const w = windowOf(name, limits[name]);
     if (w !== null) windows.push(w);
   }
-  if (Array.isArray(limits.model_scoped)) {
-    for (const entry of limits.model_scoped) {
+  const modelScopedKnown = Array.isArray(limits.model_scoped);
+  if (modelScopedKnown) {
+    for (const entry of limits.model_scoped as unknown[]) {
       const e = record(entry);
       const label = typeof e?.display_name === "string" ? e.display_name.trim() : "";
       if (label === "") continue;
@@ -73,5 +79,10 @@ export const planUsageFromSdk = (answer: unknown): PlanUsageReport => {
           limit: toMajor(extra.monthly_limit),
           currency: typeof extra.currency === "string" && /^[A-Z]{3}$/.test(extra.currency) ? extra.currency : "USD",
         };
-  return { available: true, windows, extraUsage };
+  return {
+    available: true,
+    windows,
+    ...(windows.length > 0 && !modelScopedKnown ? { modelScopedKnown: false } : {}),
+    extraUsage,
+  };
 };

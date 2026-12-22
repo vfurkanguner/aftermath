@@ -273,7 +273,9 @@ export type DetectedAgent = typeof DetectedAgent.Type;
 export const AccountRpcs = RpcGroup.make(
   /** Which coding agents are installed on this Mac (a file check, nothing run). */
   Rpc.make("DetectAgents", {
-    payload: {},
+    payload: {
+      refresh: Schema.optionalKey(Schema.Boolean),
+    },
     success: Schema.Array(DetectedAgent),
     error: DbError,
   }),
