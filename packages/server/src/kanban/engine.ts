@@ -103,6 +103,7 @@ import {
 } from "@aftermath/contracts";
 import { readBoardAgents, reviewAgentFor } from "./board-agents.js";
 import {
+  columnEffort,
   columnTurnAppend,
   columnWaits,
   dispatchCapacity,
@@ -2443,6 +2444,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /** P7b: each board's stored columns (absent: the fixed columns), read at boot, written by `setBoardColumns`. */
     const columnsByProject = yield* readAllBoardColumns.pipe(withDb);
     const columnsOf = (projectId: string): ReadonlyArray<BoardColumnDef> => columnsByProject.get(projectId) ?? defaultBoardColumns();
+    /** AFT-642: the card's column effort, when the column's agent is the card's own (else none). */
+    const cardColumnEffort = (card: Pick<CardRow, "projectId" | "column" | "columnDefId" | "agent">) =>
+      columnEffort(columnOfCard(card), card.agent);
     /** P7b: the board column a card sits in. */
     const columnOfCard = (card: Pick<CardRow, "projectId" | "column" | "columnDefId">) =>
       resolveCardColumn(columnsOf(card.projectId), card.column, card.columnDefId ?? null);
@@ -5863,6 +5867,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               projectId: card.value.projectId,
               agent: reviewAgent,
               model: columnPick !== undefined ? columnPick.model : ownAgent ? card.value.model : DEFAULT_MODEL_ID,
+              // AFT-642: the column's effort, when it names one (its agent is the review's).
+              ...(columnPick === undefined ? {} : columnEffort(columnOfCard(card.value), reviewAgent)),
               permissionMode: card.value.permissionMode,
               title: `${REVIEW_THREAD_TITLE_PREFIX}${card.value.title}`.slice(0, TITLE_MAX),
               accountId: reviewAccountId,
@@ -5935,6 +5941,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               projectId: card.value.projectId,
               agent: card.value.agent,
               model: card.value.model,
+              // AFT-642: the column's effort, when its agent is the card's own.
+              ...cardColumnEffort(card.value),
               permissionMode: card.value.permissionMode,
               title: card.value.title,
               // The card's own account, never the default one.

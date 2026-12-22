@@ -2096,7 +2096,7 @@ export const BOARD_STAGE_ACTIONS: Readonly<Record<BoardColumn, BoardColumnAction
 };
 
 export const BOARD_COLUMN_EFFORTS = ["low", "medium", "high", "max"] as const;
-/** The agent a column's turns run with. `effort` is stored for the UI; agents take no effort today. */
+/** The agent a column's turns run with. `effort` (AFT-642): the effort a chat the column starts runs with. */
 export const BoardColumnAgent = Schema.Struct({
   provider: AgentId,
   model: Schema.String,

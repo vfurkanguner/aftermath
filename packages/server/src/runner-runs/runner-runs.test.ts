@@ -49,7 +49,8 @@ beforeAll(() => {
   writeFileSync(join(runner, ".git", "info", "exclude"), "/.aftermath/\n");
 });
 
-afterAll(() => rmSync(base, { recursive: true, force: true }));
+// A git child can still be writing in it as the suite ends (ENOTEMPTY): retry the removal.
+afterAll(() => rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
 const cardWorktree = (slug: string) => {
   git(mac, "worktree", "add", "-q", `.aftermath/worktrees/${slug}`, "-b", `aftermath/${slug}`, baseSha);

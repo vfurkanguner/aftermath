@@ -196,6 +196,9 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
           Effect.andThen(remote(chat.setPermissionMode(threadId, mode), threadLine((t) => RemoteActivity.modeLine(t.permissionMode)))),
           dbBoundary("SetPermissionMode"),
         ),
+      // AFT-642: the effort is a cost choice like the model: a remote non-owner may change it.
+      SetThreadEffort: ({ threadId, effort }) =>
+        ownerOnlyUnless(threadId, true).pipe(Effect.andThen(chat.setEffort(threadId, effort)), dbBoundary("SetThreadEffort")),
       SetThreadSandbox: ({ threadId, sandbox }) =>
         ownerOnlyUnless(threadId, sandbox !== "off").pipe(
           Effect.andThen(remote(chat.setSandbox(threadId, sandbox), threadLine((t) => RemoteActivity.sandboxLine(t.sandbox)))),

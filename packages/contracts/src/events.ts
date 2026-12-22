@@ -32,6 +32,8 @@ export const TurnStarted = Schema.Struct({
    * changed" line. Absent on turns written before it existed and on imported ones.
    */
   accountId: Schema.optionalKey(Schema.String),
+  /** AFT-642: the effort the turn ran with; absent: the model's default (and on older turns). */
+  effort: Schema.optionalKey(Schema.String),
 });
 export const SessionEvent = Schema.Struct({
   type: Schema.Literal("session"),

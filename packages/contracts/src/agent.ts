@@ -150,6 +150,8 @@ export interface TurnContext {
   readonly turnId: string;
   readonly cwd: string;
   readonly model: string; // "default" → omit the SDK option
+  /** AFT-642: the reasoning effort; absent: the model's own default. */
+  readonly effort?: string;
   /** The thread is in plan mode: the agent plans (no changes) until its plan is approved. */
   readonly planMode?: boolean;
   readonly resumeSessionId: string | null;

@@ -22,7 +22,7 @@ export type ThreadRow = Omit<Thread, "status" | "queue" | "queuePaused"> & {
 
 /** With the thread's usage totals (`thread_usage`, kept by migration 0005's triggers); NULL without usage. */
 const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.title AS title,
-  threads.agent AS agent, threads.model AS model, threads.permission_mode AS permissionMode,
+  threads.agent AS agent, threads.model AS model, threads.effort AS effort, threads.permission_mode AS permissionMode,
   threads.agent_session_id AS agentSessionId, threads.always_allowed_tools AS alwaysAllowedTools,
   threads.account_id AS accountId, threads.sandbox AS sandbox,
   threads.created_at AS createdAt, threads.updated_at AS updatedAt, threads.pinned_at AS pinnedAt,
@@ -61,6 +61,7 @@ const {
   move: _move,
   archivedAt: _archivedAt,
   pinnedFiles: _pinnedFiles,
+  effort: _effort,
   ...rowFields
 } = ThreadRow.fields;
 const UsageCount = Schema.NullOr(Schema.Number);
@@ -101,6 +102,8 @@ const StoredRow = Schema.Struct({
   archivedAt: Schema.NullOr(Schema.String),
   /** 0086: the pinned files as a JSON array of paths; NULL when none. */
   pinnedFiles: Schema.NullOr(Schema.String),
+  /** 0093 (AFT-642): the effort the next turn runs with; NULL: the model's default. */
+  effort: Schema.NullOr(Schema.String),
 });
 
 /** 0086: the stored pinned files, read leniently (anything but an array of strings reads as none). */
@@ -158,14 +161,16 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     lastTurnErrored,
     archivedAt,
     pinnedFiles,
+    effort,
     ...fields
   } = stored;
   const move = moveOf(moveState, movedTo);
   // An archived chat is out of the sidebar like a hidden one (every sidebar list reads `hidden`).
   const hidden = hiddenAt !== null || archivedAt !== null;
   const pins = pinnedFilesOf(pinnedFiles);
-  const base: typeof fields & Pick<ThreadRow, "archivedAt" | "pinnedFiles"> = {
+  const base: typeof fields & Pick<ThreadRow, "archivedAt" | "pinnedFiles" | "effort"> = {
     ...fields,
+    ...(effort === null || effort === "" ? {} : { effort }),
     ...(archivedAt === null ? {} : { archivedAt }),
     ...(pins.length === 0 ? {} : { pinnedFiles: pins }),
   };
@@ -253,6 +258,8 @@ export const insert = (t: {
   readonly title: string;
   readonly agent: AgentId;
   readonly model: string;
+  /** AFT-642: the effort its turns run with; absent: the model's default. */
+  readonly effort?: string | undefined;
   readonly permissionMode: PermissionMode;
   /** The thread's account, fixed for its life; the caller has resolved and checked it. */
   readonly accountId: string;
@@ -287,9 +294,9 @@ export const insert = (t: {
     const hiddenAt = t.hidden === true ? Date.now() : null;
     const sandbox: SandboxMode = t.sandbox ?? "on";
     const sched = t.scheduled;
-    const write = sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, account_id, created_at, updated_at,
+    const write = sql`INSERT INTO threads (id, project_id, title, agent, model, effort, permission_mode, account_id, created_at, updated_at,
         parent_thread_id, hidden_at, sandbox, scheduled_task_id, unattended, max_turns)
-      VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${t.accountId}, ${now}, ${now},
+      VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.effort ?? null}, ${t.permissionMode}, ${t.accountId}, ${now}, ${now},
         ${parent}, ${hiddenAt}, ${sandbox}, ${sched?.taskId ?? null}, ${sched === undefined && t.unattended !== true ? 0 : 1}, ${sched?.maxTurns ?? null})`;
     const worktreeId = t.bindWorktreeId;
     if (worktreeId === undefined) {
@@ -422,6 +429,10 @@ export const rename = (id: string, title: string) =>
 /** Does not bump `updated_at`: a settings change must not reorder the sidebar. */
 export const setPermissionMode = (id: string, mode: PermissionMode) =>
   update((sql) => sql`UPDATE threads SET permission_mode = ${mode} WHERE id = ${id}`);
+
+/** AFT-642: the next turn's effort (null: the model's default). Does not bump `updated_at`. Read at each turn. */
+export const setEffort = (id: string, effort: string | null) =>
+  update((sql) => sql`UPDATE threads SET effort = ${effort} WHERE id = ${id}`);
 
 /** Does not bump `updated_at`: a settings change must not reorder the sidebar. Read at each turn. */
 export const setSandbox = (id: string, mode: SandboxMode) =>

@@ -154,6 +154,8 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
     public let projectId: String
     public let title: String
     public let model: String?
+    /// AFT-642: the effort the thread's next turn runs with; nil: the model's default (or an older host).
+    public let effort: String?
     /// The agent the thread runs (`AgentId`: `claude`, `codex`); nil from a payload without it.
     public let agent: String?
     /// The thread's `PermissionMode` (`SetPermissionMode` changes it); nil from a payload without it.
@@ -174,7 +176,7 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
     public let subagents: [SubagentRun]
 
     enum CodingKeys: String, CodingKey {
-        case id, projectId, title, model, agent, permissionMode, status, createdAt, updatedAt, lastSeq, pinnedAt, parentThreadId, hidden, card, queue, queuePaused, subagents
+        case id, projectId, title, model, effort, agent, permissionMode, status, createdAt, updatedAt, lastSeq, pinnedAt, parentThreadId, hidden, card, queue, queuePaused, subagents
     }
 
     public init(from decoder: Decoder) throws {
@@ -183,6 +185,7 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
         projectId = try c.decode(String.self, forKey: .projectId)
         title = (try? c.decode(String.self, forKey: .title)) ?? ""
         model = try? c.decodeIfPresent(String.self, forKey: .model)
+        effort = try? c.decodeIfPresent(String.self, forKey: .effort)
         agent = try? c.decodeIfPresent(String.self, forKey: .agent)
         permissionMode = try? c.decodeIfPresent(ChatMode.self, forKey: .permissionMode)
         status = (try? c.decode(ThreadStatus.self, forKey: .status)) ?? .other
@@ -207,6 +210,7 @@ public struct ThreadSummary: Codable, Equatable, Sendable, Identifiable {
         self.projectId = projectId
         self.title = title
         model = nil
+        effort = nil
         agent = nil
         permissionMode = nil
         self.status = status

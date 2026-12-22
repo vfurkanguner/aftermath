@@ -15,7 +15,7 @@ import { McpAppRpcs } from "./mcp-apps.js";
 import { McpServerRpcs } from "./mcp-servers.js";
 import { SkillsRpcs } from "./skills.js";
 import { CommandsRpcs } from "./commands.js";
-import { AgentId, AgentInfo, PermissionMode, Project, QueuedMessage, SANDBOX_MODES, Thread, Workspace } from "./domain.js";
+import { AgentId, AgentInfo, EffortLevel, PermissionMode, Project, QueuedMessage, SANDBOX_MODES, Thread, Workspace } from "./domain.js";
 import { DeviceRpcs, SimulatorRpcs } from "./device.js";
 import { AuthRpcs } from "./auth.js";
 import { RemoteRpcs } from "./remote.js";
@@ -152,6 +152,8 @@ export const ChatRpcs = RpcGroup.make(
       projectId: Schema.optionalKey(Schema.NullOr(Schema.String)),
       agent: AgentId,
       model: Schema.String,
+      /** AFT-642: the effort its turns run with; absent: the model's default. */
+      effort: Schema.optionalKey(EffortLevel),
       permissionMode: PermissionMode,
       title: Schema.String,
       /**
@@ -254,6 +256,15 @@ export const ChatRpcs = RpcGroup.make(
    */
   Rpc.make("SetPermissionMode", {
     payload: { threadId: Schema.String, mode: PermissionMode },
+    success: Thread,
+    error: Schema.Union([NotFound, OwnerOnlySetting, ThreadBusy, DbError]),
+  }),
+  /**
+   * AFT-642: the effort the thread's next turn runs with (`null`: the model's default). Allowed
+   * while a turn runs: that turn keeps its own. Refused (`ThreadBusy`) while a thread move holds it.
+   */
+  Rpc.make("SetThreadEffort", {
+    payload: { threadId: Schema.String, effort: Schema.NullOr(EffortLevel) },
     success: Thread,
     error: Schema.Union([NotFound, OwnerOnlySetting, ThreadBusy, DbError]),
   }),

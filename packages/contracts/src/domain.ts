@@ -21,8 +21,46 @@ export const PermissionMode = Schema.Literals(["auto", "ask", "plan"]);
 export type PermissionMode = typeof PermissionMode.Type;
 export const DEFAULT_PERMISSION_MODE: PermissionMode = "auto";
 
-export const AgentModel = Schema.Struct({ id: Schema.String, label: Schema.String });
+/**
+ * AFT-642: a reasoning effort level. Claude takes `low`…`max`; Codex advertises its own per model
+ * (`minimal`, `xhigh`, …), so any short non-empty string is one.
+ */
+export const EffortLevel = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(32));
+export type EffortLevel = string;
+
+export const AgentModel = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  /** The efforts the model takes, lowest first; absent: it takes none (no effort control). */
+  efforts: Schema.optionalKey(Schema.Array(EffortLevel)),
+  /** The effort the agent uses when none is picked (one of `efforts`). */
+  defaultEffort: Schema.optionalKey(EffortLevel),
+});
 export type AgentModel = typeof AgentModel.Type;
+
+const EFFORT_LABELS: Record<string, string> = {
+  none: "None",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+  ultra: "Ultra",
+};
+/** An effort's label ("high" → "High"); an unknown one capitalised. */
+export const effortLabel = (effort: string): string =>
+  EFFORT_LABELS[effort] ?? `${effort.slice(0, 1).toUpperCase()}${effort.slice(1)}`;
+
+/**
+ * The effort a turn on `model` runs with: the chosen one when the model takes it, else none (the
+ * agent's own default). A model that takes no effort never gets one.
+ */
+export const effortFor = (model: AgentModel | undefined, chosen: string | null | undefined): string | undefined =>
+  chosen === null || chosen === undefined || model?.efforts === undefined || !model.efforts.includes(chosen) ? undefined : chosen;
+
+const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+const CLAUDE_EFFORTS_NO_XHIGH = ["low", "medium", "high", "max"] as const;
 
 export const AgentInfo = Schema.Struct({
   id: AgentId,
@@ -41,13 +79,13 @@ export const DEFAULT_MODEL_ID = "default";
  * aliases also keep every older thread's stored id (`opus`, `sonnet`, `haiku`) labelled.
  */
 export const CLAUDE_MODELS: ReadonlyArray<AgentModel> = [
-  { id: DEFAULT_MODEL_ID, label: "Default" },
-  { id: "claude-fable-5-2", label: "Fable 5.2" },
-  { id: "claude-opus-5-5", label: "Opus 5.5" },
-  { id: "claude-sonnet-5-5", label: "Sonnet 5.5" },
+  { id: DEFAULT_MODEL_ID, label: "Default", efforts: CLAUDE_EFFORTS_NO_XHIGH, defaultEffort: "high" },
+  { id: "claude-fable-5-2", label: "Fable 5.2", efforts: CLAUDE_EFFORTS, defaultEffort: "high" },
+  { id: "claude-opus-5-5", label: "Opus 5.5", efforts: CLAUDE_EFFORTS, defaultEffort: "high" },
+  { id: "claude-sonnet-5-5", label: "Sonnet 5.5", efforts: CLAUDE_EFFORTS_NO_XHIGH, defaultEffort: "high" },
   { id: "claude-haiku-5-5", label: "Haiku 5.5" },
-  { id: "opus", label: "Opus (latest)" },
-  { id: "sonnet", label: "Sonnet (latest)" },
+  { id: "opus", label: "Opus (latest)", efforts: CLAUDE_EFFORTS, defaultEffort: "high" },
+  { id: "sonnet", label: "Sonnet (latest)", efforts: CLAUDE_EFFORTS_NO_XHIGH, defaultEffort: "high" },
   { id: "haiku", label: "Haiku (latest)" },
 ];
 
@@ -221,6 +259,8 @@ export const Thread = Schema.Struct({
   title: Schema.String,
   agent: AgentId,
   model: Schema.String,
+  /** AFT-642: the effort the next turn runs with; absent: the model's default. */
+  effort: Schema.optionalKey(EffortLevel),
   permissionMode: PermissionMode,
   status: ThreadStatus,
   /** The account the thread runs on (phase 9); the owner may move a non-card chat to another. */

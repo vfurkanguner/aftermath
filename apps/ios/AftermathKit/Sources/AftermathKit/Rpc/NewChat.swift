@@ -60,10 +60,15 @@ public enum ChatMode: String, Codable, CaseIterable, Equatable, Sendable, Identi
 public struct ModelOption: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let label: String
+    /// AFT-642: the efforts the model takes (nil: none, or an older host) and the one it uses unasked.
+    public let efforts: [String]?
+    public let defaultEffort: String?
 
-    public init(id: String, label: String) {
+    public init(id: String, label: String, efforts: [String]? = nil, defaultEffort: String? = nil) {
         self.id = id
         self.label = label
+        self.efforts = efforts
+        self.defaultEffort = defaultEffort
     }
 }
 

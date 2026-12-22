@@ -14,6 +14,7 @@ import {
   type Note,
   type PermissionMode,
   type QueuedMessage,
+  effortFor,
 } from "@aftermath/contracts";
 import { CommandMenu, commandOptionId } from "./command-menu";
 import { useComposerCommands } from "@/data/composer-commands";
@@ -70,6 +71,9 @@ import {
   removeQueued,
   send,
   setMode,
+  setThreadEffort,
+  lastEffortFor,
+  rememberEffort,
   setThreadAccount,
   startThread,
   takeQueued,
@@ -105,10 +109,18 @@ import { Icon } from "@/components/ui/icon";
 export interface DraftValues {
   agent: AgentInfo["id"];
   model: string;
+  /** AFT-642: the picked effort; absent or null: the model's default. */
+  effort?: string | null;
   mode: PermissionMode;
   /** The chosen account; `null` follows the agent's default account (even if that changes). */
   accountId: string | null;
 }
+
+/** AFT-642: the draft's effort for `CreateThread`, when its model takes it. */
+const draftEffort = (agents: ReadonlyArray<AgentInfo>, draft: DraftValues): { effort?: string } => {
+  const effort = effortFor(agents.find((a) => a.id === draft.agent)?.models.find((m) => m.id === draft.model), draft.effort);
+  return effort === undefined ? {} : { effort };
+};
 
 /**
  * The account a draft would run on: the chosen one while it is still a live account of the
@@ -147,6 +159,8 @@ export type ComposerTarget =
       threadId: string;
       agent: AgentInfo["id"];
       model: string;
+      /** AFT-642: the thread's effort; absent: the model's default. */
+      effort?: string | undefined;
       mode: PermissionMode;
       running: boolean;
       /** The thread's account; absent until the workspace has the thread. */
@@ -581,6 +595,7 @@ const ComposerModeControls = memo(function ComposerModeControls({
   agents,
   agentId,
   model,
+  effort,
   mode,
   scripted,
   isDraft,
@@ -593,11 +608,13 @@ const ComposerModeControls = memo(function ComposerModeControls({
   movable,
   onToggleMode,
   onDraftModelChange,
+  onEffortChange,
   onDraftWorktreeToggle,
 }: {
   agents: AgentInfo[];
   agentId: AgentInfo["id"];
   model: string;
+  effort: string | null | undefined;
   mode: PermissionMode;
   scripted: boolean;
   isDraft: boolean;
@@ -610,22 +627,22 @@ const ComposerModeControls = memo(function ComposerModeControls({
   movable: boolean;
   onToggleMode: () => void;
   onDraftModelChange: (nextAgent: AgentInfo["id"], nextModel: string) => void;
+  onEffortChange: (effort: string) => void;
   onDraftWorktreeToggle: () => void;
 }) {
   return (
     <>
-      {/* The mode and the model read as one chip (ComposerSlack: "Ask · Opus 5.5"). */}
-      <span className="flex h-7 min-w-0 shrink items-center rounded-md bg-s3-fill">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid="permission-toggle"
-          data-mode={mode}
-          title={MODE_HINT[mode]}
-          className={cn(CHIP_CLASS, "shrink-0 rounded-r-none bg-transparent pr-1 dark:bg-transparent")}
-          onClick={onToggleMode}
-        >
+      {/* AFT-642: the mode is its own chip again, the model chip beside it. */}
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        data-testid="permission-toggle"
+        data-mode={mode}
+        title={MODE_HINT[mode]}
+        className={cn(CHIP_CLASS, CHIP_QUIET_CLASS, "shrink-0")}
+        onClick={onToggleMode}
+      >
           {/* Auto: tools are allowed (a shield with a check); Ask: Claude raises its hand first. */}
           {mode === "auto" ? (
             <Icon name="trusted" size="sm" className="@max-[440px]/panel:hidden" aria-hidden="true" />
@@ -635,14 +652,15 @@ const ComposerModeControls = memo(function ComposerModeControls({
             <Icon name="ask" size="sm" className="@max-[440px]/panel:hidden" aria-hidden="true" />
           )}
           {MODE_LABEL[mode]}
-        </Button>
-        <AgentModelPill
-          agents={agents}
-          agent={agentId}
-          model={model}
-          onChange={isDraft ? onDraftModelChange : undefined}
-        />
-      </span>
+      </Button>
+      <AgentModelPill
+        agents={agents}
+        agent={agentId}
+        model={model}
+        effort={effort}
+        onChange={isDraft ? onDraftModelChange : undefined}
+        onEffortChange={onEffortChange}
+      />
       {!isDraft && movable && threadId !== null ? (
         // Where the chat runs; picking another machine moves it there. A narrow panel keeps its
         // icon alone (the name stays in its label and title); the row wraps rather than clip it.
@@ -1194,6 +1212,8 @@ export function Composer({
         projectId: target.projectId,
         agent: target.draft.agent,
         model: target.draft.model,
+        // AFT-642: only an effort the model takes; else the model's default.
+        ...draftEffort(agents, target.draft),
         permissionMode: target.draft.mode,
         // Sent explicitly, resolved now: a default that changed or was removed since the draft opened.
         accountId: resolveDraftAccount(accounts, target.draft.agent, target.draft.accountId)?.id,
@@ -1350,9 +1370,22 @@ export function Composer({
       ...cur.draft,
       agent: nextAgent,
       model: nextModel,
+      // AFT-642: the effort picked last on that model; else its default.
+      effort: lastEffortFor(nextAgent, nextModel),
       // Another agent's accounts are of another kind: its default follows.
       accountId: nextAgent === cur.draft.agent ? cur.draft.accountId : null,
     });
+  }, []);
+  /** AFT-642: a draft keeps the effort (and remembers it for the model); a thread's next turn takes it. */
+  const onEffortChange = useCallback((effort: string) => {
+    const cur = targetRef.current;
+    if (cur.kind === "draft") {
+      cur.onDraft({ ...cur.draft, effort });
+      rememberEffort(cur.draft.agent, cur.draft.model, effort);
+    } else {
+      void setThreadEffort(cur.threadId, effort);
+      rememberEffort(cur.agent, cur.model, effort);
+    }
   }, []);
   const onDraftWorktreeToggle = useCallback(() => {
     const cur = targetRef.current;
@@ -1682,6 +1715,7 @@ export function Composer({
                 agents={agents}
                 agentId={values.agent}
                 model={values.model}
+                effort={values.effort}
                 mode={values.mode}
                 scripted={agent?.scripted === true}
                 isDraft={target.kind === "draft"}
@@ -1694,6 +1728,7 @@ export function Composer({
                 movable={target.kind === "thread" && target.movable === true}
                 onToggleMode={toggleMode}
                 onDraftModelChange={onDraftModelChange}
+                onEffortChange={onEffortChange}
                 onDraftWorktreeToggle={onDraftWorktreeToggle}
               />
             </div>

@@ -180,6 +180,15 @@ describe("Codex adapter against a fake app-server", () => {
     expect(server.requests("turn/start").at(-1)?.params).toMatchObject({ model: "gpt-5.5" });
   });
 
+  test("AFT-642: turn/start carries the turn's effort; none without one", async () => {
+    const server = happyTurn(new FakeAppServer());
+    const adapter = makeCodexAdapter({ spawnServer: server.spawn, baseEnv: {} });
+    await collect(adapter.startTurn(ctxOf({ effort: "high" })));
+    expect(server.requests("turn/start")[0]?.params).toMatchObject({ effort: "high" });
+    await collect(adapter.startTurn(ctxOf({ turnId: "turn-b" })));
+    expect(server.requests("turn/start")[1]?.params).not.toHaveProperty("effort");
+  });
+
   test("approvals go through the gate: allow accepts, deny declines", async () => {
     for (const [answer, decision] of [
       ["allow", "accept"],

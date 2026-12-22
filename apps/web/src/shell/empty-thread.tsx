@@ -2,7 +2,7 @@ import { useState } from "react";
 import { DEFAULT_MODEL_ID, isGeneralProject, newChatMode } from "@aftermath/contracts";
 import type { DraftValues } from "@/chat/composer";
 import { useAppSettings } from "@/data/accounts";
-import { useAgents, useWorkspace } from "@/data/store";
+import { lastEffortFor, useAgents, useWorkspace } from "@/data/store";
 import { activeProjectId, openThread } from "@/dock/dock-store";
 import { HomeScreen } from "./home-screen";
 
@@ -24,6 +24,8 @@ export function EmptyThread() {
   const draft: DraftValues = chosenDraft ?? {
     agent: firstAgent?.id ?? "claude",
     model: firstAgent?.models[0]?.id ?? DEFAULT_MODEL_ID,
+    // AFT-642: the effort picked last on that model.
+    effort: lastEffortFor(firstAgent?.id ?? "claude", firstAgent?.models[0]?.id ?? DEFAULT_MODEL_ID),
     mode: startMode,
     accountId: null,
   };

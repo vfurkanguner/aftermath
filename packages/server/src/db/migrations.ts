@@ -1650,6 +1650,13 @@ const perfIndexesAndThreadStateMigration = Effect.gen(function* () {
   yield* sql`CREATE INDEX usage_models_account_at ON usage_models(account_id, at_ms, agent, model, turn_id, input_tokens, output_tokens, cache_read_tokens, cost_usd)`;
 });
 
+/** 0093 (AFT-642): `threads.effort`, the effort the next turn runs with (NULL: the model's default). */
+const threadEffortMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const cols = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('threads')`;
+  if (!cols.some((c) => c.name === "effort")) yield* sql`ALTER TABLE threads ADD COLUMN effort TEXT`;
+});
+
 /**
  * 0092 (project-free daily chats): adds `projects.kind` (`'project' | 'general'`) and a partial
  * unique index guaranteeing at most one built-in `'general'` workspace row. Idempotent.
@@ -1756,4 +1763,5 @@ export const migrations = {
   "0090_loops": loopsMigration,
   "0091_perf_indexes_and_thread_state": perfIndexesAndThreadStateMigration,
   "0092_general_project": generalProjectMigration,
+  "0093_thread_effort": threadEffortMigration,
 };

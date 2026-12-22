@@ -25,6 +25,7 @@ import {
   type AgentBackgroundListener,
   type AgentEvent,
   type AgentInfo,
+  type AgentModel,
   DEFAULT_MODEL_ID,
   type ApproveOutcome,
   isAccountStrippedEnvKey,
@@ -54,6 +55,7 @@ import {
   type CommandApprovalParams,
   FILE_CHANGE_APPROVAL,
   type FileChangeApprovalParams,
+  type ModelInfo,
   type ModelListResult,
   type RateLimitSnapshot,
   type ThreadStartParams,
@@ -483,7 +485,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
   /** Each connection's Codex version, from `initialize` (null: not reported or not parsable). */
   const versions = new WeakMap<RpcClient, ReadonlyArray<number> | null>();
   /** `model/list`'s catalog once read; null before (or after a failed read), so the next connection asks. */
-  let models: ReadonlyArray<{ id: string; label: string }> | "loading" | null = null;
+  let models: ReadonlyArray<AgentModel> | "loading" | null = null;
   /** "Default" (Codex's own choice) first, then the account's catalog. */
   const info = (): AgentInfo => ({
     ...CODEX_INFO,
@@ -822,6 +824,7 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
         approvalPolicy: codexPolicy(ctx).approvalPolicy,
         ...(codexPolicy(ctx).legacy === undefined ? {} : { sandboxPolicy: codexPolicy(ctx).legacy!.sandboxPolicy }),
         ...(ctx.model === "default" ? {} : { model: ctx.model }),
+        ...(ctx.effort === undefined ? {} : { effort: ctx.effort }),
       };
       // AFT-587: Codex's own built-ins run as the app-server's requests for them, never as text.
       const builtin = codexBuiltinRequest(ctx.input.text, codexThreadId, ctx.input.attachments.length);
@@ -959,16 +962,29 @@ export const makeCodexAdapter = (opts: CodexAdapterOptions = {}): AgentAdapter =
   };
 };
 
+/**
+ * AFT-642: a catalog model's efforts (`supportedReasoningEfforts`) and its default; none when it
+ * lists none (the picker then shows no effort control).
+ */
+const codexEfforts = (model: ModelInfo): Pick<AgentModel, "efforts" | "defaultEffort"> => {
+  const efforts = (model.supportedReasoningEfforts ?? [])
+    .map((e) => e.reasoningEffort)
+    .filter((e): e is string => typeof e === "string" && e !== "");
+  if (efforts.length === 0) return {};
+  const def = model.defaultReasoningEffort;
+  return { efforts, ...(typeof def === "string" && efforts.includes(def) ? { defaultEffort: def } : {}) };
+};
+
 /** The account's model catalog (`model/list`), for the composer's picker. */
-export const listCodexModels = async (client: RpcClient): Promise<ReadonlyArray<{ id: string; label: string }>> => {
-  const models: Array<{ id: string; label: string }> = [];
+export const listCodexModels = async (client: RpcClient): Promise<ReadonlyArray<AgentModel>> => {
+  const models: Array<AgentModel> = [];
   let cursor: string | null | undefined;
   for (let page = 0; page < 10; page++) {
     const result = await client.request<ModelListResult>("model/list", cursor === undefined || cursor === null ? {} : { cursor });
     for (const model of result?.data ?? []) {
       if (model.hidden === true) continue;
       const id = model.model ?? model.id;
-      models.push({ id, label: model.displayName ?? id });
+      models.push({ id, label: model.displayName ?? id, ...codexEfforts(model) });
     }
     cursor = result?.nextCursor;
     if (cursor === undefined || cursor === null) break;

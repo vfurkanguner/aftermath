@@ -63,6 +63,8 @@ export const MoveThreadEntry = Schema.Struct({
   title: Schema.String,
   agent: AgentId,
   model: Schema.String,
+  /** AFT-642: the thread's picked effort; absent: the model's default (and from an older source). */
+  effort: Schema.optionalKey(Schema.String),
   permissionMode: PermissionMode,
   sandbox: Schema.Literals(SANDBOX_MODES),
   alwaysAllowedTools: Schema.Array(Schema.String),

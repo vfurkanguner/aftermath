@@ -1,4 +1,5 @@
 import {
+  type AgentId,
   BOARD_COLUMNS,
   BOARD_COLUMNS_KEY_PREFIX,
   type BoardColumn,
@@ -205,4 +206,17 @@ export const inStageNext = (
   if (to === undefined || to.countsAs !== stage) return null;
   if (verdict === "approve" && columns.indexOf(to) < columns.indexOf(from)) return null;
   return to;
+};
+
+/**
+ * AFT-642: the effort a chat a column starts runs with: the column's, when the column's agent is
+ * the chat's own (else none). Stored as picked; the turn hands the agent only what its model
+ * offers (`turnEffort`, chat-service).
+ */
+export const columnEffort = (
+  def: Pick<BoardColumnDef, "agent"> | undefined,
+  agent: AgentId,
+): { readonly effort?: string } => {
+  const pick = def?.agent;
+  return pick?.effort === undefined || pick.provider !== agent ? {} : { effort: pick.effort };
 };

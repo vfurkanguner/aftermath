@@ -20,6 +20,8 @@ export interface EchoOptionsView {
   readonly systemPromptAppend: string | null;
   /** Kanban agent pipeline: the `disallowedTools` option; null without one. */
   readonly disallowedTools: ReadonlyArray<string> | null;
+  /** AFT-642: the `effort` option; null without one. */
+  readonly effort: string | null;
 }
 
 /** The prefix of an echo turn's one reply. */
@@ -182,6 +184,7 @@ export const echoOptionsText = (options: EchoOptionsView): string => {
     // the turn's disallowed tools.
     systemAppend: options.systemPromptAppend,
     disallowedTools: options.disallowedTools,
+    effort: options.effort,
   })}`;
 };
 
