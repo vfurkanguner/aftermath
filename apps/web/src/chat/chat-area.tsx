@@ -9,7 +9,7 @@ import {
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { useAppSettings } from "@/data/accounts";
-import { useAgents, useProject, useThreadMeta } from "@/data/store";
+import { lastEffortFor, useAgents, useProject, useThreadMeta } from "@/data/store";
 import { useThreadSelector } from "@/data/use-thread";
 import { composerSuggestion } from "./suggestion";
 import { lazyComponent } from "@/lib/lazy-component";
@@ -66,6 +66,8 @@ export function ChatArea({
       : {
           agent: firstAgent.id,
           model: firstAgent.models[0]?.id ?? "default",
+          // AFT-642: the effort picked last on that model.
+          effort: lastEffortFor(firstAgent.id, firstAgent.models[0]?.id ?? "default"),
           mode: startMode,
           accountId: null,
         });
@@ -145,6 +147,7 @@ export function ChatArea({
                 threadId,
                 agent: thread?.agent ?? fallbackDraft.agent,
                 model: modelId,
+                effort: thread?.effort,
                 mode,
                 running,
                 accountId: thread?.accountId,

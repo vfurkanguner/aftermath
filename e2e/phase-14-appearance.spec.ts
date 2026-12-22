@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectCssInEveryTheme } from "./helpers/design-system";
 import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
-import { closeSettings, createAccount, openSettings } from "./helpers/phase9";
+import { closeSettings, createAccount, openSettings, storedEvents } from "./helpers/phase9";
 import { p14 } from "./helpers/phase14";
 import { addProject, FIXTURES_DIR, makeGitRepo, send } from "./helpers/project";
 
@@ -507,8 +507,15 @@ test("composer-effort-picked-reaches-the-agent", async () => {
   await pickEffort(page, "low");
   await expect(draft.getByTestId("effort-label")).toHaveText("Low");
   await send(page, "echo-options");
-  await expect(page.getByTestId("message-assistant").first()).toContainText('"effort":"low"', { timeout: TURN_MS });
+  await expect(page.getByTestId("message-assistant").first()).toContainText("OPTIONS", { timeout: TURN_MS });
   expect(dbAll<{ effort: string | null }>(launched.dataDir, "SELECT effort FROM threads")).toEqual([{ effort: "low" }]);
+  // The options the Claude adapter handed the SDK's query() carry the effort.
+  const [{ id }] = dbAll<{ id: string }>(launched.dataDir, "SELECT id FROM threads");
+  const echoed = storedEvents(launched.dataDir, id!)
+    .filter((ev) => ev.type === "text-delta")
+    .map((ev) => String(ev.body.text ?? ""))
+    .join("");
+  expect(JSON.parse(echoed.slice(echoed.indexOf("OPTIONS ") + "OPTIONS ".length)).effort).toBe("low");
   await screenshot(page, t, "sent");
   evidence(t, { effort: "low" });
 });

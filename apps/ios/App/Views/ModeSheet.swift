@@ -6,13 +6,13 @@ import SwiftUI
 /// reports: the agent (`Thread.agent`, its label from `GetNewChatOptions`), the model's label, and
 /// the mode (`Thread.permissionMode`).
 ///
-/// Only the mode can change mid-thread (`SetPermissionMode`). The contract has no call to change a
-/// thread's model or effort for its next turn, so the sheet has no Model or effort section (spec
-/// 4b: with nothing to choose a section hides).
-/// TODO(contract): Model chips and the Thinking / Reasoning segment once the host can change them.
+/// Only the mode can change here (`SetPermissionMode`). AFT-642: the effort shows read-only after
+/// the model (the host's `SetThreadEffort` exists; picking it on the phone is a follow-up).
 struct ThreadAgent: Equatable {
     let name: String
     let model: String?
+    /// AFT-642: the effort's label (the thread's, else its model's default); nil when the model takes none.
+    let effort: String?
     /// nil: a host that doesn't send the thread's mode (the chip shows the model only, no sheet).
     let mode: ChatMode?
     /// The modes this phone may pick: all for the host's owner; Ask only for a paired account that
@@ -23,9 +23,25 @@ struct ThreadAgent: Equatable {
         let agent = summary?.agent.flatMap { options?.agent($0) }
         name = agent?.label ?? AgentName.from(model: summary?.model)
         let id = summary?.model
-        model = id.map { m in agent?.models.first { $0.id == m }?.label ?? options?.agents.lazy.flatMap(\.models).first { $0.id == m }?.label ?? m }
+        let option = id.flatMap { m in agent?.models.first { $0.id == m } ?? options?.agents.lazy.flatMap(\.models).first { $0.id == m } }
+        model = id.map { m in option?.label ?? m }
+        effort = Self.effortShown(option: option, chosen: summary?.effort).map(Self.effortLabel)
         self.mode = mode
         offered = owner ? Self.modes : [.ask]
+    }
+
+    /// The effort a thread shows: its own when its model takes it, else the model's default; none
+    /// when the model lists no efforts.
+    static func effortShown(option: ModelOption?, chosen: String?) -> String? {
+        guard let efforts = option?.efforts, !efforts.isEmpty else { return nil }
+        if let chosen, efforts.contains(chosen) { return chosen }
+        return option?.defaultEffort
+    }
+
+    /// The web's labels (`effortLabel` in the contracts).
+    static func effortLabel(_ effort: String) -> String {
+        let labels = ["none": "None", "minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Max", "ultra": "Ultra"]
+        return labels[effort] ?? (effort.prefix(1).uppercased() + effort.dropFirst())
     }
 
     /// The modes of the contract's `PermissionMode`, in the design's order.
@@ -71,6 +87,10 @@ struct ModeChip: View {
             if let model = agent.model {
                 Text(model).foregroundStyle(Theme.textSecondary).truncationMode(.tail)
             }
+            if agent.model != nil, let effort = agent.effort {
+                Text("·").foregroundStyle(Theme.textTertiary)
+                Text(effort).foregroundStyle(Theme.textSecondary).accessibilityIdentifier("composer-effort")
+            }
             if agent.canChange {
                 Icon(.chevronDown, size: .sm).foregroundStyle(Theme.textTertiary)
             }
@@ -85,7 +105,7 @@ struct ModeChip: View {
     }
 
     private var accessibilityText: String {
-        [agent.mode.map { "\($0.label) mode" }, agent.model].compactMap { $0 }.joined(separator: ", ")
+        [agent.mode.map { "\($0.label) mode" }, agent.model, agent.effort.map { "effort \($0)" }].compactMap { $0 }.joined(separator: ", ")
     }
 }
 

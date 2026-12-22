@@ -321,6 +321,8 @@ export interface StartThreadInput {
   projectId: string | null;
   agent: AgentInfo["id"];
   model: string;
+  /** AFT-642: the draft's effort; absent: the model's default. */
+  effort?: string;
   permissionMode?: PermissionMode;
   /** The draft's chosen account (fixed for the thread's life); absent: the server's default. */
   accountId?: string;
@@ -433,6 +435,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
       projectId: input.projectId,
       agent: input.agent,
       model: input.model,
+      ...(input.effort === undefined ? {} : { effort: input.effort }),
       permissionMode: input.permissionMode ?? DEFAULT_PERMISSION_MODE,
       title: titleFromPrompt(input.text),
       ...(input.accountId === undefined ? {} : { accountId: input.accountId }),
@@ -675,6 +678,34 @@ export const setThreadSandbox = async (threadId: string, sandbox: "on" | "off"):
   const r = await call((c) => c.SetThreadSandbox({ threadId, sandbox }));
   if (!r.ok) fail("Could not change the sandbox", r.error);
   return r.ok;
+};
+
+/** AFT-642: the thread's effort from its next turn (null: the model's default). */
+export const setThreadEffort = async (threadId: string, effort: string | null): Promise<void> => {
+  const r = await call((c) => c.SetThreadEffort({ threadId, effort }));
+  if (!r.ok) fail("Could not change effort", r.error);
+};
+
+const LAST_EFFORT_KEY = "aftermath.lastEffort";
+/** AFT-642: the effort picked last for `agent`'s `model`, for a new draft on it; null: none kept. */
+export const lastEffortFor = (agent: string, model: string): string | null => {
+  try {
+    const all: unknown = JSON.parse(localStorage.getItem(LAST_EFFORT_KEY) ?? "{}");
+    const v = typeof all === "object" && all !== null ? (all as Record<string, unknown>)[`${agent}/${model}`] : undefined;
+    return typeof v === "string" ? v : null;
+  } catch {
+    return null;
+  }
+};
+/** AFT-642: remembers the effort picked for `agent`'s `model`. */
+export const rememberEffort = (agent: string, model: string, effort: string): void => {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(LAST_EFFORT_KEY) ?? "{}");
+    const all = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+    localStorage.setItem(LAST_EFFORT_KEY, JSON.stringify({ ...all, [`${agent}/${model}`]: effort }));
+  } catch {
+    // Storage off: the effort is not remembered.
+  }
 };
 
 export const setMode = async (threadId: string, mode: PermissionMode): Promise<void> => {
