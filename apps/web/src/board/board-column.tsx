@@ -31,6 +31,7 @@ import { BoardCard } from "./board-card";
 import { columnCountText, requestNewCard, shownCount, useBoardFilter, useCardFacets, useGoalFilter } from "./board-ui-store";
 import { NewCard } from "./new-card";
 import { openBoardSetupSheet } from "./board-sheets";
+import { ColumnMachinePicker } from "./column-machine-picker";
 
 /** P7b: a custom column's droppable id (a built-in column's is its stage, as before). */
 export const LANE_DROP_PREFIX = "lane:";
@@ -266,7 +267,7 @@ export const BoardColumn = memo(function BoardColumn({
       data-column-id={lane?.id}
       data-drop-target={indicator !== null ? "true" : undefined}
       aria-labelledby={headingId}
-      className="board-column flex max-h-full min-h-0 flex-1 basis-0 flex-col gap-2"
+      className="board-column group/col flex max-h-full min-h-0 flex-1 basis-0 flex-col gap-2"
     >
       {/* UI v3 (`.s3-colh`): the stage's icon, the name and count, `+` at the end. 30 px; an open
           new-card form wraps onto its own line below it, in flow, so it pushes the cards down
@@ -287,6 +288,7 @@ export const BoardColumn = memo(function BoardColumn({
           </span>
         </span>
         {column === "test" && firstOfStage ? <FlakyBadge projectId={projectId} /> : null}
+        <ColumnMachinePicker projectId={projectId} stage={column} columnId={lane?.id ?? column} variant="header" />
         {(column === "backlog" || column === "todo") && firstOfStage ? (
           <NewCard projectId={projectId} column={column} label={label} />
         ) : null}

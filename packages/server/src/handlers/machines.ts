@@ -35,6 +35,7 @@ export const machineHandlersLayer = (dataDir: string, agentAuth: (() => Promise<
         RefreshMachineCapabilities: ({ machineId }) => machines.refreshCapabilities(machineId).pipe(dbBoundary("RefreshMachineCapabilities")),
         GetProjectPlacement: ({ projectId }) => machines.placement(projectId).pipe(dbBoundary("GetProjectPlacement")),
         SetProjectPlacement: ({ projectId, column, placement }) => machines.setPlacement(projectId, column, placement).pipe(dbBoundary("SetProjectPlacement")),
+        SetColumnPlacement: ({ projectId, columnId, placement }) => machines.setColumnPlacement(projectId, columnId, placement).pipe(dbBoundary("SetColumnPlacement")),
         // AFT-629: one merge check placed on its own; and this machine running another Mac's check
         // (the asking Mac going away stops it).
         SetMergeCheckPlacement: ({ projectId, check, placement }) =>

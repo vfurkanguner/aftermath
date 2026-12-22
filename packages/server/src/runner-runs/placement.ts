@@ -1,6 +1,7 @@
 import {
   BRANCH_PREFIX,
   type CardRunKind,
+  columnPlacementOf,
   type Machine,
   PLACEMENT_COPY,
   type PlacementCandidate,
@@ -51,7 +52,7 @@ export const makeRunPlacement = (deps: {
   readonly router: RunnerRouter;
   readonly context: (p: { readonly projectId: string; readonly cardId: string }) => Effect.Effect<Option.Option<RunContext>>;
 }) =>
-  (p: { readonly projectId: string; readonly cardId: string; readonly kind: CardRunKind; readonly threadId: string }): Effect.Effect<RunPlacementAnswer> =>
+  (p: { readonly projectId: string; readonly cardId: string; readonly kind: CardRunKind; readonly threadId: string; readonly columnDefId?: string | null }): Effect.Effect<RunPlacementAnswer> =>
     Effect.gen(function* () {
       // A runner that holds this card's work from a lost run gives it back before any run starts
       // here or there (else this run would start from a branch missing that work). Only read here
@@ -66,7 +67,7 @@ export const makeRunPlacement = (deps: {
       if (column === null || column === "test" || column === "merge") return { where: "local" } as const;
       const placement = yield* deps.placement(p.projectId).pipe(Effect.option);
       if (Option.isNone(placement)) return { where: "local" } as const;
-      const col = placement.value[column];
+      const col = columnPlacementOf(placement.value, column, p.columnDefId);
       if (col.scope === "this-mac") return { where: "local" } as const;
       const machines = (yield* deps.machines).filter((m) => m.connected);
       const place = pickRunPlace(col, machines.map(candidateOf), deps.router.busy());

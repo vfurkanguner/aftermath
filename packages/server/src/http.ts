@@ -51,7 +51,7 @@ import { makeRunPlacement } from "./runner-runs/placement.js";
 import { runnerRoutes } from "./runner/routes.js";
 import type { RunnerDeps } from "./runner/suite-host.js";
 import { runSuite as runRunnerSuite } from "./kanban/test-run.js";
-import { DEFAULT_COLUMN_PLACEMENT, RUNNER_SLOT_WAIT_MS } from "@aftermath/contracts";
+import { columnPlacementOf, DEFAULT_COLUMN_PLACEMENT, RUNNER_SLOT_WAIT_MS } from "@aftermath/contracts";
 import { makeTestRunnerRouter, STAND_IN_RUNNER_ID, standInRunnerLink, standInRunnerMachine } from "./runner/test-router.js";
 import { type MoveRoutes, ThreadMoveService, threadMoveLayer } from "./thread-move/service.js";
 import { threadMoveHandlersLayer } from "./handlers/thread-move.js";
@@ -1297,9 +1297,9 @@ export const startServer = (
       const linkManager = Context.get(links, LinkManager);
       board.setTestRunner(
         makeTestRunnerRouter({
-          placement: (projectId) =>
+          placement: (projectId, columnDefId) =>
             machines.placement(projectId).pipe(
-              Effect.map((p) => p.test),
+              Effect.map((p) => columnPlacementOf(p, "test", columnDefId)),
               Effect.orElseSucceed(() => DEFAULT_COLUMN_PLACEMENT),
             ),
           machines:

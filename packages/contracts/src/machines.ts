@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AgentAuthSummary } from "./agent-credentials.js";
 import { DbError, NotFound } from "./errors.js";
-import { ColumnPlacement, MachineCapabilities, MERGE_CHECK_KEY_MAX, PlacementColumn, ProjectPlacement, RunnerCheckResult } from "./runner-machines.js";
+import { COLUMN_PLACEMENT_ID_MAX, ColumnPlacement, MachineCapabilities, MERGE_CHECK_KEY_MAX, PlacementColumn, ProjectPlacement, RunnerCheckResult } from "./runner-machines.js";
 
 /*
  * Machines (Cloud 2, spec 2026-12-11 "UX decisions" 1 and 3): one list of every machine Aftermath can
@@ -452,6 +452,16 @@ export const MachineRpcs = RpcGroup.make(
   /** AFT-627: sets one column's placement; answers the project's placement. */
   Rpc.make("SetProjectPlacement", {
     payload: { projectId: Schema.String, column: PlacementColumn, placement: ColumnPlacement },
+    success: ProjectPlacement,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /** Sets one board column's placement by column id (built-in stage or custom column id; null clears a custom override). */
+  Rpc.make("SetColumnPlacement", {
+    payload: {
+      projectId: Schema.String,
+      columnId: Schema.String.check(Schema.isMaxLength(COLUMN_PLACEMENT_ID_MAX)),
+      placement: Schema.NullOr(ColumnPlacement),
+    },
     success: ProjectPlacement,
     error: Schema.Union([NotFound, DbError]),
   }),

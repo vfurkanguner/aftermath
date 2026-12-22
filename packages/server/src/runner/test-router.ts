@@ -54,7 +54,7 @@ export interface SuiteChange {
 }
 
 export interface TestRunnerRouter {
-  readonly route: (projectId: string, projectRoot: string, change?: SuiteChange) => Effect.Effect<TestRoute>;
+  readonly route: (projectId: string, projectRoot: string, change?: SuiteChange, columnDefId?: string | null) => Effect.Effect<TestRoute>;
 }
 
 /** How long the project's `osFor` command may take before its fixed `os` stands. */
@@ -118,16 +118,16 @@ export const runnerCandidateOf = (m: Machine): RunnerCandidate => ({
 });
 
 export const makeTestRunnerRouter = (deps: {
-  readonly placement: (projectId: string) => Effect.Effect<ColumnPlacement>;
+  readonly placement: (projectId: string, columnDefId?: string | null) => Effect.Effect<ColumnPlacement>;
   readonly machines: Effect.Effect<ReadonlyArray<Machine>>;
   /** The machine's link (a `HostLink`): held for the job's length, online first. */
   readonly link: (machineId: string) => Effect.Effect<HeldLink | undefined>;
   /** The OSes the suite needs (default `requiredRunnerOs`; tests give their own). */
   readonly requiredOs?: (projectRoot: string, change?: SuiteChange) => Promise<ReadonlyArray<string>>;
 }): TestRunnerRouter => ({
-  route: (projectId, projectRoot, change) =>
+  route: (projectId, projectRoot, change, columnDefId) =>
     Effect.gen(function* () {
-      const placement = yield* deps.placement(projectId);
+      const placement = yield* deps.placement(projectId, columnDefId);
       if (placement.scope === "this-mac") return { kind: "this-mac" } as const;
       const required = yield* Effect.promise(() => (deps.requiredOs ?? requiredRunnerOs)(projectRoot, change));
       const machines = (yield* deps.machines).filter((m) => m.connected);

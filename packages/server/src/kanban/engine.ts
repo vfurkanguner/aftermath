@@ -1754,7 +1754,7 @@ export interface KanbanEngineShape {
    * `text`). Set once at boot; until then every turn runs here.
    */
   readonly setRunPlacement: (
-    hook: (p: { readonly projectId: string; readonly cardId: string; readonly kind: CardRunKind; readonly threadId: string }) => Effect.Effect<RunPlacementAnswer>,
+    hook: (p: { readonly projectId: string; readonly cardId: string; readonly kind: CardRunKind; readonly threadId: string; readonly columnDefId?: string | null }) => Effect.Effect<RunPlacementAnswer>,
   ) => void;
   /**
    * AFT-610: the project environment's vars and secrets (`EnvironmentsService.runEnv`) the
@@ -3784,7 +3784,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             return "gone" as const;
           }
           // AFT-630: its column may run on a runner machine (the chat then routes this turn there).
-          const placed = yield* runPlacement({ projectId: run.projectId, cardId: run.cardId, kind: run.kind, threadId }).pipe(
+          const placed = yield* runPlacement({
+            projectId: run.projectId,
+            cardId: run.cardId,
+            kind: run.kind,
+            threadId,
+            columnDefId: card.value.columnDefId ?? null,
+          }).pipe(
             Effect.catchCause(() => Effect.succeed<RunPlacementAnswer>({ where: "local" })),
           );
           if (placed.where === "wait") return yield* Effect.fail(placed.text);
@@ -6213,8 +6219,21 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (router === null) return null;
         const project = yield* Projects.get(p.projectId).pipe(withDb, Effect.option, Effect.map(Option.flatten));
         if (Option.isNone(project)) return null;
+        const cardColumnDefId =
+          p.cardId === null
+            ? null
+            : yield* Cards.get(p.cardId).pipe(
+                withDb,
+                Effect.map((c) => (Option.isSome(c) ? (c.value.columnDefId ?? null) : null)),
+                Effect.orElseSucceed(() => null),
+              );
         // AFT-631: what this change's run needs (its selected specs and checks), not only the project's fixed OS.
-        const route = yield* router.route(p.projectId, project.value.path, p.byChange === true ? { tree: p.root, baseSha: p.baseSha } : undefined);
+        const route = yield* router.route(
+          p.projectId,
+          project.value.path,
+          p.byChange === true ? { tree: p.root, baseSha: p.baseSha } : undefined,
+          cardColumnDefId,
+        );
         if (route.kind === "this-mac") return null;
         const note = (line: string) =>
           p.cardId === null

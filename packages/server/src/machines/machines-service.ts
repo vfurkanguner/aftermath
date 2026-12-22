@@ -10,12 +10,14 @@ import {
   type LocalNetworkState,
   BOARD_PLACEMENT_KEY_PREFIX,
   type ColumnPlacement,
+  DEFAULT_COLUMN_PLACEMENT,
   type MachineCapabilities,
   parseProjectPlacement,
   chooseRunner,
   mergeCheckPlacement,
   type PlacementCandidate,
   type PlacementColumn,
+  placementStageFor,
   type MergeRunnerChoice,
   type ProjectPlacement,
   projectPlacementText,
@@ -618,19 +620,37 @@ export const makeMachinesService = (deps: MachinesDeps) => {
       Effect.map((raw) => parseProjectPlacement(projectId, Option.getOrUndefined(raw))),
     );
 
+  const sanitizePlacement = (next: ColumnPlacement): ColumnPlacement => ({
+    scope: next.scope,
+    machineIds: next.scope === "chosen" ? [...new Set(next.machineIds)] : [],
+    os: [...new Set(next.os)],
+    needs: [...new Set(next.needs)],
+  });
+
   /** Sets one column's placement (`chosen` keeps its machine ids, any other scope drops them). */
   const setPlacement = (projectId: string, column: PlacementColumn, next: ColumnPlacement) =>
     Effect.gen(function* () {
       const current = yield* placement(projectId);
-      const clean: ColumnPlacement = {
-        scope: next.scope,
-        machineIds: next.scope === "chosen" ? [...new Set(next.machineIds)] : [],
-        os: [...new Set(next.os)],
-        needs: [...new Set(next.needs)],
-      };
-      const updated: ProjectPlacement = { ...current, [column]: clean };
+      const updated: ProjectPlacement = { ...current, [column]: sanitizePlacement(next) };
       yield* withSql(Settings.set(placementKey(projectId), projectPlacementText(updated))).pipe(Effect.orDie);
       return updated;
+    });
+
+  /** Sets a board column's placement by column id (built-in stage or custom column override; null clears override). */
+  const setColumnPlacement = (projectId: string, columnId: string, next: ColumnPlacement | null) =>
+    Effect.gen(function* () {
+      const key = columnId.trim();
+      const stage = placementStageFor(key);
+      if (stage !== null) {
+        return yield* setPlacement(projectId, stage, next ?? DEFAULT_COLUMN_PLACEMENT);
+      }
+      const current = yield* placement(projectId);
+      const rest = Object.fromEntries(Object.entries(current.columns ?? {}).filter(([k]) => k !== key));
+      const columns = next === null || key === "" ? rest : { ...rest, [key]: sanitizePlacement(next) };
+      const { columns: _old, ...base } = current;
+      const updated: ProjectPlacement = Object.keys(columns).length === 0 ? base : { ...base, columns };
+      yield* withSql(Settings.set(placementKey(projectId), projectPlacementText(updated))).pipe(Effect.orDie);
+      return parseProjectPlacement(projectId, projectPlacementText(updated));
     });
 
   /** AFT-629: places one merge check on its own (null: it follows the Merge column again). */
@@ -694,7 +714,7 @@ export const makeMachinesService = (deps: MachinesDeps) => {
   /** Whether `hostId` is still a paired machine here (SSH hosts: a forgotten one is not re-tunnelled). */
   const isPaired = (hostId: string): Promise<boolean> => Effect.runPromise(readPaired.pipe(Effect.map((rows) => rows.some((r) => r.hostId === hostId))));
 
-  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, cloudUsage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
+  return { isPaired, watch, snapshot, connect, wake, createCloud, removeCloud, cloudUsage, setCloudLimit, addServer, diagnose: diagnoseMachine, health, refreshCapabilities, placement, setPlacement, setColumnPlacement, setMergeCheckPlacement, runnerCandidates, mergeRunnerFor, workspace: deps.workspace, setLocalActivity: (a: ObservedActivity) => (localActivity = a), localActivity: () => localActivity };
 };
 
 export type MachinesService = ReturnType<typeof makeMachinesService>;

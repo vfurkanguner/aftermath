@@ -99,6 +99,23 @@ export type ColumnPlacement = typeof ColumnPlacement.Type;
 export const MERGE_CHECK_PLACEMENTS_MAX = 32;
 /** AFT-629: a merge check's key is its entry in `merge.checks` (the command or token), at most this long. */
 export const MERGE_CHECK_KEY_MAX = 2000;
+/** At most this many custom board columns are placed on their own. */
+export const COLUMN_PLACEMENTS_MAX = 64;
+/** A board column id key in `ProjectPlacement.columns` is at most this long. */
+export const COLUMN_PLACEMENT_ID_MAX = 64;
+
+/** Maps a built-in board column / stage id to its `PlacementColumn`, if it runs work. */
+export const PLACEMENT_STAGE_FOR_COLUMN: Readonly<Record<string, PlacementColumn>> = {
+  in_progress: "implement",
+  implement: "implement",
+  review: "review",
+  test: "test",
+  merge: "merge",
+};
+
+/** The placement stage for a board stage or column id; null for non-runnable stages (`backlog`, `todo`, `done`). */
+export const placementStageFor = (stage: string): PlacementColumn | null =>
+  Object.hasOwn(PLACEMENT_STAGE_FOR_COLUMN, stage) ? PLACEMENT_STAGE_FOR_COLUMN[stage]! : null;
 
 export const ProjectPlacement = Schema.Struct({
   projectId: Schema.String,
@@ -108,12 +125,29 @@ export const ProjectPlacement = Schema.Struct({
   /** The merge checks' default placement (the merge commit itself always stays on the project's machine). */
   merge: ColumnPlacement,
   /**
+   * Per-column overrides keyed by custom `BoardColumnDef.id`. A custom column not listed follows
+   * its `countsAs` stage (`implement`, `review`, `test`, `merge`). Absent: none.
+   */
+  columns: Schema.optionalKey(Schema.Record(Schema.String, ColumnPlacement)),
+  /**
    * AFT-629: a merge check placed on its own, keyed by its `merge.checks` entry (`pnpm typecheck`,
    * `affected-unit-tests`, …); a check not listed follows `merge`. Absent: none.
    */
   mergeChecks: Schema.optionalKey(Schema.Record(Schema.String, ColumnPlacement)),
 });
 export type ProjectPlacement = typeof ProjectPlacement.Type;
+
+/** Whether `columnDefId` has an explicit per-column override in `p.columns`. */
+export const hasOwnColumnPlacement = (p: ProjectPlacement, columnDefId: string): boolean =>
+  p.columns !== undefined && Object.hasOwn(p.columns, columnDefId);
+
+/** Where a board column runs: its own `p.columns[columnDefId]` override if present, else its stage `p[stage]`. */
+export const columnPlacementOf = (
+  p: ProjectPlacement,
+  stage: PlacementColumn,
+  columnDefId?: string | null,
+): ColumnPlacement =>
+  columnDefId != null && hasOwnColumnPlacement(p, columnDefId) ? p.columns![columnDefId]! : p[stage];
 
 /** AFT-629: where one merge check (its `merge.checks` entry) may run: its own placement, else the Merge column's. */
 export const mergeCheckPlacement = (p: ProjectPlacement, configured: string): ColumnPlacement =>
@@ -151,6 +185,16 @@ export const parseProjectPlacement = (projectId: string, raw: string | undefined
     const decoded = decodeColumn((json as Record<string, unknown>)[column]);
     if (decoded._tag === "Some") out[column] = decoded.value;
   }
+  // Per-custom-column overrides, checked one by one (a broken one is dropped).
+  const rawColumns = (json as Record<string, unknown>).columns;
+  const columns: Record<string, ColumnPlacement> = {};
+  if (rawColumns !== null && typeof rawColumns === "object" && !Array.isArray(rawColumns)) {
+    for (const [key, value] of Object.entries(rawColumns).slice(0, COLUMN_PLACEMENTS_MAX)) {
+      if (key.trim() === "" || key.length > COLUMN_PLACEMENT_ID_MAX) continue;
+      const decoded = decodeColumn(value);
+      if (decoded._tag === "Some") columns[key] = decoded.value;
+    }
+  }
   // AFT-629: each merge check's own placement, checked one by one (a broken one is dropped).
   const rawChecks = (json as Record<string, unknown>).mergeChecks;
   const mergeChecks: Record<string, ColumnPlacement> = {};
@@ -161,7 +205,12 @@ export const parseProjectPlacement = (projectId: string, raw: string | undefined
       if (decoded._tag === "Some") mergeChecks[key] = decoded.value;
     }
   }
-  return { projectId, ...out, ...(Object.keys(mergeChecks).length === 0 ? {} : { mergeChecks }) };
+  return {
+    projectId,
+    ...out,
+    ...(Object.keys(columns).length === 0 ? {} : { columns }),
+    ...(Object.keys(mergeChecks).length === 0 ? {} : { mergeChecks }),
+  };
 };
 
 /** What is stored: the columns only (the project id is the key's). */
@@ -171,6 +220,7 @@ export const projectPlacementText = (p: ProjectPlacement): string =>
     review: p.review,
     test: p.test,
     merge: p.merge,
+    ...(p.columns === undefined || Object.keys(p.columns).length === 0 ? {} : { columns: p.columns }),
     ...(p.mergeChecks === undefined || Object.keys(p.mergeChecks).length === 0 ? {} : { mergeChecks: p.mergeChecks }),
   });
 

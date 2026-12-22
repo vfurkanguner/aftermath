@@ -578,6 +578,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // AFT-627: which machines run a project's columns: readable with the project, set by the owner.
   GetProjectPlacement: project("project"),
   SetProjectPlacement: OWNER_REMOTE,
+  SetColumnPlacement: OWNER_REMOTE,
   // AFT-629: a merge check placed on its own is the owner's like the column's; a runner runs a
   // check only for the owner's own devices (it runs the merged tree's code on this machine).
   SetMergeCheckPlacement: OWNER_REMOTE,

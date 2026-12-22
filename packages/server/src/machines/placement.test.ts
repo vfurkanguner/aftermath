@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defaultProjectPlacement, type MachineCapabilities, NotFound } from "@aftermath/contracts";
+import { columnPlacementOf, defaultProjectPlacement, hasOwnColumnPlacement, type MachineCapabilities, NotFound } from "@aftermath/contracts";
 import { Effect, Layer, ManagedRuntime, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, describe, expect, test } from "vite-plus/test";
@@ -82,6 +82,36 @@ describe("project placement", () => {
     expect(chosen.test).toEqual(updated.test);
     const missing = await Effect.runPromise(Effect.flip(service.placement("nope")));
     expect(missing).toBeInstanceOf(NotFound);
+  });
+
+  test("setColumnPlacement maps built-in stage ids and stores/clears custom column overrides", async () => {
+    const { service } = await start();
+    // Built-in `in_progress` maps to `implement` stage placement.
+    const builtIn = await Effect.runPromise(
+      service.setColumnPlacement("p", "in_progress", { scope: "chosen", machineIds: ["m1", "m1"], os: [], needs: [] }),
+    );
+    expect(builtIn.implement).toEqual({ scope: "chosen", machineIds: ["m1"], os: [], needs: [] });
+    expect(builtIn.columns).toBeUndefined();
+
+    // Custom column id stores an override under `columns`.
+    const custom = await Effect.runPromise(
+      service.setColumnPlacement("p", "security-review", { scope: "any", machineIds: [], os: ["linux"], needs: ["docker"] }),
+    );
+    expect(hasOwnColumnPlacement(custom, "security-review")).toBe(true);
+    expect(columnPlacementOf(custom, "review", "security-review")).toEqual({
+      scope: "any",
+      machineIds: [],
+      os: ["linux"],
+      needs: ["docker"],
+    });
+    // Another custom column without override falls back to its stage placement.
+    expect(columnPlacementOf(custom, "review", "other-review")).toEqual(custom.review);
+
+    // Clearing the custom override with null removes it from `columns`.
+    const cleared = await Effect.runPromise(service.setColumnPlacement("p", "security-review", null));
+    expect(cleared.columns).toBeUndefined();
+    expect(hasOwnColumnPlacement(cleared, "security-review")).toBe(false);
+    expect(columnPlacementOf(cleared, "review", "security-review")).toEqual(cleared.review);
   });
 });
 

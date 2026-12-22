@@ -15,6 +15,8 @@ import {
   type BoardColumnDef,
   boardColumnsInvalid,
   columnActionOf,
+  columnPlacementOf,
+  placementStageFor,
   PRESET_MAX_CHARS,
 } from "@aftermath/contracts";
 import { useEffect, useRef, useState } from "react";
@@ -26,8 +28,10 @@ import { Input } from "@/components/ui/input";
 import { Section, SectionGroup } from "@/components/ui/section";
 import { Textarea } from "@/components/ui/textarea";
 import { setBoardColumns, useBoardColumns } from "@/data/board-columns";
+import { cachedMachine, useProjectPlacement } from "@/data/board-placement";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
+import { ColumnMachinePicker } from "../column-machine-picker";
 import { ACTION_COPY, COLUMNS_INVALID_COPY, moveColumn, newColumnId } from "./columns-view";
 import { useBoardSettingsData } from "./board-settings-data";
 import { HINT, NATIVE_SELECT, ResetLink, Row, SavedMark, Stepper, useDirty, useSavedFlash } from "./rows";
@@ -106,6 +110,7 @@ function ColumnList({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const projectPlacement = useProjectPlacement(projectId);
   // P8a: a column is dragged among its own stage's columns (its `countsAs` never changes).
   const [drag, setDrag] = useState<{ readonly from: number; readonly over: number | null } | null>(null);
   const reorder = async (from: number, to: number): Promise<void> => {
@@ -143,9 +148,24 @@ function ColumnList({
     >
       {columns.map((c, i) => {
         const action = columnActionOf(c);
-        const bits = [ACTION_COPY[action].label, c.prompt !== undefined && c.prompt.trim() !== "" ? COLUMNS_COPY.customPrompt : null, c.wip === undefined ? null : COLUMNS_COPY.maxCards(c.wip)].filter(
-          (b): b is string => b !== null,
-        );
+        const stage = placementStageFor(c.countsAs);
+        const p = stage === null ? null : columnPlacementOf(projectPlacement, stage, c.id !== c.countsAs ? c.id : null);
+        const machineBit =
+          p === null || p.scope === "this-mac"
+            ? null
+            : p.scope === "any"
+              ? "Any machine"
+              : p.machineIds.length === 1
+                ? (cachedMachine(p.machineIds[0]!)?.name ?? "Remote machine")
+                : p.machineIds.length > 1
+                  ? `${p.machineIds.length} machines`
+                  : null;
+        const bits = [
+          ACTION_COPY[action].label,
+          machineBit,
+          c.prompt !== undefined && c.prompt.trim() !== "" ? COLUMNS_COPY.customPrompt : null,
+          c.wip === undefined ? null : COLUMNS_COPY.maxCards(c.wip),
+        ].filter((b): b is string => b !== null);
         return (
           <button
             key={c.id}
@@ -229,6 +249,7 @@ const COLUMN_COPY = {
   arrives: "When a card arrives",
   agent: "Agent",
   runsWith: "Runs with",
+  machine: "Machine",
   boardDefault: "The board's agent",
   promptPlaceholder: "Tell the agent what to do with a card in this column. Leave empty to use the default.",
   insert: "Insert",
@@ -285,6 +306,7 @@ function ColumnPage({
   });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const projectPlacement = useProjectPlacement(projectId);
   const [agents, setAgents] = useState<ReadonlyArray<AgentInfo>>([]);
   const prompt = useRef<HTMLTextAreaElement>(null);
   useDirty("column", JSON.stringify(original === undefined ? { id: "", name: "", countsAs: "review" } : original) !== JSON.stringify(draft));
@@ -415,6 +437,11 @@ function ColumnPage({
                   more={COLUMN_COPY.more}
                   onChange={(n) => set({ wip: n === 0 ? undefined : n })}
                 />
+              </Row>
+            ) : null}
+            {editing !== null && placementStageFor(draft.countsAs) !== null ? (
+              <Row label={COLUMN_COPY.machine}>
+                <ColumnMachinePicker projectId={projectId} stage={draft.countsAs} columnId={id} variant="setting" />
               </Row>
             ) : null}
           </Section>

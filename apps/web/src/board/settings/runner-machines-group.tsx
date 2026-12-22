@@ -7,14 +7,19 @@ import {
   PLACEMENT_SCOPES,
   type PlacementColumn,
   type PlacementScope,
-  type ProjectPlacement,
   RUNNER_OSES,
 } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import { Section } from "@/components/ui/section";
-import { actionErrorCopy, getMergeSettings } from "@/data/board";
-import { call, onConnected } from "@/data/connection";
+import { getMergeSettings } from "@/data/board";
+import {
+  rememberMachines,
+  setMergeCheckPlacement as saveMergeCheckPlacement,
+  setProjectPlacement as saveProjectPlacement,
+  useProjectPlacement,
+} from "@/data/board-placement";
+import { onConnected } from "@/data/connection";
 import { columnView, withMachine, withNeed, withOs } from "./placement-view";
 import { BlockRow, CheckBox, HINT, NATIVE_SELECT, SavedMark, useSavedFlash } from "./rows";
 
@@ -30,7 +35,7 @@ const FOLLOW = "follow";
 
 export function RunnerMachinesGroup({ projectId }: { projectId: string }) {
   const saved = useSavedFlash();
-  const [placement, setPlacement] = useState<ProjectPlacement | null>(null);
+  const placement = useProjectPlacement(projectId);
   const [machines, setMachines] = useState<readonly Machine[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [checks, setChecks] = useState<readonly string[]>([]);
@@ -45,38 +50,35 @@ export function RunnerMachinesGroup({ projectId }: { projectId: string }) {
     };
   }, [projectId]);
 
-  useEffect(() => {
-    let live = true;
-    void call((c) => c.GetProjectPlacement({ projectId })).then((r) => {
-      if (!live) return;
-      if (r.ok) setPlacement(r.value);
-      else setError(actionErrorCopy(r.error));
-    });
-    return () => {
-      live = false;
-    };
-  }, [projectId]);
   // The Machines list is this Mac's own (a remote window has none: the rows then stay empty).
-  useEffect(() => onConnected((client) => Stream.runForEach(client.WatchMachines({}), (list) => Effect.sync(() => setMachines(list))).pipe(Effect.ignore)), []);
+  useEffect(
+    () =>
+      onConnected((client) =>
+        Stream.runForEach(client.WatchMachines({}), (list) =>
+          Effect.sync(() => {
+            rememberMachines(list);
+            setMachines(list);
+          }),
+        ).pipe(Effect.ignore),
+      ),
+    [],
+  );
 
   const save = (column: PlacementColumn, next: ColumnPlacement) => {
-    setPlacement((p) => (p === null ? p : { ...p, [column]: next }));
-    void call((c) => c.SetProjectPlacement({ projectId, column, placement: next })).then((r) => {
+    void saveProjectPlacement(projectId, column, next).then((r) => {
       if (r.ok) {
-        setPlacement(r.value);
         setError(null);
         saved.flash();
-      } else setError(actionErrorCopy(r.error));
+      } else setError(r.error);
     });
   };
 
   const saveCheck = (check: string, next: ColumnPlacement | null) => {
-    void call((c) => c.SetMergeCheckPlacement({ projectId, check, placement: next })).then((r) => {
+    void saveMergeCheckPlacement(projectId, check, next).then((r) => {
       if (r.ok) {
-        setPlacement(r.value);
         setError(null);
         saved.flash();
-      } else setError(actionErrorCopy(r.error));
+      } else setError(r.error);
     });
   };
 

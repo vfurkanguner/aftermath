@@ -26,7 +26,7 @@ import { WorkflowPane } from "./workflow";
  */
 
 /** What the toolbar asks to open (`signals`): the sheet at a group, or the Share dialog. */
-export type BoardDialog = "settings" | "share" | "tests" | "agents" | "environment" | "pipeline" | "merge" | "cardKey" | "folders" | "orphans";
+export type BoardDialog = "settings" | "share" | "tests" | "agents" | "environment" | "pipeline" | "merge" | "cardKey" | "folders" | "orphans" | "runnerMachines";
 export type BoardDialogSignals = Readonly<Partial<Record<BoardDialog, number>>>;
 
 type Pane = "general" | "workflow" | "automations" | "sources" | "advanced";
@@ -49,6 +49,7 @@ const TARGET: Readonly<Record<Exclude<BoardDialog, "share">, { readonly pane: Pa
   folders: { pane: "advanced", group: "folders" },
   orphans: { pane: "advanced", group: "orphans" },
   cardKey: { pane: "advanced", group: "cardKey" },
+  runnerMachines: { pane: "advanced", group: "runner-machines" },
 };
 
 
@@ -73,6 +74,7 @@ export function BoardSettingsDialogs({ projectId, signals }: { projectId: string
   useOpenSignal(signals.folders ?? 0, opener("folders"));
   useOpenSignal(signals.orphans ?? 0, opener("orphans"));
   useOpenSignal(signals.cardKey ?? 0, opener("cardKey"));
+  useOpenSignal(signals.runnerMachines ?? 0, opener("runnerMachines"));
 
   const shareSignal: OpenSignal = (signals.share ?? 0) + share;
   return (
