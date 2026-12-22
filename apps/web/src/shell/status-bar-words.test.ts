@@ -87,18 +87,28 @@ describe("the Used chip and its popover", () => {
     expect(usageHint("codex")).toBe("Codex usage this 5-hour window");
   });
 
-  it("lists every account with a reading, the one in use first, with its 5-hour and weekly meters", () => {
-    const shown = usageAccounts(accounts, limits, NOW);
+  it("lists every signed-in account of all four agents, the one in use first, with its 5-hour and weekly meters", () => {
+    const loggedOut = { ...account("gone", "codex", false), status: "needs-login" } as Account;
+    const shown = usageAccounts([...accounts, account("mu", "muse", true), loggedOut], limits, NOW);
     expect(shown.map((a) => [a.accountId, a.detail])).toEqual([
       ["work", "Claude · Max · in use"],
       ["home", "Claude · Pro"],
       ["oa", "Codex · in use"],
+      ["ag", "Antigravity · in use"],
+      ["mu", "Muse · in use"],
     ]);
+    expect(shown.find((a) => a.accountId === "ag")!.meters).toEqual([]);
     expect(shown[0]!.meters).toEqual([
       { window: "five_hour", label: "5-hour window", reset: "resets in 1 h 12 m", used: 87, low: true },
       { window: "seven_day", label: "This week", reset: "resets in 1 h 12 m", used: 41, low: false },
     ]);
     expect(usageUpdatedAt(limits, shown)).toBe("2026-12-18T11:59:00Z");
     expect(usageUpdatedAt(limits, [])).toBeNull();
+  });
+
+  it("keeps a selected account that needs login out of the popover", () => {
+    const loggedOut = { ...account("oa", "codex", true), status: "needs-login" } as Account;
+    const shown = usageAccounts([loggedOut, account("oa2", "codex", false)], [], NOW);
+    expect(shown.map((a) => a.accountId)).toEqual(["oa2"]);
   });
 });

@@ -51,8 +51,8 @@ export const terminalsHint = (n: number): string => `Terminal sessions: ${n}`;
 export const mcpHint = (n: number): string => `MCP servers connected: ${n}`;
 export const machinesHint = (n: number): string => `Machines busy: ${n}`;
 
-/** The agents the "Used" chip and its popover speak for, in this order (Claude's first). */
-const USAGE_KINDS: ReadonlyArray<AccountKind> = ["claude", "codex", "antigravity"];
+/** The agents the usage popover lists, in this order (Claude's first). */
+const USAGE_KINDS: ReadonlyArray<AccountKind> = ["claude", "codex", "antigravity", "muse"];
 
 const windowOf = (limits: ReadonlyArray<RateLimitStatus>, accountId: string, window: string): RateLimitStatus | undefined =>
   limits.find((l) => l.accountId === accountId && l.window === window);
@@ -96,7 +96,7 @@ export interface UsageMeter {
   readonly low: boolean;
 }
 
-/** One account in the usage popover: who it is and its 5-hour and weekly meters. */
+/** One account in the usage popover: who it is and its 5-hour and weekly meters (none before a reading). */
 export interface UsageAccount {
   readonly accountId: string;
   readonly kind: AccountKind;
@@ -114,9 +114,10 @@ const METER_WINDOWS = [
 const capitalised = (s: string): string => (s === "" ? s : `${s[0]!.toUpperCase()}${s.slice(1)}`);
 
 /**
- * The usage popover's accounts (StatusBarSlack `.sb-used-pop`): every Claude, Codex and
- * Antigravity account with a 5-hour or weekly reading, the agents in the chip's order, each
- * agent's selected account ("in use") first.
+ * The usage popover's accounts (StatusBarSlack `.sb-used-pop`): every signed-in Claude, Codex,
+ * Antigravity and Muse account (any status but `needs-login`), with or without a reading (an
+ * account without one has no meters), the agents in that order, each agent's selected account
+ * ("in use") first when it is listed.
  */
 export const usageAccounts = (
   accounts: ReadonlyArray<Account> | null,
@@ -125,8 +126,9 @@ export const usageAccounts = (
 ): UsageAccount[] =>
   USAGE_KINDS.flatMap((kind) => {
     const selected = selectedAccountOf(accounts, kind);
-    const ofKind = (accounts ?? []).filter((a) => a.kind === kind);
-    const ordered = selected === undefined ? ofKind : [selected, ...ofKind.filter((a) => a.id !== selected.id)];
+    const ofKind = (accounts ?? []).filter((a) => a.kind === kind && a.status !== "needs-login");
+    const ordered =
+      selected === undefined || !ofKind.includes(selected) ? ofKind : [selected, ...ofKind.filter((a) => a.id !== selected.id)];
     return ordered.flatMap((a) => {
       const meters = METER_WINDOWS.flatMap(({ window, label }) => {
         const limit = windowOf(limits, a.id, window);
@@ -134,7 +136,6 @@ export const usageAccounts = (
         const view = windowView(limit, now);
         return [{ window, label, reset: view.reset, used: view.left === null ? null : 100 - view.left, low: view.left !== null && view.left < LEFT_LOW_BELOW }];
       });
-      if (meters.length === 0) return [];
       const plan = a.identity?.plan ?? null;
       const detail = [KIND_NAME[kind], plan === null ? null : capitalised(plan), a.id === selected?.id ? "in use" : null]
         .filter((s): s is string => s !== null)
