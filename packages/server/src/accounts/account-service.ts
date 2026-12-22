@@ -40,7 +40,7 @@ import * as Settings from "../db/settings.js";
 import { loginPathReady } from "../login-path.js";
 import { CACHE_WRITE_DIRS, TEMP_WRITE_DIRS } from "../sandbox/policy.js";
 import type { AccountCommand } from "../terminal/terminal-service.js";
-import { authCommand, runAuthStatus } from "./account-cli.js";
+import { authCommand, runAuthStatus, testSwitchesActive } from "./account-cli.js";
 import { loginName } from "./mcp-share.js";
 import { createLinks, linkStates, relink as relinkEntry } from "./setup-links.js";
 
@@ -602,7 +602,7 @@ export const accountServiceLayer = (
           }),
         );
 
-      const checkLogin: AccountServiceShape["checkLogin"] = (id, identityOnly = false) =>
+      const runLoginCheck = (id: string, mode: "full" | "identity-only" | "promote-ok") =>
         Effect.gen(function* () {
           yield* Effect.promise(loginPathReady);
           const row = yield* liveRowOf(id);
@@ -627,7 +627,7 @@ export const accountServiceLayer = (
                   ),
                 };
           // A background read or an inconclusive timeout/spawn error changes nothing: keep last real status.
-          if ((identityOnly && !ok) || status.inconclusive === true) return yield* get(id);
+          if ((mode !== "full" && !ok) || status.inconclusive === true) return yield* get(id);
           const known = identities.get(id) ?? null;
           // A login or logout terminal opened meanwhile (or the account went): this read may be
           // of the old login, so it leaves both identity and status to the check that follows.
@@ -639,16 +639,19 @@ export const accountServiceLayer = (
           else identities.set(id, identity);
           const before = rows.get(id);
           const nextStatus = ok ? "ok" : "needs-login";
-          if ((known !== null && identityChanged) || (!identityOnly && before !== undefined && before.status !== nextStatus)) {
+          if ((known !== null && identityChanged) || (mode === "full" && before !== undefined && before.status !== nextStatus)) {
             registry.get(row.kind).closeAccount?.(row.id);
           }
-          if (!identityOnly) yield* writeStatus(id, nextStatus, undefined);
+          if (mode === "full" || (mode === "promote-ok" && ok)) yield* writeStatus(id, nextStatus, undefined);
           // `writeStatus` publishes only a status change; a new identity alone needs its own frame.
           if (rows.get(id) === before && identityChanged) {
             yield* PubSub.publish(hub, liveList());
           }
           return yield* get(id);
         });
+
+      const checkLogin: AccountServiceShape["checkLogin"] = (id, identityOnly = false) =>
+        runLoginCheck(id, identityOnly ? "identity-only" : "full");
 
       const changes: AccountServiceShape["changes"] = Stream.unwrap(
         Effect.gen(function* () {
@@ -696,11 +699,16 @@ export const accountServiceLayer = (
       yield* refreshLinks();
       log(`loaded ${liveList().length} account(s)`);
       // Who each logged-in account is (memory only, so gone after a restart), read once in the
-      // background: the composer and the chat header name accounts by their login. Identity
-      // only: a failed read never marks an account as needing a login.
+      // background: the composer and the chat header name accounts by their login. For unprobed
+      // accounts (`unknown`, e.g. seeded Antigravity/Codex defaults), promote to `ok` if the CLI
+      // is already signed in on this Mac (skipped under test switches; never demotes to needs-login).
+      const probeUnknown = !testSwitchesActive(config);
       for (const row of rows.values()) {
-        if (isLive(row) && row.status === "ok") {
-          yield* Effect.forkDetach(checkLogin(row.id, true).pipe(Effect.ignore));
+        if (!isLive(row)) continue;
+        if (row.status === "ok") {
+          yield* Effect.forkDetach(runLoginCheck(row.id, "identity-only").pipe(Effect.ignore));
+        } else if (probeUnknown && row.status === "unknown") {
+          yield* Effect.forkDetach(runLoginCheck(row.id, "promote-ok").pipe(Effect.ignore));
         }
       }
 

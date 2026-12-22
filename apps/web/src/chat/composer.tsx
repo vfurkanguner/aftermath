@@ -1,6 +1,20 @@
 import { suggestionKey } from "./suggestion";
 import "./composer.css";
-import { accountLabel, commandQuery, completeCommand, filterCommands, type Account, type AgentInfo, type ComposerCommand, type Note, type PermissionMode, type QueuedMessage } from "@aftermath/contracts";
+import {
+  ACCOUNT_KIND_INFO,
+  ACCOUNT_KINDS,
+  accountLabel,
+  commandQuery,
+  completeCommand,
+  filterCommands,
+  type Account,
+  type AccountKind,
+  type AgentInfo,
+  type ComposerCommand,
+  type Note,
+  type PermissionMode,
+  type QueuedMessage,
+} from "@aftermath/contracts";
 import { CommandMenu, commandOptionId } from "./command-menu";
 import { useComposerCommands } from "@/data/composer-commands";
 import {
@@ -28,7 +42,8 @@ import {
   PromptInputTextarea,
 } from "@/components/ai-elements/prompt-input";
 import { Button } from "@/components/ui/button";
-import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
+import { Combobox, type ComboboxGroup, type ComboboxOption } from "@/components/ui/combobox";
+import { AgentLogoMark } from "@/components/agent-logo";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { selectAccount, useAccounts } from "@/data/accounts";
 import { useProjectHead } from "@/data/project-head";
@@ -148,41 +163,74 @@ const CREDENTIAL_WARNING = "Not this account's login";
 const ACCOUNT_BUSY_HINT = "Stop the running turn to switch accounts";
 
 /**
- * The composer's account `Select`: live accounts of the agent's kind, each with the login it
- * shows in Settings, and "Add another account…". A draft picks the account its first message
- * starts on; a thread moves to the chosen one from its next turn (`SetThreadAccount`).
- * `current` undefined with `removed`: a thread whose account was removed.
+ * The composer's account `Select`: live accounts of the agent's kind, plus (on a draft) signed-in
+ * accounts of every other available agent (Codex, Antigravity, Muse, Claude) grouped by provider
+ * so picking another agent's account switches both agent and account in one click. A thread stays
+ * scoped to its own agent's kind (`SetThreadAccount`).
  */
 const AccountPicker = memo(function AccountPicker({
   accounts,
+  agents,
   agent,
   current,
+  allowSwitchAgent = false,
   removed = false,
   disabled = false,
   disabledHint,
   onChange,
 }: {
   accounts: ReadonlyArray<Account> | null;
+  agents?: ReadonlyArray<AgentInfo>;
   agent: AgentInfo["id"];
   current: Account | undefined;
+  allowSwitchAgent?: boolean;
   removed?: boolean;
   disabled?: boolean;
   disabledHint?: string;
   onChange: (accountId: string) => void;
 }) {
-  const ofKind = (accounts ?? []).filter((a) => a.kind === agent);
+  const availableKinds = allowSwitchAgent && agents !== undefined ? new Set<AccountKind>(agents.map((a) => a.id)) : null;
+  const visible = allowSwitchAgent
+    ? ACCOUNT_KINDS.flatMap((kind) =>
+        (accounts ?? []).filter(
+          (a) =>
+            a.kind === kind &&
+            (kind === agent || (a.status === "ok" && (availableKinds === null || availableKinds.has(kind)))),
+        ),
+      )
+    : (accounts ?? []).filter((a) => a.kind === agent);
   if (current === undefined && !removed) return null;
+  const kindsShown = [...new Set(visible.map((a) => a.kind))];
+  const multiKind = kindsShown.length > 1;
+  const groups: Record<string, ComboboxGroup> | undefined = multiKind
+    ? Object.fromEntries(
+        kindsShown.map((kind) => [
+          kind,
+          {
+            heading: (
+              <span className="flex items-center gap-1.5">
+                <AgentLogoMark agent={kind} size="sm" />
+                {ACCOUNT_KIND_INFO[kind].label}
+              </span>
+            ),
+            label: ACCOUNT_KIND_INFO[kind].label,
+          },
+        ]),
+      )
+    : undefined;
   const label = current === undefined ? REMOVED_ACCOUNT_LABEL : accountLabel(current);
   const options: ComboboxOption[] = [
     ...(current === undefined ? [{ value: REMOVED_ACCOUNT_VALUE, label: REMOVED_ACCOUNT_LABEL, icon: "account" as const, disabled: true }] : []),
-    ...ofKind.map((a): ComboboxOption => {
+    ...visible.map((a): ComboboxOption => {
       const name = accountLabel(a);
       const email = a.identity?.email;
+      const subline = email && email !== name ? email : a.identity?.authMethod ?? null;
       return {
         value: a.id,
         label: name,
-        keywords: email ? [email] : [],
-        description: email && email !== name ? <span data-testid="account-picker-email">{email}</span> : undefined,
+        keywords: [ACCOUNT_KIND_INFO[a.kind].label, a.kind, ...(email ? [email] : [])],
+        description: subline ? <span data-testid="account-picker-email">{subline}</span> : undefined,
+        ...(multiKind ? { group: a.kind } : {}),
         icon: (
           // The letter is drawn from an attribute: the option's text stays the account's name alone.
           <span
@@ -201,6 +249,7 @@ const AccountPicker = memo(function AccountPicker({
       searchPlaceholder="Search accounts…"
       emptyText="No accounts"
       options={options}
+      groups={groups}
       value={current?.id ?? REMOVED_ACCOUNT_VALUE}
       disabled={disabled}
       side="top"
@@ -1263,6 +1312,10 @@ export function Composer({
 
   const targetRef = useRef(target);
   targetRef.current = target;
+  const accountsRef = useRef(accounts);
+  accountsRef.current = accounts;
+  const agentsRef = useRef(agents);
+  agentsRef.current = agents;
   const toggleMode = useCallback(() => {
     const cur = targetRef.current;
     if (cur.kind === "draft") cur.onDraft({ ...cur.draft, mode: nextMode(cur.draft.mode) });
@@ -1271,7 +1324,13 @@ export function Composer({
   const onDraftAccountChange = useCallback((accountId: string) => {
     const cur = targetRef.current;
     if (cur.kind !== "draft") return;
-    cur.onDraft({ ...cur.draft, accountId });
+    const picked = accountsRef.current?.find((a) => a.id === accountId);
+    if (picked !== undefined && picked.kind !== cur.draft.agent) {
+      const nextModel = agentsRef.current.find((a) => a.id === picked.kind)?.models[0]?.id ?? "default";
+      cur.onDraft({ ...cur.draft, agent: picked.kind, model: nextModel, accountId: picked.id });
+    } else {
+      cur.onDraft({ ...cur.draft, accountId });
+    }
     selectAccount(accountId);
   }, []);
   const onThreadAccountChange = useCallback((accountId: string) => {
@@ -1590,8 +1649,10 @@ export function Composer({
               {target.kind === "draft" ? (
                 <AccountPicker
                   accounts={accounts}
+                  agents={agents}
                   agent={target.draft.agent}
                   current={resolveDraftAccount(accounts, target.draft.agent, target.draft.accountId)}
+                  allowSwitchAgent
                   onChange={onDraftAccountChange}
                 />
               ) : target.accountId !== undefined && accounts !== null ? (

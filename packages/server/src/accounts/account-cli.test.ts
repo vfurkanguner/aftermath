@@ -2,7 +2,7 @@ import { claudeAccountRecipe } from "@aftermath/agent-claude";
 import { codexAccountRecipe } from "@aftermath/agent-codex";
 import type { AccountContext } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { authCommand } from "./account-cli.js";
+import { authCommand, parseAntigravityAuthIdentity, parseCodexAuthIdentity } from "./account-cli.js";
 
 /* Codex as a second agent: the account CLI's commands for a Codex account. */
 
@@ -35,5 +35,29 @@ describe("authCommand for a Codex account", () => {
     expect(authCommand(claude, "install", claudeAccountRecipe, packaged)).toBeNull();
     const testRun = { ...packaged, profile: "dev", testAccountCli: "/stand-in" } as typeof packaged;
     expect(authCommand(codex, "install", codexAccountRecipe, testRun)).toBeNull();
+  });
+});
+
+describe("parseAntigravityAuthIdentity and parseCodexAuthIdentity", () => {
+  test("parses `agy login --status` text output with email and auth method", () => {
+    expect(parseAntigravityAuthIdentity("Signed in as dev@example.com (Google OAuth).\n")).toEqual({
+      name: null,
+      email: "dev@example.com",
+      orgName: null,
+      plan: null,
+      authMethod: "Google OAuth",
+    });
+    expect(parseAntigravityAuthIdentity("Not signed in.\n")).toBeNull();
+  });
+
+  test("parses `codex login status` method and optional email", () => {
+    expect(parseCodexAuthIdentity("Logged in using ChatGPT\n")).toEqual({
+      name: null,
+      email: null,
+      orgName: null,
+      plan: null,
+      authMethod: "ChatGPT",
+    });
+    expect(parseCodexAuthIdentity("")).toBeNull();
   });
 });

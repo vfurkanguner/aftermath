@@ -106,6 +106,19 @@ export const codexKeysLayer = (sealer: Sealer | undefined) =>
         }
         return { method: "google", project: null, location: null, keySet: false };
       };
+      const markOk = (accountId: string) =>
+        typeof accounts.markStatus === "function" ? accounts.markStatus(accountId, "ok").pipe(Effect.ignore) : Effect.void;
+      // Boot: accounts with stored API keys / Vertex sign-in are already signed in (`ok`).
+      const storedKeyIds = yield* sql<{ account_id: string }>`SELECT account_id FROM account_api_keys`.pipe(
+        Effect.map((rows) => rows.map((r) => r.account_id)),
+        Effect.orElseSucceed(() => [] as string[]),
+      );
+      for (const accountId of storedKeyIds) {
+        const acct = yield* accounts.get(accountId).pipe(Effect.option);
+        if (acct._tag === "Some" && acct.value.status === "unknown") {
+          yield* markOk(accountId);
+        }
+      }
       return CodexKeys.of({
         setAntigravity: (accountId, signIn) =>
           Effect.gen(function* () {
@@ -137,6 +150,7 @@ export const codexKeysLayer = (sealer: Sealer | undefined) =>
               ON CONFLICT(account_id) DO UPDATE SET sealed = excluded.sealed, updated_at = excluded.updated_at`.pipe(
               Effect.mapError(dbError),
             );
+            yield* markOk(accountId);
             return stateOf(value);
           }),
         antigravityState: (accountId) =>
@@ -159,6 +173,7 @@ export const codexKeysLayer = (sealer: Sealer | undefined) =>
               ON CONFLICT(account_id) DO UPDATE SET sealed = excluded.sealed, updated_at = excluded.updated_at`.pipe(
               Effect.mapError(dbError),
             );
+            yield* markOk(accountId);
             return { set: true };
           }),
         state: (accountId) =>

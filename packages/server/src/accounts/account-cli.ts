@@ -48,7 +48,7 @@ const INSTALL_COMMANDS: Partial<Record<AccountKind, { readonly file: string; rea
 type CliConfig = Pick<ServerConfig, "profile" | "scriptedAgentDir" | "diagnostics" | "testClaudeApi" | "testAccountCli">;
 
 /** Any test switch: then only the stand-in CLI may run. */
-const testSwitchesActive = (config: CliConfig): boolean =>
+export const testSwitchesActive = (config: CliConfig): boolean =>
   config.profile === "dev" &&
   (config.scriptedAgentDir !== undefined ||
     config.diagnostics ||
@@ -178,6 +178,58 @@ export const parseAuthIdentity = (stdout: string): AccountIdentity | null => {
   };
 };
 
+/**
+ * Parses `agy login --status` output, e.g. `Signed in as user@example.com (Google OAuth).`
+ * (or a JSON object with `email`). Exported for tests.
+ */
+export const parseAntigravityAuthIdentity = (stdout: string): AccountIdentity | null => {
+  const trimmed = stdout.trim();
+  if (trimmed === "") return null;
+  if (trimmed.startsWith("{")) {
+    try {
+      const json = JSON.parse(trimmed) as unknown;
+      if (typeof json === "object" && json !== null && !Array.isArray(json)) {
+        const record = json as Record<string, unknown>;
+        const email = field(record, "email");
+        const name = field(record, "name");
+        const authMethod = field(record, "authMethod") ?? field(record, "method");
+        if (email !== null || name !== null || authMethod !== null) {
+          return { name, email, orgName: field(record, "orgName"), plan: field(record, "plan"), authMethod };
+        }
+      }
+    } catch {
+      // Fall through to text parsing.
+    }
+  }
+  const match = trimmed.match(/signed in as\s+([^\s()]+)(?:\s*\(([^)]+)\))?/i);
+  if (match === null) return null;
+  const who = match[1]?.replace(/\.$/, "") ?? null;
+  const method = match[2]?.trim() || null;
+  if (who === null || who === "") return null;
+  return {
+    name: who.includes("@") ? null : who,
+    email: who.includes("@") ? who : null,
+    orgName: null,
+    plan: null,
+    authMethod: method,
+  };
+};
+
+/**
+ * Parses `codex login status` output, e.g. `Logged in using ChatGPT` or an email if reported.
+ * Exported for tests.
+ */
+export const parseCodexAuthIdentity = (stdout: string): AccountIdentity | null => {
+  const trimmed = stdout.trim();
+  if (trimmed === "") return null;
+  const emailMatch = trimmed.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+  const methodMatch = trimmed.match(/logged in(?: using| with)?\s+([^\n.]+)/i);
+  const email = emailMatch?.[0] ?? null;
+  const authMethod = methodMatch?.[1]?.trim() || null;
+  if (email === null && authMethod === null) return null;
+  return { name: null, email, orgName: null, plan: null, authMethod };
+};
+
 export interface AuthStatus {
   readonly ok: boolean;
   /** Who it is logged in as (`--json` output); `null` when not logged in or not reported. */
@@ -226,7 +278,7 @@ export const runAuthStatus = (command: AccountCommand, kind: AccountKind = "clau
         // Timed-out or signal-killed check is inconclusive: do not flip a healthy account to needs-login.
         if (code === null || signal !== null) return done({ ok: false, identity: null, inconclusive: true });
         let ok = code === EXIT_OK;
-        const raw = kind === "claude" && outBytes <= AUTH_STATUS_MAX_BYTES ? Buffer.concat(out).toString("utf8") : "";
+        const raw = outBytes <= AUTH_STATUS_MAX_BYTES ? Buffer.concat(out).toString("utf8") : "";
         if (kind === "claude" && ok && raw.trim() !== "") {
           try {
             const parsed = JSON.parse(raw) as { loggedIn?: unknown };
@@ -235,7 +287,15 @@ export const runAuthStatus = (command: AccountCommand, kind: AccountKind = "clau
             // Non-JSON output: keep exit-code verdict.
           }
         }
-        const identity = kind === "claude" && ok ? parseAuthIdentity(raw) : null;
+        const identity = !ok
+          ? null
+          : kind === "claude"
+            ? parseAuthIdentity(raw)
+            : kind === "antigravity"
+              ? parseAntigravityAuthIdentity(raw)
+              : kind === "codex"
+                ? parseCodexAuthIdentity(raw)
+                : null;
         done({ ok, identity });
       };
       // `close` waits for stdout to end, which a descendant still holding the pipe could delay
