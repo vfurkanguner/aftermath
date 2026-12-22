@@ -37,7 +37,7 @@ export const DockPanelParams = Schema.Union([
    */
   Schema.Struct({
     kind: Schema.Literal("draft"),
-    projectId: Schema.String,
+    projectId: Schema.NullOr(Schema.String),
     worktree: Schema.optionalKey(Schema.Boolean),
     composerHidden: Schema.optionalKey(Schema.Boolean),
     pinned,

@@ -237,7 +237,8 @@ export const ChatHeader = memo(function ChatHeader({
   usage,
   details = null,
 }: {
-  projectId: string;
+  /** Null on a project-free General chat (hides git branch, diff, worktree, and missing-folder UI). */
+  projectId: string | null;
   threadId: string | null;
   running: boolean;
   /** Not drawn (UI v2 leads with the thread's title): named to assistive tech beside the title. */
@@ -311,7 +312,7 @@ export const ChatHeader = memo(function ChatHeader({
           …
         </span>
       ) : branch !== null ? (
-        chatWorktree !== null && threadId !== null ? (
+        chatWorktree !== null && threadId !== null && projectId !== null ? (
           <WorktreeMenu
             threadId={threadId}
             projectId={projectId}
@@ -323,7 +324,7 @@ export const ChatHeader = memo(function ChatHeader({
         ) : (
           <BranchControl branch={branch} worktree={isWorktree} />
         )
-      ) : chatWorktree !== null && threadId !== null ? (
+      ) : chatWorktree !== null && threadId !== null && projectId !== null ? (
         // The worktree's folder is gone (no head): its menu still offers Recreate.
         <WorktreeMenu
           threadId={threadId}
@@ -348,11 +349,11 @@ export const ChatHeader = memo(function ChatHeader({
         </span>
       ) : null}
       {threadId !== null ? <SandboxChip threadId={threadId} /> : null}
-      {threadId !== null ? <ChatLoopChip projectId={projectId} threadId={threadId} /> : null}
+      {threadId !== null && projectId !== null ? <ChatLoopChip projectId={projectId} threadId={threadId} /> : null}
       {/* The permission mode lives in the composer only (audit 2026-11-30, item 7). */}
       <span aria-hidden className="ml-auto" />
       {showUsage ? <ThreadUsage usage={usage} /> : null}
-      {threadId !== null && review !== null ? (
+      {threadId !== null && projectId !== null && review !== null ? (
         <DiffStat threadId={threadId} projectId={projectId} review={review} worktree={isWorktree} />
       ) : null}
       {/* Thread move: its progress (the composer's machine picker starts it). */}

@@ -108,16 +108,20 @@ export const projectHeadDiagnostics = (): number => entries.size;
  * on mount, whenever `refreshKey` changes, and on every reconnect.
  */
 export const useProjectHead = (
-  projectId: string,
+  projectId: string | null,
   worktreeThreadId: string | null,
   refreshKey: unknown,
 ): ProjectHead | null => {
-  const key = keyOf(projectId, worktreeThreadId);
+  const key = projectId === null ? "" : keyOf(projectId, worktreeThreadId);
   // Stable per checkout, so a re-render never drops and re-registers the reconnect listener.
-  const sub = useCallback((cb: () => void) => subscribe(projectId, worktreeThreadId, cb), [projectId, worktreeThreadId]);
-  const value = useSyncExternalStore(sub, () => entries.get(key)?.value ?? null);
+  const sub = useCallback(
+    (cb: () => void) => (projectId === null ? () => {} : subscribe(projectId, worktreeThreadId, cb)),
+    [projectId, worktreeThreadId],
+  );
+  const value = useSyncExternalStore(sub, () => (projectId === null ? null : (entries.get(key)?.value ?? null)));
   const mounted = useRef(false);
   useEffect(() => {
+    if (projectId === null) return;
     const first = !mounted.current;
     mounted.current = true;
     // On mount, a read already running (the reconnect listener's, or another panel's) is it.

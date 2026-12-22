@@ -1,4 +1,4 @@
-import type { AgentInfo, AgentModel } from "@aftermath/contracts";
+import { type AgentInfo, type AgentModel, isGeneralProject } from "@aftermath/contracts";
 import { AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxGroup, type ComboboxOption } from "@/components/ui/combobox";
@@ -39,42 +39,58 @@ function ProjectTile({ name, className }: { readonly name: string; readonly clas
 const DRAFT_HEAD_REFRESH_KEY = "draft";
 const PROJECT_MENU_LABEL = "Start in";
 
+const NO_PROJECT_VALUE = "\u0000no-project";
+const NO_PROJECT_LABEL = "No project";
+const NO_PROJECT_DESC = "Daily chat · not tied to a git project";
+
 /**
- * A draft's project chip: the project's tile, its name and the checked-out branch. Its menu lists
- * every project of the workspace; picking one moves the draft there (its first message starts
- * the chat in that project).
+ * A draft's project chip: the project's tile, its name and the checked-out branch — or "No project"
+ * for project-free daily activity chats. Its menu lists "No project" and every real project of the
+ * workspace; picking one moves the draft there.
  */
 export function ProjectChip({
   projectId,
   disabled = false,
   onChange,
 }: {
-  readonly projectId: string;
+  readonly projectId: string | null;
   readonly disabled?: boolean;
-  readonly onChange: (projectId: string) => void;
+  readonly onChange: (projectId: string | null) => void;
 }) {
   const workspace = useWorkspace();
-  const projects = workspace?.projects.map(({ project }) => project) ?? [];
-  const name = projects.find((p) => p.id === projectId)?.name ?? "";
-  const head = useProjectHead(projectId, null, DRAFT_HEAD_REFRESH_KEY);
+  const projects = (workspace?.projects.map(({ project }) => project) ?? []).filter((p) => !isGeneralProject(p));
+  const selected = projectId === null ? undefined : projects.find((p) => p.id === projectId);
+  const isNone = selected === undefined;
+  const name = isNone ? NO_PROJECT_LABEL : selected.name;
+  const head = useProjectHead(isNone ? null : selected.id, null, DRAFT_HEAD_REFRESH_KEY);
   const branch =
     head?.state === "branch" ? head.name : head?.state === "detached" ? head.sha.slice(0, 7) : null;
-  const options: ComboboxOption[] = projects.map((p) => ({
-    value: p.id,
-    label: p.name,
-    keywords: [p.path],
-    description: p.path,
-    icon: <ProjectTile name={p.name} className="size-4.5 rounded-sm" />,
-    testId: "composer-project-option",
-  }));
+  const options: ComboboxOption[] = [
+    {
+      value: NO_PROJECT_VALUE,
+      label: NO_PROJECT_LABEL,
+      keywords: ["general", "daily", "scratch", "none"],
+      description: NO_PROJECT_DESC,
+      icon: "chat",
+      testId: "composer-project-none",
+    },
+    ...projects.map((p) => ({
+      value: p.id,
+      label: p.name,
+      keywords: [p.path],
+      description: p.path,
+      icon: <ProjectTile name={p.name} className="size-4.5 rounded-sm" />,
+      testId: "composer-project-option",
+    })),
+  ];
   return (
     <Combobox
       aria-label={PROJECT_MENU_LABEL}
       searchPlaceholder="Search projects…"
       emptyText="No projects match"
       options={options}
-      value={projectId}
-      onValueChange={onChange}
+      value={isNone ? NO_PROJECT_VALUE : selected.id}
+      onValueChange={(v) => onChange(v === NO_PROJECT_VALUE ? null : v)}
       disabled={disabled}
       side="top"
       contentClassName="w-72"
@@ -84,11 +100,11 @@ export function ProjectChip({
           variant="ghost"
           size="sm"
           data-testid="composer-project"
-          aria-label={`Project: ${name}${branch === null ? "" : `, branch ${branch}`}`}
-          title={branch === null ? name : `${name} · ${branch}`}
-          className={cn(CHIP_CLASS, "min-w-0 shrink")}
+          aria-label={isNone ? "No project (daily chat)" : `Project: ${name}${branch === null ? "" : `, branch ${branch}`}`}
+          title={isNone ? NO_PROJECT_DESC : branch === null ? name : `${name} · ${branch}`}
+          className={cn(CHIP_CLASS, isNone && CHIP_QUIET_CLASS, "min-w-0 shrink")}
         >
-          <ProjectTile name={name} />
+          {isNone ? <Icon name="chat" size="sm" className="text-text-muted" aria-hidden="true" /> : <ProjectTile name={name} />}
           <span className="min-w-0 truncate">{name}</span>
           {branch === null ? null : (
             <span

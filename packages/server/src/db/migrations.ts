@@ -1650,6 +1650,19 @@ const perfIndexesAndThreadStateMigration = Effect.gen(function* () {
   yield* sql`CREATE INDEX usage_models_account_at ON usage_models(account_id, at_ms, agent, model, turn_id, input_tokens, output_tokens, cache_read_tokens, cost_usd)`;
 });
 
+/**
+ * 0092 (project-free daily chats): adds `projects.kind` (`'project' | 'general'`) and a partial
+ * unique index guaranteeing at most one built-in `'general'` workspace row. Idempotent.
+ */
+const generalProjectMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const cols = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('projects')`;
+  if (!cols.some((c) => c.name === "kind")) {
+    yield* sql`ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'project' CHECK (kind IN ('project', 'general'))`;
+  }
+  yield* sql`CREATE UNIQUE INDEX IF NOT EXISTS projects_one_general ON projects(kind) WHERE kind = 'general'`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -1742,4 +1755,5 @@ export const migrations = {
   "0089_card_acceptance": cardAcceptanceMigration,
   "0090_loops": loopsMigration,
   "0091_perf_indexes_and_thread_state": perfIndexesAndThreadStateMigration,
+  "0092_general_project": generalProjectMigration,
 };

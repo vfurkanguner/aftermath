@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { OutsideSession } from "@aftermath/contracts";
+import { isGeneralProject, type OutsideSession } from "@aftermath/contracts";
 import { RunIcon, RunLamp, threadLampState } from "@/components/run-lamp";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -17,8 +17,7 @@ import { recentCardWords, recentChats, statusPillParts, terminalRowDetail, termi
 import { activityOf, needsYouChats, nextNeedsYou, shortAgo } from "./sidebar-details";
 
 export const HOME_TITLE = "What should we build?";
-const NO_PROJECT_HINT = "Add a project to start";
-const NO_PROJECT_LINE = "Add a project first: a git repository on this Mac.";
+const NO_PROJECT_LINE = "Start chatting right away, or add a git project.";
 const ADD_PROJECT = "Add a project";
 const PICK_UP = "Pick up where you left off";
 const SEE_ALL = "See all";
@@ -72,7 +71,7 @@ export function HomeScreen({
   const agents = useAgents();
   const now = useNow();
   const projects = workspace?.projects ?? [];
-  const projectIds = projects.map(({ project }) => project.id);
+  const projectIds = projects.filter(({ project }) => !isGeneralProject(project)).map(({ project }) => project.id);
   const waiting = needsYouChats(projects);
   const { running } = activityOf(projects.flatMap(({ threads }) => threads));
   // "3 agents at work" and "2 need you", each on its own (HomeSlack's two quiet buttons).
@@ -126,11 +125,9 @@ export function HomeScreen({
             )}
           </div>
 
-          {/* The unified composer, as in every chat: its first message starts the chat. */}
+          {/* The unified composer, as in every chat: its first message starts the chat (even without a project). */}
           <Composer
             agents={agents}
-            // No project yet: nothing to start a chat in, and the composer says so.
-            blockedHint={target.projectId === null ? NO_PROJECT_HINT : undefined}
             className="mt-6.5 max-w-none px-0 pb-0"
             fold={anchoredFold}
             target={target}

@@ -119,12 +119,12 @@ export type ComposerTarget =
        * The project chip's and the Worktree toggle's choices. Absent, they go to the dock panel the
        * composer sits in (`setDraftProject`, `setDraftWorktree`); Home, outside any panel, keeps them.
        */
-      onProject?: (projectId: string) => void;
+      onProject?: (projectId: string | null) => void;
       onWorktree?: (on: boolean) => void;
       /** The thread exists (its first send may still run): claims it for this panel. */
       onThreadStarted: (threadId: string) => void;
       /** The first send created a thread: the panel turns into that thread in place. */
-      onThreadCreated: (threadId: string) => void;
+      onThreadCreated: (threadId: string, projectId: string) => void;
     }
   | {
       kind: "thread";
@@ -756,7 +756,8 @@ export function Composer({
   const running = target.kind === "thread" && target.running;
   const values = isDraft ? target.draft : target;
   const agent = agents.find((a) => a.id === values.agent);
-  const noProject = isDraft && target.projectId === null;
+  // Project-free daily chats are allowed: drafts with `projectId === null` are always sendable.
+  const noProject = false;
   const threadMeta = useThreadMeta(target.kind === "thread" ? target.threadId : null);
   const queue = threadMeta?.queue ?? NO_QUEUE;
   /** Queued ids this window took back (Edit) or removed: their leaving the queue is no send. */
@@ -1134,7 +1135,6 @@ export function Composer({
     const failed = (threadId: string | null) =>
       tray.restore(held, threadId === null ? null : takeSendRejection(threadId));
     if (target.kind === "draft") {
-      if (target.projectId === null) return;
       // A non-null id does not mean the message was sent: a failed first send
       // still creates the thread, and the store reports it through `error`.
       startingRef.current = true;
@@ -1150,7 +1150,7 @@ export function Composer({
         attachmentIds,
         // Kept only if the send fails, so the refilled tray labels and names each file as sent.
         attachmentMeta: held.map((item) => ({ kind: item.kind, name: item.name })),
-        ...(target.worktree ? { worktree: true } : {}),
+        ...(target.worktree && target.projectId !== null ? { worktree: true } : {}),
         onCreated: target.onThreadStarted,
       }).finally(() => {
         startingRef.current = false;
@@ -1162,7 +1162,7 @@ export function Composer({
         failed(null);
       } else {
         tray.release(held);
-        target.onThreadCreated(result.threadId);
+        target.onThreadCreated(result.threadId, result.projectId);
       }
     } else if (running) {
       // Queued, not sent: nothing leaves yet, so the view stays where the reader is. The scroll
@@ -1605,7 +1605,7 @@ export function Composer({
                   onChange={onThreadAccountChange}
                 />
               ) : null}
-              {target.kind === "draft" && target.projectId !== null ? (
+              {target.kind === "draft" ? (
                 <ProjectChip
                   projectId={target.projectId}
                   disabled={starting}

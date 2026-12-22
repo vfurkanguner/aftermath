@@ -228,7 +228,7 @@ const reopenable = (panel: IDockviewPanel, place: { groupId: string; index: numb
  */
 const stillThere = (tab: ClosedTab): boolean => {
   const p = tab.params;
-  if ("projectId" in p && !hasProject(p.projectId)) return false;
+  if ("projectId" in p && p.projectId !== null && !hasProject(p.projectId)) return false;
   if (p.kind === "thread") return getThreadMeta(p.threadId) !== undefined;
   if (p.kind === "terminal" && p.threadId !== undefined) return getThreadMeta(p.threadId) !== undefined;
   return true;

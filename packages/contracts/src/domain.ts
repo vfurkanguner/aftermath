@@ -65,12 +65,19 @@ export const MUSE_MODELS: ReadonlyArray<AgentModel> = [
   { id: "muse-spark-1.2", label: "Spark 1.2" },
 ];
 
+/** Whether a `projects` row is a user git project or the built-in project-free General workspace. */
+export const PROJECT_KINDS = ["project", "general"] as const;
+export const ProjectKind = Schema.Literals(PROJECT_KINDS);
+export type ProjectKind = typeof ProjectKind.Type;
+
 /** Ids are `crypto.randomUUID()` strings; timestamps are ISO strings. */
 export const Project = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   path: Schema.String,
   createdAt: Schema.String,
+  /** Absent or `"project"`: a git project; `"general"`: built-in workspace for project-free daily chats. */
+  kind: Schema.optionalKey(ProjectKind),
   /**
    * Card keys (2026-12-15): the project's short uppercase key ("AFT"), its cards' keys are
    * "AFT-1", "AFT-2"... Derived from the name on creation, editable in the board's settings.
@@ -91,6 +98,10 @@ export const Project = Schema.Struct({
   icon: Schema.optionalKey(Schema.String),
 });
 export type Project = typeof Project.Type;
+
+/** True when `project` is the built-in General workspace for project-free chats. */
+export const isGeneralProject = (project: { readonly kind?: ProjectKind } | null | undefined): boolean =>
+  project?.kind === "general";
 
 /**
  * Why a turn failed, when the server or adapter knows a reason the UI acts on. Stored on

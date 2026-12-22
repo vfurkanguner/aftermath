@@ -1,4 +1,4 @@
-import { accountLabel, MOVE_COPY, PINNED_FILES_MAX, type Thread, validPinnedFile } from "@aftermath/contracts";
+import { accountLabel, isGeneralProject, MOVE_COPY, PINNED_FILES_MAX, type Thread, validPinnedFile } from "@aftermath/contracts";
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { AgentMark } from "@/components/agent-mark";
 import { Combobox } from "@/components/ui/combobox";
@@ -197,9 +197,37 @@ function PinnedFiles({ thread }: { thread: Thread }) {
   );
 }
 
+const NO_PROJECT_TARGET = "\u0000no-project";
+
 function Actions({ thread }: { thread: Thread }) {
   const workspace = useWorkspace();
-  const others = (workspace?.projects ?? []).map((p) => p.project).filter((p) => p.id !== thread.projectId);
+  const allProjects = (workspace?.projects ?? []).map((p) => p.project);
+  const currentProject = allProjects.find((p) => p.id === thread.projectId);
+  const isGeneral = isGeneralProject(currentProject);
+  const realOthers = allProjects.filter((p) => !isGeneralProject(p) && p.id !== thread.projectId);
+  const moveOptions = [
+    ...(isGeneral
+      ? []
+      : [
+          {
+            value: NO_PROJECT_TARGET,
+            label: "No project",
+            description: "Move to daily chats",
+            keywords: ["general", "daily", "none"],
+            icon: "chat" as const,
+            testId: "chat-details-move-none",
+          },
+        ]),
+    ...realOthers.map((p) => ({
+      value: p.id,
+      label: p.name,
+      description: p.path,
+      keywords: [p.path],
+      icon: "folder" as const,
+      testId: "chat-details-move-option",
+      data: { "data-project-id": p.id },
+    })),
+  ];
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -207,7 +235,7 @@ function Actions({ thread }: { thread: Thread }) {
   const move = async () => {
     if (target === "") return;
     setBusy(true);
-    const r = await moveThreadToProject(thread.id, target);
+    const r = await moveThreadToProject(thread.id, target === NO_PROJECT_TARGET ? null : target);
     setBusy(false);
     if (r.ok) {
       setError(null);
@@ -229,12 +257,12 @@ function Actions({ thread }: { thread: Thread }) {
           aria-label="Move to project"
           size="sm"
           className="min-w-0 flex-1"
-          placeholder={others.length === 0 ? "No other project" : "Move to project…"}
+          placeholder={moveOptions.length === 0 ? "No other project" : "Move to project…"}
           searchPlaceholder="Search projects…"
           emptyText="No projects match"
           icon="folder"
-          disabled={others.length === 0 || busy}
-          options={others.map((p) => ({ value: p.id, label: p.name, description: p.path, keywords: [p.path], icon: "folder" as const, testId: "chat-details-move-option", data: { "data-project-id": p.id } }))}
+          disabled={moveOptions.length === 0 || busy}
+          options={moveOptions}
           value={target === "" ? null : target}
           onValueChange={setTarget}
         />

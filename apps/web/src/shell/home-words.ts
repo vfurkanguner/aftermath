@@ -1,4 +1,4 @@
-import type { Thread } from "@aftermath/contracts";
+import { isGeneralProject, type ProjectKind, type Thread } from "@aftermath/contracts";
 
 /*
  * Home v2 (the empty dock): the words and picks behind its status pill, its "Pick up where you
@@ -56,14 +56,14 @@ export interface RecentChat {
  * an unattended run and a hidden chat are the board's or another chat's, not something to pick up.
  */
 export const recentChats = (
-  projects: ReadonlyArray<{ readonly project: { readonly name: string }; readonly threads: ReadonlyArray<Thread> }>,
+  projects: ReadonlyArray<{ readonly project: { readonly name: string; readonly kind?: ProjectKind }; readonly threads: ReadonlyArray<Thread> }>,
   limit = RECENT_LIMIT,
 ): RecentChat[] =>
   projects
     .flatMap(({ project, threads }) =>
       threads
         .filter((t) => !t.hidden && t.parentThreadId === null && t.card === undefined && t.unattended !== true)
-        .map((thread) => ({ thread, projectName: project.name })),
+        .map((thread) => ({ thread, projectName: isGeneralProject(project) ? "Daily chat" : project.name })),
     )
     .sort((a, b) => Date.parse(b.thread.updatedAt) - Date.parse(a.thread.updatedAt))
     .slice(0, limit);

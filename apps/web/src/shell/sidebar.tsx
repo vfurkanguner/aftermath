@@ -1,4 +1,4 @@
-import type { Thread } from "@aftermath/contracts";
+import { isGeneralProject, type Thread } from "@aftermath/contracts";
 import {
   Fragment,
   memo,
@@ -1275,9 +1275,19 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   // The rail picks no project any more (owner 2026-12-15): projects are the panel's accordions.
   const workspaces = useWorkspaceState();
   const currentWorkspace = currentWorkspaceOf(workspaces);
-  const projects = useMemo(
+  const workspaceProjects = useMemo(
     () => projectsInWorkspace(allProjects ?? [], workspaces, currentWorkspace.id),
     [allProjects, workspaces, currentWorkspace.id],
+  );
+  // Real git projects only (used for Boards, Projects tab, Scheduled tasks, counts).
+  // Project-free General chats stay in Personal's Chats & Pinned lists without polluting Projects.
+  const projects = useMemo(
+    () => workspaceProjects.filter(({ project }) => !isGeneralProject(project)),
+    [workspaceProjects],
+  );
+  const chatSources = useMemo(
+    () => (currentWorkspace.organization ? projects : workspaceProjects),
+    [currentWorkspace.organization, projects, workspaceProjects],
   );
   const accordions = useProjectAccordions();
   const tab = useSidebarTab();
@@ -1302,8 +1312,10 @@ export function Sidebar({ app }: { app: AppInfoState }) {
     if (workspace === null) return;
     pruneExpandedChoices(new Set(workspace.projects.flatMap(({ threads }) => threads.map((thread) => thread.id))));
   }, [workspace]);
-  // The panel is about the active project (the dock's), else the first one.
+  // The panel is about the active real project (the dock's), else the first real project.
   const activeId = activeProjectId();
+  const activeIsGeneral =
+    activeId !== null && workspaceProjects.some(({ project }) => project.id === activeId && isGeneralProject(project));
   const current = projects.find(({ project }) => project.id === activeId) ?? projects[0];
   // The Board card's board: the active panel's project, else the panel's own (Sidebar.dc.html).
   // A board revealed from its dock tab names the card until another panel comes to the front.
@@ -1311,13 +1323,14 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const { active: boardProjects, archived: archivedBoards } = splitArchivedBoards(projects);
   const boardId = selectedBoardId(
     boardProjects.map(({ project }) => project.id),
-    activeId,
+    activeIsGeneral ? null : activeId,
     current?.project.id,
     revealedBoard !== null && revealedBoard.activeAt === activeId ? revealedBoard.projectId : null,
   );
-  const runningCount = runningChats(projects).length;
+  const runningCount = runningChats(chatSources).length;
   // Pinned chats (with their card chats) get their own list above the tabs (SidebarSlack.dc.html).
-  const { pinned, recent } = useMemo(() => splitPinned(recentChats(projects)), [projects]);
+  const { pinned, recent } = useMemo(() => splitPinned(recentChats(chatSources)), [chatSources]);
+  // Only real projects show a project label on chat rows; general chats stay minimal without one.
   const projectNames = useMemo(() => new Map(projects.map(({ project }) => [project.id, project.name])), [projects]);
   const orgBoards = useMemo(
     () => projects.filter(({ project }) => project.archivedAt === undefined).map(({ project }) => ({ id: project.id, name: project.name, path: project.path })),
@@ -1330,10 +1343,17 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   );
   const scheduled = hostOwner ? scheduledCount(scheduledLists) : 0;
   const newChat = (worktree: boolean) => {
-    const projectId = current?.project.id;
-    if (projectId === undefined) addLocalProject(true);
-    else openDraft(projectId, { focusComposer: true, ...(worktree ? { worktree: true } : {}) });
+    if (worktree) {
+      const projectId = current?.project.id;
+      if (projectId === undefined) addLocalProject(true);
+      else openDraft(projectId, { focusComposer: true, worktree: true });
+      return;
+    }
+    // Plain new chat works even with 0 projects (or from a general chat) without forcing a folder picker.
+    const projectId = activeIsGeneral ? null : (current?.project.id ?? null);
+    openDraft(projectId, { focusComposer: true });
   };
+  const hasAnyChats = pinned.length > 0 || recent.length > 0;
   return (
     <aside
       id={SIDEBAR_ID}
@@ -1379,12 +1399,16 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                     <Icon name="compose" size="auto" />
                     New chat
                   </DropdownMenuItem>
+                  <DropdownMenuItem data-testid="new-chat-daily" onSelect={() => openDraft(null, { focusComposer: true })}>
+                    <Icon name="chat" size="auto" />
+                    New daily chat
+                  </DropdownMenuItem>
                   <NewChatWorktreeItem projectId={current?.project.id} onSelect={() => newChat(true)} />
                 </DropdownMenuContent>
               </DropdownMenu>
             }
           />
-          <NeedsYouRow projects={projects} activeThreadId={dock.activeThreadId} />
+          <NeedsYouRow projects={chatSources} activeThreadId={dock.activeThreadId} />
           {hostOwner ? <ScheduledNavRow count={scheduled} /> : null}
         </div>
       </div>
@@ -1414,7 +1438,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
               Go to Personal
             </Button>
           </div>
-        ) : projects.length === 0 ? (
+        ) : projects.length === 0 && !hasAnyChats ? (
           <div className="flex flex-col">
             <PanelSection title="Projects">
               <AddProjectButton />

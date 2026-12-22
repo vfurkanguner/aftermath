@@ -260,7 +260,8 @@ const prune = (
       deadTerminals.push(panel);
       continue;
     }
-    if (!projectIds.has(p.projectId)) {
+    if (p.kind === "draft" && p.projectId === null) continue;
+    if (p.projectId === null || !projectIds.has(p.projectId)) {
       doomed.push(panel);
       continue;
     }

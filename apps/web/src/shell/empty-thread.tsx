@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { DEFAULT_MODEL_ID, newChatMode } from "@aftermath/contracts";
+import { DEFAULT_MODEL_ID, isGeneralProject, newChatMode } from "@aftermath/contracts";
 import type { DraftValues } from "@/chat/composer";
 import { useAppSettings } from "@/data/accounts";
 import { useAgents, useWorkspace } from "@/data/store";
@@ -13,7 +13,9 @@ import { HomeScreen } from "./home-screen";
  */
 export function EmptyThread() {
   const workspace = useWorkspace();
-  const projectIds = (workspace?.projects ?? []).map(({ project }) => project.id);
+  const realProjectIds = (workspace?.projects ?? [])
+    .filter(({ project }) => !isGeneralProject(project))
+    .map(({ project }) => project.id);
   const agents = useAgents();
   // Approvals (Settings › Sandbox, onboarding's Preferences): the mode a new chat starts in.
   const startMode = newChatMode(useAppSettings()?.sandbox);
@@ -25,13 +27,17 @@ export function EmptyThread() {
     mode: startMode,
     accountId: null,
   };
-  // The chat starts in the project picked on the composer's chip, else the active (else first) one.
-  const [chosenProject, setChosenProject] = useState<string | null>(null);
+  // `undefined` = follow active/first project; `null` = user explicitly chose "No project" (daily chat).
+  const [chosenProject, setChosenProject] = useState<string | null | undefined>(undefined);
+  const activeId = activeProjectId();
+  const activeRealId = activeId !== null && realProjectIds.includes(activeId) ? activeId : null;
   const projectId =
-    (chosenProject !== null && projectIds.includes(chosenProject) ? chosenProject : null) ??
-    activeProjectId() ??
-    projectIds[0] ??
-    null;
+    chosenProject === null
+      ? null
+      : (chosenProject !== undefined && realProjectIds.includes(chosenProject) ? chosenProject : null) ??
+        activeRealId ??
+        realProjectIds[0] ??
+        null;
   const [worktree, setWorktree] = useState(false);
 
   return (
@@ -51,8 +57,8 @@ export function EmptyThread() {
         onWorktree: setWorktree,
         onThreadStarted: () => {},
         // Opened once the first send settled: a send that failed comes back in the thread's composer.
-        onThreadCreated: (threadId) => {
-          if (projectId !== null) openThread(threadId, projectId);
+        onThreadCreated: (threadId, createdProjectId) => {
+          openThread(threadId, createdProjectId);
         },
       }}
     />

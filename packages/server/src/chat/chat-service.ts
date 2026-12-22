@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { diskCommands, type FillInRunner, makeCommandsRegistry, makeFillIns } from "./composer-commands.js";
-import { stat } from "node:fs/promises";
+import { lstat, mkdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -45,6 +45,7 @@ import {
   type EventBody,
   type PermissionMode,
   type Project,
+  isGeneralProject,
   type QueuedMessage,
   type QueuePauseReason,
   type HeartbeatSignal,
@@ -98,6 +99,7 @@ import * as Cards from "../db/cards.js";
 import * as McpAppViews from "../db/mcp-app-views.js";
 import { mcpConnections } from "../mcp-apps/connections.js";
 import * as Projects from "../db/projects.js";
+import { generalDir } from "../general-dir.js";
 import * as Queued from "../db/queued-messages.js";
 import * as Settings from "../db/settings.js";
 import * as Threads from "../db/threads.js";
@@ -558,9 +560,9 @@ export interface ChatServiceShape {
   readonly getAgents: () => ReadonlyArray<AgentInfo>;
   readonly watchWorkspace: () => Stream.Stream<Workspace>;
   readonly addProject: (path: string) => Effect.Effect<Project, NotGitRepo>;
-  /** `accountId` absent: the settings' default account of `agent`'s kind. */
+  /** `accountId` absent: the settings' default account of `agent`'s kind. `projectId` absent/null: project-free General chat. */
   readonly createThread: (p: {
-    readonly projectId: string;
+    readonly projectId?: string | null | undefined;
     readonly agent: AgentId;
     readonly model: string;
     readonly permissionMode: PermissionMode;
@@ -576,8 +578,8 @@ export interface ChatServiceShape {
   readonly setPinned: (threadId: string, pinned: boolean) => Effect.Effect<Thread, NotFound>;
   /** UI v3 P8d: archives or unarchives an idle root chat that is no card's (`SetThreadArchived`). */
   readonly setArchived: (threadId: string, archived: boolean) => Effect.Effect<Thread, NotFound | ThreadBusy | ThreadActionRefused>;
-  /** UI v3 P8d: moves an idle root chat to another project (`MoveThreadToProject`). */
-  readonly moveToProject: (threadId: string, projectId: string) => Effect.Effect<Thread, NotFound | ThreadBusy | ThreadActionRefused>;
+  /** UI v3 P8d: moves an idle root chat to another project (null: project-free General workspace). */
+  readonly moveToProject: (threadId: string, projectId: string | null) => Effect.Effect<Thread, NotFound | ThreadBusy | ThreadActionRefused>;
   /** UI v3 P8d: the chat's pinned files, the whole list (`SetThreadPinnedFiles`). */
   readonly setPinnedFiles: (threadId: string, paths: ReadonlyArray<string>) => Effect.Effect<Thread, NotFound | InvalidPinnedFiles>;
   /**
@@ -1166,7 +1168,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       });
 
     const buildWorkspace: Effect.Effect<Workspace> = Effect.gen(function* () {
-      const projects = yield* Projects.list().pipe(withDb);
+      const projects = yield* Projects.list({ includeGeneral: true }).pipe(withDb);
       const queued = yield* queue.snapshot;
       const allThreads = yield* Threads.listAll().pipe(withDb);
       const usageReady = !usage.computing() && !usage.partial();
@@ -1383,52 +1385,70 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // denied that `.git`'s `commondir`, `config`, `hooks` and each worktree's `commondir`.
           let commonDir: string | null = null;
           let gitDeny: ReadonlyArray<string> = [];
+          if (isGeneralProject(project)) {
+            yield* Effect.promise(() => mkdir(cwd, { recursive: true })).pipe(Effect.ignore);
+          }
           if (sandboxOn) {
             const worktree = yield* Worktrees.byThread(threadId).pipe(withDb);
-            const check = Option.isSome(worktree)
-              ? worktreeGitDir(project.path, worktree.value.path)
-              : projectGitDir(project.path);
-            if (!check.ok) {
-              yield* log(`turn ${turnId} sandbox refused (git ${check.issue})`);
-              return yield* done({
-                ok: false as const,
-                terminal: failedWith("sandbox-unavailable", gitRefusedMessage(check), thread.accountId),
-              });
+            // Project-free General workspace has no `.git` by design: allow sandboxed turns without
+            // requiring a repository, and deny writing `<cwd>/.git` so commands cannot plant one.
+            const generalHasNoGit =
+              isGeneralProject(project) && Option.isNone(worktree)
+                ? yield* Effect.promise(() =>
+                    lstat(join(cwd, ".git")).then(
+                      () => false,
+                      (err: NodeJS.ErrnoException) => err.code === "ENOENT",
+                    ),
+                  )
+                : false;
+            if (generalHasNoGit) {
+              gitDeny = [join(cwd, ".git")];
+            } else {
+              const check = Option.isSome(worktree)
+                ? worktreeGitDir(project.path, worktree.value.path)
+                : projectGitDir(project.path);
+              if (!check.ok) {
+                yield* log(`turn ${turnId} sandbox refused (git ${check.issue})`);
+                return yield* done({
+                  ok: false as const,
+                  terminal: failedWith("sandbox-unavailable", gitRefusedMessage(check), thread.accountId),
+                });
+              }
+              if (Option.isSome(worktree)) commonDir = check.gitDir;
+              gitDeny = projectGitDenyPaths(check.gitDir);
+              // P10-R16: a worktree turn (a card's or a worktree chat's) may not rewrite its own
+              // `.git` pointer file; checked with every other deny (inexpressible → refused).
+              if (Option.isSome(worktree)) gitDeny = [...gitDeny, worktreePointerDenyPath(worktree.value.path)];
+              // R9-8d: the index's gitlinks, before the adapter runs. A populated one that is not a
+              // submodule absorbed into `.git/modules` (a nested repo dir, or a gitfile into the
+              // working tree) refuses the turn; the first attempt's state is what the turn's end
+              // compares against (a turn that adds or repoints one gets a warning).
+              const scanStarted = performance.now();
+              const state = yield* nestedReposOf(cwd);
+              scanMs = performance.now() - scanStarted;
+              // A scan that could not run refuses the turn (review N1): an agent that breaks the scan
+              // (an oversized or corrupt index, say) must not switch the check off.
+              if (state === null) {
+                yield* log(`turn ${turnId} sandbox refused (git nested-repo scan failed)`);
+                return yield* done({
+                  ok: false as const,
+                  terminal: failedWith("sandbox-unavailable", NESTED_SCAN_FAILED_MESSAGE, thread.accountId),
+                });
+              }
+              const nestedPath = nestedRepoPath(cwd, check.gitDir, state);
+              if (nestedPath !== null) {
+                yield* log(`turn ${turnId} sandbox refused (git nested-repo)`);
+                return yield* done({
+                  ok: false as const,
+                  terminal: failedWith(
+                    "sandbox-unavailable",
+                    `${NESTED_REPO_REFUSED_MESSAGE} ${nestedRepoDetail(cwd, nestedPath)}`,
+                    thread.accountId,
+                  ),
+                });
+              }
+              if (nested === undefined) nested = { cwd, before: state };
             }
-            if (Option.isSome(worktree)) commonDir = check.gitDir;
-            gitDeny = projectGitDenyPaths(check.gitDir);
-            // P10-R16: a worktree turn (a card's or a worktree chat's) may not rewrite its own
-            // `.git` pointer file; checked with every other deny (inexpressible → refused).
-            if (Option.isSome(worktree)) gitDeny = [...gitDeny, worktreePointerDenyPath(worktree.value.path)];
-            // R9-8d: the index's gitlinks, before the adapter runs. A populated one that is not a
-            // submodule absorbed into `.git/modules` (a nested repo dir, or a gitfile into the
-            // working tree) refuses the turn; the first attempt's state is what the turn's end
-            // compares against (a turn that adds or repoints one gets a warning).
-            const scanStarted = performance.now();
-            const state = yield* nestedReposOf(cwd);
-            scanMs = performance.now() - scanStarted;
-            // A scan that could not run refuses the turn (review N1): an agent that breaks the scan
-            // (an oversized or corrupt index, say) must not switch the check off.
-            if (state === null) {
-              yield* log(`turn ${turnId} sandbox refused (git nested-repo scan failed)`);
-              return yield* done({
-                ok: false as const,
-                terminal: failedWith("sandbox-unavailable", NESTED_SCAN_FAILED_MESSAGE, thread.accountId),
-              });
-            }
-            const nestedPath = nestedRepoPath(cwd, check.gitDir, state);
-            if (nestedPath !== null) {
-              yield* log(`turn ${turnId} sandbox refused (git nested-repo)`);
-              return yield* done({
-                ok: false as const,
-                terminal: failedWith(
-                  "sandbox-unavailable",
-                  `${NESTED_REPO_REFUSED_MESSAGE} ${nestedRepoDetail(cwd, nestedPath)}`,
-                  thread.accountId,
-                ),
-              });
-            }
-            if (nested === undefined) nested = { cwd, before: state };
           }
           const account = yield* accounts.contextFor(thread.accountId).pipe(Effect.option);
           if (Option.isNone(account)) {
@@ -2439,7 +2459,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       resolveAccountFor(accounts, agent, accountId);
 
     const insertThread = (
-      p: Omit<Parameters<ChatServiceShape["createThreadInternal"]>[0], "accountId"> & {
+      p: Omit<Parameters<ChatServiceShape["createThreadInternal"]>[0], "accountId" | "projectId"> & {
+        readonly projectId?: string | null | undefined;
         readonly accountId?: string | undefined;
       },
       title: string,
@@ -2447,17 +2468,25 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       sandbox?: SandboxMode,
     ) =>
       Effect.gen(function* () {
-        const project = yield* Projects.get(p.projectId).pipe(withDb);
-        if (Option.isNone(project)) {
-          return yield* Effect.fail(new NotFound({ what: "project", id: p.projectId }));
-        }
+        const resolvedProjectId =
+          p.projectId == null
+            ? (yield* Projects.ensureGeneral(generalDir()).pipe(withDb)).id
+            : yield* Projects.get(p.projectId).pipe(
+                withDb,
+                Effect.flatMap(
+                  Option.match({
+                    onNone: () => Effect.fail(new NotFound({ what: "project", id: p.projectId! })),
+                    onSome: (proj) => Effect.succeed(proj.id),
+                  }),
+                ),
+              );
         // The model is fixed for the thread's life: only an id the agent offers is stored.
         const offered = registry.get(p.agent).info.models.some((m) => m.id === p.model) && (modelAllowed === null || modelAllowed(p.model));
         if (!offered) return yield* Effect.fail(new NotFound({ what: "model", id: p.model }));
         const accountId = yield* accountFor(p.agent, p.accountId);
         const row = yield* Threads.insert({
           id: randomUUID(),
-          projectId: p.projectId,
+          projectId: resolvedProjectId,
           title,
           agent: p.agent,
           model: p.model,
@@ -2574,12 +2603,15 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const moveToProject: ChatServiceShape["moveToProject"] = (threadId, projectId) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
-        const target = yield* Projects.get(projectId).pipe(
-          withDb,
-          Effect.flatMap(Option.match({ onNone: () => Effect.fail(new NotFound({ what: "project", id: projectId })), onSome: Effect.succeed })),
-        );
+        const target =
+          projectId === null
+            ? yield* Projects.ensureGeneral(generalDir()).pipe(withDb)
+            : yield* Projects.get(projectId).pipe(
+                withDb,
+                Effect.flatMap(Option.match({ onNone: () => Effect.fail(new NotFound({ what: "project", id: projectId })), onSome: Effect.succeed })),
+              );
         const refuse = (reason: ThreadActionRefused["reason"]) => Effect.fail(new ThreadActionRefused({ threadId, reason }));
-        if (thread.projectId === projectId) return yield* refuse("same-project");
+        if (thread.projectId === target.id) return yield* refuse("same-project");
         const refusal = yield* rootChatRefusal(thread);
         if (refusal !== null) return yield* refuse(refusal);
         // A worktree is its project's (its folder and branch live there): the chat stays with it.
@@ -2604,7 +2636,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 : false;
             yield* log(`thread moved to another project; session transcript ${copied ? "copied" : "not copied (next turn starts fresh)"}`);
           }
-          yield* Threads.setProject(threadId, projectId).pipe(withDb);
+          yield* Threads.setProject(threadId, target.id).pipe(withDb);
         }).pipe(Effect.ensuring(releaseHold(threadId)));
         yield* hub.workspaceChanged;
         return yield* threadView(threadId);

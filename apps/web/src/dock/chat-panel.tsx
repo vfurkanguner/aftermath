@@ -155,14 +155,14 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
   // the thread's composer through the store. The panel stays mounted from open to close, also
   // while hidden or dragged, so its composer keeps its own unsent text and attachments.
   const onThreadStarted = (id: string): void => claimThread(id, panelId);
-  const onThreadCreated = (id: string): void => convertDraft(panelId, id);
+  const onThreadCreated = (id: string, createdProjectId: string): void => convertDraft(panelId, id, createdProjectId);
   return (
     <div
       ref={rootRef}
       data-testid="chat-panel"
       data-panel-id={panelId}
       data-panel-kind={params.kind}
-      data-project-id={params.projectId}
+      data-project-id={params.projectId ?? undefined}
       data-thread-id={threadId}
       className="@container/dock relative flex h-full min-h-0 flex-row bg-bg"
     >
@@ -182,7 +182,7 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
           onComposerHidden={onComposerHidden}
         />
       </div>
-      {reviewOpen && threadId !== undefined ? (
+      {reviewOpen && threadId !== undefined && params.projectId !== null ? (
         <div data-testid="review-column" className={REVIEW_COLUMN_CLASS}>
           {ReviewPane !== null ? (
             <ReviewPane

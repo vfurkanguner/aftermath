@@ -139,12 +139,12 @@ describe("HomeScreen", () => {
     expect(render()).not.toContain("composer-fold-anchor");
   });
 
-  test("no project: the composer is blocked and the screen offers to add one", () => {
+  test("no project: the composer stays open for project-free chats and the screen still offers to add one", () => {
     state.hasProjects = false;
     state.projects = [];
     state.outside = new Map();
     const html = render("empty-thread", { projectId: null });
-    expect(html).toContain('data-blocked="Add a project to start"');
+    expect(html).toContain('data-blocked=""');
     expect(html).toContain('data-testid="empty-thread-action"');
     expect(html).not.toContain('data-testid="home-status"');
     expect(html).not.toContain('data-testid="home-recent"');

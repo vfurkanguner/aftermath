@@ -7,6 +7,7 @@ import {
   type AgentId,
   CHAT_SLUG_PREFIX,
   type InvalidTitle,
+  isGeneralProject,
   NotFound,
   type PermissionMode,
   SLUG_MAX,
@@ -205,6 +206,7 @@ export const worktreeChatServiceLayer = Layer.effect(
         const title = yield* validTitle(p.title);
         const project = yield* Projects.get(p.projectId).pipe(withDb);
         if (Option.isNone(project)) return yield* Effect.fail(new NotFound({ what: "project", id: p.projectId }));
+        if (isGeneralProject(project.value)) return yield* Effect.fail(new WorktreeError({ reason: "not-git" }));
         const offered = chat
           .getAgents()
           .find((a) => a.id === p.agent)

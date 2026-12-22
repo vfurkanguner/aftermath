@@ -205,6 +205,7 @@ const chatOf = (panel: IDockviewPanel | undefined): ActiveChat | null => {
     };
   }
   if (p.kind === "draft") {
+    if (p.projectId === null) return null;
     return {
       key: draftKey(panel.id),
       projectId: p.projectId,
@@ -620,12 +621,12 @@ const untouchedDraft = (api: DockviewApi): IDockviewPanel | undefined => {
  * project whose toggle differs is never flipped: a new draft opens beside it.
  */
 export const openDraft = (
-  projectId: string,
+  projectId: string | null,
   opts?: { split?: DockSplit; focusComposer?: boolean; worktree?: boolean },
 ): string | null => {
   const api = dockApi;
   if (api === null) return null;
-  const worktree = opts?.worktree === true;
+  const worktree = projectId !== null && opts?.worktree === true;
   if (opts?.split === undefined) {
     const active = api.activePanel;
     const p = panelParams(active);
@@ -708,7 +709,7 @@ export const setThreadPanelsProject = (threadId: string, projectId: string): voi
  * attachments (the composer stays mounted). Its "Worktree" toggle goes off: the new project may
  * not be a git repository. A no-op unless `panelId` is a draft.
  */
-export const setDraftProject = (panelId: string, projectId: string): void => {
+export const setDraftProject = (panelId: string, projectId: string | null): void => {
   const panel = dockApi?.getPanel(panelId);
   const p = panelParams(panel);
   if (panel === undefined || p?.kind !== "draft" || p.projectId === projectId) return;
@@ -728,22 +729,7 @@ export const newChatInGroup = (groupId: string, fallbackProjectId?: string): voi
   const group = api.getGroup(groupId);
   if (group === undefined) return;
   const shown = group.activePanel;
-  const projectId = projectIdOf(panelParams(shown)) ?? activeProjectId() ?? fallbackProjectId;
-  if (projectId === undefined) {
-    // After the folder picker, the draft still opens in this group (if it is still there).
-    void addProject().then((id) => {
-      if (id === null) return;
-      const current = dockApi;
-      const target = current?.getGroup(groupId);
-      // The group (or the dock) went away meanwhile: a plain new chat, wherever the dock is.
-      if (current === null || current === undefined || target === undefined) {
-        openDraft(id, { focusComposer: true });
-        return;
-      }
-      requestFocus(addChatPanel(current, { kind: "draft", projectId: id }, undefined, target.id));
-    });
-    return;
-  }
+  const projectId = projectIdOf(panelParams(shown)) ?? activeProjectId() ?? fallbackProjectId ?? null;
   const untouched = group.panels.find((p) => panelParams(p)?.kind === "draft" && emptyDrafts.has(p.id));
   if (untouched !== undefined) {
     const p = panelParams(untouched);
@@ -787,7 +773,7 @@ const moveDraftChat = (panelId: string, threadId: string): void => {
 };
 
 /** A no-op when the panel is gone (closed while its first send ran). */
-export const convertDraft = (panelId: string, threadId: string): void => {
+export const convertDraft = (panelId: string, threadId: string, createdProjectId?: string): void => {
   const api = dockApi;
   if (api === null) return;
   claimedThreads.delete(threadId);
@@ -795,6 +781,11 @@ export const convertDraft = (panelId: string, threadId: string): void => {
   const p = panelParams(panel);
   // No composer will take a failed first send's text and uploads: they are discarded.
   if (panel === undefined || p === null || isProjectless(p)) {
+    discardUnsent(threadId);
+    return;
+  }
+  const resolvedProjectId = createdProjectId ?? p.projectId;
+  if (resolvedProjectId === null) {
     discardUnsent(threadId);
     return;
   }
@@ -808,7 +799,7 @@ export const convertDraft = (panelId: string, threadId: string): void => {
     panel.api.close();
     return;
   }
-  const next: DockPanelParams = { kind: "thread", projectId: p.projectId, threadId };
+  const next: DockPanelParams = { kind: "thread", projectId: resolvedProjectId, threadId };
   moveDraftChat(panelId, threadId);
   // dockview merges params: a draft's `worktree` key is dropped explicitly (`undefined` deletes).
   panel.api.updateParameters({ ...next, worktree: undefined });
@@ -904,8 +895,8 @@ export const terminalShortcut = (fallbackProjectId?: string): void => {
     }
     return;
   }
-  if (isProjectless(p)) {
-    // The Usage panel (and every project-less panel) has no project: the empty-dock rule's project, as a new tab beside it.
+  if (isProjectless(p) || p.projectId === null) {
+    // Project-less panels and project-free drafts fall back to the first real project's terminal.
     if (fallbackProjectId !== undefined)
       openTerminal({ projectId: fallbackProjectId, split: "within" });
     return;

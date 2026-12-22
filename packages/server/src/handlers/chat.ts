@@ -13,6 +13,7 @@ import {
   NotGitRepo,
   type PermissionMode,
   OwnerOnlySetting,
+  WorktreeError,
 } from "@aftermath/contracts";
 import { AccountService } from "../accounts/account-service.js";
 import { SettingsService } from "../settings/settings-service.js";
@@ -148,8 +149,14 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       // mode it asked for (made, not refused: the client's default is `auto`).
       CreateThread: ({ worktree, ...asked }) =>
         Effect.map(isRemoteNonOwner, (nonOwner) => (nonOwner ? { ...asked, permissionMode: "ask" as const } : asked)).pipe(
-          Effect.flatMap((payload) =>
-            remote(worktree === true ? worktreeChats.create(payload) : chat.createThread(payload), (actor, thread) =>
+          Effect.flatMap((payload) => {
+            const create =
+              worktree === true
+                ? payload.projectId == null
+                  ? Effect.fail(new WorktreeError({ reason: "not-git" }))
+                  : worktreeChats.create({ ...payload, projectId: payload.projectId })
+                : chat.createThread(payload);
+            return remote(create, (actor, thread) =>
               RemoteActivity.addAfter({
                 projectId: thread.projectId,
                 threadId: thread.id,
@@ -157,8 +164,8 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
                 line: RemoteActivity.createdThreadLine(thread.permissionMode, worktree === true),
                 actor,
               }),
-            ),
-          ),
+            );
+          }),
           dbBoundary("CreateThread"),
         ),
       RenameThread: ({ threadId, title }) =>

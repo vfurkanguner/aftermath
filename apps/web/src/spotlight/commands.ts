@@ -58,13 +58,9 @@ const projectOf = (ctx: CommandContext): string | undefined =>
   ctx.activeProjectId ?? ctx.fallbackProjectId;
 const hasProject = (ctx: CommandContext): boolean => projectOf(ctx) !== undefined;
 
-/** A new chat as the dock's new-chat keys open it: with no project yet, adding one first. */
+/** A new chat as the dock's new-chat keys open it: works even without any git project. */
 const newChat = (ctx: CommandContext, split?: "right" | "below"): void => {
-  const projectId = projectOf(ctx);
-  if (projectId === undefined) {
-    addLocalProject(true);
-    return;
-  }
+  const projectId = projectOf(ctx) ?? null;
   openDraft(projectId, { focusComposer: true, ...(split === undefined ? {} : { split }) });
 };
 
@@ -87,6 +83,14 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
     shortcut: "new-tab",
     keywords: ["new tab", "draft", "conversation"],
     run: (ctx) => newChat(ctx),
+  },
+  {
+    id: "new-daily-chat",
+    icon: "chat",
+    title: "New daily chat",
+    shortcut: null,
+    keywords: ["general", "daily", "no project", "scratch", "chat"],
+    run: () => openDraft(null, { focusComposer: true }),
   },
   {
     id: "new-chat-worktree",

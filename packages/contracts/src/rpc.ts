@@ -148,7 +148,8 @@ export const ChatRpcs = RpcGroup.make(
   }),
   Rpc.make("CreateThread", {
     payload: {
-      projectId: Schema.String,
+      /** Absent or null: creates a project-free General (daily activity) chat. */
+      projectId: Schema.optionalKey(Schema.NullOr(Schema.String)),
       agent: AgentId,
       model: Schema.String,
       permissionMode: PermissionMode,
@@ -209,7 +210,7 @@ export const ChatRpcs = RpcGroup.make(
    * remote non-owner may not (`OwnerOnlySetting`).
    */
   Rpc.make("MoveThreadToProject", {
-    payload: { threadId: Schema.String, projectId: Schema.String },
+    payload: { threadId: Schema.String, projectId: Schema.NullOr(Schema.String) },
     success: Thread,
     error: Schema.Union([NotFound, ThreadBusy, ThreadActionRefused, OwnerOnlySetting, DbError]),
   }),

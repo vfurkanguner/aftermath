@@ -1,3 +1,4 @@
+import { isGeneralProject } from "@aftermath/contracts";
 import { type DockviewApi, DockviewReact, type DockviewReadyEvent } from "dockview-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BoardPanel } from "@/board/board-panel";
@@ -37,7 +38,6 @@ import {
   setDockApi,
   terminalShortcut,
 } from "./dock-store";
-import { addLocalProject } from "@/shell/add-local-project";
 import { GroupActions, GroupNewChat } from "./group-actions";
 import { type RestoreResult, dropOwnerOnlyPanels, restoreLayoutAndSweep, startAutosave } from "./layout-persistence";
 import { useHostOwner } from "@/remote/remote-config";
@@ -219,22 +219,22 @@ export function DockArea() {
         openSettings();
         return;
       }
+      const firstRealProject = getWorkspace()?.projects.find((e) => !isGeneralProject(e.project))?.project.id;
       if (id === "board") {
         // The active panel's project, else the first project; nothing without a project.
-        boardShortcut(getWorkspace()?.projects[0]?.project.id);
+        boardShortcut(firstRealProject);
         return;
       }
       if (id === "terminal") {
         // On an empty dock: the first project's terminal, or nothing without a project.
-        terminalShortcut(getWorkspace()?.projects[0]?.project.id);
+        terminalShortcut(firstRealProject);
         return;
       }
-      const projectId = activeProjectId() ?? getWorkspace()?.projects[0]?.project.id;
-      // With no project yet, every new-chat key does what the sidebar's New chat does.
-      if (projectId === undefined) {
-        addLocalProject(true);
-        return;
-      }
+      const activeId = activeProjectId();
+      const activeIsGeneral =
+        activeId !== null && isGeneralProject(getWorkspace()?.projects.find((e) => e.project.id === activeId)?.project);
+      // If active panel is a general chat (or no projects exist), open a project-free daily chat directly.
+      const projectId = activeIsGeneral ? null : (activeId ?? firstRealProject ?? null);
       if (id === "split-right") openDraft(projectId, { split: "right", focusComposer: true });
       else if (id === "split-down") openDraft(projectId, { split: "below", focusComposer: true });
       else openDraft(projectId, { focusComposer: true });

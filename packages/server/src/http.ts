@@ -182,6 +182,7 @@ import { TerminalService, terminalServiceLayer } from "./terminal/terminal-servi
 import { terminalToolsProvider } from "./terminal/mcp-tools.js";
 import { setCorepackHome } from "./kanban/package-manager-pin.js";
 import { setWorktreesHome, worktreesHomeFor } from "./git/worktree-location.js";
+import { generalDirFor, setGeneralDir } from "./general-dir.js";
 import { usageServiceLayer } from "./usage/usage-service.js";
 import { worktreeChatServiceLayer } from "./worktree-chats/service.js";
 
@@ -492,6 +493,7 @@ export const startServer = (
     setCorepackHome(opts.dataDir);
     // AFT-584: card and chat worktrees live beside the data dir, never inside a project.
     setWorktreesHome(worktreesHomeFor(opts.dataDir));
+    setGeneralDir(generalDirFor(opts.dataDir));
     const dbStartedAt = Date.now();
     const db = yield* Layer.buildWithScope(dbLayer(opts.dataDir), scope).pipe(
       Effect.mapError(

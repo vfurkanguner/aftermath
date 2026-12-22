@@ -1,7 +1,8 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
-import { deriveProjectKey, isBoardIcon, Project } from "@aftermath/contracts";
+import { deriveProjectKey, isBoardIcon, Project, type ProjectKind } from "@aftermath/contracts";
 import { cardWorktreesDir } from "../git/worktree-location.js";
+import { ensureGeneralDir } from "../general-dir.js";
 import { realpathOrSelf } from "../sandbox/policy.js";
 
 const COLUMNS = "id, name, path, created_at AS createdAt";
@@ -59,12 +60,29 @@ const worktreesDirOf = (path: string): string => {
   return resolved;
 };
 
-const withKey = (p: Project, all: ReadonlyMap<string, string>, more: ReadonlyMap<string, Extras> = new Map()): Project => {
+/*
+ * Project-free daily chats (0092): `kind` read apart from the core SELECT so databases before 0092
+ * still read projects as `'project'`.
+ */
+const kinds = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly id: string; readonly kind: string | null }>`SELECT id, kind FROM projects`;
+  return new Map<string, ProjectKind>(rows.map((r) => [r.id, r.kind === "general" ? "general" : "project"] as const));
+}).pipe(Effect.orElseSucceed(() => new Map<string, ProjectKind>()));
+
+const withKey = (
+  p: Project,
+  all: ReadonlyMap<string, string>,
+  more: ReadonlyMap<string, Extras> = new Map(),
+  kindMap: ReadonlyMap<string, ProjectKind> = new Map(),
+): Project => {
   const key = all.get(p.id);
   const extra = more.get(p.id);
+  const kind = kindMap.get(p.id);
   // AFT-584: where its worktrees are made (outside the project folder).
   const located: Project = {
     ...p,
+    ...(kind === "general" ? { kind } : {}),
     worktreesDir: worktreesDirOf(p.path),
     ...(extra?.archivedAt === null || extra?.archivedAt === undefined ? {} : { archivedAt: extra.archivedAt }),
     ...(extra?.icon === null || extra?.icon === undefined || !isBoardIcon(extra.icon) ? {} : { icon: extra.icon }),
@@ -104,22 +122,44 @@ export const insertOrGet = (p: { readonly name: string; readonly path: string })
       ON CONFLICT(path) DO NOTHING`;
     const row = yield* Effect.fromOption(yield* byPath(p.path));
     yield* ensureKey(row, yield* keys);
-    return withKey(row, yield* keys, yield* extras);
+    return withKey(row, yield* keys, yield* extras, yield* kinds);
   }).pipe(Effect.orDie);
 
-export const list = () =>
+export const list = (opts?: { readonly includeGeneral?: boolean }) =>
   Effect.gen(function* () {
     const rows = yield* all(undefined);
     const k = yield* keys;
     const more = yield* extras;
-    return rows.map((r) => withKey(r, k, more));
+    const kindMap = yield* kinds;
+    const mapped = rows.map((r) => withKey(r, k, more, kindMap));
+    return opts?.includeGeneral === true ? mapped : mapped.filter((p) => p.kind !== "general");
+  }).pipe(Effect.orDie);
+
+/** Lazily ensures the single built-in General workspace row exists for project-free daily chats. */
+export const ensureGeneral = (dir?: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const physical = ensureGeneralDir(dir);
+    const existing = yield* sql<{ readonly id: string }>`SELECT id FROM projects WHERE kind = 'general' LIMIT 1`;
+    if (existing[0] !== undefined) {
+      const row = yield* Effect.fromOption(yield* byId(existing[0].id));
+      return withKey(row, yield* keys, yield* extras, yield* kinds);
+    }
+    const id = crypto.randomUUID();
+    yield* sql`INSERT INTO projects (id, name, path, created_at, kind)
+      VALUES (${id}, 'General', ${physical}, ${new Date().toISOString()}, 'general')
+      ON CONFLICT DO NOTHING`;
+    const found = yield* sql<{ readonly id: string }>`SELECT id FROM projects WHERE kind = 'general' LIMIT 1`;
+    const targetId = found[0]?.id ?? id;
+    const row = yield* Effect.fromOption(yield* byId(targetId));
+    return withKey(row, yield* keys, yield* extras, yield* kinds);
   }).pipe(Effect.orDie);
 
 export const get = (id: string) =>
   Effect.gen(function* () {
     const row = yield* byId(id);
     if (Option.isNone(row)) return row;
-    return Option.some(withKey(row.value, yield* keys, yield* extras));
+    return Option.some(withKey(row.value, yield* keys, yield* extras, yield* kinds));
   }).pipe(Effect.orDie);
 
 /** UI v3 P8a: archives (now) or restores the project's board. */
@@ -142,7 +182,7 @@ export const getByPath = (path: string) =>
   Effect.gen(function* () {
     const row = yield* byPath(path);
     if (Option.isNone(row)) return row;
-    return Option.some(withKey(row.value, yield* keys, yield* extras));
+    return Option.some(withKey(row.value, yield* keys, yield* extras, yield* kinds));
   }).pipe(Effect.orDie);
 
 /**
@@ -159,5 +199,5 @@ export const insertNew = (p: { readonly name: string; readonly path: string; rea
     yield* sql`UPDATE projects SET card_key = ${key} WHERE id = ${id} AND card_key IS NULL`.pipe(Effect.ignore);
     if (p.icon !== null) yield* sql`UPDATE projects SET icon = ${p.icon} WHERE id = ${id}`.pipe(Effect.ignore);
     const row = yield* Effect.fromOption(yield* byId(id));
-    return withKey(row, yield* keys, yield* extras);
+    return withKey(row, yield* keys, yield* extras, yield* kinds);
   }).pipe(Effect.orDie);

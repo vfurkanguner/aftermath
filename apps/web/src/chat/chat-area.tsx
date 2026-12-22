@@ -1,4 +1,4 @@
-import { type DockPanelParams, newChatMode } from "@aftermath/contracts";
+import { type DockPanelParams, isGeneralProject, newChatMode } from "@aftermath/contracts";
 import { type ComponentProps, type ReactNode, useCallback, useMemo, useState } from "react";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { ThreadEmpty } from "./thread-empty";
@@ -35,7 +35,7 @@ export function ChatArea({
   /** A chat panel's params: a draft or a thread. */
   params: Extract<DockPanelParams, { kind: "draft" | "thread" }>;
   onThreadStarted: (threadId: string) => void;
-  onThreadCreated: (threadId: string) => void;
+  onThreadCreated: (threadId: string, projectId: string) => void;
   /** The panel is shown: a hidden one skips re-rendering turns and later releases its stream. */
   visible: boolean;
   /** The review pane's state and toggle, for the header's diff stat; null on a draft. */
@@ -56,6 +56,7 @@ export function ChatArea({
   const thread = useThreadMeta(threadId);
   const projectId = params.projectId;
   const project = useProject(projectId);
+  const general = projectId === null || isGeneralProject(project);
 
   const firstAgent = agents[0];
   const effectiveDraft: DraftValues | null =
@@ -90,11 +91,11 @@ export function ChatArea({
     <div className="relative flex min-h-0 flex-1 flex-col items-center">
       <div className="w-full">
         <ChatHeader
-          projectId={projectId}
+          projectId={general ? null : projectId}
           threadId={threadId}
           running={running}
-          projectName={project?.name ?? ""}
-          review={review}
+          projectName={general ? "" : (project?.name ?? "")}
+          review={general ? null : review}
           usage={thread?.usage}
           details={threadId === null ? null : details}
         />

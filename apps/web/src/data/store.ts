@@ -6,6 +6,7 @@ import {
   type QuestionAnswers,
   type PermissionMode,
   type Project,
+  isGeneralProject,
   type QueuedMessage,
   type Thread,
   type Workspace,
@@ -66,15 +67,20 @@ export const useWorkspace = (): Workspace | null => use((s) => s.workspace);
 export const getWorkspace = (): Workspace | null => state.workspace;
 /** Whether the first workspace snapshot has arrived. */
 export const useHasWorkspace = (): boolean => use((s) => s.workspace !== null);
-/** Whether the loaded workspace has any projects (`null` before load). */
+/** Whether the loaded workspace has any real git projects (`null` before load). */
 export const useProjectsPresence = (): boolean | null =>
-  use((s) => (s.workspace === null ? null : s.workspace.projects.length > 0));
-/** Stable newline-joined project ids so callers only re-render when the project list changes. */
+  use((s) => (s.workspace === null ? null : s.workspace.projects.some((e) => !isGeneralProject(e.project))));
+/** Stable newline-joined real project ids so callers only re-render when the project list changes. */
 export const useProjectIdsKey = (): string =>
-  use((s) => (s.workspace?.projects ?? []).map((e) => e.project.id).join("\n"));
-/** The first project's id (the fallback of every "new chat" with no project in focus). */
+  use((s) =>
+    (s.workspace?.projects ?? [])
+      .filter((e) => !isGeneralProject(e.project))
+      .map((e) => e.project.id)
+      .join("\n"),
+  );
+/** The first real project's id (the fallback of project-scoped commands). */
 export const useFirstProjectId = (): string | undefined =>
-  use((s) => s.workspace?.projects[0]?.project.id);
+  use((s) => s.workspace?.projects.find((e) => !isGeneralProject(e.project))?.project.id);
 
 /** Structural value equality for decoded JSON records (handles nested objects/arrays like `usage`, `worktree`, `card`). */
 const valueEqual = (a: unknown, b: unknown): boolean => {
@@ -194,8 +200,8 @@ export const onWorkspace = (listener: (workspace: Workspace) => void): (() => vo
 export const useThreadMeta = (threadId: string | null): Thread | undefined =>
   useWorkspaceRecord(threadId, findThread);
 
-/** The workspace's record of a project (undefined when unknown); stable while it is unchanged. */
-export const useProject = (projectId: string): Project | undefined =>
+/** The workspace's record of a project (undefined when unknown or null); stable while it is unchanged. */
+export const useProject = (projectId: string | null): Project | undefined =>
   useWorkspaceRecord(projectId, (workspace, id) => workspace.projects.find((e) => e.project.id === id)?.project);
 /**
  * Whether any card thread of the project is waiting for the owner's approval: the board tab's dot.
@@ -221,8 +227,9 @@ export const useCardRunsLive = (projectId: string): number =>
           .map((t) => t.worktree?.cardId),
       ).size,
   );
-/** Whether any project exists: a boolean snapshot, so other workspace emits re-render nothing. */
-export const useHasProjects = (): boolean => use((s) => (s.workspace?.projects.length ?? 0) > 0);
+/** Whether any real git project exists: a boolean snapshot, so other workspace emits re-render nothing. */
+export const useHasProjects = (): boolean =>
+  use((s) => (s.workspace?.projects ?? []).some((e) => !isGeneralProject(e.project)));
 export const useAgents = (): AgentInfo[] => use((s) => s.agents);
 export const useSidebarError = (): string | null => use((s) => s.error);
 
@@ -302,7 +309,8 @@ export const addProject = async (): Promise<string | null> => {
 };
 
 export interface StartThreadInput {
-  projectId: string;
+  /** Null or absent: creates a project-free General (daily activity) chat. */
+  projectId: string | null;
   agent: AgentInfo["id"];
   model: string;
   permissionMode?: PermissionMode;
@@ -408,7 +416,7 @@ const worktreeErrorCopy = (error: unknown): string | null => {
 
 export type StartThreadResult =
   | { status: "failed" }
-  | { status: "created"; threadId: string; sent: boolean };
+  | { status: "created"; threadId: string; projectId: string; sent: boolean };
 
 export const startThread = async (input: StartThreadInput): Promise<StartThreadResult> => {
   set({ error: null });
@@ -420,7 +428,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
       permissionMode: input.permissionMode ?? DEFAULT_PERMISSION_MODE,
       title: titleFromPrompt(input.text),
       ...(input.accountId === undefined ? {} : { accountId: input.accountId }),
-      ...(input.worktree === true ? { worktree: true } : {}),
+      ...(input.worktree === true && input.projectId !== null ? { worktree: true } : {}),
     }),
   );
   if (!created.ok) {
@@ -435,6 +443,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
     return { status: "failed" };
   }
   const threadId = created.value.id;
+  const projectId = created.value.projectId;
   input.onCreated?.(threadId);
   const sent = await call((c) => c.SendMessage({ threadId, text: input.text, ...withAttachments(input.attachmentIds) }));
   const ok = sent.ok || (await sendLanded(threadId, input.text, 0, sent.error));
@@ -445,7 +454,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
     unsentAttachmentMeta.set(threadId, [...(input.attachmentMeta ?? [])]);
   }
   // The thread stays even if the first send failed; its panel turns from draft to thread.
-  return { status: "created", threadId, sent: ok };
+  return { status: "created", threadId, projectId, sent: ok };
 };
 
 export const send = async (
@@ -619,8 +628,8 @@ const threadAction = async (
 export const setThreadArchived = (threadId: string, archived: boolean): Promise<ThreadActionResult> =>
   threadAction((c) => c.SetThreadArchived({ threadId, archived }), archived ? "Could not archive the chat." : "Could not unarchive the chat.");
 
-/** UI v3 P8d: moves the chat to another project. */
-export const moveThreadToProject = (threadId: string, projectId: string): Promise<ThreadActionResult> =>
+/** UI v3 P8d: moves the chat to another project (null: project-free General workspace). */
+export const moveThreadToProject = (threadId: string, projectId: string | null): Promise<ThreadActionResult> =>
   threadAction((c) => c.MoveThreadToProject({ threadId, projectId }), "Could not move the chat.");
 
 /** UI v3 P8d: the chat's pinned files, the whole list. */
