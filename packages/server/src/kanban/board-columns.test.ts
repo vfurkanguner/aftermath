@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type BoardColumnDef, defaultBoardColumns } from "@aftermath/contracts";
+import { type BoardColumnDef, CLAUDE_MODELS, defaultBoardColumns } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import type { SqlClient } from "effect/sql";
 import { afterEach, describe, expect, test } from "vite-plus/test";
@@ -9,8 +9,10 @@ import * as Cards from "../db/cards.js";
 import { dbLayer } from "../db/client.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
+import { turnEffort } from "../chat/chat-service.js";
 import {
   boardColumnsKey,
+  columnEffort,
   columnTurnAppend,
   columnWaits,
   dispatchCapacity,
@@ -175,5 +177,29 @@ describe("Settings.listPrefix", () => {
         expect((yield* Settings.listPrefix("board.columns.p_")).map(([k]) => k)).toEqual(["board.columns.p_1"]);
       }),
     );
+  });
+});
+
+/** AFT-642 review fix: a column's effort reaches the chat it starts, and the turn sends only what the model offers. */
+describe("column effort", () => {
+  const review = (provider: "claude" | "codex", effort: "low" | "medium" | "high" | "max") => ({
+    ...defaultBoardColumns().find((c) => c.id === "review")!,
+    agent: { provider, model: "m", effort },
+  });
+  const codexModels = [{ id: "gpt-5.5", label: "GPT-5.5", efforts: ["minimal", "low", "medium", "high", "xhigh"] }];
+
+  test("the column's effort goes to a chat of the column's agent, none to another agent's", () => {
+    expect(columnEffort(review("claude", "max"), "claude")).toEqual({ effort: "max" });
+    expect(columnEffort(review("claude", "max"), "codex")).toEqual({});
+    expect(columnEffort(defaultBoardColumns()[0], "claude")).toEqual({});
+  });
+
+  test("a Codex column at Max starts its turns at the model's default, never with an effort Codex rejects", () => {
+    const stored = columnEffort(review("codex", "max"), "codex").effort;
+    expect(stored).toBe("max");
+    expect(turnEffort(codexModels, "gpt-5.5", stored)).toEqual({});
+    expect(turnEffort(codexModels, "gpt-5.5", columnEffort(review("codex", "high"), "codex").effort)).toEqual({ effort: "high" });
+    // A Claude column at Max on Haiku (no effort): none sent either.
+    expect(turnEffort(CLAUDE_MODELS, "claude-haiku-5-5", columnEffort(review("claude", "max"), "claude").effort)).toEqual({});
   });
 });

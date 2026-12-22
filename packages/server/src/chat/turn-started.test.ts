@@ -1,7 +1,7 @@
-import { EventBody } from "@aftermath/contracts";
+import { CLAUDE_MODELS, EventBody } from "@aftermath/contracts";
 import { Schema } from "effect";
 import { expect, test } from "vite-plus/test";
-import { turnStartedBody } from "./chat-service.js";
+import { turnEffort, turnStartedBody } from "./chat-service.js";
 
 /** UI v3: `turn-started` names the account the turn ran with; stored turns without it still replay. */
 
@@ -27,4 +27,22 @@ test("AFT-642: turn-started records the effort the turn ran with; none without o
   expect(turnStartedBody({ ...thread, effort: "low" })).toMatchObject({ type: "turn-started", effort: "low" });
   expect(turnStartedBody(thread)).not.toHaveProperty("effort");
   expect(decode(turnStartedBody({ ...thread, effort: "low" }))).toEqual(turnStartedBody({ ...thread, effort: "low" }));
+});
+
+/** Review fix: a board column offers low…max for any provider; the turn sends only what the model takes. */
+test("AFT-642: a turn hands the agent only an effort the thread's model offers", () => {
+  const codex = [
+    { id: "default", label: "Default" },
+    { id: "gpt-5.5", label: "GPT-5.5", efforts: ["minimal", "low", "medium", "high", "xhigh"], defaultEffort: "medium" },
+  ];
+  // A Codex column set to Max: dropped, the run goes on at the model's default.
+  expect(turnEffort(codex, "gpt-5.5", "max")).toEqual({});
+  expect(turnEffort(codex, "gpt-5.5", "high")).toEqual({ effort: "high" });
+  // A model with no efforts (Default here, Haiku on Claude) never gets one.
+  expect(turnEffort(codex, "default", "low")).toEqual({});
+  expect(turnEffort(CLAUDE_MODELS, "claude-haiku-5-5", "max")).toEqual({});
+  expect(turnEffort(CLAUDE_MODELS, "claude-opus-5-5", "max")).toEqual({ effort: "max" });
+  // An id the agent no longer lists, or no effort at all: none.
+  expect(turnEffort(CLAUDE_MODELS, "claude-old-1", "high")).toEqual({});
+  expect(turnEffort(CLAUDE_MODELS, "claude-opus-5-5", undefined)).toEqual({});
 });

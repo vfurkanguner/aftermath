@@ -217,7 +217,7 @@ const worktreeChat = async (slug: string, card?: { column: "in_progress" | "todo
     A,
     Effect.gen(function* () {
       const w = yield* Worktrees.insert({ id: `w-${slug}`, projectId: A.projectId, cardId: null, threadId: null, path, branch: `aftermath/${slug}`, baseRef: null, baseSha, baseDirty: false, origin: card === undefined ? "chat" : "card" });
-      yield* Threads.insert({ id: threadId, projectId: A.projectId, title: `Chat ${slug}`, agent: "claude", model: "m", permissionMode: "auto", accountId: "acc-work", ...(card === undefined ? { bindWorktreeId: w.id } : {}) });
+      yield* Threads.insert({ id: threadId, projectId: A.projectId, title: `Chat ${slug}`, agent: "claude", model: "m", effort: "max", permissionMode: "auto", accountId: "acc-work", ...(card === undefined ? { bindWorktreeId: w.id } : {}) });
       if (card !== undefined) {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE worktrees SET thread_id = ${threadId} WHERE id = ${w.id}`;
@@ -274,6 +274,8 @@ moveTest("pull: B continues A's worktree chat; A keeps a link; B's first complet
   expect(thread.title).toBe("Chat pull-a");
   expect(thread.move).toBeUndefined();
   expect(thread.accountId).toBe("acc-work");
+  // AFT-642: the picked effort moves with the chat.
+  expect(thread.effort).toBe("max");
   expect(thread.worktree?.branch).toBe("aftermath/pull-a");
   expect(B.holds.has(newId)).toBe(false);
   // History, with the image under a new id, and the move's notice last.

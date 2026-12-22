@@ -38,6 +38,8 @@ import {
   type AgentEvent,
   type AgentId,
   type AgentInfo,
+  type AgentModel,
+  effortFor,
   type Actor,
   type ApprovalDecision,
   type ApprovalNotPending,
@@ -172,6 +174,21 @@ export const turnStartedBody = (
   ...(thread.accountId === "" ? {} : { accountId: thread.accountId }),
   ...(thread.effort === undefined ? {} : { effort: thread.effort }),
 });
+
+/**
+ * AFT-642: the effort a turn hands its agent: the thread's when the agent offers it for the
+ * thread's model, else none (the model's default). A board column's effort (low…max for any
+ * provider) or a `SetThreadEffort` value the model does not take is dropped here, never sent: a
+ * Codex model rejects an effort it does not list, and the turn would fail.
+ */
+export const turnEffort = (
+  models: ReadonlyArray<AgentModel>,
+  model: string,
+  effort: string | undefined,
+): { readonly effort?: string } => {
+  const offered = effortFor(models.find((m) => m.id === model), effort);
+  return offered === undefined ? {} : { effort: offered };
+};
 
 export const credentialHoldApplies = (turn: {
   readonly agent: string;
@@ -1800,7 +1817,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               turnId,
               cwd,
               model: thread.model,
-              ...(thread.effort === undefined ? {} : { effort: thread.effort }),
+              // AFT-642: only an effort the thread's model offers (a board column's or an RPC's may not).
+              ...turnEffort(registry.get(thread.agent).info.models, thread.model, thread.effort),
               // The mode the turn starts in; an approved plan moves the thread on from it mid-turn.
               ...(thread.permissionMode === "plan" ? { planMode: true } : {}),
               resumeSessionId,
