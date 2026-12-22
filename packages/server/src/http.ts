@@ -1658,19 +1658,20 @@ export const startServer = (
                   ),
                 ),
             });
-      if (opts.appLaunch !== undefined) {
-        yield* startReleaseUpdate({
-          launch: opts.appLaunch,
-          dataDir: opts.dataDir,
-          version: opts.version,
-          board,
-          settings: Context.get(engine, SettingsService),
-          mergeInFlight: () => mergeQueue?.busy() ?? false,
-          // Chat turns too (a thread the owner runs outside any card): what keep-awake counts as working.
-          chatTurns: () => Context.get(engine, ThreadHub).stats().statuses,
-          scope,
-        });
-      }
+      const releaseUpdater =
+        opts.appLaunch === undefined
+          ? undefined
+          : yield* startReleaseUpdate({
+              launch: opts.appLaunch,
+              dataDir: opts.dataDir,
+              version: opts.version,
+              board,
+              settings: Context.get(engine, SettingsService),
+              mergeInFlight: () => mergeQueue?.busy() ?? false,
+              // Chat turns too (a thread the owner runs outside any card): what keep-awake counts as working.
+              chatTurns: () => Context.get(engine, ThreadHub).stats().statuses,
+              scope,
+            });
       // First: it sets the dispatcher's pre-start hook, so the resume below (which may dispatch)
       // never starts a card from an unsynced checkout.
       const gitSync = yield* startGitSync(
@@ -1771,12 +1772,24 @@ export const startServer = (
       }
       // Scheduled tasks: recovery, then the tick loop (its first tick claims what came due while off).
       yield* scheduler.start.pipe(Scope.provide(scope));
+      let lastWakeUpdateCheck = 0;
+      const triggerReleaseCheck = (minGapMs: number): Effect.Effect<void> =>
+        releaseUpdater === undefined
+          ? Effect.void
+          : Effect.sync(() => {
+              const nowMs = Date.now();
+              if (nowMs - lastWakeUpdateCheck < minGapMs) return;
+              lastWakeUpdateCheck = nowMs;
+              void releaseUpdater.check();
+            });
       yield* opts.shellPort.messages.pipe(
         Stream.runForEach((message) =>
           message.type === "power"
-            ? Effect.andThen(board.onPower(message.event), scheduler.onPower(message.event))
+            ? Effect.andThen(board.onPower(message.event), scheduler.onPower(message.event)).pipe(
+                Effect.andThen(message.event === "resume" ? triggerReleaseCheck(30_000) : Effect.void),
+              )
             : message.type === "window-state" && message.focused
-              ? gitSync.onFocus
+              ? Effect.andThen(gitSync.onFocus, triggerReleaseCheck(2 * 60_000))
               : Effect.void,
         ),
         Effect.forkIn(scope),

@@ -49,12 +49,14 @@ export interface ReleaseCandidate {
 
 export const zipNameOf = (version: string): string => `Aftermath-${version}-arm64.zip`;
 
+const DOWNLOAD_PREFIX = `https://github.com/${RELEASES_REPO}/releases/download/`.toLowerCase();
+
 const assetUrl = (assets: unknown, name: string): string | undefined => {
   if (!Array.isArray(assets)) return undefined;
   for (const a of assets as ReadonlyArray<Record<string, unknown>>) {
     const url = a?.browser_download_url;
     // Only GitHub's own download links: never a URL a release body could point elsewhere.
-    if (a?.name === name && typeof url === "string" && url.startsWith(`https://github.com/${RELEASES_REPO}/releases/download/`)) {
+    if (a?.name === name && typeof url === "string" && url.toLowerCase().startsWith(DOWNLOAD_PREFIX)) {
       return url;
     }
   }

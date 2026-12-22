@@ -54,6 +54,7 @@ export const startReleaseUpdate = (p: {
     );
     yield* Effect.sync(() => {
       p.settings.onInstallRelease(() => void updater.install());
+      p.settings.onCheckRelease(() => void updater.check());
     });
     yield* p.settings.setReleaseUpdate(updater.view());
     yield* Scope.addFinalizer(p.scope, Effect.sync(updater.stop));

@@ -18,6 +18,8 @@ export interface UpdateTile {
   readonly clickable: boolean;
   readonly label: string;
   readonly hint: string;
+  /** Short pill text shown in the status bar when `active` is true (e.g. `Update 0.0.9`). */
+  readonly badge?: string;
 }
 
 export const UP_TO_DATE = "Up to date";
@@ -32,19 +34,44 @@ export const updateTile = (view: ReleaseUpdateView | undefined, now: number): Up
   }
   switch (view.state) {
     case "available":
-      return { active: true, clickable: true, label: `Restart to update to Aftermath ${version}`, hint: `Aftermath ${version} is available · Restart to update` };
+      return {
+        active: true,
+        clickable: true,
+        label: `Restart to update to Aftermath ${version}`,
+        hint: `Aftermath ${version} is available · Restart to update`,
+        badge: `Update ${version}`,
+      };
     case "failed":
       return {
         active: true,
         clickable: true,
         label: `Retry the update to Aftermath ${version}`,
         hint: `Update to ${version} failed${view.message === undefined ? "" : `: ${view.message}`} · click to try again`,
+        badge: `Retry ${version}`,
       };
     case "downloading":
-      return { active: true, clickable: false, label: `Downloading Aftermath ${version}`, hint: `Downloading and verifying Aftermath ${version}…` };
+      return {
+        active: true,
+        clickable: false,
+        label: `Downloading Aftermath ${version}`,
+        hint: `Downloading and verifying Aftermath ${version}…`,
+        badge: "Downloading…",
+      };
     case "waiting":
-      return { active: true, clickable: false, label: `Aftermath ${version} waits for running cards`, hint: `Aftermath ${version} installs and restarts once no card is running` };
+      return {
+        active: true,
+        clickable: false,
+        label: `Aftermath ${version} waits for running cards`,
+        hint: `Aftermath ${version} installs and restarts once no card is running`,
+        badge: "Waiting…",
+      };
     case "installing":
-      return { active: true, clickable: false, label: `Restarting into Aftermath ${version}`, hint: `Restarting into Aftermath ${version}…` };
+      return {
+        active: true,
+        clickable: false,
+        label: `Restarting into Aftermath ${version}`,
+        hint: `Restarting into Aftermath ${version}…`,
+        badge: "Updating…",
+      };
   }
 };

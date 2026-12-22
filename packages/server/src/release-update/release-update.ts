@@ -30,7 +30,8 @@ import { DEVELOPER_ID_REQUIREMENT, type Run, type RunResult, verifyRelease } fro
  */
 
 export const CHECK_INTERVAL_MS = 15 * 60_000;
-const FIRST_CHECK_MS = 60_000;
+const FIRST_CHECK_MS = 8_000;
+const RETRY_BACKOFF_MS = [60_000, 2 * 60_000, 5 * 60_000] as const;
 const IDLE_POLL_MS = 15_000;
 /** The swap script quits the app well within this; a server still alive after it releases the hold. */
 const SWAP_GIVE_UP_MS = 5 * 60_000;
@@ -107,8 +108,13 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
   let installing = false;
   let stopped = false;
   let swapping = false;
+  let etag: string | null = null;
+  let consecutiveFailures = 0;
+  let retryTimer: NodeJS.Timeout | undefined;
   let giveUpTimer: NodeJS.Timeout | undefined;
   const timers: NodeJS.Timeout[] = [];
+
+  deps.log(`release update: watching v${deps.version}`);
 
   const set = async (next: ReleaseUpdateView) => {
     view = next;
@@ -122,24 +128,54 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
     }
   };
   const boardBusy = () => deps.liveRuns() > 0 || deps.mergeInFlight();
-  const headers = { "User-Agent": USER_AGENT, Accept: "application/vnd.github+json" };
+  const baseHeaders = { "User-Agent": USER_AGENT, Accept: "application/vnd.github+json" };
+
+  const scheduleRetry = () => {
+    if (deps.manual === true || stopped) return;
+    clearTimeout(retryTimer);
+    const delay = RETRY_BACKOFF_MS[Math.min(consecutiveFailures - 1, RETRY_BACKOFF_MS.length - 1)] ?? RETRY_BACKOFF_MS[0];
+    retryTimer = setTimeout(() => void check(), delay);
+    retryTimer.unref();
+  };
 
   const doCheck = async () => {
     // Mid-install the view belongs to the install.
     if (installing || swapping || stopped) return;
     let releases: unknown;
+    let notModified = false;
     try {
-      const res = await deps.fetch(RELEASES_URL, { headers, signal: AbortSignal.timeout(30_000) });
-      if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
-      releases = await res.json();
+      const reqHeaders: Record<string, string> = etag === null ? baseHeaders : { ...baseHeaders, "If-None-Match": etag };
+      const res = await deps.fetch(RELEASES_URL, { headers: reqHeaders, signal: AbortSignal.timeout(30_000) });
+      if (res.status === 304) {
+        notModified = true;
+      } else {
+        if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
+        const nextEtag = res.headers?.get?.("etag") ?? null;
+        if (nextEtag !== null) etag = nextEtag;
+        releases = await res.json();
+      }
+      consecutiveFailures = 0;
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
     } catch (e) {
-      // Offline or rate limited: keep what the last check found.
+      // Offline, timeout, or rate limited: keep what the last check found and retry with backoff.
+      consecutiveFailures += 1;
       deps.log(`release update: check failed: ${String(e)}`);
+      scheduleRetry();
       return;
     }
     if (installing || swapping || stopped) return;
-    candidate = pickRelease(releases, deps.version, badVersions());
     const checkedAt = now();
+    if (notModified) {
+      if (candidate !== null && badVersions().has(candidate.version)) candidate = null;
+      await set(candidate === null ? { state: "idle", checkedAt } : { state: "available", version: candidate.version, checkedAt });
+      return;
+    }
+    const prevVersion = candidate?.version ?? null;
+    candidate = pickRelease(releases, deps.version, badVersions());
+    if (candidate !== null && candidate.version !== prevVersion) {
+      deps.log(`release update: v${candidate.version} available`);
+    }
     await set(candidate === null ? { state: "idle", checkedAt } : { state: "available", version: candidate.version, checkedAt });
   };
 
@@ -301,6 +337,7 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
     stop: () => {
       stopped = true;
       for (const t of timers) clearTimeout(t);
+      clearTimeout(retryTimer);
       clearTimeout(giveUpTimer);
     },
   };

@@ -477,4 +477,6 @@ export const SettingsRpcs = RpcGroup.make(
    * relaunches once no card runs. A no-op without one (`releaseUpdate.state` other than available or failed).
    */
   Rpc.make("InstallReleaseUpdate", { payload: {}, error: DbError }),
+  /** Checks GitHub Releases for a newer Aftermath version now (packaged app only; no-op in dev). */
+  Rpc.make("CheckReleaseUpdate", { payload: {}, error: DbError }),
 );

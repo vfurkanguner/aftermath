@@ -99,6 +99,10 @@ export interface SettingsServiceShape {
   readonly onInstallRelease: (install: () => void) => void;
   /** `InstallReleaseUpdate`: hands the owner's consent to the release updater (none: a no-op). */
   readonly installRelease: () => Effect.Effect<void>;
+  /** The release updater registers its manual/wake check here once it runs. */
+  readonly onCheckRelease: (check: () => void) => void;
+  /** `CheckReleaseUpdate`: asks the release updater to check GitHub Releases now (none: a no-op). */
+  readonly checkRelease: () => Effect.Effect<void>;
   /**
    * Cloud 4d: the team policy in force (its signature already checked), or null. Its locked
    * settings take their locked values (published, and in force for every reader of `get`), an
@@ -305,6 +309,7 @@ export const settingsServiceLayer = (
       const writes = yield* Semaphore.make(1);
       /** The release updater's "Restart to update" (registered once it runs; never in a dev run). */
       let releaseInstall: (() => void) | undefined;
+      let releaseCheck: (() => void) | undefined;
       /** Sets `base` and publishes it as in force. */
       const publish = (next: AppSettings) => {
         base = next;
@@ -458,6 +463,10 @@ export const settingsServiceLayer = (
           releaseInstall = install;
         },
         installRelease: () => Effect.sync(() => releaseInstall?.()),
+        onCheckRelease: (check) => {
+          releaseCheck = check;
+        },
+        checkRelease: () => Effect.sync(() => releaseCheck?.()),
         setPolicy: (next) =>
           Semaphore.withPermit(
             writes,

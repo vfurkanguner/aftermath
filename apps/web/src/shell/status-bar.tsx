@@ -486,13 +486,13 @@ export function StatusBar() {
               aria-disabled={update.clickable ? undefined : true}
               onClick={update.clickable ? () => void call((c) => c.InstallReleaseUpdate({})) : undefined}
               className={cn(
-                "inline-flex h-5.5 shrink-0 items-center gap-1.25 rounded-full bg-s3-fill-2 px-2.5 text-text",
-                update.clickable ? "cursor-pointer hover:bg-sidebar-current" : "cursor-default",
+                "inline-flex h-5.5 shrink-0 items-center gap-1.25 rounded-full bg-signal-soft px-2.5 text-tint",
+                update.clickable ? "cursor-pointer hover:bg-signal-soft/80" : "cursor-default",
                 FOCUS,
               )}
             >
               <Icon name="download" size="sm" />
-              <span className={COUNT}>1</span>
+              <span className="text-ui-xs font-medium">{update.badge ?? "Update"}</span>
             </button>
           </Hint>
         </>
