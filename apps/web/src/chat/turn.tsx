@@ -1,7 +1,7 @@
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { accountLabel, actorLine, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
-import type { PartView, TurnState, TurnView } from "@/data/thread-view";
+import type { AgentSwitchedView, PartView, TurnState, TurnView } from "@/data/thread-view";
 import { memo, type ReactNode, useEffect, useMemo, useState } from "react";
 import { AgentImage, agentTextExtraRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
@@ -370,6 +370,48 @@ const activityLabel = (last: PartView | undefined): string => {
 /** The small line above a message (UI v3 `.cm-label`): muted 12 px, medium. */
 const LABEL_CLASS = "inline-flex min-w-0 items-center gap-1.5 text-ui-sm font-medium text-text-muted";
 
+/**
+ * AFT-651: the divider above the first turn on the agent the chat switched to: "Switched from
+ * Claude · Opus 5.5 to Codex · GPT-5.5 · context handed over (summary + last 12 turns)". It opens
+ * to show the summary of the older turns the new agent was given.
+ */
+function AgentSwitchedLine({ switched }: { switched: AgentSwitchedView }) {
+  const agents = useAgents();
+  const side = (agent: AgentSwitchedView["fromAgent"], model: string) => {
+    const info = agents.find((a) => a.id === agent);
+    return `${info?.label ?? agent} · ${modelLabelOf(info, model)}`;
+  };
+  const handed =
+    switched.recentTurns + switched.summarizedTurns === 0
+      ? "no earlier turns to hand over"
+      : switched.summarizedTurns === 0
+        ? `context handed over (last ${switched.recentTurns} ${switched.recentTurns === 1 ? "turn" : "turns"})`
+        : `context handed over (summary + last ${switched.recentTurns} ${switched.recentTurns === 1 ? "turn" : "turns"})`;
+  const text = `Switched from ${side(switched.fromAgent, switched.fromModel)} to ${side(switched.toAgent, switched.toModel)} · ${handed}`;
+  const line = (
+    <span className="flex min-w-0 items-center gap-2">
+      <AgentMark kind={switched.toAgent} className="size-4 [&_svg]:size-3" />
+      <span className="min-w-0 truncate">{text}</span>
+    </span>
+  );
+  return (
+    <div data-testid="agent-switched" role="separator" aria-label={text} className="flex items-center gap-3 text-ui-sm text-text-muted">
+      <span aria-hidden="true" className="h-px flex-1 bg-sidebar-line" />
+      {switched.summary === "" ? (
+        line
+      ) : (
+        <details className="group max-w-[80%]">
+          <summary className="cursor-pointer list-none hover:text-text">{line}</summary>
+          <pre data-testid="agent-switched-summary" className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-surface-2 p-2 text-left font-sans text-ui-sm">
+            {switched.summary}
+          </pre>
+        </details>
+      )}
+      <span aria-hidden="true" className="h-px flex-1 bg-sidebar-line" />
+    </div>
+  );
+}
+
 /** "Claude · Opus 5.5" with the agent's mark, above a reply whose agent or model changed. */
 function AgentLine({ agent, model }: { agent: NonNullable<TurnView["agent"]>; model: string | null }) {
   const info = useAgents().find((a) => a.id === agent);
@@ -496,6 +538,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   );
   return (
     <div className="flex flex-col gap-5" data-turn-state={turn.state}>
+      {turn.switched === undefined ? null : <AgentSwitchedLine switched={turn.switched} />}
       <div className="group/user flex flex-col items-end gap-1">
       {showAccount && turn.accountId !== null ? <AccountLine accountId={turn.accountId} /> : null}
       {/* UI v3 (ChatSlack `.cm-bubble`): a soft fill, 18 px round, at most 72 % of the column. */}

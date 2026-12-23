@@ -15,6 +15,10 @@ import type { UsageSnapshot } from "./usage-totals.js";
  * always-ask turn (`TurnContext.forceAsk`). One list for the server's gate and the adapters' hooks
  * (Task 5b fix round 4; it was the gate's own).
  */
+/** AFT-651: the in-process server every turn gets to page its chat's history, and its one tool. */
+export const THREAD_TOOLS_SERVER = "aftermath-thread";
+export const THREAD_READ_TOOL = "thread_read";
+
 export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   "Read",
   "Grep",
@@ -39,6 +43,8 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   `mcp__${AGENT_BOARD_SERVER_NAME}__board_propose_plan`,
   // Kanban agent pipeline: a review run's verdict only records it; a review never stops to ask.
   `mcp__${REVIEW_SERVER_NAME}__${REVIEW_TOOL_NAME}`,
+  // AFT-651: the chat's own history, read-only.
+  `mcp__${THREAD_TOOLS_SERVER}__${THREAD_READ_TOOL}`,
 ];
 
 /**

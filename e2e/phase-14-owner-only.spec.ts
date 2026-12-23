@@ -222,6 +222,9 @@ const readDb = <T>(r: Rig, query: string, ...params: string[]): T => {
 
 const threadRow = (r: Rig, threadId: string): { sandbox: string; permissionMode: string } =>
   readDb(r, "SELECT sandbox, permission_mode AS permissionMode FROM threads WHERE id = ?", threadId);
+/** AFT-651: a thread's agent, model and account. */
+const agentRow = (r: Rig, threadId: string): { agent: string; model: string; accountId: string } =>
+  readDb(r, "SELECT agent, model, account_id AS accountId FROM threads WHERE id = ?", threadId);
 const alwaysAllowed = (r: Rig, threadId: string): string[] =>
   JSON.parse(readDb<{ tools: string }>(r, "SELECT always_allowed_tools AS tools FROM threads WHERE id = ?", threadId).tools) as string[];
 const cardMode = (r: Rig, cardId: string): string =>
@@ -323,6 +326,22 @@ test("owner-only-settings", async () => {
   ok(await b.call("SetThreadSandbox", { threadId: thread.id, sandbox: "off" }), "B: sandbox off");
   ok(await b.call("SetPermissionMode", { threadId: thread.id, mode: "auto" }), "B: auto mode");
   expect(threadRow(r, thread.id)).toEqual({ sandbox: "off", permissionMode: "auto" });
+
+  // AFT-651: C may change the chat's model (same agent), never its agent or account (whose
+  // credentials it runs on); B may.
+  refusedWith(await c.call("SetThreadAgent", { threadId: thread.id, agent: "codex", model: "default" }), "OwnerOnlySetting", "C: switch to Codex");
+  refusedWith(
+    await c.call("SetThreadAgent", { threadId: thread.id, agent: "claude", model: "haiku", accountId: "codex-default" }),
+    "OwnerOnlySetting",
+    "C: another account",
+  );
+  ok(await c.call("SetThreadAgent", { threadId: thread.id, agent: "claude", model: "sonnet" }), "C: another Claude model");
+  // B's switch on a chat of its own: `thread` stays on Claude for the turns below.
+  const bSwitch = await newThread(r, "B switches agent");
+  ok(await b.call("SetThreadAgent", { threadId: bSwitch.id, agent: "codex", model: "default" }), "B: switch to Codex");
+  expect(agentRow(r, bSwitch.id), "B's switch took").toEqual({ agent: "codex", model: "default", accountId: "codex-default" });
+  expect(agentRow(r, thread.id), "C's refusals left the agent and account; her model change took").toMatchObject({ agent: "claude", model: "sonnet" });
+  expect(agentRow(r, thread.id).accountId, "C never moved the chat to Codex's account").not.toBe("codex-default");
 
   // R3-2 (fix round 4). UpdateCard: C moves a card toward asking only; B may set auto.
   const ownerCard = await rpcCard(r.a.page, r.alpha, "owner card", { permissionMode: "ask" });

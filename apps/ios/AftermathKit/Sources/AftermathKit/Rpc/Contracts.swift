@@ -397,6 +397,25 @@ public struct ThreadEvent: Decodable, Equatable, Sendable {
     }
 }
 
+/// AFT-651: the `agent-switched` divider's words, as the web chat says them.
+public func agentSwitchedText(from: String, fromModel: String, to: String, toModel: String, recent: Int, summarized: Int) -> String {
+    func agent(_ id: String) -> String {
+        switch id {
+        case "claude": return "Claude"
+        case "codex": return "Codex"
+        case "antigravity": return "Antigravity"
+        case "muse": return "Muse"
+        default: return id
+        }
+    }
+    func model(_ id: String) -> String { id == "default" || id.isEmpty ? "Default" : id }
+    let turns = recent == 1 ? "turn" : "turns"
+    let handed = recent + summarized == 0
+        ? "no earlier turns to hand over"
+        : summarized == 0 ? "context handed over (last \(recent) \(turns))" : "context handed over (summary + last \(recent) \(turns))"
+    return "Switched from \(agent(from)) · \(model(fromModel)) to \(agent(to)) · \(model(toModel)) · \(handed)"
+}
+
 extension EventBody {
     /// Reads a body; any type or required field this build can't read gives `.unknown`.
     static func parse(_ b: JSONValue) -> EventBody {
@@ -445,6 +464,12 @@ extension EventBody {
         case "notice":
             guard let text = s("text") else { break }
             return .notice(text: text)
+        case "agent-switched":
+            // AFT-651: the chat switched agent before this turn: shown as the turn's line.
+            guard let from = s("fromAgent"), let to = s("toAgent") else { break }
+            return .notice(text: agentSwitchedText(
+                from: from, fromModel: s("fromModel") ?? "", to: to, toModel: s("toModel") ?? "",
+                recent: Int(b["recentTurns"]?.numberValue ?? 0), summarized: Int(b["summarizedTurns"]?.numberValue ?? 0)))
         case "mcp-app":
             guard let id = s("toolCallId"), let server = s("server"), let uri = s("resourceUri") else { break }
             return .mcpApp(toolCallId: id, server: server, resourceUri: uri)

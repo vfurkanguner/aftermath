@@ -1,4 +1,5 @@
 import {
+  type AgentId,
   type AgentInfo,
   type AttachmentRejectedReason,
   type AttachmentKind,
@@ -684,6 +685,23 @@ export const setThreadSandbox = async (threadId: string, sandbox: "on" | "off"):
 export const setThreadEffort = async (threadId: string, effort: string | null): Promise<void> => {
   const r = await call((c) => c.SetThreadEffort({ threadId, effort }));
   if (!r.ok) fail("Could not change effort", r.error);
+};
+
+/**
+ * AFT-651: switches a thread's agent and model (`SetThreadAgent`). The same agent's model applies
+ * from the next turn; another agent's starts a fresh session with a context handoff on the next
+ * message. A refusal (a turn or a background job runs) is said in its own words. True once done.
+ */
+export const setThreadAgent = async (
+  threadId: string,
+  p: { readonly agent: AgentId; readonly model: string; readonly effort?: string | null; readonly accountId?: string },
+): Promise<boolean> => {
+  set({ error: null });
+  const r = await call((c) => c.SetThreadAgent({ threadId, ...p }));
+  if (r.ok) return true;
+  if (tagOf(r.error) === "AgentSwitchRefused") set({ error: (r.error as { message: string }).message });
+  else fail("Could not switch the model", r.error);
+  return false;
 };
 
 const LAST_EFFORT_KEY = "aftermath.lastEffort";

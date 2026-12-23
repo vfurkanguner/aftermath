@@ -72,6 +72,7 @@ import {
   send,
   setMode,
   setThreadEffort,
+  setThreadAgent,
   lastEffortFor,
   rememberEffort,
   setNewChatAgent,
@@ -170,6 +171,15 @@ export type ComposerTarget =
       movable?: boolean | undefined;
     };
 
+
+/** AFT-651: another agent picked on a thread, switched to as its next message goes. */
+interface PendingSwitch {
+  readonly threadId: string;
+  readonly agent: AgentInfo["id"];
+  readonly model: string;
+  /** Picked by its account (the account picker); absent: that agent's selected account. */
+  readonly accountId?: string;
+}
 
 /** The thread's account is gone (removed): the picker says so until another is chosen. */
 const REMOVED_ACCOUNT_VALUE = "__removed-account__";
@@ -602,6 +612,7 @@ const ComposerModeControls = memo(function ComposerModeControls({
   movable,
   onToggleMode,
   onDraftModelChange,
+  onThreadModelChange,
   onEffortChange,
   onDraftWorktreeToggle,
 }: {
@@ -621,6 +632,8 @@ const ComposerModeControls = memo(function ComposerModeControls({
   movable: boolean;
   onToggleMode: () => void;
   onDraftModelChange: (nextAgent: AgentInfo["id"], nextModel: string) => void;
+  /** AFT-651: a thread's pick; absent while a turn runs (the chip is fixed then). */
+  onThreadModelChange: ((nextAgent: AgentInfo["id"], nextModel: string) => void) | undefined;
   onEffortChange: (effort: string) => void;
   onDraftWorktreeToggle: () => void;
 }) {
@@ -652,7 +665,7 @@ const ComposerModeControls = memo(function ComposerModeControls({
         agent={agentId}
         model={model}
         effort={effort}
-        onChange={isDraft ? onDraftModelChange : undefined}
+        onChange={isDraft ? onDraftModelChange : onThreadModelChange}
         onEffortChange={onEffortChange}
       />
       {!isDraft && movable && threadId !== null ? (
@@ -754,6 +767,11 @@ export function Composer({
   const accounts = useAccounts();
   /** A thread's account move in flight: the picker waits for it. */
   const [switchingAccount, setSwitchingAccount] = useState(false);
+  /**
+   * AFT-651: another agent picked on a thread's chip (or its account picker): held here, shown on
+   * the chip with an undo, and switched (`SetThreadAgent`) as the next message goes.
+   */
+  const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(null);
   const [text, setText] = useState(initial.text);
   /** AFT-530: the suggestion (its turn) the owner dismissed with Esc. */
   const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
@@ -817,6 +835,10 @@ export function Composer({
   const isDraft = target.kind === "draft";
   const running = target.kind === "thread" && target.running;
   const values = isDraft ? target.draft : target;
+  const pending =
+    target.kind === "thread" && pendingSwitch !== null && pendingSwitch.threadId === target.threadId && pendingSwitch.agent !== target.agent
+      ? pendingSwitch
+      : null;
   const agent = agents.find((a) => a.id === values.agent);
   // Project-free daily chats are allowed: drafts with `projectId === null` are always sendable.
   const noProject = false;
@@ -1240,6 +1262,22 @@ export function Composer({
         failed(target.threadId);
       }
     } else {
+      // AFT-651: the agent picked on the chip takes over as this message goes (with the handoff).
+      if (pending !== null) {
+        const switched = await setThreadAgent(target.threadId, {
+          agent: pending.agent,
+          model: pending.model,
+          effort: lastEffortFor(pending.agent, pending.model),
+          ...(pending.accountId === undefined ? {} : { accountId: pending.accountId }),
+        });
+        if (!switched) {
+          restore(sent);
+          failed(target.threadId);
+          return;
+        }
+        setPendingSwitch(null);
+        if (pending.accountId !== undefined) selectAccount(pending.accountId);
+      }
       // Back to the bottom as the message leaves, so it and the reply are in view.
       announceMessageSent(target.threadId);
       if (await send(target.threadId, sent, attachmentIds)) {
@@ -1352,6 +1390,14 @@ export function Composer({
   const onThreadAccountChange = useCallback((accountId: string) => {
     const cur = targetRef.current;
     if (cur.kind !== "thread") return;
+    // AFT-651: another provider's account means another agent: held for the next message.
+    const picked = accountsRef.current?.find((a) => a.id === accountId);
+    if (picked !== undefined && picked.kind !== cur.agent) {
+      const nextModel = agentsRef.current.find((a) => a.id === picked.kind)?.models[0]?.id ?? "default";
+      setPendingSwitch({ threadId: cur.threadId, agent: picked.kind, model: nextModel, accountId: picked.id });
+      return;
+    }
+    setPendingSwitch(null);
     setSwitchingAccount(true);
     void setThreadAccount(cur.threadId, accountId)
       .then((moved) => {
@@ -1372,6 +1418,20 @@ export function Composer({
       accountId: nextAgent === cur.draft.agent ? cur.draft.accountId : null,
     });
     setNewChatAgent(nextAgent);
+  }, []);
+  /**
+   * AFT-651: a thread's model pick. The same agent's model applies now (from the next turn, same
+   * session); another agent's waits for the next message, when the handoff goes with it.
+   */
+  const onThreadModelChange = useCallback((nextAgent: AgentInfo["id"], nextModel: string) => {
+    const cur = targetRef.current;
+    if (cur.kind !== "thread") return;
+    if (nextAgent === cur.agent) {
+      setPendingSwitch(null);
+      if (nextModel !== cur.model) void setThreadAgent(cur.threadId, { agent: nextAgent, model: nextModel, effort: lastEffortFor(nextAgent, nextModel) });
+      return;
+    }
+    setPendingSwitch({ threadId: cur.threadId, agent: nextAgent, model: nextModel });
   }, []);
   /** AFT-642: a draft keeps the effort (and remembers it for the model); a thread's next turn takes it. */
   const onEffortChange = useCallback((effort: string) => {
@@ -1690,9 +1750,11 @@ export function Composer({
                 // chat it moves the card too, with all its chats (the card's runs use its account).
                 <AccountPicker
                   accounts={accounts}
+                  agents={agents}
                   agent={target.agent}
-                  current={accounts.find((a) => a.id === target.accountId)}
-                  removed={!accounts.some((a) => a.id === target.accountId)}
+                  current={accounts.find((a) => a.id === (pending?.accountId ?? target.accountId))}
+                  removed={pending?.accountId === undefined && !accounts.some((a) => a.id === target.accountId)}
+                  allowSwitchAgent
                   disabled={target.running || switchingAccount}
                   disabledHint={ACCOUNT_BUSY_HINT}
                   onChange={onThreadAccountChange}
@@ -1710,9 +1772,9 @@ export function Composer({
               ) : null}
               <ComposerModeControls
                 agents={agents}
-                agentId={values.agent}
-                model={values.model}
-                effort={values.effort}
+                agentId={pending?.agent ?? values.agent}
+                model={pending?.model ?? values.model}
+                effort={pending === null ? values.effort : lastEffortFor(pending.agent, pending.model)}
                 mode={values.mode}
                 scripted={agent?.scripted === true}
                 isDraft={target.kind === "draft"}
@@ -1725,9 +1787,28 @@ export function Composer({
                 movable={target.kind === "thread" && target.movable === true}
                 onToggleMode={toggleMode}
                 onDraftModelChange={onDraftModelChange}
+                onThreadModelChange={running || switchingAccount ? undefined : onThreadModelChange}
                 onEffortChange={onEffortChange}
                 onDraftWorktreeToggle={onDraftWorktreeToggle}
               />
+              {pending === null ? null : (
+                <span
+                  data-testid="agent-switch-pending"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-s3-fill-2 px-2 text-ui-sm leading-6 text-text-muted"
+                >
+                  <span>
+                    {agents.find((a) => a.id === pending.agent)?.label ?? pending.agent}: switches on your next message
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="agent-switch-undo"
+                    className="font-medium text-text hover:underline"
+                    onClick={() => setPendingSwitch(null)}
+                  >
+                    Undo
+                  </button>
+                </span>
+              )}
             </div>
             <DictationButton panelId={panelId} disabled={starting} />
             <span aria-hidden="true" className="mx-0.5 h-4.5 w-px shrink-0 bg-sidebar-line" />

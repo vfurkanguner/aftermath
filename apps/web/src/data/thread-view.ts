@@ -74,6 +74,19 @@ export interface TurnView {
   model: string | null;
   /** UI v3: the account the turn ran with; null when the event did not say (older turns). */
   accountId: string | null;
+  /** AFT-651: the chat switched agent before this turn (its divider); absent when it did not. */
+  switched?: AgentSwitchedView;
+}
+
+/** AFT-651: the `agent-switched` event, as the transcript's divider shows it. */
+export interface AgentSwitchedView {
+  readonly fromAgent: AgentId;
+  readonly fromModel: string;
+  readonly toAgent: AgentId;
+  readonly toModel: string;
+  readonly recentTurns: number;
+  readonly summarizedTurns: number;
+  readonly summary: string;
 }
 
 /** A turn's usage, retries added together. Cache fields are null unless every event had detail. */
@@ -359,6 +372,11 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
       case "suggestion":
         turn.suggestion = body.text;
         break;
+      case "agent-switched": {
+        const { type: _type, ...switched } = body;
+        turn.switched = switched;
+        break;
+      }
       case "notice":
         pushPart(turn, { kind: "notice", seq: e.seq, text: body.text });
         break;

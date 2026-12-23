@@ -431,14 +431,15 @@ test("composer-unified-controls-row", async () => {
   await expect(hit).toBeVisible({ timeout: UI_MS });
   await hit.click();
   await expect(controls.getByTestId("model-picker")).toHaveText("Sonnet 5.5");
-  // Sent, the chat's project and model are fixed: no project chip, no Worktree, the pill reads as text.
+  // Sent, the chat's project is fixed: no project chip, no Worktree. AFT-651: the model chip still
+  // opens (a switch from the next turn).
   await panel.getByTestId("composer-send").click();
   const thread = page.locator('[data-testid="chat-panel"][data-thread-id]').first();
   await expect(thread.getByTestId("message-user")).toHaveCount(1, { timeout: TURN_MS });
   const threadControls = thread.getByTestId("composer-controls");
   await expect(threadControls.getByTestId("composer-project")).toHaveCount(0);
   await expect(threadControls.getByTestId("composer-worktree-toggle")).toHaveCount(0);
-  await expect(threadControls.getByTestId("agent-picker")).toHaveAttribute("data-fixed", "true");
+  await expect(threadControls.getByTestId("agent-picker")).toHaveAttribute("aria-haspopup", "menu");
   await expect(threadControls.getByTestId("model-picker")).toContainText("Sonnet 5.5");
   await screenshot(page, t, "thread");
   evidence(t, { projectMoved: true, model: "Sonnet 5.5" });
@@ -464,8 +465,8 @@ test("composer-model-versions", async () => {
   await expect.poll(() => dbAll<{ model: string }>(launched.dataDir, "SELECT model FROM threads"), { timeout: UI_MS }).toEqual([
     { model: "claude-opus-5-5" },
   ]);
-  // The thread's fixed model shows the version's label.
-  await expect(page.locator('[data-testid="model-picker"][data-fixed="true"]').first()).toContainText("Opus 5.5", { timeout: UI_MS });
+  // The thread's model chip shows the version's label.
+  await expect(page.locator('[data-testid="chat-panel"][data-thread-id] [data-testid="model-picker"]').first()).toContainText("Opus 5.5", { timeout: UI_MS });
   await screenshot(page, t, "sent");
   evidence(t, { options: MODEL_LABELS, stored: "claude-opus-5-5" });
 });
@@ -546,10 +547,11 @@ test("composer-thread-effort-editable", async () => {
   const thread = page.locator('[data-testid="chat-panel"][data-thread-id]').first();
   await expect(thread.getByTestId("message-user")).toHaveCount(1, { timeout: TURN_MS });
   const controls = thread.getByTestId("composer-controls");
-  await expect(controls.getByTestId("agent-picker")).toHaveAttribute("data-fixed", "true");
   await expect(controls.getByTestId("model-picker")).toHaveText("Opus 5.5");
-  // The model is fixed; the effort still opens and changes for the next turn.
-  await controls.getByTestId("effort-picker").click();
+  // The chip opens on an idle thread (AFT-651); its effort changes for the next turn.
+  await expect(thread.getByTestId("message-assistant").last()).toHaveText("You said: echo thread effort", { timeout: TURN_MS });
+  await expect(controls.getByTestId("agent-picker")).toHaveAttribute("aria-haspopup", "menu", { timeout: UI_MS });
+  await controls.getByTestId("agent-picker").click();
   await pickEffort(page, "max");
   await expect(controls.getByTestId("effort-label")).toHaveText("Max");
   await expect.poll(() => dbAll<{ effort: string | null }>(launched.dataDir, "SELECT effort FROM threads"), { timeout: UI_MS }).toEqual([

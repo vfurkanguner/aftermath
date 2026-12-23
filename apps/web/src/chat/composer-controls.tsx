@@ -589,8 +589,9 @@ function EffortText({ effort }: { readonly effort: string }) {
 /**
  * AFT-642: the model chip, `[mark] Opus 5.5 · High ⌄`, its own chip beside the mode. On a draft
  * it opens the two-step `ModelMenu` (AFT-650: the providers, each one's models beside it), with
- * the Effort control under them; picking a model of another agent switches both. A thread's
- * agent and model are fixed: the chip reads as text, and only its effort opens.
+ * the Effort control under them; picking a model of another agent switches both. On a thread too
+ * (AFT-651): the composer applies the same agent's model at once and holds another agent's for the
+ * next message. While a turn runs the chip is fixed: it reads as text, and only its effort opens.
  */
 export function AgentModelPill({
   agents,
@@ -605,7 +606,7 @@ export function AgentModelPill({
   readonly model: string;
   /** The chosen effort; absent or null: the model's default. */
   readonly effort?: string | null | undefined;
-  /** Absent: the agent and model are fixed (a thread). */
+  /** Absent: the agent and model are fixed (a thread whose turn runs). */
   readonly onChange?: (agent: AgentInfo["id"], model: string) => void;
   /** Absent: the effort is fixed too. */
   readonly onEffortChange?: (effort: string) => void;

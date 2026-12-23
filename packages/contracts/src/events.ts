@@ -172,6 +172,31 @@ export const Notice = Schema.Struct({
   text: Schema.String,
 });
 /**
+ * AFT-651: the chat switched agent (and model) before this turn. Written at the start of the first
+ * turn on the new agent, under its id: the transcript shows it as a divider. `recentTurns` were
+ * handed over verbatim and `summarizedTurns` as `summary`; both 0 when the chat had no turns yet.
+ */
+export const AgentSwitched = Schema.Struct({
+  type: Schema.Literal("agent-switched"),
+  fromAgent: AgentId,
+  fromModel: Schema.String,
+  toAgent: AgentId,
+  toModel: Schema.String,
+  recentTurns: NonNegativeInt,
+  summarizedTurns: NonNegativeInt,
+  summary: Schema.String,
+});
+/** AFT-651: the first line of a context handoff, ahead of the user's message. */
+export const HANDOFF_HEADING = "Context handoff";
+/** AFT-651: the line after the handoff; the user's own message follows it. */
+export const HANDOFF_USER_MARKER = "User message:";
+/** AFT-651: the user's own message in a prompt that may start with a context handoff. */
+export const withoutHandoff = (text: string): string => {
+  if (!text.startsWith(HANDOFF_HEADING)) return text;
+  const at = text.lastIndexOf(`\n\n${HANDOFF_USER_MARKER}\n`);
+  return at < 0 ? text : text.slice(at + HANDOFF_USER_MARKER.length + 3);
+};
+/**
  * Why a turn was cut. `watchdog-idle` / `watchdog-total` (C1 §4): the board's watchdog stopped a
  * hung card turn (no activity for the idle limit, or past its kind's total limit); the engine
  * ends its run as a failure (class transient), never as the owner's stop.
@@ -226,6 +251,8 @@ export const EventBody = Schema.Union([
   TurnFailed,
   TurnInterrupted,
   Notice,
+  // AFT-651: the chat switched agent before this turn (the transcript's divider).
+  AgentSwitched,
   // MCP Apps (spec 2026-12-07): a tool call's view; its HTML, input and result live in `mcp_app_views`.
   McpAppEvent,
   // AFT-530: the agent's suggested next message, after the turn ended.

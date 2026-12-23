@@ -1658,6 +1658,16 @@ const threadEffortMigration = Effect.gen(function* () {
 });
 
 /**
+ * 0094 (AFT-651): `threads.handoff_pending`, the agent switch whose context handoff the next turn
+ * still has to deliver (JSON `{fromAgent, fromModel}`); NULL once delivered or with none. Idempotent.
+ */
+const threadHandoffMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const cols = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('threads')`;
+  if (!cols.some((c) => c.name === "handoff_pending")) yield* sql`ALTER TABLE threads ADD COLUMN handoff_pending TEXT`;
+});
+
+/**
  * 0092 (project-free daily chats): adds `projects.kind` (`'project' | 'general'`) and a partial
  * unique index guaranteeing at most one built-in `'general'` workspace row. Idempotent.
  */
@@ -1764,4 +1774,5 @@ export const migrations = {
   "0091_perf_indexes_and_thread_state": perfIndexesAndThreadStateMigration,
   "0092_general_project": generalProjectMigration,
   "0093_thread_effort": threadEffortMigration,
+  "0094_thread_handoff": threadHandoffMigration,
 };
