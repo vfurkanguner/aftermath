@@ -1,4 +1,4 @@
-import { type CloudUsage, type Diagnosis, type Machine, MACHINES_COPY, type MachineConnectFailed } from "@aftermath/contracts";
+import { type CloudUsage, type Diagnosis, type HostAgentSignIn, type Machine, MACHINES_COPY, type MachineConnectFailed, SIGN_IN_COPY } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import { AddDeviceDialog } from "@/remote/add-device-dialog";
 import type { DevicePath } from "@/remote/add-device-model";
 import { agentAuthLine } from "@/settings/agent-account-section";
 import { RowNote } from "@/settings/row-note";
+import { AgentSignInDialog, type AgentSignInTarget } from "./agent-sign-in-dialog";
 import { SshHostsSection } from "./ssh-hosts-section";
 import { canRemoveCloud, capabilitiesLine, cloudFailureText, limitNotices, limitText, machineSubtitle, parseLimit, primaryAction, routeText, stageTone, stateBadge, usageTotals } from "./machine-words";
 
@@ -41,6 +42,9 @@ export function MachinesSection() {
   const [diagnosing, setDiagnosing] = useState<Machine | null>(null);
   const [errors, setErrors] = useState<Readonly<Record<string, string>>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  /** AFT-645: an agent's link sign-in on one of the owner's servers; `signedInAt` re-reads the rows after one. */
+  const [signingIn, setSigningIn] = useState<AgentSignInTarget | null>(null);
+  const [signedInAt, setSignedInAt] = useState(0);
 
   useEffect(() => onConnected((client) => Stream.runForEach(client.WatchMachines({}), (list) => Effect.sync(() => setMachines(list))).pipe(Effect.ignore)), []);
 
@@ -130,6 +134,10 @@ export function MachinesSection() {
                       {agentAuthLine(m.agentAuth)}
                     </span>
                   )}
+                  {/* AFT-645: each agent's sign-in there, with a link sign-in for one signed out. */}
+                  {m.kind === "server" && m.connected ? (
+                    <MachineAgentSignIns machine={m} refreshKey={signedInAt} onSignIn={(agent) => setSigningIn({ hostId: m.id, machine: m.name, agent })} />
+                  ) : null}
                   {/* AFT-627: what it can run (the columns a project places on it need these). */}
                   {m.capabilities === undefined ? null : (
                     <span data-testid="machine-capabilities" data-os={m.capabilities.os} title={`Probed ${m.capabilities.probedAt}`}>
@@ -246,12 +254,42 @@ export function MachinesSection() {
         />
       ) : null}
       <AddDeviceDialog open={adding !== null} initial={adding?.initial ?? null} onClose={() => setAdding(null)} />
+      <AgentSignInDialog target={signingIn} onClose={() => setSigningIn(null)} onDone={() => setSignedInAt(Date.now())} />
       <DiagnosisDialog machine={diagnosing} onClose={() => setDiagnosing(null)} onForget={(m) => (forget(m), setDiagnosing(null))} />
     </Section>
   );
 }
 
 /** The staged check: this device → network → host → Aftermath on the host; an identity change shows both fingerprints. */
+/** AFT-645: a server's agents, each signed in or not there, with "Sign in" for one signed out. */
+function MachineAgentSignIns({ machine, refreshKey, onSignIn }: { readonly machine: Machine; readonly refreshKey: number; readonly onSignIn: (agent: HostAgentSignIn["agent"]) => void }) {
+  const [rows, setRows] = useState<ReadonlyArray<HostAgentSignIn> | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void call((c) => c.GetHostAgentSignIns({ hostId: machine.id })).then((r) => {
+      if (alive && r.ok) setRows(r.value);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [machine.id, refreshKey]);
+  if (rows === null) return null;
+  return (
+    <span data-testid="machine-agent-sign-ins" className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+      {rows.map((r) => (
+        <span key={r.agent} data-testid="machine-agent-sign-in" data-agent={r.agent} data-signed-in={r.signedIn === null ? "unknown" : String(r.signedIn)} className="flex items-center gap-1">
+          {SIGN_IN_COPY.agentLabel[r.agent]}: {r.signedIn === null ? SIGN_IN_COPY.unknown : r.signedIn ? SIGN_IN_COPY.signedIn : SIGN_IN_COPY.signedOut}
+          {r.signedIn === false ? (
+            <Button data-testid="machine-agent-sign-in-start" variant="link" size="sm" className="h-auto p-0 text-ui-xs" onClick={() => onSignIn(r.agent)}>
+              Sign in
+            </Button>
+          ) : null}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 export function DiagnosisDialog({ machine, onClose, onForget }: { readonly machine: Machine | null; readonly onClose: () => void; readonly onForget: (m: Machine) => void }) {
   const [result, setResult] = useState<Diagnosis | null>(null);
   const [running, setRunning] = useState(false);

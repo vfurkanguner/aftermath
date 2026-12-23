@@ -1,4 +1,4 @@
-import { MACHINES_COPY, MOVE_COPY, type Machine, type MachineConnectFailed, type SshConnectFailure, type SshHost, type ThreadMoveRefused } from "@aftermath/contracts";
+import { MACHINES_COPY, MOVE_COPY, SIGN_IN_AGENTS, SIGN_IN_COPY, type SignInAgent, type Machine, type MachineConnectFailed, type SshConnectFailure, type SshHost, type ThreadMoveRefused } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { isRemoteWindow, localCall, remoteHost } from "@/remote/remote-config";
 import { sshCallFailureText } from "@/machines/ssh-host-words";
 import { openSettingsTab } from "@/settings/settings-store";
 import { blockedBy, groupMachines, sshFailureAction, wakeable } from "./machine-groups";
+import { AgentSignInDialog, type AgentSignInTarget, signInText } from "@/machines/agent-sign-in-dialog";
 import { canOpenTerminal, openTerminalWith, signInCommand, sshCommand } from "./ssh-terminal";
 import { fill, isLiveMove, refusalOf, useMoves } from "./thread-move";
 
@@ -97,6 +98,8 @@ export function MachinePicker({
   const machines = useMachines(open && !remote);
   const sshHosts = useSshHosts(open && !remote);
   const moves = useMoves();
+  // AFT-645: the agent's link sign-in on the machine that refused the move; `retry` moves again once done.
+  const [signIn, setSignIn] = useState<{ readonly target: AgentSignInTarget; readonly retry: () => void; readonly terminal?: () => void } | null>(null);
   // A refusal says why the last pick failed; it goes when the menu opens again or after a while.
   // Progress stays while the pick runs, and a refusal with a way out stays until the menu opens.
   useEffect(() => {
@@ -128,7 +131,59 @@ export function MachinePicker({
   const { own, cloud, ssh } = groupMachines(machines ?? [], sshHosts ?? []);
   const disabledHint = running ? COPY.busy : null;
 
-  const moveTo = (m: Machine) => start(() => call((c) => c.MoveThreadTo({ threadId, hostId: m.id })));
+  const terminal = (command: string, label: string): Note["action"] =>
+    canOpenTerminal(threadId) ? { label, run: () => void openTerminalWith(threadId, command) } : undefined;
+
+  /**
+   * AFT-645: a move refused because the chat's agent is signed out there: the note says "Sign in to
+   * <Agent> on <machine>"; its action opens the link sign-in, which moves the chat again once done.
+   * An agent with no link sign-in keeps AFT-644's terminal (for an SSH host).
+   */
+  const signedOut = (hostId: string, machine: string, alias: string | null, retry: () => void): Note => {
+    const agent = getThreadMeta(threadId)?.agent ?? "claude";
+    const viaTerminal = alias === null ? undefined : terminal(signInCommand(alias, agent), COPY.signInThere);
+    if (!(SIGN_IN_AGENTS as ReadonlyArray<string>).includes(agent)) return { text: refusalOf({ reason: "agent-signed-out" }), tone: "error", ...(viaTerminal === undefined ? {} : { action: viaTerminal }) };
+    const target: AgentSignInTarget = { hostId, machine, agent: agent as SignInAgent };
+    return {
+      text: signInText(SIGN_IN_COPY.action, target),
+      tone: "error",
+      action: { label: COPY.signInThere, run: () => setSignIn({ target, retry, ...(viaTerminal === undefined ? {} : { terminal: viaTerminal.run }) }) },
+    };
+  };
+
+  /** Moves the chat to `hostId`, asked again while its link comes up (right after a connect); its refusal told. */
+  const moveThere = (hostId: string, machine: string, alias: string | null, linkWaitMs: number) => {
+    setBusy(true);
+    void (async () => {
+      const until = Date.now() + linkWaitMs;
+      for (;;) {
+        const moved = await call((c) => c.MoveThreadTo({ threadId, hostId }));
+        if (moved.ok) {
+          setBusy(false);
+          setNote(null);
+          return;
+        }
+        const reason = (moved.error as Partial<ThreadMoveRefused> | undefined)?.reason;
+        // The tunnel is up but the pair link is still coming: asked again for a while.
+        if (reason === "offline" && Date.now() < until) {
+          await new Promise((r) => setTimeout(r, LINK_RETRY_MS));
+          continue;
+        }
+        setBusy(false);
+        const retry = () => {
+          setNote({ text: SIGN_IN_COPY.moving, tone: "info" });
+          moveThere(hostId, machine, alias, LINK_WAIT_MS);
+        };
+        return setNote(reason === "agent-signed-out" ? signedOut(hostId, machine, alias, retry) : { text: refusalOf(moved.error), tone: "error" });
+      }
+    })();
+  };
+
+  const aliasOf = (machineId: string): string | null => (sshHosts ?? []).find((h) => h.machineId === machineId)?.alias ?? null;
+  const moveTo = (m: Machine) => {
+    setNote(null);
+    moveThere(m.id, m.name, aliasOf(m.id), 0);
+  };
   // A sleeping cloud host is woken (about a minute; the control plane starts it), then picked again.
   const wake = (m: Machine, name: string) =>
     start(() => call((c) => c.WakeMachine({ machineId: m.id })), {
@@ -148,8 +203,6 @@ export function MachinePicker({
       setBusy(false);
       setNote({ text, tone: "error", ...(action === undefined ? {} : { action }) });
     };
-    const terminal = (command: string, label: string): Note["action"] =>
-      canOpenTerminal(threadId) ? { label, run: () => void openTerminalWith(threadId, command) } : undefined;
     void (async () => {
       const connected = await call((c) => c.ConnectSshHost({ alias: h.alias }));
       if (!connected.ok) {
@@ -160,24 +213,7 @@ export function MachinePicker({
         return fail(sshCallFailureText(h.alias, connected.error), action);
       }
       setNote({ text: fill(COPY.sshConnecting, { alias: h.alias }), tone: "info" });
-      const hostId = connected.value.machineId;
-      const until = Date.now() + LINK_WAIT_MS;
-      for (;;) {
-        const moved = await call((c) => c.MoveThreadTo({ threadId, hostId }));
-        if (moved.ok) {
-          setBusy(false);
-          setNote(null);
-          return;
-        }
-        const reason = (moved.error as Partial<ThreadMoveRefused> | undefined)?.reason;
-        // The tunnel is up but the pair link is still coming: asked again for a while.
-        if (reason === "offline" && Date.now() < until) {
-          await new Promise((r) => setTimeout(r, LINK_RETRY_MS));
-          continue;
-        }
-        const agent = getThreadMeta(threadId)?.agent ?? "claude";
-        return fail(refusalOf(moved.error), reason === "agent-signed-out" ? terminal(signInCommand(h.alias, agent), COPY.signInThere) : undefined);
-      }
+      moveThere(connected.value.machineId, h.alias, h.alias, LINK_WAIT_MS);
     })();
   };
 
@@ -272,6 +308,16 @@ export function MachinePicker({
           {note.action.label}
         </Button>
       ) : null}
+      <AgentSignInDialog
+        target={signIn?.target ?? null}
+        onClose={() => setSignIn(null)}
+        onDone={() => {
+          const retry = signIn?.retry;
+          setSignIn(null);
+          retry?.();
+        }}
+        {...(signIn?.terminal === undefined ? {} : { terminal: signIn.terminal })}
+      />
     </>
   );
 }
