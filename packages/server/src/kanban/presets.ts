@@ -27,6 +27,9 @@ export const DEFAULT_PRESETS: Readonly<Record<PresetKind, string>> = {
     // AFT-595: a spec the owner left uncommitted in main never reached the card's worktree.
     "Your worktree starts from the main branch's last commit: files the owner has not committed in their own checkout (new specs, local edits) are not carried into it. When the card names a file you cannot find, it may be one of those: ask the owner with board_ask_owner rather than guess its content.",
     "When you are done, commit your work with a clear commit message, then summarise what changed and how you verified it.",
+    // 2026-12-23 (Opus 5.6 checks its own work more than 5.5 did; its guide: say how much checking a
+    // task needs): the board's review and Test stage check after the hand-in, so a run stops there.
+    "How much to check: the typecheck and the unit tests your change affects, and, when it changes UI or app behaviour, the e2e tests it selects (board_run_e2e). The board's independent review and its Test stage check the rest after you hand in: do not run the whole suite or repeat what they cover.",
     "Before you end your turn, update the card's progress note with board_set_progress (the decisions you made, what is done, what comes next): every later run of this card, after a retry, a restart or a review, starts from it.",
     "When something outside your change keeps you from doing or checking the work (the app or browser cannot launch, an MCP server did not connect, dependencies or a tool are missing, the sandbox blocks it), or the task is unclear or impossible as written, report it with board_report_problem: the owner sees it on the card and in Metrics, where a note alone gets lost.",
     // AFT-565: an agent that must stop for the owner says so, instead of ending with no change.
