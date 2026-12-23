@@ -583,8 +583,9 @@ test("ssh-host-runs-as-a-service-and-comes-back-after-a-remote-reboot", async ()
   await disposeInstances([inst]);
   inst = undefined;
   const before = remoteRun("box");
-  process.kill(before.pid, "SIGKILL");
-  await expect.poll(() => alive(before.pid)).toBe(false);
+  const down = await stopRemoteServer("box");
+  expect(down.pidGone && down.openPorts.length === 0, JSON.stringify(down)).toBe(true);
+  expect(remoteSystemctl("box", "is-active", REMOTE_UNIT).stdout.trim()).toBe("inactive");
   expect(remoteSystemctl("box", "start", REMOTE_UNIT).status).toBe(0);
 
   // The server is back on its ports with no app running.
