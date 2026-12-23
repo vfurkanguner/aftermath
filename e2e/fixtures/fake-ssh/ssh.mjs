@@ -90,6 +90,8 @@ if (noCommand && forward !== undefined) {
   for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => process.exit(0));
 } else {
   const remoteEnv = process.env.FAKE_SSH_REMOTE_ENV ? JSON.parse(process.env.FAKE_SSH_REMOTE_ENV) : {};
-  const child = spawn("sh", ["-c", command], { env: { ...process.env, ...remoteEnv, HOME: home, PATH: `${join(import.meta.dirname, "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}` }, stdio: "inherit" });
+  // The remote's login has its own XDG dirs (under its HOME), never the app's scratch ones.
+  const { XDG_CONFIG_HOME: _xdg, ...local } = process.env;
+  const child = spawn("sh", ["-c", command], { env: { ...local, ...remoteEnv, HOME: home, PATH: `${join(import.meta.dirname, "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}` }, stdio: "inherit" });
   child.on("exit", (code) => process.exit(code ?? 255));
 }

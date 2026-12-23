@@ -554,7 +554,7 @@ const REMOTE_UNIT = "aftermath-ssh";
 /** Runs the fake remote's `systemctl --user …` as the remote user (its HOME), as systemd would at boot. */
 const remoteSystemctl = (alias: string, ...args: string[]) =>
   spawnSync(join(repoRoot, "e2e/fixtures/fake-ssh/bin/systemctl"), ["--user", ...args], {
-    env: { ...process.env, HOME: join(root, "remote", alias), FAKE_SSH_SYSTEMD: "1" },
+    env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "XDG_CONFIG_HOME")), HOME: join(root, "remote", alias), FAKE_SSH_SYSTEMD: "1" },
     encoding: "utf8",
   });
 
