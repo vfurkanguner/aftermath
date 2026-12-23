@@ -169,3 +169,39 @@ export const isSlashCommand = (text: string): boolean => /^\/[A-Za-z][\w:-]*(\s|
  */
 export const withHandoff = (handoff: string, userText: string): string | null =>
   isSlashCommand(userText) ? null : `${handoff}\n\n${HANDOFF_USER_MARKER}\n${userText}`;
+
+export { THREAD_READ_TOOL, THREAD_TOOLS_SERVER } from "@aftermath/contracts";
+/** Turns listed per page, and characters of one turn per page. */
+const LIST_PAGE = 50;
+const TEXT_PAGE = 8_000;
+
+/**
+ * AFT-651: `thread_read`'s answer over the chat's finished turns (oldest first, numbered from 1).
+ * No `turn`: the list of turns from `offset` (a turn number), one line each. A `turn`: that turn's
+ * whole text (the user's message, then the reply) from character `offset`, a page at a time; the
+ * answer says the next offset while more is left.
+ */
+export const readThread = (
+  turns: ReadonlyArray<HandoffTurn>,
+  p: { readonly turn?: number | undefined; readonly offset?: number | undefined },
+): { readonly text: string; readonly isError: boolean } => {
+  if (turns.length === 0) return { text: "This chat has no turns yet.", isError: false };
+  const offset = Math.max(0, Math.floor(p.offset ?? 0));
+  if (p.turn === undefined) {
+    const from = Math.max(1, offset);
+    const page = turns.slice(from - 1, from - 1 + LIST_PAGE);
+    if (page.length === 0) return { text: `There are ${turns.length} turns; none from turn ${from}.`, isError: true };
+    const lines = page.map((t, i) => `Turn ${from + i}: ${cut(t.user, 120) || "(no text)"}`);
+    const last = from - 1 + page.length;
+    const more = last < turns.length ? `\n(Turns ${last + 1}–${turns.length} follow: call again with offset ${last + 1}.)` : "";
+    return { text: `${turns.length} turns.\n${lines.join("\n")}${more}`, isError: false };
+  }
+  const n = Math.floor(p.turn);
+  const t = turns[n - 1];
+  if (t === undefined) return { text: `There is no turn ${n}: the chat has turns 1–${turns.length}.`, isError: true };
+  const whole = `User:\n${t.user}\n\nAssistant:\n${t.reply}`;
+  if (offset >= whole.length && whole.length > 0) return { text: `Turn ${n} is ${whole.length} characters long.`, isError: true };
+  const end = Math.min(whole.length, offset + TEXT_PAGE);
+  const more = end < whole.length ? `\n\n(More follows: call again with turn ${n}, offset ${end}.)` : "";
+  return { text: `Turn ${n} (characters ${offset}–${end} of ${whole.length}):\n${whole.slice(offset, end)}${more}`, isError: false };
+};

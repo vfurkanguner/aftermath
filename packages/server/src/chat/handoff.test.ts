@@ -1,6 +1,6 @@
 import { HANDOFF_HEADING, HANDOFF_USER_MARKER, type EventBody } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
-import { buildHandoff, handoffTurnsFromEvents, withHandoff } from "./handoff.js";
+import { buildHandoff, handoffTurnsFromEvents, readThread, withHandoff } from "./handoff.js";
 
 /** A stored turn as the event log holds it: the user's message, the reply streamed in chunks. */
 const turn = (n: number, user: string, reply: string): Array<{ turnId: string; body: EventBody }> => {
@@ -49,4 +49,17 @@ test("the user's message follows the handoff; a slash command defers it to the n
     `Context handoff (Claude → Codex)\nstuff\n\n${HANDOFF_USER_MARKER}\nwhat next?`,
   );
   expect(withHandoff("Context handoff\nstuff", "/review")).toBeNull();
+});
+
+test("thread_read lists the chat's turns and pages one turn's text", () => {
+  const turns = handoffTurnsFromEvents(thirtyTurns);
+  const list = readThread(turns, {});
+  expect(list.text).toContain("30 turns.");
+  expect(list.text).toContain("Turn 1: Remember this: the deploy key lives in vault path secret/aurora.");
+  const one = readThread(turns, { turn: 1 });
+  expect(one.text).toContain("Noted: secret/aurora.");
+  const long = readThread([{ user: "q", reply: "z".repeat(10_000) }], { turn: 1 });
+  expect(long.text).toContain("call again with turn 1, offset 8000");
+  expect(readThread([{ user: "q", reply: "z".repeat(10_000) }], { turn: 1, offset: 8000 }).text).not.toContain("More follows");
+  expect(readThread(turns, { turn: 31 }).isError).toBe(true);
 });

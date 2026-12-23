@@ -90,7 +90,7 @@ import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import { after as eventsAfter, lastTurnOf } from "../db/events.js";
-import { buildHandoff, handoffTurnsFromEvents, withHandoff } from "./handoff.js";
+import { buildHandoff, handoffTurnsFromEvents, readThread, THREAD_READ_TOOL, THREAD_TOOLS_SERVER, withHandoff } from "./handoff.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
 import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.js";
@@ -1082,6 +1082,54 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       }
       return servers.length === 0 ? {} : { turnToolServers: servers };
     };
+    /** The thread's stored events, oldest first (paged reads, for the handoff and `thread_read`). */
+    const allEvents = (threadId: string) =>
+      Effect.gen(function* () {
+        const events: Array<ThreadEvent> = [];
+        const PAGE = 5_000;
+        for (let at = 0; ; ) {
+          const page = yield* eventsAfter(threadId, at, PAGE).pipe(withDb);
+          events.push(...page);
+          if (page.length < PAGE) break;
+          at = page[page.length - 1]!.seq;
+        }
+        return events;
+      });
+    // AFT-651: every turn gets `thread_read`, to page the chat's own history (a handoff summarizes
+    // the older turns; their details stay a call away). Read-only, the chat's own events.
+    turnToolsProviders.push((t) => [
+      {
+        name: THREAD_TOOLS_SERVER,
+        tools: [
+          {
+            name: THREAD_READ_TOOL,
+            description:
+              "Reads this chat's earlier turns, as stored by Aftermath (whichever agent ran them). Without `turn`: lists the turns, " +
+              "numbered from 1, one line each (`offset`: the first turn to list). With `turn`: that turn's whole text, the user's " +
+              "message then the reply, a page at a time from character `offset`. Use it for details a context handoff summarized.",
+            params: [
+              { name: "turn", description: "The turn's number (from the list); omit it to list the turns.", required: false, type: "number" },
+              { name: "offset", description: "With `turn`: the character to start from; without: the first turn to list.", required: false, type: "number" },
+            ],
+            call: (input) =>
+              allEvents(t.threadId).pipe(
+                Effect.map((events) => {
+                  const num = (v: unknown) => (typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : undefined);
+                  const turn = num(input.turn);
+                  const offset = num(input.offset);
+                  // The running turn is not history yet.
+                  const done = events.filter((e) => e.turnId !== t.turnId);
+                  return readThread(handoffTurnsFromEvents(done), {
+                    turn: turn !== undefined && Number.isFinite(turn) ? turn : undefined,
+                    offset: offset !== undefined && Number.isFinite(offset) ? offset : undefined,
+                  });
+                }),
+                Effect.catchCause(() => Effect.succeed({ text: "The chat's history could not be read.", isError: true })),
+              ),
+          },
+        ],
+      },
+    ]);
     // AFT-571: every turn but a remote non-owner's gets `board_run_job` (in the thread's sandbox).
     turnToolsProviders.push((t) => {
       if (t.caller === "remote-non-owner") return [];
@@ -2925,14 +2973,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       Effect.gen(function* () {
         const pending = yield* Threads.handoffPendingOf(thread.id).pipe(withDb);
         if (pending === null) return null;
-        const events: Array<ThreadEvent> = [];
-        const PAGE = 5_000;
-        for (let at = 0; ; ) {
-          const page = yield* eventsAfter(thread.id, at, PAGE).pipe(withDb);
-          events.push(...page);
-          if (page.length < PAGE) break;
-          at = page[page.length - 1]!.seq;
-        }
+        const events = yield* allEvents(thread.id);
         const side = (agent: AgentId, model: string) => {
           const info = registry.get(agent).info;
           return { agent, agentLabel: info.label, modelLabel: info.models.find((m) => m.id === model)?.label ?? model };
