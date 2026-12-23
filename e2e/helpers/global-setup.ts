@@ -102,6 +102,8 @@ function runIncludesCaptureBrowserSpecs(): boolean {
 }
 
 export const RESET_MARKER_ENV = "AFTERMATH_E2E_RESET_MARKER";
+/** `1`: this run leaves e2e/artifacts as they are (a harness test that selects no test). */
+export const NO_ARTIFACT_RESET_ENV = "AFTERMATH_E2E_NO_ARTIFACT_RESET";
 
 export const LIVE_PHASES = (): string[] => (process.env.AFTERMATH_LIVE_CLAUDE === "1" ? [...PHASES, LIVE_PHASE] : [...PHASES]);
 
@@ -111,7 +113,11 @@ export default async function globalSetup(): Promise<void> {
   // Workers inherit this env.
   process.env.AFTERMATH_AUTH_URL = "none";
   const marker = process.env[RESET_MARKER_ENV];
-  if (marker === undefined || marker === "" || !existsSync(marker)) {
+  // 2026-12-23: a harness test that drives run.mjs in the real checkout (scripts/board-e2e/
+  // json-dir-env.test.mjs, no test selected) wiped the committed e2e/artifacts (717 files): such a
+  // run keeps them (`NO_ARTIFACT_RESET_ENV`).
+  const keep = process.env[NO_ARTIFACT_RESET_ENV] === "1";
+  if (!keep && (marker === undefined || marker === "" || !existsSync(marker))) {
     for (const phase of LIVE_PHASES()) resetPhase(phase);
     resetSharedAppRecords();
     if (marker !== undefined && marker !== "") {

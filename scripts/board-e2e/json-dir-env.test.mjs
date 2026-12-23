@@ -23,6 +23,9 @@ test("e2e/run.mjs writes per-lane JSON into AFTERMATH_E2E_JSON_DIR even when PLA
         env: {
           ...process.env,
           AFTERMATH_E2E_TARGET: "dev",
+          // 2026-12-23: this runs in the real checkout; its global setup must not wipe the committed
+          // e2e/artifacts (e2e/helpers/global-setup.ts `NO_ARTIFACT_RESET_ENV`).
+          AFTERMATH_E2E_NO_ARTIFACT_RESET: "1",
           AFTERMATH_E2E_JSON_DIR: jsonDir,
           PLAYWRIGHT_JSON_OUTPUT_FILE: hijacked,
         },
