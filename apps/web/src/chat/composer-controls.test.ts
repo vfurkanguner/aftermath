@@ -1,6 +1,6 @@
-import { CLAUDE_MODELS, type AgentInfo } from "@aftermath/contracts";
+import { type Account, CLAUDE_MODELS, MUSE_MODELS, type AgentInfo } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { groupModels, modelChipLabel, modelLabelOf, shownEffort } from "./composer-controls";
+import { agentAvailability, groupModels, modelChipLabel, modelLabelOf, searchModels, shownEffort } from "./composer-controls";
 
 const claude: AgentInfo = { id: "claude", label: "Claude", models: CLAUDE_MODELS, scripted: false };
 
@@ -15,6 +15,31 @@ describe("the agent and model pill's menu", () => {
     expect(modelLabelOf(claude, "claude-opus-5-5")).toBe("Opus 5.5");
     expect(modelLabelOf(claude, "claude-old-1")).toBe("claude-old-1");
     expect(modelLabelOf(undefined, "default")).toBe("default");
+  });
+});
+
+describe("AFT-650: the two-step model menu", () => {
+  const muse: AgentInfo = { id: "muse", label: "Muse", models: MUSE_MODELS, scripted: false };
+  const codex: AgentInfo = { id: "codex", label: "Codex", models: [{ id: "default", label: "Default" }], scripted: false };
+  const account = (kind: Account["kind"], status: Account["status"]) => ({ kind, status });
+
+  it("searching lists matching models of every provider, flat, best first", () => {
+    const hits = searchModels([claude, codex, muse], "son");
+    expect(hits.map((h) => `${h.agent.id}:${h.model.label}`)).toEqual(["claude:Sonnet 5.5", "claude:Sonnet (latest)"]);
+    expect(searchModels([claude, codex, muse], "default").map((h) => h.agent.id)).toEqual(["claude", "codex", "muse"]);
+    expect(searchModels([claude], "  ")).toEqual([]);
+  });
+
+  it("a provider is ready with a working account, signed out without one, not installed when missing", () => {
+    expect(agentAvailability(codex, [account("codex", "ok")], [{ id: "codex", found: false, path: null }])).toEqual({ state: "ready" });
+    expect(agentAvailability(codex, [account("codex", "unknown")], null)).toEqual({ state: "ready" });
+    expect(agentAvailability(codex, [account("codex", "needs-login")], null).state).toBe("signed-out");
+    expect(agentAvailability(codex, [account("claude", "ok")], null).state).toBe("signed-out");
+    expect(agentAvailability(codex, [account("codex", "unknown")], [{ id: "codex", found: false, path: null }]).state).toBe("not-installed");
+    // A scripted (E2E) agent needs no CLI and no login.
+    expect(agentAvailability({ ...codex, scripted: true }, [], [{ id: "codex", found: false, path: null }])).toEqual({ state: "ready" });
+    // Accounts not loaded yet: nothing is greyed out.
+    expect(agentAvailability(codex, null, null)).toEqual({ state: "ready" });
   });
 });
 
