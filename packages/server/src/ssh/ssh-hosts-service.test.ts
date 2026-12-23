@@ -120,6 +120,41 @@ describe("SSH hosts", () => {
     s.stop();
   });
 
+  test("AFT-647: the row says how the server there runs; Remove lets go here and stops it there", async () => {
+    const stdins: string[] = [];
+    const s = makeSshHostsService({
+      dataDir: dataDir(),
+      version: "1.2.3",
+      home: HOME,
+      env: {},
+      fs: fsWith(CONFIG),
+      addServer: () => Effect.succeed({ machineId: "remotehost" }),
+      run: async (_args, opts) => {
+        stdins.push(String(opts.stdin ?? ""));
+        if (stdins.length === 1) return ok("AFTERMATH os=Linux\nAFTERMATH arch=x86_64\nAFTERMATH node=/usr/bin/node\nAFTERMATH installed=1.2.3\n");
+        if (stdins.length === 2)
+          return ok(
+            `AFTERMATH runsAs=until-restart\nAFTERMATH runsAsManager=systemd\nAFTERMATH runsAsNote=linger refused\nAFTERMATH directPort=41234\nAFTERMATH-PAIR-BEGIN\n${JSON.stringify({ state: "offer", link: LINK })}\nAFTERMATH-PAIR-END\n`,
+          );
+        return ok("AFTERMATH stopped=1\n");
+      },
+      spawnTunnel: fakeTunnel,
+    });
+    await Effect.runPromise(s.connect("build"));
+    expect(s.list().hosts[0]?.runsAs).toEqual({ mode: "until-restart", manager: "systemd", note: "linger refused" });
+    const removed = await Effect.runPromise(s.remove("build", true));
+    expect(removed).toEqual({ machineId: "remotehost", stopped: true, detail: "" });
+    expect(stdins.at(-1)).toContain("disable --now aftermath-ssh");
+    expect(s.list().hosts[0]).toMatchObject({ state: "not-connected", machineId: null, runsAs: null });
+    s.stop();
+  });
+
+  test("AFT-647: Remove leaving it running runs nothing there", async () => {
+    const s = service(() => ok(""));
+    const calls = (await Effect.runPromise(s.remove("build", false))).stopped;
+    expect(calls).toBe(false);
+  });
+
   test("a saved host whose machine was forgotten is dropped at start, not re-tunnelled", async () => {
     const dir = dataDir();
     writeFileSync(join(dir, "ssh-hosts.json"), JSON.stringify({ hosts: { build: { machineId: "gone", localPort: 50999 } } }));

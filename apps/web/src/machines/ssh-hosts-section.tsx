@@ -2,23 +2,71 @@ import { type SshHost, sshHostLabel, type SshHostList, SSH_HOSTS_COPY } from "@a
 import { Effect, Stream } from "effect";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
 import { ListItem } from "@/components/ui/list-item";
 import { StatusBadge } from "@/components/ui/status";
 import { call, onConnected } from "@/data/connection";
 import { RowNote } from "@/settings/row-note";
-import { hashedNote, sshAction, sshCallFailureText, sshFailureText, sshStateTone } from "./ssh-host-words";
+import { hashedNote, sshAction, sshCallFailureText, sshCanRemove, sshFailureText, sshRunsAsText, sshStateTone } from "./ssh-host-words";
 
 /*
  * AFT-525: the SSH hosts this Mac already knows (its ~/.ssh/config, and recently used hosts from
  * known_hosts), under Machines. Connect runs the owner's own ssh; once connected the host is also an
  * ordinary machine in the list above (an own server reached through the SSH tunnel).
+ *
+ * AFT-647: each row says how the server there runs (a service that restarts on reboot, or until the
+ * remote restarts, and why); Remove forgets the host here and stops the server there, or leaves it.
  */
+
+/** AFT-647: Remove an SSH host: stop its server there, or leave it running. Also opened by Machines' Forget. */
+export function RemoveSshHostDialog({ alias, onClose }: { readonly alias: string | null; readonly onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => setError(""), [alias]);
+  const remove = (stopServer: boolean) => {
+    if (alias === null) return;
+    setBusy(true);
+    void call((c) => c.RemoveSshHost({ alias, stopServer })).then((r) => {
+      setBusy(false);
+      if (!r.ok) setError(sshCallFailureText(alias, r.error));
+      else if (stopServer && !r.value.stopped) setError(`Removed here, but the server there could not be stopped${r.value.detail === "" ? "" : ` (${r.value.detail})`}.`);
+      else onClose();
+    });
+  };
+  return (
+    <Dialog open={alias !== null} onOpenChange={(o) => (o ? undefined : onClose())}>
+      <DialogContent data-testid="ssh-host-remove-dialog" showCloseButton={false} className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>{SSH_HOSTS_COPY.removeTitle.replace("{alias}", alias ?? "")}</DialogTitle>
+          <DialogDescription>{SSH_HOSTS_COPY.removeNote}</DialogDescription>
+        </DialogHeader>
+        {error === "" ? null : (
+          <p data-testid="ssh-host-remove-error" className="text-sm text-danger">
+            {error}
+          </p>
+        )}
+        <DialogFooter>
+          <Button type="button" variant="outline" data-testid="ssh-host-remove-cancel" onClick={onClose}>
+            {SSH_HOSTS_COPY.removeCancel}
+          </Button>
+          <Button type="button" variant="secondary" data-testid="ssh-host-remove-keep" disabled={busy} onClick={() => remove(false)}>
+            {SSH_HOSTS_COPY.removeKeep}
+          </Button>
+          <Button type="button" variant="danger" data-testid="ssh-host-remove-stop" disabled={busy} onClick={() => remove(true)}>
+            {SSH_HOSTS_COPY.removeStop}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 export function SshHostsSection() {
   const [list, setList] = useState<SshHostList | null>(null);
   const [errors, setErrors] = useState<Readonly<Record<string, string>>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
 
   useEffect(() => onConnected((client) => Stream.runForEach(client.WatchSshHosts({}), (l) => Effect.sync(() => setList(l))).pipe(Effect.ignore)), []);
 
@@ -70,6 +118,11 @@ export function SshHostsSection() {
                 {SSH_HOSTS_COPY.via.replace("{jump}", h.proxyJump)}
               </span>
             )}
+            {h.runsAs === null ? null : (
+              <span data-testid="ssh-host-runs-as" data-mode={h.runsAs.mode} className="text-ui-xs text-text-muted">
+                {sshRunsAsText(h.runsAs)}
+              </span>
+            )}
             {error ? (
               <span data-testid="ssh-host-error" className="text-danger">
                 {error}
@@ -78,11 +131,18 @@ export function SshHostsSection() {
           </span>
         }
         trailing={
-          action === null ? null : (
-            <Button data-testid="ssh-host-connect" variant="ghost" size="row" className="font-normal text-text-muted" disabled={busy === h.alias} onClick={() => connect(h)}>
-              {action === "connect" ? SSH_HOSTS_COPY.connect : SSH_HOSTS_COPY.retry}
-            </Button>
-          )
+          <span className="flex items-center gap-1">
+            {action === null ? null : (
+              <Button data-testid="ssh-host-connect" variant="ghost" size="row" className="font-normal text-text-muted" disabled={busy === h.alias} onClick={() => connect(h)}>
+                {action === "connect" ? SSH_HOSTS_COPY.connect : SSH_HOSTS_COPY.retry}
+              </Button>
+            )}
+            {sshCanRemove(h) ? (
+              <Button data-testid="ssh-host-remove" variant="ghost" size="row" className="font-normal text-text-muted" onClick={() => setRemoving(h.alias)}>
+                {SSH_HOSTS_COPY.remove}
+              </Button>
+            ) : null}
+          </span>
         }
       />
     );
@@ -107,6 +167,7 @@ export function SshHostsSection() {
           {p}
         </RowNote>
       ))}
+      <RemoveSshHostDialog alias={removing} onClose={() => setRemoving(null)} />
     </div>
   );
 }

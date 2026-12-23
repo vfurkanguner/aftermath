@@ -15,11 +15,16 @@
  * remote's own login would set. The remote server itself runs the packaged profile, so the app's
  * AFTERMATH_TEST_* switches that do reach it stay inert there.
  *
+ * AFT-647: the remote's `systemctl`, `loginctl` and `launchctl` are the stand-ins in `./bin` (first on
+ * its PATH, ahead of a PATH `$FAKE_SSH_REMOTE_ENV` sets; see each for its switches), so no run touches this machine's own systemd or launchd. While
+ * the file `$FAKE_SSH_DOWN_FILE` exists the network is down: every new connection is refused (a
+ * tunnel already up is the test's to kill).
+ *
  * Every call is appended to `$FAKE_SSH_LOG` (one JSON line: pid, alias, options, the forward if any),
  * so a test can check that no tunnel outlives the app.
  */
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
 
@@ -61,6 +66,11 @@ if (alias.startsWith("denied-")) {
   process.exit(255);
 }
 
+if (process.env.FAKE_SSH_DOWN_FILE && existsSync(process.env.FAKE_SSH_DOWN_FILE)) {
+  process.stderr.write(`ssh: connect to host ${alias} port 22: Connection refused\n`);
+  process.exit(255);
+}
+
 const home = join(process.env.FAKE_SSH_REMOTE_ROOT ?? "/nonexistent", alias);
 mkdirSync(home, { recursive: true });
 
@@ -80,6 +90,8 @@ if (noCommand && forward !== undefined) {
   for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => process.exit(0));
 } else {
   const remoteEnv = process.env.FAKE_SSH_REMOTE_ENV ? JSON.parse(process.env.FAKE_SSH_REMOTE_ENV) : {};
-  const child = spawn("sh", ["-c", command], { env: { ...process.env, ...remoteEnv, HOME: home }, stdio: "inherit" });
+  // The remote's login has its own XDG dirs (under its HOME), never the app's scratch ones.
+  const { XDG_CONFIG_HOME: _xdg, ...local } = process.env;
+  const child = spawn("sh", ["-c", command], { env: { ...local, ...remoteEnv, HOME: home, PATH: `${join(import.meta.dirname, "bin")}:${remoteEnv.PATH ?? process.env.PATH ?? "/usr/bin:/bin"}` }, stdio: "inherit" });
   child.on("exit", (code) => process.exit(code ?? 255));
 }

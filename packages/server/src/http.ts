@@ -1521,7 +1521,12 @@ export const startServer = (
       teamHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(links))),
       boardSharingHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       machineHandlersLayer(opts.dataDir, () => Effect.runPromise(agentCredentials.summary), capabilities, runnerChecks).pipe(Layer.provide(Layer.succeed(Machines, machines))),
-      sshHostHandlersLayer.pipe(Layer.provide(Layer.succeed(SshHosts, sshHosts))),
+      sshHostHandlersLayer.pipe(
+        Layer.provide(Layer.succeed(SshHosts, sshHosts)),
+        Layer.provide(Layer.succeedContext(kanban)),
+        Layer.provide(Layer.succeedContext(pairingClient)),
+        Layer.provide(Layer.succeedContext(links)),
+      ),
       remoteHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(kanban)),
         Layer.provide(Layer.succeedContext(remote)),

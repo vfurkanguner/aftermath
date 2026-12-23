@@ -14,9 +14,23 @@ import {
   SshConnectFailed,
   type SshHost,
   type SshHostList,
+  type SshRunsAs,
 } from "@aftermath/contracts";
 import { Effect, Queue, Stream } from "effect";
-import { BOOTSTRAP_EXIT, type InstallSource, installScript, pairOfferOf, platformOf, probeScript, SAFE_VERSION, scriptValues, startScript, uploadCommand } from "./bootstrap.js";
+import {
+  BOOTSTRAP_EXIT,
+  type InstallSource,
+  installScript,
+  pairOfferOf,
+  platformOf,
+  probeScript,
+  runsAsOf,
+  SAFE_VERSION,
+  scriptValues,
+  startScript,
+  stopScript,
+  uploadCommand,
+} from "./bootstrap.js";
 import { nodeSshConfigFs, parseKnownHosts, parseSshConfig, type SshConfigFs } from "./config.js";
 import { classifySshFailure, runSsh, SAFE_ALIAS, sshBinary, sshDetail, sshExecArgs, type SshRun, type SshTarget, sshTunnelArgs } from "./ssh-command.js";
 
@@ -32,6 +46,7 @@ import { classifySshFailure, runSsh, SAFE_ALIAS, sshBinary, sshDetail, sshExecAr
 const PROBE_TIMEOUT_MS = 60_000;
 const INSTALL_TIMEOUT_MS = 5 * 60_000;
 const START_TIMEOUT_MS = 90_000;
+const STOP_TIMEOUT_MS = 60_000;
 const TUNNEL_READY_MS = 20_000;
 /** How long a stopped tunnel may keep its local port before the port counts as taken. */
 const PORT_FREE_MS = 3_000;
@@ -164,6 +179,8 @@ export const makeSshHostsService = (deps: SshHostsDeps) => {
   };
 
   const live = new Map<string, Live>();
+  /** AFT-647: how each host's server runs, as its last start step said. */
+  const runsAs = new Map<string, SshRunsAs>();
   const listeners = new Set<() => void>();
   const changed = () => {
     for (const l of listeners) l();
@@ -179,10 +196,17 @@ export const makeSshHostsService = (deps: SshHostsDeps) => {
     const config = parseSshConfig({ home, fs, ...(configFile === undefined ? {} : { path: configFile }) });
     const known = parseKnownHosts(fs.read(knownHostsFile) ?? "");
     const named = new Set(config.hosts.flatMap((h) => [h.alias, h.hostName ?? h.alias]));
-    const entry = (alias: string, rest: Omit<SshHost, "alias" | "state" | "failure" | "machineId">): SshHost => {
+    const entry = (alias: string, rest: Omit<SshHost, "alias" | "state" | "failure" | "machineId" | "runsAs">): SshHost => {
       const l = live.get(alias);
       const s = saved[alias];
-      return { alias, ...rest, state: l?.state ?? (s === undefined ? "not-connected" : "connecting"), failure: l?.failure ?? null, machineId: s?.machineId ?? null };
+      return {
+        alias,
+        ...rest,
+        state: l?.state ?? (s === undefined ? "not-connected" : "connecting"),
+        failure: l?.failure ?? null,
+        machineId: s?.machineId ?? null,
+        runsAs: runsAs.get(alias) ?? null,
+      };
     };
     const hosts: SshHost[] = config.hosts.map((h) =>
       entry(h.alias, { hostName: h.hostName, user: h.user, port: h.port, proxyJump: h.proxyJump, identityFiles: h.identityFiles, source: "config" }),
@@ -261,6 +285,11 @@ export const makeSshHostsService = (deps: SshHostsDeps) => {
     }
     const started = await run(sshExecArgs(t, "sh -s"), { stdin: startScript(deps.version), timeoutMs: START_TIMEOUT_MS });
     if (started.code !== 0) throw failureOf(started, "start-failed");
+    const how = runsAsOf(started.stdout);
+    if (how !== undefined) {
+      runsAs.set(alias, how);
+      changed();
+    }
     const directPort = Number(scriptValues(started.stdout).get("directPort")?.[0]);
     const offer = pairOfferOf(started.stdout);
     if (!Number.isInteger(directPort) || directPort < 1 || directPort > 65535 || offer === undefined) throw fail("start-failed", "the server did not say how to reach it");
@@ -355,6 +384,7 @@ export const makeSshHostsService = (deps: SshHostsDeps) => {
       tun.child?.kill();
     }
     live.delete(alias);
+    runsAs.delete(alias);
     changed();
   };
 
@@ -457,6 +487,22 @@ export const makeSshHostsService = (deps: SshHostsDeps) => {
       ),
     );
 
+  /**
+   * AFT-647: Remove. This Mac lets go of the host first (its tunnel closes, no reconnect restarts
+   * the server); with `stopServer` the service and the server there are stopped and removed (its
+   * data stays). Answers the machine it was, for the caller to forget, and whether the stop ran.
+   */
+  const remove = (alias: string, stopServer: boolean): Effect.Effect<{ readonly machineId: string | null; readonly stopped: boolean; readonly detail: string }, NotFound> =>
+    Effect.gen(function* () {
+      if (!SAFE_ALIAS.test(alias) || !list().hosts.some((h) => h.alias === alias)) return yield* Effect.fail(new NotFound({ what: "ssh host", id: alias }));
+      const machineId = saved[alias]?.machineId ?? null;
+      dropSaved(alias);
+      if (!stopServer) return { machineId, stopped: false, detail: "" };
+      const r = yield* Effect.promise(() => run(sshExecArgs(target(alias), "sh -s"), { stdin: stopScript(), timeoutMs: STOP_TIMEOUT_MS }));
+      const stopped = r.code === 0 && scriptValues(r.stdout).has("stopped");
+      return { machineId, stopped, detail: stopped ? "" : failureOf(r, "unreachable").detail };
+    });
+
   /** App start: bring every saved host's tunnel back, in the background. */
   const resume = () => {
     for (const alias of Object.keys(saved)) void reconnect(alias);
@@ -470,7 +516,7 @@ export const makeSshHostsService = (deps: SshHostsDeps) => {
     }
   };
 
-  return { list, watch, connect, resume, stop };
+  return { list, watch, connect, remove, resume, stop };
 };
 
 export type SshHostsService = ReturnType<typeof makeSshHostsService>;

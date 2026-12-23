@@ -1,8 +1,17 @@
 import { sshHostLabel } from "@aftermath/contracts";
 import { describe, expect, test } from "vite-plus/test";
-import { hashedNote, sshAction, sshCallFailureText, sshFailureText, sshStateTone } from "./ssh-host-words";
+import { hashedNote, sshAction, sshCallFailureText, sshCanRemove, sshFailureText, sshRunsAsText, sshStateTone } from "./ssh-host-words";
 
 describe("SSH host words", () => {
+  test("AFT-647: how the server there runs, and why", () => {
+    expect(sshRunsAsText({ mode: "service", manager: "systemd", note: "" })).toBe("Runs as a service: restarts on reboot (systemd user unit)");
+    expect(sshRunsAsText({ mode: "until-restart", manager: "systemd", note: "linger refused, so it stops at logout" })).toBe(
+      "Runs until the remote restarts (systemd user unit): linger refused, so it stops at logout",
+    );
+    expect(sshRunsAsText({ mode: "until-restart", manager: "none", note: "no systemd user session" })).toBe("Runs until the remote restarts (detached process): no systemd user session");
+    expect(sshCanRemove({ machineId: "m1" })).toBe(true);
+    expect(sshCanRemove({ machineId: null })).toBe(false);
+  });
   test("the label: SSH · alias (user@host[:port])", () => {
     expect(sshHostLabel({ alias: "build", hostName: "build.example", user: "ci", port: 2222 })).toBe("SSH · build (ci@build.example:2222)");
     expect(sshHostLabel({ alias: "box", hostName: null, user: null, port: null })).toBe("SSH · box");
