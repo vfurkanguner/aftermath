@@ -103,14 +103,14 @@ test("antigravity-picked-in-the-composer-runs-a-chat", async () => {
   await pickFromModelMenu(e.page, draft.getByTestId("composer-controls").getByTestId("agent-picker"), "antigravity", "Default");
   await expect(draft.getByTestId("agent-picker")).toHaveAttribute("title", /^Antigravity · /, { timeout: UI_MS });
 
-  // Sent: the chat runs on Antigravity, on its seeded account, and its pill is fixed on it.
+  // Sent: the chat runs on Antigravity, on its seeded account, and its pill shows it (AFT-651: the
+  // pill still opens on a thread, to switch).
   await draft.getByTestId("composer-input").fill("echo picked antigravity");
   await draft.getByTestId("composer-send").click();
   const panel = e.page.locator('[data-testid="chat-panel"][data-thread-id]');
   await expect(panel).toHaveCount(1, { timeout: UI_MS });
   await expect(panel.getByTestId("message-assistant").last()).toHaveText("You said: echo picked antigravity", { timeout: TURN_MS });
   const pill = panel.getByTestId("composer-controls").getByTestId("agent-picker");
-  await expect(pill).toHaveAttribute("data-fixed", "true");
   await expect(pill).toHaveAttribute("title", /Antigravity/);
   const threadId = (await panel.getAttribute("data-thread-id"))!;
   expect(storedEvents(e.dataDir, threadId).find((ev) => ev.type === "turn-started")?.body.agent).toBe("antigravity");

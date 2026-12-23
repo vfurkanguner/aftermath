@@ -355,12 +355,9 @@ test("markdown-streams", async () => {
   // Dark-only app: the dark Shiki palette must apply whatever the OS/emulated colour scheme is.
   expect(keyword!.computed, "code tokens use the dark Shiki palette").toBe(hexToRgb(keyword!.dark));
   await expect(page.getByTestId("thread-row").getByTestId("thread-row-title")).toHaveText("markdown");
-  // A thread's model is fixed: it reads as text, not as a disabled control (unslop item 8).
-  await expect(page.getByTestId("model-picker")).toHaveAttribute("data-fixed", "true");
-  // The whole agent and model pill is fixed text in a chat (UI v2): no menu opens from it.
+  // AFT-651: an idle chat's model chip opens its menu (switch model or agent from the next turn).
   const pill = page.getByTestId("composer-controls").getByTestId("agent-picker");
-  await expect(pill).toHaveAttribute("data-fixed", "true");
-  await expect(pill).not.toHaveAttribute("aria-haspopup", /.+/);
+  await expect(pill).toHaveAttribute("aria-haspopup", "menu");
   const violations = await page.evaluate(() => (window as unknown as { __csp: string[] }).__csp);
   expect(violations).toEqual([]);
   expect(consoleCsp).toEqual([]);
