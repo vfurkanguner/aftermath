@@ -396,14 +396,30 @@ export const makeAccountClient = (opts: {
     },
     teamsRequest: async (method, path, body) => {
       if (!TEAMS_PATH.test(path)) return undefined;
+      // 2026-12-23: "Aftermath's server could not be reached" (Create an organization) said nothing
+      // of why: the request's own failure, a token never got, or two 401s are now logged.
+      let failure = "no access token";
       const response = await withAccess((token) =>
-        call(`${opts.authUrl}${path}`, {
+        doFetch(`${opts.authUrl}${path}`, {
           method,
           headers: { authorization: `Bearer ${token}`, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        }),
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        }).then(
+          (r) => {
+            failure = r.status === HTTP_UNAUTHORIZED ? "refused the access token twice (401)" : failure;
+            return r;
+          },
+          (e: unknown) => {
+            failure = `the request failed: ${e instanceof Error ? e.message : String(e)}`;
+            return undefined;
+          },
+        ),
       );
-      if (response === undefined) return undefined;
+      if (response === undefined) {
+        opts.log(`[account] ${method} ${path}: no answer from the auth Worker (${failure})`);
+        return undefined;
+      }
       return { status: response.status, body: await response.json().catch(() => null) };
     },
     teamPolicyToken: async (teamId) => {

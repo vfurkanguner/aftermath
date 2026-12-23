@@ -49,6 +49,22 @@ const decodeCreated = Schema.decodeUnknownOption(Schema.Struct({ team: CreatedTe
 const TEAM_NAME_MAX = 100;
 const decodeJoined = Schema.decodeUnknownOption(Schema.Struct({ member: Schema.Struct({ teamId: Schema.String }) }));
 
+/** A 2xx answer whose body this version cannot read: logged with its status and top-level keys. */
+const unreadable = (op: string, answer: { readonly status: number; readonly body: unknown }) =>
+  Effect.logWarning(
+    `teams ${op}: the auth Worker answered ${answer.status} with a body this version cannot read (keys: ${
+      answer.body !== null && typeof answer.body === "object" ? Object.keys(answer.body).join(", ") || "none" : typeof answer.body
+    })`,
+  ).pipe(
+    Effect.as(
+      new TeamRequestFailed({
+        reason: "refused",
+        status: answer.status,
+        message: "Aftermath's server answered in a way this version can't read. Update Aftermath, then try again.",
+      }),
+    ),
+  );
+
 /** A refusal made here, before the Worker is asked. */
 const refusedHere = (message: string) => new TeamRequestFailed({ reason: "refused", status: 400, message });
 const BAD_LINK = "That isn't an Aftermath invite link.";
@@ -82,7 +98,9 @@ export const teamHandlersLayer = TeamRpcs.toLayer(
           if (trimmed.length > TEAM_NAME_MAX) return yield* Effect.fail(refusedHere(`Up to ${TEAM_NAME_MAX} characters.`));
           const answer = yield* request("POST", "/cloud/teams", { name: trimmed });
           const decoded = decodeCreated(answer.body);
-          if (decoded._tag === "None") return yield* Effect.fail(unavailable);
+          // 2026-12-23: the server answered, in a shape this version does not read: said so (and
+          // logged), never "could not be reached".
+          if (decoded._tag === "None") return yield* Effect.fail(yield* unreadable("CreateTeam", answer));
           return { teamId: decoded.value.team.teamId, name: decoded.value.team.name };
         }).pipe(dbBoundary("CreateTeam")),
       ListTeamProjects: ({ teamId }) =>
