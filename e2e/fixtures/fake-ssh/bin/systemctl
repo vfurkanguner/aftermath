@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+/*
+ * AFT-647 e2e: the fake remote's `systemctl --user`. There is a user bus only with
+ * `FAKE_SSH_SYSTEMD=1` (else every call fails as in a container: "Failed to connect to bus"). Units are
+ * read from `$XDG_CONFIG_HOME|$HOME/.config/systemd/user`; a started unit's ExecStart runs detached
+ * with its Environment= and StandardOutput=append: log, its pid kept under `$HOME/.fake-systemd`.
+ * It does not supervise: a test "reboots" by killing the process and running `start` itself.
+ */
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const args = process.argv.slice(2).filter((a) => a !== "--user" && a !== "--quiet" && a !== "-q");
+if (process.env.FAKE_SSH_SYSTEMD !== "1") {
+  process.stderr.write("Failed to connect to bus: No medium found\n");
+  process.exit(1);
+}
+const home = process.env.HOME;
+const unitDir = join(process.env.XDG_CONFIG_HOME || join(home, ".config"), "systemd", "user");
+const state = join(home, ".fake-systemd");
+mkdirSync(state, { recursive: true });
+const pidFile = (n) => join(state, `${n}.pid`);
+const alive = (pid) => {
+  try {
+    return pid > 0 && (process.kill(pid, 0), true);
+  } catch {
+    return false;
+  }
+};
+const pidOf = (n) => (existsSync(pidFile(n)) ? Number(readFileSync(pidFile(n), "utf8")) : 0);
+const words = (s) => [...s.matchAll(/"((?:[^"\\]|\\.)*)"|(\S+)/g)].map((m) => (m[1] !== undefined ? m[1].replace(/\\(.)/g, "$1") : m[2]));
+const stop = (n) => {
+  const pid = pidOf(n);
+  if (alive(pid)) {
+    process.kill(pid, "SIGTERM");
+    const until = Date.now() + 10_000;
+    while (alive(pid) && Date.now() < until) spawnSyncSleep();
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  }
+  rmSync(pidFile(n), { force: true });
+};
+const spawnSyncSleep = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+const start = (n) => {
+  if (alive(pidOf(n))) return;
+  const file = join(unitDir, `${n}.service`);
+  if (!existsSync(file)) {
+    process.stderr.write(`Failed to start ${n}.service: Unit ${n}.service not found.\n`);
+    process.exit(5);
+  }
+  const env = { ...process.env };
+  let exec = [];
+  let out = "ignore";
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    const [k, ...rest] = line.split("=");
+    const v = rest.join("=");
+    if (k === "ExecStart") exec = words(v);
+    else if (k === "Environment") for (const w of words(v)) env[w.slice(0, w.indexOf("="))] = w.slice(w.indexOf("=") + 1);
+    else if (k === "StandardOutput" && v.startsWith("append:")) out = openSync(v.slice(7), "a");
+  }
+  const child = spawn(exec[0], exec.slice(1), { env, detached: true, stdio: ["ignore", out, out] });
+  writeFileSync(pidFile(n), String(child.pid));
+  child.unref();
+};
+const name = (a) => (a ?? "").replace(/\.service$/, "");
+const [cmd, ...rest] = args;
+const units = rest.filter((a) => !a.startsWith("-")).map(name);
+switch (cmd) {
+  case "show-environment":
+    process.stdout.write(`HOME=${home}\n`);
+    break;
+  case "daemon-reload":
+    break;
+  case "enable":
+    for (const u of units) writeFileSync(join(state, `${u}.enabled`), "");
+    if (rest.includes("--now")) for (const u of units) start(u);
+    break;
+  case "disable":
+    for (const u of units) rmSync(join(state, `${u}.enabled`), { force: true });
+    if (rest.includes("--now")) for (const u of units) stop(u);
+    break;
+  case "start":
+    for (const u of units) start(u);
+    break;
+  case "stop":
+    for (const u of units) stop(u);
+    break;
+  case "restart":
+    for (const u of units) (stop(u), start(u));
+    break;
+  case "is-active": {
+    const up = units.every((u) => alive(pidOf(u)));
+    process.stdout.write(up ? "active\n" : "inactive\n");
+    process.exit(up ? 0 : 3);
+  }
+  case "show": {
+    // show -p MainPID --value <unit>
+    const pid = pidOf(units.find((u) => u !== "MainPID") ?? "");
+    process.stdout.write(`${alive(pid) ? pid : 0}\n`);
+    break;
+  }
+  default:
+    process.stderr.write(`fake systemctl: ${cmd} is not faked\n`);
+    process.exit(1);
+}

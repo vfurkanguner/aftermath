@@ -539,3 +539,159 @@ test("machine-picker-ssh-pick-connects-then-moves-the-chat-and-lists-the-host-on
   await expectNoTunnelLeft();
   await expectNoRemoteServerLeft("box");
 });
+
+// ---------------------------------------------------------------- AFT-647: the remote server as a service
+
+/*
+ * The fake remote's `systemctl --user`, `loginctl` and `launchctl` are the shim's own stand-ins
+ * (`fixtures/fake-ssh/bin`): a user bus only with `FAKE_SSH_SYSTEMD=1`, linger refused with
+ * `FAKE_SSH_LINGER=refuse`, launchd never (so no test touches this Mac's real launchd). A "reboot" of
+ * the remote is its server killed, then the unit started as systemd would at boot: no app involved.
+ */
+
+const REMOTE_UNIT = "aftermath-ssh";
+
+/** Runs the fake remote's `systemctl --user …` as the remote user (its HOME), as systemd would at boot. */
+const remoteSystemctl = (alias: string, ...args: string[]) =>
+  spawnSync(join(repoRoot, "e2e/fixtures/fake-ssh/bin/systemctl"), ["--user", ...args], {
+    env: { ...process.env, HOME: join(root, "remote", alias), FAKE_SSH_SYSTEMD: "1" },
+    encoding: "utf8",
+  });
+
+/** Signs in, connects `box` from Settings › Machines and answers its row and machine id. */
+const connectSignedIn = async (env: Record<string, string>) => {
+  issuer = await startFakeIssuer();
+  browser = await captureBrowser();
+  inst = await launchInstance("A", { env: { ...env, ...accountEnv(issuer) } });
+  await signInAccount({ issuer, browser }, inst, "owner");
+  const panel = await openSettings(inst.page, "machines");
+  const row = panel.locator('[data-testid="ssh-host-row"][data-alias="box"]');
+  await row.getByTestId("ssh-host-connect").click();
+  await expect(row).toHaveAttribute("data-state", "connected", { timeout: INSTALL_MS });
+  const machine = panel.locator('[data-testid="machine-row"][data-kind="server"]');
+  await expect(machine).toHaveCount(1, { timeout: CONNECT_MS });
+  return { panel, row, machine, hostId: (await machine.getAttribute("data-machine-id"))! };
+};
+
+test("ssh-host-runs-as-a-service-and-comes-back-after-a-remote-reboot", async () => {
+  test.setTimeout(300_000);
+  const { row } = await connectSignedIn({ ...sshRig(), FAKE_SSH_SYSTEMD: "1" });
+  await expect(row.getByTestId("ssh-host-runs-as")).toHaveText(/^Runs as a service: restarts on reboot/);
+  await inst!.page.screenshot({ path: join(SHOTS, "runs-as-service.png") });
+
+  // This Mac goes away; the remote reboots: its server dies, then systemd starts the unit at boot.
+  await disposeInstances([inst]);
+  inst = undefined;
+  const before = remoteRun("box");
+  process.kill(before.pid, "SIGKILL");
+  await expect.poll(() => alive(before.pid)).toBe(false);
+  expect(remoteSystemctl("box", "start", REMOTE_UNIT).status).toBe(0);
+
+  // The server is back on its ports with no app running.
+  const back = remoteSystemctl("box", "show", "-p", "MainPID", "--value", REMOTE_UNIT).stdout.trim();
+  expect(Number(back)).toBeGreaterThan(0);
+  expect(Number(back)).not.toBe(before.pid);
+  for (const p of before.ports) await expect.poll(() => answers(p), { timeout: CONNECT_MS }).toBe(true);
+  writeFileSync(join(root, "remote", "box", ".aftermath", "run", "pid"), back);
+});
+
+test("ssh-host-without-linger-says-it-runs-until-the-remote-restarts-and-why", async () => {
+  test.setTimeout(300_000);
+  const { row } = await connectSignedIn({ ...sshRig(), FAKE_SSH_SYSTEMD: "1", FAKE_SSH_LINGER: "refuse" });
+  await expect(row.getByTestId("ssh-host-runs-as")).toHaveText(/^Runs until the remote restarts/);
+  await expect(row.getByTestId("ssh-host-runs-as")).toContainText("linger");
+  await inst!.page.screenshot({ path: join(SHOTS, "runs-until-restart.png") });
+});
+
+test("ssh-host-with-no-service-manager-runs-detached-and-says-why", async () => {
+  test.setTimeout(300_000);
+  const { row } = await connectSignedIn(sshRig());
+  await expect(row.getByTestId("ssh-host-runs-as")).toHaveText(/^Runs until the remote restarts/);
+  expect(existsSync(join(root, "remote", "box", ".config", "systemd", "user", `${REMOTE_UNIT}.service`))).toBe(false);
+});
+
+test("ssh-host-turn-finishes-while-the-tunnel-is-down", async () => {
+  test.setTimeout(420_000);
+  const env = sshRig();
+  api = await startFakeAnthropic(REMOTE_API_KEY);
+  mkdirSync(join(root, "remote", "box", ".claude"), { recursive: true });
+  writeFileSync(join(root, "remote", "box", ".claude", "settings.json"), JSON.stringify({ apiKeyHelper: `printf ${REMOTE_API_KEY}`, env: { ANTHROPIC_BASE_URL: api.url } }));
+  // The model's answer is held until the test lets it go: the turn is mid-flight while the tunnel drops.
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((r) => (release = r));
+  let asked = false;
+  api.respond(() => {
+    asked = true;
+    return held.then(() => ({ kind: "text" as const, text: "finished while the tunnel was down" }));
+  });
+  const { hostId } = await connectSignedIn({ ...env, FAKE_SSH_SYSTEMD: "1", FAKE_SSH_DOWN_FILE: join(root, "network-down") });
+  const repo = join(root, "remote", "box", "repo");
+  mkdirSync(repo, { recursive: true });
+  expect(spawnSync("sh", ["-c", "git init -q && git -c user.name=e2e -c user.email=e2e@example.com commit -q --allow-empty -m init"], { cwd: repo }).status).toBe(0);
+  const remote = await openRemoteWindow(inst!, hostId);
+  const s = await proxySession(remote, hostId);
+  let threadId = "";
+  try {
+    const project = (await s.call("AddProject", { path: repo })) as { ok: boolean; value: { id: string } };
+    const thread = (await s.call("CreateThread", { projectId: project.value.id, agent: "claude", model: "haiku", permissionMode: "auto", title: "Through the drop" })) as {
+      ok: boolean;
+      value: { id: string };
+    };
+    threadId = thread.value.id;
+    expect((await s.call("SendMessage", { threadId, text: "keep going without me" })).ok).toBe(true);
+  } finally {
+    s.close();
+  }
+  await expect.poll(() => asked, { timeout: INSTALL_MS }).toBe(true);
+
+  // The network to the remote goes down (no new ssh connects) and the tunnel drops mid-turn.
+  writeFileSync(join(root, "network-down"), "");
+  for (const t of tunnels()) if (alive(t.pid)) process.kill(t.pid, "SIGKILL");
+  release();
+  const remoteDb = join(root, "remote", "box", ".aftermath", "data", "aftermath.db");
+  const completed = () => {
+    const db = new DatabaseSync(remoteDb, { readOnly: true });
+    try {
+      return (db.prepare("SELECT COUNT(*) AS n FROM messages WHERE thread_id = ? AND type = 'turn-completed'").get(threadId) as { n: number }).n;
+    } finally {
+      db.close();
+    }
+  };
+  await expect.poll(completed, { timeout: INSTALL_MS }).toBe(1);
+  expect(tunnels().filter((t) => alive(t.pid))).toEqual([]);
+
+  // The network comes back: this Mac reconnects and shows the finished turn.
+  rmSync(join(root, "network-down"));
+  await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: INSTALL_MS });
+  const chat = await openThreadPanel(remote, { id: threadId, title: "Through the drop" });
+  await expect(chat).toContainText("finished while the tunnel was down", { timeout: CONNECT_MS });
+  await remote.screenshot({ path: join(SHOTS, "turn-through-the-drop.png") });
+});
+
+test("ssh-host-remove-stops-the-service-there", async () => {
+  test.setTimeout(300_000);
+  const { panel, row, machine } = await connectSignedIn({ ...sshRig(), FAKE_SSH_SYSTEMD: "1" });
+  const { pid } = remoteRun("box");
+  await row.getByTestId("ssh-host-remove").click();
+  await inst!.page.getByTestId("ssh-host-remove-stop").click();
+  await expect(row).toHaveAttribute("data-state", "not-connected", { timeout: CONNECT_MS });
+  await expect(machine).toHaveCount(0, { timeout: CONNECT_MS });
+  await expect.poll(() => alive(pid), { timeout: CONNECT_MS }).toBe(false);
+  expect(existsSync(join(root, "remote", "box", ".config", "systemd", "user", `${REMOTE_UNIT}.service`))).toBe(false);
+  // Its data stays there.
+  expect(existsSync(join(root, "remote", "box", ".aftermath", "data", "aftermath.db"))).toBe(true);
+  await expect(panel.getByTestId("ssh-hosts")).toBeVisible();
+});
+
+test("ssh-host-remove-can-leave-the-server-running", async () => {
+  test.setTimeout(300_000);
+  const { row, machine } = await connectSignedIn({ ...sshRig(), FAKE_SSH_SYSTEMD: "1" });
+  const { pid, ports } = remoteRun("box");
+  await row.getByTestId("ssh-host-remove").click();
+  await inst!.page.getByTestId("ssh-host-remove-keep").click();
+  await expect(row).toHaveAttribute("data-state", "not-connected", { timeout: CONNECT_MS });
+  await expect(machine).toHaveCount(0, { timeout: CONNECT_MS });
+  expect(alive(pid)).toBe(true);
+  for (const p of ports) expect(await answers(p)).toBe(true);
+  expect(remoteSystemctl("box", "is-active", REMOTE_UNIT).stdout.trim()).toBe("active");
+});

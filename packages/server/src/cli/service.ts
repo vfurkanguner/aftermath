@@ -33,9 +33,30 @@ export interface NativeLaunch {
   readonly node: string;
   /** Absolute: the CLI bundle a service runs (`<install root>/current/dist/cli.js`, stable across updates). */
   readonly cli: string;
-  /** The settings file, handed to the service as `AFTERMATH_CLI_CONFIG`. */
-  readonly configPath: string;
+  /** The settings file, handed to the service as `AFTERMATH_CLI_CONFIG` (none: the arguments say it all). */
+  readonly configPath?: string;
 }
+
+/**
+ * AFT-647: what an SSH host's server unit adds (its own name, the `serve` arguments of the
+ * `~/.aftermath` layout, loopback env, restarted always, its log). Defaults: `aftermath service`'s.
+ */
+export interface UnitOptions {
+  readonly description?: string;
+  /** After the CLI: default `serve`. */
+  readonly args?: ReadonlyArray<string>;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly restart?: "always" | "on-failure";
+  /** systemd: where stdout and stderr go (`append:<file>`). */
+  readonly output?: string;
+  /** launchd: the agent's label (default `ai.aftermath.server`). */
+  readonly label?: string;
+}
+
+const envOf = (launch: NativeLaunch, opts: UnitOptions): [string, string][] => [
+  ...(launch.configPath === undefined ? [] : ([["AFTERMATH_CLI_CONFIG", launch.configPath]] as [string, string][])),
+  ...Object.entries(opts.env ?? {}),
+];
 
 const must = (sys: System, file: string, args: ReadonlyArray<string>, what: string): void => {
   const r = sys.run(file, args);
@@ -44,20 +65,21 @@ const must = (sys: System, file: string, args: ReadonlyArray<string>, what: stri
 
 const systemdQuote = (s: string): string => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 
-export const systemdUnit = (launch: NativeLaunch, scope: "user" | "system", user: string | undefined): string =>
+export const systemdUnit = (launch: NativeLaunch, scope: "user" | "system", user: string | undefined, opts: UnitOptions = {}): string =>
   [
     "[Unit]",
-    "Description=Aftermath server",
+    `Description=${opts.description ?? "Aftermath server"}`,
     "After=network-online.target",
     "Wants=network-online.target",
     "",
     "[Service]",
     "Type=simple",
-    `ExecStart=${systemdQuote(launch.node)} ${systemdQuote(launch.cli)} serve`,
-    `Environment=${systemdQuote(`AFTERMATH_CLI_CONFIG=${launch.configPath}`)}`,
+    `ExecStart=${[systemdQuote(launch.node), systemdQuote(launch.cli), ...(opts.args ?? ["serve"]).map((a) => (/^[\w.:/=-]+$/.test(a) ? a : systemdQuote(a)))].join(" ")}`,
+    ...envOf(launch, opts).map(([k, v]) => `Environment=${systemdQuote(`${k}=${v}`)}`),
     ...(scope === "system" && user !== undefined ? [`User=${user}`] : []),
     "UMask=0077",
-    "Restart=on-failure",
+    ...(opts.output === undefined ? [] : [`StandardOutput=${opts.output}`, `StandardError=${opts.output}`]),
+    `Restart=${opts.restart ?? "on-failure"}`,
     "RestartSec=5",
     "",
     "[Install]",
@@ -101,19 +123,21 @@ export const systemdManager = (sys: System, settings: CliSettings, launch: Nativ
 
 const xml = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-export const launchdPlist = (launch: NativeLaunch, logFile: string): string =>
+export const launchdPlist = (launch: NativeLaunch, logFile: string, opts: UnitOptions = {}): string =>
   [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
     '<plist version="1.0">',
     "<dict>",
-    `  <key>Label</key><string>${LAUNCHD_LABEL}</string>`,
+    `  <key>Label</key><string>${xml(opts.label ?? LAUNCHD_LABEL)}</string>`,
     "  <key>ProgramArguments</key>",
-    `  <array><string>${xml(launch.node)}</string><string>${xml(launch.cli)}</string><string>serve</string></array>`,
+    `  <array>${[launch.node, launch.cli, ...(opts.args ?? ["serve"])].map((a) => `<string>${xml(a)}</string>`).join("")}</array>`,
     "  <key>EnvironmentVariables</key>",
-    `  <dict><key>AFTERMATH_CLI_CONFIG</key><string>${xml(launch.configPath)}</string></dict>`,
+    `  <dict>${envOf(launch, opts)
+      .map(([k, v]) => `<key>${xml(k)}</key><string>${xml(v)}</string>`)
+      .join("")}</dict>`,
     "  <key>RunAtLoad</key><true/>",
-    "  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>",
+    opts.restart === "always" ? "  <key>KeepAlive</key><true/>" : "  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>",
     "  <key>Umask</key><integer>63</integer>",
     `  <key>StandardOutPath</key><string>${xml(logFile)}</string>`,
     `  <key>StandardErrorPath</key><string>${xml(logFile)}</string>`,
