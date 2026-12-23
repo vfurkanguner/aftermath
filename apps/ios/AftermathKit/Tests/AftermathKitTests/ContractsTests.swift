@@ -119,4 +119,10 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(Markdown.blocks("3) third"), [.list(ordered: true, start: 3, items: [ListItem(depth: 0, text: "third", checked: nil)])])
         XCTAssertEqual(Markdown.blocks("| not | a table"), [.paragraph("| not | a table")])
     }
+
+    /// AFT-651: the chat's switch to another agent reads as the turn's line, as on the web.
+    func testAgentSwitchedReadsAsTheSwitchLine() throws {
+        let e = try JSONDecoder().decode(ThreadEvent.self, from: Data(#"{"threadId":"t","seq":5,"turnId":"u","body":{"type":"agent-switched","fromAgent":"claude","fromModel":"claude-opus-5-5","toAgent":"codex","toModel":"default","recentTurns":12,"summarizedTurns":18,"summary":"- Turn 1: ..."}}"#.utf8))
+        XCTAssertEqual(e.body, .notice(text: "Switched from Claude · claude-opus-5-5 to Codex · Default · context handed over (summary + last 12 turns)"))
+    }
 }
