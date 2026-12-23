@@ -593,10 +593,13 @@ test("composer-model-chip-keyboard", async () => {
   await expect(chip).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("agent-model-menu")).toBeVisible({ timeout: UI_MS });
-  // The arrows move between the effort segments, choosing as they go: High → Extra high → High.
+  // Tab reaches the Effort segments (AFT-650: the menu's rows rove with the arrows; Tab moves on).
   const current = page.locator('[data-testid="effort-option"][aria-checked="true"]');
   await expect(current).toHaveAttribute("data-effort", "high");
-  await current.focus();
+  await expect(page.locator('[data-testid="agent-option"][data-agent="claude"]')).toBeFocused({ timeout: UI_MS });
+  await page.keyboard.press("Tab");
+  await expect(current).toBeFocused();
+  // The arrows move between the effort segments, choosing as they go: High → Extra high → High.
   await page.keyboard.press("ArrowRight");
   await expect(current).toHaveAttribute("data-effort", "xhigh");
   await expect(page.locator('[data-testid="effort-option"][data-effort="xhigh"]')).toBeFocused();
@@ -689,6 +692,36 @@ test("composer-model-search-lists-every-providers-models-flat", async () => {
   await results.first().click();
   await expect(draft.getByTestId("model-picker")).toHaveText("Sonnet 5.5");
   evidence(t, { query: "son" });
+});
+
+test("composer-model-menu-keyboard-reaches-effort-and-edits-search", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-model-menu-keyboard-reaches-effort-and-edits-search";
+  const { page, draft } = await withDraft();
+  const chip = draft.getByTestId("agent-picker");
+  await chip.focus();
+  await page.keyboard.press("Enter");
+  await expect(agentRow(page, "claude")).toBeFocused({ timeout: UI_MS });
+  // ↓ through the provider rows, then on into the Effort segments.
+  const rows = await page.getByTestId("agent-option").count();
+  for (let i = 1; i < rows; i++) await page.keyboard.press("ArrowDown");
+  await expect(agentRow(page, "muse")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator('[data-testid="effort-option"][aria-checked="true"]')).toBeFocused();
+  // Shift+Tab goes back to the rows (the current provider's), then to the search field.
+  await page.keyboard.press("Shift+Tab");
+  await expect(agentRow(page, "claude")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByTestId("model-search")).toBeFocused();
+  // Typed, then a result hovered (focus leaves the field): Backspace still edits the search.
+  await page.keyboard.type("son");
+  await page.getByTestId("model-search-result").first().hover();
+  await expect(page.getByTestId("model-search")).not.toBeFocused();
+  await page.keyboard.press("Backspace");
+  await expect(page.getByTestId("model-search")).toHaveValue("so");
+  await expect(page.getByTestId("model-search")).toBeFocused();
+  await screenshot(page, t, "search-edited");
+  evidence(t, { effortByKeyboard: true, backspace: "son → so" });
 });
 
 /*

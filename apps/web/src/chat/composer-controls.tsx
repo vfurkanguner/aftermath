@@ -318,6 +318,32 @@ function ModelMenu({
   const searching = query.trim() !== "";
   const firstItem = (): HTMLElement | null =>
     contentRef.current?.querySelector<HTMLElement>('[role^="menuitem"]:not([data-disabled])') ?? null;
+  /** The root menu's enabled rows (the portaled submenu's are not in it). */
+  const rows = (): HTMLElement[] => Array.from(contentRef.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not([data-disabled])') ?? []);
+  const effortGroup = (): HTMLElement | null => contentRef.current?.querySelector<HTMLElement>('[data-testid="effort-control"]') ?? null;
+  /** The effort segment keyboard focus lands on: the chosen one, else the first. */
+  const effortStop = (): HTMLElement | null =>
+    effortGroup()?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ??
+    effortGroup()?.querySelector<HTMLElement>('[role="radio"]') ??
+    null;
+  /**
+   * Tab and Shift+Tab move between the menu's three parts (Radix keeps Tab from leaving a menu, and
+   * the arrows rove only its rows): the search field, the rows (the current provider's, else the
+   * first), then the Effort segments, whose arrows change the effort.
+   */
+  const cycleFocus = (from: HTMLElement, back: boolean): void => {
+    const current =
+      contentRef.current?.querySelector<HTMLElement>('[role^="menuitem"]:not([data-disabled]):is([data-current="true"],[data-checked="true"])') ??
+      firstItem();
+    const stops = [
+      { kind: "search", el: searchRef.current },
+      { kind: "rows", el: current },
+      { kind: "effort", el: effortStop() },
+    ].filter((s): s is { kind: string; el: HTMLElement } => s.el !== null);
+    const kind = from === searchRef.current ? "search" : effortGroup()?.contains(from) === true ? "effort" : "rows";
+    const at = Math.max(0, stops.findIndex((s) => s.kind === kind));
+    stops[(at + (back ? -1 : 1) + stops.length) % stops.length]?.el.focus();
+  };
   return (
     <DropdownMenu
       open={open}
@@ -335,8 +361,29 @@ function ModelMenu({
         aria-label={AGENT_MENU_LABEL}
         className="w-72"
         onKeyDown={(e) => {
+          const target = e.target as HTMLElement;
+          // Keys from the portaled submenu bubble here through React: Radix handles those.
+          const inRoot = contentRef.current?.contains(target) === true;
+          if (inRoot && e.key === "Tab") {
+            e.preventDefault();
+            cycleFocus(target, e.shiftKey);
+            return;
+          }
+          // ↓ on the last row goes on to the Effort segments.
+          if (inRoot && e.key === "ArrowDown" && target === rows().at(-1) && effortStop() !== null) {
+            e.preventDefault();
+            effortStop()?.focus();
+            return;
+          }
+          // Backspace keeps editing the search when focus moved off the field (a hovered result).
+          if (e.key === "Backspace" && target !== searchRef.current && query !== "") {
+            e.preventDefault();
+            setQuery((q) => q.slice(0, -1));
+            searchRef.current?.focus();
+            return;
+          }
           // Typing anywhere in the menu goes to the search (not the menu's own typeahead).
-          if (e.defaultPrevented || e.target === searchRef.current || !isTypedKey(e)) return;
+          if (e.defaultPrevented || target === searchRef.current || !isTypedKey(e)) return;
           e.preventDefault();
           setQuery((q) => q + e.key);
           searchRef.current?.focus();
@@ -358,7 +405,10 @@ function ModelMenu({
               // Escape closes the menu (its listener is on the document); the rest stays in the field.
               if (e.key === "Escape") return;
               e.stopPropagation();
-              if (e.key === "ArrowDown") {
+              if (e.key === "Tab") {
+                e.preventDefault();
+                cycleFocus(e.currentTarget, e.shiftKey);
+              } else if (e.key === "ArrowDown") {
                 e.preventDefault();
                 firstItem()?.focus();
               } else if (e.key === "Enter" && hits[0] !== undefined) {
