@@ -2,7 +2,7 @@ import { useState } from "react";
 import { DEFAULT_MODEL_ID, isGeneralProject, newChatMode } from "@aftermath/contracts";
 import type { DraftValues } from "@/chat/composer";
 import { useAppSettings } from "@/data/accounts";
-import { lastEffortFor, useAgents, useWorkspace } from "@/data/store";
+import { lastEffortFor, newChatAgentOf, useAgents, useNewChatAgent, useWorkspace } from "@/data/store";
 import { activeProjectId, openThread } from "@/dock/dock-store";
 import { HomeScreen } from "./home-screen";
 
@@ -20,7 +20,8 @@ export function EmptyThread() {
   // Approvals (Settings › Sandbox, onboarding's Preferences): the mode a new chat starts in.
   const startMode = newChatMode(useAppSettings()?.sandbox);
   const [chosenDraft, setDraft] = useState<DraftValues | null>(null);
-  const firstAgent = agents[0];
+  // The agent whose account was picked last (sidebar menu, a draft's picker), else the first.
+  const firstAgent = newChatAgentOf(agents, useNewChatAgent());
   const draft: DraftValues = chosenDraft ?? {
     agent: firstAgent?.id ?? "claude",
     model: firstAgent?.models[0]?.id ?? DEFAULT_MODEL_ID,

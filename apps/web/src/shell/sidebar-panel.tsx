@@ -1,10 +1,11 @@
-import { type Account, BOARD_COLUMNS, type Project, type Thread, accountLabel, isBoardIcon } from "@aftermath/contracts";
+import { ACCOUNT_KIND_INFO, type Account, type AccountKind, BOARD_COLUMNS, type Project, type Thread, accountLabel, isBoardIcon } from "@aftermath/contracts";
 import { type ReactNode, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
@@ -27,7 +28,9 @@ import { openSettingsTab } from "@/settings/settings-store";
 import { useSignIn } from "@/settings/sign-in-section";
 import type { OrgBoard } from "@/org/create-org-plan";
 import { planName } from "@/usage/plan-left";
-import { selectedClaudeAccount } from "@/usage/selected-account";
+import { selectedAccountOf, selectedClaudeAccount, switchableAccounts } from "@/usage/selected-account";
+import { newChatAgentOf, setNewChatAgent, useAgents, useNewChatAgent } from "@/data/store";
+import { AgentLogoMark } from "@/components/agent-logo";
 import { sidebarGitView } from "./project-git-words";
 import { openNewBoardSheet } from "@/board/board-sheets";
 import { BoardMark } from "@/board/board-mark";
@@ -610,23 +613,35 @@ function statusText({ status, info }: AppInfoState): string {
   return "Disconnected";
 }
 
-/** The account's subline: its Claude plan ("Claude Max"), else what kind of account it is. */
+/** The account's subline: its provider and plan ("Claude Max", "Codex"). */
 const accountSubline = (account: Account | undefined): string => {
   if (account === undefined) return "No account";
+  const provider = ACCOUNT_KIND_INFO[account.kind].label;
   const plan = planName(account.identity?.plan);
-  return plan === null ? "Claude" : `Claude ${plan}`;
+  return plan === null ? provider : `${provider} ${plan}`;
 };
 
 /**
- * The account button (avatar, name, plan, ⇅) and its menu: switch the selected Claude account
- * (new chats start on it), or open Settings › Accounts. The server's state is in the button's
- * tooltip; the design shows no mark for it, so a dot on the avatar appears only while the server
- * is not connected (connecting, or lost), the one time it needs the eye.
+ * The account button (avatar, name, provider and plan, ⇅) and its menu: every signed-in account of
+ * every available agent, grouped by provider (Claude, Codex, Antigravity, Muse). Picking one makes
+ * it its kind's default and new chats start on its agent; Settings › Accounts below. The server's
+ * state is in the button's tooltip; the design shows no mark for it, so a dot on the avatar appears
+ * only while the server is not connected (connecting, or lost), the one time it needs the eye.
  */
 function AccountButtonView({ app, signedInName }: { readonly app: AppInfoState; readonly signedInName: string | null }) {
   const accounts = useAccounts();
-  const account = selectedClaudeAccount(accounts);
-  const claude = (accounts ?? []).filter((a) => a.kind === "claude");
+  const agents = useAgents();
+  const newChatAgent = newChatAgentOf(agents, useNewChatAgent());
+  const kind = (newChatAgent?.id ?? "claude") as AccountKind;
+  const account = selectedAccountOf(accounts, kind) ?? selectedClaudeAccount(accounts);
+  const options = switchableAccounts(accounts, new Set<string>(agents.map((a) => a.id)), account?.kind);
+  const kinds = [...new Set(options.map((a) => a.kind))];
+  const pick = (id: string) => {
+    const picked = options.find((a) => a.id === id);
+    if (picked === undefined) return;
+    selectAccount(id);
+    setNewChatAgent(picked.kind);
+  };
   const name = account === undefined ? (signedInName ?? "Account") : accountLabel(account);
   const { info } = app;
   return (
@@ -679,16 +694,33 @@ function AccountButtonView({ app, signedInName }: { readonly app: AppInfoState; 
       </Tooltip>
       <DropdownMenuContent side="top" align="start" className="w-60">
         {signedInName === null ? null : <DropdownMenuLabel>{signedInName}</DropdownMenuLabel>}
-        {claude.length > 1 ? (
-          <DropdownMenuRadioGroup value={account?.id ?? ""} onValueChange={selectAccount}>
-            {claude.map((a) => (
-              <DropdownMenuRadioItem key={a.id} value={a.id} data-testid="sidebar-account-option">
-                {accountLabel(a)}
-              </DropdownMenuRadioItem>
+        {options.length > 1 ? (
+          <DropdownMenuRadioGroup value={account?.id ?? ""} onValueChange={pick}>
+            {kinds.map((k) => (
+              <DropdownMenuGroup key={k} data-testid="sidebar-account-group" data-kind={k}>
+                {kinds.length > 1 ? (
+                  <DropdownMenuLabel className="flex items-center gap-1.5 text-ui-xs font-normal text-text-muted">
+                    <AgentLogoMark agent={k} size="sm" />
+                    {ACCOUNT_KIND_INFO[k].label}
+                  </DropdownMenuLabel>
+                ) : null}
+                {options
+                  .filter((a) => a.kind === k)
+                  .map((a) => (
+                    <DropdownMenuRadioItem key={a.id} value={a.id} data-testid="sidebar-account-option" data-kind={a.kind}>
+                      <span className="flex min-w-0 flex-col">
+                        <span className="truncate">{accountLabel(a)}</span>
+                        {a.identity?.email && a.identity.email !== accountLabel(a) ? (
+                          <span className="truncate text-ui-xs text-text-muted">{a.identity.email}</span>
+                        ) : null}
+                      </span>
+                    </DropdownMenuRadioItem>
+                  ))}
+              </DropdownMenuGroup>
             ))}
           </DropdownMenuRadioGroup>
         ) : null}
-        {claude.length > 1 || signedInName !== null ? <DropdownMenuSeparator /> : null}
+        {options.length > 1 || signedInName !== null ? <DropdownMenuSeparator /> : null}
         <DropdownMenuItem data-testid="sidebar-account-settings" onSelect={() => openSettingsTab("accounts")}>
           <Icon name="settings" size="auto" />
           Account settings

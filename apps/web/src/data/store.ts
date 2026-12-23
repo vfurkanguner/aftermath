@@ -708,6 +708,40 @@ export const rememberEffort = (agent: string, model: string, effort: string): vo
   }
 };
 
+const NEW_CHAT_AGENT_KEY = "aftermath.newChatAgent";
+const newChatAgentListeners = new Set<() => void>();
+const readNewChatAgent = (): string | null => {
+  try {
+    return localStorage.getItem(NEW_CHAT_AGENT_KEY);
+  } catch {
+    return null;
+  }
+};
+let newChatAgentValue: string | null = readNewChatAgent();
+/**
+ * The agent new chats start on: the one whose account the owner picked last (the sidebar's account
+ * menu, a draft's account picker). Null: none picked yet (the first available agent).
+ */
+export const newChatAgentNow = (): string | null => newChatAgentValue;
+export const setNewChatAgent = (agent: string): void => {
+  if (newChatAgentValue === agent) return;
+  newChatAgentValue = agent;
+  try {
+    localStorage.setItem(NEW_CHAT_AGENT_KEY, agent);
+  } catch {
+    // Storage off: kept for this window only.
+  }
+  for (const l of newChatAgentListeners) l();
+};
+const subscribeNewChatAgent = (l: () => void): (() => void) => {
+  newChatAgentListeners.add(l);
+  return () => newChatAgentListeners.delete(l);
+};
+export const useNewChatAgent = (): string | null => useSyncExternalStore(subscribeNewChatAgent, newChatAgentNow);
+/** The agent a new chat starts on: the one picked last when it is still available, else the first. */
+export const newChatAgentOf = <A extends { readonly id: string }>(agents: ReadonlyArray<A>, preferred: string | null): A | undefined =>
+  (preferred === null ? undefined : agents.find((a) => a.id === preferred)) ?? agents[0];
+
 export const setMode = async (threadId: string, mode: PermissionMode): Promise<void> => {
   const r = await call((c) => c.SetPermissionMode({ threadId, mode }));
   if (!r.ok) fail("Could not change mode", r.error);
