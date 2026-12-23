@@ -549,6 +549,8 @@ test("composer-thread-effort-editable", async () => {
   const controls = thread.getByTestId("composer-controls");
   await expect(controls.getByTestId("model-picker")).toHaveText("Opus 5.5");
   // The chip opens on an idle thread (AFT-651); its effort changes for the next turn.
+  await expect(thread.getByTestId("message-assistant").last()).toHaveText("You said: echo thread effort", { timeout: TURN_MS });
+  await expect(controls.getByTestId("agent-picker")).toHaveAttribute("aria-haspopup", "menu", { timeout: UI_MS });
   await controls.getByTestId("agent-picker").click();
   await pickEffort(page, "max");
   await expect(controls.getByTestId("effort-label")).toHaveText("Max");

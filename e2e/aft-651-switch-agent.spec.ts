@@ -105,19 +105,21 @@ test("same-agent-model-switch-keeps-the-session", async () => {
   test.setTimeout(TURN_MS * 4);
   const e = await setup();
   const thread = await claudeThread(e, "switch model");
-  await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "resume"), TURN_MS);
+  await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "echo before the switch"), TURN_MS);
   const session = threadRow(e, thread.id).agent_session_id;
+  expect(session).not.toBeNull();
 
   const panel = await openThread(e, thread.id);
   await pickFromModelMenu(e.page, panel.getByTestId("composer-controls").getByTestId("agent-picker"), "claude", "Sonnet 5.5");
   await expect(panel.getByTestId("model-picker")).toHaveText("Sonnet 5.5", { timeout: UI_MS });
   await expect(panel.getByTestId("agent-switch-pending")).toHaveCount(0);
 
-  await send(e.page, "resume");
+  await send(e.page, "echo after the switch");
   await waitTurnEnd(e.dataDir, thread.id, undefined, TURN_MS);
   expect(lastTurnStarted(e, thread.id)).toMatchObject({ agent: "claude", model: "claude-sonnet-5-5" });
-  // `resume` replies "Session <id> resumed from <id>": the same session went on.
-  await expect(panel.getByTestId("message-assistant").last()).toContainText(`resumed from ${session}`, { timeout: UI_MS });
+  // The scripted agent keeps the session it resumed (a fresh one would get a new id).
+  expect(threadRow(e, thread.id).agent_session_id).toBe(session);
+  await expect(panel.getByTestId("message-assistant").last()).toHaveText("You said: echo after the switch", { timeout: UI_MS });
   await expect(panel.getByTestId("agent-switched")).toHaveCount(0);
 });
 
