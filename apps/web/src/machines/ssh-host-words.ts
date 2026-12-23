@@ -24,3 +24,10 @@ export const sshAction = (h: Pick<SshHost, "state">): "connect" | "retry" | null
   h.state === "not-connected" ? "connect" : h.state === "failed" ? "retry" : null;
 
 export const hashedNote = (n: number): string | null => (n === 0 ? null : SSH_HOSTS_COPY.hashed.replace("{n}", String(n)));
+
+/** AFT-647: how the server there runs, and why ("Runs until the remote restarts (systemd user unit): linger refused …"). */
+export const sshRunsAsText = (r: NonNullable<SshHost["runsAs"]>): string =>
+  `${SSH_HOSTS_COPY.runsAs[r.mode]} (${SSH_HOSTS_COPY.managers[r.manager]})${r.note.trim() === "" ? "" : `: ${r.note.trim()}`}`;
+
+/** AFT-647: a host this Mac holds (connected, or saved and coming back) can be removed. */
+export const sshCanRemove = (h: Pick<SshHost, "machineId">): boolean => h.machineId !== null;

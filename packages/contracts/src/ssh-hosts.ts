@@ -50,6 +50,21 @@ export const SSH_CONNECT_FAILURES = [
 export const SshConnectFailure = Schema.Literals(SSH_CONNECT_FAILURES);
 export type SshConnectFailure = typeof SshConnectFailure.Type;
 
+/**
+ * AFT-647: how the server there is kept running, as its start step said: `service` (a systemd user
+ * unit with linger, or a launchd agent: restarted on a crash and after a reboot), or `until-restart`
+ * (detached, or a unit without linger: gone when the remote restarts), with why.
+ */
+export const SSH_RUNS_AS_MODES = ["service", "until-restart"] as const;
+export const SSH_RUNS_AS_MANAGERS = ["systemd", "launchd", "none"] as const;
+export const SshRunsAs = Schema.Struct({
+  mode: Schema.Literals(SSH_RUNS_AS_MODES),
+  manager: Schema.Literals(SSH_RUNS_AS_MANAGERS),
+  /** Why it is not a service, or what to know about it; "" when nothing. */
+  note: Schema.String,
+});
+export type SshRunsAs = typeof SshRunsAs.Type;
+
 export const SshHost = Schema.Struct({
   /** The alias as typed after `ssh` (`Host` pattern, or the known_hosts name). */
   alias: Schema.String,
@@ -67,6 +82,8 @@ export const SshHost = Schema.Struct({
   failure: Schema.NullOr(Schema.Struct({ reason: SshConnectFailure, detail: Schema.String })),
   /** The machine it became once connected (its host id), else null. */
   machineId: Schema.NullOr(Schema.String),
+  /** How the server there runs (known once its start step ran), else null. */
+  runsAs: Schema.NullOr(SshRunsAs),
 });
 export type SshHost = typeof SshHost.Type;
 
@@ -101,6 +118,14 @@ export const SSH_HOSTS_COPY = {
   recent: "Recently used (known_hosts)",
   states: { "not-connected": "Not connected", connecting: "Connecting…", connected: "Connected", failed: "Failed" },
   connect: "Connect",
+  runsAs: { service: "Runs as a service: restarts on reboot", "until-restart": "Runs until the remote restarts" },
+  managers: { systemd: "systemd user unit", launchd: "launchd agent", none: "detached process" },
+  remove: "Remove",
+  removeTitle: "Remove {alias} from this Mac?",
+  removeNote: "This Mac forgets the machine and closes its tunnel. The server's data there stays.",
+  removeStop: "Stop the server there",
+  removeKeep: "Leave it running",
+  removeCancel: "Cancel",
   retry: "Try again",
   via: "via {jump}",
   failures: {
@@ -131,5 +156,15 @@ export const SshHostRpcs = RpcGroup.make(
     payload: { alias: Schema.String },
     success: Schema.Struct({ machineId: Schema.String }),
     error: Schema.Union([NotFound, SshConnectFailed, DbError]),
+  }),
+  /**
+   * AFT-647: removes a connected host from this Mac: its tunnel closes and its machine is forgotten.
+   * `stopServer`: the service (unit or agent) and the server there are stopped and removed too (its
+   * data stays); else it keeps running there. A host that cannot be reached is still removed here.
+   */
+  Rpc.make("RemoveSshHost", {
+    payload: { alias: Schema.String, stopServer: Schema.Boolean },
+    success: Schema.Struct({ stopped: Schema.Boolean, detail: Schema.String }),
+    error: Schema.Union([NotFound, DbError]),
   }),
 );

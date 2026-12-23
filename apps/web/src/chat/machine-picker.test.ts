@@ -27,6 +27,7 @@ const sshHost = (over: Partial<SshHost>): SshHost => ({
   state: "not-connected",
   failure: null,
   machineId: null,
+  runsAs: null,
   ...over,
 });
 
