@@ -9,6 +9,7 @@ import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helper
 import { rawRpc, threadFacts } from "./helpers/observe";
 import {
   addProject,
+  FIXTURES_DIR,
   launchChat,
   makeGitRepo,
   realPath,
@@ -1750,6 +1751,53 @@ test("server-sigkill-mid-turn", async () => {
     terminalsPerTurnAfterNextTurn: threadFacts(launched.dataDir, id).terminalsPerTurn,
   });
   await screenshot(page, "server-sigkill-mid-turn", "next-turn");
+});
+
+/** A `docker` that never answers (as one whose daemon hangs does): `exec`, so the probe's pid is the sleep's. */
+const HANGING_PROBE_ARG = "61.656";
+const PROBE_SWEEP_LOG = /\[server\] probe sweep killed (\d+) recorded leftover/;
+
+/*
+ * AFT-656: a SIGKILLed server ends none of its machine-capability probes (`docker info`, `<pm>
+ * --version`…); the server that replaces it ends what is still running before it answers. The
+ * fake `docker` hangs, so it is surely still running at the kill.
+ */
+test("server-sigkill-sweeps-probe-commands", async () => {
+  test.setTimeout(RESTART_TEST_TIMEOUT_MS);
+  const bin = mkdtempSync(join(tmpdir(), "aftermath-e2e-probe-bin-"));
+  tempDirs.push(bin);
+  writeFileSync(join(bin, "docker"), `#!/bin/sh\nexec sleep ${HANGING_PROBE_ARG}\n`, { mode: 0o755 });
+  // The launcher's own PATH dirs keep their place ahead of the login shell's (mergeChildPath).
+  const launched = await launchApp({ AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR, PATH: `${bin}:${process.env.PATH ?? ""}` });
+  apps.push(launched);
+  const { page } = launched;
+  const pid = await serverPid(page);
+  // This Mac's capabilities, as Settings › Machines asks for them: the probe runs the fake docker.
+  void rawRpc(page, "GetHostCapabilities", {}).catch(() => undefined);
+  const hangingProbe = async (): Promise<number | undefined> =>
+    descendantsOf(pid).find((child) => processLines([child]).includes(`sleep ${HANGING_PROBE_ARG}`));
+  await expect.poll(hangingProbe, { timeout: UI_TIMEOUT_MS, message: "the probe's docker is running under the server" }).toBeDefined();
+  const probe = (await hangingProbe())!;
+  const pidFile = join(launched.dataDir, "probe-pids");
+  await expect.poll(() => (existsSync(pidFile) ? readFileSync(pidFile, "utf8") : ""), { timeout: UI_TIMEOUT_MS, message: "the probe is recorded" }).toContain(`"pid":${probe}`);
+
+  process.kill(pid, "SIGKILL");
+  const banner = page.getByTestId("connection-banner");
+  await expect(banner).toBeVisible({ timeout: RECONNECT_TIMEOUT_MS });
+  await expect(banner).toHaveCount(0, { timeout: RECONNECT_TIMEOUT_MS });
+  const newPid = await serverPid(page);
+  expect(newPid).not.toBe(pid);
+  expect(alive(probe), `the dead server's probe is still running:\n${processLines([probe])}`).toBe(false);
+  const swept = Number(PROBE_SWEEP_LOG.exec(launched.serverLog())?.[1] ?? 0);
+  expect(swept, "the respawned server says it ended the probe").toBeGreaterThanOrEqual(1);
+  await screenshot(page, "server-sigkill-sweeps-probe-commands", "respawned");
+  evidence("server-sigkill-sweeps-probe-commands", {
+    killedServerPid: pid,
+    respawnedServerPid: newPid,
+    probePid: probe,
+    probeAliveAfterRespawn: alive(probe),
+    sweepLogLine: launched.serverLog().split("\n").find((l) => PROBE_SWEEP_LOG.test(l))?.trim(),
+  });
 });
 
 /*
