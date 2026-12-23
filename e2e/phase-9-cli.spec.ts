@@ -171,7 +171,8 @@ async function setupCli(extraEnv: Record<string, string> = {}): Promise<CliEnv> 
   apps.push(launched);
   await connected(launched.page);
   // Fail closed: the real CLI must only ever talk to the stand-in.
-  await expect.poll(() => launched.output().includes(TEST_API_LOG), { timeout: UI_MS }).toBe(true);
+  // The server's log, not the app's output: its boot lines may print before Playwright hands the pipes over (AFT-656).
+  await expect.poll(() => launched.serverLog().includes(TEST_API_LOG), { timeout: UI_MS }).toBe(true);
   const repo = makeBoardRepo();
   cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(launched.page, repo);
