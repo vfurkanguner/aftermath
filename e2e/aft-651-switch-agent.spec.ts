@@ -17,7 +17,8 @@ import { rpcSession } from "./helpers/observe";
 import { rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { disposeP13, e2eLaunchEnv, newP13Tracker, p13, setupP13, setWindowSize, UI_MS, WINDOW_WIDE, type P13Env } from "./helpers/phase13";
 import { send } from "./helpers/project";
-import { setBoardSettings } from "./helpers/pipeline";
+import { setBoardSettings, threadOfCard } from "./helpers/pipeline";
+import { rpcCard, rpcMove } from "./helpers/board";
 
 const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
@@ -136,4 +137,26 @@ test("switch-refused-while-a-turn-runs", async () => {
   // The reason, as the chat shows it.
   expect(JSON.stringify(refused.ok ? null : refused.error)).toContain("Stop the turn");
   expect(threadRow(e, thread.id).agent).toBe("claude");
+});
+
+// Review round 1: a card's chat stays on the card's agent (the board's runs reuse it), so another
+// agent is refused there with the reason; its model may still change.
+test("card-chat-keeps-the-card-agent", async () => {
+  test.setTimeout(TURN_MS * 4);
+  const e = await setup();
+  const c = await rpcCard(e.page, e.projectId, "echo card chat", { column: "backlog" });
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  const threadId = await threadOfCard(e, c.id);
+  await waitTurnEnd(e.dataDir, threadId, undefined, TURN_MS);
+  const session = await rpcSession(e.page);
+  try {
+    const refused = await session.call("SetThreadAgent", { threadId, agent: "codex", model: "default" });
+    expect(refused.ok ? null : refused.tag).toBe("AgentSwitchRefused");
+    expect(JSON.stringify(refused.ok ? null : refused.error)).toContain("Change the card's agent on the board");
+    const sameAgent = await session.call("SetThreadAgent", { threadId, agent: "claude", model: "claude-sonnet-5-5" });
+    expect(sameAgent.ok).toBe(true);
+  } finally {
+    session.close();
+  }
+  expect(threadRow(e, threadId)).toMatchObject({ agent: "claude", model: "claude-sonnet-5-5" });
 });

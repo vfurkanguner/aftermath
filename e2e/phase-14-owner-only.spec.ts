@@ -324,6 +324,17 @@ test("owner-only-settings", async () => {
   ok(await b.call("SetPermissionMode", { threadId: thread.id, mode: "auto" }), "B: auto mode");
   expect(threadRow(r, thread.id)).toEqual({ sandbox: "off", permissionMode: "auto" });
 
+  // AFT-651: C may change the chat's model (same agent), never its agent or account (whose
+  // credentials it runs on); B may.
+  refusedWith(await c.call("SetThreadAgent", { threadId: thread.id, agent: "codex", model: "default" }), "OwnerOnlySetting", "C: switch to Codex");
+  refusedWith(
+    await c.call("SetThreadAgent", { threadId: thread.id, agent: "claude", model: "haiku", accountId: "codex-default" }),
+    "OwnerOnlySetting",
+    "C: another account",
+  );
+  ok(await c.call("SetThreadAgent", { threadId: thread.id, agent: "claude", model: "sonnet" }), "C: another Claude model");
+  ok(await b.call("SetThreadAgent", { threadId: thread.id, agent: "codex", model: "default" }), "B: switch to Codex");
+
   // R3-2 (fix round 4). UpdateCard: C moves a card toward asking only; B may set auto.
   const ownerCard = await rpcCard(r.a.page, r.alpha, "owner card", { permissionMode: "ask" });
   softRefusedWith(await c.call("UpdateCard", { cardId: ownerCard.id, permissionMode: "auto" }), "OwnerOnlySetting", "C: card auto");

@@ -29,7 +29,7 @@ import {
   validPinnedFile,
   NotFound,
   NotGitRepo,
-  type OwnerOnlySetting,
+  OwnerOnlySetting,
   ThreadBusy,
   type ThreadMoveState,
   ThreadOnActiveCard,
@@ -90,7 +90,7 @@ import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
 import { after as eventsAfter, lastTurnOf } from "../db/events.js";
-import { buildHandoff, handoffTurnsFromEvents, readThread, THREAD_READ_TOOL, THREAD_TOOLS_SERVER, withHandoff } from "./handoff.js";
+import { buildHandoff, handoffTurnsFromEvents, readThread, switchAnnounced, THREAD_READ_TOOL, THREAD_TOOLS_SERVER, withHandoff } from "./handoff.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
 import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.js";
@@ -639,8 +639,18 @@ export interface ChatServiceShape {
    */
   readonly setAgent: (
     threadId: string,
-    p: { readonly agent: AgentId; readonly model: string; readonly effort?: string | null | undefined; readonly accountId?: string | undefined },
-  ) => Effect.Effect<Thread, NotFound | AgentSwitchRefused | AccountNotFound | AccountInvalid>;
+    p: {
+      readonly agent: AgentId;
+      readonly model: string;
+      readonly effort?: string | null | undefined;
+      readonly accountId?: string | undefined;
+      /**
+       * A remote non-owner asks: only the same agent's model may change (an agent or account
+       * change picks whose credentials the chat runs on, the owner's choice: `OwnerOnlySetting`).
+       */
+      readonly remoteNonOwner?: boolean | undefined;
+    },
+  ) => Effect.Effect<Thread, NotFound | AgentSwitchRefused | AccountNotFound | AccountInvalid | OwnerOnlySetting>;
   /**
    * Persists the thread's sandbox mode; the next turn uses it, a running one never changes.
    * `ThreadBusy` while a thread move holds the thread (see `setMoveHold`).
@@ -2330,7 +2340,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                       ? { type: "user-message", text }
                       : { type: "user-message", text, attachments: refs },
                     started,
-                    ...(handoff === null ? [] : [handoff.event]),
+                    ...(handoff?.event == null ? [] : [handoff.event]),
                   ],
             actor,
             queuedId === undefined ? undefined : consumeQueued(threadId, queuedId),
@@ -2918,8 +2928,20 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         const thread = yield* getThread(threadId);
         const offered = registry.get(p.agent).info.models.some((m) => m.id === p.model) && (modelAllowed === null || modelAllowed(p.model));
         if (!offered) return yield* Effect.fail(new NotFound({ what: "model", id: p.model }));
+        const agentChanges = p.agent !== thread.agent;
+        if (p.remoteNonOwner === true && (agentChanges || (p.accountId !== undefined && p.accountId !== thread.accountId))) {
+          return yield* Effect.fail(new OwnerOnlySetting({ threadId }));
+        }
         const refuse = (reason: AgentSwitchRefused["reason"], message: string) =>
           Effect.fail(new AgentSwitchRefused({ threadId, reason, message }));
+        // A card's chat runs on its card's agent and account (the board's runs reuse it): the card's
+        // agent changes on the board, never from its chat. Its model may change, as any chat's.
+        if (agentChanges && (thread.card !== undefined || (yield* Threads.isCardThread(threadId).pipe(withDb)))) {
+          return yield* refuse(
+            "card-run",
+            `A card's chat runs on the card's agent (${registry.get(thread.agent).info.label}), so the board's runs stay on it. Change the card's agent on the board instead.`,
+          );
+        }
         // Like a send's claim: checked and held in one synchronous step.
         yield* Effect.suspend(() => {
           if (moveHeld.has(threadId)) return refuse("moving", "This chat is moving to another machine. Switch once it has arrived.");
@@ -2927,7 +2949,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             return refuse("busy", "A turn is running. Stop the turn (or wait for it to end), then switch.");
           }
           const running = jobs.running(threadId).length + hub.subagents(threadId).length;
-          if (p.agent !== thread.agent && running > 0) {
+          // Another model opens a new session process too (the model is part of the adapter's
+          // session key): its background work would be cut, so it is refused like an agent switch.
+          if ((agentChanges || p.model !== thread.model) && running > 0) {
             return refuse(
               "background",
               `${registry.get(thread.agent).info.label} still runs ${running === 1 ? "a background job" : `${running} background jobs`} in this chat; switching would end ${running === 1 ? "it" : "them"}. Stop ${running === 1 ? "it" : "them"} first, then switch.`,
@@ -2938,7 +2962,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         });
         const effort = p.effort === undefined ? (thread.effort ?? null) : p.effort;
         yield* Effect.gen(function* () {
-          if (p.agent === thread.agent) {
+          if (!agentChanges) {
             // The session goes on: the next turn reads the model (and effort) from the row.
             yield* Threads.setModel(threadId, p.model, effort).pipe(withDb);
             yield* log(`thread ${threadId} model switched to ${p.model}`);
@@ -2995,7 +3019,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           summarizedTurns: h.summarizedTurns,
           summary: h.summary,
         };
-        return { prompt, event };
+        return { prompt, event: switchAnnounced(events, thread.agent) ? null : event };
       });
 
     const setSandbox = (threadId: string, mode: SandboxMode) =>

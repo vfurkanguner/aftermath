@@ -1,6 +1,6 @@
 import { HANDOFF_HEADING, HANDOFF_USER_MARKER, type EventBody } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
-import { buildHandoff, handoffTurnsFromEvents, readThread, withHandoff } from "./handoff.js";
+import { buildHandoff, handoffTurnsFromEvents, readThread, switchAnnounced, withHandoff } from "./handoff.js";
 
 /** A stored turn as the event log holds it: the user's message, the reply streamed in chunks. */
 const turn = (n: number, user: string, reply: string): Array<{ turnId: string; body: EventBody }> => {
@@ -62,4 +62,15 @@ test("thread_read lists the chat's turns and pages one turn's text", () => {
   expect(long.text).toContain("call again with turn 1, offset 8000");
   expect(readThread([{ user: "q", reply: "z".repeat(10_000) }], { turn: 1, offset: 8000 }).text).not.toContain("More follows");
   expect(readThread(turns, { turn: 31 }).isError).toBe(true);
+});
+
+test("a retried handoff writes no second divider for the same switch", () => {
+  const switched: EventBody = { type: "agent-switched", fromAgent: "claude", fromModel: "default", toAgent: "codex", toModel: "default", recentTurns: 1, summarizedTurns: 0, summary: "" };
+  const before = turn(1, "hi", "hello").map((e) => ({ body: e.body }));
+  expect(switchAnnounced(before, "codex")).toBe(false);
+  const failedFirst = [...before, { body: { type: "turn-started", agent: "codex", model: "default", permissionMode: "auto" } as EventBody }, { body: switched }, { body: { type: "turn-failed", message: "x" } as EventBody }];
+  expect(switchAnnounced(failedFirst, "codex")).toBe(true);
+  // Switched back and forth: the newer switch is not announced by the older divider.
+  const later = [...failedFirst, ...turn(3, "q", "a").map((e) => ({ body: e.body }))];
+  expect(switchAnnounced(later, "codex")).toBe(false);
 });

@@ -205,3 +205,17 @@ export const readThread = (
   const more = end < whole.length ? `\n\n(More follows: call again with turn ${n}, offset ${end}.)` : "";
   return { text: `Turn ${n} (characters ${offset}–${end} of ${whole.length}):\n${whole.slice(offset, end)}${more}`, isError: false };
 };
+
+/**
+ * AFT-651: whether the switch to `agent` already has its divider: an `agent-switched` event after
+ * the last turn on another agent (a first turn on the new agent that failed or was stopped wrote
+ * it; the handoff it retries writes no second one).
+ */
+export const switchAnnounced = (events: ReadonlyArray<{ readonly body: EventBody }>, agent: AgentId): boolean => {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const b = events[i]!.body;
+    if (b.type === "agent-switched") return true;
+    if (b.type === "turn-started" && b.agent !== agent) return false;
+  }
+  return false;
+};
