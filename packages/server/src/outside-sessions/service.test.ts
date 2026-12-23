@@ -342,7 +342,11 @@ test("an account a chat cannot be made on is refused before anything is read or 
     }),
   ));
 
-test("a long session keeps only its newest messages, read in the worker, and says so", () =>
+// ~6 s alone (it writes and tails a long transcript in a worker); the merge check runs every file at
+// once on a loaded Mac, where it passed 30 s (2026-12-23): it gets its own limit.
+const LONG_SESSION_MS = 90_000;
+
+test("a long session keeps only its newest messages, read in the worker, and says so", { timeout: LONG_SESSION_MS }, () =>
   run((svc, { projectId, calls }) =>
     Effect.gen(function* () {
       const r = yield* svc.importSession(projectId, "claude-default", LONG);

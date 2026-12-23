@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { spawnSync } from "node:child_process";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 import { type CaptureBrowser, captureBrowser } from "./helpers/auth-browser";
@@ -11,7 +11,11 @@ import { type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { launchApp, type Launched } from "./helpers/launch";
 import { FIXTURES_DIR } from "./helpers/project";
 import { disposeInstances, type Instance, launchInstance } from "./helpers/phase14";
-import { accountEnv, proxySession, signInAccount } from "./helpers/phase14-pairing";
+import { accountEnv, openRemoteWindow, proxySession, signInAccount } from "./helpers/phase14-pairing";
+import { panelOf } from "./helpers/dock";
+import { openThreadPanel, threadOf } from "./helpers/phase10";
+import { rpcValue } from "./helpers/phase9";
+import { createWorktreeChatRpc } from "./helpers/worktree-chat";
 import { openSettings } from "./helpers/phase9";
 import { repoRoot } from "./helpers/target";
 
@@ -384,6 +388,152 @@ test("ssh-hosts-connect-signed-in-and-run-a-chat", async () => {
   await remote.screenshot({ path: join(SHOTS, "remote-window.png") });
 
   // No remote server is left after the run (the app closed first: its reconnect would start it again).
+  await disposeInstances([inst]);
+  inst = undefined;
+  await expectNoTunnelLeft();
+  await expectNoRemoteServerLeft("box");
+});
+
+// ---------------------------------------------------------------- AFT-644: the chat's machine picker
+
+const MOVE_MS = 120_000;
+
+/** One value from this instance's own DB (read-only). */
+const localRow = <T>(dataDir: string, query: string, ...args: string[]): T | undefined => {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    return db.prepare(query).get(...args) as T | undefined;
+  } finally {
+    db.close();
+  }
+};
+
+/** The instance's fixture repo (its stored path may be the resolved one: matched by its folder name). */
+const projectIdOf = (i: Instance): string =>
+  localRow<{ id: string }>(i.dataDir, "SELECT id FROM projects WHERE path LIKE ? ORDER BY created_at LIMIT 1", `%/${basename(i.repo)}`)!.id;
+
+/** A root chat in the instance's fixture project, its panel open. */
+const chatIn = async (i: Instance, title: string) => {
+  const thread = await threadOf(i.page, projectIdOf(i), title);
+  return { thread, panel: await openThreadPanel(i.page, thread) };
+};
+
+test("machine-picker-lists-a-never-connected-ssh-host", async () => {
+  test.setTimeout(120_000);
+  inst = await launchInstance("A", { env: sshRig() });
+  const { panel } = await chatIn(inst, "Picker lists ssh");
+  await panel.getByTestId("machine-picker").click();
+  const menu = inst.page.getByTestId("machine-picker-menu");
+  const box = menu.locator('[data-testid="machine-picker-ssh"][data-alias="box"]');
+  await expect(box).toContainText("box", { timeout: UI_MS });
+  await expect(box).toContainText("SSH · not connected yet");
+  await inst.page.screenshot({ path: join(SHOTS, "picker-lists-ssh.png") });
+});
+
+test("machine-picker-add-ssh-host-opens-settings", async () => {
+  test.setTimeout(120_000);
+  inst = await launchInstance("A", { env: sshRig() });
+  const { panel } = await chatIn(inst, "Add ssh host");
+  await panel.getByTestId("machine-picker").click();
+  await inst.page.getByTestId("machine-picker-menu").getByTestId("machine-picker-add-ssh").click();
+  await expect(inst.page.locator('[data-testid="settings-panel"][data-state="ready"]').getByTestId("ssh-hosts")).toBeVisible({ timeout: UI_MS });
+});
+
+test("machine-picker-ssh-pick-that-fails-keeps-the-chat-and-says-why", async () => {
+  test.setTimeout(240_000);
+  // Not signed in: the server installs and starts there, then admission stops with the sign-in reason.
+  inst = await launchInstance("A", { env: sshRig() });
+  const { thread, panel } = await chatIn(inst, "Stays here");
+  await panel.getByTestId("machine-picker").click();
+  await inst.page.getByTestId("machine-picker-menu").locator('[data-testid="machine-picker-ssh"][data-alias="box"]').click();
+  const note = panel.getByTestId("thread-move-note");
+  await expect(note).toHaveAttribute("data-tone", "error", { timeout: INSTALL_MS });
+  await expect(note).toContainText("Sign in on this Mac first");
+  await expect(panel.getByTestId("machine-picker")).toContainText("This Mac");
+  expect(localRow<{ s: string | null }>(inst.dataDir, "SELECT move_state AS s FROM threads WHERE id = ?", thread.id)?.s ?? null).toBeNull();
+  await inst.page.screenshot({ path: join(SHOTS, "picker-ssh-failed.png") });
+  // Its way out: Settings › Machines.
+  await panel.getByTestId("thread-move-note-action").click();
+  await expect(inst.page.locator('[data-testid="settings-panel"][data-state="ready"]').getByTestId("ssh-hosts")).toBeVisible({ timeout: UI_MS });
+});
+
+test("machine-picker-ssh-pick-connects-then-moves-the-chat-and-lists-the-host-once", async () => {
+  test.setTimeout(420_000);
+  const env = sshRig();
+  issuer = await startFakeIssuer();
+  browser = await captureBrowser();
+  inst = await launchInstance("A", { env: { ...env, ...accountEnv(issuer) } });
+  await signInAccount({ issuer, browser }, inst, "owner");
+  // A worktree chat with one turn behind it (as the thread-move-push spec moves).
+  const made = await createWorktreeChatRpc(inst.page, projectIdOf(inst), "Move me over ssh");
+  if (!made.ok) throw new Error(`CreateThread: ${made.tag}`);
+  const thread = { id: made.id };
+  await rpcValue(inst.page, "SendMessage", { threadId: thread.id, text: "echo before the move" });
+  await expect
+    .poll(() => localRow<{ n: number }>(inst!.dataDir, "SELECT COUNT(*) AS n FROM messages WHERE thread_id = ? AND type = 'turn-completed'", thread.id)?.n, { timeout: UI_MS * 2 })
+    .toBe(1);
+  await inst.page.locator(`[data-testid="thread-row"][data-thread-id="${thread.id}"]`).click();
+  const panel = panelOf(inst.page, thread.id);
+  await expect(panel.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+
+  // The remote user has no Claude Code login yet: one pick installs and connects, then the move is
+  // refused before anything moves, with the reason and a terminal there to sign in.
+  await panel.getByTestId("machine-picker").click();
+  await inst.page.getByTestId("machine-picker-menu").locator('[data-testid="machine-picker-ssh"][data-alias="box"]').click();
+  const note = panel.getByTestId("thread-move-note");
+  await expect(note).toHaveAttribute("data-tone", "error", { timeout: INSTALL_MS });
+  await expect(note).toContainText("isn't signed in");
+  await expect(panel.getByTestId("thread-move-note-action")).toBeVisible();
+  expect(localRow<{ n: number }>(inst.dataDir, "SELECT COUNT(*) AS n FROM thread_moves")?.n).toBe(0);
+  await inst.page.screenshot({ path: join(SHOTS, "picker-ssh-agent-signed-out.png") });
+
+  // Connected now: the host is listed once, as a machine, never again as an SSH host to connect.
+  await panel.getByTestId("machine-picker").click();
+  const menu = inst.page.getByTestId("machine-picker-menu");
+  // (the only other machine of this fresh instance: the server it became, named by the remote)
+  await expect(menu.getByTestId("thread-move-to")).toHaveCount(1, { timeout: CONNECT_MS });
+  await expect(menu.locator('[data-testid="machine-picker-ssh"][data-alias="box"]')).toHaveCount(0);
+  const hostId = (await menu.getByTestId("thread-move-to").getAttribute("data-host-id"))!;
+  await inst.page.keyboard.press("Escape");
+
+  // The remote user signs in there (their own dummy key) and has the project: the pick moves the chat.
+  api = await startFakeAnthropic(REMOTE_API_KEY);
+  mkdirSync(join(root, "remote", "box", ".claude"), { recursive: true });
+  writeFileSync(join(root, "remote", "box", ".claude", "settings.json"), JSON.stringify({ apiKeyHelper: `printf ${REMOTE_API_KEY}`, env: { ANTHROPIC_BASE_URL: api.url } }));
+  const remoteRepo = join(root, "remote", "box", "repo");
+  expect(spawnSync("git", ["clone", "-q", inst.repo, remoteRepo]).status).toBe(0);
+  const remoteWindow = await openRemoteWindow(inst, hostId);
+  const s = await proxySession(remoteWindow, hostId);
+  try {
+    expect((await s.call("AddProject", { path: remoteRepo })).ok).toBe(true);
+  } finally {
+    s.close();
+  }
+  await panel.getByTestId("machine-picker").click();
+  await inst.page.getByTestId("machine-picker-menu").locator(`[data-testid="thread-move-to"][data-host-id="${hostId}"]`).click();
+  await expect
+    .poll(() => localRow<{ s: string }>(inst!.dataDir, "SELECT state AS s FROM thread_moves WHERE thread_id = ? AND direction = 'out'", thread.id)?.s, { timeout: MOVE_MS })
+    .toMatch(/^(committed|done)$/)
+    .catch((e: unknown) => {
+      const rows = (dataDir: string) => {
+        try {
+          const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+          try {
+            return JSON.stringify(db.prepare("SELECT direction, state, error, bytes_done, bytes_total FROM thread_moves").all());
+          } finally {
+            db.close();
+          }
+        } catch (err) {
+          return String(err);
+        }
+      };
+      const remoteData = join(root, "remote", "box", ".aftermath", "data");
+      throw new Error(
+        `${String(e)}\nlocal moves: ${rows(inst!.dataDir)}\nremote moves: ${rows(remoteData)}\nremote server log:\n${readFileSafe(join(root, "remote", "box", ".aftermath", "run", "server.log")).slice(-4000)}`,
+      );
+    });
+  await inst.page.screenshot({ path: join(SHOTS, "picker-ssh-moved.png") });
+
   await disposeInstances([inst]);
   inst = undefined;
   await expectNoTunnelLeft();

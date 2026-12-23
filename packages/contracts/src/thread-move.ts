@@ -14,6 +14,8 @@ import { DbError, NotFound } from "./errors.js";
 /** Paths of the LAN app's move routes (signed, owner devices only). */
 export const THREAD_MOVE_OUT_PATH = "/thread-move/out";
 export const THREAD_MOVE_IN_PATH = "/thread-move/in";
+/** AFT-644: `GET ?agent=claude` → `{ signedIn }`, asked before a push claims the thread. */
+export const THREAD_MOVE_READY_PATH = "/thread-move/ready";
 
 /** A part's name: the git bundle, an attachment (by content hash), a session file, a thread's messages. */
 export const MOVE_PART_NAME = /^(?:repo\.bundle|att-[0-9a-f]{64}|session-[0-9]{1,6}|messages-[0-9]{1,4})$/;
@@ -230,6 +232,7 @@ export const MOVE_REFUSALS = [
   "offline",
   "refused",
   "failed",
+  "agent-signed-out",
 ] as const;
 export type MoveRefusal = (typeof MOVE_REFUSALS)[number];
 
@@ -262,6 +265,14 @@ export const MOVE_COPY = {
     /** A cloud host asleep: picking it wakes it; picked again once awake, it takes the chat. */
     wake: "Asleep · pick to wake it (about a minute)",
     waking: "Waking {name} (about a minute). Pick it again once it's awake.",
+    /** AFT-644: an SSH host from ~/.ssh/config never connected: picking it connects, then moves the chat. */
+    sshNotConnected: "SSH · not connected yet",
+    sshInstalling: "Installing Aftermath on {alias}…",
+    sshConnecting: "Connecting to {alias}…",
+    addSsh: "Add SSH host…",
+    openSettings: "Open Settings",
+    openTerminal: "Open a terminal",
+    signInThere: "Sign in there",
   },
   errors: {
     busy: "Stop the chat first: a turn, an approval, a queued message or a background agent is still going.",
@@ -275,6 +286,7 @@ export const MOVE_COPY = {
     offline: "The other machine is not reachable.",
     refused: "The other machine refused the move.",
     failed: "The move failed. Nothing changed on the source.",
+    "agent-signed-out": "The chat's agent isn't signed in on the other machine. Sign in to its CLI there, then move again. Nothing was moved.",
   } satisfies Record<MoveRefusal, string>,
   arrivedActivity: "Moved from {name}, paused until you resume it",
   arrivedNotice: "Moved from {name}. The working directory is now {cwd}.",
