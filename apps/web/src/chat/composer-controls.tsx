@@ -10,6 +10,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuPortal,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -19,6 +20,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
+import { useOverlayRoot } from "@/components/ui/overlay-root";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
 import { useAccounts } from "@/data/accounts";
@@ -249,6 +251,7 @@ function ProviderModels({
   readonly model: string;
   readonly onChange: (agent: AgentInfo["id"], model: string) => void;
 }) {
+  const container = useOverlayRoot();
   const { pinned, latest } = groupModels(info.models);
   // A stored id the agent no longer lists (an older thread's) still shows, chosen.
   const stale = info.id === agent && !info.models.some((m) => m.id === model) ? [{ id: model, label: model }] : [];
@@ -257,24 +260,28 @@ function ProviderModels({
       {m.label}
     </DropdownMenuRadioItem>
   );
+  // Portaled, as the root menu is: inside the root's surface (scrolling, and transformed while it
+  // opens) the submenu would be placed and clipped by it, so a click on a model could miss it.
   return (
-    <DropdownMenuSubContent
-      data-testid="model-menu"
-      data-agent={info.id}
-      aria-label={`${info.label} models`}
-      sideOffset={6}
-      className="max-h-(--radix-dropdown-menu-content-available-height) w-56"
-    >
-      <DropdownMenuRadioGroup value={info.id === agent ? model : ""} onValueChange={(v) => onChange(info.id, v)}>
-        {[...pinned, ...stale].map(row)}
-        {latest.length === 0 ? null : (
-          <>
-            <DropdownMenuLabel>Follows newest</DropdownMenuLabel>
-            {latest.map(row)}
-          </>
-        )}
-      </DropdownMenuRadioGroup>
-    </DropdownMenuSubContent>
+    <DropdownMenuPortal container={container}>
+      <DropdownMenuSubContent
+        data-testid="model-menu"
+        data-agent={info.id}
+        aria-label={`${info.label} models`}
+        sideOffset={6}
+        className="max-h-(--radix-dropdown-menu-content-available-height) w-56"
+      >
+        <DropdownMenuRadioGroup value={info.id === agent ? model : ""} onValueChange={(v) => onChange(info.id, v)}>
+          {[...pinned, ...stale].map(row)}
+          {latest.length === 0 ? null : (
+            <>
+              <DropdownMenuLabel>Follows newest</DropdownMenuLabel>
+              {latest.map(row)}
+            </>
+          )}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuSubContent>
+    </DropdownMenuPortal>
   );
 }
 
