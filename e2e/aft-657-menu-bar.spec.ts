@@ -8,6 +8,7 @@
 // - ⌘Q with nothing running ends the app (scheduled tasks and the phone need it), or the menu bar's
 //   Quit then asks about agents that do not exist;
 // - ⌘Q with "Keep running in the background when quit" off leaves a hidden app behind;
+// - a notification clicked, a link opened or a second launch with the window closed brings nothing back;
 // - a card that waits for the owner does not show in the menu bar, or still shows once answered.
 //
 // The window and the menu bar item are never on screen: the hidden main records what the item would
@@ -16,8 +17,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { card, rpcCard, rpcMove } from "./helpers/board";
-import { notifyLog } from "./helpers/notify-sink";
-import { openSettings, sendRpc } from "./helpers/phase9";
+import { clickNotification, notifyLog, waitForNotification } from "./helpers/notify-sink";
+import { connected, openSettings, sendRpc } from "./helpers/phase9";
 import { disposeP13, newP13Tracker, type P13Env, p13, setupP13, UI_MS } from "./helpers/phase13";
 import { threadOfCard } from "./helpers/pipeline";
 import { answerDialogs, clickTray, dialogsAsked, exited, pressQuit, TRAY_ENV, trayLabel, trayState, windowCount } from "./helpers/tray";
@@ -170,6 +171,49 @@ test("aft-657-a-card-that-needs-you-marks-the-icon-and-opens-from-the-menu", asy
   await sendRpc(page, threadId, "hang with JSON");
   await expect.poll(async () => (await trayState(app)).icon, { timeout: RUN_MS }).toBe("template");
   expect(await trayLabel(app, "needs-0")).toBe("");
+});
+
+test("aft-657-a-card-asks-with-the-window-closed-and-its-notification-opens-it", async () => {
+  test.setTimeout(240_000);
+  const e = await setupP13(tr, ENV);
+  const app = e.launched.app;
+  const from = (await notifyLog(app)).length;
+  const c = await rpcCard(e.page, e.projectId, "askowner from the background");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  const threadId = await threadOfCard(e, c.id);
+  await closeWindow(e);
+  // The agent gets to its question with no window, or had just asked it: either way the owner is told.
+  const told = await waitForNotification(app, (n) => n.title === "A card needs you", { from, ms: RUN_MS });
+  expect(told.body).toContain("askowner from the background");
+  await expect.poll(async () => (await trayState(app)).icon, { timeout: UI_MS }).toBe("attention");
+
+  const page = await reopen(app, () => clickNotification(app, told.id));
+  // The click is kept for the page that opens: it shows the card's own chat, with the agent's reply.
+  await expect(page.locator(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`)).toContainText("Stopped for the owner's decision.", { timeout: RUN_MS });
+  await expect.poll(async () => (await trayState(app)).dock, { timeout: UI_MS }).toBe(true);
+});
+
+test("aft-657-a-link-or-a-second-launch-brings-the-closed-window-back", async () => {
+  test.setTimeout(180_000);
+  const e = await setupP13(tr, ENV);
+  const app = e.launched.app;
+  const ways = {
+    link: () => app.evaluate(({ app: a }) => void a.emit("open-url", { preventDefault: () => undefined }, "aftermath://signed-in")),
+    "second launch": () => app.evaluate(({ app: a }) => void a.emit("second-instance", {}, ["/Applications/Aftermath"], "/")),
+  };
+  for (const [way, open] of Object.entries(ways)) {
+    await closeWindow(e);
+    await expect.poll(async () => (await trayState(app)).dock, { message: way, timeout: UI_MS }).toBe(false);
+    // Asked again while there is none: a window closed just as it finished loading may still count as opening.
+    await expect
+      .poll(async () => {
+        if ((await windowCount(app)) === 0) await open();
+        return windowCount(app);
+      }, { message: way, timeout: RUN_MS })
+      .toBe(1);
+    await expect.poll(async () => (await trayState(app)).dock, { message: way, timeout: UI_MS }).toBe(true);
+    await connected(app.windows().at(-1)!);
+  }
 });
 
 test("aft-657-new-chat-and-settings-open-from-the-menu-bar", async () => {
