@@ -711,7 +711,8 @@ test("ssh-host-without-linger-says-it-runs-until-the-remote-restarts-and-why", a
 test("ssh-host-with-no-service-manager-runs-detached-and-says-why", async () => {
   test.setTimeout(300_000);
   const { row } = await connectSignedIn(sshRig());
-  await expect(row.getByTestId("ssh-host-runs-as")).toHaveText(/^Runs until the remote restarts/);
+  // Detached, with the reason after it (no systemd user session, or launchd refused the agent).
+  await expect(row.getByTestId("ssh-host-runs-as")).toHaveText(/^Runs until the remote restarts \(detached process\): \S/);
   expect(existsSync(join(root, "remote", "box", ".config", "systemd", "user", `${REMOTE_UNIT}.service`))).toBe(false);
 });
 
