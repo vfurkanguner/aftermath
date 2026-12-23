@@ -20,6 +20,7 @@
 import { expect, test } from "@playwright/test";
 import { AGENT_BRAND_LOGO, expectAgentLogos, expectGoogleAiMark, scrollSettingsToTop } from "./helpers/agent-logos";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
+import { pickFromModelMenu } from "./helpers/live-ui";
 import { rawRpc } from "./helpers/observe";
 import { openSettings, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { disposeP13, e2eLaunchEnv, newP13Tracker, p13, setupP13, setWindowSize, UI_MS, WINDOW_WIDE, type P13Env } from "./helpers/phase13";
@@ -99,7 +100,7 @@ test("antigravity-picked-in-the-composer-runs-a-chat", async () => {
   const models = e.page.locator('[data-testid="model-menu"][data-agent="antigravity"]');
   await expect(models).toBeVisible({ timeout: UI_MS });
   await screenshot(e.page, t, "picker");
-  await models.getByRole("menuitemradio", { name: "Default", exact: true }).click();
+  await pickFromModelMenu(e.page, draft.getByTestId("composer-controls").getByTestId("agent-picker"), "antigravity", "Default");
   await expect(draft.getByTestId("agent-picker")).toHaveAttribute("title", /^Antigravity · /, { timeout: UI_MS });
 
   // Sent: the chat runs on Antigravity, on its seeded account, and its pill is fixed on it.

@@ -5,6 +5,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectCssInEveryTheme } from "./helpers/design-system";
 import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { closeSettings, createAccount, openSettings, storedEvents } from "./helpers/phase9";
+import { pickFromModelMenu } from "./helpers/live-ui";
 import { p14 } from "./helpers/phase14";
 import { addProject, FIXTURES_DIR, makeGitRepo, send } from "./helpers/project";
 
@@ -456,7 +457,7 @@ test("composer-model-versions", async () => {
   await expect(options).toHaveCount(MODEL_LABELS.length, { timeout: UI_MS });
   expect((await options.allTextContents()).map((s) => s.trim())).toEqual(MODEL_LABELS);
   await screenshot(page, t, "open");
-  await options.filter({ hasText: /^Opus 5\.5$/ }).click();
+  await pickFromModelMenu(page, draft.getByTestId("agent-picker"), "claude", "Opus 5.5");
   await expect(picker).toHaveText("Opus 5.5");
   await send(page, "echo versions");
   await expect(page.getByTestId("message-user")).toHaveCount(1, { timeout: TURN_MS });
@@ -474,9 +475,7 @@ test("composer-model-versions", async () => {
  * (`[mark] Opus 5.5 · High ⌄`); the permission mode is a chip of its own beside it.
  */
 const pickModel = async (page: Page, draft: Locator, label: string): Promise<void> => {
-  await draft.getByTestId("agent-picker").click();
-  await page.locator('[data-testid="agent-option"][data-agent="claude"]').hover();
-  await page.locator('[data-testid="model-menu"][data-agent="claude"]').getByRole("menuitemradio", { name: label, exact: true }).click();
+  await pickFromModelMenu(page, draft.getByTestId("agent-picker"), "claude", label);
 };
 const pickEffort = async (page: Page, effort: string): Promise<void> => {
   await page.locator(`[data-testid="effort-option"][data-effort="${effort}"]`).click();
@@ -703,9 +702,11 @@ test("composer-model-menu-keyboard-reaches-effort-and-edits-search", async () =>
   await page.keyboard.press("Enter");
   await expect(agentRow(page, "claude")).toBeFocused({ timeout: UI_MS });
   // ↓ through the provider rows, then on into the Effort segments.
-  const rows = await page.getByTestId("agent-option").count();
-  for (let i = 1; i < rows; i++) await page.keyboard.press("ArrowDown");
-  await expect(agentRow(page, "muse")).toBeFocused();
+  // One press at a time: Radix moves the focus a tick after the key, as a hand's next press comes.
+  for (const agent of ["codex", "antigravity", "muse"]) {
+    await page.keyboard.press("ArrowDown");
+    await expect(agentRow(page, agent)).toBeFocused();
+  }
   await page.keyboard.press("ArrowDown");
   await expect(page.locator('[data-testid="effort-option"][aria-checked="true"]')).toBeFocused();
   // Shift+Tab goes back to the rows (the current provider's), then to the search field.
