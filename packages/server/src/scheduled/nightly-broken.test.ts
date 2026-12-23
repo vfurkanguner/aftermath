@@ -21,9 +21,9 @@ describe("the nightly that fails before any test runs (harness 2026-12-23)", () 
   });
 
   it("counts the internal failures in a row from the newest run", () => {
-    const internal = { status: "failed", error: `${NIGHTLY_INTERNAL_PREFIX}: boom` };
-    const red = { status: "failed", error: "Main is red at abc: 2 failing tests." };
-    const done = { status: "done", error: null };
+    const internal = { status: "failed" as const, error: `${NIGHTLY_INTERNAL_PREFIX}: boom` };
+    const red = { status: "failed" as const, error: "Main is red at abc: 2 failing tests." };
+    const done = { status: "done" as const, error: null };
     expect(nightlyBrokenStreak([internal, internal, done])).toBe(2);
     expect(nightlyBrokenStreak([internal, red, internal])).toBe(1);
     // A red main is a result (its own card), not a broken nightly.

@@ -32,6 +32,12 @@ export interface DueTask {
   readonly dailyCap: number;
   /** AFT-586: a self-paced loop: its one slot runs, the task stays on (the run's agent sets the next). */
   readonly loopMode?: "interval" | "self-paced" | null;
+  /**
+   * Harness 2026-12-23: a verification task (the nightly whole suite on main): its newest due slot
+   * runs however late it is (the Mac asleep or off at 03:00 skipped two nights in a week), and the
+   * daily cap never skips it (it skips itself when main has not moved). Its older slots are missed.
+   */
+  readonly alwaysCatchUp?: boolean;
 }
 
 export interface DueRow {
@@ -106,11 +112,13 @@ export const planDue = (
   const older = slots.slice(0, -1).slice(-MISSED_ROWS_MAX);
   const rows: DueRow[] = older.map((scheduledFor) => ({ scheduledFor, trigger: "schedule", status: "missed" }));
   const late = nowMs - newest;
-  if (late > SCHEDULE_MAX_LATENESS_MS) {
+  const verifies = t.alwaysCatchUp === true;
+  if (late > SCHEDULE_MAX_LATENESS_MS && !verifies) {
     rows.push({ scheduledFor: newest, trigger: "schedule", status: "missed" });
   } else {
     const trigger: ScheduledRunTrigger = late > SCHEDULE_CATCH_UP_AFTER_MS ? "catch-up" : "schedule";
-    const status = state.active ? "skipped-overlap" : state.startedLastDay >= t.dailyCap ? "skipped-cap" : "claimed";
+    const capped = !verifies && state.startedLastDay >= t.dailyCap;
+    const status = state.active ? "skipped-overlap" : capped ? "skipped-cap" : "claimed";
     rows.push({ scheduledFor: newest, trigger, status });
   }
   return { rows, nextRunAt, disable };

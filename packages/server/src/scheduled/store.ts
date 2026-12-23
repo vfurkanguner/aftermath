@@ -235,7 +235,8 @@ export const claimDue = (nowMs: number) =>
         for (const task of due) {
           const active = yield* taskActive(sql, task);
           const startedLastDay = yield* claimedLastDay(sql, task.id, nowMs);
-          const plan = planDue(task, nowMs, { active, startedLastDay });
+          // Harness 2026-12-23: the nightly on main always catches up (`DueTask.alwaysCatchUp`).
+          const plan = planDue({ ...task, alwaysCatchUp: task.action === "main-e2e" }, nowMs, { active, startedLastDay });
           if (plan === null) continue;
           projects.add(task.projectId);
           for (const row of plan.rows) {
