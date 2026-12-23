@@ -171,6 +171,7 @@ import {
   failedSuiteStep,
   type FailureVerdict,
   failureVerdict,
+  type MainTestResult,
   redOnMainFailures,
   NO_BRANCH_INFO,
   outcomeWithBaseline,
@@ -4299,15 +4300,26 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const names = outcome.report.failures.map((f) => f.name);
         const onMain = yield* MainTestResults.latest(run.projectId, names).pipe(withDb);
         const results = [...onMain.values()];
+        // Harness 2026-12-23: a failure is main's only at a main the branch holds (failed results
+        // too are asked whether the branch holds them), judged first by how the test fared at the
+        // branch's merge base itself (the history), and only when it fails the same way.
         const git = yield* branchVsMain({
           root: project.path,
           worktreePath: worktree.path,
           baseRef: worktree.baseRef,
-          holds: results.filter((r) => !r.failed).map((r) => r.sha),
+          holds: results.map((r) => r.sha),
           afterBase: results.filter((r) => r.failed).map((r) => r.sha),
         });
-        const branch = { holds: (sha: string) => git.holds.has(sha), atOrAfterBase: (sha: string) => git.afterBase.has(sha) };
-        return { verdicts: names.map((name) => failureVerdict(name, onMain.get(name), branch)), mergeBase: git.mergeBase };
+        const atBase = git.mergeBase === null ? new Map<string, MainTestResult>() : yield* MainTestResults.atSha(run.projectId, names, git.mergeBase).pipe(withDb);
+        const branch = {
+          holds: (sha: string) => git.holds.has(sha) || sha === git.mergeBase,
+          atOrAfterBase: (sha: string) => git.afterBase.has(sha) || sha === git.mergeBase,
+        };
+        const messages = new Map(outcome.report.failures.map((f) => [f.name, f.message] as const));
+        return {
+          verdicts: names.map((name) => failureVerdict(name, onMain.get(name), branch, { atBase: atBase.get(name), cardMessage: messages.get(name) })),
+          mergeBase: git.mergeBase,
+        };
       }).pipe(
         Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(unknown()))),
       );
@@ -8542,7 +8554,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   p.projectId,
                   [
                     ...(outcome.kind === "incomplete" ? [] : (outcome.passedAll ?? [])).map((name) => ({ name, failed: false })),
-                    ...outcome.report.failures.map((f) => ({ name: f.name, failed: true })),
+                    ...outcome.report.failures.map((f) => ({ name: f.name, failed: true, message: f.message })),
                   ],
                   { sha: p.sha, source: "nightly", at: new Date(now()).toISOString() },
                 ).pipe(withDb, Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void))),

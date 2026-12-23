@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   NIGHTLY_BROKEN_STREAK,
   NIGHTLY_INTERNAL_PREFIX,
+  SUITE_UNFINISHED_PREFIX,
   nightlyBrokenDescription,
   nightlyBrokenStreak,
   nightlyInternalError,
@@ -29,6 +30,9 @@ describe("the nightly that fails before any test runs (harness 2026-12-23)", () 
     // A red main is a result (its own card), not a broken nightly.
     expect(nightlyBrokenStreak([red, internal])).toBe(0);
     expect(nightlyBrokenStreak([])).toBe(0);
+    // A suite that errored (another project's: exit 254, its web server never up) gives no result either.
+    const unfinished = { status: "failed" as const, error: `${SUITE_UNFINISHED_PREFIX}: e2e could not run the suite (exit 254).` };
+    expect(nightlyBrokenStreak([unfinished, internal, done])).toBe(2);
     // The card opens on the run that reaches the streak, once.
     expect(NIGHTLY_BROKEN_STREAK).toBe(2);
     expect(nightlyBrokenStreak([internal, internal, internal])).not.toBe(NIGHTLY_BROKEN_STREAK);

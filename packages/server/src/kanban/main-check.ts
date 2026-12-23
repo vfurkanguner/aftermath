@@ -29,6 +29,8 @@ import type { SuiteOutcome } from "./test-run.js";
 export interface MainRunResult {
   readonly name: string;
   readonly failed: boolean;
+  /** Harness 2026-12-23: the failure's message, kept with main's result. */
+  readonly message?: string;
 }
 
 /** The judged failures of a failed suite (the engine's `suiteBaseline`). */
@@ -57,13 +59,14 @@ export const needsBoardMainCheck = (p: {
  */
 export const mainRunResults = (outcome: SuiteOutcome, asked: ReadonlyArray<string>): ReadonlyArray<MainRunResult> | null => {
   if (outcome.kind !== "passed" && outcome.kind !== "failed") return null;
-  const failed = new Set(outcome.report.failures.map((f) => f.name));
+  const messages = new Map(outcome.report.failures.map((f) => [f.name, f.message] as const));
+  const failed = new Set(messages.keys());
   const passed = (outcome.passedAll ?? []).filter((name) => !failed.has(name));
   if (passed.length === 0) {
     const mine = new Set(asked);
     if ((outcome.report.failuresOmitted ?? 0) > 0 || [...failed].some((name) => !mine.has(name))) return null;
   }
-  const rows: Array<MainRunResult> = [...failed].map((name) => ({ name, failed: true }));
+  const rows: Array<MainRunResult> = [...failed].map((name) => ({ name, failed: true, message: messages.get(name) ?? "" }));
   for (const name of passed) rows.push({ name, failed: false });
   return rows.length === 0 ? null : rows;
 };

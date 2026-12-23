@@ -55,8 +55,34 @@ const holdsOld: BranchVsMain = {
 };
 
 describe("one failure against main's baseline", () => {
-  test("fails on main too: red on main, named with main's sha", () => {
-    expect(failureVerdict(RED, result(RED, true, NEW_MAIN), holdsOld)).toEqual({ kind: "red-on-main", name: RED, mainSha: NEW_MAIN });
+  test("harness 2026-12-23: failed only on a newer main the branch lacks: unknown (catch up and re-run there, never judged on a stale main)", () => {
+    expect(failureVerdict(RED, result(RED, true, NEW_MAIN), holdsOld)).toEqual({ kind: "unknown", name: RED });
+  });
+  test("harness 2026-12-23: the result at the branch's merge base wins over a newer latest", () => {
+    // Latest: passes on a newer main; at the base (the history): failed the same way.
+    const atBase = { ...result(RED, true, OLD_MAIN), message: "Error: timeout of 30000ms exceeded" };
+    expect(
+      failureVerdict(RED, result(RED, false, NEW_MAIN), holdsOld, { atBase, cardMessage: "Error: timeout of 30500ms exceeded" }),
+    ).toEqual({ kind: "red-on-main", name: RED, mainSha: OLD_MAIN });
+    // Passed at the base: the card's own.
+    expect(failureVerdict(RED, result(RED, true, NEW_MAIN), holdsOld, { atBase: result(RED, false, OLD_MAIN) })).toEqual({
+      kind: "own",
+      name: RED,
+      mainSha: OLD_MAIN,
+    });
+  });
+  test("harness 2026-12-23: red on main but failing another way is no pass", () => {
+    const onMain = { ...result(RED, true, OLD_MAIN), message: "expect(locator).toHaveText(expected) failed" };
+    expect(failureVerdict(RED, onMain, holdsOld, { cardMessage: "TypeError: Cannot read properties of undefined" })).toEqual({
+      kind: "unknown",
+      name: RED,
+    });
+    // Same way (only numbers and paths differ): main's.
+    expect(
+      failureVerdict(RED, { ...onMain, message: "Test timeout of 30000ms exceeded at /tmp/a/x.ts" }, holdsOld, {
+        cardMessage: "Test timeout of 45000ms exceeded at /tmp/b/y.ts",
+      }),
+    ).toEqual({ kind: "red-on-main", name: RED, mainSha: OLD_MAIN });
   });
   test("passes on a main the branch has: the card's own", () => {
     expect(failureVerdict(OWN, result(OWN, false, OLD_MAIN), holdsOld)).toEqual({ kind: "own", name: OWN, mainSha: OLD_MAIN });
@@ -79,7 +105,7 @@ describe("one failure against main's baseline", () => {
 });
 
 describe("what a failed suite does", () => {
-  const red = failureVerdict(RED, result(RED, true, NEW_MAIN), holdsOld);
+  const red = failureVerdict(RED, result(RED, true, OLD_MAIN), holdsOld);
   const own = failureVerdict(OWN, result(OWN, false, OLD_MAIN), holdsOld);
   const unknown = failureVerdict(NEW, undefined, holdsOld);
 
@@ -106,7 +132,7 @@ describe("what a failed suite does", () => {
 });
 
 describe("the Test stage's step for a failed suite (failedSuiteStep, as testEndWrite runs it)", () => {
-  const red = failureVerdict(RED, result(RED, true, NEW_MAIN), holdsOld);
+  const red = failureVerdict(RED, result(RED, true, OLD_MAIN), holdsOld);
   const own = failureVerdict(OWN, result(OWN, false, OLD_MAIN), holdsOld);
   const unknown = failureVerdict(NEW, undefined, holdsOld);
   const base = { omitted: 0, catchUp: true, main: "main", mergeBase: OLD_MAIN } as const;
@@ -144,7 +170,7 @@ describe("the report and the activity name the test and main's sha", () => {
       { name: OWN, message: "permission toggle clipped" },
     ],
   };
-  const red = failureVerdict(RED, result(RED, true, NEW_MAIN), holdsOld);
+  const red = failureVerdict(RED, result(RED, true, OLD_MAIN), holdsOld);
   const own = failureVerdict(OWN, result(OWN, false, OLD_MAIN), holdsOld);
 
   test("a failure red on main moves to pre-existing (not counted); the own one says main passes it", () => {
@@ -153,7 +179,7 @@ describe("the report and the activity name the test and main's sha", () => {
       failed: 1,
       durationMs: 1,
       failures: [{ name: OWN, message: "Passes on main at aaaaaaa. permission toggle clipped" }],
-      preExisting: [{ name: RED, message: "Also fails on main at bbbbbbb. 1 console error" }],
+      preExisting: [{ name: RED, message: "Also fails on main at aaaaaaa. 1 console error" }],
     });
   });
   test("every failure red on main: the outcome is a pass, the failures listed", () => {
@@ -220,6 +246,35 @@ describe("main's baseline table", () => {
     expect(got.get(OWN)).toMatchObject({ failed: false, sha: OLD_MAIN, source: "nightly" });
     expect(got.get(RED)).toMatchObject({ failed: true, sha: NEW_MAIN, source: "main-check" });
     expect(got.has(NEW)).toBe(false);
+  });
+
+  // Harness 2026-12-23: the latest row alone lost how a test fared at the commit a card is built on.
+  test("the history keeps each test's result per sha with the failure's first line; the latest row keeps the line too", async () => {
+    const got = await boot(
+      Effect.gen(function* () {
+        const project = yield* Projects.insertOrGet({ name: "p", path: "/tmp/main-baseline-history" });
+        yield* MainTestResults.record(project.id, [{ name: RED, failed: true, message: "Error: boom\n    at x.ts:1" }], {
+          sha: OLD_MAIN,
+          source: "nightly",
+          at: "2026-12-13T01:00:00.000Z",
+        });
+        yield* MainTestResults.record(project.id, [{ name: RED, failed: false }], {
+          sha: NEW_MAIN,
+          source: "merge-check",
+          at: "2026-12-13T12:00:00.000Z",
+        });
+        return {
+          latest: yield* MainTestResults.latest(project.id, [RED]),
+          atOld: yield* MainTestResults.atSha(project.id, [RED, OWN], OLD_MAIN),
+          atNew: yield* MainTestResults.atSha(project.id, [RED], NEW_MAIN),
+        };
+      }),
+    );
+    expect(got.latest.get(RED)).toMatchObject({ failed: false, sha: NEW_MAIN });
+    expect(got.latest.get(RED)?.message).toBeUndefined();
+    expect(got.atOld.get(RED)).toMatchObject({ failed: true, sha: OLD_MAIN, message: "Error: boom" });
+    expect(got.atOld.has(OWN)).toBe(false);
+    expect(got.atNew.get(RED)).toMatchObject({ failed: false });
   });
 
   // Harness 2026-12-14: the table had 0 rows, so every failure was unknown and red-on-main never

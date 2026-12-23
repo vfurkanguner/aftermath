@@ -151,13 +151,13 @@ test("AFT-613: two cards on one base failing together: the second waits for main
 
 test("AFT-592: main's results: every failure and every pass; an incomplete or empty run tells nothing", () => {
   expect(mainRunResults(failed(["a"], ["b", "a"]), ["a"])).toEqual([
-    { name: "a", failed: true },
+    { name: "a", failed: true, message: expect.any(String) },
     { name: "b", failed: false },
   ]);
   expect(mainRunResults({ kind: "incomplete", report: report({}), message: "stopped" }, ["a"])).toBeNull();
   expect(mainRunResults({ kind: "passed", report: report({}) }, ["a"])).toBeNull();
   // A run narrowed to the card's failed tests that fails them all: main is red, and it counts.
-  expect(mainRunResults(failed(["a"]), ["a"])).toEqual([{ name: "a", failed: true }]);
+  expect(mainRunResults(failed(["a"]), ["a"])).toEqual([{ name: "a", failed: true, message: expect.any(String) }]);
 });
 
 test("AFT-592 review: a main tree that failed everything tells nothing; the card's failures stand", () => {

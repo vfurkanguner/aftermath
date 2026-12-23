@@ -227,11 +227,18 @@ export const nightlyInternalError = (pretty: string): string => {
   return `${NIGHTLY_INTERNAL_PREFIX}: ${bounded}`;
 };
 
-/** How many of the newest runs (newest first) failed internally in a row. */
+/** The run's error when its suite errored (it never finished: no result for main). */
+export const SUITE_UNFINISHED_PREFIX = "The suite did not finish";
+
+/** A run that told nothing about main: it failed internally, or its suite did not finish. */
+const gaveNoResult = (r: Pick<Store.RunRow, "status" | "error">): boolean =>
+  r.status === "failed" && r.error !== null && (r.error.startsWith(NIGHTLY_INTERNAL_PREFIX) || r.error.startsWith(SUITE_UNFINISHED_PREFIX));
+
+/** How many of the newest runs (newest first) gave no result for main in a row. */
 export const nightlyBrokenStreak = (runs: ReadonlyArray<Pick<Store.RunRow, "status" | "error">>): number => {
   let n = 0;
   for (const r of runs) {
-    if (r.status !== "failed" || r.error === null || !r.error.startsWith(NIGHTLY_INTERNAL_PREFIX)) break;
+    if (!gaveNoResult(r)) break;
     n++;
   }
   return n;
@@ -239,7 +246,7 @@ export const nightlyBrokenStreak = (runs: ReadonlyArray<Pick<Store.RunRow, "stat
 
 export const nightlyBrokenDescription = (taskTitle: string, reason: string): string =>
   [
-    `The scheduled task “${taskTitle}” (the whole e2e suite at main's head) failed before any test ran on its last ${NIGHTLY_BROKEN_STREAK} runs, so nothing checks the specs no card's test run selected.`,
+    `The scheduled task “${taskTitle}” (the whole e2e suite at main's head) gave no result (it failed before its tests ran, or its suite did not finish) on its last ${NIGHTLY_BROKEN_STREAK} runs, so nothing checks the specs no card's test run selected.`,
     "",
     `Last reason: ${reason}`,
     "",
@@ -561,7 +568,9 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
             }
             if (result.kind === "error") {
               yield* batchErrored;
-              yield* finish(run.id, task.projectId, { status: "failed", waitingFor: null, error: `The suite did not finish: ${result.message}` });
+              yield* finish(run.id, task.projectId, { status: "failed", waitingFor: null, error: `${SUITE_UNFINISHED_PREFIX}: ${result.message}` });
+              // Harness 2026-12-23: a suite that gives no result is no verification of main either.
+              yield* reportNightlyBroken(task, account.success).pipe(Effect.ignore);
               return;
             }
             yield* closeBatch;

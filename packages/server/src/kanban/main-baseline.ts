@@ -34,6 +34,8 @@ export interface MainTestResult {
   readonly source: BaselineSource;
   /** When (ISO). */
   readonly at: string;
+  /** Harness 2026-12-23: a failure's first line, when the run said why. */
+  readonly message?: string;
 }
 
 export type FailureVerdict =
@@ -52,11 +54,50 @@ export interface BranchVsMain {
 /** Nothing known about the branch: every failure unknown, unless main passed it at a held commit (never). */
 export const NO_BRANCH_INFO: BranchVsMain = { holds: () => false, atOrAfterBase: () => false };
 
-/** One failure against main's baseline. */
-export const failureVerdict = (name: string, onMain: MainTestResult | undefined, branch: BranchVsMain): FailureVerdict => {
+/**
+ * A failure message reduced to what stays the same between runs: its first line, lowercased, with
+ * numbers, hex ids, quoted strings and paths taken out (timeouts, pids, ports and temp paths vary).
+ */
+export const failureSignature = (message: string): string =>
+  (message.split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "")
+    .toLowerCase()
+    .replace(/(["'`]).*?\1/g, "<s>")
+    .replace(/(?:\/[\w.@-]+)+/g, "<path>")
+    .replace(/\b0x[0-9a-f]+\b|\b[0-9a-f]{7,}\b/g, "<id>")
+    .replace(/\d+(?:\.\d+)?/g, "<n>")
+    .replace(/\s+/g, " ")
+    .slice(0, 160);
+
+/** Both messages known and their signatures differ: the card fails the test another way than main. */
+const failsDifferently = (onMain: MainTestResult, cardMessage: string | undefined): boolean =>
+  onMain.message !== undefined && cardMessage !== undefined && failureSignature(onMain.message) !== failureSignature(cardMessage);
+
+/**
+ * One failure against main's baseline.
+ *
+ * Harness 2026-12-23 (never judge against a stale main): a failure is main's (`red-on-main`, not
+ * counted) only when main failed it at a commit the card's branch holds: its merge base (`atBase`,
+ * from the history: how the test fared at exactly the main the card is built on) or the latest
+ * result when the branch holds that commit. A failure recorded only on a newer main the branch
+ * lacks is `unknown`: the card catches up with main and re-runs it there, so it is judged on the
+ * same code main failed on. And it is main's only when it fails the same way: a card that breaks a
+ * test already red on main in another way (another message) gets no pass for it.
+ */
+export const failureVerdict = (
+  name: string,
+  onMain: MainTestResult | undefined,
+  branch: BranchVsMain,
+  at: { readonly atBase?: MainTestResult | undefined; readonly cardMessage?: string | undefined } = {},
+): FailureVerdict => {
+  const base = at.atBase;
+  if (base !== undefined && branch.holds(base.sha)) {
+    if (!base.failed) return { kind: "own", name, mainSha: base.sha };
+    return failsDifferently(base, at.cardMessage) ? { kind: "unknown", name } : { kind: "red-on-main", name, mainSha: base.sha };
+  }
   if (onMain === undefined) return { kind: "unknown", name };
   if (onMain.failed) {
-    return branch.atOrAfterBase(onMain.sha) ? { kind: "red-on-main", name, mainSha: onMain.sha } : { kind: "unknown", name };
+    const held = branch.holds(onMain.sha) && branch.atOrAfterBase(onMain.sha);
+    return held && !failsDifferently(onMain, at.cardMessage) ? { kind: "red-on-main", name, mainSha: onMain.sha } : { kind: "unknown", name };
   }
   return branch.holds(onMain.sha) ? { kind: "own", name, mainSha: onMain.sha } : { kind: "unknown", name };
 };
