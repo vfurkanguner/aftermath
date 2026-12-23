@@ -1,0 +1,50 @@
+#!/usr/bin/env node
+/*
+ * AFT-645 e2e: a stand-in for the Codex CLI on the fake SSH remote (put first on its PATH through
+ * FAKE_SSH_REMOTE_ENV), so a link sign-in never reaches OpenAI.
+ *
+ * - `codex --version`: a version line;
+ * - `codex login status`: exit 0 ("Logged in using ChatGPT") once signed in, else exit 1;
+ * - `codex login --device-auth`: prints a fake device-code link and code, as Codex does, then
+ *   waits for `$CODEX_HOME/approved` (the test's "the owner finished on the page"), marks the
+ *   remote user signed in and exits 0. Every call is appended to `$CODEX_HOME/calls.log`.
+ * - anything else exits 0 quietly.
+ */
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const home = process.env.CODEX_HOME ?? join(process.env.HOME ?? "/nonexistent", ".codex");
+mkdirSync(home, { recursive: true });
+const args = process.argv.slice(2);
+appendFileSync(join(home, "calls.log"), `${JSON.stringify(args)}\n`);
+const signedIn = join(home, "signed-in");
+
+if (args[0] === "--version") {
+  process.stdout.write("codex-cli 0.0.0-fake\n");
+  process.exit(0);
+}
+if (args[0] === "login" && args[1] === "status") {
+  if (existsSync(signedIn)) {
+    process.stdout.write("Logged in using ChatGPT\n");
+    process.exit(0);
+  }
+  process.stdout.write("Not logged in\n");
+  process.exit(1);
+}
+if (args[0] === "login" && args.includes("--device-auth")) {
+  process.stdout.write(
+    "Welcome to Codex\n\nFollow these steps to sign in with ChatGPT using device code authorization:\n\n" +
+      "1. Open this link in your browser and sign in to your account\n   \u001b[94mhttps://auth.fake.example/codex/device\u001b[0m\n\n" +
+      "2. Enter this one-time code (expires in 15 minutes)\n   \u001b[94mFAKE-12345\u001b[0m\n\n",
+  );
+  const approved = join(home, "approved");
+  const timer = setInterval(() => {
+    if (!existsSync(approved)) return;
+    clearInterval(timer);
+    writeFileSync(signedIn, "fake\n");
+    process.stdout.write("Successfully logged in\n");
+    process.exit(0);
+  }, 200);
+} else {
+  process.exit(0);
+}

@@ -692,6 +692,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   MoveThreadTo: HOST_ONLY,
   WatchThreadMoves: HOST_ONLY,
   CancelThreadMove: HOST_ONLY,
+  StartAgentSignIn: HOST_ONLY,
+  GetAgentSignIn: HOST_ONLY,
+  SendAgentSignInCode: HOST_ONLY,
+  GetHostAgentSignIns: HOST_ONLY,
   // iPhone push (spec §6, §8): a device's own registration and switches; the APNs key is this Mac's.
   RegisterPush: OPEN,
   UnregisterPush: OPEN,

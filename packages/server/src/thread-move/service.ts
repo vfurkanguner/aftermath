@@ -11,6 +11,12 @@ import {
   NotFound,
   ThreadBundleV1,
   THREAD_MOVE_READY_PATH,
+  AGENT_SIGN_IN_PATH,
+  type RemoteSignInFailure,
+  RemoteSignIn,
+  type HostAgentSignIn,
+  SIGN_IN_AGENTS,
+  type SignInAgent,
   ThreadMoveRefused,
   type ThreadMoveView,
 } from "@aftermath/contracts";
@@ -24,6 +30,7 @@ import type { RemoteCaller } from "../remote/signing.js";
 import type { PeerHttp } from "./client.js";
 import { abortOut, buildOut, claimOut, commitOut, resumedOut, type SourceDeps } from "./source.js";
 import { appendAt, ensureStaging, partPath, removeStaging, sizeOf, stagingDir, verifyPart } from "./staging.js";
+import { makeAgentSignIn, ptyLogin, type SpawnLogin } from "../accounts/agent-sign-in.js";
 import { agentSignedIn, dropStagingIn, finalizeIn, type Imported, importBundle, rollbackIn, type TargetDeps } from "./target.js";
 
 /*
@@ -77,6 +84,10 @@ export interface MoveRoutes {
   readonly inStatus: (moveId: string) => Effect.Effect<MoveRouteAnswer>;
   /** AFT-644: whether a chat of `agent` can run here (`{ signedIn }`), asked before a push claims anything. */
   readonly ready: (caller: RemoteCaller, agent: string) => Effect.Effect<MoveRouteAnswer>;
+  /** AFT-645: the agent's own sign-in here, started by the owner from another machine. */
+  readonly signInStart: (caller: RemoteCaller, body: unknown) => Effect.Effect<MoveRouteAnswer>;
+  readonly signInGet: (caller: RemoteCaller, id: string) => Effect.Effect<MoveRouteAnswer>;
+  readonly signInCode: (caller: RemoteCaller, id: string, body: unknown) => Effect.Effect<MoveRouteAnswer>;
 }
 
 export interface ThreadMoveShape {
@@ -88,6 +99,11 @@ export interface ThreadMoveShape {
   readonly cancel: (moveId: string, fromHost?: string) => Effect.Effect<void, NotFound>;
   readonly watch: Stream.Stream<ReadonlyArray<ThreadMoveView>>;
   readonly routes: MoveRoutes;
+  /** AFT-645: a paired host's agent sign-in, from here (a failure to reach it is a `failed` state). */
+  readonly startSignIn: (hostId: string, agent: SignInAgent) => Effect.Effect<RemoteSignIn, NotFound>;
+  readonly getSignIn: (hostId: string, signInId: string) => Effect.Effect<RemoteSignIn, NotFound>;
+  readonly sendSignInCode: (hostId: string, signInId: string, code: string) => Effect.Effect<RemoteSignIn, NotFound>;
+  readonly agentSignIns: (hostId: string) => Effect.Effect<ReadonlyArray<HostAgentSignIn>, NotFound>;
 }
 
 export class ThreadMoveService extends Context.Service<ThreadMoveService, ThreadMoveShape>()("aftermath/ThreadMoveService") {}
@@ -103,8 +119,11 @@ export interface ThreadMoveConfig {
   readonly cardBusy: (cardId: string) => boolean;
   readonly boardChanged: (projectId: string) => Effect.Effect<void>;
   readonly now?: () => number;
+  /** AFT-645: how this machine runs an agent's login (tests: a stand-in); default the CLI's own in a PTY. */
+  readonly spawnLogin?: SpawnLogin;
 }
 
+const isSignInAgent = (v: unknown): v is SignInAgent => typeof v === "string" && (SIGN_IN_AGENTS as ReadonlyArray<string>).includes(v);
 const refused = (reason: MoveRefusal) => new ThreadMoveRefused({ reason });
 const isRefusal = (v: unknown): v is MoveRefusal => typeof v === "string" && (MOVE_REFUSALS as ReadonlyArray<string>).includes(v);
 const reasonOf = (body: unknown): MoveRefusal => {
@@ -118,6 +137,11 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     const sql = yield* SqlClient.SqlClient;
     const withSql = Effect.provideService(SqlClient.SqlClient, sql);
     const now = config.now ?? Date.now;
+    const signIn = makeAgentSignIn({
+      spawnLogin: config.spawnLogin ?? ptyLogin(config.accounts),
+      // Re-read the agent's default account, so the move's readiness check sees the new login.
+      afterDone: (agent) => config.accounts.defaultFor(agent).pipe(Effect.flatMap((a) => config.accounts.checkLogin(a.id)), Effect.ignore),
+    });
     const runners = yield* FiberMap.make<string>();
     const views = yield* SubscriptionRef.make<ReadonlyArray<ThreadMoveView>>([]);
     /** Bytes moved so far per move (memory; the row is written at the end of each part). */
@@ -728,6 +752,26 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           yield* publish;
           return done ? ok() : notFound;
         }),
+      signInStart: (caller, body) =>
+        owner(
+          caller,
+          Effect.gen(function* () {
+            const agent = typeof body === "object" && body !== null ? (body as { agent?: unknown }).agent : undefined;
+            if (!isSignInAgent(agent)) return { status: 400 };
+            return ok(yield* signIn.start(agent));
+          }),
+        ),
+      signInGet: (caller, id) => owner(caller, signIn.get(id).pipe(Effect.map((v) => (v === null ? notFound : ok(v))))),
+      signInCode: (caller, id, body) =>
+        owner(
+          caller,
+          Effect.gen(function* () {
+            const code = typeof body === "object" && body !== null ? (body as { code?: unknown }).code : undefined;
+            if (typeof code !== "string" || code.length > 4096) return { status: 400 };
+            const v = yield* signIn.sendCode(id, code);
+            return v === null ? notFound : ok(v);
+          }),
+        ),
       ready: (caller, agent) =>
         owner(
           caller,
@@ -976,12 +1020,51 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
     }).pipe(Effect.catchCause(() => Effect.void));
     yield* sweep.pipe(Effect.andThen(Effect.forever(sleep(SWEEP_EVERY_MS).pipe(Effect.andThen(sweep)))), Effect.forkScoped);
 
+    // AFT-645: this machine's side of a sign-in started from another; then the asking side's proxy.
+    const failedSignIn = (agent: SignInAgent, failure: RemoteSignInFailure, id = ""): RemoteSignIn => ({ id, agent, state: "failed", url: null, deviceCode: null, failure, detail: null });
+    const askPeer = (hostId: string, agent: SignInAgent, id: string, method: string, path: string, body?: unknown) =>
+      Effect.gen(function* () {
+        const p = yield* config.peer(hostId);
+        if (p === null) return failedSignIn(agent, "offline", id);
+        const answer = yield* tryPromise(() => p.json(method, path, body)).pipe(Effect.timeout("30 seconds"), Effect.option, Effect.ensuring(Effect.sync(p.release)));
+        if (Option.isNone(answer)) return failedSignIn(agent, "offline", id);
+        const { status, body: got } = answer.value;
+        // A host too old for these routes answers a bare 404 to every one of them.
+        if (status === 404) return failedSignIn(agent, id === "" ? "unsupported" : "gone", id);
+        const decoded = Schema.decodeUnknownOption(RemoteSignIn)(got);
+        return status === 200 && Option.isSome(decoded) ? decoded.value : failedSignIn(agent, "unsupported", id);
+      });
+    const startSignIn: ThreadMoveShape["startSignIn"] = (hostId, agent) => askPeer(hostId, agent, "", "POST", AGENT_SIGN_IN_PATH, { agent });
+    const getSignIn: ThreadMoveShape["getSignIn"] = (hostId, signInId) =>
+      MOVE_ID.test(signInId) ? askPeer(hostId, "claude", signInId, "GET", `${AGENT_SIGN_IN_PATH}/${signInId}`) : Effect.succeed(failedSignIn("claude", "gone", signInId));
+    const sendSignInCode: ThreadMoveShape["sendSignInCode"] = (hostId, signInId, code) =>
+      MOVE_ID.test(signInId) ? askPeer(hostId, "claude", signInId, "POST", `${AGENT_SIGN_IN_PATH}/${signInId}/code`, { code }) : Effect.succeed(failedSignIn("claude", "gone", signInId));
+    const agentSignIns: ThreadMoveShape["agentSignIns"] = (hostId) =>
+      Effect.gen(function* () {
+        const p = yield* config.peer(hostId);
+        if (p === null) return SIGN_IN_AGENTS.map((agent) => ({ agent, signedIn: null }));
+        return yield* Effect.forEach(SIGN_IN_AGENTS, (agent) =>
+          tryPromise(() => p.json("GET", `${THREAD_MOVE_READY_PATH}?agent=${agent}`)).pipe(
+            Effect.timeout("30 seconds"),
+            Effect.option,
+            Effect.map((a) => {
+              const signedIn = Option.isSome(a) && a.value.status === 200 ? (a.value.body as { signedIn?: unknown } | null)?.signedIn : undefined;
+              return { agent, signedIn: typeof signedIn === "boolean" ? signedIn : null };
+            }),
+          ),
+        ).pipe(Effect.ensuring(Effect.sync(p.release)));
+      });
+
     return {
       continueHere,
       moveTo,
       cancel,
       watch: SubscriptionRef.changes(views),
       routes,
+      startSignIn,
+      getSignIn,
+      sendSignInCode,
+      agentSignIns,
     } satisfies ThreadMoveShape;
   });
 
