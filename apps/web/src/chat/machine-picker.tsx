@@ -1,13 +1,17 @@
-import { MACHINES_COPY, MOVE_COPY, type Machine, type MachineConnectFailed } from "@aftermath/contracts";
+import { MACHINES_COPY, MOVE_COPY, type Machine, type MachineConnectFailed, type SshConnectFailure, type SshHost, type ThreadMoveRefused } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
+import { type ComboboxAction, Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { call, onConnected } from "@/data/connection";
+import { getThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { isRemoteWindow, localCall, remoteHost } from "@/remote/remote-config";
+import { sshCallFailureText } from "@/machines/ssh-host-words";
 import { openSettingsTab } from "@/settings/settings-store";
+import { blockedBy, groupMachines, sshFailureAction, wakeable } from "./machine-groups";
+import { canOpenTerminal, openTerminalWith, signInCommand, sshCommand } from "./ssh-terminal";
 import { fill, isLiveMove, refusalOf, useMoves } from "./thread-move";
 
 /*
@@ -36,29 +40,34 @@ function useMachines(enabled: boolean): ReadonlyArray<Machine> | null {
   return machines;
 }
 
-/** The menu's two groups: the owner's other machines (Macs, own servers), then cloud hosts. */
-export const groupMachines = (machines: ReadonlyArray<Machine>): { own: ReadonlyArray<Machine>; cloud: ReadonlyArray<Machine> } => ({
-  own: machines.filter((m) => m.kind === "mac" || m.kind === "server"),
-  cloud: machines.filter((m) => m.kind === "cloud"),
-});
+/**
+ * The SSH hosts this Mac's SSH setup knows (`~/.ssh/config`, recent known_hosts names), the list
+ * Settings › Machines › SSH hosts reads; null until it arrives. Only while `enabled` (the menu open).
+ */
+export function useSshHosts(enabled: boolean): ReadonlyArray<SshHost> | null {
+  const [hosts, setHosts] = useState<ReadonlyArray<SshHost> | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    setHosts(null);
+    return onConnected((client) => Stream.runForEach(client.WatchSshHosts({}), (l) => Effect.sync(() => setHosts(l.hosts))).pipe(Effect.ignore));
+  }, [enabled]);
+  return hosts;
+}
+
+/** Right after an SSH connect the new machine's link may still be coming up: the move is retried this long. */
+const LINK_WAIT_MS = 30_000;
+const LINK_RETRY_MS = 1000;
 
 const ICON: Record<Machine["kind"], IconName> = { "this-mac": "computer", mac: "monitor", server: "server", cloud: "cloud" };
-
-/** Why a machine cannot take the chat now; null when it can. */
-export const blockedBy = (m: Machine): string | null => {
-  if (!m.connected) return MACHINES_COPY.noRoute;
-  if (m.problem !== null) return MACHINES_COPY.problems[m.problem];
-  if (m.state === "offline" || m.state === "asleep") return MACHINES_COPY.states[m.state];
-  return null;
-};
-
-/** A paired cloud host that sleeps to save cost: picking it wakes it rather than being refused. */
-export const wakeable = (m: Machine): boolean => m.kind === "cloud" && m.connected && m.problem === null && m.state === "asleep";
 
 /** The picker's own row values (a machine's row is its id). */
 const HERE = "\u0000here";
 const CONTINUE_HERE = "\u0000continue-here";
 const CLOUD_SETUP = "\u0000cloud-setup";
+const SSH_PREFIX = "\u0000ssh:";
+
+/** What the last pick came to, beside the picker: a refusal, or progress; `action` its way out. */
+type Note = { readonly text: string; readonly tone: "error" | "info"; readonly action?: { readonly label: string; readonly run: () => void } };
 
 /**
  * The picker in the composer's footer, on a root chat. `triggerClassName`: the composer's control
@@ -82,17 +91,19 @@ export function MachinePicker({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   // What the last pick came to: a refusal (`error`) or a cloud host being woken (`info`).
-  const [note, setNote] = useState<{ readonly text: string; readonly tone: "error" | "info" } | null>(null);
+  const [note, setNote] = useState<Note | null>(null);
   // Only while the menu is open: the stream keeps every paired machine's link up and polls, so an
   // idle composer must never hold it (the list arrives at once when the menu opens).
   const machines = useMachines(open && !remote);
+  const sshHosts = useSshHosts(open && !remote);
   const moves = useMoves();
   // A refusal says why the last pick failed; it goes when the menu opens again or after a while.
+  // Progress stays while the pick runs, and a refusal with a way out stays until the menu opens.
   useEffect(() => {
-    if (note === null) return;
+    if (note === null || busy || note.action !== undefined) return;
     const timer = setTimeout(() => setNote(null), NOTE_MS);
     return () => clearTimeout(timer);
-  }, [note]);
+  }, [note, busy]);
   const onOpenChange = (next: boolean) => {
     if (next) setNote(null);
     setOpen(next);
@@ -114,7 +125,7 @@ export function MachinePicker({
 
   const here = remote ? (remoteHost()?.hostName ?? "") : COPY.thisMac;
   const hereIcon: IconName = remote ? "monitor" : "computer";
-  const { own, cloud } = groupMachines(machines ?? []);
+  const { own, cloud, ssh } = groupMachines(machines ?? [], sshHosts ?? []);
   const disabledHint = running ? COPY.busy : null;
 
   const moveTo = (m: Machine) => start(() => call((c) => c.MoveThreadTo({ threadId, hostId: m.id })));
@@ -128,6 +139,48 @@ export function MachinePicker({
       },
     });
 
+  // AFT-644: an SSH host never connected: Connect (install the server there, tunnel, pair), then the
+  // move to the machine it became. A failure leaves the chat where it is, with the reason and its way out.
+  const connectThenMove = (h: SshHost) => {
+    setBusy(true);
+    setNote({ text: fill(COPY.sshInstalling, { alias: h.alias }), tone: "info" });
+    const fail = (text: string, action?: Note["action"]) => {
+      setBusy(false);
+      setNote({ text, tone: "error", ...(action === undefined ? {} : { action }) });
+    };
+    const terminal = (command: string, label: string): Note["action"] =>
+      canOpenTerminal(threadId) ? { label, run: () => void openTerminalWith(threadId, command) } : undefined;
+    void (async () => {
+      const connected = await call((c) => c.ConnectSshHost({ alias: h.alias }));
+      if (!connected.ok) {
+        const reason = (connected.error as { reason?: SshConnectFailure } | undefined)?.reason;
+        const way = reason === undefined ? null : sshFailureAction(reason);
+        const action: Note["action"] =
+          way === "settings" ? { label: COPY.openSettings, run: () => openSettingsTab("machines") } : way === "terminal" ? terminal(sshCommand(h.alias), COPY.openTerminal) : undefined;
+        return fail(sshCallFailureText(h.alias, connected.error), action);
+      }
+      setNote({ text: fill(COPY.sshConnecting, { alias: h.alias }), tone: "info" });
+      const hostId = connected.value.machineId;
+      const until = Date.now() + LINK_WAIT_MS;
+      for (;;) {
+        const moved = await call((c) => c.MoveThreadTo({ threadId, hostId }));
+        if (moved.ok) {
+          setBusy(false);
+          setNote(null);
+          return;
+        }
+        const reason = (moved.error as Partial<ThreadMoveRefused> | undefined)?.reason;
+        // The tunnel is up but the pair link is still coming: asked again for a while.
+        if (reason === "offline" && Date.now() < until) {
+          await new Promise((r) => setTimeout(r, LINK_RETRY_MS));
+          continue;
+        }
+        const agent = getThreadMeta(threadId)?.agent ?? "claude";
+        return fail(refusalOf(moved.error), reason === "agent-signed-out" ? terminal(signInCommand(h.alias, agent), COPY.signInThere) : undefined);
+      }
+    })();
+  };
+
   // Each row's action, by value; a row with none (the current machine) only closes the list.
   const actions = new Map<string, () => void>();
   const current: ComboboxOption = { value: HERE, label: here, description: COPY.here, icon: hereIcon, group: COPY.yours, testId: "machine-picker-current", data: { "data-current": "true" } };
@@ -140,6 +193,11 @@ export function MachinePicker({
       const blocked = blockedBy(m);
       options.push({ value: m.id, label: m.name, description: blocked ?? COPY.available, icon: ICON[m.kind], group: COPY.yours, disabled: blocked !== null, testId: "thread-move-to", data: { "data-host-id": m.id } });
       actions.set(m.id, () => moveTo(m));
+    }
+    for (const h of ssh) {
+      const value = `${SSH_PREFIX}${h.alias}`;
+      options.push({ value, label: h.alias, description: COPY.sshNotConnected, icon: "server", group: COPY.yours, testId: "machine-picker-ssh", data: { "data-alias": h.alias } });
+      actions.set(value, () => connectThenMove(h));
     }
     // Cloud hosts after a hairline (ungrouped rows after the first group).
     if (cloud.length === 0) {
@@ -161,6 +219,9 @@ export function MachinePicker({
     }
   }
 
+  // The footer: a host not in ~/.ssh/config yet is added there (Settings › Machines › SSH hosts).
+  const footerActions: ComboboxAction[] = remote ? [] : [{ id: "add-ssh", label: COPY.addSsh, icon: "add", testId: "machine-picker-add-ssh", onSelect: () => openSettingsTab("machines") }];
+
   return (
     <>
       <Combobox
@@ -168,6 +229,7 @@ export function MachinePicker({
         searchPlaceholder="Search machines…"
         footer={COPY.note}
         options={options}
+        actions={footerActions}
         value={HERE}
         onValueChange={(v) => actions.get(v)?.()}
         open={open}
@@ -204,6 +266,11 @@ export function MachinePicker({
         >
           {note.text}
         </span>
+      ) : null}
+      {note?.action !== undefined ? (
+        <Button type="button" variant="ghost" size="sm" data-testid="thread-move-note-action" className="shrink-0" onClick={note.action.run}>
+          {note.action.label}
+        </Button>
       ) : null}
     </>
   );

@@ -1,6 +1,6 @@
 import { createReadStream } from "node:fs";
 import type { IncomingMessage } from "node:http";
-import { isMovePartName, MOVE_ID, THREAD_MOVE_IN_PATH, THREAD_MOVE_OUT_PATH } from "@aftermath/contracts";
+import { isMovePartName, MOVE_ID, THREAD_MOVE_IN_PATH, THREAD_MOVE_OUT_PATH, THREAD_MOVE_READY_PATH } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { NodeHttpServerRequest, NodeStream } from "@effect/platform-node";
@@ -71,6 +71,7 @@ export const threadMoveRoutes = (routes: () => MoveRoutes | undefined) =>
         const path = url.pathname;
         const method = request.method;
         const body = () => Effect.promise(() => readJson(incoming));
+        if (path === THREAD_MOVE_READY_PATH && method === "GET") return answer(yield* r.ready(caller.value, (url.searchParams.get("agent") ?? "").slice(0, 40)));
         const segments = path.split("/").filter((s) => s !== "");
         // ["thread-move", "out"|"in", <id>?, <part|verb>?]
         const side = segments[1];

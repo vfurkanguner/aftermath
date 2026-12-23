@@ -5,6 +5,7 @@ import {
   hasOwnColumnPlacement,
   type Machine,
   MACHINES_COPY,
+  MOVE_COPY,
   PLACEMENT_COPY,
   placementStageFor,
   qualifyMachine,
@@ -14,7 +15,8 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxAction, type ComboboxOption } from "@/components/ui/combobox";
 import { Icon, type IconName } from "@/components/ui/icon";
-import { blockedBy, groupMachines, wakeable } from "@/chat/machine-picker";
+import { blockedBy, groupMachines, wakeable } from "@/chat/machine-groups";
+import { useSshHosts } from "@/chat/machine-picker";
 import {
   rememberMachines,
   setColumnPlacement,
@@ -45,6 +47,7 @@ const FOLLOW = "\u0000follow";
 const THIS_MAC = "\u0000this-mac";
 const ANY_MACHINE = "\u0000any";
 const CLOUD_SETUP = "\u0000cloud-setup";
+const SSH_PREFIX = "\u0000ssh:";
 
 function useLazyMachines(enabled: boolean): ReadonlyArray<Machine> | null {
   const [machines, setMachines] = useState<ReadonlyArray<Machine> | null>(null);
@@ -87,6 +90,8 @@ export function ColumnMachinePicker({
   const [busy, setBusy] = useState(false);
   const projectPlacement = useProjectPlacement(projectId);
   const machines = useLazyMachines(open && !remote && placementStage !== null);
+  // AFT-644: the SSH hosts not connected yet, as in the chat's picker.
+  const sshHosts = useSshHosts(open && !remote && placementStage !== null);
 
   const isCustomColumn = columnId !== stage && columnId !== placementStage;
   const ownOverride = isCustomColumn && hasOwnColumnPlacement(projectPlacement, columnId);
@@ -193,7 +198,7 @@ export function ColumnMachinePicker({
   }
 
   if (machines !== null) {
-    const { own, cloud } = groupMachines(machines);
+    const { own, cloud, ssh } = groupMachines(machines, sshHosts ?? []);
     for (const m of own) {
       const blocked = blockedBy(m);
       const q = qualifyMachine(keepNeeds("chosen", [m.id]), candidateOf(m));
@@ -208,6 +213,28 @@ export function ColumnMachinePicker({
         testId: `column-machine-option-${m.id}`,
       });
       actionsMap.set(m.id, () => apply(keepNeeds("chosen", [m.id])));
+    }
+    // Picking one connects it (installs the server there), then the column runs on the machine it
+    // became; a failure is told on its row in Settings › Machines, which opens.
+    for (const h of ssh) {
+      const value = `${SSH_PREFIX}${h.alias}`;
+      options.push({
+        value,
+        label: h.alias,
+        description: MOVE_COPY.picker.sshNotConnected,
+        icon: "server",
+        group: "Your machines",
+        testId: `column-machine-ssh-${h.alias}`,
+        data: { "data-alias": h.alias },
+      });
+      actionsMap.set(value, () => {
+        setBusy(true);
+        void call((c) => c.ConnectSshHost({ alias: h.alias })).then((r) => {
+          setBusy(false);
+          if (r.ok) apply(keepNeeds("chosen", [r.value.machineId]));
+          else openSettingsTab("machines");
+        });
+      });
     }
     if (cloud.length === 0) {
       options.push({
@@ -249,6 +276,13 @@ export function ColumnMachinePicker({
       icon: "settings",
       testId: `column-machine-requirements-${columnId}`,
       onSelect: () => requestBoardDialog(projectId, "runnerMachines"),
+    },
+    {
+      id: "add-ssh",
+      label: MOVE_COPY.picker.addSsh,
+      icon: "add",
+      testId: `column-machine-add-ssh-${columnId}`,
+      onSelect: () => openSettingsTab("machines"),
     },
   ];
 

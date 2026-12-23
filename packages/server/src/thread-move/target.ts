@@ -4,6 +4,8 @@ import { copyFile, mkdir, open, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import {
+  ACCOUNT_KINDS,
+  type AccountKind,
   Actor,
   EventBody,
   MEDIA_TYPES,
@@ -89,6 +91,18 @@ export const mapAccount = (accounts: AccountServiceShape, name: string | null, i
     if (isDefault || name === null) return fallback;
     const all = yield* accounts.list();
     return all.find((a) => a.kind === "claude" && a.name === name) ?? fallback;
+  });
+
+/**
+ * AFT-644: whether this machine can run a chat of `agent`: its default account's CLI is not known
+ * to be signed out (a check that cannot tell, or an agent without accounts, does not refuse).
+ */
+export const agentSignedIn = (accounts: Pick<AccountServiceShape, "defaultFor" | "checkLogin">, agent: string) =>
+  Effect.gen(function* () {
+    if (!(ACCOUNT_KINDS as ReadonlyArray<string>).includes(agent)) return true;
+    const account = yield* accounts.defaultFor(agent as AccountKind);
+    const checked = yield* accounts.checkLogin(account.id).pipe(Effect.orElseSucceed(() => account));
+    return checked.status !== "needs-login";
   });
 
 /** Replaces every JSON string equal to an old attachment id by its new id. */
