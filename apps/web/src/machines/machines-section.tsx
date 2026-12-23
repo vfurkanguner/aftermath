@@ -16,7 +16,7 @@ import type { DevicePath } from "@/remote/add-device-model";
 import { agentAuthLine } from "@/settings/agent-account-section";
 import { RowNote } from "@/settings/row-note";
 import { AgentSignInDialog, type AgentSignInTarget } from "./agent-sign-in-dialog";
-import { SshHostsSection } from "./ssh-hosts-section";
+import { RemoveSshHostDialog, SshHostsSection } from "./ssh-hosts-section";
 import { canRemoveCloud, capabilitiesLine, cloudFailureText, limitNotices, limitText, machineSubtitle, parseLimit, primaryAction, routeText, stageTone, stateBadge, usageTotals } from "./machine-words";
 
 /*
@@ -47,6 +47,18 @@ export function MachinesSection() {
   const [signedInAt, setSignedInAt] = useState(0);
 
   useEffect(() => onConnected((client) => Stream.runForEach(client.WatchMachines({}), (list) => Effect.sync(() => setMachines(list))).pipe(Effect.ignore)), []);
+  /** AFT-647: the machines that are SSH hosts (machine id → alias): their Forget asks about the server there. */
+  const [sshAliases, setSshAliases] = useState<Readonly<Record<string, string>>>({});
+  const [removingSsh, setRemovingSsh] = useState<string | null>(null);
+  useEffect(
+    () =>
+      onConnected((client) =>
+        Stream.runForEach(client.WatchSshHosts({}), (l) =>
+          Effect.sync(() => setSshAliases(Object.fromEntries(l.hosts.flatMap((h) => (h.machineId === null ? [] : [[h.machineId, h.alias]]))))),
+        ).pipe(Effect.ignore),
+      ),
+    [],
+  );
 
   const connect = useCallback((m: Machine) => {
     setBusy(m.id);
@@ -56,6 +68,7 @@ export function MachinesSection() {
     });
   }, []);
   const forget = (m: Machine) => void call((c) => c.ForgetHost({ hostId: m.id }));
+  const forgetFromMenu = (m: Machine) => (sshAliases[m.id] === undefined ? forget(m) : setRemovingSsh(sshAliases[m.id]!));
   /** Cloud 3: removing a cloud host takes a second click ("Remove for good"). */
   const [removing, setRemoving] = useState<string | null>(null);
   const removeCloud = useCallback((m: Machine) => {
@@ -220,7 +233,7 @@ export function MachinesSection() {
                           </DropdownMenuItem>
                         ) : null}
                         {m.connected && m.kind !== "this-mac" ? (
-                          <DropdownMenuItem data-testid="machine-forget" variant="destructive" onSelect={() => forget(m)}>
+                          <DropdownMenuItem data-testid="machine-forget" variant="destructive" onSelect={() => forgetFromMenu(m)}>
                             {MACHINES_COPY.forget}
                           </DropdownMenuItem>
                         ) : null}
@@ -254,6 +267,7 @@ export function MachinesSection() {
         />
       ) : null}
       <AddDeviceDialog open={adding !== null} initial={adding?.initial ?? null} onClose={() => setAdding(null)} />
+      <RemoveSshHostDialog alias={removingSsh} onClose={() => setRemovingSsh(null)} />
       <AgentSignInDialog target={signingIn} onClose={() => setSigningIn(null)} onDone={() => setSignedInAt(Date.now())} />
       <DiagnosisDialog machine={diagnosing} onClose={() => setDiagnosing(null)} onForget={(m) => (forget(m), setDiagnosing(null))} />
     </Section>

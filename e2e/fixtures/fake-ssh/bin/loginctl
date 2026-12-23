@@ -1,0 +1,8 @@
+#!/bin/sh
+# AFT-647 e2e: the fake remote's loginctl. enable-linger succeeds unless FAKE_SSH_LINGER=refuse.
+case "$1" in
+  enable-linger)
+    if [ "${FAKE_SSH_LINGER:-}" = refuse ]; then echo "Could not enable linger: Access denied" >&2; exit 1; fi
+    exit 0 ;;
+  *) echo "fake loginctl: $1 is not faked" >&2; exit 1 ;;
+esac

@@ -1,0 +1,5 @@
+#!/bin/sh
+# AFT-647 e2e: the fake remote's launchctl. It refuses everything, so no e2e run ever loads an agent
+# into this Mac's own launchd (the fake remote is this Mac).
+echo "Bootstrap failed: 5: Input/output error (the e2e fake remote has no launchd)" >&2
+exit 1
