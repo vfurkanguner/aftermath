@@ -61,7 +61,17 @@ export const answerDialogs = (app: ElectronApplication, response: number): Promi
 export const dialogsAsked = (app: ElectronApplication): Promise<string[]> =>
   app.evaluate(() => (globalThis as unknown as { __trayDialogs?: string[] }).__trayDialogs ?? []);
 
-/** Resolves once the app's process has exited. */
+/** Whether the app has quit. Playwright's `process()` throws once it has let go of an app that did. */
+export const hasExited = (app: ElectronApplication): boolean => {
+  try {
+    const child = app.process();
+    return child.exitCode !== null || child.signalCode !== null;
+  } catch {
+    return true;
+  }
+};
+
+/** Resolves once the app's process has exited (ask before it quits). */
 export const exited = (app: ElectronApplication): Promise<void> => {
   const child = app.process();
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();

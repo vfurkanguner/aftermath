@@ -21,7 +21,7 @@ import { clickNotification, notifyLog, waitForNotification } from "./helpers/not
 import { connected, openSettings, sendRpc } from "./helpers/phase9";
 import { disposeP13, newP13Tracker, type P13Env, p13, setupP13, UI_MS } from "./helpers/phase13";
 import { threadOfCard } from "./helpers/pipeline";
-import { answerDialogs, clickTray, dialogsAsked, exited, pressQuit, TRAY_ENV, trayLabel, trayState, windowCount } from "./helpers/tray";
+import { answerDialogs, clickTray, dialogsAsked, exited, hasExited, pressQuit, TRAY_ENV, trayLabel, trayState, windowCount } from "./helpers/tray";
 
 const { screenshot, record, writeReport } = p13;
 const tr = newP13Tracker();
@@ -37,7 +37,7 @@ test.afterEach(async ({}, info) => {
   record(info.title, info.status ?? "unknown", info.duration);
   // ⌘Q (and so Playwright's close) only goes to the menu bar: its Quit ends the app.
   for (const { app } of tr.apps) {
-    if (app.process().exitCode !== null || app.process().signalCode !== null) continue;
+    if (hasExited(app)) continue;
     await answerDialogs(app, 0).catch(() => undefined);
     await clickTray(app, "quit").catch(() => undefined);
   }
@@ -98,7 +98,7 @@ test("aft-657-cmd-q-keeps-a-running-card-and-the-menu-bar-quit-asks-then-stops-i
   expect(await trayLabel(app, "status")).toBe("1 card running");
   expect(await told()).toBe(1);
   // Told once, not on every ⌘Q.
-  await reopen(app, () => clickTray(app, "open"));
+  await connected(await reopen(app, () => clickTray(app, "open")));
   await pressQuit(app);
   await expect.poll(() => windowCount(app), { timeout: UI_MS }).toBe(0);
   expect(await told()).toBe(1);
@@ -204,6 +204,8 @@ test("aft-657-a-link-or-a-second-launch-brings-the-closed-window-back", async ()
   for (const [way, open] of Object.entries(ways)) {
     await closeWindow(e);
     await expect.poll(async () => (await trayState(app)).dock, { message: way, timeout: UI_MS }).toBe(false);
+    // Playwright hands the page over a moment after the window exists.
+    const opened = app.waitForEvent("window", { timeout: RUN_MS });
     // Asked again while there is none: a window closed just as it finished loading may still count as opening.
     await expect
       .poll(async () => {
@@ -212,7 +214,7 @@ test("aft-657-a-link-or-a-second-launch-brings-the-closed-window-back", async ()
       }, { message: way, timeout: RUN_MS })
       .toBe(1);
     await expect.poll(async () => (await trayState(app)).dock, { message: way, timeout: UI_MS }).toBe(true);
-    await connected(app.windows().at(-1)!);
+    await connected(await opened);
   }
 });
 

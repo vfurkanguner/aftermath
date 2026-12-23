@@ -16,7 +16,7 @@ import { execFileSync } from "node:child_process";
 import { accessSync, chmodSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer, type Server } from "node:http";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { branches, cardDetail, git, makeBoardRepo, rpcCard, rpcMove, type CardDetailView } from "./helpers/board";
 import { panelOf } from "./helpers/dock";
@@ -147,6 +147,12 @@ function sampleChildEnv(serverPid: number, into: Set<string>): void {
 /** A `claude` binary (the bundled CLI), not a shell, git or curl it runs. */
 const isClaude = (command: string): boolean => /(^|\/)claude(\s|$)/.test(command.split(" ")[0] ?? "") || /\/claude$/.test(command.split(" ")[0] ?? "");
 
+/**
+ * The runner's PATH without Vite+'s fallback shims: the app's machine probe runs `bun --version`, and on
+ * a scratch home that shim downloads Node from nodejs.org, which the blackhole would count as the CLI's.
+ */
+const ownPath = (): string[] => (process.env.PATH ?? "").split(delimiter).filter((dir) => !dir.endsWith("/vite-plus/fallback-bin"));
+
 async function setupCli(extraEnv: Record<string, string> = {}): Promise<CliEnv> {
   const h = seedHome();
   homes.push(h);
@@ -163,7 +169,7 @@ async function setupCli(extraEnv: Record<string, string> = {}): Promise<CliEnv> 
       HTTPS_PROXY: hole.url,
       HTTP_PROXY: hole.url,
       NO_PROXY: "127.0.0.1,localhost",
-      PATH: `${shim.dir}:${process.env.PATH ?? ""}`,
+      PATH: [shim.dir, ...ownPath()].join(delimiter),
       ...extraEnv,
     },
     { dataDir: h.dataDir, home: h.home },
@@ -173,6 +179,9 @@ async function setupCli(extraEnv: Record<string, string> = {}): Promise<CliEnv> 
   // Fail closed: the real CLI must only ever talk to the stand-in.
   // The server's log, not the app's output: its boot lines may print before Playwright hands the pipes over (AFT-656).
   await expect.poll(() => launched.serverLog().includes(TEST_API_LOG), { timeout: UI_MS }).toBe(true);
+  // After a chat's turn the CLI asks the model for the owner's next message: that request would take the
+  // next turn's scripted reply.
+  await rpcValue(launched.page, "UpdateSettings", { chat: { suggestNext: false } });
   const repo = makeBoardRepo();
   cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(launched.page, repo);
