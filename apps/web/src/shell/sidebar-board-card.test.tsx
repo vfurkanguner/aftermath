@@ -74,14 +74,13 @@ describe("Board card", () => {
     expect(pick).toContain('aria-haspopup="listbox"');
     expect(pick).toContain('aria-expanded="false"');
 
-    // The board's name and its summary sit in the main part, a hairline before the caret (UI v3).
-    for (const id of ["sidebar-board-name", "sidebar-board-summary", "sidebar-board-divider"]) {
+    // The board's name sits in the main part, alone (no counts under it), a hairline before the caret (UI v3).
+    for (const id of ["sidebar-board-name", "sidebar-board-divider"]) {
       expect(html.indexOf(`data-testid="${id}"`), id).toBeGreaterThan(html.indexOf('data-testid="sidebar-board-open"'));
       expect(html.indexOf(`data-testid="${id}"`), id).toBeLessThan(html.indexOf('data-testid="sidebar-board-switch"'));
     }
     expect(tagOf(html, "sidebar-board-divider")).not.toContain("opacity-0");
-    // Before the board's first snapshot the summary reads the chats' counts.
-    expect(html).toContain(">0 open<");
+    expect(html).not.toContain("open<");
     // Rendering opens nothing.
     expect(opened).toEqual([]);
   });

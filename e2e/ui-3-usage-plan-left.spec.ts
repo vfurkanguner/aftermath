@@ -1,16 +1,16 @@
 // UI 3: Usage — how much of the plan is left, per account (the "Plan left" cards and the status
-// bar's Used chip; the sidebar's 5-hour bar left with UI v3: not in the design).
+// bar's usage chip; the sidebar's 5-hour bar left with UI v3: not in the design).
 // On the real built app with the scripted agent, whose `planUsage` stands in for
 // Claude's no-turn usage check (five_hour 30 % used, seven_day 38 %, seven_day_opus 85 %, extra
 // usage $12.50 of $50.00).
 //  - plan-left-no-data-then-check: before any turn the account's card says why it is empty and
 //    offers "Check now"; the check fills it (Usage v2: the share USED): the 5-hour window first
-//    (30 % used), weekly (38 % used, success), Opus under it (85 % used, danger), extra usage this
-//    month; the status bar's Used chip reads "30%".
+//    (70 % left), weekly (62 % left, success), Opus under it (15 % left, danger), extra usage this
+//    month; the status bar's usage chip reads "70%".
 //  - plan-left-every-theme: the cards in all themes; each meter's fill is the text colour, or its
-//    status token's when warning or danger, and the "% used" text reads on the card (4.5:1).
+//    status token's when warning or danger, and the "% left" text reads on the card (4.5:1).
 //  - plan-chip-follows-selected-account (owner request 2026-12-11): the sidebar's account and
-//    the Used chip show the account picked last in the composer, never another's: a new account
+//    the usage chip show the account picked last in the composer, never another's: a new account
 //    without data reads "—", its Check now fills it (its own numbers, set by the scripted agent's
 //    per-account override), the Usage panel marks it "Current", the choice survives a restart,
 //    and picking the first account again brings its numbers back.
@@ -41,7 +41,7 @@ test.afterAll(() => writeReport());
 const row = (scope: Page | Locator, window: string): Locator =>
   scope.locator(`[data-testid="usage-rate-limit"][data-window="${window}"]`);
 
-/** The status bar Used chip's 5-hour figure for the selected Claude account ("30%", "—" before any reading). */
+/** The status bar usage chip's 5-hour figure for the selected Claude account ("70%", "—" before any reading). */
 const fiveHourOf = (page: Page): Locator => page.getByTestId("usage-five-hour-text");
 const accountNameOf = (page: Page): Locator => page.getByTestId("sidebar-account-name");
 
@@ -67,7 +67,7 @@ async function openUsageAndCheck(page: Page): Promise<Locator> {
 test("plan-left-no-data-then-check", async () => {
   const t = "plan-left-no-data-then-check";
   const { page } = await launchTracked(tr, homeOf(tr));
-  // The selected account has no data yet: the Used chip reads "—".
+  // The selected account has no data yet: the usage chip reads "—".
   await expect(fiveHourOf(page)).toHaveText("—", { timeout: UI_MS });
   await expect(accountNameOf(page)).toHaveText(DEFAULT_ACCOUNT_NAME);
   await screenshot(page, t, "bar-no-data");
@@ -82,24 +82,24 @@ test("plan-left-no-data-then-check", async () => {
   const card = await openUsageAndCheck(page);
   const weekly = row(card, "seven_day");
   await expect(weekly).toContainText("Weekly");
-  await expect(weekly).toContainText("38% used");
+  await expect(weekly).toContainText("62% left");
   await expect(weekly).toHaveAttribute("data-tone", "success");
-  await expect(weekly.getByRole("meter")).toHaveAttribute("aria-valuenow", "38");
+  await expect(weekly.getByRole("meter")).toHaveAttribute("aria-valuenow", "62");
   await expect(weekly).toContainText(/resets [A-Z][a-z]{2} \d{2}:\d{2}/);
-  await expect(row(card, "seven_day_opus")).toContainText("85% used");
+  await expect(row(card, "seven_day_opus")).toContainText("15% left");
   await expect(row(card, "seven_day_opus")).toHaveAttribute("data-tone", "danger");
   const five = row(card, "five_hour");
-  await expect(five).toContainText("30% used");
+  await expect(five).toContainText("70% left");
   await expect(five).toContainText(/resets in 2 h (9|10) m/);
   // Usage v2: the 5-hour window first, then weekly, Opus under it.
   const order = await card.locator('[data-testid="usage-rate-limit"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-window")));
   expect(order).toEqual(["five_hour", "seven_day", "seven_day_opus"]);
   await expect(card.getByTestId("usage-extra")).toContainText("$12.50 of $50.00 spent this month");
-  // The Used chip: 30 % of the window used.
-  await expect(fiveHourOf(page)).toHaveText("30%");
+  // The usage chip: 70 % of the window left.
+  await expect(fiveHourOf(page)).toHaveText("70%");
   await expect(card.getByTestId("usage-current-badge")).toHaveText("Current");
   await screenshot(page, t, "checked");
-  evidence(t, { order, fiveHour: "30%" });
+  evidence(t, { order, fiveHour: "70%" });
 });
 
 test("plan-left-every-theme", async () => {
@@ -146,7 +146,7 @@ test("plan-left-every-theme", async () => {
         probe.remove();
         return { tone: m.dataset.tone, matches: getComputedStyle(m.firstElementChild as HTMLElement).backgroundColor === want };
       });
-      // The label and the "% used" amount (the muted reset line is the theme's own muted text).
+      // The label and the "% left" amount (the muted reset line is the theme's own muted text).
       const texts = [...root.querySelectorAll<HTMLElement>('[data-testid="usage-rate-limit"] > div:first-child > span')].map((s) =>
         ratio(rgb(getComputedStyle(s).color), surface),
       );
@@ -170,13 +170,13 @@ test("plan-chip-follows-selected-account", async () => {
   const first = await openUsageAndCheck(page);
   const firstId = (await first.getAttribute("data-testid"))!.replace("rate-limits-account-", "");
   await expect(accountNameOf(page)).toHaveText(DEFAULT_ACCOUNT_NAME);
-  await expect(fiveHourOf(page)).toHaveText("30%");
+  await expect(fiveHourOf(page)).toHaveText("70%");
 
   // A second account, its own windows (weekly 90 % left, 5-hour 95 %), not checked yet.
   const b = await createAccount(page, "B", { shareSetup: false });
   writeFileSync(join(b.configDir!, PLAN_USAGE_OVERRIDE_FILE), JSON.stringify({ seven_day: 10, five_hour: 5 }));
 
-  // Picking B in the composer: the sidebar's account and the Used chip follow at once, and never shows the first account's numbers.
+  // Picking B in the composer: the sidebar's account and the usage chip follow at once, and never shows the first account's numbers.
   await pickInComposer(page, /^B$/);
   await expect(accountNameOf(page)).toHaveText("B", { timeout: UI_MS });
   await expect(fiveHourOf(page)).toHaveText("—");
@@ -191,20 +191,20 @@ test("plan-chip-follows-selected-account", async () => {
   await expect(page.getByTestId(`rate-limits-account-${firstId}`).getByTestId("usage-current-badge")).toHaveCount(0);
   await bCard.getByTestId(`usage-check-now-${b.id}`).click();
   await expect(bCard).toHaveAttribute("data-has-data", "true", { timeout: UI_MS });
-  await expect(fiveHourOf(page)).toHaveText("5%", { timeout: UI_MS });
+  await expect(fiveHourOf(page)).toHaveText("95%", { timeout: UI_MS });
   await screenshot(page, t, "b-checked");
 
   // A restart keeps the selection (and the stored limits): the sidebar still reads B.
   env = await relaunchP10(tr, env);
   page = env.page;
   await expect(accountNameOf(page)).toHaveText("B", { timeout: UI_MS });
-  await expect(fiveHourOf(page)).toHaveText("5%");
+  await expect(fiveHourOf(page)).toHaveText("95%");
   await screenshot(page, t, "after-restart");
 
   // Picking the first account again brings its numbers back.
   await pickInComposer(page, DEFAULT_ACCOUNT_NAME);
   await expect(accountNameOf(page)).toHaveText(DEFAULT_ACCOUNT_NAME, { timeout: UI_MS });
-  await expect(fiveHourOf(page)).toHaveText("30%");
+  await expect(fiveHourOf(page)).toHaveText("70%");
   await screenshot(page, t, "picked-first-again");
-  evidence(t, { firstId, b: b.id, empty: "—", bFiveHour: "5%", persistedAcrossRestart: true });
+  evidence(t, { firstId, b: b.id, empty: "—", bFiveHour: "95%", persistedAcrossRestart: true });
 });

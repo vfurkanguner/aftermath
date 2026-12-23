@@ -22,8 +22,8 @@ import { selectedClaudeAccount } from "./selected-account";
 /*
  * Usage (UI v3, `UsageSlack`): "Plan limits", one card per account (Claude's, then Codex's): the
  * provider's logo, the name, the plan, "Check now", then the provider and the models its turns used; the
- * 5-hour window, the weekly window, then the per-model weekly windows, each as the share USED
- * ("42% used") on a thin line with its reset in words, then extra usage this month. Data: the
+ * 5-hour window, the weekly window, then the per-model weekly windows, each as the share LEFT
+ * ("58% left") on a thin line with its reset in words, then extra usage this month. Data: the
  * last turn's rate-limit events, or a "Check now" (the agent's no-turn usage check).
  */
 
@@ -83,10 +83,10 @@ export const planName = (plan: string | null | undefined): string | null =>
   plan === null || plan === undefined || plan === "" ? null : plan.charAt(0).toUpperCase() + plan.slice(1);
 
 /**
- * UI v2: a share USED on a 4 px line in the text colour (the design's neutral bar); a window that
+ * UI v2: a share LEFT on a 4 px line in the text colour (the design's neutral bar); a window that
  * is running out (warning, danger) takes its status token instead, so low reads at a glance.
  */
-const USED_FILL: Readonly<Record<StatusTone, string>> = {
+const LEFT_FILL: Readonly<Record<StatusTone, string>> = {
   info: "bg-text",
   success: "bg-text",
   neutral: "bg-text",
@@ -96,28 +96,28 @@ const USED_FILL: Readonly<Record<StatusTone, string>> = {
   danger: "bg-status-danger",
 };
 
-/** The used-share line: `role="meter"`, its value the share used, its fill the tone's (`USED_FILL`). */
-function UsedMeter({ used, tone, label }: { used: number; tone: StatusTone; label: string }) {
+/** The share-left line: `role="meter"`, its value the share left, its fill the tone's (`LEFT_FILL`). */
+function LeftMeter({ left, tone, label }: { left: number; tone: StatusTone; label: string }) {
   return (
     <div
       role="meter"
       aria-label={label}
-      aria-valuenow={used}
+      aria-valuenow={left}
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-valuetext={`${used}% used`}
+      aria-valuetext={`${left}% left`}
       data-tone={tone}
       className="h-1 w-full overflow-hidden rounded-full bg-s3-fill-2"
     >
-      <div className={cn("h-full rounded-full", USED_FILL[tone])} style={{ width: `${used}%` }} />
+      <div className={cn("h-full rounded-full", LEFT_FILL[tone])} style={{ width: `${left}%` }} />
     </div>
   );
 }
 
-/** "5-hour limit", "42% used", the line, then when it resets (and how fresh the number is). */
+/** "5-hour limit", "58% left", the line, then when it resets (and how fresh the number is). */
 function WindowRow({ view, now }: { view: PlanWindowView; now: number }) {
-  const used = view.left === null ? null : 100 - view.left;
-  const amount = used === null ? STATUS_WORD[view.status] : `${used}% used`;
+  const { left } = view;
+  const amount = left === null ? STATUS_WORD[view.status] : `${left}% left`;
   return (
     <div
       data-testid="usage-rate-limit"
@@ -129,12 +129,12 @@ function WindowRow({ view, now }: { view: PlanWindowView; now: number }) {
     >
       <div className="flex items-baseline gap-2">
         <span className="flex-1 text-ui-base text-text">{`${view.label} limit`}</span>
-        <span className="font-mono text-ui-sm text-s3-muted tabular-nums">{amount}</span>
+        <span className={cn("font-mono text-ui-sm tabular-nums", view.tone === "danger" ? "text-danger-text" : "text-s3-muted")}>{amount}</span>
       </div>
-      {used === null ? (
+      {left === null ? (
         <div aria-hidden className="h-1 w-full rounded-full bg-s3-fill-2" />
       ) : (
-        <UsedMeter used={used} tone={view.tone} label={`${view.label} limit`} />
+        <LeftMeter left={left} tone={view.tone} label={`${view.label} limit`} />
       )}
       <div className="flex justify-between gap-3 text-ui-sm text-s3-muted">
         {/* The words start lower case (the sidebar tooltip's); a line of its own starts upper case. */}
@@ -151,9 +151,9 @@ function ExtraUsageLine({ extra, overage }: { extra: ExtraUsage | null; overage:
     <div data-testid="usage-extra" data-reported={extra !== null || overage !== null} className="flex flex-col gap-1.5 border-t border-sidebar-line pt-3">
       <div className="flex items-baseline gap-2">
         <span className="flex-1 text-ui-base text-text">Extra usage this month</span>
-        {left === null ? null : <span className="font-mono text-ui-sm text-s3-muted tabular-nums">{`${100 - left}% used`}</span>}
+        {left === null ? null : <span className={cn("font-mono text-ui-sm tabular-nums", leftTone(left) === "danger" ? "text-danger-text" : "text-s3-muted")}>{`${left}% left`}</span>}
       </div>
-      {left === null ? null : <UsedMeter used={100 - left} tone={leftTone(left)} label="Extra usage" />}
+      {left === null ? null : <LeftMeter left={left} tone={leftTone(left)} label="Extra usage" />}
       <span className="text-ui-sm text-s3-muted">{extraText(extra, overage)}</span>
     </div>
   );

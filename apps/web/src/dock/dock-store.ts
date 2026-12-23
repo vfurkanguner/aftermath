@@ -101,12 +101,15 @@ const sameChat = (a: ActiveChat | null, b: ActiveChat | null): boolean =>
 export interface DockState {
   readonly activeThreadId: string | null;
   readonly activeProjectId: string | null;
+  /** What the active panel shows (a chat, a board, Docs, ...); `null` on an empty dock. */
+  readonly activeKind: DockPanelParams["kind"] | null;
   readonly openThreadIds: ReadonlySet<string>;
 }
 
 const EMPTY_STATE: DockState = {
   activeThreadId: null,
   activeProjectId: null,
+  activeKind: null,
   openThreadIds: new Set(),
 };
 
@@ -188,6 +191,7 @@ const computeState = (api: DockviewApi | null): DockState => {
   return {
     activeThreadId: active?.kind === "thread" ? active.threadId : null,
     activeProjectId: projectIdOf(active),
+    activeKind: active?.kind ?? null,
     openThreadIds,
   };
 };
@@ -276,6 +280,7 @@ const refresh = (): void => {
     !chatChanged &&
     next.activeThreadId === snapshot.activeThreadId &&
     next.activeProjectId === snapshot.activeProjectId &&
+    next.activeKind === snapshot.activeKind &&
     sameIds(next.openThreadIds, snapshot.openThreadIds)
   ) {
     return;
@@ -1114,7 +1119,7 @@ export const openFromTerminal = (): void => openSingleton(FROM_TERMINAL_COMPONEN
 export const openDocs = (): void => openSingleton(DOCS_COMPONENT);
 /** The sidebar's Pull requests (UI v2): every project's pull requests in one singleton panel. */
 export const openPullRequests = (): void => openSingleton(PULL_REQUESTS_COMPONENT);
-/** The rail's Skills and Plugins (UI v2): one singleton panel each. */
+/** The sidebar's Skills and Plugins (UI v2): one singleton panel each. */
 export const openSkills = (): void => openSingleton(SKILLS_COMPONENT);
 export const openPlugins = (): void => openSingleton(PLUGINS_COMPONENT);
 

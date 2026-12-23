@@ -6,7 +6,7 @@ import { DockTab } from "./dock-tab";
 
 const SCHEDULED_ATTRS = { "data-kind": "scheduled" } as const;
 export function ScheduledTab({ api }: IDockviewPanelHeaderProps<DockPanelParams>) {
-  return <DockTab api={api} title="Scheduled" attrs={SCHEDULED_ATTRS} icon="scheduled" showIcon />;
+  return <DockTab api={api} title="Automations" attrs={SCHEDULED_ATTRS} icon="scheduled" showIcon />;
 }
 
 const FROM_TERMINAL_ATTRS = { "data-kind": "from-terminal" } as const;

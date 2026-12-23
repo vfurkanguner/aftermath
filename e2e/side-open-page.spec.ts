@@ -57,7 +57,7 @@ test("side-open-page", async () => {
   const launched = await launchTracked(tr, h);
   const page = launched.page;
   await setWindowSize(launched.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
-  await expect(page.getByTestId("rail")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("sidebar")).toBeVisible({ timeout: UI_MS });
 
   const chat = await createThread(page, seed.projectIds.comet!, "Open page chat");
   await expect(row(page, chat.id)).toBeVisible({ timeout: UI_MS });

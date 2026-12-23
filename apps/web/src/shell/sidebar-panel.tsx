@@ -1,5 +1,5 @@
 import { ACCOUNT_KIND_INFO, type Account, type AccountKind, BOARD_COLUMNS, type Project, type Thread, accountLabel, isBoardIcon } from "@aftermath/contracts";
-import { type ReactNode, useState } from "react";
+import { type ComponentProps, type ReactNode, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,7 +20,7 @@ import { SourceFan } from "@/components/source-logos";
 import { selectAccount, useAccounts } from "@/data/accounts";
 import { useBoard, useBoardSelect } from "@/data/board";
 import { useProjectGit } from "@/data/project-git";
-import { openBoard, openDocs, openPullRequests, openScm } from "@/dock/dock-store";
+import { type DockState, openBoard, openDocs, openPullRequests, openScm, openSettings } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { lazyComponent } from "@/lib/lazy-component";
 import type { AppInfoState } from "@/rpc/use-app-info";
@@ -49,10 +49,8 @@ import {
 } from "./workspace-store";
 import {
   allProjectsText,
-  boardCountsFromThreads,
   boardCountsText,
   boardMenuRows,
-  boardSummaryText,
   headerGitText,
   inProgressCount,
   inProgressText,
@@ -64,11 +62,65 @@ const LazyCreateOrgDialog = lazyComponent(() =>
 
 /*
  * The sidebar panel's parts (UI v3, SidebarSlack.dc.html): the workspace header and its menu, the
- * Board card and its Boards menu, the top rows (New chat) and the footer's account
- * picker with Git and Docs. Theme tokens only, so all 11 themes carry it.
+ * Board card and its Boards menu, the top rows (New chat, Automations, Skills, Plugins) and the
+ * footer: GitHub, Machines, Docs and Settings over the account picker. Theme tokens only, so all 11 themes carry it.
  */
 
 const FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
+
+/** The open row (and the open place in the footer): the content's own tone with a hairline, 10 px corners. */
+const CURRENT = "bg-bg text-text shadow-sidebar-row hover:bg-bg";
+
+/** A sidebar row's words and wash: soft at rest, full on hover, `CURRENT` while its page is open. */
+export const rowTone = (current: boolean): string =>
+  current ? cn(CURRENT, "font-medium") : "text-sidebar-row hover:bg-s3-fill hover:text-text";
+
+/**
+ * A 32 px quiet icon button (the header's bell and search, the footer's places). It takes a
+ * trigger's props and ref, so a tooltip or a popover can wrap it.
+ */
+export function SidebarIconButton({
+  testId,
+  label,
+  icon,
+  iconClassName = "size-4",
+  current = false,
+  disabled = false,
+  onClick,
+  className,
+  children,
+  ...rest
+}: Omit<ComponentProps<typeof Button>, "aria-label" | "disabled"> & {
+  readonly testId: string;
+  readonly label: string;
+  readonly icon: IconName;
+  readonly iconClassName?: string;
+  /** Its page is the one in front. */
+  readonly current?: boolean;
+  readonly disabled?: boolean;
+}) {
+  return (
+    <Button
+      data-testid={testId}
+      variant="ghost"
+      size="icon"
+      aria-label={label}
+      aria-current={current ? "page" : undefined}
+      aria-disabled={disabled ? "true" : undefined}
+      onClick={disabled ? undefined : onClick}
+      className={cn(
+        "relative size-8 shrink-0 rounded-lg",
+        current ? CURRENT : "text-text-muted hover:bg-s3-fill hover:text-text",
+        disabled && "opacity-50",
+        className,
+      )}
+      {...rest}
+    >
+      <Icon name={icon} size="auto" className={iconClassName} />
+      {children}
+    </Button>
+  );
+}
 
 /** A member of the project's shared board: a person, shown by avatar. */
 export interface BoardMember {
@@ -195,29 +247,41 @@ export function ProjectHeader({
   return <>{wrap === undefined || project === undefined ? row : wrap(row)}</>;
 }
 
-/** A workspace's letter tile in the workspace menu: an organization's dark tile, Personal's surface. */
-function WorkspaceTile({ workspace, personalName }: { readonly workspace: Workspace; readonly personalName: string | null }) {
+/** A workspace's letter tile (or logo): an organization's dark tile, Personal's surface. */
+function WorkspaceTile({
+  workspace,
+  personalName,
+  size = "md",
+}: {
+  readonly workspace: Workspace;
+  readonly personalName: string | null;
+  /** `md` in the workspace menu, `sm` on the header's button. */
+  readonly size?: "sm" | "md";
+}) {
+  const corners = size === "sm" ? "rounded-sm" : "rounded-md";
   return (
     <span
       aria-hidden="true"
       className={cn(
-        "flex size-7 shrink-0 items-center justify-center rounded-md text-ui-base font-semibold",
+        "flex shrink-0 items-center justify-center font-semibold shadow-workspace-tile",
+        size === "sm" ? "size-6 text-ui-sm" : "size-7 text-ui-base",
+        corners,
         workspace.organization ? "bg-workspace-tile-to text-workspace-tile-fg" : "bg-surface-2 text-text",
       )}
     >
       {workspace.logo === undefined ? (
         workspaceLetter(workspace, personalName)
       ) : (
-        <img data-testid="workspace-logo" src={workspace.logo} alt="" draggable={false} className="size-full rounded-md object-cover" />
+        <img data-testid="workspace-logo" src={workspace.logo} alt="" draggable={false} className={cn("size-full object-cover", corners)} />
       )}
     </span>
   );
 }
 
 /**
- * The panel's header (UI v3, SidebarSlack.dc.html): the current workspace's name with a caret, a
- * 52 px bar over a hairline. It opens the workspace menu: every workspace (Personal and the
- * organizations, the current one ticked; a pick switches, as the rail's tiles do), then Invite
+ * The panel's header (UI v3, SidebarSlack.dc.html): the current workspace's tile and name with
+ * a caret in a 52 px bar, then `actions` (the bell and search). It opens the workspace menu: every workspace (Personal and the
+ * organizations, the current one ticked; a pick switches), then Invite
  * people and Organization settings in an organization, and Create an organization. How many
  * projects the workspace holds and how many of their chats run is the button's spoken name.
  */
@@ -227,13 +291,18 @@ function WorkspaceHeaderView({
   boards,
   personalName,
   email,
+  actions,
 }: {
   readonly projects: number;
   readonly running: number;
-  /** The workspace's boards, for the new organization's dialog (the local ones can move into it). */
+  /**
+   * Every workspace's boards: the menu counts them, and the new organization's dialog offers the
+   * local ones (they can move into it).
+   */
   readonly boards: ReadonlyArray<OrgBoard>;
   readonly personalName: string | null;
   readonly email: string | null;
+  readonly actions?: ReactNode;
 }) {
   const state = useWorkspaceState();
   const current = currentWorkspaceOf(state);
@@ -245,19 +314,21 @@ function WorkspaceHeaderView({
   const [creating, setCreating] = useState(false);
   const localBoards = boards.filter((b) => boardWorkspaceOf(state, b.id).id === PERSONAL_WORKSPACE.id);
   return (
-    <div data-testid="sidebar-all-header" className="flex h-13 shrink-0 items-center gap-1 border-b border-sidebar-line pr-2.5 pl-3.5">
+    <div data-testid="sidebar-all-header" className="flex h-13 shrink-0 items-center gap-1 px-2">
       {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <button
             type="button"
             data-testid="sidebar-workspace-menu"
+            data-workspace-id={current.id}
             className={cn(
-              "flex h-8 min-w-0 items-center gap-1 rounded-md px-1.5 text-text hover:bg-s3-fill data-[state=open]:bg-s3-fill-2",
+              "flex h-9 min-w-0 items-center gap-2 rounded-lg pr-2 pl-1.5 text-text hover:bg-s3-fill data-[state=open]:bg-s3-fill-2",
               FOCUS,
             )}
           >
-            <span data-testid="sidebar-all-name" className="truncate text-base font-bold">
+            <WorkspaceTile workspace={current} personalName={personalName} size="sm" />
+            <span data-testid="sidebar-all-name" className="truncate text-ui-lg font-semibold">
               {current.name}
             </span>
             <span className="sr-only">, </span>
@@ -312,6 +383,7 @@ function WorkspaceHeaderView({
         </DropdownMenuContent>
       </DropdownMenu>
       <span className="flex-1" />
+      {actions}
       {creating ? (
         <LazyCreateOrgDialog
           open={creating}
@@ -337,15 +409,8 @@ export function WorkspaceHeader({
   return owner ? <SignedInWorkspaceHeader {...props} /> : <WorkspaceHeaderView {...props} personalName={null} email={null} />;
 }
 
-/**
- * A row of the panel's top list (UI v3 `.s3-row`): 32 px, 8 px corners, a muted 18 px icon slot,
- * the label, then its meta on the right; a soft wash on hover, a firmer one while current.
- */
-export const TOP_ROW = cn(
-  "flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-ui-base text-text hover:bg-s3-fill aria-[current=page]:bg-s3-fill-2",
-  FOCUS,
-  "focus-visible:ring-inset",
-);
+/** A row of the panel's top list: 32 px, 10 px corners and sides, a muted icon slot, its label, its meta. */
+export const TOP_ROW = cn("flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 text-left text-ui-row", FOCUS, "focus-visible:ring-inset");
 
 /** A top row's leading icon, muted, in a fixed 18 px slot. */
 export function RowIcon({ name }: { readonly name: IconName }) {
@@ -356,16 +421,39 @@ export function RowIcon({ name }: { readonly name: IconName }) {
   );
 }
 
-/** A row's count (UI v3 `.s3-count`): a small pill in the text colour. */
-export function RowCount({ count, testId, label }: { readonly count: number; readonly testId?: string; readonly label?: string }) {
+/** A place the top list opens (Automations, Skills, Plugins): lit while its page is in front. */
+export function NavRow({
+  testId,
+  icon,
+  label,
+  current,
+  onClick,
+  name,
+  children,
+}: {
+  readonly testId: string;
+  readonly icon: IconName;
+  readonly label: string;
+  readonly current: boolean;
+  readonly onClick: () => void;
+  /** The spoken name when it says more than the label (a count). */
+  readonly name?: string;
+  /** Its meta on the right. */
+  readonly children?: ReactNode;
+}) {
   return (
-    <span
+    <button
+      type="button"
       data-testid={testId}
-      aria-label={label}
-      className="ml-auto inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-text px-1.25 text-ui-xs font-bold text-bg tabular-nums"
+      aria-label={name}
+      aria-current={current ? "page" : undefined}
+      onClick={onClick}
+      className={cn(TOP_ROW, rowTone(current))}
     >
-      {count}
-    </span>
+      <RowIcon name={icon} />
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {children}
+    </button>
   );
 }
 
@@ -375,13 +463,13 @@ export function RowCount({ count, testId, label }: { readonly count: number; rea
  */
 export function NewChatButton({ onClick, menu, shortcut }: { readonly onClick: () => void; readonly menu: ReactNode; readonly shortcut: string }) {
   return (
-    <div className="group/new relative rounded-md">
-      <button type="button" data-testid="new-chat" title={`New chat ${shortcut}`} onClick={onClick} className={cn(TOP_ROW, "pr-9")}>
+    <div className="group/new relative">
+      <button type="button" data-testid="new-chat" title={`New chat ${shortcut}`} onClick={onClick} className={cn(TOP_ROW, rowTone(false))}>
         <RowIcon name="compose" />
-        <span className="min-w-0 flex-1 truncate font-semibold">New chat</span>
+        <span className="min-w-0 flex-1 truncate">New chat</span>
         <span
           aria-hidden="true"
-          className="shrink-0 text-ui-xs text-s3-muted group-hover/new:opacity-0 group-has-[[data-state=open]]/new:opacity-0"
+          className="shrink-0 text-ui-xs text-s3-muted group-hover/new:opacity-0 group-has-[[data-state=open]]/new:opacity-0 group-has-[[data-testid=new-chat-menu]:focus-visible]/new:opacity-0"
         >
           {shortcut}
         </span>
@@ -424,27 +512,6 @@ function BoardRowCounts({ projectId, threads }: { readonly projectId: string; re
   );
 }
 
-/**
- * The Board card's summary line, "12 open · 3 running · 2 need you", live from the selected board.
- * Until its first snapshot it reads the counts the project's chats carry.
- */
-function BoardSummary({ projectId, threads }: { readonly projectId: string; readonly threads: ReadonlyArray<Thread> }) {
-  const meta = useBoard(projectId, true);
-  const open = useBoardSelect(projectId, (lists) =>
-    BOARD_COLUMNS.reduce((n, column) => (column === "done" ? n : n + lists[column].length), 0),
-  );
-  const running = useBoardSelect(projectId, (lists) => lists.in_progress.length);
-  // Follow-ups count as open cards, as the Boards menu counts them as cards.
-  const text = boardSummaryText(
-    meta.state === "ready" ? { open: open + meta.followUps.length, running, needsYou: meta.needsYou.length } : boardCountsFromThreads(threads),
-  );
-  return (
-    <span data-testid="sidebar-board-summary" title={text} className="truncate pl-0.5 text-ui-xs text-text-muted tabular-nums">
-      {text}
-    </span>
-  );
-}
-
 /** The Board card's main part: the selected board, in the dock (the same as picking it in the Boards menu). */
 export const openCardBoard = (projectId: string): void => {
   openBoard(projectId);
@@ -468,9 +535,8 @@ const BOARD_CARD_PART =
 
 /**
  * The Board card (UI v3, SidebarSlack.dc.html), under the workspace header: a split control on a
- * soft fill with a hairline ring and 10 px corners. The main part (the three card sources fanned,
- * the selected board's name, and its summary "12 open · 3 running · 2 need you") opens that board
- * in the dock. The caret part, past a hairline, opens the Boards menu: one row per project board
+ * soft fill with 10 px corners. The main part (the three card sources fanned and the selected
+ * board's name) opens that board in the dock. The caret part, past a hairline, opens the Boards menu: one row per project board
  * with its card counts, the selected one ticked, then New board. Each part lights on its own.
  */
 export function BoardCard({
@@ -497,7 +563,7 @@ export function BoardCard({
     <div
       data-testid="sidebar-board"
       data-project-id={selected.project.id}
-      className="relative my-1 flex w-full items-stretch overflow-hidden rounded-lg bg-s3-fill ring-1 ring-sidebar-line ring-inset"
+      className="relative mb-2 flex w-full items-stretch overflow-hidden rounded-lg bg-s3-fill"
     >
       {/*
         The two parts touch: with no hoverable content, leaving one part closes its tooltip at once
@@ -510,15 +576,12 @@ export function BoardCard({
             data-testid="sidebar-board-open"
             aria-label={names.open}
             onClick={() => openCardBoard(selected.project.id)}
-            className={cn(BOARD_CARD_PART, "min-w-0 flex-1 cursor-pointer flex-col gap-1 py-2.5 pr-2.5 pl-3 text-left")}
+            className={cn(BOARD_CARD_PART, "min-w-0 flex-1 cursor-pointer items-center gap-2 px-2.5 py-3 text-left")}
           >
-            <span className="flex w-full min-w-0 items-center gap-2">
-              {isBoardIcon(selected.project.icon) ? <BoardMark icon={selected.project.icon} testId="sidebar-board-mark" /> : <SourceFan />}
-              <span data-testid="sidebar-board-name" title={name} className="min-w-0 flex-1 truncate text-ui-base font-medium">
-                {name}
-              </span>
+            {isBoardIcon(selected.project.icon) ? <BoardMark icon={selected.project.icon} testId="sidebar-board-mark" /> : <SourceFan />}
+            <span data-testid="sidebar-board-name" title={name} className="min-w-0 flex-1 truncate text-ui-row font-medium">
+              {name}
             </span>
-            <BoardSummary projectId={selected.project.id} threads={selected.threads} />
           </button>
         </TooltipTrigger>
         <TooltipContent side="bottom">{names.openTip}</TooltipContent>
@@ -653,10 +716,10 @@ function AccountButtonView({ app, signedInName }: { readonly app: AppInfoState; 
           type="button"
           data-testid="sidebar-account"
           aria-label={`Switch account, ${name}`}
-          className={cn("flex h-10 min-w-0 flex-1 items-center gap-2 rounded-tile pr-2 pl-1 text-left hover:bg-s3-fill data-[state=open]:bg-s3-fill-2", FOCUS)}
+          className={cn("flex h-12 w-full min-w-0 items-center gap-3 rounded-card px-2.5 text-left hover:bg-s3-fill data-[state=open]:bg-s3-fill-2", FOCUS)}
         >
           <span className="relative shrink-0">
-            <Avatar name={name} seed={account?.id ?? name} size="sm" className="size-6.5" />
+            <Avatar name={name} seed={account?.id ?? name} size="sm" className="size-7.5" />
             <span
               data-testid="server-status"
               data-status={app.status}
@@ -740,79 +803,64 @@ export function AccountButton({ app, owner }: { readonly app: AppInfoState; read
   return owner ? <SignedInAccountButton app={app} /> : <AccountButtonView app={app} signedInName={null} />;
 }
 
-/** A 32 px quiet icon button with its tooltip above (the footer's Git and Docs). */
-function FooterIcon({
-  testId,
-  label,
-  hint,
-  icon,
-  onClick,
-  disabled,
-  dot = false,
-}: {
-  readonly testId: string;
-  readonly label: string;
-  readonly hint: string;
-  readonly icon: "branch" | "docs";
-  readonly onClick?: () => void;
-  readonly disabled?: boolean;
-  /** A small dot on the icon's corner: something waits there. */
-  readonly dot?: boolean;
-}) {
+/** A place in the footer: its icon with a tooltip above; a dot while something waits there. */
+function PlaceIcon({ hint, dot = false, ...props }: { readonly hint: string; readonly dot?: boolean } & ComponentProps<typeof SidebarIconButton>) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button
-          data-testid={testId}
-          variant="ghost"
-          size="icon"
-          aria-label={label}
-          aria-disabled={disabled === true ? "true" : undefined}
-          onClick={disabled === true ? undefined : onClick}
-          className={cn("relative size-8 shrink-0 rounded-tile text-text-muted hover:bg-s3-fill hover:text-text", disabled === true && "opacity-50")}
-        >
-          <Icon name={icon} />
+        <SidebarIconButton iconClassName="size-4.5" {...props}>
           {dot ? (
             <span
               aria-hidden="true"
-              data-testid={`${testId}-dot`}
-              className="absolute top-1 right-1 size-1.75 rounded-full bg-text ring-2 ring-sidebar"
+              data-testid={`${props.testId}-dot`}
+              className="absolute top-1.5 right-0.5 size-1.75 rounded-full bg-text ring-2 ring-sidebar"
             />
           ) : null}
-        </Button>
+        </SidebarIconButton>
       </TooltipTrigger>
       <TooltipContent side="top">{hint}</TooltipContent>
     </Tooltip>
   );
 }
 
+const OWNER_ONLY = "the host's owner only";
+
 /**
- * Git and Docs, at the account row's right end (UI v3). Git opens the pull requests panel (every
- * project's, the host owner's: its RPC is owner-only, like Scheduled), with a dot while cards wait
- * in Review. Docs opens the Docs panel: every project's pages (docs/docs-panel.tsx); its Editor*
- * RPCs are owner-only too.
+ * The footer's places, spread over its width (SidebarSlack.dc.html): GitHub, Machines, Docs and
+ * Settings. GitHub opens the pull requests panel (every project's; its RPC is owner-only), with a
+ * dot while cards wait in Review. Machines is this Mac's window only. Docs opens every project's
+ * pages (docs/docs-panel.tsx; its Editor* RPCs are owner-only too).
  */
-export function FooterIcons({ owner, reviews }: { readonly owner: boolean; readonly reviews: number }) {
+export function FooterPlaces({
+  owner,
+  remote,
+  reviews,
+  activeKind,
+}: {
+  readonly owner: boolean;
+  /** A paired host's window: its machines are not this Mac's to list. */
+  readonly remote: boolean;
+  readonly reviews: number;
+  readonly activeKind: DockState["activeKind"];
+}) {
   const waiting = reviews > 0 ? `, ${reviews} ${reviews === 1 ? "review" : "reviews"} waiting` : "";
+  const github = owner ? "GitHub" : `GitHub (${OWNER_ONLY})`;
+  const docs = owner ? "Docs" : `Docs (${OWNER_ONLY})`;
   return (
-    <>
-      <FooterIcon
+    <nav aria-label="Places" className="flex justify-between pr-0.75 pl-0.5">
+      <PlaceIcon
         testId="sidebar-pull-requests"
-        label={owner ? `Git${waiting}` : "Git (the host's owner only)"}
-        hint={owner ? "Git" : "Git (the host's owner only)"}
-        icon="branch"
+        label={owner ? `${github}${waiting}` : github}
+        hint={github}
+        icon="github"
+        current={activeKind === "prs"}
         disabled={!owner}
         dot={owner && reviews > 0}
         onClick={openPullRequests}
       />
-      <FooterIcon
-        testId="sidebar-docs"
-        label={owner ? "Docs" : "Docs (the host's owner only)"}
-        hint={owner ? "Docs" : "Docs (the host's owner only)"}
-        icon="docs"
-        disabled={!owner}
-        onClick={openDocs}
-      />
-    </>
+      {remote ? null : <PlaceIcon testId="open-machines" label="Machines" hint="Machines" icon="computer" onClick={() => openSettingsTab("machines")} />}
+      <PlaceIcon testId="sidebar-docs" label={docs} hint={docs} icon="docs" current={activeKind === "docs"} disabled={!owner} onClick={openDocs} />
+      <PlaceIcon testId="open-settings" label="Settings" hint="Settings ⌘," icon="settings" onClick={openSettings} />
+    </nav>
   );
 }

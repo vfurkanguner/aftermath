@@ -205,7 +205,7 @@ describe("extra usage: never a monthly quota of the plan", () => {
 
   test("the overage window's share when that is all there is", () => {
     const overage = windowView(limit({ window: "overage", usedPct: 40 }), NOW);
-    expect(extraText(null, overage)).toBe("40% of the monthly extra-usage limit used");
+    expect(extraText(null, overage)).toBe("60% of the monthly extra-usage limit left");
   });
 
   test("nothing reported, or extra usage off: no monthly cap", () => {

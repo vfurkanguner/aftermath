@@ -2422,16 +2422,16 @@ test("usage-per-account", async () => {
   await expect(breakdown.locator(`[data-account-id="${a.id}"]`)).not.toContainText(/opus/i);
   await expect(breakdown.locator(`[data-account-id="${b.id}"]`)).toContainText(/opus/i);
   await expect(breakdown.locator(`[data-account-id="${b.id}"]`)).not.toContainText(/sonnet/i);
-  // A plan limits card per account, the share USED (Usage v2).
-  await expect(page.getByTestId(`rate-limits-account-${b.id}`)).toContainText("87% used");
-  await expect(page.getByTestId(`rate-limits-account-${a.id}`)).toContainText("21% used");
+  // A plan limits card per account, the share LEFT.
+  await expect(page.getByTestId(`rate-limits-account-${b.id}`)).toContainText("13% left");
+  await expect(page.getByTestId(`rate-limits-account-${a.id}`)).toContainText("79% left");
   await expect(page.getByTestId(`rate-limits-account-${b.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "danger");
   await expect(page.getByTestId(`rate-limits-account-${a.id}`).locator('[data-window="five_hour"]')).toHaveAttribute("data-tone", "success");
-  // The status bar's Used chip shows the SELECTED account (the default, which ran no turn here):
+  // The status bar's usage chip shows the SELECTED account (the default, which ran no turn here):
   // "—", never A's or B's numbers. Selecting B shows B's.
   await expect(page.getByTestId("usage-five-hour-text")).toHaveText("—");
   await rpcValue(page, "SetDefaultAccount", { kind: "claude", accountId: b.id });
-  await expect(page.getByTestId("usage-five-hour-text")).toHaveText("87%", { timeout: UI_MS });
+  await expect(page.getByTestId("usage-five-hour-text")).toHaveText("13%", { timeout: UI_MS });
   await expect(page.getByTestId("sidebar-account-name")).toHaveText("B");
   await shot(page, t, "all-accounts");
   await page.getByTestId("usage-account-filter").click();

@@ -10,7 +10,8 @@ import {
   usageChipItems,
   usageHint,
   usageUpdatedAt,
-  usedPercent,
+  leftPercent,
+  leftText,
 } from "./status-bar-words";
 
 const list = (servers: ReadonlyArray<{ name: string; status?: string }>, managed: ReadonlyArray<{ name: string; status?: string }> = []): McpServersList =>
@@ -21,11 +22,13 @@ const list = (servers: ReadonlyArray<{ name: string; status?: string }>, managed
   }) as unknown as McpServersList;
 
 describe("status bar words", () => {
-  it("shows the 5-hour window's used share, a dash before a reading", () => {
-    expect(usedPercent(13)).toBe("87%");
-    expect(usedPercent(100)).toBe("0%");
-    expect(usedPercent(null)).toBe("—");
-    expect(usedPercent(undefined)).toBe("—");
+  it("shows the 5-hour window's share left, a dash before a reading", () => {
+    expect(leftPercent(13)).toBe("13%");
+    expect(leftPercent(100)).toBe("100%");
+    expect(leftPercent(null)).toBe("—");
+    expect(leftPercent(undefined)).toBe("—");
+    expect(leftText(13)).toBe("13% left");
+    expect(leftText(null)).toBe("—");
   });
 
   it("counts the sandbox paths that carry an issue", () => {
@@ -68,7 +71,7 @@ const limit = (accountId: string, window: string, usedPct: number | null, observ
   observedAt,
 });
 
-describe("the Used chip and its popover", () => {
+describe("the usage chip and its popover", () => {
   const accounts = [account("work", "claude", true, "max"), account("home", "claude", false, "pro"), account("oa", "codex", true), account("ag", "antigravity", true)];
   const limits = [
     limit("work", "five_hour", 87),
@@ -79,12 +82,12 @@ describe("the Used chip and its popover", () => {
 
   it("reads the selected Claude account first, then the other agents with a 5-hour reading", () => {
     expect(usageChipItems(accounts, limits, NOW)).toEqual([
-      { kind: "claude", accountId: "work", percent: "87%" },
-      { kind: "codex", accountId: "oa", percent: "34%" },
+      { kind: "claude", accountId: "work", percent: "13%" },
+      { kind: "codex", accountId: "oa", percent: "66%" },
     ]);
     expect(usageChipItems([account("work", "claude", true)], [], NOW)).toEqual([{ kind: "claude", accountId: "work", percent: "—" }]);
     expect(usageChipItems([], limits, NOW)).toEqual([]);
-    expect(usageHint("codex")).toBe("Codex usage this 5-hour window");
+    expect(usageHint("codex")).toBe("Codex usage left in this 5-hour window");
   });
 
   it("lists every signed-in account of all four agents, the one in use first, with its 5-hour and weekly meters", () => {
@@ -99,8 +102,8 @@ describe("the Used chip and its popover", () => {
     ]);
     expect(shown.find((a) => a.accountId === "ag")!.meters).toEqual([]);
     expect(shown[0]!.meters).toEqual([
-      { window: "five_hour", label: "5-hour window", reset: "resets in 1 h 12 m", used: 87, low: true },
-      { window: "seven_day", label: "This week", reset: "resets in 1 h 12 m", used: 41, low: false },
+      { window: "five_hour", label: "5-hour window", reset: "resets in 1 h 12 m", left: 13, low: true },
+      { window: "seven_day", label: "This week", reset: "resets in 1 h 12 m", left: 59, low: false },
     ]);
     expect(usageUpdatedAt(limits, shown)).toBe("2026-12-18T11:59:00Z");
     expect(usageUpdatedAt(limits, [])).toBeNull();

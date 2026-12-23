@@ -30,8 +30,10 @@ import {
   busyMachines,
   connectedMcpServers,
   keepAwakeHint,
+  leftText,
   machinesHint,
   mcpHint,
+  NO_READING,
   sandboxHint,
   sandboxWarnings,
   terminalsHint,
@@ -44,8 +46,8 @@ import {
 
 /*
  * The status bar (UI v3, StatusBarSlack.dc.html): 32 px of muted 12 px Inter on the window's
- * chrome, under the rounded panel and aligned to its edges. Left: the "Used" chip (each agent's
- * logo and its 5-hour share used), which opens the usage popover (every account's 5-hour and
+ * chrome, under the rounded panel and aligned to its edges. Left: the usage chip (each agent's
+ * logo and its 5-hour share left), which opens the usage popover (every account's 5-hour and
  * weekly windows, then Usage), the sandbox's warnings, refresh. Right, evenly spaced quiet icons:
  * keep this Mac awake (Settings › General › Power), keyboard shortcuts (the Spotlight's commands),
  * Resources (memory and CPU), terminal sessions, the ports listening in the workspaces
@@ -191,18 +193,18 @@ function useMachines(): ReadonlyArray<Machine> | null {
   return machines;
 }
 
-/** One window's meter in the usage popover: its name, when it resets, the share used and a 3 px bar. */
+/** One window's meter in the usage popover: its name, when it resets, the share left and a 3 px bar of it. */
 function UsageMeterRow({ meter }: { readonly meter: UsageAccount["meters"][number] }) {
   return (
     <div data-testid="status-usage-meter" data-window={meter.window} className="flex flex-col gap-1.25">
       <div className="flex items-baseline gap-2 text-ui-sm">
         <span className="text-text-muted">{meter.label}</span>
         <span className="min-w-0 flex-1 truncate text-ui-xs text-text-muted">{meter.reset === null ? "" : `· ${meter.reset}`}</span>
-        <span className={cn(COUNT, meter.low ? "text-warn" : "text-text")}>{meter.used === null ? "—" : `${meter.used}%`}</span>
+        <span className={cn(COUNT, meter.low ? "text-warn" : "text-text")}>{leftText(meter.left)}</span>
       </div>
       <div className="h-0.75 rounded-full bg-sidebar-line">
-        {meter.used === null ? null : (
-          <div className={cn("h-full rounded-full", meter.low ? "bg-warn" : "bg-text")} style={{ width: `${meter.used}%` }} />
+        {meter.left === null ? null : (
+          <div className={cn("h-full rounded-full", meter.low ? "bg-warn" : "bg-text")} style={{ width: `${meter.left}%` }} />
         )}
       </div>
     </div>
@@ -295,9 +297,8 @@ function UsagePopover({
 }
 
 /**
- * The "Used" chip (StatusBarSlack `.sb-used`): "Used", then each agent's logo and its 5-hour share
- * used; a click opens the usage popover above it. Reads the plan windows live (`WatchPlanLimits`)
- * and re-renders when a shown window resets. Without an account it stays, neutral ("Used —"), so
+ * The usage chip (StatusBarSlack `.sb-used`): each agent's logo and its 5-hour share left, "13% left"; a click opens the usage popover above it. Reads the plan windows live (`WatchPlanLimits`)
+ * and re-renders when a shown window resets. Without an account it stays, neutral ("Usage —"), so
  * Usage always has its way in: the sidebar has no usage entry (UI v3).
  */
 function UsageChip({ items, accounts, updatedAt, now }: {
@@ -319,14 +320,14 @@ function UsageChip({ items, accounts, updatedAt, now }: {
             type="button"
             data-testid="status-usage"
             data-open={open ? "true" : "false"}
-            aria-label={first === undefined ? hint : `${hint}: ${first.percent} used`}
+            aria-label={first === undefined ? hint : `${hint}: ${first.percent}`}
             className={cn(
               "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-s3-fill px-2.5 text-text-muted hover:bg-sidebar-hover hover:text-text",
               open && "bg-sidebar-hover text-text",
               FOCUS,
             )}
           >
-            <span>Used</span>
+            {first === undefined ? <span>Usage</span> : null}
             {first === undefined ? (
               <span data-testid="usage-five-hour-text" className="inline-flex">
                 <span data-testid="status-usage-percent" className={cn(COUNT, "text-text")}>
@@ -337,16 +338,18 @@ function UsageChip({ items, accounts, updatedAt, now }: {
             {items.map((item, i) => (
               <span
                 key={item.accountId}
-                // The selected Claude account's 5-hour share (it leads when there is one).
-                data-testid={i === 0 && item.kind === "claude" ? "usage-five-hour-text" : undefined}
                 className={cn("inline-flex items-center gap-1.5", i > 0 && "ml-1")}
               >
                 <span data-testid="status-usage-logo" data-kind={item.kind} className="inline-flex">
                   <AgentLogoMark agent={item.kind} size="sm" />
                 </span>
-                <span data-testid={i === 0 ? "status-usage-percent" : `status-usage-percent-${item.kind}`} className={cn(COUNT, "text-text")}>
-                  {item.percent}
+                {/* The selected Claude account's 5-hour share (it leads when there is one). */}
+                <span data-testid={i === 0 && item.kind === "claude" ? "usage-five-hour-text" : undefined} className="inline-flex">
+                  <span data-testid={i === 0 ? "status-usage-percent" : `status-usage-percent-${item.kind}`} className={cn(COUNT, "text-text")}>
+                    {item.percent}
+                  </span>
                 </span>
+                {item.percent === NO_READING ? null : <span>left</span>}
               </span>
             ))}
             <Icon name="chevronUp" size="sm" className="opacity-60" />
@@ -459,7 +462,7 @@ export function StatusBar() {
     <footer
       data-testid="status-bar"
       aria-label="Status"
-      className="mr-2 mb-0.5 ml-(--rail-width) flex h-(--status-bar-height) shrink-0 items-center gap-1 px-0.5 font-status text-ui-sm text-text-muted"
+      className="mx-2 mb-0.5 flex h-(--status-bar-height) shrink-0 items-center gap-1 px-0.5 font-status text-ui-sm text-text-muted"
     >
       <UsageChip items={usage.items} accounts={usage.accounts} updatedAt={usage.updatedAt} now={usage.now} />
       {warnings === 0 ? null : (

@@ -2,7 +2,7 @@ import { parseOrgLogoDataUrl } from "@aftermath/contracts";
 import { useCallback, useSyncExternalStore } from "react";
 
 /*
- * Workspaces: Personal and organizations (Goal 5). The rail's workspace
+ * Workspaces: Personal and organizations (Goal 5). The sidebar header's workspace
  * tile shows the current workspace and its menu switches between them.
  *
  * - Personal is always there, listed after the organizations. A local board (every project added
@@ -10,9 +10,9 @@ import { useCallback, useSyncExternalStore } from "react";
  * - An organization (Acme) holds the boards shared into it. Creating one ("Create an
  *   organization") and moving a board in ("Share board") are their own cards of the goal; they call
  *   `addOrganization` and `moveBoardToWorkspace` here.
- * - The rail and the sidebar panel show the current workspace's boards only.
+ * - The sidebar panel shows the current workspace's boards only.
  *
- * Kept on this Mac (localStorage) like the rail's other picks; chats, worktrees, accounts and keys
+ * Kept on this Mac (localStorage) like the sidebar's other picks; chats, worktrees, accounts and keys
  * never move with a workspace.
  */
 
@@ -90,13 +90,13 @@ export const boardCounts = (state: WorkspaceState, projectIds: readonly string[]
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /**
- * The menu's second line for a workspace (design copy): "Only you · local boards" for Personal,
- * "5 members · 2 shared boards" for an organization.
+ * The menu's second line for a workspace (design copy): "Only you · 2 projects" for Personal,
+ * "5 members · 2 projects" for an organization.
  */
 export const workspaceDetail = (workspace: Workspace, boards: number): string => {
-  if (!workspace.organization) return "Only you · local boards";
-  const shared = boards === 0 ? "no shared boards" : plural(boards, "shared board", "shared boards");
-  return `${plural(Math.max(1, workspace.members ?? 1), "member", "members")} · ${shared}`;
+  const projects = boards === 0 ? "no projects" : plural(boards, "project", "projects");
+  if (!workspace.organization) return `Only you · ${projects}`;
+  return `${plural(Math.max(1, workspace.members ?? 1), "member", "members")} · ${projects}`;
 };
 
 /**

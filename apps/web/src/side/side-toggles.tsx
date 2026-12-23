@@ -10,6 +10,7 @@ import { toggleLeft, toggleRight, useSideLayout } from "./side-layout-store";
 import { tabTitle } from "./side-kinds";
 import { clearRevealHint, useRevealHint, useRevealHintElsewhere } from "./side-reveal";
 import { Icon } from "@/components/ui/icon";
+import { NeedsYouBell } from "@/shell/needs-you-bell";
 import { useIsHostOwner } from "@/remote/remote-config";
 
 /*
@@ -52,7 +53,7 @@ export function SideToggles() {
     <>
       <div
         data-testid="toggle-sidebar-slot"
-        className={`no-drag absolute ${Z_SIDE_TOGGLE_CLASS} flex size-7 items-center`}
+        className={`no-drag absolute ${Z_SIDE_TOGGLE_CLASS} flex h-7 items-center gap-1`}
         style={{ top: TOGGLE_TOP, left: TOGGLE_LEFT }}
       >
         <Tooltip>
@@ -72,6 +73,8 @@ export function SideToggles() {
           </TooltipTrigger>
           <TooltipContent>{leftLabel}</TooltipContent>
         </Tooltip>
+        {/* The sidebar holds the needs-you bell: hidden, a waiting chat still shows here. */}
+        {leftOpen ? null : <NeedsYouBell place="top-bar" />}
       </div>
       <div
         className={`no-drag absolute right-3 ${Z_SIDE_TOGGLE_CLASS} flex h-7 items-center gap-1`}

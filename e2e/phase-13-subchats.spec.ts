@@ -320,10 +320,10 @@ test("subchat-row-under-parent", async () => {
   await expect(countOf(e, chat.id)).toHaveText("1");
   await expect(rowOf(e, chat.id)).toHaveAttribute("aria-expanded", "true");
   await expect(child).toBeVisible();
-  // UI v2 audit follow-up (Sidebar.dc.html): a child row is 30 px tall with 8 px corners.
-  expect(await child.evaluate((el) => [Math.round(el.getBoundingClientRect().height), getComputedStyle(el).borderTopLeftRadius])).toEqual([30, "8px"]);
+  // UI v2 audit follow-up (Sidebar.dc.html): a child row is 32 px tall with 10 px corners, as every row.
+  expect(await child.evaluate((el) => [Math.round(el.getBoundingClientRect().height), getComputedStyle(el).borderTopLeftRadius])).toEqual([32, "10px"]);
   await screenshot(e.page, "subchat-row-under-parent", "tree");
-  evidence("subchat-row-under-parent", { childId, level: 2, status: "running", count: 1, expanded: true, height: 30 });
+  evidence("subchat-row-under-parent", { childId, level: 2, status: "running", count: 1, expanded: true, height: 32 });
 });
 
 test("subchat-row-leaves-and-returns", async () => {

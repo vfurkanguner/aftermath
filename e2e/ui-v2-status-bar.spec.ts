@@ -1,13 +1,13 @@
 // Status bar (Goal 1 item 6).
 // On the real built app with the demo workspace.
 //  - status-bar-layout: 32 px on the chrome under the rounded panel, aligned to its edges (UI v3
-//    StatusBarSlack: from the rail's right edge to 8 px from the window's, 2 px above its foot),
-//    in Inter. "Used" shows the same 5-hour share as the sidebar's 5-hour bar; refresh,
+//    StatusBarSlack: from 8 px from the window's left edge to 8 px from the window's, 2 px above its foot),
+//    in Inter. The usage chip shows the same 5-hour share as the sidebar's 5-hour bar; refresh,
 //    keep awake, shortcuts, terminals, MCP servers and machines are there with their counts; no
 //    update chip without a newer release. Each item names itself in a tooltip.
 //  - status-bar-actions: shortcuts opens the Spotlight's commands; keep awake opens Settings ›
 //    General's Power row; MCP servers opens Settings › MCP servers; machines opens Settings ›
-//    Machines; Used opens the usage popover (each account's meters), whose "Open usage" opens Usage.
+//    Machines; the usage chip opens the usage popover (each account's meters), whose "Open usage" opens Usage.
 //  - status-bar-themes: the bar in every theme, in the theme's muted text colour.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent.
@@ -63,8 +63,8 @@ test("status-bar-layout", async () => {
   expect(Math.round(box.x)).toBe(Math.round(panel.x));
   expect(Math.round(box.x + box.width)).toBe(Math.round(panel.x + panel.width));
   expect(Math.round(win.h - (box.y + box.height))).toBe(2);
-  // Under the rail, the sidebar and the content (they end where it starts).
-  for (const l of [page.getByTestId("rail"), page.getByTestId("shell-panel"), page.locator("main").first()]) {
+  // Under the sidebar and the content (they end where it starts).
+  for (const l of [page.getByTestId("shell-panel"), page.locator("main").first()]) {
     const b = (await l.boundingBox())!;
     expect(Math.round(b.y + b.height)).toBeLessThanOrEqual(Math.round(box.y));
   }
@@ -75,18 +75,20 @@ test("status-bar-layout", async () => {
     .poll(() => page.evaluate(() => [...document.fonts].some((f) => f.family.replace(/"/g, "") === "Inter" && f.style === "normal" && f.status === "loaded")))
     .toBe(true);
 
-  // "Used": always there (the only way into Usage now the sidebar has no 5-hour bar); it leads
-  // with the selected Claude account's 5-hour share, a bare percent or "—".
+  // The usage chip: always there (the only way into Usage now the sidebar has no 5-hour bar); it leads
+  // with what is left of the selected Claude account's 5-hour window, a bare percent or "—".
   const usage = bar.getByTestId("status-usage");
   await expect(usage).toBeVisible();
   await expect(page.getByTestId("sidebar").getByTestId("usage-five-hour-text")).toHaveCount(0);
   await expect(usage.getByTestId("usage-five-hour-text")).toHaveText(/^(\d+%|—)$/);
   await expect(usage.getByTestId("status-usage-percent")).toHaveText(/^(\d+%|—)$/);
-  await expect(usage).toContainText("Used");
+  // No reading yet in the demo: a bare dash, with no "left" after it.
+  if ((await usage.getByTestId("status-usage-percent").textContent()) === "—") await expect(usage).not.toContainText("left");
+  else await expect(usage).toContainText("left");
   // The demo has a Claude account only: its logo, then its share.
   await expect(usage.getByTestId("status-usage-logo")).toHaveCount(1);
   await expect(usage.getByTestId("status-usage-logo")).toHaveAttribute("data-kind", "claude");
-  await expectHint(page, "status-usage", "Claude usage this 5-hour window");
+  await expectHint(page, "status-usage", "Claude usage left in this 5-hour window");
 
   await expect(bar.getByTestId("status-refresh")).toBeVisible();
   await expect(bar.getByTestId("status-keep-awake")).toBeVisible();

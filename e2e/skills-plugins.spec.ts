@@ -110,7 +110,7 @@ test("skills-panel-list-filter-switch-new", async () => {
   await send(page, "skill-use");
   await expect(page.getByText("Reviewed with the skill.")).toBeVisible({ timeout: UI_MS });
 
-  await page.getByTestId("rail-skills").click();
+  await page.getByTestId("sidebar-skills").click();
   const panel = page.getByTestId("skills-panel");
   await expect(panel).toBeVisible({ timeout: UI_MS });
   await expect(page.locator('[data-kind="skills"]').first()).toBeVisible();
@@ -180,7 +180,7 @@ test("plugins-panel-installed-switch-discover", async () => {
   apps.push(launched);
   const { page } = launched;
 
-  await page.getByTestId("rail-plugins").click();
+  await page.getByTestId("sidebar-plugins").click();
   const panel = page.getByTestId("plugins-panel");
   await expect(panel).toBeVisible({ timeout: UI_MS });
   await expect(page.locator('[data-kind="plugins"]').first()).toBeVisible();
@@ -278,7 +278,7 @@ test("plugins-panel-icon-budget", async () => {
   apps.push(launched);
   const { page } = launched;
 
-  await page.getByTestId("rail-plugins").click();
+  await page.getByTestId("sidebar-plugins").click();
   const panel = page.getByTestId("plugins-panel");
   await expect(panel).toBeVisible({ timeout: UI_MS });
   await expect(panel.getByTestId("plugins-view-installed")).toHaveText("Installed · 2", { timeout: UI_MS });
@@ -347,7 +347,7 @@ test("plugins-panel-add-from-repo", async () => {
   apps.push(launched);
   const { page } = launched;
 
-  await page.getByTestId("rail-plugins").click();
+  await page.getByTestId("sidebar-plugins").click();
   const panel = page.getByTestId("plugins-panel");
   await expect(panel.getByTestId("plugins-view-installed")).toHaveText("Installed · 2", { timeout: UI_MS });
   await panel.getByTestId("plugins-add-repo").click();

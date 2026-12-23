@@ -170,7 +170,7 @@ export function HomeScreen({
                   variant="ghost"
                   size="sm"
                   className="h-6 rounded-sm px-1.5 text-ui-sm font-normal text-text-muted"
-                  // Every chat, searchable: the chat search (Spotlight) the rail opens too.
+                  // Every chat, searchable: the chat search (Spotlight) the sidebar opens too.
                   onClick={() => openSpotlight()}
                 >
                   {SEE_ALL}

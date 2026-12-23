@@ -11,7 +11,7 @@ import { openFromTerminal } from "./helpers/spotlight";
  * UI 1 (owner request 2026-12-08): Scheduled tasks and From terminal are one entry each in the
  * sidebar's global section, right under Usage, instead of a row under every project. Each opens a
  * dock panel that groups by project inside. On the real built app (scripted agent), two projects.
- *  - ui1-scheduled-global-entry: From terminal sits in the panel, Scheduled in the rail, and no project
+ *  - ui1-scheduled-global-entry: From terminal opens from Home and ⌘K, Automations is a sidebar row, and no project
  *    group holds them any more; New task asks for the project; the panel shows one collapsible
  *    section per project holding only its tasks; the sidebar counts the tasks with a next run (not
  *    a by-hand task), and the count follows the enable switch.
@@ -97,12 +97,11 @@ test("ui1-scheduled-global-entry", async () => {
   const t = "ui1-scheduled-global-entry";
   const { page, a, b } = await setup();
 
-  // Scheduled is one row in the sidebar (UI v3, moved from the rail); Usage is the status bar's
-  // Used chip, not in the sidebar (UI v3: no 5-hour bar in its footer); nothing per project. From terminal has no entry in the rail or the
-  // panel (owner 2026-12-15): the Home row and ⌘K open it.
+  // Automations (the scheduled tasks) is one row in the sidebar; Usage is the status bar's
+  // usage chip, not in the sidebar (UI v3: no 5-hour bar in its footer); nothing per project. From terminal has no entry in the
+  // sidebar (owner 2026-12-15): the Home row and ⌘K open it.
   const sidebar = page.getByTestId("sidebar");
   await expect(sidebar.getByTestId("open-scheduled")).toHaveCount(1);
-  await expect(page.getByTestId("rail").getByTestId("open-from-terminal")).toHaveCount(0);
   await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(0);
   await expect(page.getByTestId("sidebar").getByTestId("usage-five-hour-text")).toHaveCount(0);
   await expect(page.getByTestId("status-bar").getByTestId("status-usage")).toBeVisible();
@@ -190,8 +189,8 @@ test("ui1-from-terminal-grouped", async () => {
   await expect(preview).toHaveCount(0);
   await expect(panel.getByTestId("from-terminal-pick")).toBeVisible();
 
-  // The Home screen's row (HomeV2) opens it too, with no rail entry: close every tab, then its row.
-  await expect(page.getByTestId("rail").getByTestId("open-from-terminal")).toHaveCount(0);
+  // The Home screen's row (HomeV2) opens it too, with no sidebar entry: close every tab, then its row.
+  await expect(page.getByTestId("sidebar").getByTestId("open-from-terminal")).toHaveCount(0);
   const tabs = page.getByTestId("dock-tab");
   for (let i = 0; i < 10 && (await tabs.count()) > 0; i++) {
     const before = await tabs.count();

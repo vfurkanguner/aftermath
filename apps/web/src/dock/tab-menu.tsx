@@ -106,7 +106,7 @@ const tabName = (p: DockPanelParams | null): string => {
     case "usage":
       return "Usage";
     case "scheduled":
-      return "Scheduled";
+      return "Automations";
     case "from-terminal":
       return "From terminal";
     case "docs":

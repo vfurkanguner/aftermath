@@ -2,9 +2,7 @@ import type { Thread } from "@aftermath/contracts";
 import { expect, test } from "vite-plus/test";
 import {
   allProjectsText,
-  boardCountsFromThreads,
   boardCountsText,
-  boardSummaryText,
   boardMenuRows,
   splitArchivedBoards,
   chatActivity,
@@ -137,9 +135,9 @@ test("splitPinned: pinned top-level chats and their card chats go to Pinned; a c
   expect(splitPinned([plain]).pinned).toEqual([]);
 });
 
-const item = (id: string, at: number): RecentItem => ({ id, at });
+const item = (id: string, at: number, rank = 2): RecentItem => ({ id, at, rank });
 
-test("recentOrder: every chat by its newest activity, running or not", () => {
+test("recentOrder: chats of the same state by their newest activity", () => {
   const items = [item("old", 1), item("mid", 5), item("new", 9), item("newer", 12)];
   expect(recentOrder(items)).toEqual(["newer", "new", "mid", "old"]);
   expect(recentOrder([])).toEqual([]);
@@ -149,7 +147,11 @@ test("recentOrder keeps the input's order for equal times", () => {
   expect(recentOrder([item("b", 5), item("a", 5), item("c", 7)])).toEqual(["c", "b", "a"]);
 });
 
-test("Recents mixes projects newest first, a running chat in its time's place, pinned ones apart", () => {
+test("recentOrder: rank before time", () => {
+  expect(recentOrder([item("idle", 9), item("running", 5, 1), item("waiting", 1, 0), item("failed", 3, 0)])).toEqual(["failed", "waiting", "running", "idle"]);
+});
+
+test("Recents mixes projects: failed and waiting first, then running, then the rest newest first; pinned ones apart", () => {
   const t = (id: string, projectId: string, updatedAt: string, over: Partial<Thread> = {}) =>
     thread({ id, projectId, updatedAt, ...over });
   const projects = [
@@ -160,7 +162,7 @@ test("Recents mixes projects newest first, a running chat in its time's place, p
   const { pinned, recent } = splitPinned(recentChats(projects));
   expect(pinned.map((x) => x.id)).toEqual(["a-pin"]);
   expect(pinnedCount(pinned)).toBe(1);
-  expect(recentOrder(recent.map((x) => chatRecentItem(x, [])))).toEqual(["b-new", "b-run", "c-failed", "a-old"]);
+  expect(recentOrder(recent.map((x) => chatRecentItem(x, [])))).toEqual(["c-failed", "b-run", "b-new", "a-old"]);
 });
 
 test("Pinned groups its chats with their card chats, newest first, and counts top-level chats only", () => {
@@ -178,7 +180,7 @@ test("Pinned groups its chats with their card chats, newest first, and counts to
 
 test("chatRecentItem: at the newest activity of the chat and its card chats", () => {
   const root = thread({ id: "r", updatedAt: "2026-12-12T09:00:00Z", pinnedAt: "2026-12-01T00:00:00Z" });
-  expect(chatRecentItem(root, [])).toEqual({ id: "r", at: Date.parse("2026-12-12T09:00:00Z") });
+  expect(chatRecentItem(root, [])).toEqual({ id: "r", at: Date.parse("2026-12-12T09:00:00Z"), rank: 2 });
   const child = thread({ id: "c", parentThreadId: "r", updatedAt: "2026-12-12T10:00:00Z" });
   expect(chatRecentItem(root, [child]).at).toBe(Date.parse("2026-12-12T10:00:00Z"));
   const older = thread({ id: "o", parentThreadId: "r", updatedAt: "2026-12-12T08:00:00Z" });
@@ -186,7 +188,7 @@ test("chatRecentItem: at the newest activity of the chat and its card chats", ()
 });
 
 test("scheduledRecentItem places a task by its last run, else its last change", () => {
-  expect(scheduledRecentItem({ id: "t", lastRunAt: 50, updatedAt: 10 })).toEqual({ id: "scheduled:t", at: 50 });
+  expect(scheduledRecentItem({ id: "t", lastRunAt: 50, updatedAt: 10 })).toEqual({ id: "scheduled:t", at: 50, rank: 2 });
   expect(scheduledRecentItem({ id: "t", lastRunAt: null, updatedAt: 10 }).at).toBe(10);
 });
 
@@ -247,23 +249,6 @@ test("boardCountsText reads cards, in progress and need you, leaving out the zer
   expect(boardCountsText({ cards: 9, inProgress: 1, needsYou: 0 })).toBe("9 cards · 1 in progress");
   expect(boardCountsText({ cards: 1, inProgress: 0, needsYou: 1 })).toBe("1 card · 1 needs you");
   expect(boardCountsText({ cards: 0, inProgress: 0, needsYou: 0 })).toBe("No cards");
-});
-
-test("boardSummaryText: open always, running and need you only when some", () => {
-  expect(boardSummaryText({ open: 12, running: 3, needsYou: 2 })).toBe("12 open · 3 running · 2 need you");
-  expect(boardSummaryText({ open: 7, running: 1, needsYou: 0 })).toBe("7 open · 1 running");
-  expect(boardSummaryText({ open: 0, running: 0, needsYou: 0 })).toBe("0 open");
-});
-
-test("boardCountsFromThreads counts each open card once, In progress, and the chats waiting", () => {
-  const threads = [
-    thread({ id: "a", card: card("c1", "in_progress") }),
-    thread({ id: "b", card: card("c1", "in_progress"), status: "awaiting-approval" }),
-    thread({ id: "c", card: card("c2", "done") }),
-    thread({ id: "d", card: card("c3", "todo") }),
-    thread({ id: "e", status: "awaiting-approval", hidden: true }),
-  ];
-  expect(boardCountsFromThreads(threads)).toEqual({ open: 2, running: 1, needsYou: 1 });
 });
 
 test("reviewsWaiting counts the cards in Review across projects, once each", () => {

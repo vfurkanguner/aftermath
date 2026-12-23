@@ -157,7 +157,7 @@ export const extraText = (extra: ExtraUsage | null, overage: PlanWindowView | nu
     if (extra.spent !== null) return `${fmt.format(extra.spent)} spent this month, no limit set`;
     return "Extra usage on; spend not reported";
   }
-  if (overage !== null && overage.left !== null) return `${PCT_MAX - overage.left}% of the monthly extra-usage limit used`;
+  if (overage !== null && overage.left !== null) return `${overage.left}% of the monthly extra-usage limit left`;
   if (extra !== null) return `Extra usage off. ${NO_MONTHLY_CAP}`;
   return NO_MONTHLY_CAP;
 };

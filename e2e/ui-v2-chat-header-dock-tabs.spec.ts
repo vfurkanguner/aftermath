@@ -130,7 +130,7 @@ test("chat-header-dock-tabs-v2", async () => {
   await closeApp(tr, { launched: first } as P10Env);
   const seed = seedDemoWorkspace(h.dataDir, h.home);
   const { page } = await launchTracked(tr, h);
-  await expect(page.getByTestId("rail")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("sidebar")).toBeVisible({ timeout: UI_MS });
 
   // A chat waiting for approval (its tab shows the needs-you glyph), then a second one shown.
   const waiting = await createThread(page, seed.projectIds.comet!, "Header v2 waiting chat", { permissionMode: "ask" });

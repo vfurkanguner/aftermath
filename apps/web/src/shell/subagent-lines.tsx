@@ -120,7 +120,7 @@ export function SubagentLines({ thread, nested = false }: { thread: Thread; nest
     <div
       data-testid="thread-subagents"
       data-thread-id={thread.id}
-      className={cn("flex flex-col", nested ? "ml-11 w-[calc(100%-2.75rem)]" : "ml-7 w-[calc(100%-1.75rem)]")}
+      className={cn("flex flex-col", nested ? "ml-6 w-[calc(100%-1.5rem)]" : "ml-3 w-[calc(100%-0.75rem)]")}
     >
       {runs.length === 0 ? null : (
         <span id={`thread-subagents-${thread.id}-summary`} hidden>

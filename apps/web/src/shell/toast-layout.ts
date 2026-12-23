@@ -14,9 +14,10 @@
  * from the lazy toast host so the fallback host in toast-mount.tsx shares it.
  */
 const TOAST_STACK = "fixed z-50 flex flex-col items-stretch gap-2 overflow-y-auto overscroll-contain";
-// The sidebar card sits 8 px in from the window and above the status bar's row (app.tsx).
+// The sidebar card sits 8 px in from the window and above the status bar's row (app.tsx); its footer
+// (the places' row over the account row) is 100 px tall, and the stack starts just above it.
 const TOAST_IN_SIDEBAR =
-  "bottom-[calc(var(--spacing)*16+var(--status-bar-height))] left-[calc(var(--shell-card-gap)+var(--rail-width)+var(--spacing)*2)] max-h-[calc(100vh-6rem-var(--status-bar-height))] w-[calc(var(--sidebar-width)-1rem)]";
+  "bottom-[calc(var(--spacing)*26+var(--status-bar-height))] left-[calc(var(--shell-card-gap)+var(--spacing)*2)] max-h-[calc(100vh-8.5rem-var(--status-bar-height))] w-[calc(var(--sidebar-width)-1rem)]";
 const TOAST_IN_MAIN = "top-10 right-3 max-h-[calc(100vh-4rem)] w-[min(20rem,calc(100vw-1.5rem))]";
 
 /** The toast stack's place: the sidebar's column while it is open, else the main pane's top right. */

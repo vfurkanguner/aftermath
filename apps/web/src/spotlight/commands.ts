@@ -147,7 +147,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
     run: () => openUsage(),
   },
   {
-    // From terminal has no rail entry (owner 2026-12-15): ⌘K and the Home row open it.
+    // From terminal has no sidebar entry (owner 2026-12-15): ⌘K and the Home row open it.
     id: "open-from-terminal",
     icon: "fromTerminal",
     title: "From terminal",

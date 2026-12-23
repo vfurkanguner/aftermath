@@ -19,7 +19,7 @@
 // - on a Codex card, the comments' @ menu offers Claude (not the card's agent), picking it does not
 //   put `@Codex` in the text, or the server does not read `@Codex` as the card's agent;
 // - Usage › Plan left leaves Codex accounts out, or does not say limits come from Codex (and not
-//   with an API key); the status bar's Used chip leads with a Codex account's numbers (it leads
+//   with an API key); the status bar's usage chip leads with a Codex account's numbers (it leads
 //   with the selected Claude account's: the 5-hour bar left the sidebar with UI v3).
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -309,7 +309,7 @@ test("codex-account-in-settings-and-usage", async () => {
   );
   await screenshot(e.page, "codex-account-in-settings-and-usage", "usage");
 
-  // The status bar's Used chip reads the selected Claude account (no reading yet), never Codex's.
+  // The status bar's usage chip reads the selected Claude account (no reading yet), never Codex's.
   await expect(e.page.getByTestId("usage-five-hour-text")).toHaveText("—");
   await expect(e.page.getByTestId("sidebar-account-name")).not.toContainText("Codex");
   await screenshot(e.page, "codex-account-in-settings-and-usage", "sidebar-bar");

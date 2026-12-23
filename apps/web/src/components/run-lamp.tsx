@@ -66,7 +66,7 @@ export function RunLamp({
  * `done` is a muted check (a card chat whose card is Done).
  */
 const RUN_ICON: Readonly<Record<LitState | "done", { readonly name: IconName; readonly tone: string; readonly weight: IconTone }>> = {
-  running: { name: "running", tone: "text-status-running", weight: "regular" },
+  running: { name: "running", tone: "text-text", weight: "regular" },
   "needs-you": { name: "warning", tone: "text-status-waiting", weight: "fill" },
   failed: { name: "failed", tone: "text-status-danger", weight: "fill" },
   queued: { name: "queue", tone: "text-text-muted", weight: "regular" },
@@ -115,7 +115,7 @@ export function RunIcon({
 
 /**
  * UI v2's status glyphs (`.st` in the design): one 12 px monochrome set where the
- * shape carries the meaning. Running is a ring spinner in the signal colour (it turns only when
+ * shape carries the meaning. Running is a neutral 2×2 dot grid (it moves only when
  * motion is allowed); needs-you a filled dot inside a faint ring, failed a ringed cross, both in
  * the text colour; idle a small hollow ring, muted (a terminal whose shell exited); scheduled a
  * clock face, muted (a run that waits for its time).
@@ -123,7 +123,7 @@ export function RunIcon({
 export type StatusGlyphState = "running" | "needs-you" | "failed" | "idle" | "scheduled";
 
 const GLYPH_TONE: Readonly<Record<StatusGlyphState, string>> = {
-  running: "text-status-running",
+  running: "text-text",
   "needs-you": "text-text",
   failed: "text-text",
   idle: "text-text-muted",

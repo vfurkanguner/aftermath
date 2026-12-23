@@ -40,7 +40,7 @@ export const STEP_COPY = {
   workspace: {
     label: "Workspace",
     title: "How will you use Aftermath?",
-    description: "With your team in an organization, or on your own. You can belong to several and switch from the rail.",
+    description: "With your team in an organization, or on your own. You can belong to several and switch from the sidebar.",
     lead: false,
   },
   agents: { label: "Agents", title: "Your agents", description: "Each agent signs in with its own account", lead: true },

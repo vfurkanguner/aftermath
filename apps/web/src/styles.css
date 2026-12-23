@@ -60,8 +60,6 @@
   --sidebar-width: 260px;
   /* The sidebar's Board card (and its Boards menu): the panel less its 12 px sides. */
   --board-card-width: calc(var(--sidebar-width) - 1rem);
-  /* The rail on the window's chrome, left of the panel (UI v3 RailSlack): 72 px, its 56 px column centred. */
-  --rail-width: 72px;
   /* The height of the dock's tab strip and of the side panel's header (one value, two surfaces). */
   --tabs-strip-height: 44px;
   --side-overlay-shadow: -8px 0 24px -8px rgb(0 0 0 / 0.5);
@@ -140,8 +138,7 @@
     color-mix(in srgb, var(--text) 5%, transparent) 70%
   );
   --selected-row-edge: inset 0 0 0 1px color-mix(in srgb, var(--text) 6%, transparent);
-  /* The signal's light chip: the rail's update tile (design Sidebar.dc.html) and the
-     status bar's update chip (`bg-signal-soft`). */
+  /* The signal's light chip: the status bar's update chip (`bg-signal-soft`). */
   --signal-soft: color-mix(in srgb, var(--signal) 16%, transparent);
   /*
    * The canvas's `--sb-line`, `--sb-hover` and `--shell-chrome` (ui.css): the hairline that
@@ -150,6 +147,8 @@
    */
   --sidebar-line: color-mix(in srgb, var(--text) 9%, transparent);
   --sidebar-hover: color-mix(in srgb, var(--text) 5%, transparent);
+  /* A sidebar row at rest (SidebarSlack.dc.html): soft; full text on hover and for the open one. */
+  --sidebar-row: color-mix(in srgb, var(--text) 74%, var(--sidebar));
   /* The canvas's `--sb-current`: the picked row's wash in a sidebar menu (the Boards menu's tick row). */
   --sidebar-current: color-mix(in srgb, var(--text) 9%, transparent);
   /*
@@ -184,9 +183,9 @@
   --shell-chrome: color-mix(in srgb, var(--bg) 30%, #000);
   /*
    * The window frame (UI v3, ChatSlack/HomeSlack.dc.html): on the chrome, a 32 px top bar (the
-   * traffic lights, the sidebar toggle, the side-panel toggle and help), then the rail on the
-   * chrome and ONE rounded panel (the sidebar and the content, a hairline between) 8 px from the
-   * window's right edge and from the status bar's row. The status bar sits on the chrome under the
+   * traffic lights, the sidebar toggle, the side-panel toggle and help), then ONE rounded panel
+   * (the sidebar and the content, a hairline between) 8 px from the window's sides and 4 px from
+   * the status bar's row. The status bar sits on the chrome under the
    * panel, aligned to its edges.
    */
   --shell-card-radius: 22px;
@@ -251,6 +250,9 @@
   --line-height-ui-sm: 16px;
   --font-size-ui-base: 13px;
   --line-height-ui-base: 18px;
+  /* The sidebar's rows (SidebarSlack.dc.html). */
+  --font-size-ui-row: 13.5px;
+  --line-height-ui-row: 20px;
   --font-size-ui-md: 14px;
   --line-height-ui-md: 20px;
   --font-size-ui-lg: 15px;
@@ -374,8 +376,7 @@
   --brand-google-green: #34a853;
   --brand-google-yellow: #fbbc05;
   --brand-google-red: #ea4335;
-  /* The rail's workspace tile (Sidebar rail v2): the app icon's black-grey, in every theme. */
-  --workspace-tile-from: #3b3e45;
+  /* The sidebar's workspace tile: the app icon's black-grey, in every theme. */
   --workspace-tile-to: #141518;
   --workspace-tile-fg: #ffffff;
   /* Its faint inner hairline (Sidebar.dc.html: inset 1px white at 12%), on either fill. */
@@ -691,6 +692,7 @@
   --color-switch-off: var(--switch-off);
   --color-selection: var(--selection);
   --color-sidebar-line: var(--sidebar-line);
+  --color-sidebar-row: var(--sidebar-row);
   --color-sidebar-hover: var(--sidebar-hover);
   --color-sidebar-current: var(--sidebar-current);
   --shadow-board-menu: var(--board-menu-shadow);
@@ -703,6 +705,8 @@
   --shadow-control: var(--control-shadow);
   /* A quiet control's outline: the 1 px sidebar-line hairline, inset (UI v2 `.btn-line`). */
   --shadow-hairline: inset 0 0 0 1px var(--sidebar-line);
+  /* The open sidebar row's edge: inset, so a scrolling list never clips it. Not `--shell-card-ring`: the panel clears it. */
+  --shadow-sidebar-row: inset 0 0 0 1px var(--sidebar-line);
   /* UI v3's outline button (`.s3-btn`): a firmer inset ring, the text at 16 %. */
   --shadow-outline: inset 0 0 0 1px var(--control-ring);
   --color-control-ring: var(--control-ring);
@@ -715,7 +719,7 @@
   --color-menu-bg: var(--menu-bg);
   --color-menu-border: var(--menu-border);
   --shadow-primary-lit: var(--primary-lit-shadow);
-  /* The rail's workspace picker tile (UI v3 RailSlack): a faint inner hairline; the current one has the bar. */
+  /* The workspace tile (sidebar header, workspace menu): a faint inner hairline. */
   --shadow-workspace-tile: inset 0 0 0 1px var(--workspace-tile-inner);
   --font-mono: var(--font-code, "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace);
   --font-status: var(--status-font);
@@ -750,6 +754,8 @@
   --text-ui-sm--line-height: var(--line-height-ui-sm);
   --text-ui-base: var(--font-size-ui-base);
   --text-ui-base--line-height: var(--line-height-ui-base);
+  --text-ui-row: var(--font-size-ui-row);
+  --text-ui-row--line-height: var(--line-height-ui-row);
   --text-ui-md: var(--font-size-ui-md);
   --text-ui-md--line-height: var(--line-height-ui-md);
   --text-ui-lg: var(--font-size-ui-lg);
@@ -815,7 +821,6 @@
   --color-brand-google-green: var(--brand-google-green);
   --color-brand-google-yellow: var(--brand-google-yellow);
   --color-brand-google-red: var(--brand-google-red);
-  --color-workspace-tile-from: var(--workspace-tile-from);
   --color-workspace-tile-to: var(--workspace-tile-to);
   --color-workspace-tile-fg: var(--workspace-tile-fg);
   --color-brand-jira: var(--brand-jira);

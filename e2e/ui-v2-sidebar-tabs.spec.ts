@@ -1,15 +1,15 @@
 // Sidebar tabs (owner request 2026-12-15, "Sidebar'i böyle tabli yapıya çevir", with a screenshot):
 // the panel's session list is two tabs, Recents and Projects. On the real built app with the demo
 // workspace (scripted agent).
-//  - sidebar-tabs-recents-and-projects: UI v3 (SidebarSlack.dc.html): underlined tabs, Chats and
-//    Projects, show Chats first; Pinned (a folding heading) sits above the tabs under both, every
-//    row one line with the pin and the relative time on the right (its project on the hover line),
-//    every project's chats mixed and newest activity first; a
+//  - sidebar-tabs-recents-and-projects: UI v3 (SidebarSlack.dc.html): a segmented switch, Chats and
+//    Projects with their icons, shows Chats first; Pinned (a folding heading) sits above the tabs under both, every
+//    row one line with the relative time on the right (its project on the hover line),
+//    every project's chats mixed and failed first, then newest activity first; a
 //    chat whose last turn failed shows the ⊗ glyph. Projects holds the project accordions. The tab
 //    chosen survives a relaunch. Screenshots of both tabs in the dark theme (Graphite, the one the
 //    owner's reference `owner-refs/2026-12-15-sidebar-recents-projects-tabs.png` shows), and of
 //    Projects after the relaunch.
-//    AFT-577 (UI audit): exactly one landmark named "Projects" (the rail's), and a Tab into the tab
+//    AFT-577 (UI audit): exactly one landmark named "Projects" (the tab's section), and a Tab into the tab
 //    list after a stray mouse-down in it lands on the chosen tab, never on the bare list (no ring).
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent.
@@ -84,29 +84,28 @@ test("sidebar-tabs-recents-and-projects", async () => {
   const recentsTab = page.getByTestId("sidebar-tab-recents");
   const projectsTab = page.getByTestId("sidebar-tab-projects");
 
-  // Chats first (UI v3, SidebarSlack.dc.html): underlined tabs, words only.
+  // Chats first (UI v3, SidebarSlack.dc.html): a segmented switch, an icon before each word.
   await expect(tabs).toHaveAttribute("data-tab", "recents", { timeout: UI_MS });
   await expect(recentsTab).toHaveAttribute("aria-selected", "true");
   await expect(projectsTab).toHaveAttribute("aria-selected", "false");
   await expect(recentsTab).toHaveText("Chats");
   await expect(projectsTab).toHaveText("Projects");
-  await expect(recentsTab.locator("svg")).toHaveCount(0);
+  await expect(recentsTab.locator("svg")).toHaveCount(1);
+  await expect(projectsTab.locator("svg")).toHaveCount(1);
   await expect(page.getByTestId("sidebar-projects")).toBeHidden();
-  // The chosen tab in the text colour with a 2 px underline; the other muted, with none.
-  const underline = (tab: typeof recentsTab) => tab.evaluate((el) => [getComputedStyle(el).borderBottomWidth, getComputedStyle(el).borderBottomColor]);
+  // The chosen tab in the text colour on a fill of its own; the other muted, with none.
+  const fill = (tab: typeof recentsTab) => tab.evaluate((el) => getComputedStyle(el).backgroundColor);
   const color = (tab: typeof recentsTab) => tab.evaluate((el) => getComputedStyle(el).color);
   expect(await color(recentsTab)).not.toBe(await color(projectsTab));
-  const [chosenWidth, chosenColor] = await underline(recentsTab);
-  expect(chosenWidth).toBe("2px");
-  expect(chosenColor).toBe(await color(recentsTab));
-  expect((await underline(projectsTab))[1]).toBe("rgba(0, 0, 0, 0)");
+  expect(await fill(recentsTab)).not.toBe("rgba(0, 0, 0, 0)");
+  expect(await fill(projectsTab)).toBe("rgba(0, 0, 0, 0)");
 
-  // Pinned (a folding heading), then the tabs; the pinned row: one line, the pin and the time, its
+  // Pinned (a folding heading), then the tabs; the pinned row: one line and the time, its
   // project on the hover line.
   await expect(page.getByTestId("sidebar-pinned-header")).toHaveText(/^Pinned$/, { timeout: UI_MS });
   const pinnedRow = page.getByTestId("sidebar-pinned").locator(`[data-testid="thread-row"][data-thread-id="${pinned}"]`);
   await expect(pinnedRow).toBeVisible();
-  await expect(pinnedRow.getByTestId("thread-pinned-icon")).toHaveCount(1);
+  await expect(page.getByTestId("sidebar-pinned-header").locator('[data-icon="pin"]')).toHaveCount(1);
   await expect(pinnedRow).toHaveAttribute("title", /\n.+$/);
   await expect(pinnedRow.getByTestId("thread-time")).toHaveAttribute("data-time", /^(now|\d+[mhdw])$/);
   // The title on one line, cut with an ellipsis.
@@ -130,7 +129,7 @@ test("sidebar-tabs-recents-and-projects", async () => {
     .locator('[data-testid="thread-tree"][aria-label="Recent"] [data-testid="thread-row"][aria-level="1"]')
     .evaluateAll((els) => els.map((el) => el.getAttribute("title")?.split("\n").at(-1) ?? ""));
   expect(new Set(projectNames).size).toBeGreaterThan(1);
-  // Newest activity first across the projects (checked against the stored times).
+  // The failed chat first, then newest activity first across the projects (checked against the stored times).
   await expectRecentsNewestFirst(page, h.dataDir, UI_MS);
   await page.mouse.move(2, 2);
   await screenshot(page, "sidebar-tabs-recents-and-projects", "recents");
@@ -157,8 +156,8 @@ test("sidebar-tabs-recents-and-projects", async () => {
   await expect(again.page.getByTestId("sidebar-tabs")).toHaveAttribute("data-tab", "recents");
   await expect(again.page.locator(`[data-testid="thread-row"][data-thread-id="${failed}"]`)).toBeVisible();
 
-  // AFT-577 (UI audit, axe landmark-unique): one landmark named "Projects", the rail; the Projects
-  // tab's section names none of its own.
+  // AFT-577 (UI audit, axe landmark-unique): one landmark named "Projects", the
+  // Projects tab's section.
   await showSidebarTab(again.page, "projects");
   const projectsLandmarks = await again.page.evaluate(() =>
     Array.from(document.querySelectorAll<HTMLElement>('nav, aside, section, [role="region"], [role="navigation"], [role="complementary"]')).filter(
@@ -170,7 +169,7 @@ test("sidebar-tabs-recents-and-projects", async () => {
   // AFT-577 (UI audit, focus-invisible): a mouse-down in the tab list whose focus never reached a tab
   // left Radix thinking the next focus was a click, and Tab then stopped on the bare list (no ring).
   // Tabbing in now lands on the chosen tab. A stop placed just before the list (the walk from the
-  // top of the window passes the rail's every tile first) is where the Tab starts.
+  // top of the window passes the header's and the top rows' every stop first) is where the Tab starts.
   const list = again.page.locator('[data-testid="sidebar-tabs"] [role="tablist"]');
   await list.dispatchEvent("mousedown", { button: 0 });
   await list.evaluate((el) => {

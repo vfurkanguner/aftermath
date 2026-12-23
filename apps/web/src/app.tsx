@@ -8,7 +8,6 @@ import { ConnectionBanner } from "@/shell/connection-banner";
 import { DockArea } from "@/dock/dock-area";
 import { startShellEvents } from "@/shell/shell-events";
 import { ToastMount } from "@/shell/toast-mount";
-import { Rail } from "@/shell/rail";
 import { Sidebar } from "@/shell/sidebar";
 import { StatusBar } from "@/shell/status-bar";
 import { MotionRoot } from "@/motion/motion-root";
@@ -95,7 +94,7 @@ export function App() {
       <TooltipProvider delayDuration={150}>
         {/*
           The window frame (UI v3, ChatSlack.dc.html): on the chrome, the 32 px top bar (the traffic
-          lights, the toggles and help: SideToggles), then the rail and ONE rounded panel (the
+          lights, the toggles and help: SideToggles), then ONE rounded panel (the
           sidebar and the content, a hairline between), then the status bar under the panel.
         */}
         <div data-testid="window-frame" className="relative flex h-full w-full flex-col bg-shell-chrome text-text">
@@ -104,11 +103,10 @@ export function App() {
             <RemoteChip />
           </div>
           <div className="flex min-h-0 flex-1">
-          <Rail />
           <div
             data-testid="shell-panel"
             style={PANEL_STYLE}
-            className="mr-2 mb-1 flex min-w-0 flex-1 overflow-hidden rounded-panel bg-bg ring-1 ring-sidebar-line"
+            className="mx-2 mb-1 flex min-w-0 flex-1 overflow-hidden rounded-panel bg-bg ring-1 ring-sidebar-line"
           >
           <div
             data-testid="sidebar-card"

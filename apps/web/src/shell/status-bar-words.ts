@@ -9,8 +9,8 @@ import { chipAccounts, selectedAccountOf } from "@/usage/selected-account";
 
 const KIND_NAME: Readonly<Record<AccountKind, string>> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity", muse: "Muse" };
 
-/** The "Used" chip's tooltip: the chip reads the first agent's 5-hour window. */
-export const usageHint = (kind: AccountKind): string => `${KIND_NAME[kind]} usage this 5-hour window`;
+/** The usage chip's tooltip: the chip reads the first agent's 5-hour window. */
+export const usageHint = (kind: AccountKind): string => `${KIND_NAME[kind]} usage left in this 5-hour window`;
 export const USAGE_HINT = usageHint("claude");
 /** The chip's tooltip with no account yet: it still opens the popover and Usage. */
 export const USAGE_EMPTY_HINT = "Usage";
@@ -18,8 +18,13 @@ export const REFRESH_HINT = "Refresh";
 export const KEEP_AWAKE_HINT = "Keep this Mac awake while agents run";
 export const SHORTCUTS_HINT = "Keyboard shortcuts";
 
-/** The 5-hour window's used share, `87%`; `—` before any reading (or once its reset has passed). */
-export const usedPercent = (left: number | null | undefined): string => (left === null || left === undefined ? "—" : `${100 - left}%`);
+/** Stands for a share with no reading. */
+export const NO_READING = "—";
+
+/** A window's share left, `13%`; `—` before any reading (or once its reset has passed). */
+export const leftPercent = (left: number | null | undefined): string => (left === null || left === undefined ? NO_READING : `${left}%`);
+/** The same with its word, `13% left`; still `—` when not known. */
+export const leftText = (left: number | null | undefined): string => (left === null || left === undefined ? NO_READING : `${left}% left`);
 
 /** Settings › Sandbox's path warnings (`sandboxPathIssues`): the entries that carry an issue. */
 export const sandboxWarnings = (issues: ReadonlyArray<string | null> | undefined): number =>
@@ -57,7 +62,7 @@ const USAGE_KINDS: ReadonlyArray<AccountKind> = ["claude", "codex", "antigravity
 const windowOf = (limits: ReadonlyArray<RateLimitStatus>, accountId: string, window: string): RateLimitStatus | undefined =>
   limits.find((l) => l.accountId === accountId && l.window === window);
 
-/** One agent in the "Used" chip: its logo and its selected account's 5-hour share used (`87%`, `—`). */
+/** One agent in the usage chip: its logo and its selected account's 5-hour share left (`13%`, `—`). */
 export interface UsageChipItem {
   readonly kind: AccountKind;
   readonly accountId: string;
@@ -65,7 +70,7 @@ export interface UsageChipItem {
 }
 
 /**
- * The "Used" chip (StatusBarSlack): the selected Claude account's 5-hour share (else the first
+ * The usage chip (StatusBarSlack): the selected Claude account's 5-hour share (else the first
  * agent's that has an account), then each other agent's selected account that has a 5-hour
  * reading. Empty without any account.
  */
@@ -79,7 +84,7 @@ export const usageChipItems = (
   const item = (a: Account): { item: UsageChipItem; known: boolean } => {
     const five = windowOf(limits, a.id, "five_hour");
     const left = five === undefined ? null : windowView(five, now).left;
-    return { item: { kind: a.kind, accountId: a.id, percent: usedPercent(left) }, known: left !== null };
+    return { item: { kind: a.kind, accountId: a.id, percent: leftPercent(left) }, known: left !== null };
   };
   return [item(primary).item, ...others.map(item).filter((o) => o.known).map((o) => o.item)];
 };
@@ -90,8 +95,8 @@ export interface UsageMeter {
   readonly label: string;
   /** `resets in 1 h 12 m`, `resets Mon 09:00`; null without a reset time. */
   readonly reset: string | null;
-  /** The share used, 0 to 100; null when not known (or its reset has passed). */
-  readonly used: number | null;
+  /** The share left, 0 to 100; null when not known (or its reset has passed). */
+  readonly left: number | null;
   /** Nearly gone: under `LEFT_LOW_BELOW` left, drawn in the warning colour. */
   readonly low: boolean;
 }
@@ -134,7 +139,7 @@ export const usageAccounts = (
         const limit = windowOf(limits, a.id, window);
         if (limit === undefined) return [];
         const view = windowView(limit, now);
-        return [{ window, label, reset: view.reset, used: view.left === null ? null : 100 - view.left, low: view.left !== null && view.left < LEFT_LOW_BELOW }];
+        return [{ window, label, reset: view.reset, left: view.left, low: view.left !== null && view.left < LEFT_LOW_BELOW }];
       });
       const plan = a.identity?.plan ?? null;
       const detail = [KIND_NAME[kind], plan === null ? null : capitalised(plan), a.id === selected?.id ? "in use" : null]

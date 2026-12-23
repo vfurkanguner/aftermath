@@ -12,6 +12,7 @@
 // Safety: scratch homes only, hidden windows, no agent turn. One app per worker
 // (helpers/shared-app.ts): the tests open Usage, Settings and Create org (closed at its first step), put themes on the root without
 // storing them and write nothing; the shared fixture's reset closes them and puts the theme back.
+import { openCreateOrganization } from "./helpers/workspace-menu";
 import { type Page } from "@playwright/test";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { p10 } from "./helpers/phase10";
@@ -148,13 +149,12 @@ test("ui-v2-spacing-settings-every-theme", async ({ shared }) => {
 });
 
 // UI v2 audit follow-up "dialog radius token, Share and Create org dialogs": the Create org dialog,
-// opened from the rail and closed at its first step (nothing is created or stored), is an 18 px
+// opened from the workspace menu and closed at its first step (nothing is created or stored), is an 18 px
 // sheet 560 px wide, with a 16 px title, 12 px field labels, 34 px inputs, a 22 px logo letter
 // and 8 px footer buttons, in each theme; its title reads at 4.5:1 on the sheet.
 test("ui-v2-dialogs-create-org-every-theme", async ({ shared }) => {
   const { page } = shared;
-  await page.getByTestId("rail").getByTestId("rail-create-organization").click();
-  const dialog = page.getByTestId("create-org-dialog");
+  const dialog = await openCreateOrganization(page);
   await expect(dialog).toBeVisible({ timeout: 10_000 });
   await expect(dialog.getByRole("heading", { name: "Create an organization" })).toBeVisible();
   await expect(dialog.getByTestId("create-org-step")).toHaveAttribute("data-step", "1");

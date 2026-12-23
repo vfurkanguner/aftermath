@@ -258,7 +258,7 @@ function TeamView({
   const pending = team.invites.filter((i) => i.status === "pending");
   const [logoBusy, setLogoBusy] = useState(false);
   const [logoError, setLogoError] = useState<string | null>(null);
-  // The cloud organization's logo is the workspace tile's too (rail, workspace menu).
+  // The cloud organization's logo is the workspace tile's too (sidebar header, workspace menu).
   const localId = local?.id;
   useEffect(() => {
     // A logo removed in the cloud (by any manager) leaves the tile too.

@@ -45,7 +45,7 @@ import { SCHEDULED_KIND_ICON, scheduledTaskKind } from "./scheduled-task-kind";
 
 /*
  * Scheduled tasks (spec 2026-12-06-scheduled-tasks-design.md §1): a project's saved prompts run
- * on a schedule, once, or by hand. One Scheduled entry (the rail) opens this dock panel, every
+ * on a schedule, once, or by hand. One Automations entry (the sidebar) opens this dock panel, every
  * project's tasks in a collapsible group each. UI v3 (design `ScheduledSlack`): the 56 px page head
  * (Scheduled, Nightly e2e and New task), a project's rows on one grouped surface, and the neutral
  * empty drawing. The sheet (`ScheduledTaskSheetSlack`) asks for the project ("In"), reads plain words
@@ -314,7 +314,7 @@ export function ScheduledPanel() {
 
   return (
     <div data-testid="scheduled-panel" className="flex h-full min-h-0 flex-col bg-bg">
-      <PageHeader icon="scheduled" title="Scheduled">
+      <PageHeader icon="scheduled" title="Automations">
         <Button
           data-testid="scheduled-new-nightly"
           variant="quiet"

@@ -9,7 +9,7 @@ import {
   resumable,
   toBadge,
 } from "@/board/badge-view";
-import type { RunLampState } from "@/components/run-lamp";
+import type { RunLampState, StatusGlyphState } from "@/components/run-lamp";
 
 /*
  * The sidebar's tree: a chat with the card sub-chats nested under it, the status of each child,
@@ -84,6 +84,23 @@ export const childState = (thread: Thread): ChildState => {
     tooltip: withAction(column === "" ? text : `${label} · ${text}`),
   };
 };
+
+/**
+ * A chat row's state, shown at its right end: running, needs-you while it waits for the owner,
+ * failed when its card's run failed or its last turn ended on an error without a reply
+ * (`lastTurnErrored`); `idle` shows the time instead.
+ */
+export const rowGlyph = (thread: Thread): StatusGlyphState =>
+  thread.status === "running"
+    ? "running"
+    : thread.status === "awaiting-approval"
+      ? "needs-you"
+      : thread.lastTurnErrored === true || (thread.card !== undefined && childState(thread).failed)
+        ? "failed"
+        : "idle";
+
+/** Where a row's state puts it in a list: failed and waiting first, then running, then the rest. */
+export const rowRank = (state: StatusGlyphState): number => (state === "failed" || state === "needs-you" ? 0 : state === "running" ? 1 : 2);
 
 const ACTIVE_COLUMNS: ReadonlyArray<string> = ["in_progress", "review", "test"];
 

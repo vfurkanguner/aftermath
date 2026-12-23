@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test, vi } from "vite-plus/test";
 
 /*
- * From terminal has no rail entry (owner 2026-12-15): ⌘K's "From terminal" command opens it, and
+ * From terminal has no sidebar entry (owner 2026-12-15): ⌘K's "From terminal" command opens it, and
  * only in the host owner's window (agent import's RPCs are owner-only; a paired non-owner never
  * sees it).
  */

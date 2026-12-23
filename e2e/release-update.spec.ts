@@ -4,7 +4,7 @@
 // these tests launch) checks no release, so here it is always "no update": no pill, and the
 // install RPC a no-op. The active path (a newer release, verify, swap, relaunch) is covered by the
 // server's unit tests (packages/server/src/release-update) and the states by
-// apps/web/src/shell/rail-bottom.test.tsx (`updateTile`).
+// apps/web/src/shell/rail-update.test.ts (`updateTile`).
 //  - release-update-tile-inactive: no update pill in the status bar, and no update tile in the
 //    rail.
 //  - release-update-install-noop: the owner's InstallReleaseUpdate without an update answers and
@@ -39,16 +39,15 @@ async function setup(): Promise<Page> {
   await closeApp(tr, { launched: first } as P10Env);
   seedDemoWorkspace(h.dataDir, h.home);
   const { page } = await launchTracked(tr, h);
-  await expect(page.getByTestId("rail")).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByTestId("sidebar")).toBeVisible({ timeout: UI_MS });
   return page;
 }
 
-/** No update: the status bar shows no update pill, and the rail has no update tile. */
+/** No update: the status bar shows no update pill. */
 async function expectInactive(page: Page): Promise<void> {
   await expect(page.getByTestId("status-bar")).toBeVisible({ timeout: UI_MS });
   await expect(page.getByTestId("status-bar").getByTestId("status-refresh")).toBeVisible({ timeout: UI_MS });
   await expect(page.getByTestId("status-bar").getByTestId("status-update")).toHaveCount(0);
-  await expect(page.getByTestId("rail").getByTestId("rail-update")).toHaveCount(0);
 }
 
 test("release-update-tile-inactive", async () => {
@@ -66,8 +65,8 @@ test("release-update-install-noop", async () => {
   // The owner's "Restart to update" with no update: answered, nothing downloads or restarts.
   const exit = await rawRpc(page, "InstallReleaseUpdate", {});
   expect(exit.ok).toBe(true);
-  // Still the same running app: the rail and the status bar, as they were.
-  await expect(page.getByTestId("rail")).toBeVisible({ timeout: UI_MS });
+  // Still the same running app: the sidebar and the status bar, as they were.
+  await expect(page.getByTestId("sidebar")).toBeVisible({ timeout: UI_MS });
   await expectInactive(page);
   await screenshot(page, "release-update-install-noop", "after");
 });

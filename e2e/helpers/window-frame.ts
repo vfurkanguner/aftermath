@@ -2,15 +2,13 @@ import { expect, type ElectronApplication, type Page } from "@playwright/test";
 
 /**
  * The window frame as the browser lays it out (UI v3, ChatSlack.dc.html): on the shell chrome,
- * the 32 px top bar, then the rail (on the chrome, no fill) and ONE rounded panel holding the
- * sidebar and the content (a hairline between), then the status bar under the panel, aligned to
- * its edges. Distances are in CSS px, rounded.
+ * the 32 px top bar, then ONE rounded panel holding the sidebar and the content (a hairline
+ * between; no rail beside it), then the status bar under the panel, aligned to its edges. Distances are in CSS px, rounded.
  */
 export type WindowFrame = {
   /** The frame's fill and the chrome token, as the browser computes them. */
   frameBg: string;
   chrome: string;
-  rail: { bg: string; left: number; width: number };
   panel: {
     radius: string;
     /** A 1 px hairline ring round it. */
@@ -49,11 +47,9 @@ export const measureWindowFrame = (page: Page): Promise<WindowFrame> =>
     const frame = q('[data-testid="window-frame"]');
     const shell = q('[data-testid="shell-panel"]');
     const card = q('[data-testid="sidebar-card"]');
-    const rail = q('[data-testid="rail"]');
     const panel = q('[data-testid="sidebar-panel"]');
     const bar = q('[data-testid="status-bar"]');
     const shellBox = shell.getBoundingClientRect();
-    const railBox = rail.getBoundingClientRect();
     const barBox = bar.getBoundingClientRect();
     const cs = getComputedStyle(shell);
     const contentEl = document.querySelector<HTMLElement>(".dv-groupview > .dv-content-container");
@@ -67,7 +63,6 @@ export const measureWindowFrame = (page: Page): Promise<WindowFrame> =>
     return {
       frameBg: getComputedStyle(frame).backgroundColor,
       chrome: probe("var(--shell-chrome)"),
-      rail: { bg: getComputedStyle(rail).backgroundColor, left: Math.round(railBox.left), width: Math.round(railBox.width) },
       panel: {
         radius: cs.borderTopLeftRadius,
         ring: cs.boxShadow.includes("0px 0px 0px 1px"),
@@ -95,9 +90,9 @@ export const measureWindowFrame = (page: Page): Promise<WindowFrame> =>
 
 /** What every theme and size must measure (ChatSlack.dc.html). */
 export const TOP_BAR_HEIGHT = 32;
-export const RAIL_WIDTH = 72;
-/** The panel's corners and its inset from the window's right edge. */
+/** The panel's corners and its inset from the window's left and right edges. */
 export const PANEL_RADIUS = "14px";
+export const PANEL_LEFT = 8;
 export const PANEL_RIGHT = 8;
 /** From the panel's foot to the status bar's row. */
 export const PANEL_STATUS_GAP = 4;
@@ -108,15 +103,10 @@ export const STATUS_ROW_BOTTOM = 2;
 /** The frame every theme and size must show. */
 export const expectWindowFrame = (f: WindowFrame, at: string): void => {
   expect(f.frameBg, `${at}: the chrome`).toBe(f.chrome);
-  expect({ railBg: f.rail.bg, railLeft: f.rail.left, railWidth: f.rail.width }, `${at}: the rail on the chrome`).toEqual({
-    railBg: "rgba(0, 0, 0, 0)",
-    railLeft: 0,
-    railWidth: RAIL_WIDTH,
-  });
   expect(f.panel, `${at}: the one rounded panel`).toEqual({
     radius: PANEL_RADIUS,
     ring: true,
-    left: RAIL_WIDTH,
+    left: PANEL_LEFT,
     top: TOP_BAR_HEIGHT,
     right: PANEL_RIGHT,
     bottomGap: PANEL_STATUS_GAP,
@@ -127,7 +117,7 @@ export const expectWindowFrame = (f: WindowFrame, at: string): void => {
   ).toEqual({ bg: f.sidebar.sidebarToken, panelBg: "rgba(0, 0, 0, 0)", panelRadius: "0px", panelShadow: "none" });
   expect(f.statusRow, `${at}: the status bar's row`).toEqual({
     height: STATUS_ROW_HEIGHT,
-    left: RAIL_WIDTH,
+    left: PANEL_LEFT,
     right: PANEL_RIGHT,
     bottom: STATUS_ROW_BOTTOM,
   });

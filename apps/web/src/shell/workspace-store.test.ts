@@ -55,10 +55,10 @@ describe("workspaces", () => {
     const counts = boardCounts(withAcme, ["a", "b", "c"]);
     expect(counts.get("personal")).toBe(2);
     expect(counts.get("acme")).toBe(1);
-    expect(workspaceDetail(PERSONAL_WORKSPACE, 2)).toBe("Only you · local boards");
-    expect(workspaceDetail(acme, 0)).toBe("1 member · no shared boards");
-    expect(workspaceDetail(acme, 1)).toBe("1 member · 1 shared board");
-    expect(workspaceDetail({ ...acme, members: 5 }, 2)).toBe("5 members · 2 shared boards");
+    expect(workspaceDetail(PERSONAL_WORKSPACE, 2)).toBe("Only you · 2 projects");
+    expect(workspaceDetail(acme, 0)).toBe("1 member · no projects");
+    expect(workspaceDetail(acme, 1)).toBe("1 member · 1 project");
+    expect(workspaceDetail({ ...acme, members: 5 }, 2)).toBe("5 members · 2 projects");
   });
 
   it("letters: an organization's initial; Personal shows yours", () => {

@@ -17,6 +17,7 @@
 // - accepting gives more than reading, or more projects than chosen;
 // - on the host, the viewer sees the other project, or can send a message;
 // - a Viewer is offered member management; Withdraw runs without asking, or leaves the invite pending.
+import { openCreateOrganization, workspaceButton } from "./helpers/workspace-menu";
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -281,13 +282,13 @@ test("settings-org-logo-and-invite-link-join", async () => {
   const created = (await (await teams.api(owner.sub, "/cloud/teams", "POST", { name: "Acme" })).json()) as { team: { teamId: string } };
   const teamId = created.team.teamId;
 
-  // The owner's Mac knows the organization as a workspace too (same id), so its tile can show the logo.
+  // The owner's Mac knows the organization as a workspace too (same id), and shows it: the header's tile can show the logo.
   await o.page.evaluate((id) => {
-    window.localStorage.setItem("aftermath.workspaces", JSON.stringify({ organizations: [{ id, name: "Acme", members: 1 }], current: "personal", boards: {} }));
+    window.localStorage.setItem("aftermath.workspaces", JSON.stringify({ organizations: [{ id, name: "Acme", members: 1 }], current: id, boards: {} }));
   }, teamId);
   await o.page.reload();
-  const railTile = o.page.getByTestId("rail").locator(`[data-testid="rail-workspace"][data-workspace-id="${teamId}"]`);
-  await expect(railTile).toHaveText("A", { timeout: UI_MS });
+  await expect(workspaceButton(o.page)).toHaveAttribute("data-workspace-id", teamId, { timeout: UI_MS });
+  await expect(workspaceButton(o.page).getByTestId("workspace-logo")).toHaveCount(0);
 
   let panel = await openSettings(o.page, "org");
   const orgO = panel.getByTestId("settings-org");
@@ -305,7 +306,7 @@ test("settings-org-logo-and-invite-link-join", async () => {
   expect(stored.logo_type).toMatch(/^image\/(png|webp|jpeg)$/);
   expect(stored.n).toBeGreaterThan(0);
   expect(stored.n).toBeLessThanOrEqual(Math.ceil((64 * 1024) / 3) * 4);
-  await expect(railTile.getByTestId("rail-workspace-logo")).toBeVisible({ timeout: UI_MS });
+  await expect(workspaceButton(o.page).getByTestId("workspace-logo")).toBeVisible({ timeout: UI_MS });
 
   // The invite link: Member, 7 days.
   const linkRow = orgO.getByTestId("org-invite-link");
@@ -382,8 +383,7 @@ test("settings-org-create-in-cloud-then-deep-link-join", async () => {
   const board = ((await streamValues(o.page, "WatchWorkspace", {}, { until: (v) => v.length > 0, ms: UI_MS }))[0] as WorkspaceView).projects[0]!.project.id;
 
   // 1 · Name, with a logo: Continue makes the organization in the cloud, owned by this account.
-  await o.page.getByTestId("rail").getByTestId("rail-create-organization").click();
-  const dialog = o.page.getByTestId("create-org-dialog");
+  const dialog = await openCreateOrganization(o.page);
   await dialog.getByTestId("create-org-name").fill("Initech");
   await dialog.getByTestId("create-org-logo-file").setInputFiles({ name: "logo.png", mimeType: "image/png", buffer: LOGO_PNG });
   await expect(dialog.getByTestId("create-org-tile")).toHaveAttribute("data-logo", "true", { timeout: UI_MS });
@@ -393,7 +393,9 @@ test("settings-org-create-in-cloud-then-deep-link-join", async () => {
   expect(team.logo_type).toMatch(/^image\//);
   expect(teams.sqlite.prepare("SELECT COUNT(*) AS n FROM team_members WHERE team_id = ? AND account_id = ?").get(team.id, owner.sub)).toEqual({ n: 1 });
   // This Mac's workspace is the cloud organization's, by id.
-  await expect(o.page.getByTestId("rail").locator(`[data-testid="rail-workspace"][data-workspace-id="${team.id}"]`)).toHaveCount(1, { timeout: UI_MS });
+  await expect
+    .poll(() => o.page.evaluate(() => (JSON.parse(window.localStorage.getItem("aftermath.workspaces") ?? "{}") as { organizations?: { id: string }[] }).organizations?.map((w) => w.id) ?? []), { timeout: UI_MS })
+    .toContain(team.id);
   // Made: there is no going back to rename it.
   await expect(dialog.getByTestId("create-org-back")).toHaveCount(0);
 
@@ -425,9 +427,8 @@ test("settings-org-create-in-cloud-then-deep-link-join", async () => {
   await expect(dialog.locator(`[data-testid="create-org-board"][data-board-id="${board}"]`)).toHaveAttribute("aria-checked", "true");
   await dialog.getByTestId("create-org-open").click();
   await expect(dialog).toBeHidden({ timeout: UI_MS });
-  const tile = o.page.getByTestId("rail").locator(`[data-testid="rail-workspace"][data-workspace-id="${team.id}"]`);
-  await expect(tile).toHaveAttribute("data-current", "true", { timeout: UI_MS });
-  await expect(tile.getByTestId("rail-workspace-logo")).toBeVisible();
+  await expect(workspaceButton(o.page)).toHaveAttribute("data-workspace-id", team.id, { timeout: UI_MS });
+  await expect(workspaceButton(o.page).getByTestId("workspace-logo")).toBeVisible();
   const stored = await o.page.evaluate(() => JSON.parse(window.localStorage.getItem("aftermath.workspaces") ?? "{}") as { boards: Record<string, string> });
   expect(stored.boards[board]).toBe(team.id);
   const panel = await openSettings(o.page, "org");
@@ -474,7 +475,7 @@ test("settings-org-create-in-cloud-then-deep-link-join", async () => {
   await expect(sheet).toHaveCount(0, { timeout: UI_MS });
   expect(teams.sqlite.prepare("SELECT permissions FROM team_members WHERE team_id = ? AND account_id = ?").get(team.id, ayse.sub)).toEqual({ permissions: "project.read project.write" });
   await expect(c.page.getByTestId("board-notice").filter({ hasText: "You joined Initech." })).toBeVisible({ timeout: UI_MS });
-  await expect(c.page.getByTestId("rail").locator(`[data-testid="rail-workspace"][data-workspace-id="${team.id}"]`)).toHaveAttribute("data-current", "true", { timeout: UI_MS });
+  await expect(workspaceButton(c.page)).toHaveAttribute("data-workspace-id", team.id, { timeout: UI_MS });
 
   // The owner turns the link off: opening it again says it can't be used. The link comes while no
   // app page listens (as on a cold launch): it waits, and the page takes it when it loads.

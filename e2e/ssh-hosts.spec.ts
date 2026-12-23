@@ -216,7 +216,7 @@ test("ssh-hosts-list-failures-and-connect", async () => {
   app = await launchApp(env);
   const { page } = app;
   await expect(page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_MS });
-  await page.getByTestId("rail").getByTestId("open-machines").click();
+  await page.getByTestId("sidebar-footer").getByTestId("open-machines").click();
   const panel = page.locator('[data-testid="settings-panel"][data-state="ready"]');
   await expect(panel).toBeVisible({ timeout: UI_MS });
   const ssh = panel.getByTestId("ssh-hosts");

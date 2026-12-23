@@ -1,4 +1,5 @@
 import type { Thread } from "@aftermath/contracts";
+import { rowGlyph, rowRank } from "./sidebar-tree";
 
 /*
  * UI v2 sidebar panel, pure: what the Board card and its Boards menu count, how Recent is ordered (running chats
@@ -78,32 +79,7 @@ export const boardCountsText = (counts: { readonly cards: number; readonly inPro
     .join(" · ");
 };
 
-/**
- * The Board card's summary line (UI v3, SidebarSlack.dc.html): "12 open · 3 running · 2 need you".
- * Open is every card not in Done; running and need you show only when some do.
- */
-export const boardSummaryText = (counts: { readonly open: number; readonly running: number; readonly needsYou: number }): string =>
-  [`${counts.open} open`, counts.running > 0 ? `${counts.running} running` : "", counts.needsYou > 0 ? `${counts.needsYou} need you` : ""]
-    .filter((s) => s !== "")
-    .join(" · ");
-
-/**
- * The Board card's counts before the board's first snapshot, from the project's chats: each card
- * chat carries its card's column (a card with several chats counts once).
- */
-export const boardCountsFromThreads = (
-  threads: ReadonlyArray<Thread>,
-): { readonly open: number; readonly running: number; readonly needsYou: number } => {
-  const open = new Set<string>();
-  for (const t of threads) if (t.card !== undefined && t.card.column !== "done") open.add(t.card.id);
-  return {
-    open: open.size,
-    running: inProgressCount(threads),
-    needsYou: threads.filter((t) => !t.hidden && t.status === "awaiting-approval").length,
-  };
-};
-
-/** The cards waiting in Review across the workspace (the footer's Git dot), counted once each. */
+/** The cards waiting in Review across the workspace (the footer's GitHub dot), counted once each. */
 export const reviewsWaiting = (projects: ReadonlyArray<{ readonly threads: ReadonlyArray<Thread> }>): number => {
   const ids = new Set<string>();
   for (const { threads } of projects) for (const t of threads) if (t.card?.column === "review") ids.add(t.card.id);
@@ -170,6 +146,8 @@ export interface RecentItem {
   readonly id: string;
   /** Epoch ms of its latest activity. */
   readonly at: number;
+  /** Its place before time counts (`rowRank`): what needs the owner, then what runs, then the rest. */
+  readonly rank: number;
 }
 
 const msOf = (iso: string): number => {
@@ -184,6 +162,7 @@ const msOf = (iso: string): number => {
 export const chatRecentItem = (root: Thread, children: ReadonlyArray<Thread>): RecentItem => ({
   id: root.id,
   at: Math.max(...[root, ...children].map((t) => msOf(t.updatedAt))),
+  rank: rowRank(rowGlyph(root)),
 });
 
 /** A scheduled task's Recent id, apart from every chat's. */
@@ -197,17 +176,17 @@ export const scheduledRecentItem = (task: {
   readonly id: string;
   readonly lastRunAt: number | null;
   readonly updatedAt: number;
-}): RecentItem => ({ id: scheduledRecentId(task.id), at: task.lastRunAt ?? task.updatedAt });
+}): RecentItem => ({ id: scheduledRecentId(task.id), at: task.lastRunAt ?? task.updatedAt, rank: rowRank("idle") });
 
 /**
- * Recents' order (owner 2026-12-15, the two-tab sidebar): every project's chats mixed, newest
- * activity first. Pinned chats have their own list above (`splitPinned`), in the same order.
+ * Recents' order (SidebarSlack.dc.html): every project's chats mixed; those that failed or wait for
+ * the owner first, then the running ones, then the rest, each by newest activity. Pinned chats have their own list above (`splitPinned`), in the same order.
  * Equal times keep the input's order.
  */
 export const recentOrder = (items: ReadonlyArray<RecentItem>): string[] =>
   items
     .map((item, index) => ({ item, index }))
-    .sort((a, b) => b.item.at - a.item.at || a.index - b.index)
+    .sort((a, b) => a.item.rank - b.item.rank || b.item.at - a.item.at || a.index - b.index)
     .map(({ item }) => item.id);
 
 /**
