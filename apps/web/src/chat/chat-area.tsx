@@ -9,7 +9,7 @@ import {
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { useAppSettings } from "@/data/accounts";
-import { lastEffortFor, useAgents, useProject, useThreadMeta } from "@/data/store";
+import { lastEffortFor, newChatAgentOf, useAgents, useNewChatAgent, useProject, useThreadMeta } from "@/data/store";
 import { useThreadSelector } from "@/data/use-thread";
 import { composerSuggestion } from "./suggestion";
 import { lazyComponent } from "@/lib/lazy-component";
@@ -58,7 +58,8 @@ export function ChatArea({
   const project = useProject(projectId);
   const general = projectId === null || isGeneralProject(project);
 
-  const firstAgent = agents[0];
+  // The agent whose account was picked last (sidebar menu, a draft's picker), else the first.
+  const firstAgent = newChatAgentOf(agents, useNewChatAgent());
   const effectiveDraft: DraftValues | null =
     draft ??
     (firstAgent === undefined

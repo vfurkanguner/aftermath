@@ -2,7 +2,6 @@ import { suggestionKey } from "./suggestion";
 import "./composer.css";
 import {
   ACCOUNT_KIND_INFO,
-  ACCOUNT_KINDS,
   accountLabel,
   commandQuery,
   completeCommand,
@@ -47,6 +46,7 @@ import { Combobox, type ComboboxGroup, type ComboboxOption } from "@/components/
 import { AgentLogoMark } from "@/components/agent-logo";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { selectAccount, useAccounts } from "@/data/accounts";
+import { switchableAccounts } from "@/usage/selected-account";
 import { useProjectHead } from "@/data/project-head";
 import {
   QUIET_FOCUS_ATTR,
@@ -74,6 +74,7 @@ import {
   setThreadEffort,
   lastEffortFor,
   rememberEffort,
+  setNewChatAgent,
   setThreadAccount,
   startThread,
   takeQueued,
@@ -203,15 +204,8 @@ const AccountPicker = memo(function AccountPicker({
   disabledHint?: string;
   onChange: (accountId: string) => void;
 }) {
-  const availableKinds = allowSwitchAgent && agents !== undefined ? new Set<AccountKind>(agents.map((a) => a.id)) : null;
   const visible = allowSwitchAgent
-    ? ACCOUNT_KINDS.flatMap((kind) =>
-        (accounts ?? []).filter(
-          (a) =>
-            a.kind === kind &&
-            (kind === agent || (a.status === "ok" && (availableKinds === null || availableKinds.has(kind)))),
-        ),
-      )
+    ? switchableAccounts(accounts, new Set<string>((agents ?? []).map((a) => a.id)), agent as AccountKind)
     : (accounts ?? []).filter((a) => a.kind === agent);
   if (current === undefined && !removed) return null;
   const kindsShown = [...new Set(visible.map((a) => a.kind))];
@@ -1347,11 +1341,13 @@ export function Composer({
     const picked = accountsRef.current?.find((a) => a.id === accountId);
     if (picked !== undefined && picked.kind !== cur.draft.agent) {
       const nextModel = agentsRef.current.find((a) => a.id === picked.kind)?.models[0]?.id ?? "default";
-      cur.onDraft({ ...cur.draft, agent: picked.kind, model: nextModel, accountId: picked.id });
+      cur.onDraft({ ...cur.draft, agent: picked.kind, model: nextModel, effort: lastEffortFor(picked.kind, nextModel), accountId: picked.id });
     } else {
       cur.onDraft({ ...cur.draft, accountId });
     }
     selectAccount(accountId);
+    // The next new chat starts on this account's agent too (the sidebar's menu shows it).
+    if (picked !== undefined) setNewChatAgent(picked.kind);
   }, []);
   const onThreadAccountChange = useCallback((accountId: string) => {
     const cur = targetRef.current;
@@ -1375,6 +1371,7 @@ export function Composer({
       // Another agent's accounts are of another kind: its default follows.
       accountId: nextAgent === cur.draft.agent ? cur.draft.accountId : null,
     });
+    setNewChatAgent(nextAgent);
   }, []);
   /** AFT-642: a draft keeps the effort (and remembers it for the model); a thread's next turn takes it. */
   const onEffortChange = useCallback((effort: string) => {

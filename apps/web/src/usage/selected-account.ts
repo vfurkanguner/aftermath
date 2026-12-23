@@ -1,4 +1,22 @@
-import type { Account, AccountKind } from "@aftermath/contracts";
+import { ACCOUNT_KINDS, type Account, type AccountKind } from "@aftermath/contracts";
+
+/**
+ * The accounts an account menu offers when picking one may switch the agent too (a draft's picker,
+ * the sidebar's menu): every account of `current`'s kind, then, grouped by provider in
+ * `ACCOUNT_KINDS` order, the accounts of every other available agent that are not signed out. An
+ * `unknown` status counts as usable: Muse has no status command, and a seeded default is
+ * `unknown` until checked.
+ */
+export const switchableAccounts = (
+  accounts: ReadonlyArray<Account> | null,
+  availableKinds: ReadonlySet<string>,
+  current: AccountKind | undefined,
+): ReadonlyArray<Account> =>
+  ACCOUNT_KINDS.flatMap((kind) =>
+    (accounts ?? []).filter(
+      (a) => a.kind === kind && (kind === current || (a.status !== "needs-login" && availableKinds.has(kind))),
+    ),
+  );
 
 /** The selected account of one agent: its default (new chats start on it), else its first. */
 export const selectedAccountOf = (accounts: ReadonlyArray<Account> | null, kind: AccountKind): Account | undefined => {
