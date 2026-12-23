@@ -81,6 +81,9 @@ export const DEFAULT_MODEL_ID = "default";
 export const CLAUDE_MODELS: ReadonlyArray<AgentModel> = [
   { id: DEFAULT_MODEL_ID, label: "Default", efforts: CLAUDE_EFFORTS_NO_XHIGH, defaultEffort: "high" },
   { id: "claude-fable-5-2", label: "Fable 5.2", efforts: CLAUDE_EFFORTS, defaultEffort: "high" },
+  // 2026-12-23: Opus 5.6 (the SDK knows it from 0.3.357). Its effort levels differ from 5.5's, so
+  // the SDK's catalog (`claudeModelsFromSdk`) sets them; these are the fallback.
+  { id: "claude-opus-5-6", label: "Opus 5.6", efforts: CLAUDE_EFFORTS, defaultEffort: "high" },
   { id: "claude-opus-5-5", label: "Opus 5.5", efforts: CLAUDE_EFFORTS, defaultEffort: "high" },
   { id: "claude-sonnet-5-5", label: "Sonnet 5.5", efforts: CLAUDE_EFFORTS_NO_XHIGH, defaultEffort: "high" },
   { id: "claude-haiku-5-5", label: "Haiku 5.5" },

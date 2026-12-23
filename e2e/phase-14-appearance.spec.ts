@@ -45,6 +45,7 @@ const THEMES = [
 const MODEL_LABELS = [
   "Default",
   "Fable 5.2",
+  "Opus 5.6",
   "Opus 5.5",
   "Sonnet 5.5",
   "Haiku 5.5",

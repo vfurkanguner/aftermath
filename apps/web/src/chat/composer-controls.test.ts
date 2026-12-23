@@ -7,7 +7,7 @@ const claude: AgentInfo = { id: "claude", label: "Claude", models: CLAUDE_MODELS
 describe("the agent and model pill's menu", () => {
   it("lists the pinned models, then those that follow the newest version", () => {
     const { pinned, latest } = groupModels(CLAUDE_MODELS);
-    expect(pinned.map((m) => m.label)).toEqual(["Default", "Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]);
+    expect(pinned.map((m) => m.label)).toEqual(["Default", "Fable 5.2", "Opus 5.6", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]);
     expect(latest.map((m) => m.label)).toEqual(["Opus (latest)", "Sonnet (latest)", "Haiku (latest)"]);
   });
 
