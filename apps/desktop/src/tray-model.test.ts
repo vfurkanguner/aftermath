@@ -12,31 +12,24 @@ const state = (patch: Partial<BackgroundState> = {}): BackgroundState => ({
 const running = (patch: Partial<BackgroundState["running"]>) => ({ ...NOTHING_RUNNING, ...patch });
 
 describe("decideQuit", () => {
-  const busy: QuitFacts = {
-    allowed: true,
-    trayShown: true,
-    forced: false,
-    state: { running: running({ cards: 1 }), prefs: BACKGROUND_DEFAULTS },
-  };
-  it("keeps the app while anything runs, whatever its kind", () => {
-    for (const kind of ["cards", "chats", "tasks", "terminals", "merges", "jobs"] as const) {
-      expect(decideQuit({ ...busy, state: { running: running({ [kind]: 1 }), prefs: BACKGROUND_DEFAULTS } })).toBe("background");
-    }
+  const on: QuitFacts = { allowed: true, trayShown: true, forced: false, serverStopped: false, prefs: BACKGROUND_DEFAULTS };
+  it("goes to the menu bar with the switch on: what runs is not asked", () => {
+    expect(decideQuit(on)).toBe("background");
   });
-  it("quits with nothing running, or before the server said anything", () => {
-    expect(decideQuit({ ...busy, state: { running: NOTHING_RUNNING, prefs: BACKGROUND_DEFAULTS } })).toBe("quit");
-    expect(decideQuit({ ...busy, state: null })).toBe("quit");
+  it("quits before the server said anything, and once it stopped for good", () => {
+    expect(decideQuit({ ...on, trayShown: false, prefs: null })).toBe("quit");
+    expect(decideQuit({ ...on, serverStopped: true })).toBe("quit");
   });
-  it("quits for the update swap, a logout or the menu bar's Quit", () => {
-    expect(decideQuit({ ...busy, forced: true })).toBe("quit");
+  it("quits when a real quit was asked for", () => {
+    expect(decideQuit({ ...on, forced: true })).toBe("quit");
   });
   it("quits a hidden E2E app, and one with no menu bar item to come back from", () => {
-    expect(decideQuit({ ...busy, allowed: false })).toBe("quit");
-    expect(decideQuit({ ...busy, trayShown: false })).toBe("quit");
+    expect(decideQuit({ ...on, allowed: false })).toBe("quit");
+    expect(decideQuit({ ...on, trayShown: false })).toBe("quit");
   });
   it("quits when either switch is off", () => {
     for (const off of [{ showInMenuBar: false }, { keepRunning: false }]) {
-      expect(decideQuit({ ...busy, state: { running: running({ cards: 1 }), prefs: { ...BACKGROUND_DEFAULTS, ...off } } })).toBe("quit");
+      expect(decideQuit({ ...on, prefs: { ...BACKGROUND_DEFAULTS, ...off } })).toBe("quit");
     }
   });
 });

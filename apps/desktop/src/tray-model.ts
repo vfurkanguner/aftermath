@@ -117,12 +117,15 @@ export interface QuitFacts {
   readonly trayShown: boolean;
   /** Something asked for a real quit: the menu bar's Quit, the update's swap, a logout or shutdown, a signal. */
   readonly forced: boolean;
-  /** Null: the server has not said yet. */
-  readonly state: { readonly running: RunningCounts; readonly prefs: BackgroundPrefs } | null;
+  /** The server stopped for good: there is nothing left to keep running. */
+  readonly serverStopped: boolean;
+  /** Null: the server has not said yet, so there is no menu bar item to go to either. */
+  readonly prefs: BackgroundPrefs | null;
 }
 
-/** What ⌘Q (any quit AppKit or the app menu asks for) does. */
+/**
+ * What ⌘Q (any quit AppKit or the app menu asks for) does. With the switch on it always goes to the
+ * menu bar, whether or not anything runs (owner, 2026-12-23): scheduled tasks and the phone need the app.
+ */
 export const decideQuit = (f: QuitFacts): "quit" | "background" =>
-  f.allowed && f.trayShown && !f.forced && f.state !== null && f.state.prefs.showInMenuBar && f.state.prefs.keepRunning && runningTotal(f.state.running) > 0
-    ? "background"
-    : "quit";
+  f.allowed && f.trayShown && !f.forced && !f.serverStopped && f.prefs !== null && f.prefs.showInMenuBar && f.prefs.keepRunning ? "background" : "quit";

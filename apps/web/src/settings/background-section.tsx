@@ -17,7 +17,7 @@ const ROWS: ReadonlyArray<{ readonly key: keyof BackgroundPrefs; readonly testId
     key: "keepRunning",
     testId: "background-keep-running",
     label: "Keep running in the background when quit",
-    hint: "⌘Q while something runs closes the window only. Quit from the menu bar to stop your agents.",
+    hint: "⌘Q closes the window only. To quit Aftermath and stop your agents, use Quit in the menu bar.",
   },
   {
     key: "openAtLogin",

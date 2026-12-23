@@ -12,7 +12,7 @@ export const BACKGROUND_SETTINGS_KEY = "background";
 export const BackgroundPrefs = Schema.Struct({
   /** The menu bar item. Off: a closed window leaves the app in the Dock, and quitting quits. */
   showInMenuBar: Schema.Boolean,
-  /** ⌘Q while something runs keeps the app in the menu bar. */
+  /** ⌘Q always keeps the app in the menu bar, whether or not anything runs; only the menu bar's Quit quits. */
   keepRunning: Schema.Boolean,
   /** macOS opens the app at login, in the menu bar only. */
   openAtLogin: Schema.Boolean,

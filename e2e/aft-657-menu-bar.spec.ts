@@ -5,7 +5,9 @@
 // - Open brings back nothing, or a window without the running card;
 // - ⌘Q with a card running stops it, says nothing, or says it every time;
 // - the menu bar's Quit stops agents without asking, or never really quits;
-// - ⌘Q with nothing running leaves a hidden app behind;
+// - ⌘Q with nothing running ends the app (scheduled tasks and the phone need it), or the menu bar's
+//   Quit then asks about agents that do not exist;
+// - ⌘Q with "Keep running in the background when quit" off leaves a hidden app behind;
 // - a card that waits for the owner does not show in the menu bar, or still shows once answered.
 //
 // The window and the menu bar item are never on screen: the hidden main records what the item would
@@ -32,7 +34,7 @@ test.afterEach(async ({}, info) => {
   const last = tr.apps.at(-1);
   if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
   record(info.title, info.status ?? "unknown", info.duration);
-  // A card may still run: only the menu bar's Quit ends the app then.
+  // ⌘Q (and so Playwright's close) only goes to the menu bar: its Quit ends the app.
   for (const { app } of tr.apps) {
     if (app.process().exitCode !== null || app.process().signalCode !== null) continue;
     await answerDialogs(app, 0).catch(() => undefined);
@@ -57,6 +59,13 @@ const closeWindow = async (e: P13Env): Promise<void> => {
   await expect.poll(() => windowCount(e.launched.app), { timeout: UI_MS }).toBe(0);
 };
 
+const serverUrlOf = (page: Page): Promise<string> =>
+  page.evaluate(() => (window as unknown as { aftermath: { serverUrl: string } }).aftermath.serverUrl);
+/** The server still answers, window or not. */
+const expectServerAnswers = async (serverUrl: string): Promise<void> => {
+  expect((await fetch(serverUrl.replace(/^ws/, "http"))).status).toBeGreaterThan(0);
+};
+
 /** Runs `act`, which opens the window again, and returns its page. */
 const reopen = async (app: ElectronApplication, act: () => Promise<void>): Promise<Page> => {
   const [page] = await Promise.all([app.waitForEvent("window", { timeout: RUN_MS }), act()]);
@@ -66,13 +75,12 @@ const reopen = async (app: ElectronApplication, act: () => Promise<void>): Promi
 test("aft-657-closing-the-window-leaves-the-menu-bar-and-the-card-running", async () => {
   test.setTimeout(180_000);
   const { e, app } = await withRunningCard();
-  const serverUrl = await e.page.evaluate(() => (window as unknown as { aftermath: { serverUrl: string } }).aftermath.serverUrl);
+  const serverUrl = await serverUrlOf(e.page);
   await closeWindow(e);
   await expect.poll(async () => (await trayState(app)).dock, { timeout: UI_MS }).toBe(false);
   expect((await trayState(app)).icon).toBe("template");
   expect((await trayState(app)).tooltip).toBe("Aftermath: 1 running");
-  // The server still answers, window or not.
-  expect((await fetch(serverUrl.replace(/^ws/, "http"))).status).toBeGreaterThan(0);
+  await expectServerAnswers(serverUrl);
 
   const page = await reopen(app, () => clickTray(app, "open"));
   await expect.poll(async () => (await trayState(app)).dock, { timeout: UI_MS }).toBe(true);
@@ -105,12 +113,39 @@ test("aft-657-cmd-q-keeps-a-running-card-and-the-menu-bar-quit-asks-then-stops-i
   await gone;
 });
 
-test("aft-657-cmd-q-with-nothing-running-quits", async () => {
+test("aft-657-cmd-q-with-nothing-running-stays-in-the-menu-bar-and-its-quit-quits-at-once", async () => {
   test.setTimeout(120_000);
   const e = await setupP13(tr, ENV);
-  await expect.poll(() => trayLabel(e.launched.app, "status"), { timeout: UI_MS }).toBe("Nothing running");
-  const gone = exited(e.launched.app);
-  await pressQuit(e.launched.app).catch(() => undefined);
+  const app = e.launched.app;
+  const serverUrl = await serverUrlOf(e.page);
+  await expect.poll(() => trayLabel(app, "status"), { timeout: UI_MS }).toBe("Nothing running");
+  await pressQuit(app);
+  await expect.poll(() => windowCount(app), { timeout: UI_MS }).toBe(0);
+  await expect.poll(async () => (await trayState(app)).dock, { timeout: UI_MS }).toBe(false);
+  expect((await trayState(app)).icon).toBe("template");
+  await expectServerAnswers(serverUrl);
+
+  // Nothing to stop, so nothing to ask: a question would be answered Cancel, and the app would stay.
+  await answerDialogs(app, 1);
+  const gone = exited(app);
+  await clickTray(app, "quit");
+  await gone;
+});
+
+test("aft-657-cmd-q-really-quits-with-keep-running-switched-off", async () => {
+  test.setTimeout(120_000);
+  const e = await setupP13(tr, ENV);
+  const app = e.launched.app;
+  const panel = await openSettings(e.page, "general");
+  await panel.getByTestId("background-keep-running").click();
+  await expect(panel.getByTestId("background-keep-running")).toHaveAttribute("data-checked", "false", { timeout: UI_MS });
+  // The desktop main has the switch once it has a later one.
+  await panel.getByTestId("background-open-at-login").click();
+  await expect.poll(async () => (await trayState(app)).openAtLogin, { timeout: UI_MS }).toBe(true);
+  // The menu bar item is still there: the switch alone makes ⌘Q quit.
+  expect((await trayState(app)).icon).toBe("template");
+  const gone = exited(app);
+  await pressQuit(app).catch(() => undefined);
   await gone;
 });
 

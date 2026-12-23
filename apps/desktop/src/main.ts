@@ -381,7 +381,7 @@ if (!app.requestSingleInstanceLock()) {
   // Quit waits (bounded) for the server's graceful close to finish: Electron would otherwise tear
   // the utility process down while it is still ending PTYs, flushing records and closing the DB.
   let serverStopped = false;
-  // ⌘Q while something runs closes the windows only (AFT-657): `background.ts` decides.
+  // ⌘Q closes the windows only, and the app stays in the menu bar (AFT-657): `background.ts` decides.
   app.on("before-quit", (event) => {
     if (background.keepOnQuit()) {
       event.preventDefault();

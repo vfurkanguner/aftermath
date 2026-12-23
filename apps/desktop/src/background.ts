@@ -8,8 +8,9 @@ import { e2eHidden } from "./window.js";
 
 /*
  * AFT-657: the app with no window. Closing the last window leaves the menu bar item only (no Dock
- * icon), and ⌘Q while something runs does the same instead of quitting. Without the item (switched
- * off, or macOS gave none) both are as they were: the app stays in the Dock, and quitting quits.
+ * icon), and ⌘Q always does the same instead of quitting, whether or not anything runs: only the
+ * menu bar's Quit ends the app. Without the item (switched off, or macOS gave none) both are as they
+ * were: the app stays in the Dock, and quitting quits.
  *
  * A hidden E2E app never touches the menu bar, the Dock or the login items: what they would show is
  * recorded on `globalThis.__aftermathTray`, and the app lives on without a window only when its
@@ -79,6 +80,7 @@ export const installBackground = (deps: BackgroundDeps): Background => {
   let trayShown = false;
   let updating = false;
   let quitting = false;
+  let serverStopped = false;
   let shutdownAt = Number.NEGATIVE_INFINITY;
   let confirming = false;
   /** Opened at login and not decided yet: no Dock icon, though there is no menu bar item either. */
@@ -201,11 +203,12 @@ export const installBackground = (deps: BackgroundDeps): Background => {
       updating = on;
     },
     onServerStopped: () => {
+      serverStopped = true;
       if (state !== null) onState({ ...state, running: NOTHING_RUNNING, needsYou: 0, items: [] });
     },
     keepOnQuit: () => {
       const forced = quitting || updating || Date.now() - shutdownAt < SHUTDOWN_MS;
-      if (decideQuit({ allowed, trayShown, forced, state }) === "quit") {
+      if (decideQuit({ allowed, trayShown, forced, serverStopped, prefs: state?.prefs ?? null }) === "quit") {
         // Decided: the quit that follows the server's stop is not asked again.
         quitting = true;
         return false;
