@@ -140,6 +140,40 @@ test("a budget stop spends no round: the card stays in Test with harness-error a
   expect(after.harnessReason).toBe("Test run: time-budget");
 });
 
+test("harness 2026-12-23: a budget stop is tried once more (a larger budget), then the card stops for the owner", async () => {
+  const [first, second] = await boot(
+    Effect.gen(function* () {
+      yield* Cards.setAutoRounds("card-1", 1);
+      // The engine writes a first stop as retried (it starts the retest) and the retest's own as a repeat.
+      const stop = (retried: boolean) => ({
+        origin: "harness" as const,
+        where: SUITE_HARNESS_WHERE,
+        reason: "time-budget" as const,
+        detail: incompleteTimeBudgetCopy(12),
+        retried,
+      });
+      const first = yield* harnessFailureWrite(Option.getOrThrow(yield* Cards.get("card-1")), stop(true));
+      const afterFirst = Option.getOrThrow(yield* Cards.get("card-1"));
+      const second = yield* harnessFailureWrite(afterFirst, stop(true));
+      return [
+        { out: first, card: afterFirst },
+        { out: second, card: Option.getOrThrow(yield* Cards.get("card-1")) },
+      ] as const;
+    }),
+  );
+  expect(first.out.stopped).toBe(false);
+  expect(first.card.autoRounds).toBe(1);
+  expect(first.card.column).toBe("test");
+  expect(second.out.stopped).toBe(true);
+  expect(second.card.attention).toBe("harness-error");
+  // The stopped run is a lower bound of the suite's time: the retest's budget grows from it.
+  expect(suiteRunSampleOf({ slot: "whole-suite", workers: 4, runMs: 30 * MIN, incomplete: "time-budget" })).toEqual({
+    workers: 4,
+    ms: 30 * MIN,
+    incomplete: true,
+  });
+});
+
 test("harness 2026-12-13: a hung runner is tried once more, then the card stops with its Harness card for the owner", async () => {
   const [first, second] = await boot(
     Effect.gen(function* () {

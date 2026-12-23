@@ -5258,14 +5258,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 } else if (outcome.kind === "incomplete" || stop === "time-budget") {
                   // Stopped near (or at) its time limit: the harness's (its attention and streak,
                   // a "Harness: …" card after repeats), never a round. The card stays in Test.
+                  // Harness 2026-12-23: tested once more by itself, as a hang is (13 of these in a
+                  // week each waited ~2 h for the owner): the stopped run is recorded as a lower
+                  // bound of the suite's time (`test-slots.ts`), so the retest gets a larger
+                  // budget. A second stop in a row waits for the owner, as before.
                   const out = yield* harnessFailureWrite(card, {
                     origin: "harness",
                     where: SUITE_HARNESS_WHERE,
                     reason: "time-budget",
                     detail: stopMessage,
-                    retried: false,
+                    retried: !retry,
                   });
                   if (out.harnessCardId !== null) yield* Effect.suspend(() => requestDispatch());
+                  if (!out.stopped && !retry) {
+                    yield* logRun(run.id, "time-budget:retest");
+                    decided.step = { kind: "retest" };
+                  }
                 } else if (depsFailure !== null) {
                   // 2026-12-10: the worktree lacked a dependency: the harness's, never a round.
                   const out = yield* harnessFailureWrite(card, depsFailure);
