@@ -446,6 +446,50 @@ export const setSessionId = (id: string, sessionId: string) =>
 export const clearSessionId = (id: string) =>
   update((sql) => sql`UPDATE threads SET agent_session_id = NULL WHERE id = ${id}`);
 
+/** AFT-651: the switch a pending context handoff comes from. */
+export interface HandoffPending {
+  readonly fromAgent: AgentId;
+  readonly fromModel: string;
+}
+
+/**
+ * AFT-651: switches the thread's agent, model, effort and account, drops its session (the old
+ * agent's; the next turn starts fresh) and marks the handoff pending, in one statement. Does not
+ * bump `updated_at`. A pending handoff from an earlier switch keeps its origin (the chat's turns
+ * are still the old agent's).
+ */
+export const switchAgent = (
+  id: string,
+  p: { readonly agent: AgentId; readonly model: string; readonly effort: string | null; readonly accountId: string; readonly pending: HandoffPending },
+) =>
+  update(
+    (sql) => sql`UPDATE threads SET agent = ${p.agent}, model = ${p.model}, effort = ${p.effort}, account_id = ${p.accountId},
+      agent_session_id = NULL, handoff_pending = COALESCE(handoff_pending, ${JSON.stringify(p.pending)}) WHERE id = ${id}`,
+  );
+
+/** AFT-651: the same agent's other model, from the next turn (the session goes on). */
+export const setModel = (id: string, model: string, effort: string | null) =>
+  update((sql) => sql`UPDATE threads SET model = ${model}, effort = ${effort} WHERE id = ${id}`);
+
+/** AFT-651: the switch whose handoff the next turn delivers; null when none waits. */
+export const handoffPendingOf = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly h: string | null }>`SELECT handoff_pending AS h FROM threads WHERE id = ${id}`;
+    const raw = rows[0]?.h ?? null;
+    if (raw === null) return null;
+    try {
+      const v = JSON.parse(raw) as HandoffPending;
+      return typeof v.fromAgent === "string" && typeof v.fromModel === "string" ? v : null;
+    } catch {
+      return null;
+    }
+  }).pipe(Effect.orDie);
+
+/** AFT-651: the handoff reached the new agent (its turn ran). */
+export const clearHandoffPending = (id: string) =>
+  update((sql) => sql`UPDATE threads SET handoff_pending = NULL WHERE id = ${id}`);
+
 /** Idempotent: the tool name is added to the list at most once. */
 export const addAlwaysAllowed = (id: string, toolName: string) =>
   Effect.gen(function* () {

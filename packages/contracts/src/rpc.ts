@@ -75,6 +75,17 @@ export class ThreadActionRefused extends Schema.TaggedError<ThreadActionRefused>
   threadId: Schema.String,
   reason: Schema.Literals(THREAD_ACTION_REFUSALS),
 }) {}
+/**
+ * AFT-651: `SetThreadAgent` refused. `running`: a turn runs (`busy`) or the old agent still runs
+ * background jobs or subagents that the switch would end (`background`); `card-run`: a card run
+ * holds the chat. `message` says it as the chat shows it.
+ */
+export const AGENT_SWITCH_REFUSALS = ["busy", "background", "card-run", "moving"] as const;
+export class AgentSwitchRefused extends Schema.TaggedError<AgentSwitchRefused>()("AgentSwitchRefused", {
+  threadId: Schema.String,
+  reason: Schema.Literals(AGENT_SWITCH_REFUSALS),
+  message: Schema.String,
+}) {}
 /** `SetThreadPinnedFiles`: a path that is not a checkout-relative file path, or too many. */
 export class InvalidPinnedFiles extends Schema.TaggedError<InvalidPinnedFiles>()("InvalidPinnedFiles", {
   reason: Schema.Literals(["path", "too-many"]),
@@ -258,6 +269,25 @@ export const ChatRpcs = RpcGroup.make(
     payload: { threadId: Schema.String, mode: PermissionMode },
     success: Thread,
     error: Schema.Union([NotFound, OwnerOnlySetting, ThreadBusy, DbError]),
+  }),
+  /**
+   * AFT-651: switches the thread's agent and model (and effort, and account). The same agent: the
+   * next turn runs on the new model in the same session. Another agent: the thread moves to that
+   * agent's account (`accountId`, else its default), its old session is dropped, and the next
+   * message starts a fresh session with a context handoff (a summary of the older turns and the
+   * recent ones verbatim, built from the event log), marked by an `agent-switched` event. Refused
+   * while a turn, a background job or a subagent runs (`AgentSwitchRefused`, with the reason).
+   */
+  Rpc.make("SetThreadAgent", {
+    payload: {
+      threadId: Schema.String,
+      agent: AgentId,
+      model: Schema.String,
+      effort: Schema.optionalKey(Schema.NullOr(EffortLevel)),
+      accountId: Schema.optionalKey(Schema.String),
+    },
+    success: Thread,
+    error: Schema.Union([NotFound, AgentSwitchRefused, AccountNotFound, AccountInvalid, OwnerOnlySetting, DbError]),
   }),
   /**
    * AFT-642: the effort the thread's next turn runs with (`null`: the model's default). Allowed

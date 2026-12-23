@@ -17,6 +17,7 @@ import {
   CARD_TYPE_HEADING,
   PROGRESS_LAST_FAILED,
   planAttachmentDelivery,
+  withoutHandoff,
 } from "@aftermath/contracts";
 import type {
   AgentAdapter,
@@ -91,7 +92,8 @@ const fixtureFor = (dir: string, text: string): string | undefined => {
  * names a fixture picks it (the card's own prompt follows that prefix), so a card keeps its fixture.
  */
 const pickFixturePath = (dir: string, text: string): string => {
-  const trimmed = text.trim();
+  // AFT-651: a context handoff rides ahead of the user's message: the message picks the fixture.
+  const trimmed = withoutHandoff(text).trim();
   const direct = fixtureFor(dir, trimmed);
   if (direct !== undefined) return direct;
   if (

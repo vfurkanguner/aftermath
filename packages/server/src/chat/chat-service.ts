@@ -75,6 +75,7 @@ import {
   type TurnContext,
   type TurnFailureReason,
   type TurnInput,
+  AgentSwitchRefused,
   type TurnMcpServer,
   type TurnToolServer,
   type Timing,
@@ -88,7 +89,8 @@ import { AccountService } from "../accounts/account-service.js";
 import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as AllowedPaths from "../db/allowed-paths.js";
-import { lastTurnOf } from "../db/events.js";
+import { after as eventsAfter, lastTurnOf } from "../db/events.js";
+import { buildHandoff, handoffTurnsFromEvents, withHandoff } from "./handoff.js";
 import * as CardActivity from "../db/card-activity.js";
 import { makeBackgroundJobs, type BackgroundJobs } from "./background-jobs.js";
 import { type BoardJobs, JOB_REPORT_PREFIX, makeBoardJobs } from "./board-jobs.js";
@@ -631,6 +633,15 @@ export interface ChatServiceShape {
   /** AFT-642: the thread's effort for its next turn (null: the model's default). */
   readonly setEffort: (threadId: string, effort: string | null) => Effect.Effect<Thread, NotFound | ThreadBusy>;
   /**
+   * AFT-651: the thread's agent and model (`SetThreadAgent`). The same agent: the next turn runs on
+   * `model` in the same session. Another agent: the thread moves to that agent's account, its old
+   * session ends and is dropped, and its next message carries the context handoff.
+   */
+  readonly setAgent: (
+    threadId: string,
+    p: { readonly agent: AgentId; readonly model: string; readonly effort?: string | null | undefined; readonly accountId?: string | undefined },
+  ) => Effect.Effect<Thread, NotFound | AgentSwitchRefused | AccountNotFound | AccountInvalid>;
+  /**
    * Persists the thread's sandbox mode; the next turn uses it, a running one never changes.
    * `ThreadBusy` while a thread move holds the thread (see `setMoveHold`).
    */
@@ -1044,6 +1055,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     >();
     /** Threads a delete or an account move holds: a send claiming one fails `ThreadBusy`, as a running one. */
     const held = new Set<string>();
+    /** AFT-651: turns whose message carried a context handoff; a completed one delivers it. */
+    const handoffTurns = new Set<string>();
     /** Thread move: threads frozen for a move, arriving from one, or moved away (read-only). */
     const moveHeld = new Map<string, ThreadMoveState>();
     const turnToolsProviders: TurnToolsProvider[] = [];
@@ -2120,7 +2133,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // AFT-573: if interruptTurn set an expected close reason but the session stayed open,
             // drop it now so an unrelated later close does not inherit the stale reason.
             jobs.clearExpected(threadId);
-            return publishEnd.pipe(
+            // AFT-651: a handoff is delivered once its turn completed; a failed or stopped one
+            // leaves it pending, so the next message carries it again.
+            const delivered = handoffTurns.delete(turnId) && body.type === "turn-completed";
+            return (delivered ? Threads.clearHandoffPending(threadId).pipe(withDb) : Effect.void).pipe(
+              Effect.andThen(publishEnd),
               Effect.andThen(release),
               // A card's chat whose card moved to another account during the turn (its root chat
               // moved, or the card chat's picker) follows it now the turn is over, before anything
@@ -2247,6 +2264,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // UI v3: `thread` is read after a card chat followed its card's account: the account
           // `runTurn` runs on.
           const started = turnStartedBody(thread);
+          // AFT-651: the first message on an agent the chat switched to carries the handoff.
+          const handoff = unprompted || internalPrompt ? null : yield* pendingHandoff(thread, text);
+          if (handoff !== null) handoffTurns.add(turn.turnId);
           // One transaction: a user message never exists without its turn. An unprompted turn has
           // none: a notice says why the agent speaks. An internal harness turn (job report) has no
           // user message either (the job's notice line was already posted in the chat).
@@ -2262,6 +2282,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                       ? { type: "user-message", text }
                       : { type: "user-message", text, attachments: refs },
                     started,
+                    ...(handoff === null ? [] : [handoff.event]),
                   ],
             actor,
             queuedId === undefined ? undefined : consumeQueued(threadId, queuedId),
@@ -2284,7 +2305,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 // (the agent reads it; the chat shows the owner's own text). Never on a remote
                 // non-owner's turn: the context is the owner's, and the reply goes to that person.
                 {
-                  text: !unprompted && origin === "owner" && turn.caller !== "remote-non-owner" ? `${inputPrefixFor(threadId)}${text}` : text,
+                  text: !unprompted && origin === "owner" && turn.caller !== "remote-non-owner"
+                    ? `${inputPrefixFor(threadId)}${handoff?.prompt ?? text}`
+                    : (handoff?.prompt ?? text),
                   attachments: turnAttachments,
                 },
                 turn,
@@ -2842,6 +2865,98 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return yield* threadView(threadId);
       });
 
+    const setAgent: ChatServiceShape["setAgent"] = (threadId, p) =>
+      Effect.gen(function* () {
+        const thread = yield* getThread(threadId);
+        const offered = registry.get(p.agent).info.models.some((m) => m.id === p.model) && (modelAllowed === null || modelAllowed(p.model));
+        if (!offered) return yield* Effect.fail(new NotFound({ what: "model", id: p.model }));
+        const refuse = (reason: AgentSwitchRefused["reason"], message: string) =>
+          Effect.fail(new AgentSwitchRefused({ threadId, reason, message }));
+        // Like a send's claim: checked and held in one synchronous step.
+        yield* Effect.suspend(() => {
+          if (moveHeld.has(threadId)) return refuse("moving", "This chat is moving to another machine. Switch once it has arrived.");
+          if (turns.has(threadId) || held.has(threadId) || hub.status(threadId) !== "idle") {
+            return refuse("busy", "A turn is running. Stop the turn (or wait for it to end), then switch.");
+          }
+          const running = jobs.running(threadId).length + hub.subagents(threadId).length;
+          if (p.agent !== thread.agent && running > 0) {
+            return refuse(
+              "background",
+              `${registry.get(thread.agent).info.label} still runs ${running === 1 ? "a background job" : `${running} background jobs`} in this chat; switching would end ${running === 1 ? "it" : "them"}. Stop ${running === 1 ? "it" : "them"} first, then switch.`,
+            );
+          }
+          held.add(threadId);
+          return Effect.void;
+        });
+        const effort = p.effort === undefined ? (thread.effort ?? null) : p.effort;
+        yield* Effect.gen(function* () {
+          if (p.agent === thread.agent) {
+            // The session goes on: the next turn reads the model (and effort) from the row.
+            yield* Threads.setModel(threadId, p.model, effort).pipe(withDb);
+            yield* log(`thread ${threadId} model switched to ${p.model}`);
+            return;
+          }
+          // A live account of the new agent's kind (the one picked, else its default).
+          const accountId = yield* accountFor(p.agent, p.accountId);
+          // The old agent's open session ends (nothing of it carries over: the handoff does).
+          jobs.expectEnd(threadId, "chat-moved");
+          commandsRegistry.forget(threadId);
+          background.closeThread(threadId, registry.get(thread.agent));
+          yield* Threads.switchAgent(threadId, {
+            agent: p.agent,
+            model: p.model,
+            effort,
+            accountId,
+            pending: { fromAgent: thread.agent, fromModel: thread.model },
+          }).pipe(withDb);
+          yield* log(`thread ${threadId} switched from ${thread.agent} to ${p.agent}; context handoff pending`);
+        }).pipe(Effect.ensuring(releaseHold(threadId)));
+        yield* hub.workspaceChanged;
+        yield* publishActivity({ type: "thread-idle", threadId });
+        return yield* threadView(threadId);
+      });
+
+    /**
+     * AFT-651: the context handoff a turn's message carries when the chat switched agent and the
+     * new agent has not had it yet: the prompt with it, and the divider's event. Null when none
+     * waits, or for a slash command (it goes bare; the handoff waits for the next message).
+     */
+    const pendingHandoff = (thread: ThreadRow, text: string) =>
+      Effect.gen(function* () {
+        const pending = yield* Threads.handoffPendingOf(thread.id).pipe(withDb);
+        if (pending === null) return null;
+        const events: Array<ThreadEvent> = [];
+        const PAGE = 5_000;
+        for (let at = 0; ; ) {
+          const page = yield* eventsAfter(thread.id, at, PAGE).pipe(withDb);
+          events.push(...page);
+          if (page.length < PAGE) break;
+          at = page[page.length - 1]!.seq;
+        }
+        const side = (agent: AgentId, model: string) => {
+          const info = registry.get(agent).info;
+          return { agent, agentLabel: info.label, modelLabel: info.models.find((m) => m.id === model)?.label ?? model };
+        };
+        const h = buildHandoff({
+          turns: handoffTurnsFromEvents(events),
+          from: side(pending.fromAgent, pending.fromModel),
+          to: side(thread.agent, thread.model),
+        });
+        const prompt = withHandoff(h.text, text);
+        if (prompt === null) return null;
+        const event: EventBody = {
+          type: "agent-switched",
+          fromAgent: pending.fromAgent,
+          fromModel: pending.fromModel,
+          toAgent: thread.agent,
+          toModel: thread.model,
+          recentTurns: h.recentTurns,
+          summarizedTurns: h.summarizedTurns,
+          summary: h.summary,
+        };
+        return { prompt, event };
+      });
+
     const setSandbox = (threadId: string, mode: SandboxMode) =>
       Effect.gen(function* () {
         yield* getThread(threadId);
@@ -2951,6 +3066,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       setPinnedFiles,
       setAccount,
       moveCardThreadAccount,
+      setAgent,
       deleteThread,
       setPermissionMode,
       setEffort,

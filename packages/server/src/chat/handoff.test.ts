@@ -1,5 +1,5 @@
 import { HANDOFF_HEADING, HANDOFF_USER_MARKER, type EventBody } from "@aftermath/contracts";
-import { expect, test } from "vitest";
+import { expect, test } from "vite-plus/test";
 import { buildHandoff, handoffTurnsFromEvents, withHandoff } from "./handoff.js";
 
 /** A stored turn as the event log holds it: the user's message, the reply streamed in chunks. */
@@ -8,8 +8,8 @@ const turn = (n: number, user: string, reply: string): Array<{ turnId: string; b
   return [
     { turnId, body: { type: "user-message", text: user } },
     { turnId, body: { type: "turn-started", agent: "claude", model: "claude-opus-5-5", permissionMode: "auto" } },
-    { turnId, body: { type: "text-delta", text: reply.slice(0, 5) } },
-    { turnId, body: { type: "text-delta", text: reply.slice(5) } },
+    { turnId, body: { type: "text-delta", text: reply.slice(0, 5), partId: "p" } },
+    { turnId, body: { type: "text-delta", text: reply.slice(5), partId: "p" } },
     { turnId, body: { type: "turn-completed" } },
   ];
 };
