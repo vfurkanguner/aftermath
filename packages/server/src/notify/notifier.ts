@@ -58,6 +58,8 @@ export const NOTIFY_TARGET_TTL_MS = 15 * 60_000;
 
 /** Clicks waiting for a slow `WatchShellEvents` reader; older ones slide out. */
 const SHELL_EVENTS_CAPACITY = 16;
+/** AFT-657: a click waits this long for the window it opens; later it would surprise the owner. */
+export const SHELL_EVENT_HOLD_MS = 60_000;
 
 /**
  * The notifier's input (pre-flight A19). Task 5 feeds it from the chat service's activity:
@@ -97,7 +99,10 @@ export interface NotifierParams {
 }
 
 export interface NotifierShape {
-  /** Notification clicks to act on (`WatchShellEvents`); emits only on a click. */
+  /**
+   * Notification clicks and menu bar items to act on (`WatchShellEvents`); emits only on a click.
+   * AFT-657: one made while no page listens (the window is closed) goes to the page that opens next.
+   */
   readonly shellEvents: Stream.Stream<ShellEvent>;
   /** AFT-636: owner-scoped notifications forwarded to the owner's connected remote Mac windows. */
   readonly remoteNotifications: Stream.Stream<RemoteNotification>;
@@ -194,6 +199,31 @@ export const notifierLayer = (params: NotifierParams) =>
       yield* Effect.addFinalizer(() => PubSub.shutdown(shellHub));
       const remoteNotifyHub = yield* PubSub.sliding<RemoteNotification>(SHELL_EVENTS_CAPACITY);
       yield* Effect.addFinalizer(() => PubSub.shutdown(remoteNotifyHub));
+      let shellListeners = 0;
+      /** False: the page still listening is the closed window's, on its way out. */
+      let windowOpen = true;
+      let heldEvent: { readonly event: ShellEvent; readonly at: number } | null = null;
+      const takeHeld = (): ReadonlyArray<ShellEvent> => {
+        const held = heldEvent;
+        heldEvent = null;
+        return held !== null && Date.now() - held.at < SHELL_EVENT_HOLD_MS ? [held.event] : [];
+      };
+      const publishShellEvent = (event: ShellEvent): Effect.Effect<unknown> =>
+        Effect.suspend(() => {
+          if (windowOpen && shellListeners > 0) return PubSub.publish(shellHub, event);
+          heldEvent = { event, at: Date.now() };
+          return Effect.void;
+        });
+      const shellEvents: Stream.Stream<ShellEvent> = Stream.unwrap(
+        Effect.gen(function* () {
+          const subscription = yield* PubSub.subscribe(shellHub);
+          yield* Effect.acquireRelease(
+            Effect.sync(() => void (shellListeners += 1)),
+            () => Effect.sync(() => void (shellListeners -= 1)),
+          );
+          return Stream.concat(Stream.fromIterable(takeHeld()), Stream.fromSubscription(subscription));
+        }),
+      );
       let remoteSubscribers = 0;
       const hasDelivery = () => port.connected || remoteSubscribers > 0;
       const lock = yield* Semaphore.make(1);
@@ -551,15 +581,24 @@ export const notifierLayer = (params: NotifierParams) =>
                   threadId: target.threadId,
                   cardId: target.cardId,
                 };
-                return PubSub.publish(shellHub, event).pipe(Effect.andThen(syncPruner()));
+                return publishShellEvent(event).pipe(Effect.andThen(syncPruner()));
               }
+              case "open":
+                return publishShellEvent(message.target).pipe(Effect.asVoid);
               // Sleep and wake are the board's (`KanbanEngine.onPower`).
               case "power":
               // The browser pane's answers are the browser tools' (`browser/shell-browser.ts`).
               case "browser-result":
               // The Keychain's answer to an MCP secrets save is the secret store's (`mcp-servers/secrets.ts`).
               case "mcp-secrets-kept":
+              // The release updater's (`http.ts`).
+              case "check-release":
                 return Effect.void;
+              // The terminals read it too (`http.ts`).
+              case "window-open":
+                windowOpen = message.open;
+                // Clicked while the new page was already listening but its window not yet announced.
+                return windowOpen && shellListeners > 0 ? Effect.asVoid(PubSub.publishAll(shellHub, takeHeld())) : Effect.void;
             }
           }),
         );
@@ -672,7 +711,7 @@ export const notifierLayer = (params: NotifierParams) =>
       );
 
       return {
-        shellEvents: Stream.fromPubSub(shellHub),
+        shellEvents,
         remoteNotifications,
         boardNotice,
         boardReport,

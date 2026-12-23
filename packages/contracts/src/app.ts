@@ -1,7 +1,8 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { BackgroundState } from "./background.js";
 import { BROWSER_OPS } from "./browser.js";
-import { NotificationId, NotifyBody, NotifyTitle } from "./notify.js";
+import { NotificationId, NotifyBody, NotifyTitle, ShellEvent } from "./notify.js";
 
 export const TOKEN_QUERY_PARAM = "token";
 export const RPC_PATH = "/rpc";
@@ -179,6 +180,10 @@ export const SERVER_TO_SHELL = Schema.Union([
    * out, revoked). The main keeps it in the Keychain and hands it back at the next start.
    */
   Schema.Struct({ type: Schema.Literal("account-token"), refreshToken: Schema.NullOr(Schema.String) }),
+  /** AFT-657: what the menu bar item shows and what a quit would stop; sent whenever it changes. */
+  Schema.Struct({ type: Schema.Literal("background-state"), state: BackgroundState }),
+  /** AFT-657: the update's swap script is about to quit the app (`on`), or gave up: that quit is real. */
+  Schema.Struct({ type: Schema.Literal("update-swap"), on: Schema.Boolean }),
 ]);
 export type SERVER_TO_SHELL = typeof SERVER_TO_SHELL.Type;
 
@@ -210,5 +215,11 @@ export const SHELL_TO_SERVER = Schema.Union([
     /** The page's URL after the op, when there is a page. */
     url: Schema.optionalKey(Schema.String),
   }),
+  /** AFT-657: a menu bar item: the page acts on it, now or once its window is open. */
+  Schema.Struct({ type: Schema.Literal("open"), target: ShellEvent }),
+  /** AFT-657: the menu bar's "Check for Updates…": a check now, its result as a notification. */
+  Schema.Struct({ type: Schema.Literal("check-release") }),
+  /** AFT-657: this Mac's window closed (`false`) or is open: terminals nobody views are kept while it is closed. */
+  Schema.Struct({ type: Schema.Literal("window-open"), open: Schema.Boolean }),
 ]);
 export type SHELL_TO_SERVER = typeof SHELL_TO_SERVER.Type;

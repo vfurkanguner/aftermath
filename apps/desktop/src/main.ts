@@ -16,6 +16,7 @@ import { resolveAuthUrl } from "./auth-url.js";
 import { initKeychain, launchSecrets, writeAccountToken, writeMcpSecrets } from "./keychain.js";
 import { installDictationIpc } from "./dictation.js";
 import { installSpeechOutIpc } from "./speech-out.js";
+import { installBackground } from "./background.js";
 import { installPowerEvents } from "./power-events.js";
 import { installBrowserIpc } from "./browser/install.js";
 import type { BrowserPanes } from "./browser/panes.js";
@@ -48,13 +49,23 @@ const SERVER_STOP_GRACE_MS = 2_000;
 
 let server: SupervisedServer | undefined;
 let window: BrowserWindow | undefined;
-/** Set when the server stopped for good before the window existed. */
+/** Set when the server stopped for good: a window opened later says so. */
 let stoppedWith: string | undefined;
 
 const getWindow = (): BrowserWindow | undefined => window;
-const notifier = installNotifier(getWindow, (m) => server?.post(m));
-/** Tells the CURRENT server child whether the window is focused / visible. */
-const sendWindowState = (): void => announceWindowState(getWindow, (m) => server?.post(m));
+const windowOpen = (): boolean => window !== undefined && !window.isDestroyed();
+const notifier = installNotifier(getWindow, (m) => server?.post(m), () => openMainWindow());
+/** AFT-657: the menu bar item, and the app with no window. */
+const background = installBackground({
+  post: (m) => server?.post(m),
+  openMain: () => openMainWindow(),
+  notify: (m) => notifier.handle({ type: "notify", ...m }),
+});
+/** Tells the CURRENT server child whether the window is focused / visible, and whether there is one. */
+const sendWindowState = (): void => {
+  announceWindowState(getWindow, (m) => server?.post(m));
+  server?.post({ type: "window-open", open: windowOpen() });
+};
 
 /**
  * Sign-in: whether `raw` is exactly a URL under the app's own server's ceremony prefix,
@@ -242,6 +253,14 @@ const onShellMessage = (m: SERVER_TO_SHELL): void => {
     writeAccountToken(m.refreshToken);
     return;
   }
+  if (m.type === "background-state") {
+    background.onState(m.state);
+    return;
+  }
+  if (m.type === "update-swap") {
+    background.setUpdating(m.on);
+    return;
+  }
   if (m.type !== "browser-command") {
     notifier.handle(m);
     return;
@@ -270,16 +289,59 @@ const installWindow = (opened: BrowserWindow): void => {
   browserPanes = installBrowserIpc(opened);
   installChromeImportIpc(opened, profile.dataDir);
   opened.on("closed", () => {
-    if (window === opened) browserPanes = undefined;
+    if (window !== opened) return;
+    browserPanes = undefined;
+    sendWindowState();
   });
   watchWindowState(opened, sendWindowState);
   sendWindowState();
 };
 
+/** The window is being opened again: a second click waits for it. */
+let opening = false;
+/** Something asked for the window before the server was up (an app opened at login has none yet). */
+let windowWanted = false;
+
+/**
+ * This Mac's window, in front: the one that is open, or a new one (the menu bar, the Dock, a
+ * notification, a link, a second launch). A hidden E2E window is opened but never shown or focused.
+ */
+const openMainWindow = (): void => {
+  if (window !== undefined && !window.isDestroyed()) {
+    if (e2eHidden()) return;
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+    app.focus({ steal: true });
+    return;
+  }
+  if (server === undefined) {
+    windowWanted = true;
+    return;
+  }
+  if (opening) return;
+  opening = true;
+  const opened = openWindow(server.endpoint).then(async (win) => {
+    // Closed again while it loaded.
+    if (win.isDestroyed()) return;
+    installWindow(win);
+    if (stoppedWith !== undefined) await showError(win, STOPPED_TITLE, stoppedWith);
+  });
+  // The Dock icon comes back with the window.
+  background.syncDock();
+  opened
+    .catch((error: unknown) => console.error(`[desktop] the window did not open: ${error instanceof Error ? error.message : String(error)}`))
+    .finally(() => {
+      opening = false;
+    });
+};
+
 /** The server is gone for good: replace the shell with the "Server stopped" page. */
 const onServerStopped = (lastError: string): void => {
+  background.onServerStopped();
+  // Kept for a window opened later.
+  stoppedWith = lastError;
   if (window && !window.isDestroyed()) void showError(window, STOPPED_TITLE, lastError);
-  else stoppedWith = lastError;
 };
 
 if (!app.requestSingleInstanceLock()) {
@@ -287,18 +349,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   // `aftermath://` links: what each one does is `app-link.ts`'s; here, how the window comes up.
   const linkHandlers: AppLinkHandlers = {
-    focus: () => {
-      // A hidden E2E window is never shown or focused; before the server is up the window opens anyway.
-      if (e2eHidden() || server === undefined) return;
-      if (window !== undefined && !window.isDestroyed()) {
-        if (window.isMinimized()) window.restore();
-        window.show();
-        window.focus();
-        app.focus({ steal: true });
-        return;
-      }
-      void openWindow(server.endpoint).then(installWindow);
-    },
+    focus: openMainWindow,
     deliver: (event) => {
       appLinks.put(event);
       // The open page takes it now; a window still opening takes it when its page starts.
@@ -314,10 +365,7 @@ if (!app.requestSingleInstanceLock()) {
       handleAppLink(link, linkHandlers);
       return;
     }
-    // A hidden E2E window is never restored or focused.
-    if (!window || e2eHidden()) return;
-    if (window.isMinimized()) window.restore();
-    window.focus();
+    openMainWindow();
   });
 
   // The app answers `aftermath://`. A packaged Mac app declares it in its Info.plist; this makes it the
@@ -333,7 +381,12 @@ if (!app.requestSingleInstanceLock()) {
   // Quit waits (bounded) for the server's graceful close to finish: Electron would otherwise tear
   // the utility process down while it is still ending PTYs, flushing records and closing the DB.
   let serverStopped = false;
+  // ⌘Q while something runs closes the windows only (AFT-657): `background.ts` decides.
   app.on("before-quit", (event) => {
+    if (background.keepOnQuit()) {
+      event.preventDefault();
+      return;
+    }
     notifier.dispose();
     if (server === undefined || serverStopped) return;
     serverStopped = true;
@@ -341,11 +394,11 @@ if (!app.requestSingleInstanceLock()) {
     void server.stop(SERVER_STOP_GRACE_MS).finally(() => app.quit());
   });
 
-  // macOS: closing the window keeps the app (and its server, agents and terminals) in the Dock;
-  // a Dock click opens the window again. Elsewhere, and for hidden E2E apps, closing quits.
-  const stayInDock = (): boolean => process.platform === "darwin" && !e2eHidden();
+  // macOS: closing the window keeps the app (and its server, agents and terminals) in the menu bar,
+  // or in the Dock when it has no menu bar item. Elsewhere, and for hidden E2E apps, closing quits.
   app.on("window-all-closed", () => {
-    if (!stayInDock()) app.quit();
+    if (background.allowed) background.syncDock();
+    else app.quit();
   });
   // macOS `aftermath://` links (the Info.plist's CFBundleURLTypes): `aftermath://signed-in` after a
   // sign-in brings the window to the front; `aftermath://join/<token>` also hands the page the token,
@@ -353,12 +406,7 @@ if (!app.requestSingleInstanceLock()) {
   // in the inbox until the page takes it.
   installAppLinks(app, linkHandlers);
   app.on("activate", () => {
-    if (!stayInDock() || server === undefined) return;
-    if (window !== undefined && !window.isDestroyed()) {
-      window.show();
-      return;
-    }
-    void openWindow(server.endpoint).then(installWindow);
+    if (background.allowed) openMainWindow();
   });
 
   void app.whenReady().then(async () => {
@@ -366,10 +414,12 @@ if (!app.requestSingleInstanceLock()) {
     // A packaged app carries its icon in the bundle; dev mode sets the Dock icon by hand.
     else if (!app.isPackaged) app.dock?.setIcon(DEV_DOCK_ICON);
     installAppMenu();
+    background.watchExits();
     // Create the BrowserWindow before awaiting the server so OS window + renderer creation overlap
     // with server startup. The page itself loads only after the server and render guard are ready.
-    const bootWindow = createShellWindow();
-    window = bootWindow.win;
+    // Opened at login, the app starts in the menu bar with no window (AFT-657).
+    const bootWindow = background.openedAtLogin() ? undefined : createShellWindow();
+    window = bootWindow?.win;
     try {
       // The server learns the window state after every (re)ready, never before: its first
       // parentPort message must stay the config. A respawn starts blind, so it is told again.
@@ -395,6 +445,11 @@ if (!app.requestSingleInstanceLock()) {
         appOrigins = [];
       }
       installRenderGuard(session.defaultSession, () => server?.endpoint.port, appOrigins);
+      if (bootWindow === undefined) {
+        const hidden = await background.staysHidden();
+        if (!hidden || windowWanted) openMainWindow();
+        return;
+      }
       const opened = await bootWindow.load(server.endpoint);
       if (!opened.isDestroyed()) {
         installWindow(opened);
@@ -403,12 +458,13 @@ if (!app.requestSingleInstanceLock()) {
     } catch (error) {
       // Closing the pre-created boot window mid-load rejects `loadURL`/`loadFile` with ERR_ABORTED
       // even though the server is already healthy (Dock click reopens it cleanly).
-      if (server !== undefined && bootWindow.win.isDestroyed()) return;
+      if (server !== undefined && bootWindow?.win.isDestroyed() !== false) return;
       const message = error instanceof Error ? error.message : String(error);
       console.error(`[desktop] server failed to start: ${message}`);
-      window = bootWindow.win.isDestroyed()
+      window = bootWindow === undefined || bootWindow.win.isDestroyed()
         ? await openWindow({ error: message })
         : await bootWindow.load({ error: message });
+      background.syncDock();
     }
   });
 }

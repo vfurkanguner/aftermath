@@ -23,6 +23,8 @@ export const startReleaseUpdate = (p: {
   readonly mergeInFlight: () => boolean;
   /** Chat turns going now (any thread, card or not): a restart would cut them off. */
   readonly chatTurns: () => number;
+  /** AFT-657: the desktop's quit is real while the swap script runs, whatever still counts as running. */
+  readonly swapping: (on: boolean) => void;
   readonly scope: Scope.Scope;
 }): Effect.Effect<ReleaseUpdater> =>
   Effect.gen(function* () {
@@ -43,8 +45,14 @@ export const startReleaseUpdate = (p: {
         liveRuns: () => p.board.liveRunCount() + p.chatTurns(),
         mergeInFlight: p.mergeInFlight,
         holdDispatch: (on) => runQuiet(p.board.setDispatchHold(on), "dispatcher hold"),
-        publish: (view) => runQuiet(p.settings.setReleaseUpdate(view), "status"),
+        publish: (view) => {
+          // Not installing (any more): the app stays, so a quit is the owner's again.
+          if (view.state !== "installing") p.swapping(false);
+          return runQuiet(p.settings.setReleaseUpdate(view), "status");
+        },
         startSwap: (script) => {
+          // Before the script starts: it quits the app.
+          p.swapping(true);
           const child = spawn("/bin/bash", [script], { detached: true, stdio: "ignore", env: { ...process.env, PATH: childPath() } });
           child.on("error", (e) => log(`release update: swap script failed to start: ${e.message}`));
           child.unref();

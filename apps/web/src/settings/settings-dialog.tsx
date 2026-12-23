@@ -9,6 +9,7 @@ import { isRemoteWindow } from "@/remote/remote-config";
 import { AccountsSection } from "./accounts-section";
 import { AgentAccountSection } from "./agent-account-section";
 import { AppearanceSection } from "./appearance-section";
+import { BackgroundSection } from "./background-section";
 import { BrowserSection } from "./browser-section";
 import { ComputerSection } from "./computer-section";
 import { SessionSearchSection } from "./session-search-section";
@@ -104,6 +105,8 @@ export function SettingsBody({ requested }: { readonly requested: SettingsTabId 
         <>
           {remote ? null : <UpdateRequiredNote policy={settings.policy} />}
           <NotificationsSection notify={settings.notify} />
+          {/* AFT-657: this Mac's menu bar, and only in the Mac app. */}
+          {remote || window.aftermathShell === undefined || !navigator.platform.startsWith("Mac") ? null : <BackgroundSection background={settings.background} />}
           {/* The host's upload caps: set on the host itself. */}
           {remote ? null : <AttachmentsSection attachments={settings.attachments} />}
           {/* This Mac's sleep: a host's window does not keep the host awake from here. */}

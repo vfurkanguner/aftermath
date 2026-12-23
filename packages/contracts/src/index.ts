@@ -50,6 +50,7 @@ export * from "./scm-patch.js";
 export * from "./schedule.js";
 export * from "./loop.js";
 export * from "./scheduled.js";
+export * from "./background.js";
 export * from "./browser.js";
 export * from "./computer.js";
 export * from "./mcp-apps.js";

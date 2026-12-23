@@ -171,6 +171,8 @@ export class ThreadHub extends Context.Service<
     /** Persisted events with `seq > afterSeq`, then live ones; no gaps, no duplicates. */
     readonly subscribe: (threadId: string, afterSeq: number) => Stream.Stream<ThreadEvent>;
     readonly status: (threadId: string) => ThreadStatus;
+    /** Every thread that is not idle (a turn runs, or waits for the owner), oldest first. */
+    readonly activeThreads: () => ReadonlyArray<{ readonly threadId: string; readonly status: ThreadStatus }>;
     /** Sets the in-memory status; a change is a workspace change. */
     readonly setStatus: (threadId: string, status: ThreadStatus) => Effect.Effect<void>;
     /**
@@ -527,6 +529,7 @@ export const threadHubLayer = Layer.effect(
       serialize,
       subscribe,
       status: (threadId) => statuses.get(threadId) ?? IDLE,
+      activeThreads: () => [...statuses].map(([threadId, status]) => ({ threadId, status })),
       setStatus,
       subagents: (threadId) => (subagentRuns.get(threadId) ?? []).map((r) => r.run),
       noteSubagent,

@@ -90,7 +90,7 @@ const bundledLibrary = (dir) => [`${dir}/src`, `${dir}/package.json`, `${dir}/ts
 const DIST_INPUTS = {
   desktop: {
     dist: "apps/desktop/dist",
-    inputs: [...ROOT_INPUTS, ...builtPackage("apps/desktop"), ...bundledLibrary("packages/contracts")],
+    inputs: [...ROOT_INPUTS, ...builtPackage("apps/desktop"), "apps/desktop/assets", ...bundledLibrary("packages/contracts")],
   },
   web: {
     dist: "apps/web/dist",

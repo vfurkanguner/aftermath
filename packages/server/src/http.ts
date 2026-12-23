@@ -7,7 +7,7 @@ import { BONJOUR_SERVICE_TYPE, LAN_BIND_HOST, type RemoteReach, serverPairLinkTe
 import { ATTACHMENT_DEFAULTS, type AttachmentPrefs, DEFAULT_CLAUDE_ACCOUNT_ID, REMOTE_TEST_REPORT_COPY_DIR, TerminalUnavailable } from "@aftermath/contracts";
 import { capAccessLayer } from "./remote/cap-access.js";
 import { NodeHttpServer } from "@effect/platform-node";
-import { Context, Duration, Effect, Exit, Layer, Option, Scope, Stream } from "effect";
+import { Context, Duration, Effect, Exit, Layer, Option, PubSub, Scope, Stream } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import { SqlClient } from "effect/sql";
@@ -150,6 +150,8 @@ import { mediaGrantsLayer } from "./media/grants.js";
 import { notifyHandlersLayer } from "./notify/handlers.js";
 import { BoardNoticeTracker } from "./notify/board-notices.js";
 import { CreatorNoticeTracker } from "./notify/creator-notices.js";
+import { buildBackgroundState, NeedsYouTracker, watchBackgroundState } from "./background/background-state.js";
+import { updateCheckText } from "./release-update/check-result.js";
 import { BOARD_NOTICES_THROTTLE_MS, watchBoardNotices } from "./notify/board-notices-watch.js";
 import { BOARD_RULES_THROTTLE_MS, BOARD_RULES_TICK_MS, watchBoardRules } from "./kanban/rules-watch.js";
 import { readAllBoardRules } from "./kanban/rules.js";
@@ -1690,6 +1692,7 @@ export const startServer = (
               mergeInFlight: () => mergeQueue?.busy() ?? false,
               // Chat turns too (a thread the owner runs outside any card): what keep-awake counts as working.
               chatTurns: () => Context.get(engine, ThreadHub).stats().statuses,
+              swapping: (on) => opts.shellPort.post({ type: "update-swap", on }),
               scope,
             });
       // First: it sets the dispatcher's pre-start hook, so the resume below (which may dispatch)
@@ -1735,6 +1738,67 @@ export const startServer = (
           tracker: new CreatorNoticeTracker(transientMergeWait),
           throttleMs: BOARD_NOTICES_THROTTLE_MS,
           log: (line) => Effect.sync(() => console.error(`[server] creator ${line}`)),
+        }).pipe(Scope.provide(scope), Effect.forkIn(scope));
+      }
+      // AFT-657: the menu bar item (the desktop main draws it): what runs, what needs the owner.
+      if (opts.shellPort.connected) {
+        const hub = Context.get(engine, ThreadHub);
+        const settings = Context.get(engine, SettingsService);
+        const cardsChanged = yield* PubSub.sliding<void>(1);
+        const tracker = new NeedsYouTracker(() => void PubSub.publishUnsafe(cardsChanged, undefined));
+        const activeThread = ({ threadId, status }: ReturnType<typeof hub.activeThreads>[number]) =>
+          Effect.gen(function* () {
+            const thread = yield* Threads.get(threadId);
+            if (Option.isNone(thread)) return [];
+            const card = yield* Cards.cardOfChat(threadId);
+            return [
+              {
+                threadId,
+                status,
+                projectId: thread.value.projectId,
+                title: thread.value.title,
+                cardId: Option.isSome(card) ? card.value.cardId : null,
+                scheduled: thread.value.scheduledTask !== undefined,
+              },
+            ];
+          }).pipe(Effect.provideContext(db));
+        const merging = () => mergeQueue?.busy() ?? false;
+        yield* watchBoardNotices<never>({
+          signals: Effect.map(board.subscribe, Stream.fromSubscription),
+          all: ALL_PROJECTS,
+          projectsWithCards: Cards.projectIdsWithCards().pipe(Effect.provideContext(db)),
+          snapshot: Context.get(kanban, BoardService).noticeSnapshot,
+          notify: () => Effect.void,
+          tracker,
+          throttleMs: BOARD_NOTICES_THROTTLE_MS,
+          log: (line) => Effect.sync(() => console.error(`[server] menu bar ${line}`)),
+        }).pipe(Scope.provide(scope), Effect.forkIn(scope));
+        yield* watchBackgroundState({
+          changes: Stream.mergeAll<unknown, never, never>(
+            [
+              hub.watchWorkspace(Effect.void),
+              settings.changes,
+              Stream.fromPubSub(cardsChanged),
+              Stream.unwrap(Effect.map(board.subscribe, Stream.fromSubscription)),
+            ],
+            { concurrency: "unbounded" },
+          ),
+          polled: () => `${terminalService.count()} ${merging()}`,
+          read: Effect.map(Effect.suspend(() => Effect.forEach(hub.activeThreads(), activeThread)), (threads) => {
+            const cardRuns = board.stats().running;
+            return buildBackgroundState({
+              threads: threads.flat(),
+              needsYouCards: tracker.items(),
+              cardRuns,
+              taskSlots: board.liveRunCount() - cardRuns,
+              terminals: terminalService.count(),
+              merging: merging(),
+              jobs: chatService.backgroundJobs.count(),
+              prefs: settings.get().background,
+            });
+          }),
+          post: (state) => opts.shellPort.post({ type: "background-state", state }),
+          log: (line) => Effect.sync(() => console.error(`[server] ${line}`)),
         }).pipe(Scope.provide(scope), Effect.forkIn(scope));
       }
       // P7f: the boards' automation rules, on the same board signals (background: its first pass
@@ -1802,9 +1866,24 @@ export const startServer = (
               lastWakeUpdateCheck = nowMs;
               void releaseUpdater.check();
             });
+      // AFT-657: the menu bar's "Check for Updates…" always says what it found.
+      const checkNow = Effect.promise(async () => {
+        const before = releaseUpdater?.view();
+        await releaseUpdater?.check();
+        opts.shellPort.post({
+          type: "notify",
+          notificationId: crypto.randomUUID(),
+          ...updateCheckText(before, releaseUpdater?.view(), opts.version),
+          silent: true,
+        });
+      });
       yield* opts.shellPort.messages.pipe(
         Stream.runForEach((message) =>
-          message.type === "power"
+          message.type === "check-release"
+            ? Effect.asVoid(Effect.forkIn(checkNow, scope))
+            : message.type === "window-open"
+            ? Effect.sync(() => terminalService.setWindowOpen(message.open))
+            : message.type === "power"
             ? Effect.andThen(board.onPower(message.event), scheduler.onPower(message.event)).pipe(
                 Effect.andThen(message.event === "resume" ? triggerReleaseCheck(30_000) : Effect.void),
               )
