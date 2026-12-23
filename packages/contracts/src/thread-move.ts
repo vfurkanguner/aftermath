@@ -19,7 +19,7 @@ export const THREAD_MOVE_READY_PATH = "/thread-move/ready";
 /**
  * AFT-645: the agent's own sign-in on a paired server, started from this Mac (owner devices only):
  * `POST {agent}` starts it, `GET /<id>` reads it, `POST /<id>/code {code}` hands it a pasted code.
- * Every answer is an `AgentSignInState`. The credentials stay there, in the remote user's config.
+ * Every answer is an `RemoteSignIn`. The credentials stay there, in the remote user's config.
  */
 export const AGENT_SIGN_IN_PATH = "/thread-move/sign-in";
 
@@ -310,30 +310,30 @@ export type SignInAgent = (typeof SIGN_IN_AGENTS)[number];
  * `waiting-for-code`: the login asks for the code the browser shows, to be pasted;
  * `done`: signed in there; `failed`: see `failure`.
  */
-export const AGENT_SIGN_IN_STATES = ["started", "waiting-for-code", "done", "failed"] as const;
-export type AgentSignInStateName = (typeof AGENT_SIGN_IN_STATES)[number];
+export const REMOTE_SIGN_IN_STATES = ["started", "waiting-for-code", "done", "failed"] as const;
+export type RemoteSignInStateName = (typeof REMOTE_SIGN_IN_STATES)[number];
 
 /**
  * `cli-missing`: the agent's CLI is not installed there; `exited`: the login ended without signing
  * in; `timed-out`: nobody finished it in time; `unsupported`: the other machine's Aftermath is too
  * old for a link sign-in; `offline`: it is not reachable; `gone`: no such sign-in (it ended).
  */
-export const AGENT_SIGN_IN_FAILURES = ["cli-missing", "exited", "timed-out", "unsupported", "offline", "gone"] as const;
-export type AgentSignInFailure = (typeof AGENT_SIGN_IN_FAILURES)[number];
+export const REMOTE_SIGN_IN_FAILURES = ["cli-missing", "exited", "timed-out", "unsupported", "offline", "gone"] as const;
+export type RemoteSignInFailure = (typeof REMOTE_SIGN_IN_FAILURES)[number];
 
-export const AgentSignInState = Schema.Struct({
+export const RemoteSignIn = Schema.Struct({
   id: Schema.String,
   agent: Schema.Literals(SIGN_IN_AGENTS),
-  state: Schema.Literals(AGENT_SIGN_IN_STATES),
+  state: Schema.Literals(REMOTE_SIGN_IN_STATES),
   /** The link to open in the owner's browser; null until the login prints it. */
   url: Schema.NullOr(Schema.String),
   /** A device code to enter on that page (Codex); null when the flow has none. */
   deviceCode: Schema.NullOr(Schema.String),
-  failure: Schema.NullOr(Schema.Literals(AGENT_SIGN_IN_FAILURES)),
+  failure: Schema.NullOr(Schema.Literals(REMOTE_SIGN_IN_FAILURES)),
   /** The login's last words when it failed (never a secret: what it printed). */
   detail: Schema.NullOr(Schema.String),
 });
-export type AgentSignInState = typeof AgentSignInState.Type;
+export type RemoteSignIn = typeof RemoteSignIn.Type;
 
 /** One agent's sign-in on a machine: `null` when the machine could not tell (offline, too old). */
 export const HostAgentSignIn = Schema.Struct({ agent: Schema.Literals(SIGN_IN_AGENTS), signedIn: Schema.NullOr(Schema.Boolean) });
@@ -364,7 +364,7 @@ export const SIGN_IN_COPY = {
     unsupported: "Aftermath on {machine} is too old for a link sign-in. Update it, or use a terminal.",
     offline: "{machine} is not reachable.",
     gone: "The sign-in has ended. Start it again.",
-  } satisfies Record<AgentSignInFailure, string>,
+  } satisfies Record<RemoteSignInFailure, string>,
   install: { claude: "npm i -g @anthropic-ai/claude-code", codex: "npm i -g @openai/codex" } satisfies Record<SignInAgent, string>,
 } as const;
 
@@ -380,17 +380,17 @@ export const ThreadMoveRpcs = RpcGroup.make(
   /** AFT-645: starts `agent`'s own sign-in on a paired server; a failure to start is a `failed` state. */
   Rpc.make("StartAgentSignIn", {
     payload: { hostId: Schema.String, agent: Schema.Literals(SIGN_IN_AGENTS) },
-    success: AgentSignInState,
+    success: RemoteSignIn,
     error: Schema.Union([NotFound, DbError]),
   }),
   Rpc.make("GetAgentSignIn", {
     payload: { hostId: Schema.String, signInId: Schema.String },
-    success: AgentSignInState,
+    success: RemoteSignIn,
     error: Schema.Union([NotFound, DbError]),
   }),
   Rpc.make("SendAgentSignInCode", {
     payload: { hostId: Schema.String, signInId: Schema.String, code: Schema.String.check(Schema.isMaxLength(4096)) },
-    success: AgentSignInState,
+    success: RemoteSignIn,
     error: Schema.Union([NotFound, DbError]),
   }),
   /** Each sign-in agent's state on a paired server (Settings › Machines). */

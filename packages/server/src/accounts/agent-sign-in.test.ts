@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { type LoginProcess, makeAgentSignIn, readLoginOutput } from "./agent-sign-in.js";
 
 /** A login stand-in: the test prints its output and ends it. */

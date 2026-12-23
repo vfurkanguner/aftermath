@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { accessSync, constants } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
-import type { AgentSignInFailure, AgentSignInState, SignInAgent } from "@aftermath/contracts";
+import type { RemoteSignInFailure, RemoteSignIn, SignInAgent } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { spawn as ptySpawn } from "node-pty";
 import type { AccountServiceShape } from "./account-service.js";
@@ -29,10 +29,10 @@ export interface LoginProcess {
 export type SpawnLogin = (agent: SignInAgent) => Effect.Effect<LoginProcess | null>;
 
 export interface AgentSignInShape {
-  readonly start: (agent: SignInAgent) => Effect.Effect<AgentSignInState>;
+  readonly start: (agent: SignInAgent) => Effect.Effect<RemoteSignIn>;
   /** `null`: no such sign-in (it ended long ago, or never was). */
-  readonly get: (id: string) => Effect.Effect<AgentSignInState | null>;
-  readonly sendCode: (id: string, code: string) => Effect.Effect<AgentSignInState | null>;
+  readonly get: (id: string) => Effect.Effect<RemoteSignIn | null>;
+  readonly sendCode: (id: string, code: string) => Effect.Effect<RemoteSignIn | null>;
 }
 
 /** A login nobody finishes is stopped after this. */
@@ -74,8 +74,8 @@ const lastLine = (raw: string): string | null => {
 interface Session {
   readonly id: string;
   readonly agent: SignInAgent;
-  state: AgentSignInState["state"];
-  failure: AgentSignInFailure | null;
+  state: RemoteSignIn["state"];
+  failure: RemoteSignInFailure | null;
   output: string;
   proc: LoginProcess | null;
   endedAt: number | null;
@@ -98,7 +98,7 @@ export const makeAgentSignIn = (config: AgentSignInConfig): AgentSignInShape => 
   const timeoutMs = config.timeoutMs ?? SIGN_IN_TIMEOUT_MS;
   const firstLinkWaitMs = config.firstLinkWaitMs ?? FIRST_LINK_WAIT_MS;
 
-  const view = (s: Session): AgentSignInState => {
+  const view = (s: Session): RemoteSignIn => {
     const read = readLoginOutput(s.agent, s.output);
     return {
       id: s.id,
@@ -114,7 +114,7 @@ export const makeAgentSignIn = (config: AgentSignInConfig): AgentSignInShape => 
     for (const w of s.waiters) w();
     s.waiters.clear();
   };
-  const end = (s: Session, state: "done" | "failed", failure: AgentSignInFailure | null) => {
+  const end = (s: Session, state: "done" | "failed", failure: RemoteSignInFailure | null) => {
     if (s.endedAt !== null) return;
     s.state = state;
     s.failure = failure;
