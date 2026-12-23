@@ -10,6 +10,7 @@ import {
   type MoveRefusal,
   NotFound,
   ThreadBundleV1,
+  THREAD_MOVE_READY_PATH,
   ThreadMoveRefused,
   type ThreadMoveView,
 } from "@aftermath/contracts";
@@ -23,7 +24,7 @@ import type { RemoteCaller } from "../remote/signing.js";
 import type { PeerHttp } from "./client.js";
 import { abortOut, buildOut, claimOut, commitOut, resumedOut, type SourceDeps } from "./source.js";
 import { appendAt, ensureStaging, partPath, removeStaging, sizeOf, stagingDir, verifyPart } from "./staging.js";
-import { dropStagingIn, finalizeIn, type Imported, importBundle, rollbackIn, type TargetDeps } from "./target.js";
+import { agentSignedIn, dropStagingIn, finalizeIn, type Imported, importBundle, rollbackIn, type TargetDeps } from "./target.js";
 
 /*
  * Thread move (spec 2026-12-07-thread-move-design): both machines' sides of a move.
@@ -74,6 +75,8 @@ export interface MoveRoutes {
   readonly inCommit: (caller: RemoteCaller, moveId: string) => Effect.Effect<MoveRouteAnswer>;
   readonly inAbort: (caller: RemoteCaller, moveId: string) => Effect.Effect<MoveRouteAnswer>;
   readonly inStatus: (moveId: string) => Effect.Effect<MoveRouteAnswer>;
+  /** AFT-644: whether a chat of `agent` can run here (`{ signedIn }`), asked before a push claims anything. */
+  readonly ready: (caller: RemoteCaller, agent: string) => Effect.Effect<MoveRouteAnswer>;
 }
 
 export interface ThreadMoveShape {
@@ -561,6 +564,18 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           const p = yield* config.peer(hostId);
           if (p === null) return yield* Effect.fail(refused("offline"));
           yield* Effect.addFinalizer(() => Effect.sync(p.release));
+          // AFT-644: refused before anything moves when the target's CLI for this chat's agent is
+          // signed out (credentials are never copied). A host too old to answer is not refused.
+          const agent = (yield* sql<{ agent: string }>`SELECT agent FROM threads WHERE id = ${threadId}`.pipe(Effect.orDie))[0]?.agent;
+          if (agent !== undefined) {
+            const answer = yield* tryPromise(() => p.json("GET", `${THREAD_MOVE_READY_PATH}?agent=${encodeURIComponent(agent)}`)).pipe(
+              Effect.timeout("30 seconds"),
+              Effect.option,
+            );
+            if (Option.isSome(answer) && answer.value.status === 200 && (answer.value.body as { signedIn?: unknown } | null)?.signedIn === false) {
+              return yield* Effect.fail(refused("agent-signed-out"));
+            }
+          }
           const moveId = randomUUID();
           // Only the claim here (quick); the runner builds the bundle, then uploads it.
           yield* claimOut(sourceDeps, { threadId, moveId, peer: { name: p.name, hostId }, mode: "push" });
@@ -713,6 +728,11 @@ export const makeThreadMove = (config: ThreadMoveConfig) =>
           yield* publish;
           return done ? ok() : notFound;
         }),
+      ready: (caller, agent) =>
+        owner(
+          caller,
+          agentSignedIn(config.accounts, agent).pipe(Effect.map((signedIn) => ok({ signedIn }))),
+        ),
       inBegin: (caller, body) =>
         owner(
           caller,

@@ -82,6 +82,7 @@ const peerHttp = (from: string, to: string): PeerHttp => {
   const dispatch = (method: string, path: string, body: unknown) => {
     const { side, id, rest } = split(path);
     const r = routes();
+    if (side === "ready" && method === "GET") return r.ready(caller, new URL(path, "http://x").searchParams.get("agent") ?? "");
     if (side === "out" && id === undefined) return r.outBegin(caller, body);
     if (side === "out" && rest === undefined && method === "GET") return r.outStatus(id!);
     if (side === "out" && rest === "commit") return r.outCommit(caller, id!, body);
@@ -124,6 +125,9 @@ const peerHttp = (from: string, to: string): PeerHttp => {
   };
 };
 
+/** Config dirs whose CLI says it is signed out (`checkLogin` → needs-login). */
+const signedOutDirs = new Set<string>();
+
 const accountsFor = (configDir: string, work: string): AccountServiceShape => {
   const make = (id: string, name: string, dir: string): Account =>
     ({ id, kind: "claude", name, configDir: dir, managed: false, shareSetup: false, status: "ok", statusAt: null, credentialWarning: false, links: [] }) as unknown as Account;
@@ -135,6 +139,10 @@ const accountsFor = (configDir: string, work: string): AccountServiceShape => {
       return a === undefined ? Effect.fail({ _tag: "AccountNotFound" }) : Effect.succeed(a);
     },
     defaultFor: () => Effect.succeed(all[0]!),
+    checkLogin: (id: string) => {
+      const a = all.find((x) => x.id === id)!;
+      return Effect.succeed({ ...a, status: signedOutDirs.has(a.configDir ?? "") ? "needs-login" : "ok" });
+    },
   } as unknown as AccountServiceShape;
 };
 
@@ -438,6 +446,36 @@ moveTest("a download answered 200 with no bytes backs off instead of looping", a
 
 // A plain test (follow-ups batch 4): it stops before the import and commit, and it was not among
 // the merge check's observed timeouts, so the merge check keeps the refusal and unfreeze path.
+// AFT-644: credentials are never copied, so a target whose agent CLI is signed out refuses up front.
+test("push to a target whose agent CLI is signed out is refused before anything moves", async () => {
+  const { threadId } = await worktreeChat("signed-out-a");
+  signedOutDirs.add(B.configDir);
+  try {
+    const exit = await Effect.runPromiseExit(A.moves.moveTo(threadId, "host-B"));
+    const error = Exit.isFailure(exit) ? exit.cause.reasons.find((r) => r._tag === "Fail") : undefined;
+    expect((error as { error?: ThreadMoveRefused } | undefined)?.error?.reason).toBe("agent-signed-out");
+    const movesOf = async (m: Machine) => (await Effect.runPromise(m.sql<{ n: number }>`SELECT COUNT(*) AS n FROM thread_moves WHERE thread_id = ${threadId} OR source_thread_id = ${threadId}`))[0]!.n;
+    expect(await movesOf(A)).toBe(0);
+    expect(await movesOf(B)).toBe(0);
+    expect(Option.getOrThrow(await run(A, Threads.get(threadId))).move).toBeUndefined();
+    expect(A.holds.has(threadId)).toBe(false);
+  } finally {
+    signedOutDirs.delete(B.configDir);
+  }
+});
+
+test("a target signed in answers ready; an agent without accounts is never refused", async () => {
+  const ready = (agent: string) => Effect.runPromise(B.moves.routes.ready(callerFrom("A"), agent));
+  expect(await ready("claude")).toEqual({ status: 200, body: { signedIn: true } });
+  signedOutDirs.add(B.configDir);
+  try {
+    expect(await ready("claude")).toEqual({ status: 200, body: { signedIn: false } });
+    expect(await ready("scripted")).toEqual({ status: 200, body: { signedIn: true } });
+  } finally {
+    signedOutDirs.delete(B.configDir);
+  }
+});
+
 test("a target without the project refuses after the transfer; the source unfreezes", async () => {
   const { threadId } = await worktreeChat("noproj-a");
   // B forgets the project for this one move.
