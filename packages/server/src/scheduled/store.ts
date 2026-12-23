@@ -410,6 +410,33 @@ export const enabledActionTasks = (action: ScheduleAction) =>
     return rows.map(toTask);
   }).pipe(Effect.orDie);
 
+/**
+ * Harness 2026-12-23: when main's whole suite last gave a result (green, red with failures, or
+ * skipped because main had not moved since a green one), as epoch ms; null: never. A run that
+ * failed before its tests ran or whose suite did not finish is no result.
+ */
+export const lastMainVerifiedAt = (projectId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly at: number | null }>`SELECT MAX(r.ended_at) AS at FROM scheduled_task_runs r
+      JOIN scheduled_tasks t ON t.id = r.task_id
+      WHERE t.project_id = ${projectId} AND t.action = 'main-e2e' AND r.ended_at IS NOT NULL
+        AND (r.status IN ('done', 'skipped-unchanged') OR (r.status = 'failed' AND r.error LIKE 'Main is red%'))`;
+    return rows[0]?.at ?? null;
+  }).pipe(Effect.orDie);
+
+/** Main counts as unverified past this long without a whole-suite result (a nightly plus slack). */
+export const MAIN_VERIFIED_MAX_AGE_MS = 26 * 3_600_000;
+
+/** Why main is unverified at `nowMs` (null: a whole-suite result is recent enough). Pure. */
+export const mainUnverifiedReason = (lastAt: number | null, nowMs: number): string | null => {
+  if (lastAt === null) return "main has no whole-suite result yet";
+  const age = nowMs - lastAt;
+  if (age <= MAIN_VERIFIED_MAX_AGE_MS) return null;
+  const hours = Math.floor(age / 3_600_000);
+  return hours >= 48 ? `no whole-suite result on main for ${Math.floor(hours / 24)} days` : `no whole-suite result on main for ${hours} h`;
+};
+
 /** Review 2026-12-14: whether the project has an enabled task of `action`. */
 export const hasEnabledActionTask = (projectId: string, action: ScheduleAction) =>
   Effect.gen(function* () {

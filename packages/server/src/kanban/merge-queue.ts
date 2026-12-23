@@ -397,6 +397,15 @@ export const resolveCheckEntries = (
 ): ReadonlyArray<ResolvedCheck & { readonly configured: string }> =>
   checks.flatMap((configured) => resolveChecks([configured], ...rest).map((c) => ({ ...c, configured })));
 
+/**
+ * Harness 2026-12-23: the affected e2e check with the core set (`--core <why>`) when main has no
+ * recent whole-suite result (`why`; null: verified, the checks as they are).
+ */
+export const withCoreSet = <C extends { readonly command: string }>(checks: ReadonlyArray<C>, why: string | null): ReadonlyArray<C> =>
+  why === null
+    ? checks
+    : checks.map((c) => (c.command.includes(E2E_SELECTOR) && c.command.includes(MERGE_E2E_OUTPUT) ? { ...c, command: `${c.command} --core ${shWord(why)}` } : c));
+
 /** The checks of a resolved list that run (the skipped ones left out). */
 export const runnableChecks = <C extends ResolvedCheck>(checks: ReadonlyArray<C>): ReadonlyArray<C> =>
   checks.filter((c) => c.skip === undefined);
@@ -885,6 +894,11 @@ export interface MergeDeps {
    * Harness 2026-12-14: the merge check's affected e2e results, once the merge is on main: main's
    * baseline at `sha` (the merged commit, now main's head), source `merge-check`. Best effort.
    */
+  /**
+   * Harness 2026-12-23: why main counts as unverified (no whole-suite result on it recently), or
+   * null. Absent: never (the checks as configured).
+   */
+  readonly mainUnverified?: (projectId: string) => Effect.Effect<string | null>;
   readonly mergedTestResults?: (
     projectId: string,
     sha: string,
@@ -1515,7 +1529,11 @@ const mergeAttempt = (deps: MergeDeps, cardId: string): Effect.Effect<MergeResul
           yield* log(`merge ${cardId}: ${check.skip}`);
           if (deps.checkSkipped !== undefined) yield* deps.checkSkipped(cardId, check.skip);
         }
-        const resolved = runnableChecks(all);
+        // Harness 2026-12-23: main has no recent whole-suite result: the affected e2e check also runs
+        // the app's life-cycle tests (`--core`), so a merge never lands on an unverified main
+        // unchecked on what every user hits.
+        const unverified = deps.mainUnverified === undefined ? null : yield* deps.mainUnverified(projectId);
+        const resolved = withCoreSet(runnableChecks(all), unverified);
         const packageManager = deps.packageManager === undefined ? undefined : yield* deps.packageManager(projectId);
         // AFT-629: where each check runs, chosen before anything is installed (a check no machine
         // may run now waits, like a service that is down: retried on the sync cycle).

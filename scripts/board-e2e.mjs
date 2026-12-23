@@ -1,5 +1,5 @@
 // node scripts/board-e2e.mjs --output <dir> [--base <ref>] [--max <n>] [--no-build] [--dry-run]
-//   [--no-main-check] [--no-retry] [--nightly [--quarantine-state <file>]]
+//   [--no-main-check] [--no-retry] [--nightly [--quarantine-state <file>]] [--core <why>]
 //
 // Quarantine (owner 2026-12-09, scripts/board-e2e/quarantine.mjs): the known-flaky tests listed in
 // e2e/quarantine.json, plus the board's automatic list (`E2E_QUARANTINE_AUTO`, 2026-12-13), run in
@@ -204,6 +204,7 @@ function parseArgs(argv) {
     nightly: false,
     quarantineState: null,
     probe: false,
+    core: null,
   };
   // The board's nightly on main tells its suite `E2E_NIGHTLY=1` (it appends only `--output`).
   if (process.env.E2E_NIGHTLY === "1") opts.nightly = true;
@@ -226,6 +227,8 @@ function parseArgs(argv) {
     else if (a === "--dry-run") opts.dryRun = true;
     else if (a === "--no-main-check") opts.mainCheck = false;
     else if (a === "--no-retry") opts.retry = false;
+    // Harness 2026-12-23: main has no recent whole-suite result (the board says why): the core set runs too.
+    else if (a === "--core") opts.core = argv[++i] ?? "main is not verified";
     else fail(`unknown argument ${a}`);
   }
   if (!Number.isInteger(opts.max) || opts.max < 1) fail("--max must be a positive integer");
@@ -601,6 +604,7 @@ const selected = selectSpecs({
   // the rest. A main batch's bisection probe is main's tier, not a card's: never capped.
   budget: opts.probe ? Number.POSITIVE_INFINITY : cardTestBudgetOf(process.env),
   nightly: opts.nightly,
+  core: opts.core,
 });
 const instructions = readInstructions(process.env);
 const asked = applyInstructions(

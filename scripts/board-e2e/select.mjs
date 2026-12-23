@@ -681,6 +681,18 @@ export const SMOKE_SPECS = ["phase-1.spec.ts"];
 /** The smoke set on a machine that cannot run `SMOKE_SPECS` (Linux: no Electron app; AFT-631). */
 export const LINUX_SMOKE_SPECS = ["e2e-artifacts-untracked.spec.ts"];
 
+/**
+ * Harness 2026-12-23: the app's life cycle (boot, a restart or a kill mid-turn, a clean quit). A
+ * card's selection rarely names these, so only main's whole suite checked them; when main has no
+ * recent whole-suite result (`core`: why), every run adds them, so main is never left unchecked on
+ * what every user hits. `tests` null: the whole spec.
+ */
+export const CORE_TESTS = [
+  { spec: "phase-1.spec.ts", tests: null },
+  { spec: "phase-2.spec.ts", tests: ["restart-mid-turn", "restart-mid-approval", "server-sigkill-mid-turn"] },
+  { spec: "phase-14-hygiene.spec.ts", tests: null },
+];
+
 const SOURCE_FILE = /^(apps|packages)\/.+\.(tsx?|mts|mjs|js|css)$/;
 const UNIT_TEST = /\.(test|spec)\.[cm]?[jt]sx?$/;
 /** A spec of the suite (`e2e/<name>`) or of the iPhone app (`e2e/ios/<name>`, named `ios/<name>`). */
@@ -1128,6 +1140,7 @@ function testsUsing({ blocks, outside }, seeds) {
  * @param {number} [input.budget] the card's budget in tests (`CARD_TEST_BUDGET`): a selection over
  *   it runs a capped, prioritized subset (`capToBudget`); never applied to the nightly
  * @param {boolean} [input.nightly] the nightly run: the whole suite, whatever changed
+ * @param {string|null} [input.core] main has no recent whole-suite result (why): the life-cycle tests (`CORE_TESTS`) run too
  */
 export function selectSpecs({
   changed,
@@ -1140,6 +1153,7 @@ export function selectSpecs({
   budget = CARD_TEST_BUDGET,
   nightly = false,
   os = process.platform,
+  core = null,
 }) {
   const known = new Map([...specs, ...iosSpecs].map((s) => [s.name, s]));
   // 2026-12-13 (owner): a card's run never runs the whole suite. A change to a global input (the
@@ -1197,6 +1211,15 @@ export function selectSpecs({
     }
     record(name, titles);
   };
+  // Harness 2026-12-23: main has no recent whole-suite result: the life-cycle tests run too (pinned,
+  // never cut by the budget).
+  if (core !== null && !nightly)
+    for (const { spec, tests } of CORE_TESTS) {
+      if (!known.has(spec)) continue;
+      const reason = `core set (${core})`;
+      if (tests === null) hitWhole(spec, 100, reason, true);
+      else hitTests(spec, 100, tests, reason, true);
+    }
   const ignored = [];
   const generic = [];
   /** What the selection narrowed and why (a boot file changed by additions only, …): the report's notes. */

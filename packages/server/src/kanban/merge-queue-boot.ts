@@ -20,6 +20,7 @@ import { clearHarnessStreak, harnessFailureWrite, type HarnessOutcome } from "./
 import { MAIN_RED_STALL, recordStewardStall } from "../db/card-metrics.js";
 import { openMainRedTitle } from "./main-red.js";
 import { projectProfileState } from "./project-profile-store.js";
+import * as ScheduledStore from "../scheduled/store.js";
 import * as Outcomes from "../db/outcomes.js";
 import { culpritsOf } from "./outcomes.js";
 import {
@@ -144,6 +145,13 @@ export const startMergeQueue = (
       // Harness 2026-12-14: the merge check's affected e2e results are main's baseline at the merge.
       mergedTestResults: (projectId, sha, results) =>
         MainTestResults.record(projectId, results, { sha, source: "merge-check", at: new Date().toISOString() }).pipe(withDb),
+      // Harness 2026-12-23: main without a recent whole-suite result: the merge's e2e check adds the core set.
+      mainUnverified: (projectId) =>
+        ScheduledStore.lastMainVerifiedAt(projectId).pipe(
+          Effect.map((at) => ScheduledStore.mainUnverifiedReason(at, Date.now())),
+          withDb,
+          orElse<string | null>(null),
+        ),
       // 2026-12-11 (board steward): a merge held while main is red.
       mainRed: (projectId, cardId) => openMainRedTitle(projectId, cardId).pipe(withDb, orElse<string | null>(null)),
       held: (cardId, why, mainSha, errors) =>
