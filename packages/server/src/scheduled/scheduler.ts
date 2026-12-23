@@ -203,6 +203,49 @@ const LOOP_EXPIRED_COPY = "It expired 30 days after it was started.";
 /** Metrics 2: how often projects without a report task are looked for (besides the boot). */
 export const REPORT_SEED_EVERY_MS = 3_600_000;
 
+/*
+ * Harness 2026-12-23: the nightly whole suite on main failed internally every night from 12-15 to
+ * 12-23 (its leftover worktree could not be removed: `fs/remove-tree.ts`). Its runs said only "The
+ * nightly run failed internally.", the reason was in the server log alone, and no card or
+ * attention said the net under the affected-only test runs was gone. Main collected failures in
+ * specs no card selected, and they surfaced later as "red on main" on unrelated cards.
+ */
+export const NIGHTLY_INTERNAL_PREFIX = "The nightly run failed internally";
+/** Internal failures in a row that open the "nightly is broken" card. */
+export const NIGHTLY_BROKEN_STREAK = 2;
+export const NIGHTLY_BROKEN_TITLE = "Nightly e2e on main is not running";
+const NIGHTLY_REASON_MAX = 300;
+
+/** The run's error: the prefix and the cause's first meaningful line, bounded. */
+export const nightlyInternalError = (pretty: string): string => {
+  const line = pretty
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => l !== "" && !l.startsWith("at "));
+  if (line === undefined) return `${NIGHTLY_INTERNAL_PREFIX}.`;
+  const bounded = line.length > NIGHTLY_REASON_MAX ? `${line.slice(0, NIGHTLY_REASON_MAX)}…` : line;
+  return `${NIGHTLY_INTERNAL_PREFIX}: ${bounded}`;
+};
+
+/** How many of the newest runs (newest first) failed internally in a row. */
+export const nightlyBrokenStreak = (runs: ReadonlyArray<Pick<Store.RunRow, "status" | "error">>): number => {
+  let n = 0;
+  for (const r of runs) {
+    if (r.status !== "failed" || r.error === null || !r.error.startsWith(NIGHTLY_INTERNAL_PREFIX)) break;
+    n++;
+  }
+  return n;
+};
+
+export const nightlyBrokenDescription = (taskTitle: string, reason: string): string =>
+  [
+    `The scheduled task “${taskTitle}” (the whole e2e suite at main's head) failed before any test ran on its last ${NIGHTLY_BROKEN_STREAK} runs, so nothing checks the specs no card's test run selected.`,
+    "",
+    `Last reason: ${reason}`,
+    "",
+    "Find why the run cannot start (the server log has the full cause under “nightly run … failed”), fix it, then use the task's Run now to confirm a run gets through.",
+  ].join("\n");
+
 const toRun = (r: Store.RunRow): ScheduledRun => ({
   id: r.id,
   taskId: r.taskId,
@@ -418,6 +461,29 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
      * green run is skipped (Run now always runs). Its suite runs in a fiber of its own (it takes
      * long); `mainLive` keeps the pump from starting it twice while it waits for a slot.
      */
+    /**
+     * Harness 2026-12-23: the nightly failed internally (no suite result at all) on the last
+     * `NIGHTLY_BROKEN_STREAK` runs in a row: one To do card says so, with the reason, once per
+     * streak (on the run that reaches it, never again until a run gets through). Best effort.
+     */
+    const reportNightlyBroken = (task: Store.TaskRow, accountId: string) =>
+      Effect.gen(function* () {
+        const recent = yield* Store.listRuns(task.id, NIGHTLY_BROKEN_STREAK + 1).pipe(withDb);
+        if (nightlyBrokenStreak(recent) !== NIGHTLY_BROKEN_STREAK) return;
+        const reason = recent[0]?.error ?? NIGHTLY_INTERNAL_PREFIX;
+        yield* deps.board.createCard({
+          projectId: task.projectId,
+          column: "todo",
+          title: NIGHTLY_BROKEN_TITLE,
+          description: nightlyBrokenDescription(task.title, reason),
+          agent: task.agent,
+          model: task.model,
+          permissionMode: task.permissionMode,
+          accountId,
+          createdByTask: { label: `scheduled task “${task.title}”`, runId: recent[0]?.id ?? task.id },
+        });
+      });
+
     const startMainE2e = (run: Store.RunRow, task: Store.TaskRow) =>
       Effect.gen(function* () {
         if (mainLive.has(run.id)) return;
@@ -558,7 +624,13 @@ export const makeScheduler = (deps: SchedulerDeps): Effect.Effect<SchedulerShape
               ? Effect.failCause(cause)
               : deps.log(`nightly run ${run.id} failed: ${Cause.pretty(cause)}`).pipe(
                   Effect.andThen(batchErrored.pipe(Effect.ignore)),
-                  Effect.andThen(finish(run.id, task.projectId, { status: "failed", waitingFor: null, error: "The nightly run failed internally." })),
+                  // Harness 2026-12-23: the reason goes on the run (it was only in the log), and a
+                  // second such night in a row opens a card: the nightly is the net under the
+                  // affected-only test runs, and it failed silently every night for a week.
+                  Effect.andThen(
+                    finish(run.id, task.projectId, { status: "failed", waitingFor: null, error: nightlyInternalError(Cause.pretty(cause)) }),
+                  ),
+                  Effect.andThen(reportNightlyBroken(task, account.success).pipe(Effect.ignore)),
                 ),
           ),
           Effect.ensuring(Effect.sync(() => mainLive.delete(run.id))),

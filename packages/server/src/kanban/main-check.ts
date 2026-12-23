@@ -1,6 +1,7 @@
-import { mkdir, readdir, realpath, rm } from "node:fs/promises";
+import { mkdir, readdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Effect } from "effect";
+import { removeTreeEffect, removeTreeQuietly } from "../fs/remove-tree.js";
 import type { HarnessGit } from "../git/worktree.js";
 import type { FailureVerdict } from "./main-baseline.js";
 import type { SuiteOutcome } from "./test-run.js";
@@ -166,10 +167,11 @@ export const prepareMainTree = (
     const left = yield* Effect.promise(() => readdir(parent).catch(() => [] as string[]));
     for (const name of left) {
       if (name === id || live.has(name)) continue;
-      yield* Effect.promise(() => rm(join(parent, name), { recursive: true, force: true }).catch(() => undefined));
+      yield* removeTreeQuietly(join(parent, name));
     }
     const path = join(parent, id);
-    yield* Effect.promise(() => rm(path, { recursive: true, force: true }));
+    // Harness 2026-12-23: a tree that will not go is moved aside (`removeTree`), never a defect.
+    yield* removeTreeEffect(path);
     yield* git.run(git.realRoot, ["worktree", "prune"]).pipe(Effect.mapError(message));
     yield* git
       .run(git.realRoot, ["worktree", "add", "--detach", "--force", "-q", path, sha], { timeoutMs: GIT_TIMEOUT_MS })
@@ -179,7 +181,4 @@ export const prepareMainTree = (
 
 /** The main check's worktree gone (best effort). */
 export const removeMainTree = (git: HarnessGit, path: string): Effect.Effect<void> =>
-  Effect.promise(() => rm(path, { recursive: true, force: true })).pipe(
-    Effect.andThen(git.run(git.realRoot, ["worktree", "prune"])),
-    Effect.ignore,
-  );
+  removeTreeQuietly(path).pipe(Effect.andThen(git.run(git.realRoot, ["worktree", "prune"])), Effect.ignore);

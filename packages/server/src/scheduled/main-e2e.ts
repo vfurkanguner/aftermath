@@ -1,10 +1,11 @@
-import { mkdir, realpath, rm } from "node:fs/promises";
+import { mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { QuarantinedTest, TestFailure } from "@aftermath/contracts";
 import { Context, Effect } from "effect";
 import type { SqlClient } from "effect/sql";
 import * as Projects from "../db/projects.js";
 import { harnessGit, type HarnessGit } from "../git/worktree.js";
+import { removeTreeEffect, removeTreeQuietly } from "../fs/remove-tree.js";
 import type { MainRedMerge } from "../kanban/main-red.js";
 import type { SuiteOutcome } from "../kanban/test-run.js";
 
@@ -179,7 +180,8 @@ export const makeMainE2e = (p: {
       const real = yield* Effect.promise(() => realpath(parent).catch(() => null));
       if (real !== parent) return yield* Effect.fail("the nightly folder is not where it should be");
       const path = join(parent, projectId);
-      yield* Effect.promise(() => rm(path, { recursive: true, force: true }));
+      // Harness 2026-12-23: a tree the last run left that will not go is moved aside, never a defect.
+      yield* removeTreeEffect(path);
       yield* git.run(git.realRoot, ["worktree", "prune"]).pipe(Effect.mapError(message));
       yield* git
         .run(git.realRoot, ["worktree", "add", "--detach", "--force", "-q", path, sha], { timeoutMs: GIT_TIMEOUT_MS })
@@ -188,10 +190,7 @@ export const makeMainE2e = (p: {
     });
 
   const remove = (git: HarnessGit, path: string) =>
-    Effect.promise(() => rm(path, { recursive: true, force: true })).pipe(
-      Effect.andThen(git.run(git.realRoot, ["worktree", "prune"])),
-      Effect.ignore,
-    );
+    removeTreeQuietly(path).pipe(Effect.andThen(git.run(git.realRoot, ["worktree", "prune"])), Effect.ignore);
 
   const runSuite: MainE2eDeps["runSuite"] = (q) =>
     Effect.gen(function* () {

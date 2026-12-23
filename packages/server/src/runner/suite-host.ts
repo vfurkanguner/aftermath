@@ -20,6 +20,7 @@ import { servicesDown, servicesDownReason } from "../kanban/worktree-env.js";
 import { runWorktreeSetup } from "../kanban/worktree-setup.js";
 import { configChangedReason, PACKAGE_MANAGER_INSTALLS, PACKAGES_UNREADABLE_REASON, treeSymlinkRefusal } from "../kanban/merge-deps.js";
 import { realpathOrSelf, sandboxPolicyFor } from "../sandbox/policy.js";
+import { removeTreeEffect } from "../fs/remove-tree.js";
 
 /*
  * AFT-628, the runner's side: one job from a board (`RunnerSuiteJob`, contracts/runner-test.ts).
@@ -448,7 +449,8 @@ export const runRunnerJob = (deps: RunnerDeps, job: RunnerSuiteJob, bundle: stri
       [job.sha, job.baseSha].map((sha) => gitOrRefuse("fetch", mirror, ["cat-file", "-e", `${sha}^{commit}`])),
       { concurrency: 2 },
     );
-    yield* Effect.promise(() => rm(worktree, { recursive: true, force: true }));
+    // Harness 2026-12-23: a tree the last job left that will not go is moved aside, never a defect.
+    yield* removeTreeEffect(worktree).pipe(Effect.catch((message) => refuse("checkout", message)));
     yield* Effect.promise(() => mkdir(dirname(worktree), { recursive: true }));
     yield* gitOrRefuse("checkout", mirror, ["worktree", "add", "--detach", "--force", worktree, job.baseSha]);
     // 2. The declared worktree files (AFT-596), as the board's Mac has them.

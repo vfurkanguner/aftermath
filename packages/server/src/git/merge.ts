@@ -1,6 +1,7 @@
-import { lstat, mkdir, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { Effect } from "effect";
+import { removeTreeEffect } from "../fs/remove-tree.js";
 import { isGeneratedPath } from "./generated-paths.js";
 import { type HarnessGit, MERGE_DIR } from "./worktree.js";
 
@@ -132,7 +133,13 @@ export const prepareMergeWorktree = (git: HarnessGit, projectId: string, merged:
       yield* git.run(path, ["clean", "-ffdqx"], { timeoutMs: MERGE_GIT_TIMEOUT_MS });
       return path;
     }
-    yield* Effect.promise(() => rm(path, { recursive: true, force: true }));
+    // Harness 2026-12-23: a tree that will not go is moved aside (`removeTree`); one that can be
+    // neither removed nor moved is the same "no merge worktree" as an unsafe path, never a defect.
+    const removed = yield* removeTreeEffect(path).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!removed) return null;
     yield* git.run(git.realRoot, ["worktree", "prune"]);
     yield* git.run(git.realRoot, ["worktree", "add", "--detach", "--force", "-q", path, merged], {
       timeoutMs: MERGE_GIT_TIMEOUT_MS,
