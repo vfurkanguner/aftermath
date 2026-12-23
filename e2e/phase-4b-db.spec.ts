@@ -374,7 +374,7 @@ test("boot-recovers-open-turn", { tag: PERF_TAG }, async () => {
       await expect(page.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_RESTART, { timeout: UI_TIMEOUT_MS });
       await expect(page.getByTestId("turn-interrupted")).toHaveCount(1);
       await screenshot(page, "boot-recovers-open-turn", "interrupted-once");
-      expect(launched.output()).toContain("[server] recovered 1 interrupted turn(s)");
+      expect(launched.serverLog(), "the server's log").toContain("[server] recovered 1 interrupted turn(s)");
     }
     await launched.app.close();
   }

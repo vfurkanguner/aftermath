@@ -1,7 +1,7 @@
 import { CAPABILITIES_REFRESH_MS } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import { capabilitiesOf } from "../remote/link-manager.js";
-import { linuxPrettyName, makeCapabilitiesProbe, type ProbeDeps, probeCapabilities, simulatorCount, versionOf } from "./capabilities.js";
+import { linuxPrettyName, makeCapabilitiesProbe, type ProbeDeps, probeCapabilities, recordedRunner, simulatorCount, versionOf } from "./capabilities.js";
 
 /** A machine whose commands answer from `answers` (`cmd args…` → stdout; missing: the command fails). */
 const fakeDeps = (over: Partial<ProbeDeps> & { answers?: Record<string, string>; open?: number[] } = {}): ProbeDeps & { calls: string[] } => {
@@ -134,5 +134,32 @@ describe("another machine's answer over its link", () => {
     expect(capabilitiesOf({ os: "linux" })).toBeUndefined();
     const odd = capabilitiesOf({ ...caps, docker: 5, packageManagers: [{ name: 1 }, { name: "bun", version: "1.2" }], services: ["redis", 3] });
     expect(odd).toMatchObject({ docker: null, packageManagers: [{ name: "bun", version: "1.2" }], services: ["redis"] });
+  });
+});
+
+// AFT-656: a SIGKILLed server ends none of its probe commands; the record lets the next one sweep them.
+describe("recordedRunner", () => {
+  it("keeps a probe command's pid in the record while it runs, and drops it once it ends", async () => {
+    const live = new Set<number>();
+    const seen: number[] = [];
+    const run = recordedRunner({
+      add: (pid) => {
+        live.add(pid);
+        seen.push(pid);
+      },
+      remove: (pid) => live.delete(pid),
+    });
+    const pending = run(process.execPath, ["-e", "setTimeout(() => console.log('v1.2.3'), 200)"]);
+    expect(live.size).toBe(1);
+    expect(await pending).toBe("v1.2.3");
+    expect(seen).toHaveLength(1);
+    expect(live.size).toBe(0);
+  });
+
+  it("records nothing for a command that never started", async () => {
+    const seen: number[] = [];
+    const run = recordedRunner({ add: (pid) => seen.push(pid), remove: () => undefined });
+    expect(await run("aftermath-no-such-command-656", ["--version"])).toBeUndefined();
+    expect(seen).toEqual([]);
   });
 });
