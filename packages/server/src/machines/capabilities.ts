@@ -17,12 +17,38 @@ const SERVICE_TIMEOUT_MS = 400;
 /** Runs a command; its trimmed stdout, or undefined when it is missing, fails or times out. */
 export type CommandRunner = (cmd: string, args: readonly string[]) => Promise<string | undefined>;
 
+const COMMAND_OPTIONS = { timeout: COMMAND_TIMEOUT_MS, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 } as const;
+
 export const runCommand: CommandRunner = (cmd, args) =>
   new Promise((resolve) => {
-    execFile(cmd, [...args], { timeout: COMMAND_TIMEOUT_MS, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 }, (error, stdout) =>
-      resolve(error === null ? String(stdout).trim() : undefined),
-    );
+    execFile(cmd, [...args], COMMAND_OPTIONS, (error, stdout) => resolve(error === null ? String(stdout).trim() : undefined));
   });
+
+/**
+ * `<dataDir>/probe-pids`: the probe commands still running. A SIGKILLed server ends none of them
+ * (a `docker info` waiting on its daemon outlives it, AFT-656); the next server of the data dir
+ * sweeps them at boot, as it does its terminals and agents (`openPidRecord`).
+ */
+export const PROBE_PIDS_FILE = "probe-pids";
+
+/** Where a recorded runner keeps its children's pids (`PidRecordStore`). */
+export interface ProbeChildRecord {
+  readonly add: (pid: number) => unknown;
+  readonly remove: (pid: number) => void;
+}
+
+/** `runCommand`, with each child in `record` from its spawn until it ends. */
+export const recordedRunner =
+  (record: ProbeChildRecord): CommandRunner =>
+  (cmd, args) =>
+    new Promise((resolve) => {
+      const child = execFile(cmd, [...args], COMMAND_OPTIONS, (error, stdout) => {
+        if (child.pid !== undefined) record.remove(child.pid);
+        resolve(error === null ? String(stdout).trim() : undefined);
+      });
+      // No pid: the command never started (missing), so nothing can outlive the server.
+      if (child.pid !== undefined) void record.add(child.pid);
+    });
 
 /** Whether something answers on loopback `port`. */
 export const portOpen = (port: number): Promise<boolean> =>
@@ -54,8 +80,8 @@ export interface ProbeDeps {
   readonly now: () => number;
 }
 
-export const systemProbeDeps = (testSlots: ProbeDeps["testSlots"] = () => null): ProbeDeps => ({
-  run: runCommand,
+export const systemProbeDeps = (testSlots: ProbeDeps["testSlots"] = () => null, run: CommandRunner = runCommand): ProbeDeps => ({
+  run,
   portOpen,
   platform: platform(),
   arch: arch(),

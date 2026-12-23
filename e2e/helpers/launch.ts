@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { _electron, type ElectronApplication, type Page } from "@playwright/test";
@@ -53,8 +53,17 @@ export type Launched = {
    * `<HOME>/Library/Application Support/Aftermath` of the temp `HOME`.
    */
   dataDir: string;
-  /** Everything the main process (and the server it inherits stdio to) wrote so far. */
+  /**
+   * What the main process (and the server it inherits stdio to) wrote since `_electron.launch`
+   * resolved: Playwright reads the pipes from the spawn, so earlier lines (the server's boot) are
+   * not here. Use `serverLog` for those.
+   */
   output: () => string;
+  /**
+   * The server's own log so far (`<HOME>/Library/Logs/Aftermath/server.log` of this launch's
+   * scratch home, macOS only), every line from its first, boot included; "" when none.
+   */
+  serverLog: () => string;
   /** Closes the app and removes the temp dir. */
   cleanup: () => Promise<void>;
   /** `Date.now()` taken just before `_electron.launch`. */
@@ -67,6 +76,14 @@ export type LaunchHooks = {
 };
 
 const trackedRoots = new Set<string>();
+
+const readFileOr = (path: string): string => {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return "";
+  }
+};
 
 export const makeTempRoot = (): { root: string; dataDir: string } => {
   const root = mkdtempSync(join(tmpdir(), "aftermath-e2e-"));
@@ -302,5 +319,7 @@ export async function launchApp(
       } else await shown.click({ timeout: PACKAGED_ONBOARDING_MS });
     })().catch(() => undefined);
   }
-  return { app, page, dataDir, output: () => output, cleanup, launchedAt };
+  // The server tees every line it prints into its log (packages/server/src/server-log.ts).
+  const serverLog = () => (opts.inheritHome === true ? "" : readFileOr(join(home, "Library", "Logs", "Aftermath", "server.log")));
+  return { app, page, dataDir, output: () => output, serverLog, cleanup, launchedAt };
 }

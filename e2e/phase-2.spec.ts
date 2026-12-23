@@ -1357,7 +1357,8 @@ test("restart-mid-turn", async () => {
   await page.waitForTimeout(NO_RESTART_WAIT_MS);
   const runningAfterWait = await page.getByTestId("turn-running").count();
   expect(runningAfterWait).toBe(0);
-  expect(second.output()).toContain(RECOVERED_LOG);
+  // The server's log, not the app's output: its boot lines print before Playwright hands the pipes over.
+  expect(second.serverLog(), "the relaunched server's log").toContain(RECOVERED_LOG);
   const recovered = threadFacts(dataDir, id);
   expect(recovered.terminalsPerTurn).toEqual([1]);
   await screenshot(page, "restart-mid-turn", "interrupted");
@@ -1366,7 +1367,7 @@ test("restart-mid-turn", async () => {
   expect(after.terminalsPerTurn).toEqual([1, 1]);
   evidence("restart-mid-turn", {
     threadId: id,
-    recoveredLogLine: second.output().split("\n").find((l) => l.includes(RECOVERED_LOG))?.trim(),
+    recoveredLogLine: second.serverLog().split("\n").find((l) => l.includes(RECOVERED_LOG))?.trim(),
     interruptedText: (await page.getByTestId("turn-interrupted").textContent())?.trim(),
     turnRunningAfterWait: { waitMs: NO_RESTART_WAIT_MS, count: runningAfterWait },
     terminalsPerTurnAfterRecovery: recovered.terminalsPerTurn,
@@ -1427,7 +1428,8 @@ test("restart-mid-approval", async () => {
   const { page } = second;
   await page.getByTestId("thread-row").click();
   await cancelledApproval(page);
-  expect(second.output()).toContain(RECOVERED_LOG);
+  // The server's log, not the app's output: its boot lines print before Playwright hands the pipes over.
+  expect(second.serverLog(), "the relaunched server's log").toContain(RECOVERED_LOG);
   const recovered = threadFacts(dataDir, id);
   expect(recovered.terminalsPerTurn).toEqual([1]);
   await screenshot(page, "restart-mid-approval", "cancelled");
@@ -1695,6 +1697,16 @@ function descendantsOf(pid: number): number[] {
   return found;
 }
 
+/** Each pid's parent, state and command, for a failure message. */
+function processLines(pids: number[]): string {
+  if (pids.length === 0) return "";
+  try {
+    return execFileSync("ps", ["-o", "pid=,ppid=,stat=,command=", "-p", pids.join(",")], { encoding: "utf8" });
+  } catch {
+    return "(ps found none)";
+  }
+}
+
 function alive(pid: number): boolean {
   try {
     const stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim();
@@ -1722,7 +1734,7 @@ test("server-sigkill-mid-turn", async () => {
   const newPid = await serverPid(page);
   expect(newPid).not.toBe(pid);
   const lingering = [pid, ...children].filter(alive);
-  expect(lingering).toEqual([]);
+  expect(lingering, `server ${pid} (now ${newPid}); still alive:\n${processLines(lingering)}`).toEqual([]);
   const recovered = threadFacts(launched.dataDir, id);
   expect(recovered.terminalsPerTurn).toEqual([1]);
   await screenshot(page, "server-sigkill-mid-turn", "recovered");

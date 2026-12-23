@@ -23,7 +23,8 @@ import { teamHandlersLayer } from "./handlers/teams.js";
 import { boardSharingHandlersLayer } from "./handlers/board-sharing.js";
 import { remoteHandlersLayer } from "./handlers/remote.js";
 import { machineHandlersLayer, Machines } from "./handlers/machines.js";
-import { makeCapabilitiesProbe, systemProbeDeps } from "./machines/capabilities.js";
+import { makeCapabilitiesProbe, PROBE_PIDS_FILE, recordedRunner, systemProbeDeps } from "./machines/capabilities.js";
+import { openPidRecord } from "./terminal/pid-record.js";
 import { callRunnerOverLink, gitBundle, makeRunnerCheckHost, runnerCheckPolicy, runnerRootFor, runRemoteCheck } from "./machines/runner-checks.js";
 import { SshHosts, sshHostHandlersLayer } from "./handlers/ssh-hosts.js";
 import { followLocalActivity, makeMachinesService } from "./machines/machines-service.js";
@@ -1136,11 +1137,16 @@ export const startServer = (
       }),
     ).pipe(Effect.forkIn(scope));
     // AFT-627: what this machine can run (its test slots are the board's, across every project).
+    // AFT-656: its commands are recorded, and what a SIGKILLed server left running is ended here.
+    const probePids = yield* Effect.promise(() =>
+      openPidRecord(opts.dataDir, (line) => console.error(`[server] ${line}`), PROBE_PIDS_FILE),
+    );
+    if (probePids.swept > 0) console.error(`[server] probe sweep killed ${probePids.swept} recorded leftover(s)`);
     const capabilities = makeCapabilitiesProbe(
       systemProbeDeps(() => {
         const slots = Context.get(kanban, KanbanEngine).slotState();
         return { total: slots.limit, free: Math.max(0, slots.limit - slots.holders.length) };
-      }),
+      }, recordedRunner(probePids.store)),
     );
     // AFT-629: this machine as a runner of another Mac's merge checks (its own sandbox, its own tools).
     const runnerChecks = makeRunnerCheckHost({
