@@ -187,6 +187,12 @@ export interface TerminalServiceShape {
   readonly list: Effect.Effect<ReadonlyArray<TerminalInfo>>;
   /** Live PTYs, including those still inside their close grace, for `GetServerStats`. */
   readonly count: () => number;
+  /**
+   * AFT-657: whether the desktop's window is open. While it is closed (the app runs in the menu
+   * bar) no terminal is reaped for having no viewer; once it opens again each has the whole TTL to
+   * be shown.
+   */
+  readonly setWindowOpen: (open: boolean) => void;
 }
 
 /** An executable, its argv after the executable, and the complete env it runs with. */
@@ -828,7 +834,13 @@ export const terminalServiceLayer = (
 
       // Closes a live PTY nobody attached to within the TTL (a reload with a stale layout, a
       // window closed without quitting), and forgets an ended one nobody came back to see.
+      let windowOpen = true;
+      const setWindowOpen = (next: boolean): void => {
+        if (next && !windowOpen) for (const entry of entries.values()) entry.detachedAt = Date.now();
+        windowOpen = next;
+      };
       const reap = Effect.suspend(() => {
+        if (!windowOpen) return Effect.void;
         const now = Date.now();
         const stale: string[] = [];
         for (const [terminalId, entry] of entries) {
@@ -884,6 +896,7 @@ export const terminalServiceLayer = (
         close,
         list,
         count: liveCount,
+        setWindowOpen,
       } satisfies TerminalServiceShape;
     }),
   );

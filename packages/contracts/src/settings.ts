@@ -3,6 +3,7 @@ import { SESSION_SEARCH_DEFAULTS, SessionSearchPrefs } from "./session-search.js
 import { Rpc, RpcGroup } from "effect/rpc";
 import type { AccountKind } from "./accounts.js";
 import { SANDBOX_MODES, type SandboxMode } from "./domain.js";
+import { BACKGROUND_DEFAULTS, BackgroundPrefs } from "./background.js";
 import { BROWSER_DEFAULTS, BrowserPrefs } from "./browser.js";
 import { COMPUTER_DEFAULTS, ComputerPrefs } from "./computer.js";
 import { DbError } from "./errors.js";
@@ -381,6 +382,8 @@ export const AppSettings = Schema.Struct({
   computer: ComputerPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<ComputerPrefs>(COMPUTER_DEFAULTS))),
   /** Absent from an older host: its keep-awake was the app's whole life ("always"). */
   power: PowerPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<PowerPrefs>({ keepAwake: "always" }))),
+  /** AFT-657: the menu bar and the background; absent from an older host: the defaults. */
+  background: BackgroundPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<BackgroundPrefs>(BACKGROUND_DEFAULTS))),
   /** Attachment size caps (owner request 2026-12-10); absent from an older host: the defaults. */
   attachments: AttachmentPrefs.pipe(Schema.withDecodingDefaultKey(Effect.succeed<AttachmentPrefs>(ATTACHMENT_DEFAULTS))),
   /** Agent session search's opt-in (card 2026-12-14); absent from an older host: off, not asked. */
@@ -436,6 +439,7 @@ export const SettingsRpcs = RpcGroup.make(
       browser: Schema.optionalKey(BrowserPrefs),
       computer: Schema.optionalKey(ComputerPrefs),
       power: Schema.optionalKey(PowerPrefs),
+      background: Schema.optionalKey(BackgroundPrefs),
       attachments: Schema.optionalKey(AttachmentPrefs),
       onboarding: Schema.optionalKey(OnboardingPrefs),
       sessionSearch: Schema.optionalKey(SessionSearchPrefs),

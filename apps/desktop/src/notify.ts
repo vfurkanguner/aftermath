@@ -70,6 +70,8 @@ interface Live {
 export const installNotifier = (
   getWindow: () => BrowserWindow | undefined,
   post: (m: SHELL_TO_SERVER) => void,
+  /** Brings this Mac's window to the front, or opens it when it is closed (AFT-657). A hidden E2E window is never shown. */
+  openMain: () => void,
 ): {
   handle(m: ServerToShell): void;
   showRemote(
@@ -107,8 +109,6 @@ export const installNotifier = (
     app.focus({ steal: true });
   };
 
-  const focusWindow = (): void => focusSpecificWindow(getWindow());
-
   /** The click path both the real notification and the sink's `click(id)` run. */
   const clicked = (id: string): void => {
     const entry = live.get(id);
@@ -117,7 +117,7 @@ export const installNotifier = (
       close(id);
       return;
     }
-    if (!sink) focusWindow();
+    openMain();
     // A respawned server drops ids it does not know; post goes to the current child.
     post({ type: "notification-click", notificationId: id });
     close(id);
@@ -232,7 +232,8 @@ export const installNotifier = (
     if (msg.value.type === "notify") show(msg.value);
     else if (msg.value.type === "keep-awake") serverKeepAwake(msg.value.on);
     else if (msg.value.type === "notify-close") close(msg.value.notificationId);
-    // `browser-command` is the browser pane's (`browser/panes.ts`), routed before this.
+    // The rest is routed before this: `browser-command` to the browser pane, `background-state` and
+    // `update-swap` to `background.ts`.
   };
 
   if (sink) {

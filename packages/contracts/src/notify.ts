@@ -91,14 +91,23 @@ export type BoardNoticeKind = (typeof BOARD_NOTICE_KINDS)[number];
 export const boardNoticeEnabled = (notify: NotifySettings, kind: BoardNoticeKind): boolean =>
   notify.enabled && (kind === "merged" ? notify.boardMerged !== false : notify.boardNeedsYou !== false);
 
-/** A server → renderer shell event (`WatchShellEvents`): a notification click to act on. */
-export const ShellEvent = Schema.Struct({
-  type: Schema.Literal("focus-thread"),
-  projectId: Schema.String,
-  threadId: Schema.String,
-  /** Set for a card thread: the renderer opens the card's chat. */
-  cardId: Schema.NullOr(Schema.String),
-});
+/**
+ * A server → renderer shell event (`WatchShellEvents`): a notification click, or a menu bar item
+ * (AFT-657), to act on.
+ */
+export const ShellEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("focus-thread"),
+    projectId: Schema.String,
+    threadId: Schema.String,
+    /** Set for a card thread: the renderer opens the card's chat. */
+    cardId: Schema.NullOr(Schema.String),
+  }),
+  /** A card with no chat yet: its board, with the card's drawer open. */
+  Schema.Struct({ type: Schema.Literal("open-card"), projectId: Schema.String, cardId: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("new-chat") }),
+  Schema.Struct({ type: Schema.Literal("open-settings") }),
+]);
 export type ShellEvent = typeof ShellEvent.Type;
 
 /** Fixed-phrase text, length-checked so an over-long message never reaches the main. */

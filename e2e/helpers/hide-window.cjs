@@ -19,6 +19,9 @@
 // - No native alert, dialog or OS hand-off: an uncaught exception or unhandled rejection is logged and
 //   the process exits (Electron's default shows an alert); every `dialog.*`, `shell.openExternal`,
 //   `openPath`, `showItemInFolder` and `app.focus` is a recording no-op (`globalThis.__aftermathBlocked`).
+// - No menu bar item (AFT-657): `Tray` throws, which the app takes as "there is none": it then stays
+//   as it was without one (closing the window keeps it running, quitting quits). `dock.show()` is a
+//   no-op, so nothing brings the Dock icon back.
 // - With `PROBE_HIDER_REPORT` set (the hiding proof's first stage) it writes its status there and the
 //   process exits BEFORE a native window is constructed: that stage can never show a window.
 //
@@ -99,6 +102,7 @@ void electron.app.whenReady().then(() => {
   electron.app.setActivationPolicy?.(ACCESSORY);
   electron.app.dock?.hide();
 });
+if (electron.app.dock) electron.app.dock.show = async () => undefined;
 
 /** Harness-only: where the hiding proof wants this file's status (not an AFTERMATH_* app switch). */
 const REPORT_ENV = "PROBE_HIDER_REPORT";
@@ -205,6 +209,11 @@ const exportsForShim = {};
 for (const key of Object.keys(electron)) exportsForShim[key] = electron[key];
 exportsForShim.BrowserWindow = HiddenBrowserWindow;
 exportsForShim.Notification = RecordingNotification;
+exportsForShim.Tray = class Tray {
+  constructor() {
+    throw new Error("hide-window: the probe has no menu bar item");
+  }
+};
 
 // Phase 14 (remote access): the packaged app keeps its data key and Google client through
 // `safeStorage`, which on a packaged build is the real login Keychain (test switches are inert

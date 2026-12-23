@@ -5,6 +5,9 @@ import {
   ATTACHMENTS_SETTINGS_KEY,
   AttachmentPrefs,
   type AppSettings,
+  BACKGROUND_DEFAULTS,
+  BACKGROUND_SETTINGS_KEY,
+  BackgroundPrefs,
   TEXT_INLINE_CEILING,
   BROWSER_DEFAULTS,
   BROWSER_SETTINGS_KEY,
@@ -71,6 +74,7 @@ export interface SettingsPatch {
   readonly browser?: BrowserPrefs;
   readonly computer?: ComputerPrefs;
   readonly power?: PowerPrefs;
+  readonly background?: BackgroundPrefs;
   readonly attachments?: AttachmentPrefs;
   readonly onboarding?: OnboardingPrefs;
   readonly sessionSearch?: SessionSearchPrefs;
@@ -161,6 +165,7 @@ const decodeDevice = Schema.decodeUnknownOption(Schema.fromJsonString(DevicePref
 const decodeBrowser = Schema.decodeUnknownOption(Schema.fromJsonString(BrowserPrefs));
 const decodeComputer = Schema.decodeUnknownOption(Schema.fromJsonString(ComputerPrefs));
 const decodePower = Schema.decodeUnknownOption(Schema.fromJsonString(PowerPrefs));
+const decodeBackground = Schema.decodeUnknownOption(Schema.fromJsonString(BackgroundPrefs));
 const decodeAttachments = Schema.decodeUnknownOption(Schema.fromJsonString(AttachmentPrefs));
 const decodeOnboarding = Schema.decodeUnknownOption(Schema.fromJsonString(OnboardingPrefs));
 const decodeSessionSearch = Schema.decodeUnknownOption(Schema.fromJsonString(SessionSearchPrefs));
@@ -292,6 +297,7 @@ export const settingsServiceLayer = (
         browser: yield* load(BROWSER_SETTINGS_KEY, decodeBrowser, BROWSER_DEFAULTS),
         computer: yield* load(COMPUTER_SETTINGS_KEY, decodeComputer, COMPUTER_DEFAULTS),
         power: yield* load(POWER_SETTINGS_KEY, decodePower, POWER_DEFAULTS),
+        background: yield* load(BACKGROUND_SETTINGS_KEY, decodeBackground, BACKGROUND_DEFAULTS),
         attachments: yield* load(ATTACHMENTS_SETTINGS_KEY, decodeAttachments, ATTACHMENT_DEFAULTS),
         onboarding: yield* load(ONBOARDING_SETTINGS_KEY, decodeOnboarding, opts.onboardingDefault ?? ONBOARDING_DEFAULTS),
         sessionSearch: yield* load(SESSION_SEARCH_SETTINGS_KEY, decodeSessionSearch, SESSION_SEARCH_DEFAULTS),
@@ -377,6 +383,7 @@ export const settingsServiceLayer = (
               browser: patch.browser === undefined ? current.browser : cleanBrowserPrefs(patch.browser),
               computer: patch.computer ?? current.computer,
               power: patch.power ?? current.power,
+              background: patch.background ?? current.background,
               attachments: patch.attachments === undefined ? current.attachments : cleanAttachmentPrefs(patch.attachments),
               onboarding: patch.onboarding === undefined ? current.onboarding : cleanOnboardingPrefs(patch.onboarding),
               sessionSearch: patch.sessionSearch ?? current.sessionSearch,
@@ -418,6 +425,9 @@ export const settingsServiceLayer = (
                     }
                     if (patch.power !== undefined) {
                       yield* Settings.set(POWER_SETTINGS_KEY, encodeJson(next.power));
+                    }
+                    if (patch.background !== undefined) {
+                      yield* Settings.set(BACKGROUND_SETTINGS_KEY, encodeJson(next.background));
                     }
                     if (patch.attachments !== undefined) {
                       yield* Settings.set(ATTACHMENTS_SETTINGS_KEY, encodeJson(next.attachments));

@@ -50,6 +50,7 @@ import { installLayoutScrollGuard } from "./layout-scroll-guard";
 import { lazyComponent } from "@/lib/lazy-component";
 import { RenameTabDialogHost } from "./tab-menu";
 import { TerminalTab } from "./terminal-tab";
+import { setDockReady } from "./dock-ready";
 import { DOCK_THEME } from "./theme";
 import { UsageTab } from "./usage-tab";
 import { DocsTab, FromTerminalTab, PluginsTab, PullRequestsTab, ScheduledTab, SkillsTab } from "./global-list-tabs";
@@ -120,7 +121,10 @@ export function DockArea() {
   useEffect(() => {
     if (api === null) return;
     setDockApi(api);
-    return () => setDockApi(null);
+    return () => {
+      setDockReady(false);
+      setDockApi(null);
+    };
   }, [api]);
 
   // A paired non-owner's window never shows the owner-only Scheduled and From terminal panels,
@@ -151,6 +155,7 @@ export function DockArea() {
       if (hostOwnerRef.current === false) dropOwnerOnlyPanels(api);
       if (result !== null) console.info("[aftermath] layout restore:", result.outcome);
       stopAutosave = startAutosave(api, result?.persistedBody ?? null);
+      setDockReady(true);
     });
     return () => {
       cancelled = true;

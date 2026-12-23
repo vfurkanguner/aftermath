@@ -119,6 +119,8 @@ export interface BackgroundJobs {
   readonly turnNote: (threadId: string) => Effect.Effect<string | null>;
   /** The thread's running jobs (in memory), oldest first. */
   readonly running: (threadId: string) => ReadonlyArray<BackgroundJob>;
+  /** AFT-657: how many jobs run now, over every thread. */
+  readonly count: () => number;
   /** Adds a running board job (board_run_job) to the thread's view. */
   readonly track: (threadId: string, job: BackgroundJob) => Effect.Effect<void>;
   /** A job ended some other way (a board job finished or was stopped): out of the running view. */
@@ -338,6 +340,7 @@ export const makeBackgroundJobs = (deps: BackgroundJobsDeps): BackgroundJobs => 
     recoverAtBoot,
     turnNote,
     running: (threadId) => live.get(threadId) ?? [],
+    count: () => [...live.values()].reduce((n, jobs) => n + jobs.length, 0),
     track: (threadId, job) => Effect.suspend(() => (addLive(threadId, job) ? deps.changed : Effect.void)),
     untrack: (threadId, jobId) => Effect.suspend(() => (dropLive(threadId, jobId) ? deps.changed : Effect.void)),
     forget: (threadId) =>
