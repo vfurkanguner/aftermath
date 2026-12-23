@@ -628,8 +628,11 @@ test("composer-model-chip-hover-shows-the-providers-models", async () => {
   await agentRow(page, "claude").hover();
   await expect(modelsOf(page, "claude").getByRole("menuitemradio")).toHaveCount(MODEL_LABELS.length, { timeout: UI_MS });
   await screenshot(page, t, "claude");
-  // Hovering another provider swaps the submenu.
-  await agentRow(page, "codex").hover();
+  // Hovering another provider swaps the submenu. The pointer travels there as a hand does (in
+  // steps, to the row's left part): a one-step jump lands inside Radix's grace triangle toward the
+  // open submenu, which rightly keeps Claude's open.
+  const codexBox = (await agentRow(page, "codex").boundingBox())!;
+  await page.mouse.move(codexBox.x + 24, codexBox.y + codexBox.height / 2, { steps: 8 });
   await expect(modelsOf(page, "codex")).toBeVisible({ timeout: UI_MS });
   await expect(modelsOf(page, "claude")).toHaveCount(0);
   await screenshot(page, t, "codex");
