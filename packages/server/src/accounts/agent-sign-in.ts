@@ -44,9 +44,10 @@ const KEEP_ENDED_MS = 10 * 60_000;
 const OUTPUT_MAX = 64 * 1024;
 const DETAIL_MAX = 200;
 
-// biome-ignore lint/suspicious/noControlCharactersInRegex: terminal escapes are control characters.
+// Terminal escapes are control characters.
+// eslint-disable-next-line no-control-regex
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g;
-const URL_RE = /https:\/\/[^\s"'<>\u0007]+/;
+const URL_RE = /https:\/\/[^\s"'<>]+/;
 /** Codex's device code (`ABCD-12345`), shown beside its link. */
 const DEVICE_CODE_RE = /\b([A-Z0-9]{4}-[A-Z0-9]{4,5})\b/;
 /** A login asking for the code its page shows (Claude Code: "Paste code here if prompted >"). */
