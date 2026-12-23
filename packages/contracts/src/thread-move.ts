@@ -16,6 +16,12 @@ export const THREAD_MOVE_OUT_PATH = "/thread-move/out";
 export const THREAD_MOVE_IN_PATH = "/thread-move/in";
 /** AFT-644: `GET ?agent=claude` → `{ signedIn }`, asked before a push claims the thread. */
 export const THREAD_MOVE_READY_PATH = "/thread-move/ready";
+/**
+ * AFT-645: the agent's own sign-in on a paired server, started from this Mac (owner devices only):
+ * `POST {agent}` starts it, `GET /<id>` reads it, `POST /<id>/code {code}` hands it a pasted code.
+ * Every answer is an `RemoteSignIn`. The credentials stay there, in the remote user's config.
+ */
+export const AGENT_SIGN_IN_PATH = "/thread-move/sign-in";
 
 /** A part's name: the git bundle, an attachment (by content hash), a session file, a thread's messages. */
 export const MOVE_PART_NAME = /^(?:repo\.bundle|att-[0-9a-f]{64}|session-[0-9]{1,6}|messages-[0-9]{1,4})$/;
@@ -295,6 +301,73 @@ export const MOVE_COPY = {
   runLine: "Run on {name}: {kind}, {state}",
 } as const;
 
+/** AFT-645: the agents a server sign-in can start (their CLI's own login). */
+export const SIGN_IN_AGENTS = ["claude", "codex"] as const;
+export type SignInAgent = (typeof SIGN_IN_AGENTS)[number];
+
+/**
+ * `started`: the login runs and (once known) shows its link, and Codex's device code;
+ * `waiting-for-code`: the login asks for the code the browser shows, to be pasted;
+ * `done`: signed in there; `failed`: see `failure`.
+ */
+export const REMOTE_SIGN_IN_STATES = ["started", "waiting-for-code", "done", "failed"] as const;
+export type RemoteSignInStateName = (typeof REMOTE_SIGN_IN_STATES)[number];
+
+/**
+ * `cli-missing`: the agent's CLI is not installed there; `exited`: the login ended without signing
+ * in; `timed-out`: nobody finished it in time; `unsupported`: the other machine's Aftermath is too
+ * old for a link sign-in; `offline`: it is not reachable; `gone`: no such sign-in (it ended).
+ */
+export const REMOTE_SIGN_IN_FAILURES = ["cli-missing", "exited", "timed-out", "unsupported", "offline", "gone"] as const;
+export type RemoteSignInFailure = (typeof REMOTE_SIGN_IN_FAILURES)[number];
+
+export const RemoteSignIn = Schema.Struct({
+  id: Schema.String,
+  agent: Schema.Literals(SIGN_IN_AGENTS),
+  state: Schema.Literals(REMOTE_SIGN_IN_STATES),
+  /** The link to open in the owner's browser; null until the login prints it. */
+  url: Schema.NullOr(Schema.String),
+  /** A device code to enter on that page (Codex); null when the flow has none. */
+  deviceCode: Schema.NullOr(Schema.String),
+  failure: Schema.NullOr(Schema.Literals(REMOTE_SIGN_IN_FAILURES)),
+  /** The login's last words when it failed (never a secret: what it printed). */
+  detail: Schema.NullOr(Schema.String),
+});
+export type RemoteSignIn = typeof RemoteSignIn.Type;
+
+/** One agent's sign-in on a machine: `null` when the machine could not tell (offline, too old). */
+export const HostAgentSignIn = Schema.Struct({ agent: Schema.Literals(SIGN_IN_AGENTS), signedIn: Schema.NullOr(Schema.Boolean) });
+export type HostAgentSignIn = typeof HostAgentSignIn.Type;
+
+export const SIGN_IN_COPY = {
+  agentLabel: { claude: "Claude Code", codex: "Codex" } satisfies Record<SignInAgent, string>,
+  /** The note's action beside the picker, and the dialog's title. */
+  action: "Sign in to {agent} on {machine}",
+  starting: "Starting the sign-in on {machine}…",
+  openLink: "Open the sign-in page",
+  deviceCode: "Enter this code on the page:",
+  copy: "Copy",
+  pasteLabel: "Paste the code the page shows",
+  submit: "Continue",
+  waiting: "Waiting for the sign-in to finish on {machine}…",
+  done: "Signed in to {agent} on {machine}.",
+  moving: "Signed in. Moving the chat…",
+  terminal: "Use a terminal instead",
+  installHint: "{agent} isn't installed on {machine}. Install it there: {command}",
+  signedIn: "Signed in",
+  signedOut: "Signed out",
+  unknown: "Unknown",
+  failures: {
+    "cli-missing": "{agent} isn't installed on {machine}.",
+    exited: "The sign-in ended without signing in.",
+    "timed-out": "The sign-in took too long and was stopped.",
+    unsupported: "Aftermath on {machine} is too old for a link sign-in. Update it, or use a terminal.",
+    offline: "{machine} is not reachable.",
+    gone: "The sign-in has ended. Start it again.",
+  } satisfies Record<RemoteSignInFailure, string>,
+  install: { claude: "npm i -g @anthropic-ai/claude-code", codex: "npm i -g @openai/codex" } satisfies Record<SignInAgent, string>,
+} as const;
+
 /** Local (`HOST_ONLY`): push a thread to a paired host, watch every move, cancel one. */
 export const ThreadMoveRpcs = RpcGroup.make(
   Rpc.make("MoveThreadTo", {
@@ -304,4 +377,26 @@ export const ThreadMoveRpcs = RpcGroup.make(
   }),
   Rpc.make("WatchThreadMoves", { payload: {}, success: Schema.Array(ThreadMoveView), error: DbError, stream: true }),
   Rpc.make("CancelThreadMove", { payload: { moveId: Schema.String }, error: Schema.Union([NotFound, DbError]) }),
+  /** AFT-645: starts `agent`'s own sign-in on a paired server; a failure to start is a `failed` state. */
+  Rpc.make("StartAgentSignIn", {
+    payload: { hostId: Schema.String, agent: Schema.Literals(SIGN_IN_AGENTS) },
+    success: RemoteSignIn,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  Rpc.make("GetAgentSignIn", {
+    payload: { hostId: Schema.String, signInId: Schema.String },
+    success: RemoteSignIn,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  Rpc.make("SendAgentSignInCode", {
+    payload: { hostId: Schema.String, signInId: Schema.String, code: Schema.String.check(Schema.isMaxLength(4096)) },
+    success: RemoteSignIn,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /** Each sign-in agent's state on a paired server (Settings › Machines). */
+  Rpc.make("GetHostAgentSignIns", {
+    payload: { hostId: Schema.String },
+    success: Schema.Array(HostAgentSignIn),
+    error: Schema.Union([NotFound, DbError]),
+  }),
 );

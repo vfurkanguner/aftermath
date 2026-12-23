@@ -22,6 +22,7 @@ import { gitTest as test } from "../test-support/git-test.js";
 import { cardWorktreePath } from "../git/worktree-location.js";
 import { sandboxSkip } from "../test-support/sandbox-skip.js";
 import type { PeerHttp } from "./client.js";
+import type { LoginProcess } from "../accounts/agent-sign-in.js";
 import { makeThreadMove, type MoveRouteAnswer, type MoveRoutes, type ThreadMoveShape } from "./service.js";
 
 /*
@@ -82,6 +83,9 @@ const peerHttp = (from: string, to: string): PeerHttp => {
   const dispatch = (method: string, path: string, body: unknown) => {
     const { side, id, rest } = split(path);
     const r = routes();
+    if (side === "sign-in" && id === undefined && method === "POST") return r.signInStart(caller, body);
+    if (side === "sign-in" && id !== undefined && rest === undefined && method === "GET") return r.signInGet(caller, id);
+    if (side === "sign-in" && id !== undefined && rest === "code" && method === "POST") return r.signInCode(caller, id, body);
     if (side === "ready" && method === "GET") return r.ready(caller, new URL(path, "http://x").searchParams.get("agent") ?? "");
     if (side === "out" && id === undefined) return r.outBegin(caller, body);
     if (side === "out" && rest === undefined && method === "GET") return r.outStatus(id!);
@@ -122,6 +126,21 @@ const peerHttp = (from: string, to: string): PeerHttp => {
       return { status: a.status, body: a.body ?? null };
     },
     release: () => {},
+  };
+};
+
+/** AFT-645: every machine's login stand-in prints a link and a device code, then waits; `endLogin` ends the last. */
+let endLogin: (code: number) => void = () => undefined;
+const fakeLoginProcess = (): LoginProcess => {
+  let exit: (c: number) => void = () => undefined;
+  endLogin = (c) => exit(c);
+  return {
+    onData: (cb) => void setTimeout(() => cb("Open https://auth.example/device and enter WXYZ-98765\n"), 1),
+    onExit: (cb) => {
+      exit = cb;
+    },
+    write: () => undefined,
+    kill: () => exit(137),
   };
 };
 
@@ -182,6 +201,7 @@ const machine = async (name: string, repo: string): Promise<Machine> => {
       peer: (hostId) => Effect.succeed(peerHttp(name, hostId.replace(/^host-/, ""))),
       cardBusy: () => false,
       boardChanged: () => Effect.void,
+      spawnLogin: () => Effect.succeed(fakeLoginProcess()),
     }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Scope.provide(scope)),
   );
   routesOf.set(name, moves.routes);
@@ -487,4 +507,18 @@ test("a target without the project refuses after the transfer; the source unfree
   await until("A's abort", async () => (await moveState(A, moveId, "out")) === "aborted");
   expect(Option.getOrThrow(await run(A, Threads.get(threadId))).move).toBeUndefined();
   expect(A.holds.has(threadId)).toBe(false);
+});
+
+// AFT-645: the owner signs the agent in on the other machine from here, through the move link.
+test("a sign-in started from A runs on B: its link and code, then done", async () => {
+  const started = await Effect.runPromise(A.moves.startSignIn("host-B", "codex"));
+  expect(started).toMatchObject({ agent: "codex", state: "started", url: "https://auth.example/device", deviceCode: "WXYZ-98765" });
+  endLogin(0);
+  await expect.poll(async () => (await Effect.runPromise(A.moves.getSignIn("host-B", started.id))).state).toBe("done");
+  expect((await Effect.runPromise(A.moves.getSignIn("host-B", "00000000-0000-4000-8000-000000000000"))).failure).toBe("gone");
+  expect(await Effect.runPromise(B.moves.routes.signInStart({ ...callerFrom("A"), isOwner: false } as RemoteCaller, { agent: "codex" }))).toEqual({ status: 404 });
+  expect(await Effect.runPromise(A.moves.agentSignIns("host-B"))).toEqual([
+    { agent: "claude", signedIn: true },
+    { agent: "codex", signedIn: true },
+  ]);
 });

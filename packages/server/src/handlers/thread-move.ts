@@ -11,6 +11,10 @@ export const threadMoveHandlersLayer = ThreadMoveRpcs.toLayer(
       MoveThreadTo: ({ threadId, hostId }) => moves.moveTo(threadId, hostId).pipe(dbBoundary("MoveThreadTo")),
       WatchThreadMoves: () => moves.watch.pipe(dbBoundaryStream("WatchThreadMoves")),
       CancelThreadMove: ({ moveId }) => moves.cancel(moveId).pipe(dbBoundary("CancelThreadMove")),
+      StartAgentSignIn: ({ hostId, agent }) => moves.startSignIn(hostId, agent).pipe(dbBoundary("StartAgentSignIn")),
+      GetAgentSignIn: ({ hostId, signInId }) => moves.getSignIn(hostId, signInId).pipe(dbBoundary("GetAgentSignIn")),
+      SendAgentSignInCode: ({ hostId, signInId, code }) => moves.sendSignInCode(hostId, signInId, code).pipe(dbBoundary("SendAgentSignInCode")),
+      GetHostAgentSignIns: ({ hostId }) => moves.agentSignIns(hostId).pipe(dbBoundary("GetHostAgentSignIns")),
     };
   }),
 );

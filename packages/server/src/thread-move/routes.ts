@@ -1,6 +1,6 @@
 import { createReadStream } from "node:fs";
 import type { IncomingMessage } from "node:http";
-import { isMovePartName, MOVE_ID, THREAD_MOVE_IN_PATH, THREAD_MOVE_OUT_PATH, THREAD_MOVE_READY_PATH } from "@aftermath/contracts";
+import { AGENT_SIGN_IN_PATH, isMovePartName, MOVE_ID, THREAD_MOVE_IN_PATH, THREAD_MOVE_OUT_PATH, THREAD_MOVE_READY_PATH } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { NodeHttpServerRequest, NodeStream } from "@effect/platform-node";
@@ -72,6 +72,15 @@ export const threadMoveRoutes = (routes: () => MoveRoutes | undefined) =>
         const method = request.method;
         const body = () => Effect.promise(() => readJson(incoming));
         if (path === THREAD_MOVE_READY_PATH && method === "GET") return answer(yield* r.ready(caller.value, (url.searchParams.get("agent") ?? "").slice(0, 40)));
+        // AFT-645: the agent's sign-in here: POST start, GET /<id>, POST /<id>/code.
+        if (path === AGENT_SIGN_IN_PATH && method === "POST") return answer(yield* r.signInStart(caller.value, yield* body()));
+        if (path.startsWith(`${AGENT_SIGN_IN_PATH}/`)) {
+          const [id, verb, ...more] = path.slice(AGENT_SIGN_IN_PATH.length + 1).split("/");
+          if (id === undefined || !MOVE_ID.test(id) || more.length > 0) return HttpServerResponse.empty({ status: 404 });
+          if (verb === undefined && method === "GET") return answer(yield* r.signInGet(caller.value, id));
+          if (verb === "code" && method === "POST") return answer(yield* r.signInCode(caller.value, id, yield* body()));
+          return HttpServerResponse.empty({ status: 404 });
+        }
         const segments = path.split("/").filter((s) => s !== "");
         // ["thread-move", "out"|"in", <id>?, <part|verb>?]
         const side = segments[1];
