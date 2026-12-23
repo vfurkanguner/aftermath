@@ -16,7 +16,7 @@
  * AFTERMATH_TEST_* switches that do reach it stay inert there.
  *
  * AFT-647: the remote's `systemctl`, `loginctl` and `launchctl` are the stand-ins in `./bin` (first on
- * its PATH; see each for its switches), so no run touches this machine's own systemd or launchd. While
+ * its PATH, ahead of a PATH `$FAKE_SSH_REMOTE_ENV` sets; see each for its switches), so no run touches this machine's own systemd or launchd. While
  * the file `$FAKE_SSH_DOWN_FILE` exists the network is down: every new connection is refused (a
  * tunnel already up is the test's to kill).
  *
@@ -92,6 +92,6 @@ if (noCommand && forward !== undefined) {
   const remoteEnv = process.env.FAKE_SSH_REMOTE_ENV ? JSON.parse(process.env.FAKE_SSH_REMOTE_ENV) : {};
   // The remote's login has its own XDG dirs (under its HOME), never the app's scratch ones.
   const { XDG_CONFIG_HOME: _xdg, ...local } = process.env;
-  const child = spawn("sh", ["-c", command], { env: { ...local, ...remoteEnv, HOME: home, PATH: `${join(import.meta.dirname, "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}` }, stdio: "inherit" });
+  const child = spawn("sh", ["-c", command], { env: { ...local, ...remoteEnv, HOME: home, PATH: `${join(import.meta.dirname, "bin")}:${remoteEnv.PATH ?? process.env.PATH ?? "/usr/bin:/bin"}` }, stdio: "inherit" });
   child.on("exit", (code) => process.exit(code ?? 255));
 }
