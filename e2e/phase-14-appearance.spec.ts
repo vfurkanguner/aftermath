@@ -618,6 +618,22 @@ test("composer-model-chip-keyboard", async () => {
  */
 const agentRow = (page: Page, agent: string): Locator => page.locator(`[data-testid="agent-option"][data-agent="${agent}"]`);
 const modelsOf = (page: Page, agent: string): Locator => page.locator(`[data-testid="model-menu"][data-agent="${agent}"]`);
+/**
+ * Moves the pointer onto a provider's row, as a hand does (in steps, to the row's left part), until
+ * its models open. Radix keeps the open submenu while the pointer is inside the grace triangle
+ * toward it (300 ms): a move that lands there opens nothing, so the next try moves again a little
+ * further left, out of that triangle.
+ */
+const hoverProvider = async (page: Page, agent: string): Promise<void> => {
+  const row = agentRow(page, agent);
+  let attempt = 0;
+  await expect(async () => {
+    const box = (await row.boundingBox())!;
+    await page.mouse.move(box.x + Math.max(4, 28 - attempt * 6), box.y + box.height / 2 + (attempt % 2 === 0 ? -3 : 3), { steps: 6 });
+    attempt += 1;
+    await expect(modelsOf(page, agent)).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: UI_MS });
+};
 
 test("composer-model-chip-hover-shows-the-providers-models", async () => {
   test.setTimeout(120_000);
@@ -628,15 +644,16 @@ test("composer-model-chip-hover-shows-the-providers-models", async () => {
   await agentRow(page, "claude").hover();
   await expect(modelsOf(page, "claude").getByRole("menuitemradio")).toHaveCount(MODEL_LABELS.length, { timeout: UI_MS });
   await screenshot(page, t, "claude");
-  // Hovering another provider swaps the submenu. The pointer travels there as a hand does (in
-  // steps, to the row's left part): a one-step jump lands inside Radix's grace triangle toward the
-  // open submenu, which rightly keeps Claude's open.
-  const codexBox = (await agentRow(page, "codex").boundingBox())!;
-  await page.mouse.move(codexBox.x + 24, codexBox.y + codexBox.height / 2, { steps: 8 });
-  await expect(modelsOf(page, "codex")).toBeVisible({ timeout: UI_MS });
-  await expect(modelsOf(page, "claude")).toHaveCount(0);
-  await screenshot(page, t, "codex");
-  evidence(t, { swapped: "claude → codex" });
+  // Hovering each other provider swaps the submenu: theirs opens, the one before closes.
+  let previous = "claude";
+  for (const agent of ["codex", "antigravity", "muse"]) {
+    await hoverProvider(page, agent);
+    await expect(modelsOf(page, agent).getByRole("menuitemradio").first()).toBeVisible();
+    await expect(modelsOf(page, previous)).toHaveCount(0);
+    await screenshot(page, t, agent);
+    previous = agent;
+  }
+  evidence(t, { swapped: "claude → codex → antigravity → muse" });
 });
 
 test("composer-model-chip-keyboard-picks-another-provider", async () => {
