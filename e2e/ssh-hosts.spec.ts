@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { spawnSync } from "node:child_process";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 import { type CaptureBrowser, captureBrowser } from "./helpers/auth-browser";
@@ -407,7 +407,8 @@ const localRow = <T>(dataDir: string, query: string, ...args: string[]): T | und
 
 /** A root chat in the instance's fixture project, its panel open. */
 const chatIn = async (i: Instance, title: string) => {
-  const projectId = localRow<{ id: string }>(i.dataDir, "SELECT id FROM projects WHERE path = ?", i.repo)!.id;
+  // The instance's fixture repo (its stored path may be the resolved one: matched by its folder name).
+  const projectId = localRow<{ id: string }>(i.dataDir, "SELECT id FROM projects WHERE path LIKE ? ORDER BY created_at LIMIT 1", `%/${basename(i.repo)}`)!.id;
   const thread = await threadOf(i.page, projectId, title);
   return { thread, panel: await openThreadPanel(i.page, thread) };
 };
