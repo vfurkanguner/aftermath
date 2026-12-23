@@ -94,10 +94,12 @@ test("antigravity-picked-in-the-composer-runs-a-chat", async () => {
   const option = e.page.locator('[data-testid="agent-option"][data-agent="antigravity"]');
   await expect(option).toHaveText("Antigravity", { timeout: UI_MS });
   await expect(e.page.locator('[data-testid="agent-option"]')).toHaveCount(4);
+  // AFT-650: its models open beside its row.
+  await option.hover();
   const models = e.page.locator('[data-testid="model-menu"][data-agent="antigravity"]');
   await expect(models).toBeVisible({ timeout: UI_MS });
   await screenshot(e.page, t, "picker");
-  await models.getByRole("option", { name: "Default", exact: true }).click();
+  await models.getByRole("menuitemradio", { name: "Default", exact: true }).click();
   await expect(draft.getByTestId("agent-picker")).toHaveAttribute("title", /^Antigravity · /, { timeout: UI_MS });
 
   // Sent: the chat runs on Antigravity, on its seeded account, and its pill is fixed on it.

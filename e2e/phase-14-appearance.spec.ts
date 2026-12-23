@@ -412,20 +412,23 @@ test("composer-unified-controls-row", async () => {
   await options.filter({ hasNotText: basename(second) }).click();
   await expect(panel).not.toHaveAttribute("data-project-id", before, { timeout: UI_MS });
   await expect(panel.getByTestId("composer-input")).toHaveValue("kept across projects");
-  // The agent and model pill: one searchable list, every agent's models under its name and mark.
+  // AFT-650: the model chip lists the providers; hovering one shows its models beside it.
   await controls.getByTestId("agent-picker").click();
   await expect(page.getByTestId("agent-option")).not.toHaveCount(0, { timeout: UI_MS });
+  const claudeRow = page.locator('[data-testid="agent-option"][data-agent="claude"]');
+  await expect(claudeRow).toContainText("Claude");
+  await claudeRow.hover();
   const modelMenu = page.locator('[data-testid="model-menu"][data-agent="claude"]');
-  await expect(modelMenu).toBeVisible();
-  await expect(modelMenu.getByTestId("agent-option")).toHaveText("Claude");
+  await expect(modelMenu).toBeVisible({ timeout: UI_MS });
   // The current model is the checked one.
-  await expect(modelMenu.locator('[data-checked="true"]')).toHaveAttribute("data-model", "default");
-  await expect(modelMenu.getByRole("option")).toHaveCount(MODEL_LABELS.length);
+  await expect(modelMenu.locator('[aria-checked="true"]')).toHaveAttribute("data-model", "default");
+  await expect(modelMenu.getByRole("menuitemradio")).toHaveCount(MODEL_LABELS.length);
   await screenshot(page, t, "agent-model-menu");
-  // Typing filters the models.
-  await page.getByTestId("agent-model-menu").getByRole("combobox").fill("sonnet 5");
-  await expect(modelMenu.getByRole("option", { name: "Sonnet 5.5", exact: true })).toBeVisible();
-  await modelMenu.getByRole("option", { name: "Sonnet 5.5", exact: true }).click();
+  // Typing searches every provider's models.
+  await page.getByTestId("model-search").fill("sonnet 5");
+  const hit = page.getByTestId("model-search-result").filter({ hasText: /^Sonnet 5\.5/ });
+  await expect(hit).toBeVisible({ timeout: UI_MS });
+  await hit.click();
   await expect(controls.getByTestId("model-picker")).toHaveText("Sonnet 5.5");
   // Sent, the chat's project and model are fixed: no project chip, no Worktree, the pill reads as text.
   await panel.getByTestId("composer-send").click();
@@ -446,9 +449,10 @@ test("composer-model-versions", async () => {
   const { launched, page, draft } = await withDraft();
   const picker = draft.getByTestId("model-picker");
   await expect(picker).toHaveText("Default");
-  // The agent and model pill opens on its agents, the current agent's models beside them.
+  // AFT-650: the chip opens on the providers; Claude's models open beside its row.
   await picker.click();
-  const options = page.locator('[data-testid="model-menu"][data-agent="claude"]').getByRole("option");
+  await page.locator('[data-testid="agent-option"][data-agent="claude"]').hover();
+  const options = page.locator('[data-testid="model-menu"][data-agent="claude"]').getByRole("menuitemradio");
   await expect(options).toHaveCount(MODEL_LABELS.length, { timeout: UI_MS });
   expect((await options.allTextContents()).map((s) => s.trim())).toEqual(MODEL_LABELS);
   await screenshot(page, t, "open");
@@ -471,7 +475,8 @@ test("composer-model-versions", async () => {
  */
 const pickModel = async (page: Page, draft: Locator, label: string): Promise<void> => {
   await draft.getByTestId("agent-picker").click();
-  await page.locator('[data-testid="model-menu"][data-agent="claude"]').getByRole("option", { name: label, exact: true }).click();
+  await page.locator('[data-testid="agent-option"][data-agent="claude"]').hover();
+  await page.locator('[data-testid="model-menu"][data-agent="claude"]').getByRole("menuitemradio", { name: label, exact: true }).click();
 };
 const pickEffort = async (page: Page, effort: string): Promise<void> => {
   await page.locator(`[data-testid="effort-option"][data-effort="${effort}"]`).click();
@@ -605,6 +610,65 @@ test("composer-model-chip-keyboard", async () => {
   await expect(chip.getByTestId("effort-label")).toHaveText("Medium");
   await expect(chip).toHaveAttribute("aria-label", "Model: Claude Opus 5.5, effort Medium");
   evidence(t, { effort: "medium" });
+});
+
+/*
+ * AFT-650: the model chip opens in two steps: a row per provider, and that provider's models in a
+ * submenu beside it (on hover, focus or →). Typing searches every provider's models in one flat list.
+ */
+const agentRow = (page: Page, agent: string): Locator => page.locator(`[data-testid="agent-option"][data-agent="${agent}"]`);
+const modelsOf = (page: Page, agent: string): Locator => page.locator(`[data-testid="model-menu"][data-agent="${agent}"]`);
+
+test("composer-model-chip-hover-shows-the-providers-models", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-model-chip-hover-shows-the-providers-models";
+  const { page, draft } = await withDraft();
+  await draft.getByTestId("agent-picker").click();
+  await expect(page.getByTestId("agent-option")).toHaveCount(4, { timeout: UI_MS });
+  await agentRow(page, "claude").hover();
+  await expect(modelsOf(page, "claude").getByRole("menuitemradio")).toHaveCount(MODEL_LABELS.length, { timeout: UI_MS });
+  await screenshot(page, t, "claude");
+  // Hovering another provider swaps the submenu.
+  await agentRow(page, "codex").hover();
+  await expect(modelsOf(page, "codex")).toBeVisible({ timeout: UI_MS });
+  await expect(modelsOf(page, "claude")).toHaveCount(0);
+  await screenshot(page, t, "codex");
+  evidence(t, { swapped: "claude → codex" });
+});
+
+test("composer-model-chip-keyboard-picks-another-provider", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-model-chip-keyboard-picks-another-provider";
+  const { page, draft } = await withDraft();
+  const chip = draft.getByTestId("agent-picker");
+  await chip.focus();
+  await page.keyboard.press("Enter");
+  await expect(agentRow(page, "claude")).toBeFocused({ timeout: UI_MS });
+  await page.keyboard.press("ArrowDown");
+  await expect(agentRow(page, "codex")).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(modelsOf(page, "codex").getByRole("menuitemradio").first()).toBeFocused({ timeout: UI_MS });
+  await page.keyboard.press("Enter");
+  await expect(chip).toHaveAttribute("title", /^Codex · /, { timeout: UI_MS });
+  await screenshot(page, t, "picked");
+  evidence(t, { picked: "codex" });
+});
+
+test("composer-model-search-lists-every-providers-models-flat", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-model-search-lists-every-providers-models-flat";
+  const { page, draft } = await withDraft();
+  await draft.getByTestId("agent-picker").click();
+  await page.getByTestId("model-search").fill("son");
+  const results = page.getByTestId("model-search-result");
+  await expect(results).toHaveText(["Sonnet 5.5", "Sonnet (latest)"], { timeout: UI_MS });
+  // Each result carries its provider's mark; the provider rows are gone.
+  await expect(results.first().locator('[data-agent-mark="claude"]')).toBeVisible();
+  await expect(page.getByTestId("agent-option")).toHaveCount(0);
+  await screenshot(page, t, "search");
+  await results.first().click();
+  await expect(draft.getByTestId("model-picker")).toHaveText("Sonnet 5.5");
+  evidence(t, { query: "son" });
 });
 
 /*
