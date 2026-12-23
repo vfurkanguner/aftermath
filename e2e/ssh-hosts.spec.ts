@@ -477,12 +477,13 @@ test("machine-picker-ssh-pick-connects-then-moves-the-chat-and-lists-the-host-on
   await expect(panel.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
 
   // The remote user has no Claude Code login yet: one pick installs and connects, then the move is
-  // refused before anything moves, with the reason and a terminal there to sign in.
+  // refused before anything moves, with the sign-in there as its way out.
   await panel.getByTestId("machine-picker").click();
   await inst.page.getByTestId("machine-picker-menu").locator('[data-testid="machine-picker-ssh"][data-alias="box"]').click();
   const note = panel.getByTestId("thread-move-note");
   await expect(note).toHaveAttribute("data-tone", "error", { timeout: INSTALL_MS });
-  await expect(note).toContainText("isn't signed in");
+  // AFT-645: the note names the sign-in there; its action opens the link sign-in.
+  await expect(note).toHaveText("Sign in to Claude Code on box");
   await expect(panel.getByTestId("thread-move-note-action")).toBeVisible();
   expect(localRow<{ n: number }>(inst.dataDir, "SELECT COUNT(*) AS n FROM thread_moves")?.n).toBe(0);
   await inst.page.screenshot({ path: join(SHOTS, "picker-ssh-agent-signed-out.png") });
@@ -562,6 +563,11 @@ test("machine-picker-ssh-signed-out-agent-signs-in-with-a-link-then-the-chat-mov
     title: "Codex over ssh",
     worktree: true,
   });
+  // One turn behind it (the scripted agent under Codex's name), as the AFT-644 move does.
+  await rpcValue(inst.page, "SendMessage", { threadId: thread.id, text: "echo before the move" });
+  await expect
+    .poll(() => localRow<{ n: number }>(inst!.dataDir, "SELECT COUNT(*) AS n FROM messages WHERE thread_id = ? AND type = 'turn-completed'", thread.id)?.n, { timeout: UI_MS * 2 })
+    .toBe(1);
   await inst.page.locator(`[data-testid="thread-row"][data-thread-id="${thread.id}"]`).click();
   const panel = panelOf(inst.page, thread.id);
   await expect(panel.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
@@ -604,7 +610,25 @@ test("machine-picker-ssh-signed-out-agent-signs-in-with-a-link-then-the-chat-mov
   writeFileSync(join(remoteCodex, "approved"), "yes\n");
   await expect
     .poll(() => localRow<{ s: string }>(inst!.dataDir, "SELECT state AS s FROM thread_moves WHERE thread_id = ? AND direction = 'out'", thread.id)?.s, { timeout: MOVE_MS })
-    .toMatch(/^(committed|done)$/);
+    .toMatch(/^(committed|done)$/)
+    .catch((e: unknown) => {
+      const rows = (dataDir: string) => {
+        try {
+          const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+          try {
+            return JSON.stringify(db.prepare("SELECT direction, state, error, bytes_done, bytes_total FROM thread_moves").all());
+          } finally {
+            db.close();
+          }
+        } catch (err) {
+          return String(err);
+        }
+      };
+      const remoteData = join(root, "remote", "box", ".aftermath", "data");
+      throw new Error(
+        `${String(e)}\nlocal moves: ${rows(inst!.dataDir)}\nremote moves: ${rows(remoteData)}\nremote server log:\n${readFileSafe(join(root, "remote", "box", ".aftermath", "run", "server.log")).slice(-4000)}`,
+      );
+    });
   await expect(dialog).toBeHidden();
   // Signed in there by its own login (credentials there, none copied), never through a terminal.
   expect(existsSync(join(remoteCodex, "signed-in"))).toBe(true);
