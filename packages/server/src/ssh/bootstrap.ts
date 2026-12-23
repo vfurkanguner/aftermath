@@ -128,7 +128,9 @@ SUP=none; MODE=until-restart; NOTE=""
 if command -v systemctl >/dev/null 2>&1 && E="$(systemctl --user show-environment 2>&1 >/dev/null)"; then
   SUP=systemd; MODE=service
   if ! L="$(loginctl enable-linger "$(id -un 2>/dev/null || echo "\${USER:-}")" 2>&1)"; then
-    MODE=until-restart; NOTE="linger refused, so it stops at logout and does not start at boot: $(printf '%s' "$L" | oneline)"
+    # Without linger the user manager, and every unit in it, stops when the last session ends: here,
+    # this Mac's SSH tunnel. Detached survives an SSH drop; a unit would not (review AFT-647).
+    SUP=none; MODE=until-restart; NOTE="linger refused, so it runs detached: it survives an SSH drop but not a restart of the remote ($(printf '%s' "$L" | oneline))"
   fi
 elif [ "$(uname -s)" = Darwin ] && command -v launchctl >/dev/null 2>&1; then
   SUP=launchd; MODE=service; NOTE="after a reboot it starts again once you log in there"
@@ -206,7 +208,8 @@ CLI="$R/server/$V/dist/cli.js"
 mkdir -p "$R/run" "$R/data"
 chmod 700 "$R" "$R/run" "$R/data"
 ${SERVICE_FNS}
-if ! alive || [ "$(cat "$R/run/version" 2>/dev/null || true)" != "$V" ]; then
+# A server started before AFT-647 (no run/supervisor) is moved once under the chosen supervisor.
+if ! alive || [ "$(cat "$R/run/version" 2>/dev/null || true)" != "$V" ] || [ ! -f "$R/run/supervisor" ]; then
   stop_all
   ${CHOOSE.split("\n").join("\n  ")}
   free() { "$NODE" -e 'const s=require("net").createServer();s.listen(0,"127.0.0.1",()=>{process.stdout.write(String(s.address().port));s.close()})'; }

@@ -53,7 +53,8 @@ export type SshConnectFailure = typeof SshConnectFailure.Type;
 /**
  * AFT-647: how the server there is kept running, as its start step said: `service` (a systemd user
  * unit with linger, or a launchd agent: restarted on a crash and after a reboot), or `until-restart`
- * (detached, or a unit without linger: gone when the remote restarts), with why.
+ * (detached: it survives an SSH drop but is gone when the remote restarts; also when linger is
+ * refused, since a user unit without linger stops with the SSH session), with why.
  */
 export const SSH_RUNS_AS_MODES = ["service", "until-restart"] as const;
 export const SSH_RUNS_AS_MANAGERS = ["systemd", "launchd", "none"] as const;

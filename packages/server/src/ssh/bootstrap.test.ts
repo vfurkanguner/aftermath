@@ -37,10 +37,10 @@ describe("the remote server's supervisor", () => {
     expect(choose("Linux", { systemctl: "exit 0", loginctl: "exit 0" })).toEqual({ mode: "service", manager: "systemd", note: "" });
   });
 
-  test("linger refused: still a systemd unit, but it runs until the remote restarts, and says why", () => {
+  test("linger refused: detached (a unit would stop with the SSH session), and says why", () => {
     const r = choose("Linux", { systemctl: "exit 0", loginctl: 'echo "Could not enable linger: Access denied" >&2; exit 1' });
     expect(r?.mode).toBe("until-restart");
-    expect(r?.manager).toBe("systemd");
+    expect(r?.manager).toBe("none");
     expect(r?.note).toContain("linger");
     expect(r?.note).toContain("Access denied");
   });
@@ -141,6 +141,36 @@ setInterval(() => {}, 1000);`;
       expect(again.status, again.stderr).toBe(0);
       expect(r.pid()).toBe(first);
       expect(runsAsOf(again.stdout)?.mode).toBe("service");
+    } finally {
+      r.sh(stopScript());
+    }
+  });
+
+  test("linger refused: no unit is written, the server runs detached", () => {
+    const r = remote();
+    try {
+      const out = r.sh(startScript("1.0.0").replace("set -eu", "set -eu\nexport FAKE_SSH_LINGER=refuse"));
+      expect(out.status, out.stderr).toBe(0);
+      expect(runsAsOf(out.stdout)).toMatchObject({ mode: "until-restart", manager: "none" });
+      expect(existsSync(join(r.home, ".config", "systemd", "user", `${REMOTE_UNIT}.service`))).toBe(false);
+      expect(alive(r.pid())).toBe(true);
+    } finally {
+      r.sh(stopScript());
+    }
+  });
+
+  test("a server started before AFT-647 (same version, no supervisor recorded) is moved under the service", () => {
+    const r = remote();
+    try {
+      expect(r.sh(startScript("1.0.0").replace("set -eu", "set -eu\nexport FAKE_SSH_SYSTEMD=0")).status).toBe(0);
+      const old = r.pid();
+      rmSync(join(r.home, ".aftermath", "run", "supervisor"));
+      rmSync(join(r.home, ".aftermath", "run", "runs-as"));
+      const again = r.sh(startScript("1.0.0"));
+      expect(again.status, again.stderr).toBe(0);
+      expect(runsAsOf(again.stdout)).toEqual({ mode: "service", manager: "systemd", note: "" });
+      expect(alive(old)).toBe(false);
+      expect(r.unit()).toContain("Restart=always");
     } finally {
       r.sh(stopScript());
     }

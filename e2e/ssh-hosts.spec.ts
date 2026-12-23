@@ -601,6 +601,8 @@ test("ssh-host-without-linger-says-it-runs-until-the-remote-restarts-and-why", a
   const { row } = await connectSignedIn({ ...sshRig(), FAKE_SSH_SYSTEMD: "1", FAKE_SSH_LINGER: "refuse" });
   await expect(row.getByTestId("ssh-host-runs-as")).toHaveText(/^Runs until the remote restarts/);
   await expect(row.getByTestId("ssh-host-runs-as")).toContainText("linger");
+  // Without linger a user unit would stop with the SSH session: it runs detached, no unit written.
+  expect(existsSync(join(root, "remote", "box", ".config", "systemd", "user", `${REMOTE_UNIT}.service`))).toBe(false);
   await inst!.page.screenshot({ path: join(SHOTS, "runs-until-restart.png") });
 });
 
