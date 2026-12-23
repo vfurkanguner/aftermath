@@ -539,3 +539,81 @@ test("machine-picker-ssh-pick-connects-then-moves-the-chat-and-lists-the-host-on
   await expectNoTunnelLeft();
   await expectNoRemoteServerLeft("box");
 });
+
+// ---------------------------------------------------------------- AFT-645: sign the agent in there with a link
+
+const FAKE_CODEX_DIR = join(repoRoot, "e2e/fixtures/fake-codex-login");
+
+test("machine-picker-ssh-signed-out-agent-signs-in-with-a-link-then-the-chat-moves", async () => {
+  test.setTimeout(420_000);
+  const env = sshRig();
+  // The remote user's Codex is the stand-in: signed out until its device-code login is approved.
+  env.FAKE_SSH_REMOTE_ENV = JSON.stringify({ PATH: `${FAKE_CODEX_DIR}:${process.env.PATH ?? ""}` });
+  const remoteCodex = join(root, "remote", "box", ".codex");
+  issuer = await startFakeIssuer();
+  browser = await captureBrowser();
+  inst = await launchInstance("A", { env: { ...env, ...accountEnv(issuer) } });
+  await signInAccount({ issuer, browser }, inst, "owner");
+  const thread = await rpcValue<{ id: string }>(inst.page, "CreateThread", {
+    projectId: projectIdOf(inst),
+    agent: "codex",
+    model: "default",
+    permissionMode: "auto",
+    title: "Codex over ssh",
+    worktree: true,
+  });
+  await inst.page.locator(`[data-testid="thread-row"][data-thread-id="${thread.id}"]`).click();
+  const panel = panelOf(inst.page, thread.id);
+  await expect(panel.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+
+  // One pick installs and connects; the move is refused (Codex signed out there) with the sign-in as its way.
+  await panel.getByTestId("machine-picker").click();
+  await inst.page.getByTestId("machine-picker-menu").locator('[data-testid="machine-picker-ssh"][data-alias="box"]').click();
+  const note = panel.getByTestId("thread-move-note");
+  await expect(note).toHaveText("Sign in to Codex on box", { timeout: INSTALL_MS });
+  expect(localRow<{ n: number }>(inst.dataDir, "SELECT COUNT(*) AS n FROM thread_moves")?.n).toBe(0);
+
+  // The remote has the project (the move lands in it).
+  await panel.getByTestId("machine-picker").click();
+  const menu = inst.page.getByTestId("machine-picker-menu");
+  await expect(menu.getByTestId("thread-move-to")).toHaveCount(1, { timeout: CONNECT_MS });
+  const hostId = (await menu.getByTestId("thread-move-to").getAttribute("data-host-id"))!;
+  await inst.page.keyboard.press("Escape");
+  const remoteRepo = join(root, "remote", "box", "repo");
+  expect(spawnSync("git", ["clone", "-q", inst.repo, remoteRepo]).status).toBe(0);
+  const remoteWindow = await openRemoteWindow(inst, hostId);
+  const s = await proxySession(remoteWindow, hostId);
+  try {
+    expect((await s.call("AddProject", { path: remoteRepo })).ok).toBe(true);
+  } finally {
+    s.close();
+  }
+
+  // Picked again: refused again, and this time the note's action opens the link sign-in.
+  await panel.getByTestId("machine-picker").click();
+  await inst.page.getByTestId("machine-picker-menu").locator(`[data-testid="thread-move-to"][data-host-id="${hostId}"]`).click();
+  await expect(note).toHaveText(/^Sign in to Codex on /, { timeout: CONNECT_MS });
+  await panel.getByTestId("thread-move-note-action").click();
+  const dialog = inst.page.getByTestId("agent-sign-in");
+  await expect(dialog).toHaveAttribute("data-state", "started", { timeout: CONNECT_MS });
+  await expect(dialog.getByTestId("agent-sign-in-link")).toHaveAttribute("href", "https://auth.fake.example/codex/device");
+  await expect(dialog.getByTestId("agent-sign-in-code")).toHaveText("FAKE-12345");
+  await inst.page.screenshot({ path: join(SHOTS, "sign-in-dialog.png") });
+
+  // The owner finishes on the page: the login ends there, and the chat moves by itself.
+  writeFileSync(join(remoteCodex, "approved"), "yes\n");
+  await expect
+    .poll(() => localRow<{ s: string }>(inst!.dataDir, "SELECT state AS s FROM thread_moves WHERE thread_id = ? AND direction = 'out'", thread.id)?.s, { timeout: MOVE_MS })
+    .toMatch(/^(committed|done)$/);
+  await expect(dialog).toBeHidden();
+  // Signed in there by its own login (credentials there, none copied), never through a terminal.
+  expect(existsSync(join(remoteCodex, "signed-in"))).toBe(true);
+  const sshCommands = readFileSafe(env.FAKE_SSH_LOG!);
+  expect(sshCommands).not.toContain("codex login");
+  await inst.page.screenshot({ path: join(SHOTS, "sign-in-moved.png") });
+
+  await disposeInstances([inst]);
+  inst = undefined;
+  await expectNoTunnelLeft();
+  await expectNoRemoteServerLeft("box");
+});
