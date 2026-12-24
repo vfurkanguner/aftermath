@@ -145,6 +145,16 @@ export const readTargets = Effect.gen(function* () {
   );
 }).pipe(Effect.orDie);
 
+/** The names of the owner's own live phones registered for push. */
+export const ownerPhoneNames = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ name: string }>`
+    SELECT d.name FROM push_registrations r
+    JOIN paired_devices d ON d.id = r.device_id JOIN remote_accounts a ON a.id = d.account_id
+    WHERE d.revoked_at IS NULL AND a.revoked_at IS NULL AND a.kind = 'owner' ORDER BY d.paired_at, d.id`;
+  return rows.map((r) => r.name);
+}).pipe(Effect.orDie);
+
 /** Live phones registered for push (the host's Settings line). */
 export const countRegistered = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;

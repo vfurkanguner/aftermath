@@ -1093,6 +1093,7 @@ export const startServer = (
           deliver: pushService.deliver,
           granted: registry.isGranted,
           isWatching: watchers.isWatching,
+          ownerPhones: () => settingsService.get().notify.iphone !== false,
           threadInfo: (threadId) =>
             withDb(
               Effect.gen(function* () {

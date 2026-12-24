@@ -1,5 +1,6 @@
 import { NOTIFY_WHEN, type NotifySettings, type NotifyWhen } from "@aftermath/contracts";
-import { useRef, useState } from "react";
+import { Effect } from "effect";
+import { useEffect, useRef, useState } from "react";
 import {
   Select,
   SelectContent,
@@ -11,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { SettingRow } from "@/components/ui/field";
 import { Section } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
-import { call } from "@/data/connection";
+import { call, onConnected } from "@/data/connection";
 import { RowNote } from "./row-note";
 import { ManagedLabel, useLocked } from "./managed";
 
@@ -43,6 +44,20 @@ export function NotificationsSection({ notify }: { readonly notify: NotifySettin
   const [error, setError] = useState<string | null>(null);
   const enabledLocked = useLocked("notify.enabled");
   const [testResult, setTestResult] = useState<string | null>(null);
+
+  /** The owner's own phones that get pushes from this Mac: no phone, no row. */
+  const [phones, setPhones] = useState<readonly string[]>([]);
+  useEffect(
+    () =>
+      onConnected(() =>
+        Effect.sync(() => {
+          void call((c) => c.GetApnsStatus({})).then((r) => {
+            if (r.ok) setPhones(r.value.phones ?? []);
+          });
+        }),
+      ),
+    [],
+  );
 
   /** The newest value sent or received, so a second click inside one round trip builds on the first. */
   const latest = useRef(notify);
@@ -91,6 +106,21 @@ export function NotificationsSection({ notify }: { readonly notify: NotifySettin
           </SettingRow>
         );
       })}
+      {phones.length === 0 ? null : (
+        <SettingRow
+          className="pl-10"
+          label={
+            <>
+              Also on your iPhone
+              <span data-testid="notify-iphone-name" className="ml-2.5 font-normal text-text-muted">
+                {phones.length === 1 ? phones[0] : `${phones.length} phones`}
+              </span>
+            </>
+          }
+        >
+          <Switch data-testid="notify-toggle-iphone" data-checked={notify.iphone === false ? "false" : "true"} checked={notify.iphone !== false} onCheckedChange={(iphone) => update({ iphone })} />
+        </SettingRow>
+      )}
       <SettingRow label="When">
         <Select value={notify.when} onValueChange={(when) => update({ when: when as NotifyWhen })}>
           <SelectTrigger data-testid="notify-when" aria-label="Notify when" size="sm" className="shrink-0">

@@ -38,6 +38,7 @@ const setup = (over: Partial<Omit<PushNotifierDeps, "targets">> & { targets?: re
       ),
     flaggedCards: () => Effect.sync(() => [...flagged]),
     lastReply: () => Effect.succeed("3 files changed.\nAll tests pass."),
+    ...(over.ownerPhones === undefined ? {} : { ownerPhones: over.ownerPhones }),
     now: () => 42,
   };
   return { notifier: makePushNotifier(deps), deps, sent, flagged };
@@ -55,6 +56,20 @@ test("an approval goes to every phone that may see the project, with the request
   // An ungranted project: only the owner's phone hears of it.
   await run(notifier.onActivity(ask("t2", "r2")));
   expect(sent.map((s) => s.deviceId)).toEqual(["phone-owner"]);
+});
+
+test("Also on your iPhone off: nothing new for the owner's phone, but a prompt it already has is cleared", async () => {
+  let on = true;
+  const { notifier, sent } = setup({ ownerPhones: () => on });
+  await run(notifier.onActivity(ask("t1")));
+  on = false;
+  await run(notifier.onActivity(ask("t1", "r2")));
+  expect(sent.map((s) => s.deviceId)).toEqual(["phone-owner", "phone-ada", "phone-ada"]);
+  await run(notifier.onActivity({ type: "approval-resolved", threadId: "t1", requestId: "r1" }));
+  expect(sent.slice(3).map((s) => [s.deviceId, s.message.kind])).toEqual([
+    ["phone-owner", "approval-resolved"],
+    ["phone-ada", "approval-resolved"],
+  ]);
 });
 
 test("the approvals switch off: no approval push", async () => {

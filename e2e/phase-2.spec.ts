@@ -1234,7 +1234,7 @@ test("delete-thread", async () => {
   const kept = await threadId(page);
   await page.getByTestId("new-chat").click();
   await expect(page.getByTestId("draft-thread")).toBeVisible();
-  await send(page, "queue-slow doomed");
+  await send(page, "delete-slow doomed");
   await expect(page.getByTestId("thread-row")).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
   const doomed = await threadId(page);
 

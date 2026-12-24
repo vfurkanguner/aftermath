@@ -60,6 +60,8 @@ export interface PushNotifierDeps {
   /** Cards with an attention flag, in one project or (`"*"`) all. */
   readonly flaggedCards: (projectId: string) => Effect.Effect<readonly FlaggedCard[]>;
   readonly lastReply: (threadId: string, turnId: string) => Effect.Effect<string | null>;
+  /** Settings › General › "Also on your iPhone": off, the owner's own phones get no new push. */
+  readonly ownerPhones?: () => boolean;
   readonly now?: () => number;
 }
 
@@ -93,6 +95,8 @@ const titleOf = (info: { readonly projectName: string | undefined; readonly titl
 
 export const makePushNotifier = (deps: PushNotifierDeps) => {
   const now = deps.now ?? Date.now;
+  /** Not asked for a resolution: a prompt already on the phone is still cleared once answered. */
+  const phoneOn = (t: PushTarget): boolean => !t.isOwner || deps.ownerPhones?.() !== false;
   /** requestId → the devices its push went to. */
   const approvalRecipients = new Map<string, Set<string>>();
   /** cardId → the attention flag it was last seen with. */
@@ -134,7 +138,7 @@ export const makePushNotifier = (deps: PushNotifierDeps) => {
       const asks = a.toolName === QUESTION_TOOL ? ("question" as const) : a.toolName === PLAN_TOOL ? ("plan" as const) : undefined;
       const body =
         asks === "question" ? PUSH_COPY.needsAnswer : asks === "plan" ? PUSH_COPY.needsPlan : PUSH_COPY.needsApproval.replace("{what}", approvalWhat(a.toolName, a.input));
-      const sent = yield* fanOut(info.projectId, (t) => t.prefs.approvals, (host) => ({
+      const sent = yield* fanOut(info.projectId, (t) => phoneOn(t) && t.prefs.approvals, (host) => ({
         ...base(host, "approval", info, a.threadId),
         requestId: a.requestId,
         ...(asks === undefined ? {} : { asks }),
@@ -165,7 +169,7 @@ export const makePushNotifier = (deps: PushNotifierDeps) => {
     });
 
   const cardStuck = (card: FlaggedCard) =>
-    fanOut(card.projectId, (t) => t.prefs.cards, (host) => ({
+    fanOut(card.projectId, (t) => phoneOn(t) && t.prefs.cards, (host) => ({
       ...base(host, "card-stuck", card, card.threadId ?? undefined),
       body: PUSH_COPY.cardStuck.replace("{title}", card.title),
     })).pipe(Effect.asVoid);
@@ -197,7 +201,7 @@ export const makePushNotifier = (deps: PushNotifierDeps) => {
           : snippet === null || snippet === ""
             ? PUSH_COPY.turnFinished
             : `${PUSH_COPY.turnFinished}: ${snippet.length > REPLY_SNIPPET ? `${snippet.slice(0, REPLY_SNIPPET - 1)}…` : snippet}`;
-      yield* fanOut(info.projectId, (t) => t.prefs.turns && !deps.isWatching(t.deviceId, a.threadId), (host) => ({ ...base(host, kind, info, a.threadId), body }));
+      yield* fanOut(info.projectId, (t) => phoneOn(t) && t.prefs.turns && !deps.isWatching(t.deviceId, a.threadId), (host) => ({ ...base(host, kind, info, a.threadId), body }));
     });
 
   /**

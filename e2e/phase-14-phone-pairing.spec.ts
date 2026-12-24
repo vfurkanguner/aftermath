@@ -760,6 +760,16 @@ test("phone-push-approval-capture-and-rpc-once", async () => {
     await closeSettings(a.page);
     const reopened = await remoteSection(a.page);
     await expect(reopened.getByTestId("iphone-notifications-status")).toHaveText(copyKeySet(1), { timeout: UI_MS });
+    // Settings › General: the phone's own switch, by the phone's name.
+    await reopened.page().locator('[data-testid="settings-tab"][data-tab="general"]').click();
+    const also = a.page.getByTestId("notify-toggle-iphone");
+    await expect(a.page.getByTestId("notify-iphone-name")).toHaveText(/\S/, { timeout: UI_MS });
+    await expect(also).toHaveAttribute("data-checked", "true");
+    await screenshot(a.page, t, "a-general");
+    for (const now of ["false", "true"]) {
+      await also.click();
+      await expect(also).toHaveAttribute("data-checked", now, { timeout: UI_MS });
+    }
 
     // An approval in an ask thread: one APNs request to the phone's token, the placeholder alert.
     const thread = await createThread(a.page, projectId, PUSH_THREAD_TITLE, { permissionMode: "ask" });
