@@ -6,6 +6,7 @@ import { Switch } from "@/components/ui/switch";
 import { respond } from "@/data/store";
 import type { Decision, PartView } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
+import { ASK_CARD_CLASS } from "./ask-card";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
 
@@ -31,11 +32,11 @@ export function ComputerAccessCard({ threadId, part, agentLabel }: { threadId: s
       decision === "deny" ? undefined : Object.fromEntries(apps.map((a) => [a, allowed.has(a) ? COMPUTER_ANSWER_ALLOW : "deny"])),
     );
   return (
-    <div data-testid="approval-card" data-computer="pending" className="flex shrink-0 flex-col gap-2.5 px-4 py-3 text-sm">
+    <div data-testid="approval-card" data-computer="pending" className={cn(ASK_CARD_CLASS, "gap-2.5 text-ui-md")}>
       <div className="flex items-start gap-2.5">
         <Icon name="monitor" aria-hidden="true" className="mt-0.5 shrink-0 text-warn" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div data-testid="approval-title" data-tool={part.toolName} className="text-ui-sm leading-5 text-text-muted">
+          <div data-testid="approval-title" data-tool={part.toolName} className="font-semibold text-text">
             {agentLabel} wants to use {apps.length === 1 ? "an app" : `${apps.length} apps`} on this Mac
           </div>
           {reason === "" ? null : (
@@ -76,12 +77,10 @@ export function ComputerAccessCard({ threadId, part, agentLabel }: { threadId: s
       </ul>
       <div className="flex items-center justify-end gap-1">
         <span className="mr-auto pl-7 text-ui-sm text-text-muted">For this thread, until you revoke it in Settings › Computer use.</span>
-        <Button data-testid="approval-deny" size="sm" variant="ghost" className="text-text-muted" onClick={() => answer("deny")}>
-          <Icon name="close" size="auto" aria-hidden="true" />
-          Deny
+        <Button data-testid="approval-deny" size="sm" variant="chip" onClick={() => answer("deny")}>
+          Don't allow
         </Button>
-        <Button data-testid="approval-approve" size="sm" disabled={allowed.size === 0} onClick={() => answer("approve")}>
-          <Icon name="check" size="auto" aria-hidden="true" />
+        <Button data-testid="approval-approve" size="sm" variant="primary" disabled={allowed.size === 0} onClick={() => answer("approve")}>
           Allow selected
         </Button>
       </div>
@@ -95,7 +94,7 @@ export function ComputerAccessDecided({ part, decision }: { part: ApprovalPart; 
   const granted = decision === "approve" ? apps.filter((a) => (part.answers === null ? true : part.answers[a] === COMPUTER_ANSWER_ALLOW)) : [];
   const label = granted.length > 0 ? `Allowed ${granted.join(", ")}` : decision === "cancelled" ? "Cancelled" : "Denied";
   return (
-    <div data-testid="approval-card" data-computer="decided" className="mb-4 flex items-start gap-2.5 text-ui-sm leading-5 text-text-muted">
+    <div data-testid="approval-card" data-computer="decided" className="flex min-h-8 items-start gap-3 py-1.5 text-ui-base text-text-muted">
       <Icon name={granted.length > 0 ? "approve" : decision === "cancelled" ? "cancelled" : "deny"} aria-hidden="true" className={cn("mt-0.5 shrink-0", granted.length > 0 ? "text-ok" : "text-text-muted")} />
       <span data-testid="approval-decision" className="min-w-0 break-all">
         {label}

@@ -11,7 +11,7 @@ import { type IconName } from "@/components/ui/icon";
  * registry the launcher lists: a future kind (Side chat, Changes, ...) is one more entry here.
  */
 
-export type SideKindId = "new" | "terminal" | "device" | "tasks" | "history" | "browser" | "editor" | "changes" | "notes" | "metrics";
+export type SideKindId = "new" | "terminal" | "device" | "tasks" | "history" | "browser" | "editor" | "changes" | "notes" | "metrics" | "thread";
 
 export const NEW_TAB_TITLE = "New tab";
 
@@ -37,10 +37,11 @@ const METRICS_KIND_TITLE = "Metrics";
 const HISTORY_KIND_TITLE = "Agent Session History";
 const HistoryTab = lazy(() => import("./history/history-tab").then((m) => ({ default: m.HistoryTab })));
 const MetricsTab = lazy(() => import("./metrics/metrics-tab").then((m) => ({ default: m.MetricsTab })));
+const SideThread = lazy(() => import("./thread/side-thread").then((m) => ({ default: m.SideThread })));
 export const WORKTREE_PENDING_NOTE = "Available after the first message";
 
 export interface SideKind {
-  readonly id: Exclude<SideKindId, "new">;
+  readonly id: Exclude<SideKindId, "new" | "thread">;
   readonly title: string;
   readonly icon: IconName;
   enabled(chat: ActiveChat): boolean;
@@ -164,7 +165,21 @@ export const SIDE_KINDS: readonly SideKind[] = [
   },
 ];
 
-export const kindOf = (id: SideKindId): SideKind | undefined => SIDE_KINDS.find((k) => k.id === id);
+/** A sub-thread opens from its card in the thread, never from the launcher: it is not in the list. */
+const THREAD_KIND: Omit<SideKind, "id"> & { readonly id: "thread" } = {
+  id: "thread",
+  title: "Thread",
+  icon: "chat",
+  enabled: () => false,
+  render: ({ tab }) =>
+    tab.thread === undefined ? null : (
+      <Suspense fallback={null}>
+        <SideThread thread={tab.thread} />
+      </Suspense>
+    ),
+};
+
+export const kindOf = (id: SideKindId): SideKind | typeof THREAD_KIND | undefined => (id === THREAD_KIND.id ? THREAD_KIND : SIDE_KINDS.find((k) => k.id === id));
 
 /** A disabled kind's note for `chat`, if it has one. */
 export const disabledNoteOf = (kind: SideKind, chat: ActiveChat): string | undefined =>

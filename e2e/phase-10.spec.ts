@@ -118,6 +118,7 @@ import {
   type SearchKind,
 } from "./helpers/phase10";
 import { deniedProbe, FAKE_API_KEY, FAKE_CLAUDE_AUTH, openSettings, rpcDetailed, securityShim, sendRpc } from "./helpers/phase9";
+import { openEndedSteps } from "./helpers/steps";
 import {
   BRANCH_PREFIX,
   chatSlug,
@@ -1179,6 +1180,7 @@ async function interactionWalk(e: P10Env, railThreadId: string, railTurnIds: str
   await c.panel.getByTestId("chat-menu").click();
   await page.keyboard.press("Escape");
   await sendAndWait(page, e.dataDir, c.panel, c.id, "tools-canary walk");
+  await openEndedSteps(c.panel);
   await c.panel.getByTestId("tool-row").first().getByRole("button").first().click();
   await page.keyboard.press("Meta+KeyB");
   const board = page.locator('[data-testid="board-panel"][data-state="ready"]');
@@ -1207,6 +1209,7 @@ test("motion-tokens", async () => {
   const e = await setupP10(tr);
   const c = await chat(e, "Motion tokens");
   await sendAndWait(e.page, e.dataDir, c.panel, c.id, "tools-canary go");
+  await openEndedSteps(c.panel);
   const durationOf = async (l: Locator) => Math.max(await transitionMs(l), await animationMs(l));
   const measure = async () => {
     await openSpotlight(e.page);

@@ -53,29 +53,22 @@ export function PendingApprovals({ threadId, agentLabel }: { threadId: string; a
     return () => setPendingApprovals(threadId, []);
   }, [threadId, requestIds]);
   if (pending.length === 0) return null;
-  // Questions and plans are a conversation, not a warning.
   const onlyQuestions = pending.every((p) => p.toolName === QUESTION_TOOL || p.toolName === PLAN_TOOL);
   return (
-    // A tray docked on the composer (UI v2, ApprovalTray.dc.html): inset from its edges, rounded on
-    // top only, open at the bottom so the composer's own top border is the seam. The sidebar's
-    // quiet fill, not a warning tint: the needs-you lamp on each request says it waits for you.
     <section
       data-testid="pending-approvals"
       aria-label="Pending approvals"
       data-kind={onlyQuestions ? "questions" : "approvals"}
-      // UI v3 (ChatSlack `.s3-ask`): the surface with the sidebar hairline, 12 px round on top.
-      className="mx-3 flex max-h-[60vh] flex-col overflow-hidden rounded-t-card border border-b-0 border-sidebar-line bg-surface"
+      className="mb-2 flex max-h-[60vh] flex-col gap-2 overflow-y-auto rounded-card"
     >
       {pending.length > 1 ? (
-        <div data-testid="pending-approvals-count" className="shrink-0 px-4 pt-2.5 text-ui-xs text-text-muted">
+        <div data-testid="pending-approvals-count" className="shrink-0 px-1 text-ui-sm text-text-muted">
           {pending.length} requests waiting
         </div>
       ) : null}
-      <div className="flex min-h-0 flex-col divide-y divide-sidebar-line overflow-y-auto">
-        {pending.map((part) => (
-          <ApprovalCard key={part.requestId} threadId={threadId} part={part} agentLabel={agentLabel} turnState="running" pinned />
-        ))}
-      </div>
+      {pending.map((part) => (
+        <ApprovalCard key={part.requestId} threadId={threadId} part={part} agentLabel={agentLabel} turnState="running" pinned />
+      ))}
     </section>
   );
 }

@@ -950,10 +950,10 @@ test("cli-unsandboxed-writes", async () => {
   const turnId = await sendRpc(e.page, thread.id, "escape");
   // Unsandboxed, the phase-2 outside-write gate is the only guard left: it asks, and only the
   // owner's approval lets the write through.
-  await expect(panel.getByRole("button", { name: "Approve" })).toBeVisible({ timeout: CLI_TURN_MS });
+  await expect(panel.getByTestId("approval-approve")).toBeVisible({ timeout: CLI_TURN_MS });
   expect(existsSync(join(outside, "escape.txt")), "written before the approval").toBe(false);
   await shot(e.page, t, "approval");
-  await panel.getByRole("button", { name: "Approve" }).click();
+  await panel.getByTestId("approval-approve").click();
   const end = await waitTurnEnd(e.dataDir, thread.id, turnId, CLI_TURN_MS);
   expect(end.type).toBe("turn-completed");
   expect(existsSync(join(outside, "escape.txt"))).toBe(true);

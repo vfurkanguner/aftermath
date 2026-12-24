@@ -17,6 +17,7 @@ import { createWorktreeChatRpc, worktreeOfThread } from "./worktree-chat";
 import { repoRoot } from "./target";
 import { applyTheme, closeGallery, DS_THEMES, openGallery } from "./design-system";
 import { expectAgentLogos, scrollSettingsToTop } from "./agent-logos";
+import { openEndedSteps } from "./steps";
 
 /*
  * Phase 10's UI/UX audit (spec R13): the viewports, the screens (each reached from the demo seed),
@@ -429,6 +430,7 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       const { panel } = await freshThread(ctx, "Tools demo");
       await sendInPanel(panel, "tools-canary tools demo");
       const row = panel.getByTestId("tool-row").first();
+      await openEndedSteps(panel);
       await expect(row).toBeVisible({ timeout: UI_MS });
       await row.getByRole("button").first().click();
       await expect(panel.getByTestId("reasoning").first()).toBeVisible({ timeout: UI_MS });

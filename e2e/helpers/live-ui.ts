@@ -8,26 +8,11 @@ export const CHEAPEST_MODEL_LABEL = "Haiku (latest)";
 /** The model id the picker stores for it (`CLAUDE_MODELS`). */
 export const CHEAPEST_MODEL_ID = "haiku";
 
-/**
- * AFT-650: picks `label` among `agent`'s models in the model chip's two-step menu (`chip` is the
- * chip; its menu opens when it is not open). The pointer hovers the provider's row, then slides
- * right along it into the submenu, as a hand does, before clicking the model: a one-step jump from
- * the row to a model lower down can read to Radix as leaving the row, which closes the submenu
- * under the click. A pick that missed so (the submenu closed) is tried again.
- */
+/** Picks `label` among `agent`'s models in the model chip's panel (`chip` opens it when it is not open). */
 export async function pickFromModelMenu(page: Page, chip: Locator, agent: string, label: string): Promise<void> {
-  const menu = page.getByTestId("agent-model-menu");
-  const row = page.locator(`[data-testid="agent-option"][data-agent="${agent}"]`);
-  const models = page.locator(`[data-testid="model-menu"][data-agent="${agent}"]`);
-  await expect(async () => {
-    if (!(await menu.isVisible())) await chip.click();
-    await row.hover();
-    await expect(models).toBeVisible({ timeout: 2_000 });
-    const r = (await row.boundingBox())!;
-    const m = (await models.boundingBox())!;
-    await page.mouse.move(m.x + 16, r.y + r.height / 2, { steps: 6 });
-    await models.getByRole("menuitemradio", { name: label, exact: true }).click({ timeout: 2_000 });
-  }).toPass({ timeout: 20_000 });
+  if (!(await page.getByTestId("agent-model-menu").isVisible())) await chip.click();
+  await page.locator(`[data-testid="agent-option"][data-agent="${agent}"]`).hover();
+  await page.locator(`[data-testid="model-menu"][data-agent="${agent}"]`).getByRole("option", { name: label, exact: true }).click();
 }
 
 /** Draft threads only: opens the model chip and picks the cheapest Claude model. */

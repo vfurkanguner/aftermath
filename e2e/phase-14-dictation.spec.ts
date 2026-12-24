@@ -18,8 +18,6 @@ import { addProject, FIXTURES_DIR, makeGitRepo } from "./helpers/project";
  *  - dictation-escape-cancels: Esc drops a running dictation; nothing is inserted.
  *  - dictation-settings-language-words: Settings › Dictation lists the recogniser's languages and
  *    the words to expect; both reach the recogniser with the next dictation.
- *  - dictation-language-menu: the chevron beside the mic picks the language; the next dictation
- *    starts in it.
  *  - dictation-locale-unavailable: a language whose model this Mac isn't offered fails with its own
  *    message (locale-unavailable), not the download one.
  *  - composer-hide-in-input: the hide button sits in the input's top right; it folds the composer,
@@ -216,36 +214,14 @@ test("dictation-settings-language-words", async () => {
   expect(start?.words).toEqual(["Aftermath", "SpeechAnalyzer"]);
 });
 
-test("dictation-language-menu", async () => {
-  const { page, draft, speechLog } = await withDraft();
-  // The chevron beside the mic lists the recogniser's languages (the stand-in's) and picks one.
-  await draft.getByTestId("dictation-language").click();
-  const menu = page.getByTestId("dictation-language-menu");
-  await expect(menu).toBeVisible({ timeout: UI_MS });
-  await expect(menu.getByTestId("dictation-language-system")).toHaveAttribute("data-state", "checked");
-  await screenshot(page, "dictation-language-menu", "menu-open");
-  await menu.getByTestId("dictation-language-tr-TR").click();
-  await expect(menu).toBeHidden({ timeout: UI_MS });
-  await screenshot(page, "dictation-language-menu", "picked");
-  // The same preference as Settings › Dictation: the next dictation listens in Turkish.
-  await draft.getByTestId("dictation-button").click();
-  await expect(draft.getByTestId("dictation-live")).toContainText("hello", { timeout: UI_MS });
-  await draft.getByTestId("dictation-button").click();
-  await expect(draft.getByTestId("composer-input")).toHaveValue(DICTATED, { timeout: UI_MS });
-  expect(commands(speechLog).find((c) => c.type === "start")?.locale).toBe("tr-TR");
-  // Reopened, the choice is checked.
-  await draft.getByTestId("dictation-language").click();
-  await expect(page.getByTestId("dictation-language-tr-TR")).toHaveAttribute("data-state", "checked");
-  await page.keyboard.press("Escape");
-});
-
 test("dictation-locale-unavailable", async () => {
   const { page, draft, speechLog } = await withDraft();
   // A language the recogniser lists but this Mac isn't offered a model for (the stand-in's is-IS):
   // its own message, not the download failure's.
-  await draft.getByTestId("dictation-language").click();
-  await page.getByTestId("dictation-language-is-IS").click();
-  await expect(page.getByTestId("dictation-language-menu")).toBeHidden({ timeout: UI_MS });
+  await openSettings(page, "voice");
+  await page.getByTestId("settings-dictation").getByTestId("dictation-locale").click();
+  await page.getByTestId("dictation-locale-is-IS").click();
+  await closeSettings(page);
   await draft.getByTestId("dictation-button").click();
   const error = draft.getByTestId("dictation-error");
   await expect(error).toContainText("This Mac doesn't offer an on-device speech model for this language", { timeout: UI_MS });

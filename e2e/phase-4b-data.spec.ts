@@ -7,6 +7,7 @@ import { panelOf, press, sendIn, tabOf } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { rawRpc } from "./helpers/observe";
 import { addProject, makeGitRepo } from "./helpers/project";
+import { openSteps } from "./helpers/steps";
 import { onlyProjectId, replyHeading, seedLongThread } from "./helpers/seed";
 import {
   LONG_FIXTURE,
@@ -137,6 +138,7 @@ async function completedIn(panel: Locator, timeout = UI_TIMEOUT_MS): Promise<voi
     timeout,
   });
   await expect(panel.getByTestId("turn-running")).toHaveCount(0, { timeout });
+  await openSteps(panel);
 }
 
 /** Sends in the one visible draft; the thread it became. */
@@ -438,6 +440,7 @@ test("released-approval-resumes-settled", async () => {
     // The replay landed first: no button was left to click.
   }
   // Once the replay lands: the card is settled as denied, with no buttons, and the turn ended.
+  await completedIn(panel);
   await expect(panel.getByTestId("approval-decision")).toHaveText("Denied", { timeout: UI_TIMEOUT_MS });
   await expect(panel.getByTestId("approval-approve")).toHaveCount(0);
   await expect(panel.getByTestId("approval-deny")).toHaveCount(0);

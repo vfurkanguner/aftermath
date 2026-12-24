@@ -477,6 +477,16 @@ export const switchAgent = (
       agent_session_id = NULL, handoff_pending = COALESCE(handoff_pending, ${JSON.stringify(p.pending)}) WHERE id = ${id}`,
   );
 
+/**
+ * The next turn starts a new session of the same agent and is handed the thread's turns (a message
+ * edited, a fork, a summing up). A switch still waiting to be handed over keeps its own record.
+ */
+export const restartSession = (id: string, pending: HandoffPending) =>
+  update(
+    (sql) => sql`UPDATE threads SET agent_session_id = NULL,
+      handoff_pending = COALESCE(handoff_pending, ${JSON.stringify(pending)}) WHERE id = ${id}`,
+  );
+
 /** AFT-651: the same agent's other model, from the next turn (the session goes on). */
 export const setModel = (id: string, model: string, effort: string | null) =>
   update((sql) => sql`UPDATE threads SET model = ${model}, effort = ${effort} WHERE id = ${id}`);

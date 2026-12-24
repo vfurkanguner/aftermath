@@ -8,19 +8,23 @@ import { cn } from "@/lib/utils";
  * on light ones; no accent. A button with `role="switch"`: Space and Enter toggle it. Needs a
  * name: a `SettingRow` label, or `aria-label`.
  */
-function Switch({ className, ...props }: React.ComponentProps<typeof SwitchPrimitive.Root>) {
+function Switch({ className, size = "default", ...props }: React.ComponentProps<typeof SwitchPrimitive.Root> & { readonly size?: "default" | "sm" }) {
   return (
     <SwitchPrimitive.Root
       data-slot="switch"
       className={cn(
-        "peer relative inline-flex h-6 w-10 shrink-0 items-center rounded-full bg-switch-off outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-default disabled:opacity-50 data-[state=checked]:bg-text",
+        size === "sm" ? "h-4 w-7" : "h-6 w-10",
+        "peer relative inline-flex shrink-0 items-center rounded-full bg-switch-off outline-none transition-colors duration-(--motion-fast) ease-(--motion-easing) focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-default disabled:opacity-50 data-[state=checked]:bg-text",
         className,
       )}
       {...props}
     >
       <SwitchPrimitive.Thumb
         data-slot="switch-thumb"
-        className="pointer-events-none block size-5 translate-x-0.5 rounded-full bg-knob shadow-knob transition-transform duration-(--motion-fast) ease-(--motion-easing) data-[state=checked]:translate-x-4.5 data-[state=checked]:bg-bg"
+        className={cn(
+          "pointer-events-none block translate-x-0.5 rounded-full bg-knob shadow-knob transition-transform duration-(--motion-fast) ease-(--motion-easing) data-[state=checked]:bg-bg",
+          size === "sm" ? "size-3 data-[state=checked]:translate-x-3.5" : "size-5 data-[state=checked]:translate-x-4.5",
+        )}
       />
     </SwitchPrimitive.Root>
   );

@@ -18,6 +18,7 @@ import {
   serverPid,
   stubFolderDialog,
 } from "./helpers/project";
+import { openSteps } from "./helpers/steps";
 import {
   bashCommandsOf,
   CHEAPEST_MODEL_ID,
@@ -45,7 +46,7 @@ const SCRIPTED_LOG = "[server] agent claude: scripted";
 const SDK_LOG = "[server] agent claude: sdk";
 const RECOVERED_LOG = "[server] recovered 1 interrupted turn(s)";
 const INTERRUPTED_BY_USER = "Stopped";
-const INTERRUPTED_BY_RESTART = "The app restarted during this turn";
+const INTERRUPTED_BY_RESTART = "Aftermath restarted while Claude was working";
 /** Shown in the turn when the stored Claude session is gone and a fresh one was used. */
 const FRESH_SESSION_NOTICE = "Previous Claude session not found; started a fresh session.";
 const FRESH_SESSION_LOG = "resume session not found; retrying with a fresh session";
@@ -56,10 +57,10 @@ const WORKING = "Working on it…";
 const OUTSIDE_PREFIX = "Writes outside the project: ";
 /** The engine's failure text for an adapter stream that ends with no terminal event. */
 const NO_RESULT_MESSAGE = "The agent stopped without a result.";
-/** The chat's prefix for a failed turn's error (turn-end.ts). */
-const SESSION_ERROR = "The session ended with an error";
-/** The Retry under a turn that ended without a reply, inside the assistant message. */
-const RETRY_LABEL = "Retry";
+/** The headline of a failed turn (turn-end.ts); its reason is the line under it. */
+const SESSION_ERROR = "Claude stopped before finishing";
+/** The way to send it again under a turn that ended without a reply, inside the assistant message. */
+const RETRY_LABEL = "Start over";
 const ABSOLUTE_OUTSIDE = "/tmp/aftermath-e2e-abs-outside.txt";
 /** Shown verbatim: the gate fails closed on a target it cannot resolve. */
 const N1_TARGET = "L/../missing/../dang";
@@ -134,6 +135,8 @@ async function completed(page: Page): Promise<void> {
     timeout: UI_TIMEOUT_MS,
   });
   await expect(page.getByTestId("turn-running")).toHaveCount(0);
+  // These specs read what is inside a finished turn's steps: open them, as the owner would.
+  await openSteps(page);
 }
 
 async function askMode(page: Page): Promise<void> {
@@ -159,8 +162,8 @@ async function exactlyOneInterruptedHang(page: Page, text: string): Promise<void
   await expect(page.getByTestId("message-user")).toHaveText("hang");
   await expect(page.getByTestId("turn-interrupted")).toHaveCount(1);
   await expect(page.getByTestId("turn-error")).toHaveCount(0);
-  // A restart offers Retry; the owner's own Stop does not (turn-end.ts).
-  const retry = text === INTERRUPTED_BY_USER ? "" : RETRY_LABEL;
+  // A restart offers ways on; the owner's own Stop does not (turn-end.ts).
+  const retry = text === INTERRUPTED_BY_USER ? "" : `Continue${RETRY_LABEL}`;
   await expect(page.getByTestId("turn-retry")).toHaveCount(retry === "" ? 0 : 1);
   // The whole assistant message: a replayed or dropped delta changes this text.
   await expect(assistant(page)).toHaveText(`${WORKING}${text}${retry}`);
@@ -168,8 +171,9 @@ async function exactlyOneInterruptedHang(page: Page, text: string): Promise<void
 
 /** A pending Ask-mode approval that a restart/respawn turned into Cancelled + Interrupted. */
 async function cancelledApproval(page: Page): Promise<void> {
-  await expect(page.getByTestId("approval-decision")).toHaveText("Cancelled", { timeout: UI_TIMEOUT_MS });
-  await expect(page.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_RESTART);
+  await expect(page.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_RESTART, { timeout: UI_TIMEOUT_MS });
+  await openSteps(page);
+  await expect(page.getByTestId("approval-decision")).toHaveText("Cancelled");
   await expect(page.getByTestId("approval-approve")).toHaveCount(0);
   await expect(page.getByTestId("approval-deny")).toHaveCount(0);
   await expect(page.getByTestId("approval-card")).toHaveCount(1);
@@ -218,6 +222,7 @@ async function outsideGuard(
   };
   await screenshot(page, name, "card");
   await page.getByTestId("approval-deny").click();
+  await completed(page);
   await expect(page.getByTestId("approval-decision")).toHaveText("Denied");
   await expect(page.getByTestId("tool-row")).toHaveAttribute("data-state", "error", {
     timeout: UI_TIMEOUT_MS,
@@ -481,7 +486,7 @@ test("auto-mode-no-prompt", async () => {
   await completed(page);
   await expect(page.getByTestId("approval-card")).toHaveCount(0);
   const row = page.getByTestId("tool-row");
-  await expect(row).toContainText("Edited src/app.ts");
+  await expect(row).toContainText("Edited app.ts");
   await expect(row).toHaveAttribute("data-state", "done");
   await screenshot(page, "auto-mode-no-prompt", "done");
 });
@@ -516,6 +521,7 @@ test("ask-mode-approve", async () => {
   await expect(page.locator('[data-testid="thread-row"][data-status="awaiting-approval"]')).toHaveCount(1);
   await screenshot(page, "ask-mode-approve", "card");
   await page.getByTestId("approval-approve").click();
+  await completed(page);
   await expect(page.getByTestId("approval-decision")).toHaveText("Approved");
   await expect(page.getByText("Done.")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await completed(page);
@@ -546,6 +552,7 @@ test("ask-mode-deny", async () => {
   await expect(page.getByTestId("approval-card")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await screenshot(page, "ask-mode-deny", "card");
   await page.getByTestId("approval-deny").click();
+  await completed(page);
   await expect(page.getByTestId("approval-decision")).toHaveText("Denied");
   const row = page.getByTestId("tool-row");
   await expect(row).toHaveAttribute("data-state", "error", { timeout: UI_TIMEOUT_MS });
@@ -683,7 +690,8 @@ test("inside-symlink-no-prompt", async () => {
   await completed(page);
   await expect(page.getByTestId("approval-card")).toHaveCount(0);
   const row = page.getByTestId("tool-row");
-  await expect(row).toContainText("inlink/new.ts");
+  await expect(row).toContainText("Wrote new.ts");
+  await expect(row.getByRole("button").first()).toHaveAttribute("title", /inlink\/new\.ts/);
   await expect(row).toHaveAttribute("data-state", "done");
   await screenshot(page, "inside-symlink-no-prompt", "no-card");
 });
@@ -796,7 +804,7 @@ test("interrupt-during-approval", async () => {
 test("turn-failed", async () => {
   const { launched, page } = await chatWithProject();
   await send(page, "fail");
-  await expect(page.getByTestId("turn-error")).toHaveText(`${SESSION_ERROR}: Simulated agent failure`, {
+  await expect(page.getByTestId("turn-error")).toHaveText(`${SESSION_ERROR}Simulated agent failure`, {
     timeout: UI_TIMEOUT_MS,
   });
   await expect(assistant(page)).toContainText("Starting.");
@@ -824,7 +832,7 @@ test("turn-without-result", async () => {
   const { launched, page } = await chatWithProject();
   // The adapter's stream ends with no terminal event at all; the engine must close the turn once.
   await send(page, "no-result");
-  await expect(page.getByTestId("turn-error")).toHaveText(`${SESSION_ERROR}: ${NO_RESULT_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("turn-error")).toHaveText(`${SESSION_ERROR}${NO_RESULT_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
   await expect(assistant(page)).toContainText("Partial answer.");
   await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "failed");
   await expect(page.getByTestId("turn-error")).toHaveCount(1);
@@ -1012,7 +1020,7 @@ test("queue-pause-on-failure", async () => {
   await expect(page.getByText("Starting.")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await send(page, "echo after");
   await expect(queuedRows(page)).toHaveCount(1);
-  await expect(page.getByTestId("turn-error")).toHaveText(`${SESSION_ERROR}: Simulated agent failure`, { timeout: SLOW_TURN_TIMEOUT_MS });
+  await expect(page.getByTestId("turn-error")).toHaveText(`${SESSION_ERROR}Simulated agent failure`, { timeout: SLOW_TURN_TIMEOUT_MS });
   // The failed turn holds the queue back and says so.
   await expect(page.getByTestId("queue-paused")).toHaveText(new RegExp(QUEUE_PAUSED_FAILED));
   await expect(page.getByTestId("queue-paused")).toHaveAttribute("data-reason", "failed");
@@ -1479,7 +1487,7 @@ test("project-folder-missing", async () => {
   const stored = realPath(path);
   rmSync(path, { recursive: true, force: true });
   await send(page, "echo x");
-  await expect(page.getByTestId("turn-error")).toHaveText(`${SESSION_ERROR}: Project folder not found: ${stored}`, {
+  await expect(page.getByTestId("turn-error")).toHaveText(`${SESSION_ERROR}Project folder not found: ${stored}`, {
     timeout: UI_TIMEOUT_MS,
   });
   await screenshot(page, "project-folder-missing", "failed");

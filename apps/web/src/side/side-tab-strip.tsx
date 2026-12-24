@@ -26,7 +26,9 @@ const KEY_TARGET: Record<string, (i: number, n: number) => number> = {
 const CLOSE_KEYS = new Set(["Delete", "Backspace"]);
 const CLOSE_KEY_SHORTCUT = "Delete";
 
-/** The most a browser tab's page title takes in the strip before it is cut. */
+/** A page's or a thread's title is cut in the strip. */
+const isCut = (tab: SideTab): boolean => tab.kind === "browser" || tab.kind === "thread";
+/** The most such a title takes. */
 const BROWSER_TITLE_CLASS = "max-w-36 truncate";
 
 export function SideTabStrip({ chatKey }: { chatKey: string }) {
@@ -34,7 +36,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
   // A browser tab shows its page's title and icon: re-render as they change.
   useBrowserStatesVersion();
   const titleOf = (tab: SideTab): string =>
-    tab.kind === "browser" ? browserTabTitle(browserStateOf(chatKey, tab.id), tabTitle(tab.kind)) : tabTitle(tab.kind);
+    tab.kind === "browser" ? browserTabTitle(browserStateOf(chatKey, tab.id), tabTitle(tab.kind)) : (tab.title ?? tabTitle(tab.kind));
   const close = (tabId: string): void => {
     closeTab(chatKey, tabId);
     // The closed tab took its focused control with it: keep the keyboard in the column.
@@ -101,7 +103,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
                   ) : glyph === undefined ? null : (
                     <Icon name={glyph} size="sm" aria-hidden />
                   )}
-                  <span data-testid="side-tab-title" title={tab.kind === "browser" ? title : undefined} className={tab.kind === "browser" ? BROWSER_TITLE_CLASS : undefined}>
+                  <span data-testid="side-tab-title" title={isCut(tab) ? title : undefined} className={isCut(tab) ? BROWSER_TITLE_CLASS : undefined}>
                     {title}
                   </span>
                   {Badge === undefined ? null : <Badge chatKey={chatKey} />}

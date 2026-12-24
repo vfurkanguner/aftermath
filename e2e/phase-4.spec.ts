@@ -92,7 +92,7 @@ const LONG_PARAGRAPHS = Array.from(
   { length: 30 },
   (_, i) => `Paragraph ${i + 1} of the long reply keeps going so that the conversation overflows its panel.`,
 );
-const INTERRUPTED_BY_RESTART = "The app restarted during this turn";
+const INTERRUPTED_BY_RESTART = "Aftermath restarted while Claude was working";
 const DISCARDED_LOG = "[aftermath] layout discarded";
 const READ_FAILED_LOG = "[aftermath] layout read failed";
 /** The app's database file and its one layout row (the helpers keep these private). */

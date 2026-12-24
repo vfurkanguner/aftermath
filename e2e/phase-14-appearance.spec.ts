@@ -423,8 +423,8 @@ test("composer-unified-controls-row", async () => {
   const modelMenu = page.locator('[data-testid="model-menu"][data-agent="claude"]');
   await expect(modelMenu).toBeVisible({ timeout: UI_MS });
   // The current model is the checked one.
-  await expect(modelMenu.locator('[aria-checked="true"]')).toHaveAttribute("data-model", "default");
-  await expect(modelMenu.getByRole("menuitemradio")).toHaveCount(MODEL_LABELS.length);
+  await expect(modelMenu.locator('[aria-selected="true"]')).toHaveAttribute("data-model", "default");
+  await expect(modelMenu.getByRole("option")).toHaveCount(MODEL_LABELS.length);
   await screenshot(page, t, "agent-model-menu");
   // Typing searches every provider's models.
   await page.getByTestId("model-search").fill("sonnet 5");
@@ -440,7 +440,7 @@ test("composer-unified-controls-row", async () => {
   const threadControls = thread.getByTestId("composer-controls");
   await expect(threadControls.getByTestId("composer-project")).toHaveCount(0);
   await expect(threadControls.getByTestId("composer-worktree-toggle")).toHaveCount(0);
-  await expect(threadControls.getByTestId("agent-picker")).toHaveAttribute("aria-haspopup", "menu");
+  await expect(threadControls.getByTestId("agent-picker")).toHaveAttribute("aria-haspopup", "dialog");
   await expect(threadControls.getByTestId("model-picker")).toContainText("Sonnet 5.5");
   await screenshot(page, t, "thread");
   evidence(t, { projectMoved: true, model: "Sonnet 5.5" });
@@ -455,9 +455,9 @@ test("composer-model-versions", async () => {
   // AFT-650: the chip opens on the providers; Claude's models open beside its row.
   await picker.click();
   await page.locator('[data-testid="agent-option"][data-agent="claude"]').hover();
-  const options = page.locator('[data-testid="model-menu"][data-agent="claude"]').getByRole("menuitemradio");
+  const options = page.locator('[data-testid="model-menu"][data-agent="claude"]').getByRole("option");
   await expect(options).toHaveCount(MODEL_LABELS.length, { timeout: UI_MS });
-  expect((await options.allTextContents()).map((s) => s.trim())).toEqual(MODEL_LABELS);
+  expect(((await options.allTextContents()).map((s) => s.trim())).toSorted()).toEqual([...MODEL_LABELS].toSorted());
   await screenshot(page, t, "open");
   await pickFromModelMenu(page, draft.getByTestId("agent-picker"), "claude", "Opus 5.5");
   await expect(picker).toHaveText("Opus 5.5");
@@ -551,7 +551,7 @@ test("composer-thread-effort-editable", async () => {
   await expect(controls.getByTestId("model-picker")).toHaveText("Opus 5.5");
   // The chip opens on an idle thread (AFT-651); its effort changes for the next turn.
   await expect(thread.getByTestId("message-assistant").last()).toHaveText("You said: echo thread effort", { timeout: TURN_MS });
-  await expect(controls.getByTestId("agent-picker")).toHaveAttribute("aria-haspopup", "menu", { timeout: UI_MS });
+  await expect(controls.getByTestId("agent-picker")).toHaveAttribute("aria-haspopup", "dialog", { timeout: UI_MS });
   await controls.getByTestId("agent-picker").click();
   await pickEffort(page, "max");
   await expect(controls.getByTestId("effort-label")).toHaveText("Max");
@@ -596,15 +596,15 @@ test("composer-model-chip-keyboard", async () => {
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("agent-model-menu")).toBeVisible({ timeout: UI_MS });
   // Tab reaches the Effort segments (AFT-650: the menu's rows rove with the arrows; Tab moves on).
-  const current = page.locator('[data-testid="effort-option"][aria-checked="true"]');
+  const current = page.locator('[data-testid="effort-option"][data-checked="true"]');
   await expect(current).toHaveAttribute("data-effort", "high");
   await expect(page.locator('[data-testid="agent-option"][data-agent="claude"]')).toBeFocused({ timeout: UI_MS });
   await page.keyboard.press("Tab");
-  await expect(current).toBeFocused();
-  // The arrows move between the effort segments, choosing as they go: High → Extra high → High.
+  await expect(page.getByTestId("effort-slider")).toBeFocused();
+  // The arrows move the effort slider, choosing as they go: High → Extra high → High.
   await page.keyboard.press("ArrowRight");
   await expect(current).toHaveAttribute("data-effort", "xhigh");
-  await expect(page.locator('[data-testid="effort-option"][data-effort="xhigh"]')).toBeFocused();
+  await expect(page.getByTestId("effort-slider")).toHaveAttribute("aria-valuetext", "Extra high");
   await expect(chip.getByTestId("effort-label")).toHaveText("Extra high");
   await page.keyboard.press("ArrowLeft");
   await expect(current).toHaveAttribute("data-effort", "high");
@@ -619,25 +619,13 @@ test("composer-model-chip-keyboard", async () => {
 
 /*
  * AFT-650: the model chip opens in two steps: a row per provider, and that provider's models in a
- * submenu beside it (on hover, focus or →). Typing searches every provider's models in one flat list.
+ * list beside it (on hover or focus). Typing searches every provider's models in one flat list.
  */
 const agentRow = (page: Page, agent: string): Locator => page.locator(`[data-testid="agent-option"][data-agent="${agent}"]`);
 const modelsOf = (page: Page, agent: string): Locator => page.locator(`[data-testid="model-menu"][data-agent="${agent}"]`);
-/**
- * Moves the pointer onto a provider's row, as a hand does (in steps, to the row's left part), until
- * its models open. Radix keeps the open submenu while the pointer is inside the grace triangle
- * toward it (300 ms): a move that lands there opens nothing, so the next try moves again a little
- * further left, out of that triangle.
- */
 const hoverProvider = async (page: Page, agent: string): Promise<void> => {
-  const row = agentRow(page, agent);
-  let attempt = 0;
-  await expect(async () => {
-    const box = (await row.boundingBox())!;
-    await page.mouse.move(box.x + Math.max(4, 28 - attempt * 6), box.y + box.height / 2 + (attempt % 2 === 0 ? -3 : 3), { steps: 6 });
-    attempt += 1;
-    await expect(modelsOf(page, agent)).toBeVisible({ timeout: 1_000 });
-  }).toPass({ timeout: UI_MS });
+  await agentRow(page, agent).hover();
+  await expect(modelsOf(page, agent)).toBeVisible({ timeout: UI_MS });
 };
 
 test("composer-model-chip-hover-shows-the-providers-models", async () => {
@@ -647,13 +635,13 @@ test("composer-model-chip-hover-shows-the-providers-models", async () => {
   await draft.getByTestId("agent-picker").click();
   await expect(page.getByTestId("agent-option")).toHaveCount(4, { timeout: UI_MS });
   await agentRow(page, "claude").hover();
-  await expect(modelsOf(page, "claude").getByRole("menuitemradio")).toHaveCount(MODEL_LABELS.length, { timeout: UI_MS });
+  await expect(modelsOf(page, "claude").getByRole("option")).toHaveCount(MODEL_LABELS.length, { timeout: UI_MS });
   await screenshot(page, t, "claude");
-  // Hovering each other provider swaps the submenu: theirs opens, the one before closes.
+  // Hovering each other provider swaps the list: theirs opens, the one before closes.
   let previous = "claude";
   for (const agent of ["codex", "antigravity", "muse"]) {
     await hoverProvider(page, agent);
-    await expect(modelsOf(page, agent).getByRole("menuitemradio").first()).toBeVisible();
+    await expect(modelsOf(page, agent).getByRole("option").first()).toBeVisible();
     await expect(modelsOf(page, previous)).toHaveCount(0);
     await screenshot(page, t, agent);
     previous = agent;
@@ -672,7 +660,7 @@ test("composer-model-chip-keyboard-picks-another-provider", async () => {
   await page.keyboard.press("ArrowDown");
   await expect(agentRow(page, "codex")).toBeFocused();
   await page.keyboard.press("ArrowRight");
-  await expect(modelsOf(page, "codex").getByRole("menuitemradio").first()).toBeFocused({ timeout: UI_MS });
+  await expect(modelsOf(page, "codex").getByRole("option").first()).toBeFocused({ timeout: UI_MS });
   await page.keyboard.press("Enter");
   await expect(chip).toHaveAttribute("title", /^Codex · /, { timeout: UI_MS });
   await screenshot(page, t, "picked");
@@ -711,7 +699,7 @@ test("composer-model-menu-keyboard-reaches-effort-and-edits-search", async () =>
     await expect(agentRow(page, agent)).toBeFocused();
   }
   await page.keyboard.press("ArrowDown");
-  await expect(page.locator('[data-testid="effort-option"][aria-checked="true"]')).toBeFocused();
+  await expect(page.getByTestId("effort-slider")).toBeFocused();
   // Shift+Tab goes back to the rows (the current provider's), then to the search field.
   await page.keyboard.press("Shift+Tab");
   await expect(agentRow(page, "claude")).toBeFocused();

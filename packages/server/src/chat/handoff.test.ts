@@ -74,3 +74,17 @@ test("a retried handoff writes no second divider for the same switch", () => {
   const later = [...failedFirst, ...turn(3, "q", "a").map((e) => ({ body: e.body }))];
   expect(switchAnnounced(later, "codex")).toBe(false);
 });
+
+test("turns the user took back are not handed over", () => {
+  const events = [...turn(1, "one", "first"), ...turn(2, "two", "second"), { turnId: "t3", body: { type: "turns-rewound", fromTurnId: "t2" } as EventBody }, ...turn(3, "two again", "third")];
+  expect(handoffTurnsFromEvents(events)).toEqual([
+    { user: "one", reply: "first" },
+    { user: "two again", reply: "third" },
+  ]);
+});
+
+test("the same agent is told it goes on in a new session, not that it takes over", () => {
+  const { text } = buildHandoff({ turns: handoffTurnsFromEvents(turn(1, "hi", "hello")), from, to: from });
+  expect(text).toContain("goes on in a new session of yours");
+  expect(text).not.toContain("take it over");
+});

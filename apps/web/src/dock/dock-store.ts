@@ -1087,6 +1087,14 @@ export const activeChatPanelId = (): string | null => {
   return active !== undefined && (kind === "thread" || kind === "draft") ? active.id : null;
 };
 
+/** Shows the thread's changes beside it, in its own panel ("Review changes" under a turn). */
+export const openThreadReview = (threadId: string): void => {
+  const panel = dockApi === null ? undefined : findThreadPanel(dockApi, threadId);
+  const p = panelParams(panel);
+  if (panel === undefined || p?.kind !== "thread" || p.reviewOpen === true) return;
+  panel.api.updateParameters({ ...p, reviewOpen: true });
+};
+
 /** Opens or closes the active thread's review pane, as its header toggle does; else a no-op. */
 export const toggleActiveReview = (): void => {
   const active = dockApi?.activePanel;

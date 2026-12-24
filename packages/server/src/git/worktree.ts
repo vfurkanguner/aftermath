@@ -2613,6 +2613,8 @@ export interface HarnessGit {
       readonly input?: string;
       /** Thread move: `GIT_INDEX_FILE` (a temporary index), added to the hardened env. */
       readonly indexFile?: string;
+      /** Turn checkpoints: new objects go into `dir`; `alternate` (the repository's own) is only read. */
+      readonly objects?: { readonly dir: string; readonly alternate: string };
     },
   ) => Effect.Effect<string, WorktreeError>;
   /** Like `run`, NUL-separated stdout as records (owner attributes, read-only). */
@@ -2646,6 +2648,8 @@ export interface HarnessGit {
  */
 const withIndexFile = (env: Env, indexFile: string | undefined): Env =>
   indexFile === undefined ? env : { ...env, GIT_INDEX_FILE: indexFile };
+const withObjects = (env: Env, objects: { readonly dir: string; readonly alternate: string } | undefined): Env =>
+  objects === undefined ? env : { ...env, GIT_OBJECT_DIRECTORY: objects.dir, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects.alternate };
 
 export const harnessGit = (root: string): Effect.Effect<HarnessGit, WorktreeError> =>
   Effect.gen(function* () {
@@ -2677,7 +2681,7 @@ export const harnessGit = (root: string): Effect.Effect<HarnessGit, WorktreeErro
           return dir;
         }),
       run: (dir, args, o = {}) =>
-        runGit(dir, args, withIndexFile(o.owner === true ? ownerEnv : env, o.indexFile), {
+        runGit(dir, args, withObjects(withIndexFile(o.owner === true ? ownerEnv : env, o.indexFile), o.objects), {
           ...opts,
           ...(o.timeoutMs === undefined ? {} : { timeoutMs: o.timeoutMs }),
           ...(o.readOnly === true ? { readOnly: true } : {}),

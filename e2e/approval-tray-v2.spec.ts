@@ -4,13 +4,13 @@ import { test, expect, type Page } from "@playwright/test";
 import type { Launched } from "./helpers/launch";
 import { addProject, launchChat, makeGitRepo, send } from "./helpers/project";
 import { createReporter } from "./helpers/report";
+import { openEndedSteps } from "./helpers/steps";
 
 /*
- * Approval tray v2 (UI v2, Goal 2: "Approval tray v2"): a
- * pending request docked on the composer reads "<agent> wants to run <tool>" beside the needs-you
- * lamp, shows the call on its own code line ("$" before a shell command, the tool's icon otherwise),
- * and its answers sit on a row under it, right-aligned: Always allow, Deny, then Approve last. The
- * tray takes the surface fill (UI v3 ChatSlack `.s3-ask`), not a warning tint.
+ * The approval tray: a pending request docked on the composer asks in plain words ("Run the
+ * checks?"), keeps the exact call behind "Show command", and answers sit on a row under it,
+ * right-aligned: Always allow, Don't allow, then Allow last. The tray takes the surface fill, not a
+ * warning tint.
  */
 
 const { screenshot, evidence, record, writeReport } = createReporter("approval-tray-v2");
@@ -69,46 +69,43 @@ test("approval-tray-v2-bash", async () => {
   await expect(card).toBeVisible({ timeout: UI_MS });
   await expect(tray).toHaveAttribute("data-kind", "approvals");
 
-  // Who asks for what, beside the needs-you lamp; the tool's name stands out from the sentence.
+  // What it wants to do, as a question; who asks is said to a screen reader.
   const title = card.getByTestId("approval-title");
   await expect(title).toHaveAttribute("data-tool", "Bash");
-  await expect(title).toHaveText(/ wants to run Bash$/);
-  await expect(title.getByText("Bash", { exact: true })).toHaveCSS("font-weight", "500");
-  await expect(card.locator('[data-run-lamp="needs-you"]')).toHaveCount(1);
+  await expect(title).toHaveText(/ asks: .+\?$/);
+  await expect(title).not.toContainText("Bash");
 
-  // The call on its own code line, a shell prompt before the bare command (`$ pnpm test`). The
-  // summary keeps its "Run `…`" wording for screen readers: the live guard (helpers/live-ui.ts)
-  // approves only that exact text.
-  const code = card.locator("code");
-  await expect(code).toHaveCount(1);
-  await expect(code.getByTestId("approval-command")).toBeVisible();
-  await expect(code.locator('[aria-hidden="true"]')).toHaveText(["$", "pnpm test"]);
-  await expect(code.getByTestId("approval-summary")).toHaveText("Run `pnpm test`");
+  // The exact call is one click away. The summary keeps its "Run `…`" wording for screen readers:
+  // the live guard (helpers/live-ui.ts) approves only that exact text.
+  await expect(card.getByTestId("approval-summary")).toHaveText("Run `pnpm test`");
+  await expect(card.getByTestId("approval-command")).toHaveCount(0);
+  const toggle = card.getByTestId("approval-details-toggle");
+  await expect(toggle).toHaveText("Show command");
+  await screenshot(page, "approval-tray-v2-bash", "tray");
+  await toggle.click();
+  await expect(toggle).toHaveText("Hide command");
+  await expect(card.getByTestId("approval-command")).toContainText("pnpm test");
 
-  // The answers, in the design's order: Always allow, Deny, Approve last.
-  const answers = card.locator("button");
-  await expect(answers).toHaveText(["Always allow", "Deny", "Approve"]);
+  // The answers, in the design's order: Always allow, Don't allow, Allow last.
+  const answers = card.locator("button").filter({ hasText: /allow/i });
+  await expect(answers).toHaveText(["Always allow", "Don't allow", "Allow"]);
   const titleBox = (await title.boundingBox())!;
-  const codeBox = (await code.boundingBox())!;
   const approveBox = (await card.getByTestId("approval-approve").boundingBox())!;
   const denyBox = (await card.getByTestId("approval-deny").boundingBox())!;
   const cardBox = (await card.boundingBox())!;
-  // Stacked: title, then the code line, then the answers under it.
-  expect(codeBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
-  expect(approveBox.y).toBeGreaterThanOrEqual(codeBox.y + codeBox.height);
-  // Right-aligned, Approve the right-most, Deny just before it; 28 px tall.
+  // Stacked: the question, then the answers under it, right-aligned, Allow the right-most.
+  expect(approveBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
   expect(denyBox.x + denyBox.width).toBeLessThanOrEqual(approveBox.x);
-  expect(cardBox.x + cardBox.width - (approveBox.x + approveBox.width)).toBeLessThanOrEqual(16);
-  expect(Math.round(approveBox.height)).toBe(28);
-  expect(Math.round(denyBox.height)).toBe(28);
+  expect(cardBox.x + cardBox.width - (approveBox.x + approveBox.width)).toBeLessThanOrEqual(20);
+  expect(Math.round(approveBox.height)).toBe(32);
+  expect(Math.round(denyBox.height)).toBe(32);
 
   // The tray's fill is the surface (UI v3 ChatSlack `.s3-ask`), not a warning tint.
   const fill = await surfaceFill(page);
   await expect(tray).toHaveCSS("background-color", fill);
-  await screenshot(page, "approval-tray-v2-bash", "tray");
+  await screenshot(page, "approval-tray-v2-bash", "command");
   evidence("approval-tray-v2-bash", {
     title: (await title.textContent())?.trim(),
-    code: (await code.textContent())?.trim(),
     answers: await answers.allTextContents(),
     trayFill: fill,
   });
@@ -116,6 +113,7 @@ test("approval-tray-v2-bash", async () => {
   // Approve: the request leaves the tray and its turn records the answer.
   await card.getByTestId("approval-approve").click();
   await expect(tray).toHaveCount(0, { timeout: UI_MS });
+  await openEndedSteps(page);
   await expect(page.getByTestId("approval-decision")).toHaveText("Approved");
   await expect(page.getByText("All tests pass.")).toBeVisible({ timeout: UI_MS });
   await screenshot(page, "approval-tray-v2-bash", "approved");
@@ -128,18 +126,14 @@ test("approval-tray-v2-edit", async () => {
   const tray = page.getByTestId("pending-approvals");
   const card = tray.getByTestId("approval-card");
   await expect(card).toBeVisible({ timeout: UI_MS });
-  await expect(card.getByTestId("approval-title")).toHaveText(/ wants to run Edit$/);
-
-  // Not a shell command: the tool's icon leads the code line, not "$".
-  const code = card.locator("code");
-  await expect(code.locator("svg")).toHaveCount(1);
-  await expect(code).not.toContainText("$");
-  await expect(code.getByTestId("approval-summary")).toContainText("src/app.ts");
+  await expect(card.getByTestId("approval-title")).toHaveText(/ asks: .+app\.ts\?$/);
+  await expect(card.getByTestId("approval-summary")).toContainText("src/app.ts");
   await screenshot(page, "approval-tray-v2-edit", "tray");
 
   // Deny: the tray empties and the turn records the answer.
   await card.getByTestId("approval-deny").click();
   await expect(tray).toHaveCount(0, { timeout: UI_MS });
+  await openEndedSteps(page);
   await expect(page.getByTestId("approval-decision")).toHaveText("Denied");
   await screenshot(page, "approval-tray-v2-edit", "denied");
 });

@@ -1,0 +1,209 @@
+import { isGeneralProject } from "@aftermath/contracts";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Icon, type IconName } from "@/components/ui/icon";
+import { call } from "@/data/connection";
+import { editMessage, forkThread, undoTurn, useWorkspaceSelector } from "@/data/store";
+import type { ThreadView, TurnView } from "@/data/thread-view";
+import { useThreadSelector } from "@/data/use-thread";
+import { openThread, openThreadReview } from "@/dock/dock-store";
+import { cn } from "@/lib/utils";
+import { isRemoteWindow } from "@/remote/remote-config";
+import { openInBrowser } from "@/side/browser/browser-store";
+import { distinctPorts, portUrl } from "@/shell/status-ports-words";
+import { announceMessageSent } from "./sent-signal";
+import { checksOf, checksText } from "./steps";
+import { CopyAction } from "./turn-chrome";
+import { startEdit } from "./turn-editing";
+
+/*
+ * What the owner can do with a finished turn: try it, review or undo its changes, send its message
+ * again, fork from it. Each piece reads the thread by itself, so a turn's own row never re-renders
+ * because another turn ended.
+ */
+
+const isLast = (view: ThreadView, turnId: string): boolean => view.turns.at(-1)?.turnId === turnId;
+
+/** Whether the thread can be rewritten now: idle, and no card's record. */
+const useRewritable = (threadId: string): boolean => {
+  const idle = useThreadSelector(threadId, (view) => view.turns.at(-1)?.state !== "running");
+  const free = useWorkspaceSelector((w) => {
+    const thread = w?.projects.flatMap((p) => p.threads).find((t) => t.id === threadId);
+    return thread !== undefined && thread.card === undefined && thread.move === undefined && (thread.worktree?.cardId ?? null) === null;
+  });
+  return idle && free;
+};
+
+/** The project, when the thread works in its root on this Mac (a worktree's servers are not told apart). */
+const useRootProject = (threadId: string): string | null =>
+  useWorkspaceSelector((w) => {
+    const entry = w?.projects.find((p) => p.threads.some((t) => t.id === threadId));
+    const thread = entry?.threads.find((t) => t.id === threadId);
+    return entry === undefined || thread === undefined || thread.worktree !== undefined || isGeneralProject(entry.project) ? null : entry.project.id;
+  });
+
+/** "Try it": the project's own running dev server, in the browser beside the thread. */
+function TryIt({ threadId }: { threadId: string }) {
+  const projectId = useRootProject(threadId);
+  const [port, setPort] = useState<number | null>(null);
+  const able = projectId !== null && !isRemoteWindow() && window.aftermathShell?.browser !== undefined;
+  useEffect(() => {
+    if (!able) return;
+    let live = true;
+    const ask = (): void => {
+      if (document.visibilityState === "hidden") return;
+      void call((c) => c.ListPorts({})).then((r) => {
+        if (!live || !r.ok) return;
+        setPort(distinctPorts(r.value.ports).find((p) => p.workspace?.projectId === projectId && p.workspace.worktreeId === null)?.port ?? null);
+      });
+    };
+    ask();
+    window.addEventListener("focus", ask);
+    return () => {
+      live = false;
+      window.removeEventListener("focus", ask);
+    };
+  }, [able, projectId]);
+  if (!able || port === null) return null;
+  return (
+    <Button data-testid="turn-try" variant="primary" size="sm" title={portUrl(port)} onClick={() => openInBrowser(threadId, projectId, portUrl(port))}>
+      Try it
+    </Button>
+  );
+}
+
+const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
+/** "2 files changed, +12 -3", for the button that opens them. */
+const changedText = (changes: NonNullable<TurnView["changes"]>): string => {
+  const total = (key: "additions" | "deletions"): number => changes.files.reduce((sum, f) => sum + (f[key] ?? 0), 0);
+  return `${plural(changes.files.length + (changes.more ?? 0), "file")} changed, +${total("additions")} -${total("deletions")}`;
+};
+
+/** Under a turn that changed files (or ran the checks): what can be done with it, and how the checks went. */
+export function TurnActions({ threadId, turn }: { threadId: string; turn: TurnView }) {
+  const last = useThreadSelector(threadId, useCallback((view: ThreadView) => isLast(view, turn.turnId), [turn.turnId]));
+  const busy = useThreadSelector(threadId, (view) => view.turns.at(-1)?.state === "running");
+  const [undoing, setUndoing] = useState(false);
+  const { changes } = turn;
+  const checks = checksOf(turn.parts);
+  if (changes === undefined && checks === null) return null;
+  const undone = turn.undone !== undefined;
+  return (
+    <div data-testid="turn-actions" className="flex min-h-8 flex-wrap items-center gap-2 text-ui-base text-text-muted">
+      {changes === undefined ? null : undone ? (
+        <span data-testid="turn-undone" className="inline-flex items-center gap-1.5">
+          <Icon name="undo" size="sm" aria-hidden />
+          {`Undone. ${turn.undone === 1 ? "1 file is" : `${turn.undone} files are`} back as before.`}
+        </span>
+      ) : (
+        <>
+          {last ? <TryIt threadId={threadId} /> : null}
+          <Button data-testid="turn-review" variant="chip" size="sm" title={changedText(changes)} onClick={() => openThreadReview(threadId)}>
+            Review changes
+          </Button>
+          {changes.undo ? (
+            <Button
+              data-testid="turn-undo"
+              variant="quiet"
+              size="sm"
+              disabled={undoing || busy}
+              onClick={() => {
+                setUndoing(true);
+                void undoTurn(threadId, turn.turnId).finally(() => setUndoing(false));
+              }}
+            >
+              Undo
+            </Button>
+          ) : null}
+        </>
+      )}
+      {checks === null ? null : (
+        <span data-testid="turn-checks" data-ok={checks.ok} className="ml-auto inline-flex items-center gap-1.5">
+          <Icon name={checks.ok ? "check" : "close"} size="sm" aria-hidden className={checks.ok ? "text-ok" : "text-danger"} />
+          {checksText(checks)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** A quiet 26 px icon under a message, as `CopyAction` is. */
+function IconAction({ icon, label, testId, disabled, onClick, className }: { icon: IconName; label: string; testId: string; disabled?: boolean; onClick: () => void; className?: string }) {
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+      className={cn(
+        "inline-flex size-6.5 items-center justify-center rounded-md text-text-muted outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+        className,
+      )}
+    >
+      <Icon name={icon} size="sm" aria-hidden />
+    </button>
+  );
+}
+
+/** Under a finished turn: Copy, Try again (the last turn), Fork from here, then when it ended. */
+export function MessageActions({ threadId, turn, copyText, children }: { threadId: string; turn: TurnView; copyText: string; children: ReactNode }) {
+  const last = useThreadSelector(threadId, useCallback((view: ThreadView) => isLast(view, turn.turnId), [turn.turnId]));
+  const rewritable = useRewritable(threadId);
+  const [working, setWorking] = useState(false);
+  const run = (work: () => Promise<unknown>): void => {
+    setWorking(true);
+    void work().finally(() => setWorking(false));
+  };
+  return (
+    // Pulled up from the gap-5 stack so it reads as part of the message (8 px).
+    <div data-testid="message-actions" className="-mt-3 -ml-1.5 flex items-start gap-0.5">
+      {copyText === "" ? null : <CopyAction text={copyText} label="Copy response" />}
+      {last && rewritable && (turn.userText !== "" || turn.userAttachments.length > 0) ? (
+        <IconAction
+          icon="retry"
+          label="Try again"
+          testId="message-again"
+          disabled={working}
+          onClick={() =>
+            run(async () => {
+              if (await editMessage(threadId, turn.turnId, turn.userText, false)) announceMessageSent(threadId);
+            })
+          }
+        />
+      ) : null}
+      {rewritable ? (
+        <IconAction
+          icon="newBranch"
+          label="Fork from here"
+          testId="message-fork"
+          disabled={working}
+          onClick={() =>
+            run(async () => {
+              const fork = await forkThread(threadId, turn.turnId);
+              if (fork !== null) openThread(fork.id, fork.projectId);
+            })
+          }
+        />
+      ) : null}
+      {children}
+    </div>
+  );
+}
+
+const ON_HOVER = "opacity-0 focus:opacity-100 group-hover/user:opacity-100";
+
+/** At a sent message's left, on hover or focus only: it takes no room in the thread. */
+export function UserActions({ threadId, turn }: { threadId: string; turn: TurnView }) {
+  const rewritable = useRewritable(threadId);
+  if (turn.userText === "") return null;
+  return (
+    <div className="absolute top-2 right-full mr-1 flex gap-0.5">
+      {rewritable ? (
+        <IconAction icon="edit" label="Edit message" testId="message-user-edit" className={ON_HOVER} onClick={() => startEdit(threadId, turn.turnId, turn.userText)} />
+      ) : null}
+      <CopyAction text={turn.userText} label="Copy message" testId="message-user-copy" className={ON_HOVER} />
+    </div>
+  );
+}

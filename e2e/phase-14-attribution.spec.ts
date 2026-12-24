@@ -51,6 +51,7 @@ import { createThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phas
 import { createWorktreeChatRpc } from "./helpers/worktree-chat";
 import { type RemoteExit, type RemoteSession, remoteSession } from "./helpers/remote-rpc";
 import { target } from "./helpers/target";
+import { openEndedSteps } from "./helpers/steps";
 
 const { screenshot, evidence, record, writeReport } = p14;
 
@@ -323,6 +324,7 @@ test("attribution-chat-and-approvals", async () => {
   const panel = await openThreadById(r.a.page, thread.id);
   await expect(turnOf(panel, approved.turnId).getByTestId("message-actor")).toHaveText(byRemote(ayse.name), { timeout: UI_MS });
   await expect(turnOf(panel, stoppedTurn).getByTestId("message-actor")).toHaveText(byRemote(owner.name), { timeout: UI_MS });
+  await openEndedSteps(panel);
   const approvedCard = turnOf(panel, approved.turnId).getByTestId("approval-card");
   await expect(approvedCard.getByTestId("approval-decision")).toContainText(COPY_APPROVED);
   await expect(approvedCard.getByTestId("approval-actor")).toHaveText(byRemote(ayse.name));

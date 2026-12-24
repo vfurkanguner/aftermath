@@ -1,4 +1,4 @@
-import type { Actor, AgentId, InterruptReason, StoredAttachmentRef, ThreadEvent, TurnFailureReason } from "@aftermath/contracts";
+import type { Actor, AgentId, InterruptReason, StoredAttachmentRef, ThreadEvent, TurnChanges, TurnFailureReason } from "@aftermath/contracts";
 
 export type TurnState = "running" | "completed" | "failed" | "interrupted";
 export type Decision = "approve" | "approve-always" | "approve-folder" | "deny" | "cancelled";
@@ -6,11 +6,12 @@ export type Decision = "approve" | "approve-always" | "approve-folder" | "deny" 
 /**
  * `parent`: the tool call that started the subagent this part belongs to (its `Agent` / `Task`
  * call); absent on the main agent's parts. The turn groups a subagent's parts under that call.
+ * `at`: when the part began (its first event's time, epoch ms on the host's clock).
  */
 export type PartView =
-  | { kind: "text"; partId: string; text: string; parent?: string }
+  | { kind: "text"; partId: string; text: string; parent?: string; at?: number }
   | { kind: "notice"; seq: number; text: string }
-  | { kind: "reasoning"; partId: string; text: string; parent?: string }
+  | { kind: "reasoning"; partId: string; text: string; parent?: string; at?: number }
   | {
       kind: "tool";
       toolCallId: string;
@@ -19,6 +20,9 @@ export type PartView =
       output: string | null;
       isError: boolean;
       parent?: string;
+      /** When the call was made and when its result came (epoch ms, the host's clock). */
+      at?: number;
+      endedAt?: number;
       /** MCP Apps: the call has a view (its server and `ui://` resource). */
       app?: { readonly server: string; readonly resourceUri: string };
     }
@@ -74,8 +78,17 @@ export interface TurnView {
   model: string | null;
   /** UI v3: the account the turn ran with; null when the event did not say (older turns). */
   accountId: string | null;
+  /** The files the turn changed; absent when it changed none (or the thread's folder is no git checkout). */
+  changes?: Pick<TurnChanges, "files" | "more" | "undo">;
+  /** The owner undid the turn's changes: how many files went back. */
+  undone?: number;
+  /** The owner made room after this turn: older messages were summed up for the agent. */
+  summedUp?: true;
   /** AFT-651: the chat switched agent before this turn (its divider); absent when it did not. */
   switched?: AgentSwitchedView;
+  /** When the turn began and ended (epoch ms, the host's clock); absent until known. */
+  startedAt?: number;
+  endedAt?: number;
 }
 
 /** AFT-651: the `agent-switched` event, as the transcript's divider shows it. */
@@ -107,6 +120,10 @@ export interface ThreadView {
   lastSeq: number;
   turns: TurnView[];
   sessionId: string | null;
+  /** How full the agent's context was after its last request; absent when unknown (or just summed up). */
+  room?: { readonly used: number; readonly window: number };
+  /** Turns the owner took back by editing a message: not in `turns`, and later events of theirs stay out. */
+  rewound?: ReadonlySet<string>;
 }
 
 export const emptyThreadView: ThreadView = { lastSeq: 0, turns: [], sessionId: null };
@@ -133,6 +150,20 @@ const newTurn = (turnId: string): TurnView => ({
 
 const addNullable = (a: number | null, b: number | null): number | null =>
   a === null ? b : b === null ? a : a + b;
+
+/** An event's time in epoch ms; undefined when it has none this window can read. */
+const timeOf = (e: ThreadEvent): number | undefined => {
+  const at = Date.parse(e.at);
+  return Number.isNaN(at) ? undefined : at;
+};
+const setStart = (turn: TurnView, e: ThreadEvent): void => {
+  const at = timeOf(e);
+  if (at !== undefined && turn.startedAt === undefined) turn.startedAt = at;
+};
+const setEnd = (turn: TurnView, e: ThreadEvent): void => {
+  const at = timeOf(e);
+  if (at !== undefined) turn.endedAt = at;
+};
 
 type UsageBody = Extract<ThreadEvent["body"], { type: "usage" }>;
 
@@ -185,6 +216,8 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
   let lastSeq = view.lastSeq;
   let sessionId = view.sessionId;
   let turns = view.turns;
+  let rewound = view.rewound;
+  let room = view.room;
   let turnsCopied = false;
   // Objects created by this call: safe to change in place, never shared with `view`.
   const ownTurns = new Set<TurnView>();
@@ -234,11 +267,12 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
     partId: string,
     text: string,
     parent: string | undefined,
+    at: number | undefined,
   ) => {
     const parts = partsOf(turn);
     const i = parts.findLastIndex((p) => p.kind === kind && p.partId === partId);
     if (i === -1) {
-      pushPart(turn, parent === undefined ? { kind, partId, text } : { kind, partId, text, parent });
+      pushPart(turn, { kind, partId, text, ...(parent === undefined ? {} : { parent }), ...(at === undefined ? {} : { at }) });
       return;
     }
     const found = parts[i]!;
@@ -278,23 +312,35 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
       sessionId = body.sessionId;
       continue;
     }
+    if (rewound?.has(e.turnId) === true) continue;
+    if (body.type === "turns-rewound") {
+      const list = ownTurnList();
+      const from = list.findIndex((t) => t.turnId === body.fromTurnId);
+      const own = list.findLastIndex((t) => t.turnId === e.turnId);
+      if (from === -1) continue;
+      const gone = list.splice(from, (own === -1 ? list.length : own) - from);
+      rewound = new Set([...(rewound ?? []), ...gone.map((t) => t.turnId)]);
+      continue;
+    }
     const turn = turnOf(e.turnId);
     switch (body.type) {
       case "user-message":
+        setStart(turn, e);
         turn.userText = body.text;
         turn.userActor = e.actor ?? null;
         turn.userAttachments = [...(body.attachments ?? [])];
         break;
       case "turn-started":
+        setStart(turn, e);
         turn.agent = body.agent;
         turn.model = body.model;
         turn.accountId = body.accountId ?? null;
         break;
       case "text-delta":
-        appendText(turn, "text", body.partId, body.text, body.parentToolCallId);
+        appendText(turn, "text", body.partId, body.text, body.parentToolCallId, timeOf(e));
         break;
       case "reasoning-delta":
-        appendText(turn, "reasoning", body.partId, body.text, body.parentToolCallId);
+        appendText(turn, "reasoning", body.partId, body.text, body.parentToolCallId, timeOf(e));
         break;
       case "tool-call":
         pushPart(turn, {
@@ -305,6 +351,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
           output: null,
           isError: false,
           ...(body.parentToolCallId === undefined ? {} : { parent: body.parentToolCallId }),
+          ...(timeOf(e) === undefined ? {} : { at: timeOf(e)! }),
         });
         break;
       case "tool-result":
@@ -315,6 +362,8 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
           (p) => {
             p.output = body.output;
             p.isError = body.isError;
+            const at = timeOf(e);
+            if (at !== undefined) p.endedAt = at;
           },
         );
         break;
@@ -353,12 +402,17 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
         break;
       case "usage":
         turn.usage = addUsage(turn.usage, body);
+        if (body.contextTokens !== undefined && body.contextWindow !== undefined && body.contextWindow > 0) {
+          room = { used: body.contextTokens, window: body.contextWindow };
+        }
         break;
       case "turn-completed":
         turn.state = "completed";
+        setEnd(turn, e);
         break;
       case "turn-failed":
         turn.state = "failed";
+        setEnd(turn, e);
         turn.error = body.message;
         turn.failureReason = body.reason ?? null;
         turn.failureAccountId = body.accountId ?? null;
@@ -366,17 +420,31 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
         break;
       case "turn-interrupted":
         turn.state = "interrupted";
+        setEnd(turn, e);
         turn.interruptedBy = body.reason;
         turn.interruptActor = e.actor ?? null;
         break;
       case "suggestion":
         turn.suggestion = body.text;
         break;
+      case "turn-changes": {
+        const { type: _type, ...changes } = body;
+        turn.changes = changes;
+        break;
+      }
+      case "turn-undone":
+        turn.undone = body.files;
+        break;
       case "agent-switched": {
         const { type: _type, ...switched } = body;
         turn.switched = switched;
+        room = undefined;
         break;
       }
+      case "thread-summed-up":
+        turn.summedUp = true;
+        room = undefined;
+        break;
       case "notice":
         pushPart(turn, { kind: "notice", seq: e.seq, text: body.text });
         break;
@@ -392,7 +460,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
     }
   }
   if (lastSeq === view.lastSeq) return view;
-  return { lastSeq, turns, sessionId };
+  return { lastSeq, turns, sessionId, ...(room === undefined ? {} : { room }), ...(rewound === undefined ? {} : { rewound }) };
 };
 
 /** One event: `foldEvents(view, [e])`. */

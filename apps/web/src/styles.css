@@ -956,12 +956,6 @@
     opacity: 0;
   }
 }
-/* A running tool row's block cursor (ai-elements/tool.tsx): on, then off, no fade. */
-@keyframes tool-cursor-blink {
-  50% {
-    opacity: 0;
-  }
-}
 /*
  * The Aftermath mark at work (chat/aftermath-mark.tsx): one 2.4 s cycle. The ring draws itself
  * from the horizon and lets go (dash 503 = its length), the sun rises out of the horizon and
@@ -1162,6 +1156,15 @@
     opacity: 1;
     overflow: hidden;
   }
+}
+
+/* What ⌘F finds in a thread (`thread-find.tsx`): every match, and the current one inverted. */
+::highlight(thread-find) {
+  background-color: var(--s3-fill-2);
+}
+::highlight(thread-find-current) {
+  background-color: var(--text);
+  color: var(--bg);
 }
 
 /* A turn born live: fades in once from a few pixels below. History never carries the class. */

@@ -154,7 +154,7 @@ const AT_BOTTOM_SLACK_PX = 70;
 
 const RESPAWN_KILL_AFTER_MS = 5_000;
 const CATCH_UP_WINDOW_MS = 5_000;
-const INTERRUPTED_BY_RESTART = "The app restarted during this turn";
+const INTERRUPTED_BY_RESTART = "Aftermath restarted while Claude was working";
 
 /** Review Focus 1: the server is killed this long after a visible text change, inside a 32 ms coalescing window. */
 const KILL_AFTER_CHANGE_MS = 20;

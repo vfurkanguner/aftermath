@@ -18,6 +18,15 @@ export interface SideTab {
   readonly shell?: string;
   /** A terminal tab whose open failed (no PTY ever ran): it holds no shell in any checkout. */
   readonly failed?: true;
+  /** A thread tab: the sub-thread it shows, and its title when it was opened. */
+  readonly thread?: SideThreadRef;
+  readonly title?: string;
+}
+
+/** A sub-thread: a thread of its own, or a subagent of `threadId` (the tool call that started it). */
+export interface SideThreadRef {
+  readonly threadId: string;
+  readonly toolCallId?: string;
 }
 
 export interface SideTabs {
@@ -112,6 +121,15 @@ export const openTabOfKind = (key: string, kind: Exclude<SideKindId, "new">): st
   const tab: SideTab = { id: `${TAB_ID_PREFIX}${crypto.randomUUID()}`, kind };
   put(key, { tabs: [...cur.tabs, tab], activeId: tab.id });
   return tab.id;
+};
+
+/** Shows a sub-thread in the chat's set: its own tab, made the first time. */
+export const openThreadTab = (key: string, thread: SideThreadRef, title: string): void => {
+  const cur = sets.get(key) ?? EMPTY;
+  const known = cur.tabs.find((t) => t.thread?.threadId === thread.threadId && t.thread.toolCallId === thread.toolCallId);
+  if (known !== undefined) return activateTab(key, known.id);
+  const tab: SideTab = { id: `${TAB_ID_PREFIX}${crypto.randomUUID()}`, kind: "thread", thread, title };
+  put(key, { tabs: [...cur.tabs, tab], activeId: tab.id });
 };
 
 /** Every chat's set now, by chat key (outside React). */

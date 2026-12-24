@@ -15,7 +15,7 @@ import {
   titleFromPrompt,
 } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
-import { useRef, useSyncExternalStore } from "react";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
 import { pickFolderForHost } from "@/remote/host-folder-picker";
 import { accountErrorCopy } from "./account-errors";
@@ -141,6 +141,8 @@ const useWorkspaceRecord = <T extends object>(
 interface WorkspaceIndex {
   readonly projectsById: ReadonlyMap<string, Workspace["projects"][number]>;
   readonly threadsById: ReadonlyMap<string, Thread>;
+  /** Threads by the thread they hang under. */
+  readonly childrenById: ReadonlyMap<string, ReadonlyArray<Thread>>;
 }
 
 const workspaceIndexCache = new WeakMap<Workspace, WorkspaceIndex>();
@@ -149,11 +151,20 @@ const workspaceIndex = (workspace: Workspace): WorkspaceIndex => {
   if (cached !== undefined) return cached;
   const projectsById = new Map<string, Workspace["projects"][number]>();
   const threadsById = new Map<string, Thread>();
+  const childrenById = new Map<string, Thread[]>();
   for (const entry of workspace.projects) {
     projectsById.set(entry.project.id, entry);
-    for (const thread of entry.threads) threadsById.set(thread.id, thread);
+    for (const thread of entry.threads) {
+      threadsById.set(thread.id, thread);
+      // A card's review thread is the board's own; a hidden thread shows only as its card's.
+      if (thread.parentThreadId === null || (thread.hidden && thread.card === undefined)) continue;
+      const siblings = childrenById.get(thread.parentThreadId);
+      if (siblings === undefined) childrenById.set(thread.parentThreadId, [thread]);
+      else siblings.push(thread);
+    }
   }
-  cached = { projectsById, threadsById };
+  for (const siblings of childrenById.values()) siblings.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  cached = { projectsById, threadsById, childrenById };
   workspaceIndexCache.set(workspace, cached);
   return cached;
 };
@@ -182,6 +193,11 @@ export const useWorkspaceSelector = <T>(select: (workspace: Workspace | null) =>
 
 const findThread = (workspace: Workspace, threadId: string): Thread | undefined =>
   workspaceIndex(workspace).threadsById.get(threadId);
+
+const NO_CHILDREN: ReadonlyArray<Thread> = [];
+/** The threads that hang under this one, oldest first; the same list while none of them changed. */
+export const useChildThreads = (threadId: string): ReadonlyArray<Thread> =>
+  useWorkspaceSelector(useCallback((w: Workspace | null) => (w === null ? undefined : workspaceIndex(w).childrenById.get(threadId)) ?? NO_CHILDREN, [threadId]));
 
 /** The thread's record right now, outside React (undefined when unknown). */
 export const getThreadMeta = (threadId: string): Thread | undefined =>
@@ -531,9 +547,67 @@ export const takeQueued = async (threadId: string, id: string): Promise<QueuedMe
 };
 
 /** Resumes a paused queue: its first message is sent now. */
-export const sendQueuedNow = async (threadId: string): Promise<void> => {
-  const r = await call((c) => c.SendQueuedNow({ threadId }));
+/** Sends the first queued message; `stopTurn` stops the turn it waits for first. */
+export const sendQueuedNow = async (threadId: string, stopTurn = false): Promise<void> => {
+  const r = await call((c) => c.SendQueuedNow(stopTurn ? { threadId, stopTurn } : { threadId }));
   if (!r.ok) fail("Could not send the queued message", r.error);
+};
+
+/** Why an undo was refused, in the owner's words; null for another error. */
+const undoRefusedCopy = (error: unknown): string | null => {
+  if (tagOf(error) !== "TurnUndoRefused") return null;
+  const { reason, file } = error as { readonly reason?: string; readonly file?: string };
+  switch (reason) {
+    case "busy":
+      return "An agent is working in this folder. Undo when it is done.";
+    case "moved":
+      return "Nothing was undone: commits were made since.";
+    case "changed":
+      return `Nothing was undone: ${file === undefined ? "a file" : file} changed since.`;
+    case "gone":
+      return "These changes can no longer be undone.";
+    default:
+      return "Nothing was undone: git could not put the files back.";
+  }
+};
+
+/** Puts the files a turn changed back; says why when it cannot. */
+export const undoTurn = async (threadId: string, turnId: string): Promise<boolean> => {
+  const r = await call((c) => c.UndoTurn({ threadId, turnId }));
+  if (r.ok) {
+    const thread = state.workspace === null ? undefined : findThread(state.workspace, threadId);
+    if (thread !== undefined) invalidateWorkdir(thread.projectId, thread.worktree === undefined ? null : thread.id);
+    return true;
+  }
+  const refused = undoRefusedCopy(r.error);
+  if (refused === null) fail("Could not undo the changes", r.error, threadId);
+  else pushNoticeToast(refused);
+  return false;
+};
+
+/** Sends `text` in the place of the message that opened `turnId`; the turns since are taken back. */
+export const editMessage = async (threadId: string, turnId: string, text: string, undoChanges: boolean): Promise<boolean> => {
+  set({ error: null });
+  const r = await call((c) => c.EditMessage({ threadId, turnId, text, ...(undoChanges ? { undoChanges } : {}) }));
+  if (r.ok) return true;
+  const refused = undoRefusedCopy(r.error);
+  if (refused === null) fail("Could not send the message again", r.error, threadId);
+  else pushNoticeToast(refused);
+  return false;
+};
+
+/** A new thread that starts with this one's turns up to `turnId`; null when it could not be made. */
+export const forkThread = async (threadId: string, turnId: string): Promise<Thread | null> => {
+  const r = await call((c) => c.ForkThread({ threadId, turnId }));
+  if (r.ok) return r.value;
+  fail("Could not fork the thread", r.error, threadId);
+  return null;
+};
+
+/** Makes room in the agent's context: it goes on from a summary (`SumUpThread`). */
+export const sumUpThread = async (threadId: string): Promise<void> => {
+  const r = await call((c) => c.SumUpThread({ threadId }));
+  if (!r.ok) fail("Could not sum up the thread", r.error, threadId);
 };
 
 export const interrupt = async (threadId: string): Promise<void> => {

@@ -96,8 +96,9 @@ test("claude-chat-switched-to-codex-remembers-an-early-turn", async () => {
   // The echo agent repeats its whole prompt: the handoff carried the early fact.
   await expect(panel.getByTestId("message-assistant").last()).toContainText("PELICAN", { timeout: UI_MS });
   const divider = panel.getByTestId("agent-switched");
-  await expect(divider).toContainText("Switched from Claude", { timeout: UI_MS });
-  await expect(divider).toContainText("Codex");
+  await expect(divider).toContainText("Codex took over from Claude", { timeout: UI_MS });
+  await divider.getByTestId("agent-switched-toggle").click();
+  await expect(divider.getByTestId("agent-switched-details")).toContainText("Codex was given a summary and the last 12 turns.");
   await screenshot(e.page, "claude-chat-switched-to-codex-remembers-an-early-turn", "divider");
   evidence("claude-chat-switched-to-codex-remembers-an-early-turn", { threadId: thread.id, from: claudeSession, to: row.agent_session_id });
 });
