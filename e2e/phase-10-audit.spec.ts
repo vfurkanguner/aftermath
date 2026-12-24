@@ -89,7 +89,7 @@ test("ui-audit", async () => {
   const seed = seedDemoWorkspace(h.dataDir, h.home);
   const demo = await launchTracked(tr, h);
   // Boot focus on the seeded workspace, before the live badges or anything else touches the app.
-  const demoBootFocus = await bootFocusOf(demo.page, "sidebar-tabs");
+  const demoBootFocus = await bootFocusOf(demo.page, "sidebar-recent");
   await startDemoLiveBadges(demo.page, seed);
   await prepareMcpAccounts(demo.page, seed, h.home, h.dataDir);
   await prepareWorktreeChat(demo.page, seed, h.dataDir);

@@ -69,6 +69,7 @@ import { CrosshairIcon } from "@phosphor-icons/react/Crosshair";
 import { DeviceMobileIcon } from "@phosphor-icons/react/DeviceMobile";
 import { DevicesIcon } from "@phosphor-icons/react/Devices";
 import { FunnelIcon } from "@phosphor-icons/react/Funnel";
+import { FunnelSimpleIcon } from "@phosphor-icons/react/FunnelSimple";
 import { BellIcon } from "@phosphor-icons/react/Bell";
 import { PuzzlePieceIcon } from "@phosphor-icons/react/PuzzlePiece";
 import { FigmaLogoIcon } from "@phosphor-icons/react/FigmaLogo";
@@ -309,6 +310,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   alarm: AlarmIcon,
   clock: ClockIcon,
   filter: FunnelIcon,
+  viewOptions: FunnelSimpleIcon,
 
   chevronDown: CaretDownIcon,
   chevronUpDown: CaretUpDownIcon,

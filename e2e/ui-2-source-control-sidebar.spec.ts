@@ -76,7 +76,7 @@ test("ui2-sidebar-git-line-opens-source-control-and-follows-it", async () => {
   // The sidebar panel header's line (the project's view): the branch, in sync, clean.
   await showProjectInSidebar(page, e.projectId);
   const line = projectGitLine(page, e.projectId);
-  await expect(line.getByTestId("sidebar-project-git")).toHaveText("main · clean", { timeout: UI_MS });
+  await expect(line.getByTestId("sidebar-project-git")).toHaveText("main", { timeout: UI_MS });
   await expect(line.getByTestId("project-git-branch")).toHaveText("main", { timeout: UI_MS });
   await expect(line).toHaveAttribute("data-dirty", "false");
   await expect(line.getByTestId("project-git-ahead")).toHaveCount(0);
@@ -96,7 +96,7 @@ test("ui2-sidebar-git-line-opens-source-control-and-follows-it", async () => {
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(line).toHaveAttribute("data-dirty", "true", { timeout: UI_MS });
   await expect(line.getByTestId("project-git-dirty")).toBeVisible();
-  await expect(line.getByTestId("sidebar-project-git")).toHaveText("main · uncommitted");
+  await expect(line.getByTestId("sidebar-project-git")).toHaveText("main");
 
   // The line opens this project's Source Control as a dock tab, with its three views.
   const panel = await openScmFromSidebar(page, e.projectId, UI_MS);

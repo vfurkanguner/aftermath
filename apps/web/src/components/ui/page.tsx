@@ -18,7 +18,8 @@ function PageHeader({
   children,
   ...props
 }: Omit<React.ComponentProps<"header">, "title"> & {
-  readonly icon: IconName;
+  /** Left out where the title is a switch between pages. */
+  readonly icon?: IconName;
   readonly title: React.ReactNode;
 }) {
   return (
@@ -28,8 +29,8 @@ function PageHeader({
       {...props}
     >
       <h2 className="mr-auto flex min-w-0 items-center gap-1.5 text-ui-dialog font-bold whitespace-nowrap text-text">
-        <Icon name={icon} size="md" className="shrink-0 text-s3-muted" />
-        <span className="truncate">{title}</span>
+        {icon === undefined ? null : <Icon name={icon} size="md" className="shrink-0 text-s3-muted" />}
+        <span className={cn(typeof title === "string" && "truncate")}>{title}</span>
       </h2>
       {children}
     </header>

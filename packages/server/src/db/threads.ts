@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
-import { AgentId, type EventBody, PermissionMode, type SandboxMode, Thread, WORKTREE_ORIGINS } from "@aftermath/contracts";
+import { AgentId, type EventBody, PermissionMode, type SandboxMode, Thread, ThreadTriage, WORKTREE_ORIGINS } from "@aftermath/contracts";
 import type { CardThreadState, CreatorFacts } from "./thread-tree.js";
 import { toTotals } from "./usage.js";
 import { bindChatThread } from "./worktrees.js";
@@ -37,7 +37,8 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   wt.base_dirty AS worktreeBaseDirty,
   threads.scheduled_task_id AS scheduledTaskId, st.title AS scheduledTaskTitle, threads.unattended AS unattendedFlag,
   threads.move_state AS moveState, threads.moved_to AS movedTo,
-  threads.archived_at AS archivedAt, threads.pinned_files AS pinnedFiles`;
+  threads.archived_at AS archivedAt, threads.pinned_files AS pinnedFiles,
+  threads.triage AS triage`;
 /**
  * With the thread's worktree (phase 6, `worktrees.thread_id` is unique): branch, card, origin
  * and the dirty-base flag only, never a path. With the card whose main thread it is
@@ -61,6 +62,7 @@ const {
   move: _move,
   archivedAt: _archivedAt,
   pinnedFiles: _pinnedFiles,
+  triage: _triage,
   effort: _effort,
   ...rowFields
 } = ThreadRow.fields;
@@ -104,7 +106,11 @@ const StoredRow = Schema.Struct({
   pinnedFiles: Schema.NullOr(Schema.String),
   /** 0093 (AFT-642): the effort the next turn runs with; NULL: the model's default. */
   effort: Schema.NullOr(Schema.String),
+  /** 0095: the owner's Later or Done mark as JSON (`ThreadTriage`); NULL when not marked. */
+  triage: Schema.NullOr(Schema.String),
 });
+
+const decodeTriage = Schema.decodeUnknownOption(Schema.fromJsonString(ThreadTriage));
 
 /** 0086: the stored pinned files, read leniently (anything but an array of strings reads as none). */
 const pinnedFilesOf = (stored: string | null): ReadonlyArray<string> => {
@@ -162,14 +168,18 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     archivedAt,
     pinnedFiles,
     effort,
+    triage: storedTriage,
     ...fields
   } = stored;
   const move = moveOf(moveState, movedTo);
   // An archived chat is out of the sidebar like a hidden one (every sidebar list reads `hidden`).
   const hidden = hiddenAt !== null || archivedAt !== null;
   const pins = pinnedFilesOf(pinnedFiles);
-  const base: typeof fields & Pick<ThreadRow, "archivedAt" | "pinnedFiles" | "effort"> = {
+  // Read leniently: a mark this version cannot read is no mark.
+  const triage = storedTriage === null ? undefined : Option.getOrUndefined(decodeTriage(storedTriage));
+  const base: typeof fields & Pick<ThreadRow, "archivedAt" | "pinnedFiles" | "effort" | "triage"> = {
     ...fields,
+    ...(triage === undefined ? {} : { triage }),
     ...(effort === null || effort === "" ? {} : { effort }),
     ...(archivedAt === null ? {} : { archivedAt }),
     ...(pins.length === 0 ? {} : { pinnedFiles: pins }),
@@ -540,6 +550,15 @@ export const setArchived = (id: string, archived: boolean) =>
     archived
       ? sql`UPDATE threads SET archived_at = COALESCE(archived_at, ${now}), pinned_at = NULL WHERE id = ${id}`
       : sql`UPDATE threads SET archived_at = NULL WHERE id = ${id}`,
+  );
+
+/** The owner's Later or Done mark (null clears it), stamped now; a shown root only, as a pin. No `updated_at` bump. */
+export const setTriage = (id: string, mark: { readonly state: ThreadTriage["state"]; readonly until?: string | undefined } | null) =>
+  update((sql, now) =>
+    mark === null
+      ? sql`UPDATE threads SET triage = NULL WHERE id = ${id}`
+      : sql`UPDATE threads SET triage = ${JSON.stringify({ state: mark.state, at: now, ...(mark.until === undefined ? {} : { until: mark.until }) })}
+          WHERE id = ${id} AND parent_thread_id IS NULL AND hidden_at IS NULL`,
   );
 
 /** UI v3 P8d: the pinned files, already checked (`validPinnedFile`); an empty list stores NULL. */

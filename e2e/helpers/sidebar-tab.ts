@@ -3,15 +3,19 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, type Page } from "@playwright/test";
 
 /**
- * Shows one of the sidebar's two tabs (owner 2026-12-15): Recents (every chat, newest first, Pinned
- * above) or Projects (the project accordions). The chosen tab is remembered across launches, and
- * the other tab's rows stay in the DOM, hidden.
+ * Shows the Threads list plain ("recents": every thread, newest first, Pinned above) or grouped by
+ * project ("projects") with the folder button beside its heading. The choice is remembered across
+ * launches.
  */
-export async function showSidebarTab(page: Page, tab: "recents" | "projects", timeout = 10_000): Promise<void> {
-  const tabs = page.getByTestId("sidebar-tabs");
-  await expect(tabs).toBeVisible({ timeout });
-  if ((await tabs.getAttribute("data-tab")) !== tab) await page.getByTestId(`sidebar-tab-${tab}`).click({ timeout });
-  await expect(tabs).toHaveAttribute("data-tab", tab, { timeout });
+export async function showSidebarTab(page: Page, view: "recents" | "projects", timeout = 10_000): Promise<void> {
+  const list = page.getByTestId("sidebar-recent");
+  await expect(list).toBeVisible({ timeout });
+  const want = view === "projects" ? "project" : "none";
+  const now = await list.getAttribute("data-group-by");
+  if (now !== want) await page.getByTestId("sidebar-group-project").click({ timeout });
+  // From another grouping the first press groups by project.
+  if (want === "none" && now !== "project" && now !== "none") await page.getByTestId("sidebar-group-project").click({ timeout });
+  await expect(list).toHaveAttribute("data-group-by", want, { timeout });
 }
 
 /** The Recents tree's top-level chat rows, top to bottom (scheduled rows left out). */

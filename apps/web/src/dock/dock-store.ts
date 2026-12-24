@@ -483,6 +483,11 @@ export const closeThreadPanels = (threadId: string): void => {
   forgetChat(threadId);
 };
 
+/** The project left Aftermath: its board, Source Control, drafts and terminals close with it. */
+export const closeProjectPanels = (projectId: string): void => {
+  for (const panel of (dockApi?.panels ?? []).filter((x) => projectIdOf(panelParams(x)) === projectId)) panel.api.close();
+};
+
 /** A draft panel's first send created `threadId`: opening that thread now focuses this panel. */
 export const claimThread = (threadId: string, panelId: string): void => {
   claimedThreads.set(threadId, panelId);
@@ -1119,9 +1124,19 @@ export const openFromTerminal = (): void => openSingleton(FROM_TERMINAL_COMPONEN
 export const openDocs = (): void => openSingleton(DOCS_COMPONENT);
 /** The sidebar's Pull requests (UI v2): every project's pull requests in one singleton panel. */
 export const openPullRequests = (): void => openSingleton(PULL_REQUESTS_COMPONENT);
-/** The sidebar's Skills and Plugins (UI v2): one singleton panel each. */
-export const openSkills = (): void => openSingleton(SKILLS_COMPONENT);
-export const openPlugins = (): void => openSingleton(PLUGINS_COMPONENT);
+/**
+ * The sidebar's "Skills and plugins": one page with two sides, a singleton panel each. Opens Skills,
+ * or the side already open.
+ */
+export const openSkills = (): void =>
+  openSingleton(dockApi?.getPanel(SKILLS_COMPONENT) === undefined && dockApi?.getPanel(PLUGINS_COMPONENT) !== undefined ? PLUGINS_COMPONENT : SKILLS_COMPONENT);
+/** The page's own switch: the other side takes this one's tab. */
+export const switchSkillsPage = (to: "skills" | "plugins"): void => {
+  const from = dockApi?.getPanel(to === "skills" ? PLUGINS_COMPONENT : SKILLS_COMPONENT);
+  from?.api.setActive();
+  openSingleton(to);
+  from?.api.close();
+};
 
 /**
  * ⌘, and the sidebar's gear: opens the Settings modal (on General, or on its shown tab when it is

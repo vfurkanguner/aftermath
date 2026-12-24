@@ -104,7 +104,7 @@ describe("screens", () => {
     ["settings/settings-dialog.tsx", "UI v3: close button 30 px (`.s3-icon`)", "inline-flex size-7.5 items-center", "inline-flex size-7 items-center"],
     ["settings/organization-section.tsx", "org tile letter: design 18 px, the nearest ui step (17, text-ui-title), not the off-scale text-lg", "text-ui-title font-semibold text-tint-foreground", "text-lg font-semibold"],
     // Compact minimal sidebar rows: 32 px height, 10 px sides.
-    ["shell/sidebar.tsx", "compact minimal: sidebar rows 32 px", '"flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5', '"flex h-10 w-full min-w-0 items-center gap-2.5 rounded-md px-3'],
+    ["shell/sidebar-rows.tsx", "compact minimal: sidebar rows 32 px", '"flex h-8 w-full items-center gap-2.5 truncate rounded-lg px-2.5', '"flex h-10 w-full items-center'],
     ["components/ui/field.tsx", "roomier: setting rows 52 px, 16 px sides", "flex min-h-13 items-center justify-between gap-4 px-4 py-3", "min-h-12 items-center justify-between gap-3 px-3.5"],
     ["components/ui/section.tsx", "roomier: 12 px from a section's header to its group", '"flex flex-col gap-3", className)} {...props}>\n      <SectionHeader', '"flex flex-col gap-2.5"'],
     ["settings/settings-dialog.tsx", "roomier: 32 px between sections, 32 px sides", "flex flex-col gap-8 px-8 pt-7 pb-12", "gap-7 px-7.5 pt-6 pb-10"],

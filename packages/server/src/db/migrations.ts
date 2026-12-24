@@ -1667,6 +1667,13 @@ const threadHandoffMigration = Effect.gen(function* () {
   if (!cols.some((c) => c.name === "handoff_pending")) yield* sql`ALTER TABLE threads ADD COLUMN handoff_pending TEXT`;
 });
 
+/** 0095: `threads.triage`, the owner's Later or Done mark in the sidebar (JSON `ThreadTriage`); NULL when not marked. Idempotent. */
+const threadTriageMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const cols = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('threads')`;
+  if (!cols.some((c) => c.name === "triage")) yield* sql`ALTER TABLE threads ADD COLUMN triage TEXT`;
+});
+
 /**
  * 0092 (project-free daily chats): adds `projects.kind` (`'project' | 'general'`) and a partial
  * unique index guaranteeing at most one built-in `'general'` workspace row. Idempotent.
@@ -1775,4 +1782,5 @@ export const migrations = {
   "0092_general_project": generalProjectMigration,
   "0093_thread_effort": threadEffortMigration,
   "0094_thread_handoff": threadHandoffMigration,
+  "0095_thread_triage": threadTriageMigration,
 };

@@ -76,7 +76,7 @@ export type AuditScreen = {
  * DOM is a hidden Recents row. Chat rows are therefore read from the Recents tab, which lists every
  * chat, shown first (`showRecentRows`).
  */
-const RECENT_ROWS = '[data-testid="sidebar-tab-panel-recents"] [data-testid="thread-row"]';
+const RECENT_ROWS = '[data-testid="sidebar-recent"] [data-testid="thread-row"]';
 const recentRows = (page: Page): Locator => page.locator(RECENT_ROWS);
 const threadRow = (page: Page, threadId: string): Locator => page.locator(`${RECENT_ROWS}[data-thread-id="${threadId}"]`).first();
 async function showRecentRows(page: Page): Promise<Locator> {

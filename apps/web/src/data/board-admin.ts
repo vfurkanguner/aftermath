@@ -18,6 +18,19 @@ export const setBoardArchived = async (projectId: string, archived: boolean): Pr
   return r.ok ? { ok: true, value: r.value } : { ok: false, error: actionErrorCopy(r.error) };
 };
 
+const REMOVE_REFUSED = {
+  busy: "Something in this project is still running. Stop it first, then remove the project.",
+  shared: "This project is shared with an organization, so it can't be removed from here.",
+} as const;
+
+/** Removes the project from Aftermath; its folder stays on disk. `keepThreads` moves what it can to the daily threads. */
+export const removeProject = async (projectId: string, keepThreads: boolean): Promise<Result<{ readonly threadsKept: number }>> => {
+  const r = await call((c) => c.RemoveProject({ projectId, keepThreads }));
+  if (r.ok) return { ok: true, value: r.value };
+  if (tagOf(r.error) === "ProjectRemoveRefused") return { ok: false, error: REMOVE_REFUSED[(r.error as { reason: "busy" | "shared" }).reason] };
+  return { ok: false, error: actionErrorCopy(r.error) };
+};
+
 export const setBoardIcon = async (projectId: string, icon: BoardIcon | null): Promise<Result<Project>> => {
   const r = await call((c) => c.SetBoardIcon({ projectId, icon }));
   return r.ok ? { ok: true, value: r.value } : { ok: false, error: actionErrorCopy(r.error) };

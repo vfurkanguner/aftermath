@@ -256,6 +256,27 @@ export const ThreadMoveInfo = Schema.Struct({
 });
 export type ThreadMoveInfo = typeof ThreadMoveInfo.Type;
 
+/**
+ * The owner's own mark on a thread in the sidebar's Status groups. `done`: read and finished; `later`:
+ * put away until `until` (ISO), or with no `until` until something changes in it. Both lapse on their
+ * own (`triageOf`): nothing has to clear them.
+ */
+export const ThreadTriage = Schema.Struct({
+  state: Schema.Literals(["done", "later"]),
+  /** When the owner marked it (ISO): activity after it brings the thread back. */
+  at: Schema.String,
+  until: Schema.optionalKey(Schema.String),
+});
+export type ThreadTriage = typeof ThreadTriage.Type;
+
+/** A thread's mark as it holds at `now` (epoch ms): null once activity or its time ended it. */
+export const triageOf = (thread: { readonly triage?: ThreadTriage | undefined; readonly updatedAt: string }, now: number): ThreadTriage | null => {
+  const mark = thread.triage;
+  if (mark === undefined) return null;
+  if (mark.until !== undefined) return Date.parse(mark.until) > now ? mark : null;
+  return Date.parse(thread.updatedAt) > Date.parse(mark.at) ? null : mark;
+};
+
 export const Thread = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -372,8 +393,26 @@ export const Thread = Schema.Struct({
    * checkout (`validPinnedFile`), in pin order. Absent when none are pinned.
    */
   pinnedFiles: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The owner's Later or Done mark (read it with `triageOf`: it lapses). Absent: not marked. */
+  triage: Schema.optionalKey(ThreadTriage),
 });
 export type Thread = typeof Thread.Type;
+
+/**
+ * Whether a thread can live on without its project, among the daily threads: a plain thread of its
+ * own. One with a worktree, an automation, a card or threads under it belongs to the project.
+ */
+export const canLeaveProject = (
+  thread: Pick<Thread, "parentThreadId" | "card" | "worktree" | "scheduledTask" | "move" | "hidden" | "archivedAt">,
+  hasChildren: boolean,
+): boolean =>
+  thread.parentThreadId === null &&
+  thread.card === undefined &&
+  thread.worktree === undefined &&
+  thread.scheduledTask === undefined &&
+  thread.move === undefined &&
+  !hasChildren &&
+  (!thread.hidden || thread.archivedAt !== undefined);
 
 /** At most this many files are pinned to a chat. */
 export const PINNED_FILES_MAX = 20;

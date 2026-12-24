@@ -215,6 +215,22 @@ export const ChatRpcs = RpcGroup.make(
     error: Schema.Union([NotFound, ThreadBusy, ThreadActionRefused, OwnerOnlySetting, DbError]),
   }),
   /**
+   * Marks the thread Done or Later in the sidebar's Status groups, or clears the mark (`null`).
+   * `until` is when Later brings it back (ISO); without it, the next change in it does. Does not
+   * bump `updatedAt`. Only a shown root is marked: a nested or hidden thread is a no-op that returns
+   * the thread as it is. A remote non-owner may not (`OwnerOnlySetting`).
+   */
+  Rpc.make("SetThreadTriage", {
+    payload: {
+      threadId: Schema.String,
+      mark: Schema.NullOr(
+        Schema.Struct({ state: Schema.Literals(["done", "later"]), until: Schema.optionalKey(Schema.String) }),
+      ),
+    },
+    success: Thread,
+    error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
+  }),
+  /**
    * UI v3 P8d (chat details): moves a root chat to another project. Its next turn runs in that
    * project's folder; a Claude session's transcript is copied to the CLI's folder for the new
    * path, else the next turn starts a fresh session with a notice. Refused while a turn runs or a

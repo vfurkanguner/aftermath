@@ -212,3 +212,7 @@ export const insertNew = (p: { readonly name: string; readonly path: string; rea
     const row = yield* Effect.fromOption(yield* byId(id));
     return withKey(row, yield* keys, yield* extras, yield* kinds);
   }).pipe(Effect.orDie);
+
+/** Deletes the project's row; its cards, threads and the rest of its rows go with it (ON DELETE CASCADE). */
+export const remove = (id: string) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) => sql`DELETE FROM projects WHERE id = ${id} AND kind != 'general'`).pipe(Effect.asVoid, Effect.orDie);

@@ -484,6 +484,7 @@ export const toThread = (
   // UI v3 P8d (chat details): archived, and the pinned files.
   ...(row.archivedAt === undefined ? {} : { archivedAt: row.archivedAt }),
   ...(row.pinnedFiles === undefined ? {} : { pinnedFiles: row.pinnedFiles }),
+  ...(row.triage === undefined ? {} : { triage: row.triage }),
 });
 
 /** `CreateThread`'s title rule (also run by a worktree chat's create, before any git call). */
@@ -598,6 +599,11 @@ export interface ChatServiceShape {
   ) => Effect.Effect<Thread, NotFound | InvalidTitle | ThreadBusy>;
   /** Pins the thread to the top of its project's list, or unpins it. */
   readonly setPinned: (threadId: string, pinned: boolean) => Effect.Effect<Thread, NotFound>;
+  /** The owner's Later or Done mark (`SetThreadTriage`); null clears it. */
+  readonly setTriage: (
+    threadId: string,
+    mark: { readonly state: "done" | "later"; readonly until?: string | undefined } | null,
+  ) => Effect.Effect<Thread, NotFound>;
   /** UI v3 P8d: archives or unarchives an idle root chat that is no card's (`SetThreadArchived`). */
   readonly setArchived: (threadId: string, archived: boolean) => Effect.Effect<Thread, NotFound | ThreadBusy | ThreadActionRefused>;
   /** UI v3 P8d: moves an idle root chat to another project (null: project-free General workspace). */
@@ -624,6 +630,8 @@ export interface ChatServiceShape {
    * Deletes an idle thread (`ThreadBusy` while a turn runs) that is no active card's chat
    * (`ThreadOnActiveCard`). A send that starts while it is being deleted fails `ThreadBusy`.
    */
+  /** Nothing runs, waits or is held in the thread. */
+  readonly isIdle: (threadId: string) => boolean;
   readonly deleteThread: (threadId: string) => Effect.Effect<void, NotFound | ThreadBusy | ThreadOnActiveCard>;
   /** `ThreadBusy` while a thread move holds the thread (see `setMoveHold`). */
   readonly setPermissionMode: (
@@ -2673,10 +2681,21 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return yield* threadView(threadId);
       });
 
+    const setTriage: ChatServiceShape["setTriage"] = (threadId, mark) =>
+      Effect.gen(function* () {
+        yield* getThread(threadId);
+        yield* Threads.setTriage(threadId, mark).pipe(withDb);
+        yield* hub.workspaceChanged;
+        return yield* threadView(threadId);
+      });
+
+    const isIdle: ChatServiceShape["isIdle"] = (threadId) =>
+      !turns.has(threadId) && !held.has(threadId) && !moveHeld.has(threadId) && hub.status(threadId) === "idle";
+
     /** A turn, a hold or a thread move on it: archive and move-to-project wait. */
     const claimIdle = (threadId: string) =>
       Effect.suspend(() => {
-        if (turns.has(threadId) || held.has(threadId) || moveHeld.has(threadId) || hub.status(threadId) !== "idle") {
+        if (!isIdle(threadId)) {
           return Effect.fail(new ThreadBusy({ threadId }));
         }
         held.add(threadId);
@@ -3126,6 +3145,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         sendMessage(threadId, text, [], "owner", undefined, undefined, undefined, undefined, undefined, undefined, false, true),
       renameThread,
       setPinned,
+      setTriage,
+      isIdle,
       setArchived,
       moveToProject,
       setPinnedFiles,

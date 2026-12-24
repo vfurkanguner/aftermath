@@ -131,6 +131,7 @@ export const ICON_NAMES = [
   "alarm",
   "clock",
   "filter",
+  "viewOptions",
   // Navigation and layout.
   "chevronDown",
   "chevronUpDown",

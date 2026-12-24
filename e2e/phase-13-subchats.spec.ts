@@ -273,7 +273,7 @@ const rowSel = (threadId: string) => `[data-testid="thread-row"][data-thread-id=
 const rowOf = (e: P13Env, threadId: string): Locator => e.page.locator(rowSel(threadId));
 const caretOf = (e: P13Env, threadId: string): Locator =>
   e.page.locator(`[data-testid="thread-caret"][data-thread-id="${threadId}"]`);
-/** The parent's summary in words ("1 card chat · 1 reviewing"): how many card chats it has. */
+/** The parent's summary in words ("1 card thread · 1 reviewing"): how many card chats it has. */
 const summaryOf = (e: P13Env, threadId: string): Locator => e.page.locator(`#thread-children-${threadId}-summary`);
 const menuOf = (e: P13Env, threadId: string): Locator =>
   e.page.locator(`[data-testid="thread-menu"][data-thread-id="${threadId}"]`);
@@ -426,7 +426,7 @@ test("subchat-row-board-words", async () => {
     "failed",
   );
   await moveSettled(e.page, errId, "done");
-  await expect(summary).toHaveText("1 card chat · 1 reviewing", { timeout: TURN_MS });
+  await expect(summary).toHaveText("1 card thread · 1 reviewing", { timeout: TURN_MS });
   await expect(rowOf(e, chat.id).locator("..").locator('[data-testid="thread-child-running"]')).toHaveAttribute(
     "data-run-lamp",
     "running",
@@ -501,13 +501,9 @@ test("subchat-tree-keys", async () => {
   // Right on an open parent goes into its first child.
   await e.page.keyboard.press("ArrowRight");
   await expect(child).toBeFocused();
-  // Down at the tree's end stays there: the Projects accordions are the other tab (owner 2026-12-15).
+  // Down at the tree's end stays there: nothing is under the one list.
   await e.page.keyboard.press("ArrowDown");
   await expect(child).toBeFocused();
-  // The keys stay inside the Recents tab: it stays chosen, and no Projects row takes the focus.
-  await expect(e.page.getByTestId("sidebar-tabs")).toHaveAttribute("data-tab", "recents");
-  await expect(e.page.getByTestId("sidebar-tab-panel-projects")).toBeHidden();
-  expect(await e.page.evaluate(() => document.activeElement?.closest('[data-testid="sidebar-tab-panel-projects"]') != null)).toBe(false);
   await e.page.keyboard.press("ArrowLeft");
   await expect(parent).toBeFocused();
   await e.page.keyboard.press("ArrowLeft");

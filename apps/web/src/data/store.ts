@@ -240,6 +240,8 @@ export const useCardRunsLive = (projectId: string): number =>
 export const useHasProjects = (): boolean =>
   use((s) => (s.workspace?.projects ?? []).some((e) => !isGeneralProject(e.project)));
 export const useAgents = (): AgentInfo[] => use((s) => s.agents);
+/** Shows `message` in the sidebar's error line. */
+export const reportSidebarError = (message: string): void => set({ error: message });
 export const useSidebarError = (): string | null => use((s) => s.error);
 
 /**
@@ -647,6 +649,16 @@ export const moveThreadToProject = (threadId: string, projectId: string | null):
 /** UI v3 P8d: the chat's pinned files, the whole list. */
 export const setThreadPinnedFiles = (threadId: string, paths: ReadonlyArray<string>): Promise<ThreadActionResult> =>
   threadAction((c) => c.SetThreadPinnedFiles({ threadId, paths: [...paths] }), "Could not change the pinned files.");
+
+/** The owner's Later or Done mark in the sidebar's Status groups; null puts the thread back. */
+export const setThreadTriage = async (
+  threadId: string,
+  mark: { readonly state: "done" | "later"; readonly until?: string } | null,
+): Promise<void> => {
+  set({ error: null });
+  const r = await call((c) => c.SetThreadTriage({ threadId, mark }));
+  if (!r.ok) fail("Could not mark the thread", r.error);
+};
 
 /** Pins the thread to the top of its project in the sidebar, or unpins it. */
 export const setPinned = async (threadId: string, pinned: boolean): Promise<void> => {

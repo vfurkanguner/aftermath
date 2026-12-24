@@ -709,6 +709,7 @@
   --shadow-sidebar-row: inset 0 0 0 1px var(--sidebar-line);
   /* UI v3's outline button (`.s3-btn`): a firmer inset ring, the text at 16 %. */
   --shadow-outline: inset 0 0 0 1px var(--control-ring);
+  --shadow-check: inset 0 0 0 1.5px var(--control-ring);
   --color-control-ring: var(--control-ring);
   /* UI v3 fills (`bg-s3-fill`, `bg-s3-fill-2`, `text-s3-muted`, `bg-s3-side`), the chosen segment. */
   --color-s3-fill: var(--s3-fill);
@@ -724,6 +725,8 @@
   --font-mono: var(--font-code, "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace);
   --font-status: var(--status-font);
   --font-sans: var(--font-ui, "Inter", -apple-system, BlinkMacSystemFont, system-ui, sans-serif);
+  /* A tick box (`components/ui/checkbox`). */
+  --radius-check: calc(var(--radius) - 5px);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   /* A 32 px row icon tile's corners (9 px: UI v2 Scheduled's task-kind tile). */

@@ -84,6 +84,35 @@ test("pinned files are stored in order; an empty list clears them", async () => 
   expect(r.cleared).toBeUndefined();
 });
 
+test("Later and Done marks do not bump the thread, and only a shown root takes one", async () => {
+  const dir = freshDir();
+  const r = await run(
+    dir,
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seed(dir);
+      const get = (id: string) => Effect.map(Threads.get(id), Option.getOrThrow);
+      yield* Threads.setTriage("a", { state: "later", until: "2026-01-02T09:00:00.000Z" });
+      const later = yield* get("a");
+      yield* Threads.setTriage("a", { state: "done" });
+      const done = yield* get("a");
+      yield* Threads.setTriage("a", null);
+      const cleared = yield* get("a");
+      yield* sql`UPDATE threads SET parent_thread_id = 'a' WHERE id = 'b'`;
+      yield* Threads.setTriage("b", { state: "done" });
+      const child = yield* get("b");
+      yield* sql`UPDATE threads SET triage = '{"state":"gone"}' WHERE id = 'a'`;
+      return { later, done, cleared, child, unreadable: yield* get("a") };
+    }),
+  );
+  expect(r.later.triage).toMatchObject({ state: "later", until: "2026-01-02T09:00:00.000Z" });
+  expect(r.later.updatedAt).toBe("2026-01-01T00:00:01Z");
+  expect(r.done.triage).toEqual({ state: "done", at: expect.any(String) });
+  expect(r.cleared.triage).toBeUndefined();
+  expect(r.child.triage).toBeUndefined();
+  expect(r.unreadable.triage).toBeUndefined();
+});
+
 test("a chat moves to another project and lists there; children are counted", async () => {
   const dir = freshDir();
   const r = await run(

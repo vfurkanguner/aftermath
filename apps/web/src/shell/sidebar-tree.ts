@@ -131,10 +131,10 @@ export interface SidebarNode {
 /**
  * Roots in input order (the workspace's: pinned first, then `updatedAt` descending), each with its
  * children by `createdAt` ascending. Hidden threads are dropped; a thread whose parent is not a
- * visible thread of the list is a root. A child's own pin is ignored.
+ * visible thread of the list is a root. A child's own pin is ignored. `archived` keeps archived ones.
  */
-export const buildSidebarTree = (threads: ReadonlyArray<Thread>): ReadonlyArray<SidebarNode> => {
-  const visible = threads.filter((th) => !th.hidden);
+export const buildSidebarTree = (threads: ReadonlyArray<Thread>, archived = false): ReadonlyArray<SidebarNode> => {
+  const visible = threads.filter((th) => !th.hidden || (archived && th.archivedAt !== undefined));
   const ids = new Set(visible.map((th) => th.id));
   const isChild = (th: Thread): boolean =>
     th.parentThreadId !== null && th.parentThreadId !== th.id && ids.has(th.parentThreadId);

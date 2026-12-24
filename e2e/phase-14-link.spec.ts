@@ -581,7 +581,7 @@ test("aft-635-remote-folder-picker", async () => {
   });
 
   // Switch sidebar to Projects tab and click Add project -> opens remote ListHostDirectory picker.
-  await remote.getByTestId("sidebar-tab-projects").click();
+  await remote.getByTestId("sidebar-group-project").click();
   await remote.getByTestId("add-project").first().click();
   const picker = remote.getByTestId("host-folder-picker");
   await expect(picker).toBeVisible({ timeout: UI_MS });

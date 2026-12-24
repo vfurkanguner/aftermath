@@ -178,6 +178,8 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setArchived(threadId, archived)), dbBoundary("SetThreadArchived")),
       MoveThreadToProject: ({ threadId, projectId }) =>
         ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.moveToProject(threadId, projectId)), dbBoundary("MoveThreadToProject")),
+      SetThreadTriage: ({ threadId, mark }) =>
+        ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setTriage(threadId, mark)), dbBoundary("SetThreadTriage")),
       SetThreadPinnedFiles: ({ threadId, paths }) =>
         ownerOnlyUnless(threadId, false).pipe(Effect.andThen(chat.setPinnedFiles(threadId, paths)), dbBoundary("SetThreadPinnedFiles")),
       // A root chat's cards (and their card and review chats) follow it to the new account; a card

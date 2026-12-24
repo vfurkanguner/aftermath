@@ -283,6 +283,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   RenameThread: project("thread"),
   // A grantee reaches the thread; the handler then refuses a non-owner (`OwnerOnlySetting`).
   SetThreadPinned: project("thread"),
+  SetThreadTriage: project("thread"),
   SetThreadAccount: project("thread"),
   // UI v3 P8d: the handlers refuse a non-owner (`OwnerOnlySetting`), as pins do.
   SetThreadArchived: project("thread"),
@@ -438,6 +439,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   CancelBoardSetupAgent: OWNER_REMOTE,
   // UI v3 P8a: archiving, the icon, duplicating and the dry run (it runs the setup) are the owner's.
   SetBoardArchived: OWNER_REMOTE,
+  RemoveProject: OWNER_REMOTE,
   SetBoardIcon: OWNER_REMOTE,
   DuplicateBoard: OWNER_REMOTE,
   DryRunBoardSetup: OWNER_REMOTE,

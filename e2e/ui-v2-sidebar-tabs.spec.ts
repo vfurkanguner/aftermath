@@ -1,22 +1,19 @@
-// Sidebar tabs (owner request 2026-12-15, "Sidebar'i böyle tabli yapıya çevir", with a screenshot):
-// the panel's session list is two tabs, Recents and Projects. On the real built app with the demo
-// workspace (scripted agent).
-//  - sidebar-tabs-recents-and-projects: UI v3 (SidebarSlack.dc.html): a segmented switch, Chats and
-//    Projects with their icons, shows Chats first; Pinned (a folding heading) sits above the tabs under both, every
-//    row one line with the relative time on the right (its project on the hover line),
-//    every project's chats mixed and failed first, then newest activity first; a
-//    chat whose last turn failed shows the ⊗ glyph. Projects holds the project accordions. The tab
-//    chosen survives a relaunch. Screenshots of both tabs in the dark theme (Graphite, the one the
-//    owner's reference `owner-refs/2026-12-15-sidebar-recents-projects-tabs.png` shows), and of
-//    Projects after the relaunch.
-//    AFT-577 (UI audit): exactly one landmark named "Projects" (the tab's section), and a Tab into the tab
-//    list after a stray mouse-down in it lands on the chosen tab, never on the bare list (no ring).
+// The sidebar's Threads: one list (it was two tabs until 2026-12-24), on the real built app with the
+// demo workspace (scripted agent).
+//  - sidebar-threads-one-list-grouped-by-project: Pinned (a folding heading) over Threads, every
+//    project's threads mixed, the failed one first, then newest activity; the folder button groups
+//    them by project, and the choice survives a relaunch.
+//  - sidebar-threads-filter-sort-and-status-groups: the view menu's filters (with Clear all), sort by
+//    name, and the Status groups' Done and Later, which the server keeps.
+//  - sidebar-archive-and-show-archived: Archive in a row's menu, Show archived, Unarchive.
 //
 // Safety: scratch homes only (`homeOf`), hidden windows, the scripted agent.
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type Page, test } from "@playwright/test";
+import { rpcCard, workspace } from "./helpers/board";
 import { seedDemoWorkspace } from "./helpers/demo-seed";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { closeApp, disposeTracker, homeOf, launchTracked, newTracker, UI_MS, type P10Env } from "./helpers/phase10";
@@ -68,7 +65,7 @@ function pinAndFail(dataDir: string): { pinned: string; failed: string } {
 
 const row = (page: Page, id: string) => page.locator(`[data-testid="thread-row"][data-thread-id="${id}"]`);
 
-test("sidebar-tabs-recents-and-projects", async () => {
+test("sidebar-threads-one-list-grouped-by-project", async () => {
   test.setTimeout(150_000);
   const h = homeOf(tr);
   const first = await launchTracked(tr, h);
@@ -80,27 +77,17 @@ test("sidebar-tabs-recents-and-projects", async () => {
   // The owner's reference is in the dark theme.
   const dark = DS_THEMES.find((t) => t.id === "graphite")!;
   await applyTheme(page, dark);
-  const tabs = page.getByTestId("sidebar-tabs");
-  const recentsTab = page.getByTestId("sidebar-tab-recents");
-  const projectsTab = page.getByTestId("sidebar-tab-projects");
+  const list = page.getByTestId("sidebar-recent");
+  const byProject = page.getByTestId("sidebar-group-project");
 
-  // Chats first (UI v3, SidebarSlack.dc.html): a segmented switch, an icon before each word.
-  await expect(tabs).toHaveAttribute("data-tab", "recents", { timeout: UI_MS });
-  await expect(recentsTab).toHaveAttribute("aria-selected", "true");
-  await expect(projectsTab).toHaveAttribute("aria-selected", "false");
-  await expect(recentsTab).toHaveText("Chats");
-  await expect(projectsTab).toHaveText("Projects");
-  await expect(recentsTab.locator("svg")).toHaveCount(1);
-  await expect(projectsTab.locator("svg")).toHaveCount(1);
-  await expect(page.getByTestId("sidebar-projects")).toBeHidden();
-  // The chosen tab in the text colour on a fill of its own; the other muted, with none.
-  const fill = (tab: typeof recentsTab) => tab.evaluate((el) => getComputedStyle(el).backgroundColor);
-  const color = (tab: typeof recentsTab) => tab.evaluate((el) => getComputedStyle(el).color);
-  expect(await color(recentsTab)).not.toBe(await color(projectsTab));
-  expect(await fill(recentsTab)).not.toBe("rgba(0, 0, 0, 0)");
-  expect(await fill(projectsTab)).toBe("rgba(0, 0, 0, 0)");
+  // One list, plain at first: no tabs, a heading with the folder and the view buttons.
+  await expect(list).toHaveAttribute("data-group-by", "none", { timeout: UI_MS });
+  await expect(page.getByTestId("sidebar-threads-header")).toHaveText("Threads");
+  await expect(byProject).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByTestId("sidebar").getByRole("tab")).toHaveCount(0);
+  await expect(page.getByTestId("sidebar-projects")).toHaveCount(0);
 
-  // Pinned (a folding heading), then the tabs; the pinned row: one line and the time, its
+  // Pinned (a folding heading), then Threads; the pinned row: one line and the time, its
   // project on the hover line.
   await expect(page.getByTestId("sidebar-pinned-header")).toHaveText(/^Pinned$/, { timeout: UI_MS });
   const pinnedRow = page.getByTestId("sidebar-pinned").locator(`[data-testid="thread-row"][data-thread-id="${pinned}"]`);
@@ -132,59 +119,212 @@ test("sidebar-tabs-recents-and-projects", async () => {
   // The failed chat first, then newest activity first across the projects (checked against the stored times).
   await expectRecentsNewestFirst(page, h.dataDir, UI_MS);
   await page.mouse.move(2, 2);
-  await screenshot(page, "sidebar-tabs-recents-and-projects", "recents");
+  await screenshot(page, "sidebar-threads-one-list-grouped-by-project", "recents");
 
-  // Projects: the accordions, one per project; the Recents rows hide.
-  await showSidebarTab(page, "projects");
-  await expect(projectsTab).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByTestId("sidebar-projects")).toBeVisible();
-  await expect(page.getByTestId("sidebar-project")).toHaveCount(Object.keys(seed.projectIds).length);
-  // Pinned stays above the tabs (UI v3); the Chats rows hide.
+  // One press on the folder: a group per project, each thread under its own.
+  await byProject.click();
+  await expect(byProject).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("sidebar-project")).not.toHaveCount(0);
+  for (const id of Object.values(seed.projectIds)) await expect(page.locator(`[data-testid="sidebar-project"][data-project-id="${id}"]`)).toBeVisible();
   await expect(page.getByTestId("sidebar-pinned")).toBeVisible();
-  await expect(row(page, failed)).toBeHidden();
-  await screenshot(page, "sidebar-tabs-recents-and-projects", "projects");
+  await page.mouse.move(2, 2);
+  await screenshot(page, "sidebar-threads-one-list-grouped-by-project", "by-project");
 
-  // The tab chosen survives a relaunch.
+  // The choice survives a relaunch, and a second press goes back to the plain list.
   await closeApp(tr, { launched } as P10Env);
   const again = await launchTracked(tr, h);
-  await expect(again.page.getByTestId("sidebar-tabs")).toHaveAttribute("data-tab", "projects", { timeout: UI_MS });
-  await expect(again.page.getByTestId("sidebar-projects")).toBeVisible();
-  await screenshot(again.page, "sidebar-tabs-recents-and-projects", "projects-after-relaunch");
-  // And back: the keyboard moves between the two tabs too.
-  await again.page.getByTestId("sidebar-tab-projects").focus();
-  await again.page.keyboard.press("ArrowLeft");
-  await expect(again.page.getByTestId("sidebar-tabs")).toHaveAttribute("data-tab", "recents");
-  await expect(again.page.locator(`[data-testid="thread-row"][data-thread-id="${failed}"]`)).toBeVisible();
+  await expect(again.page.getByTestId("sidebar-recent")).toHaveAttribute("data-group-by", "project", { timeout: UI_MS });
+  await again.page.getByTestId("sidebar-group-project").focus();
+  await again.page.keyboard.press("Enter");
+  await expect(again.page.getByTestId("sidebar-recent")).toHaveAttribute("data-group-by", "none");
+  await expect(row(again.page, failed)).toBeVisible();
+  evidence("sidebar-threads-one-list-grouped-by-project", { pinned, failed, projects: Object.keys(seed.projectIds).length, rememberedAcrossRelaunch: true });
+});
 
-  // AFT-577 (UI audit, axe landmark-unique): one landmark named "Projects", the
-  // Projects tab's section.
-  await showSidebarTab(again.page, "projects");
-  const projectsLandmarks = await again.page.evaluate(() =>
-    Array.from(document.querySelectorAll<HTMLElement>('nav, aside, section, [role="region"], [role="navigation"], [role="complementary"]')).filter(
-      (el) => el.getAttribute("aria-label") === "Projects" && el.getClientRects().length > 0,
-    ).length,
-  );
-  expect.soft(projectsLandmarks, "landmarks named Projects").toBe(1);
+/** The view menu's choice: opens the menu, its sub-menu, and picks. */
+async function pick(page: Page, sub: string, item: string): Promise<void> {
+  await page.getByTestId("sidebar-view").click();
+  await page.getByTestId(sub).click();
+  await page.getByTestId(item).click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("sidebar-view-menu")).toHaveCount(0);
+}
 
-  // AFT-577 (UI audit, focus-invisible): a mouse-down in the tab list whose focus never reached a tab
-  // left Radix thinking the next focus was a click, and Tab then stopped on the bare list (no ring).
-  // Tabbing in now lands on the chosen tab. A stop placed just before the list (the walk from the
-  // top of the window passes the header's and the top rows' every stop first) is where the Tab starts.
-  const list = again.page.locator('[data-testid="sidebar-tabs"] [role="tablist"]');
-  await list.dispatchEvent("mousedown", { button: 0 });
-  await list.evaluate((el) => {
-    const before = document.createElement("button");
-    before.dataset.testid = "aft577-before-tabs";
-    before.textContent = "before";
-    el.before(before);
-    before.focus();
-  });
-  await again.page.keyboard.press("Tab");
-  const reached = await again.page.evaluate(() => {
-    const el = document.activeElement;
-    document.querySelector('[data-testid="aft577-before-tabs"]')?.remove();
-    return { role: el?.getAttribute("role") ?? el?.tagName ?? null, testId: el?.getAttribute("data-testid") ?? null };
-  });
-  expect(reached, "where Tab lands in the tab list").toEqual({ role: "tab", testId: "sidebar-tab-projects" });
-  evidence("sidebar-tabs-recents-and-projects", { pinned, failed, projects: Object.keys(seed.projectIds).length, rememberedAcrossRelaunch: true });
+const rootRows = (page: Page) => page.locator('[data-testid="sidebar-recent"] [data-testid="thread-row"][aria-level="1"]');
+
+test("sidebar-threads-filter-sort-and-status-groups", async () => {
+  test.setTimeout(150_000);
+  const h = homeOf(tr);
+  const first = await launchTracked(tr, h);
+  await closeApp(tr, { launched: first } as P10Env);
+  seedDemoWorkspace(h.dataDir, h.home);
+  const { failed, pinned } = pinAndFail(h.dataDir);
+  const launched = await launchTracked(tr, h);
+  const { page } = launched;
+  await expect(row(page, failed)).toBeVisible({ timeout: UI_MS });
+  const all = await rootRows(page).count();
+  expect(all).toBeGreaterThan(2);
+
+  // Filter by status: only the failed thread is left, a dot says so, and Pinned is not filtered.
+  await pick(page, "view-status", "view-status-failed");
+  await expect(page.getByTestId("sidebar-view")).toHaveAttribute("data-filtered", "true");
+  await expect(page.getByTestId("sidebar-view-dot")).toBeVisible();
+  await expect(row(page, failed)).toBeVisible();
+  expect(await rootRows(page).count()).toBeLessThan(all);
+  await expect(row(page, pinned)).toBeVisible();
+  await page.getByTestId("sidebar-view").click();
+  await expect(page.getByTestId("view-status")).toContainText("Failed");
+  await screenshot(page, "sidebar-threads-filter-sort-and-status-groups", "filtered-menu");
+  await page.getByTestId("view-clear").click();
+  await expect(page.getByTestId("view-clear")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(rootRows(page)).toHaveCount(all);
+
+  // Nothing matches: it says so, with the way out.
+  await pick(page, "view-status", "view-status-running");
+  await expect(page.getByTestId("sidebar-no-match")).toContainText("No threads match these filters");
+  await page.getByTestId("sidebar-no-match").getByRole("button", { name: "Clear all" }).click();
+  await expect(rootRows(page)).toHaveCount(all);
+
+  // By name.
+  await pick(page, "view-sort", "view-sort-name");
+  await page.mouse.move(2, 2);
+  const titles = () => rootRows(page).getByTestId("thread-row-title").allTextContents();
+  await expect.poll(async () => { const t = await titles(); return t.join("|") === [...t].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).join("|"); }).toBe(true);
+  await pick(page, "view-sort", "view-sort-activity");
+
+  // By status: the failed one needs the owner; a thread is put away, finished and brought back.
+  await pick(page, "view-group", "view-group-status");
+  const group = (key: string) => page.locator(`[data-testid="sidebar-group"][data-group="${key}"]`);
+  await expect(group("needs-you").locator(`[data-testid="thread-row"][data-thread-id="${failed}"]`)).toBeVisible();
+  // The demo's threads are of the last days or older; any one of To read or Done will do.
+  const inbox = group("to-read").locator('[data-testid="thread-row"][aria-level="1"]');
+  await expect(inbox.first()).toBeVisible();
+  const id = (await inbox.first().getAttribute("data-thread-id"))!;
+  await row(page, id).hover();
+  await screenshot(page, "sidebar-threads-filter-sort-and-status-groups", "by-status");
+  await row(page, id).locator("..").getByTestId("thread-done").click();
+  await expect(group("to-read").locator(`[data-testid="thread-row"][data-thread-id="${id}"]`)).toHaveCount(0, { timeout: UI_MS });
+  await page.getByTestId("sidebar-group-done").click();
+  await expect(group("done").locator(`[data-testid="thread-row"][data-thread-id="${id}"]`)).toBeVisible();
+  await row(page, id).hover();
+  await row(page, id).locator("..").getByTestId("thread-back").click();
+  await expect(group("to-read").locator(`[data-testid="thread-row"][data-thread-id="${id}"]`)).toBeVisible({ timeout: UI_MS });
+  await row(page, id).hover();
+  await row(page, id).locator("..").getByTestId("thread-later").click();
+  await screenshot(page, "sidebar-threads-filter-sort-and-status-groups", "later-menu");
+  await page.getByTestId("thread-later-tomorrow").click();
+  await expect(page.getByTestId("sidebar-group-later")).toHaveAttribute("aria-label", "Later, 1", { timeout: UI_MS });
+
+  // The mark is the server's: it is there after a relaunch.
+  await closeApp(tr, { launched } as P10Env);
+  const again = await launchTracked(tr, h);
+  await expect(again.page.getByTestId("sidebar-group-later")).toHaveAttribute("aria-label", "Later, 1", { timeout: UI_MS });
+});
+
+test("sidebar-archive-and-show-archived", async () => {
+  test.setTimeout(120_000);
+  const h = homeOf(tr);
+  const first = await launchTracked(tr, h);
+  await closeApp(tr, { launched: first } as P10Env);
+  seedDemoWorkspace(h.dataDir, h.home);
+  const { failed } = pinAndFail(h.dataDir);
+  const { page } = await launchTracked(tr, h);
+  await row(page, failed).click({ button: "right" });
+  await screenshot(page, "sidebar-archive-and-show-archived", "row-menu");
+  await page.getByTestId("thread-menu-archive").click();
+  await expect(row(page, failed)).toHaveCount(0, { timeout: UI_MS });
+  await page.getByTestId("sidebar-view").click();
+  await page.getByTestId("view-archived").click();
+  await page.keyboard.press("Escape");
+  await expect(row(page, failed).getByTestId("thread-archived-glyph")).toBeVisible({ timeout: UI_MS });
+  await row(page, failed).click({ button: "right" });
+  await expect(page.getByTestId("thread-menu-archive")).toHaveText("Unarchive");
+  await page.getByTestId("thread-menu-archive").click();
+  await expect(row(page, failed).getByTestId("thread-archived-glyph")).toHaveCount(0, { timeout: UI_MS });
+});
+
+/** Puts two of the demo's plain threads under a third: one just finished, one that never ran. */
+function nest(dataDir: string): { parent: string; children: string[] } {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"));
+  try {
+    const ids = (
+      db
+        .prepare(
+          `SELECT id FROM threads WHERE parent_thread_id IS NULL AND hidden_at IS NULL AND pinned_at IS NULL
+             AND id NOT IN (SELECT thread_id FROM cards WHERE thread_id IS NOT NULL) ORDER BY updated_at DESC LIMIT 3`,
+        )
+        .all() as { id: string }[]
+    ).map((r) => r.id);
+    const [parent, ...children] = ids;
+    for (const id of children) db.prepare("UPDATE threads SET parent_thread_id = ? WHERE id = ?").run(parent!, id);
+    // Under a thread, the oldest comes first.
+    const inOrder = (db.prepare("SELECT id FROM threads WHERE parent_thread_id = ? ORDER BY created_at").all(parent!) as { id: string }[]).map((r) => r.id);
+    return { parent: parent!, children: inOrder };
+  } finally {
+    db.close();
+  }
+}
+
+test("sidebar-sub-threads-line-up-under-their-thread", async () => {
+  test.setTimeout(120_000);
+  const h = homeOf(tr);
+  const first = await launchTracked(tr, h);
+  await closeApp(tr, { launched: first } as P10Env);
+  seedDemoWorkspace(h.dataDir, h.home);
+  const { parent, children } = nest(h.dataDir);
+  const { page } = await launchTracked(tr, h);
+  await expect(row(page, parent)).toBeVisible({ timeout: UI_MS });
+  await expect(row(page, children[0]!)).toBeHidden();
+  await row(page, parent).focus();
+  await page.keyboard.press("ArrowRight");
+  for (const id of children) await expect(row(page, id)).toBeVisible();
+  // A child's words start 20 px in from its thread's.
+  const left = async (id: string) => (await row(page, id).locator("span.truncate, [data-testid=thread-row-title]").first().boundingBox())!.x;
+  expect(Math.round((await left(children[0]!)) - (await left(parent)))).toBe(20);
+  await page.keyboard.press("ArrowDown");
+  await expect(row(page, children[0]!)).toBeFocused();
+  await page.mouse.move(2, 2);
+  await screenshot(page, "sidebar-sub-threads-line-up-under-their-thread", "open");
+});
+
+test("sidebar-project-menu-settings-and-remove", async () => {
+  test.setTimeout(150_000);
+  const h = homeOf(tr);
+  const first = await launchTracked(tr, h);
+  await closeApp(tr, { launched: first } as P10Env);
+  const seed = seedDemoWorkspace(h.dataDir, h.home);
+  const { page } = await launchTracked(tr, h);
+  await showSidebarTab(page, "projects", UI_MS);
+  const id = seed.projectIds.comet!;
+  await rpcCard(page, id, "Goes with its project", { column: "backlog" });
+  const heading = page.locator(`[data-testid="sidebar-project-header"][data-project-id="${id}"]`);
+  const menu = page.getByTestId("project-menu");
+  await heading.click({ button: "right" });
+  await expect(menu.getByRole("menuitem")).toHaveText(["New thread", "Open board", "Open Git", "Show in Finder", "Project settings", "Remove from Aftermath…"]);
+  await screenshot(page, "sidebar-project-menu-settings-and-remove", "menu");
+  await menu.getByTestId("project-menu-settings").click();
+  await expect(page.getByTestId("board-settings-sheet")).toBeVisible({ timeout: UI_MS });
+  await page.keyboard.press("Escape");
+
+  // Cancel keeps it; removing it takes its threads, its board and its panels, and leaves the folder.
+  const path = (await workspace(page)).projects.find((p) => p.project.id === id)!.project.path;
+  await heading.click({ button: "right" });
+  await menu.getByTestId("project-menu-remove").click();
+  const dialog = page.getByTestId("project-remove");
+  await expect(dialog.getByTestId("project-remove-deleted")).toContainText(/threads? and \d+ cards?/, { timeout: UI_MS });
+  await screenshot(page, "sidebar-project-menu-settings-and-remove", "remove");
+  await dialog.getByTestId("project-remove-cancel").click();
+  await expect(heading).toBeVisible();
+  await heading.click({ button: "right" });
+  await menu.getByTestId("project-menu-remove").click();
+  await dialog.getByTestId("project-remove-keep").check();
+  await screenshot(page, "sidebar-project-menu-settings-and-remove", "keep");
+  await dialog.getByTestId("project-remove-confirm").click();
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+  await expect(heading).toHaveCount(0);
+  await expect(page.locator(`[data-testid="dock-tab"][data-project-id="${id}"]`)).toHaveCount(0);
+  await expect(page.locator('[data-testid="sidebar-project"]').filter({ hasText: "Daily threads" })).toBeVisible();
+  expect(existsSync(path)).toBe(true);
 });

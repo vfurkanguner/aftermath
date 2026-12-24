@@ -15,6 +15,7 @@ export const FILL_GLYPHS: ReadonlySet<string> = new Set([
   "BookmarkSimple",
   "CheckCircle",
   "Circle",
+  "Folder",
   "Kanban",
   "PushPin",
   "Stop",

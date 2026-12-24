@@ -8,7 +8,7 @@ import { useCallback, useSyncExternalStore } from "react";
  * `card-drawer-request.ts` pattern; imports nothing heavy.
  */
 
-export type RequestedBoardDialog = "orphans" | "runnerMachines";
+export type RequestedBoardDialog = "settings" | "orphans" | "runnerMachines";
 
 export interface BoardDialogRequest {
   readonly dialog: RequestedBoardDialog;
