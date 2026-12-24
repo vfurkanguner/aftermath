@@ -74,10 +74,11 @@ export const segmentParts = (parts: readonly PartView[]): PartSegment[] => {
   return level(undefined, new Set());
 };
 
-export type SegmentRole = "text" | "work" | "shown";
+export type SegmentRole = "text" | "work" | "shown" | "threads";
 
-/** Where a segment belongs: the agent's words, its work, or something that stays on show. */
+/** Where a segment belongs: the agent's words, its work, the threads it handed work to, or something that stays on show. */
 export const roleOf = (s: PartSegment): SegmentRole => {
+  if (s.kind === "subagent") return "threads";
   if (s.kind !== "part") return "work";
   const part = s.part;
   switch (part.kind) {
@@ -112,6 +113,8 @@ export interface SplitTurn {
   readonly work: readonly PartSegment[];
   /** Always on show, in order. A written page's Render sits here without its row. */
   readonly shown: readonly PartSegment[];
+  /** The subagents it started, in order: a card of their own. */
+  readonly threads: readonly Extract<PartSegment, { kind: "subagent" }>[];
   /** The agent's last words are among `shown`. */
   readonly answered: boolean;
   /** Pages (`.html`) written behind the fold: their Render stays on show. */
@@ -122,16 +125,18 @@ export interface SplitTurn {
 export const splitTurn = (segments: readonly PartSegment[]): SplitTurn => {
   const last = segments.findLastIndex(isWords);
   let first = last;
-  while (first > 0 && roleOf(segments[first - 1]!) !== "work") first -= 1;
+  while (first > 0 && roleOf(segments[first - 1]!) !== "work" && roleOf(segments[first - 1]!) !== "threads") first -= 1;
   const work: PartSegment[] = [];
   const shown: PartSegment[] = [];
+  const threads: Extract<PartSegment, { kind: "subagent" }>[] = [];
   segments.forEach((s, i) => {
     const role = roleOf(s);
-    if (role === "shown" || (role === "text" && i >= first && i <= last)) shown.push(s);
+    if (s.kind === "subagent") threads.push(s);
+    else if (role === "shown" || (role === "text" && i >= first && i <= last)) shown.push(s);
     else work.push(s);
   });
   const pages = work
     .flatMap((s) => (s.kind === "batch" ? s.parts : s.kind === "part" && s.part.kind === "tool" ? [s.part] : []))
     .filter((p) => writtenHtmlPath(p) !== null);
-  return { work, shown, answered: last !== -1, pages };
+  return { work, threads, shown, answered: last !== -1, pages };
 };

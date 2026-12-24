@@ -21,7 +21,7 @@ const firstSeenRunning = new Map<string, number>();
 
 const SECOND_MS = 1000;
 
-function useElapsed(turnId: string, startedAt: number | undefined): number {
+export function useElapsed(turnId: string, startedAt: number | undefined): number {
   // Read (and first written) once per mount, not on every render.
   const [seen] = useState(() => {
     const at = firstSeenRunning.get(turnId) ?? Date.now();
@@ -41,7 +41,7 @@ function useElapsed(turnId: string, startedAt: number | undefined): number {
  * long the turn has run and how to stop it. While it waits for the owner (`waiting`) it says for
  * what, on an amber dot. Testids `turn-running` / `turn-activity` are the ones e2e reads.
  */
-export function TurnRunning({ turnId, startedAt, label, waiting }: { turnId: string; startedAt?: number; label: string; waiting?: string }) {
+export function TurnRunning({ turnId, startedAt, label, waiting, hint = true }: { turnId: string; startedAt?: number; label: string; waiting?: string; /** Esc stops it from here. */ hint?: boolean }) {
   const elapsed = useElapsed(turnId, startedAt);
   return (
     <div data-testid="turn-running" className="flex min-h-6 min-w-0 items-center gap-2.5 text-ui-base text-text-muted">
@@ -65,7 +65,8 @@ export function TurnRunning({ turnId, startedAt, label, waiting }: { turnId: str
       {/* Hidden from assistive tech: the line sits in the conversation's live log, and a clock
           re-rendered every second would be announced every second. The activity label speaks. */}
       <span aria-hidden="true" className="shrink-0 tabular-nums">
-        <span data-testid="turn-elapsed">{spentTime(elapsed)}</span> · Esc to stop
+        <span data-testid="turn-elapsed">{spentTime(elapsed)}</span>
+        {hint ? " · Esc to stop" : null}
       </span>
     </div>
   );

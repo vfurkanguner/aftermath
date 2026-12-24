@@ -228,12 +228,12 @@ export const batchText = (kind: BatchKind, parts: readonly ToolPart[]): string =
 
 const SECOND = 1000;
 
-/** "4s", "1m 12s", "2h 05m"; anything under a second reads "1s" (a turn never worked for nothing). */
+/** "4s", "1m 12s", "4m", "2h 05m"; anything under a second reads "1s" (a turn never worked for nothing). */
 export const spentTime = (ms: number): string => {
   const s = Math.max(1, Math.round(ms / SECOND));
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+  if (m < 60) return s % 60 === 0 ? `${m}m` : `${m}m ${String(s % 60).padStart(2, "0")}s`;
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 };
 

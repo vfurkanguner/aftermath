@@ -72,7 +72,7 @@ export function QuoteMenu({ threadId, log }: { threadId: string; log: RefObject<
           setQuote(threadId, at.text);
           done();
           const panel = log.current?.closest<HTMLElement>(PANEL);
-          if (panel != null) focusComposerIn(panel);
+          if (panel != null && !focusComposerIn(panel)) panel.querySelector<HTMLElement>('[data-testid="side-thread-input"]')?.focus();
         }}
       >
         <Icon name="reply" size="sm" aria-hidden />

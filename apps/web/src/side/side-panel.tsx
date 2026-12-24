@@ -10,9 +10,11 @@ import {
   type ActiveChat,
   activeChatPanelId,
   focusComposerIn,
+  openThread,
   useActiveChat,
 } from "@/dock/dock-store";
 import { Button } from "@/components/ui/button";
+import { getThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { ensurePinnedTabs } from "./launcher/pinned-tabs";
 import { usePinnedTools } from "./launcher/pin-store";
@@ -28,6 +30,7 @@ import {
   setDockInset,
   setRightWidth,
   takeSideFocusRequest,
+  toggleRight,
   toggleRightMaximised,
   useSideLayout,
 } from "./side-layout-store";
@@ -157,6 +160,9 @@ export function SidePanel() {
   useEffect(() => setDockInset(inset), [inset]);
   // The tabpanel is named by the selected tab; an empty set (the launcher) has no tab, so no role.
   const { tabs: chatTabs, activeId } = useSideTabs(chat?.key ?? "");
+  // A thread of its own opens as its own page from here; anything else fills the window.
+  const active = chatTabs.find((t) => t.id === activeId)?.thread;
+  const page = active?.toolCallId === undefined ? active?.threadId : undefined;
   const tabpanel = rightOpen && chat !== null && chatTabs.length > 0 && activeId !== null;
   const floating = overlay || (rightOpen && rightMaximised);
   const shownWidth = !rightOpen ? 0 : rightMaximised ? mainWidth : width;
@@ -237,6 +243,25 @@ export function SidePanel() {
           ) : (
             <div className="flex-1" />
           )}
+          {page === undefined || rightMaximised ? null : (
+            <Button
+              data-testid="side-thread-page"
+              variant="ghost"
+              size="icon"
+              aria-label="Open as its own page"
+              title="Open as its own page"
+              onClick={() => {
+                const projectId = getThreadMeta(page)?.projectId;
+                if (projectId === undefined) return;
+                // The page takes the window's width: what stood beside its parent makes room.
+                toggleRight();
+                openThread(page, projectId);
+              }}
+              className="size-6 text-text-muted hover:text-text"
+            >
+              <Icon name="maximize" size="sm" />
+            </Button>
+          )}
           <Button
             data-testid="side-panel-maximise"
             variant="ghost"
@@ -244,7 +269,7 @@ export function SidePanel() {
             aria-label={rightMaximised ? "Restore side panel" : "Maximise side panel"}
             aria-pressed={rightMaximised}
             onClick={toggleRightMaximised}
-            className="size-6 text-text-muted hover:text-text"
+            className={cn("size-6 text-text-muted hover:text-text", page !== undefined && !rightMaximised && "hidden")}
           >
             {rightMaximised ? (
               <Icon name="minimize" size="sm" />

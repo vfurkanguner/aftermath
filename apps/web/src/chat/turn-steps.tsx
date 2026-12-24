@@ -16,7 +16,7 @@ import { StepLine } from "./step-row";
 const foldChoice = new Map<string, boolean>();
 
 /** A quiet line that opens what is behind it. Closed content is not in the page. */
-export function Fold({ id, label, byDefault = false, testId = "turn-steps-toggle", children }: { id: string; label: string; byDefault?: boolean; testId?: string; children: ReactNode }) {
+export function Fold({ id, label, byDefault = false, testId = "turn-steps-toggle", icon, children }: { id: string; label: string; icon?: ReactNode; byDefault?: boolean; testId?: string; children: ReactNode }) {
   const [chosen, setChosen] = useState<boolean | undefined>(() => foldChoice.get(id));
   const open = chosen ?? byDefault;
   return (
@@ -34,6 +34,7 @@ export function Fold({ id, label, byDefault = false, testId = "turn-steps-toggle
         onClick={(e) => announceReaderJump(e.currentTarget)}
         className="-mx-1 flex min-h-6 items-center gap-2 rounded-sm px-1 text-ui-base text-text-muted outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-ring"
       >
+        {icon}
         {label}
         <Icon name="chevronRight" size="sm" aria-hidden className="transition-transform duration-(--motion-fast) group-data-[state=open]/fold:rotate-90" />
       </CollapsibleTrigger>

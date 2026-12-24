@@ -27,6 +27,8 @@ import { TurnRail } from "./turn-rail/turn-rail";
 /** What holds a thread and its composer: a dock panel, or the side panel's thread. */
 const FIND_SCOPE = '[data-testid="chat-panel"], [data-testid="side-thread"]';
 
+const SIDE_INPUT = '[data-testid="side-thread-input"]';
+
 const ChatDetails = lazyComponent(() => import("./chat-details").then((m) => m.ChatDetails));
 
 export function ChatArea({
@@ -222,7 +224,7 @@ function ThreadComposer({
  * A thread opened with its history already in hand (a kept view) starts at the bottom at once: a
  * smooth start would animate through every turn above it.
  */
-function ThreadConversation({
+export function ThreadConversation({
   threadId,
   visible,
   agentLabel,
@@ -272,7 +274,7 @@ function ThreadConversation({
         scrollClassName={`${TURN_SCROLL_CLASS} !overflow-x-hidden [overflow-anchor:none]`}
         className={cn(
           // UI v3 (ChatSlack), roomier (2026-12-19): a centred 760 px column, 24 px in from its sides.
-          "mx-auto w-full max-w-190 gap-8 px-6 py-7 group-data-[finding=true]/log:pt-19 @max-[480px]/panel:px-3",
+          "mx-auto w-full max-w-190 gap-8 px-6 py-7 in-data-[testid=side-thread]:gap-5 in-data-[testid=side-thread]:px-4 in-data-[testid=side-thread]:py-5 group-data-[finding=true]/log:pt-19 @max-[480px]/panel:px-3",
           // The floating button (44 px, 12 px above the column) never covers the last line.
           composerHidden && "pb-20",
         )}
@@ -292,7 +294,7 @@ function ThreadConversation({
           onClose={() => {
             setFinding(false);
             const area = log.current?.closest<HTMLElement>(FIND_SCOPE);
-            if (area != null) focusComposerIn(area, { reveal: false });
+            if (area != null && !focusComposerIn(area, { reveal: false })) area.querySelector<HTMLElement>(SIDE_INPUT)?.focus();
           }}
         />
       ) : null}

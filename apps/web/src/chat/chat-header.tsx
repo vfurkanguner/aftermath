@@ -3,6 +3,7 @@ import { type ComponentProps, memo, useEffect, useState } from "react";
 import { useDiffSummary } from "@/data/diff";
 import { useProjectHead } from "@/data/project-head";
 import { useThreadMeta } from "@/data/store";
+import { openThread } from "@/dock/dock-store";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import { prefetchReviewPane } from "@/review/load";
@@ -205,6 +206,7 @@ export const ChatHeader = memo(function ChatHeader({
 }) {
   // The thread's status is the refresh key: the branch re-reads when each turn ends.
   const meta = useThreadMeta(threadId);
+  const parent = useThreadMeta(meta?.parentThreadId ?? null);
   const isWorktree = meta?.worktree !== undefined;
   // Phase 10 T12: a worktree chat's own worktree (a card thread's stays in its drawer).
   const chatWorktree = meta?.worktree?.origin === "chat" ? meta.worktree : null;
@@ -230,6 +232,14 @@ export const ChatHeader = memo(function ChatHeader({
           {meta.card.key}
         </span>
       ) : null}
+      {parent === undefined ? null : (
+        <span className="flex min-w-0 shrink items-center gap-2 text-ui-base">
+          <button type="button" data-testid="chat-parent" title={parent.title} className="min-w-0 truncate rounded-sm outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-ring" onClick={() => openThread(parent.id, parent.projectId)}>
+            {parent.title}
+          </button>
+          <Icon name="chevronRight" size="sm" className="shrink-0" aria-hidden="true" />
+        </span>
+      )}
       {/* UI v3 (ChatSlack `.s3-title`): the title, 16 px bold, with the chat's options on its caret. */}
       <span className="-mr-1 flex min-w-0 items-center gap-0.5">
         <h2 data-testid="chat-title" title={title} className="m-0 min-w-0 truncate text-ui-dialog font-bold text-text">

@@ -1,0 +1,17 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": {
+        "title": "subchat-ask the slow model",
+        "column": "in_progress"
+      }
+    },
+    {
+      "type": "text",
+      "text": "I started one thread for it."
+    }
+  ]
+}

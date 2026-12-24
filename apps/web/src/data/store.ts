@@ -15,7 +15,7 @@ import {
   titleFromPrompt,
 } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
-import { useRef, useSyncExternalStore } from "react";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
 import { pickFolderForHost } from "@/remote/host-folder-picker";
 import { accountErrorCopy } from "./account-errors";
@@ -141,6 +141,8 @@ const useWorkspaceRecord = <T extends object>(
 interface WorkspaceIndex {
   readonly projectsById: ReadonlyMap<string, Workspace["projects"][number]>;
   readonly threadsById: ReadonlyMap<string, Thread>;
+  /** Threads by the thread they hang under. */
+  readonly childrenById: ReadonlyMap<string, ReadonlyArray<Thread>>;
 }
 
 const workspaceIndexCache = new WeakMap<Workspace, WorkspaceIndex>();
@@ -149,11 +151,20 @@ const workspaceIndex = (workspace: Workspace): WorkspaceIndex => {
   if (cached !== undefined) return cached;
   const projectsById = new Map<string, Workspace["projects"][number]>();
   const threadsById = new Map<string, Thread>();
+  const childrenById = new Map<string, Thread[]>();
   for (const entry of workspace.projects) {
     projectsById.set(entry.project.id, entry);
-    for (const thread of entry.threads) threadsById.set(thread.id, thread);
+    for (const thread of entry.threads) {
+      threadsById.set(thread.id, thread);
+      // A card's review thread is the board's own; a hidden thread shows only as its card's.
+      if (thread.parentThreadId === null || (thread.hidden && thread.card === undefined)) continue;
+      const siblings = childrenById.get(thread.parentThreadId);
+      if (siblings === undefined) childrenById.set(thread.parentThreadId, [thread]);
+      else siblings.push(thread);
+    }
   }
-  cached = { projectsById, threadsById };
+  for (const siblings of childrenById.values()) siblings.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  cached = { projectsById, threadsById, childrenById };
   workspaceIndexCache.set(workspace, cached);
   return cached;
 };
@@ -182,6 +193,11 @@ export const useWorkspaceSelector = <T>(select: (workspace: Workspace | null) =>
 
 const findThread = (workspace: Workspace, threadId: string): Thread | undefined =>
   workspaceIndex(workspace).threadsById.get(threadId);
+
+const NO_CHILDREN: ReadonlyArray<Thread> = [];
+/** The threads that hang under this one, oldest first; the same list while none of them changed. */
+export const useChildThreads = (threadId: string): ReadonlyArray<Thread> =>
+  useWorkspaceSelector(useCallback((w: Workspace | null) => (w === null ? undefined : workspaceIndex(w).childrenById.get(threadId)) ?? NO_CHILDREN, [threadId]));
 
 /** The thread's record right now, outside React (undefined when unknown). */
 export const getThreadMeta = (threadId: string): Thread | undefined =>

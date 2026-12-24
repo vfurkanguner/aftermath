@@ -6,15 +6,8 @@ import { editMessage } from "@/data/store";
 import type { ThreadView } from "@/data/thread-view";
 import { useThreadSelector } from "@/data/use-thread";
 import { announceMessageSent } from "./sent-signal";
+import { undoSince } from "./thread-facts";
 import { changeEdit, endEdit, type MessageEdit } from "./turn-editing";
-
-/** What sending the edit can do about the files changed since: `none` changed, all can go back, or not. */
-export const undoSince = (view: Pick<ThreadView, "turns">, turnId: string): "none" | "can" | "cannot" => {
-  const from = view.turns.findIndex((t) => t.turnId === turnId);
-  if (from === -1) return "none";
-  const changed = view.turns.slice(from).filter((t) => t.changes !== undefined && t.undone === undefined);
-  return changed.length === 0 ? "none" : changed.every((t) => t.changes!.undo) ? "can" : "cannot";
-};
 
 /** The sent message as a field: sending it takes back what followed (dimmed below meanwhile). */
 export function MessageEditor({ threadId, edit, attachments }: { threadId: string; edit: MessageEdit; attachments: number }) {

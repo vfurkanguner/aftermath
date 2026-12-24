@@ -1,13 +1,15 @@
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { accountLabel, actorLine, parseCommand, PLAN_TOOL, QUESTION_TOOL, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
-import type { AgentSwitchedView, PartView, TurnState, TurnView } from "@/data/thread-view";
-import { memo, type ReactNode, useEffect, useMemo, useState } from "react";
+import type { AgentSwitchedView, PartView, ThreadView, TurnState, TurnView } from "@/data/thread-view";
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { AgentImage, agentTextExtraRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
 import { useAccounts } from "@/data/accounts";
-import { useAgents } from "@/data/store";
+import { getThreadMeta, useAgents, useThreadMeta, useWorkspaceSelector } from "@/data/store";
+import { useThreadSelector } from "@/data/use-thread";
+import { openThread } from "@/dock/dock-store";
 import { AgentMark } from "@/components/agent-mark";
 import { modelLabelOf } from "./composer-controls";
 import { ApprovalCard } from "./approval-card";
@@ -30,7 +32,9 @@ import { announceReaderJump } from "./reveal";
 import { type PartSegment, roleOf, segmentParts, splitTurn } from "./segments";
 import { SourceCards } from "./source-cards";
 import { turnSources, webWorkText } from "./sources";
-import { activityLabel, workedText } from "./steps";
+import { activityLabel, stringField, workedText } from "./steps";
+import { subagentTitle, type SubagentSegment } from "./sub-threads";
+import { SubThreads } from "./sub-threads-card";
 import { BatchRow, SubagentGroup, ToolRow } from "./tool-row";
 import { Fold, StepsCard, TaskCard, TasksLeft, useTurnTasks } from "./turn-steps";
 import { HtmlFileRender } from "@/frames/html-render";
@@ -347,10 +351,113 @@ function AccountLine({ accountId }: { accountId: string }) {
   );
 }
 
+/** Under a sub-thread's first message: the thread it came from, a click away. */
+function FromParent({ threadId, turnId }: { threadId: string; turnId: string }) {
+  const parentId = useWorkspaceSelector(useCallback(() => getThreadMeta(threadId)?.parentThreadId ?? null, [threadId]));
+  const parent = useThreadMeta(parentId);
+  const first = useThreadSelector(threadId, useCallback((view: ThreadView) => view.turns[0]?.turnId === turnId, [turnId]));
+  if (parent === undefined || !first) return null;
+  return (
+    <button type="button" data-testid="from-parent" className="mt-0.5 text-ui-sm text-text-muted outline-none in-data-[testid=side-thread]:hidden hover:text-text focus-visible:ring-1 focus-visible:ring-ring" onClick={() => openThread(parent.id, parent.projectId)}>
+      From {parent.title}
+    </button>
+  );
+}
+
 const SUMMED_UP = "Older messages were summed up";
 
 /** What sending the message being edited would take back. */
 const FADED = "opacity-35 transition-opacity duration-(--motion-fast)";
+
+interface DrawnIn {
+  readonly threadId: string;
+  readonly turn: TurnView;
+  readonly agentLabel: string;
+}
+
+/** Whether a subagent's report adds to its steps: it is often their last message again. */
+const hasReport = ({ part, children }: SubagentSegment): boolean => {
+  const last = children.at(-1);
+  return part.output !== null && !(last?.kind === "part" && last.part.kind === "text" && last.part.text.trim() === part.output.trim());
+};
+
+function SubagentReport({ turn, segment: { part } }: { turn: TurnView; segment: SubagentSegment }) {
+  if (part.output === null) return null;
+  if (part.isError) return <p className="whitespace-pre-wrap break-words text-sm text-danger">{part.output}</p>;
+  return <RichMarkdown text={part.output} scopeId={`${turn.turnId}-report-${part.toolCallId}`} streaming={false} holdDiagrams={false} variant="turn" />;
+}
+
+/** A level of the turn: parts, folded commands, and a subagent's own subagents with their steps inside. */
+const drawSegments = (at: DrawnIn, list: readonly PartSegment[]): ReactNode => {
+  const { threadId, turn, agentLabel } = at;
+  const running = turn.state === "running";
+  const lastIndex = turn.parts.length - 1;
+  return list.map((s) => {
+    if (s.kind === "batch") return <BatchRow key={`batch:${s.parts[0]!.toolCallId}`} kind={s.batch} parts={s.parts} turnOpen={running} />;
+    if (s.kind === "subagent") {
+      return (
+        <SubagentGroup
+          key={`subagent:${s.part.toolCallId}`}
+          part={s.part}
+          steps={s.steps}
+          turnOpen={running}
+          report={hasReport(s) ? <SubagentReport turn={turn} segment={s} /> : null}
+        >
+          {drawSegments(at, s.children)}
+        </SubagentGroup>
+      );
+    }
+    return (
+      <Part
+        key={partKey(s.part)}
+        threadId={threadId}
+        turnId={turn.turnId}
+        part={s.part}
+        streaming={running && s.index === lastIndex}
+        agentLabel={agentLabel}
+        turnState={turn.state}
+      />
+    );
+  });
+};
+
+/** A subagent on its own (the side panel): what it was asked, its steps, its report. */
+export function SubagentPage({ threadId, toolCallId }: { threadId: string; toolCallId: string }) {
+  const select = useCallback((view: ThreadView) => view.turns.findLast((t) => t.parts.some((p) => p.kind === "tool" && p.toolCallId === toolCallId)), [toolCallId]);
+  const turn = useThreadSelector(threadId, select);
+  const segment = useMemo(() => (turn === undefined ? undefined : segmentParts(turn.parts).find((s) => s.kind === "subagent" && s.part.toolCallId === toolCallId)), [turn, toolCallId]);
+  if (turn === undefined || segment?.kind !== "subagent") return <p className="m-auto text-ui-base text-text-muted">This helper is gone.</p>;
+  const { part } = segment;
+  const prompt = stringField(part, "prompt");
+  const running = part.output === null && turn.state === "running";
+  return (
+    <div data-testid="subagent-page" className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-5 text-ui-md selection:bg-text/20">
+      {prompt === undefined ? null : (
+        <p data-testid="subagent-prompt" className="m-0 ml-auto max-w-9/10 rounded-xl bg-s3-fill px-3.5 py-2.5 leading-5.25 break-words whitespace-pre-wrap text-text">
+          {prompt}
+        </p>
+      )}
+      <div data-testid="subagent-steps" className="flex min-w-0 flex-col gap-2 text-text">
+        {drawSegments({ threadId, turn, agentLabel: subagentTitle(part) }, segment.children)}
+      </div>
+      {!hasReport(segment) ? null : (
+        <div data-testid="subagent-report" className="min-w-0 text-text">
+          <SubagentReport turn={turn} segment={segment} />
+        </div>
+      )}
+      {running ? <TurnRunning hint={false} turnId={`sub:${toolCallId}`} startedAt={isRemoteWindow() ? undefined : part.at} label={activityLabel(turn.parts.filter((p) => "parent" in p && p.parent === toolCallId))} /> : null}
+    </div>
+  );
+}
+
+const NO_SUBAGENTS: readonly SubagentSegment[] = [];
+
+/** "1 of 3 done" while the turn waits for several subagents; null when it does something else. */
+const threadsLabel = (segments: readonly PartSegment[]): string | null => {
+  const started = segments.filter((s) => s.kind === "subagent");
+  const done = started.filter((s) => s.part.output !== null).length;
+  return started.length < 2 || done === started.length ? null : `${done} of ${started.length} done`;
+};
 
 interface TurnProps {
   threadId: string;
@@ -371,7 +478,6 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const running = turn.state === "running";
   const edit = useEdit(threadId, turn.turnId);
   const afterEdit = useAfterEdit(threadId, turn.turnId);
-  const lastIndex = turn.parts.length - 1;
   const waitingOn = running ? turn.parts.filter((p) => p.kind === "approval" && p.decision === null) : [];
   const awaitingApproval = waitingOn.length > 0;
   // Only questions open (Claude's AskUserQuestion): it waits for an answer, not an approval.
@@ -379,54 +485,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   // Only a plan open (plan mode's ExitPlanMode): it waits for the owner to review it.
   const awaitingPlan = awaitingApproval && waitingOn.every((p) => p.kind === "approval" && p.toolName === PLAN_TOOL);
   const segments = useMemo(() => segmentParts(turn.parts), [turn.parts]);
-  /** A level of the turn: parts, folded commands, and subagents with their own steps inside. */
-  const renderSegments = (list: readonly PartSegment[]): ReactNode =>
-    list.map((s) => {
-      if (s.kind === "batch") return <BatchRow key={`batch:${s.parts[0]!.toolCallId}`} kind={s.batch} parts={s.parts} turnOpen={running} />;
-      if (s.kind === "subagent") {
-        // The report is the subagent's last message, which is often already its last step.
-        const lastChild = s.children.at(-1);
-        const repeats =
-          lastChild?.kind === "part" &&
-          lastChild.part.kind === "text" &&
-          s.part.output !== null &&
-          lastChild.part.text.trim() === s.part.output.trim();
-        return (
-          <SubagentGroup
-            key={`subagent:${s.part.toolCallId}`}
-            part={s.part}
-            steps={s.steps}
-            turnOpen={running}
-            report={
-              s.part.output === null || repeats ? null : s.part.isError ? (
-                <p className="whitespace-pre-wrap break-words text-sm text-danger">{s.part.output}</p>
-              ) : (
-                <RichMarkdown
-                  text={s.part.output}
-                  scopeId={`${turn.turnId}-report-${s.part.toolCallId}`}
-                  streaming={false}
-                  holdDiagrams={false}
-                  variant="turn"
-                />
-              )
-            }
-          >
-            {renderSegments(s.children)}
-          </SubagentGroup>
-        );
-      }
-      return (
-        <Part
-          key={partKey(s.part)}
-          threadId={threadId}
-          turnId={turn.turnId}
-          part={s.part}
-          streaming={running && s.index === lastIndex}
-          agentLabel={agentLabel}
-          turnState={turn.state}
-        />
-      );
-    });
+  const renderSegments = (list: readonly PartSegment[]): ReactNode => drawSegments({ threadId, turn, agentLabel }, list);
   const tasks = useTurnTasks(turn);
   /**
    * One flat, keyed list, so the text a turn ends on keeps its place (and its element) when the
@@ -434,7 +493,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
    */
   const renderBody = (): ReactNode[] => {
     if (!running) {
-      const { work, shown, answered, pages } = splitTurn(segments);
+      const { work, threads, shown, answered, pages } = splitTurn(segments);
       // A turn that stopped early, or said nothing, opens on what it did, unless its card (a
       // restart, a limit, an account) already says why and what is kept.
       const explained = marker !== null && marker.kind !== "stopped" && marker.kind !== "no-reply" && !(marker.kind === "failed" && turn.failureReason === null);
@@ -446,13 +505,22 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
             {turn.state === "completed" || tasks === null ? null : <TasksLeft tasks={tasks} />}
           </Fold>
         ),
+        <SubThreads key="threads" threadId={threadId} turn={turn} subagents={threads} children={false} />,
         ...pages.map((p) => <HtmlFileRender key={`page:${p.toolCallId}`} threadId={threadId} part={p} />),
         ...(renderSegments(shown) as ReactNode[]),
+        // Threads of their own work on after the turn: they follow what it said about them.
+        <SubThreads key="own-threads" threadId={threadId} turn={turn} subagents={NO_SUBAGENTS} />,
         sources.length === 0 ? null : <SourceCards key="sources" sources={sources} />,
       ];
     }
     const out: ReactNode[] = [];
     let run: PartSegment[] = [];
+    let started: SubagentSegment[] = [];
+    const flushThreads = (): void => {
+      if (started.length === 0) return;
+      out.push(<SubThreads key={`threads:${started[0]!.part.toolCallId}`} threadId={threadId} turn={turn} subagents={started} children={false} />);
+      started = [];
+    };
     const flush = (): void => {
       if (run.length === 0) return;
       const list = run;
@@ -474,6 +542,12 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
     for (const s of segments) {
       // An open request is drawn above the composer, not here: it never breaks a run of steps.
       if (s.kind === "part" && s.part.kind === "approval" && s.part.decision === null) continue;
+      if (s.kind === "subagent") {
+        flush();
+        started.push(s);
+        continue;
+      }
+      flushThreads();
       if (roleOf(s) === "work") run.push(s);
       else {
         flush();
@@ -481,6 +555,8 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       }
     }
     flush();
+    flushThreads();
+    out.push(<SubThreads key="threads" threadId={threadId} turn={turn} subagents={NO_SUBAGENTS} />);
     if (tasks !== null) out.push(<TaskCard key="tasks" tasks={tasks} />);
     return out;
   };
@@ -557,6 +633,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         </MessageContent>
         <UserActions threadId={threadId} turn={turn} />
       </Message>
+      <FromParent threadId={threadId} turnId={turn.turnId} />
       </div>
       <div className={cn("flex flex-col gap-5", edit !== null && FADED)}>
       <ReaderJumpContext.Provider value={announceReaderJump}>
@@ -572,7 +649,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
               <TurnRunning
                 turnId={turn.turnId}
                 startedAt={isRemoteWindow() ? undefined : turn.startedAt}
-                label={activityLabel(turn.parts)}
+                label={threadsLabel(segments) ?? activityLabel(turn.parts)}
                 waiting={awaitingApproval ? (awaitingAnswer ? AWAITING_ANSWER_COPY : awaitingPlan ? AWAITING_PLAN_COPY : AWAITING_APPROVAL_COPY) : undefined}
               />
             ) : null}
