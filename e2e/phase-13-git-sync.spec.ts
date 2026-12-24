@@ -330,14 +330,16 @@ test("git-sync-source-control-fetch-now-undo-and-stale-base", async () => {
   const worktree = (await pipelineDetail(e, a.id)).worktree!;
   expect(git(e.repo, "rev-parse", worktree.branch)).toBe(before);
 
-  // A local change, the remote one more ahead: Fetch fetches but does not move; the panel says why.
+  // A local change, the remote one more ahead: Fetch fetches but does not move; the header offers Pull.
   writeFileSync(join(e.repo, "src/app.ts"), "export const a = 2; // owner's edit\n");
   const third = pushCommit("remote-2.txt");
   await openScmFromSidebar(page, e.projectId, SYNC_MS);
   // Behind, the header's button pulls; the list's "…" still fetches.
   await expect(panel.getByTestId("scm-pull")).toBeVisible({ timeout: SYNC_MS });
   await pickScmMenu(page, "scm-menu-fetch");
-  await expect(note).toHaveText("2 behind — local changes", { timeout: SYNC_MS });
+  await expect(panel.getByTestId("scm-behind")).toHaveText("2", { timeout: SYNC_MS });
+  // The header says it; no second line repeats it.
+  await expect(note).toHaveCount(0);
   await expect(header).toHaveText("main → origin/main ↓2", { timeout: SYNC_MS });
   await expect(panel.locator('[data-testid="scm-row"][data-group~="changes"][data-path="src/app.ts"]')).toBeVisible({ timeout: SYNC_MS });
   await showProjectInSidebar(page, e.projectId);

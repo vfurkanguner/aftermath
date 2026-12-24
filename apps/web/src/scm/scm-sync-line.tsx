@@ -16,9 +16,10 @@ export function ScmSyncLine({ git, quietError }: { readonly git: BoardGit | null
   if (git === null || git.status.state === "no-git") return null;
   const view = gitLineView(git, Date.now());
   const error = quietError ? null : view.error;
-  // Said better by the header ("Only on this Mac") or by the banner over commits on both sides.
+  // Said by the header already ("Only on this Mac", "Pull origin, 3 new commits") or by the banner over
+  // commits on both sides.
   const s = git.status;
-  const note = s.state === "branch" && (s.remote === null || (s.ahead > 0 && s.behind > 0)) ? null : view.note;
+  const note = s.state === "branch" && (s.remote === null || (s.behind > 0 && (s.ahead > 0 || view.note?.startsWith(`${s.behind} behind`) === true))) ? null : view.note;
   if (note === null && error === null && (!git.fetchPaused || quietError)) return null;
   return (
     <div data-testid="scm-sync" data-state={git.status.state} className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-sidebar-line px-4 py-2 text-ui-sm">
