@@ -168,7 +168,7 @@ const useTurnChildren = (threadId: string, turn: TurnView): readonly Thread[] =>
 };
 const NONE: readonly Thread[] = [];
 
-const CARD = "not-prose my-2 w-full min-w-0 overflow-hidden rounded-card border border-sidebar-line bg-surface";
+const CARD = "not-prose w-full min-w-0 overflow-hidden rounded-card border border-sidebar-line bg-surface";
 
 /** `subagents`: the turn's own, all of them once it ended. `children`: also the threads made under this one. */
 export function SubThreads({ threadId, turn, subagents, children: withChildren = true }: { threadId: string; turn: TurnView; subagents: readonly SubagentSegment[]; children?: boolean }) {

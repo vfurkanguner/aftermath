@@ -15,7 +15,7 @@ const DETAIL_MAX = 200;
 /** Markdown a row cannot draw as plain words. */
 const RICH = /```|^\s*[|>]|\[[^\]]*\]\(|!\[/;
 
-const plain = (text: string): string => text.replaceAll(/\*\*|__|`/g, "").trim();
+const plain = (text: string): string => text.replaceAll(/\*\*|__|`/g, "").replaceAll(/\*(\S[^*]*)\*/g, "$1").trim();
 
 export const planSteps = (markdown: string): PlanStep[] | null => {
   const items: { head: string; rest: string[] }[] = [];

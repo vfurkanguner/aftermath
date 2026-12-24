@@ -643,7 +643,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
           </div>
         ) : null}
         <Message from="assistant" data-testid="message-assistant" className="max-w-full">
-          <MessageContent className="w-full overflow-visible">
+          <MessageContent className="w-full gap-4 overflow-visible">
             {renderBody()}
             {running ? (
               <TurnRunning
@@ -658,7 +658,8 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
           </MessageContent>
         </Message>
       </ReaderJumpContext.Provider>
-      {running || (copyText === "" && turn.usage === null) ? null : (
+      {/* A turn cut short ends in its card, with the ways on; its actions show only where they carry its usage. */}
+      {running || (turn.usage === null && (copyText === "" || (marker !== null && marker.kind !== "stopped"))) ? null : (
         <MessageActions threadId={threadId} turn={turn} copyText={copyText}>
           <TurnUsage usage={turn.usage} endedAt={turn.endedAt} />
         </MessageActions>

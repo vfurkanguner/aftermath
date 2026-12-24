@@ -108,14 +108,17 @@ const DiffStat = memo(function DiffStat({
     >
       <Icon name="diff" size="sm" className="text-text-muted" aria-hidden="true" />
       <span className="@max-md/panel:hidden">{CHANGES_LABEL}</span>
-      <DiffCounts
-        testId="chat-diff-counts"
-        additions={totals.additions}
-        deletions={totals.deletions}
-        approximate={totals.approximate}
-        muted={totals.files === 0}
-        quiet
-      />
+      {/* The open review says the counts itself, over its files. */}
+      <span className={review.open ? "@md/panel:sr-only" : "contents"}>
+        <DiffCounts
+          testId="chat-diff-counts"
+          additions={totals.additions}
+          deletions={totals.deletions}
+          approximate={totals.approximate}
+          muted={totals.files === 0}
+          quiet
+        />
+      </span>
     </button>
   );
 });
