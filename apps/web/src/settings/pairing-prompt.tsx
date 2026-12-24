@@ -22,7 +22,6 @@ const LazyPairingPromptDialog = lazyComponent<PairingPromptDialogProps>(() =>
  */
 export function PairingPrompt() {
   const [pending, setPending] = useState<PairingRequest | null>(null);
-  const [closesAt, setClosesAt] = useState<number | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(null);
 
   useEffect(() => {
@@ -37,7 +36,6 @@ export function PairingPrompt() {
         Stream.runForEach(client.WatchRemoteHost({}), (host) =>
           Effect.sync(() => {
             setPending(host.pairing?.pending ?? null);
-            setClosesAt(host.pairing?.closesAt ?? null);
           }),
         ).pipe(Effect.ignore),
       ),
@@ -45,5 +43,5 @@ export function PairingPrompt() {
   );
 
   if (pending === null || dismissed === pending.requestId) return null;
-  return <LazyPairingPromptDialog pending={pending} closesAt={closesAt} onDismiss={setDismissed} />;
+  return <LazyPairingPromptDialog pending={pending} onDismiss={setDismissed} />;
 }

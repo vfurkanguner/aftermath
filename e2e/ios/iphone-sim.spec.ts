@@ -56,6 +56,7 @@ import {
   notificationLog,
 } from "../helpers/ios-sim";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "../helpers/phase14";
+import { ensureOn, openAdvanced } from "../helpers/phase14-pairing";
 import { iosLogsDir } from "../helpers/ios-devices.mjs";
 import { isNoiseWire, tapConnections, wireConnections } from "../helpers/lan-tap";
 import { createThread, openSettings, rpcDetailed, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "../helpers/phase9";
@@ -76,12 +77,10 @@ const DB_FILE = "aftermath.db";
 const B64 = "base64url";
 
 /** Copy (plan-chosen, contracts `PAIRING_COPY`), restated so a drift fails. */
-const COPY_PAIR_A_PHONE = "Pair a phone";
 const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 const COPY_YOUR_PHONE = "Your iPhone (scanned the code)";
-const COPY_PHONE_LABEL = "iPhone";
 const KEY_ID = "ABCDE12345";
 const TEAM_ID = "TEAM123456";
 const copyKeySet = (count: number) => `Key ${KEY_ID} is set · ${count} iPhone(s) registered`;
@@ -180,10 +179,7 @@ test.beforeAll(async ({}, info) => {
   });
   await signInOwner(host);
   const section = await remoteSection(host.page);
-  const toggle = section.getByTestId("remote-access-switch");
-  await expect(toggle).toBeEnabled({ timeout: UI_MS });
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("data-checked", "true", { timeout: UI_MS });
+  await ensureOn(section);
   await remoteHost(host.page, (h) => h.on);
   await setApnsKey(section);
 
@@ -243,6 +239,7 @@ const remoteHost = async (page: Page, until: (h: PhoneHost) => boolean): Promise
 
 /** Settings → Remote access → iPhone notifications: a P-256 .p8 made here (never stored in the repo). */
 const setApnsKey = async (section: Locator, registered = 0): Promise<void> => {
+  await openAdvanced(section);
   const notifications = section.getByTestId("iphone-notifications");
   await expect(notifications).toBeVisible({ timeout: UI_MS });
   const p8 = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "pem", type: "pkcs8" }).toString();
@@ -320,13 +317,11 @@ const startFlow = (t: string, testName: string, env: Record<string, string>) => 
 const pairPhoneFlow = async (t: string): Promise<void> => {
   const a = host!;
   const section = await remoteSection(a.page);
-  const pairPhone = section.getByTestId("remote-pair-phone");
-  await expect(pairPhone).toHaveText(COPY_PAIR_A_PHONE, { timeout: UI_MS });
-  await pairPhone.click();
-  // UI 14: "Pair a phone" opens the Add a device dialog on the phone path; the QR follows "Open the app".
+  // Add a device › iPhone: the dialog opens its window and shows the QR.
+  await section.getByTestId("remote-add-device").click();
   const dialog = a.page.getByTestId("add-device-dialog");
+  await dialog.getByTestId("add-device-phone").click();
   await expect(dialog).toHaveAttribute("data-path", "phone", { timeout: UI_MS });
-  await dialog.getByTestId("add-device-next").click();
   await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
   const opened = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
   const phoneUrl = opened.pairing!.phoneUrl!;
@@ -344,8 +339,8 @@ const pairPhoneFlow = async (t: string): Promise<void> => {
   // The owner's prompt: an iPhone that scanned the code (the link's token), the same code.
   const prompt = a.page.getByTestId("pairing-prompt");
   await expect(prompt).toBeVisible({ timeout: UI_MS });
-  await expect(prompt.getByTestId("pairing-prompt-verification")).toHaveText(COPY_PHONE_LABEL);
-  await expect(prompt.getByTestId("pairing-prompt-kind")).toHaveText(COPY_YOUR_PHONE);
+  await expect(prompt).toHaveAttribute("data-verification", "qr");
+  await expect(prompt.getByTestId("pairing-prompt-who")).toContainText(COPY_YOUR_PHONE);
   await expect(prompt.getByTestId("pairing-prompt-code")).toHaveText(new RegExp(`^\\s*${code.split("").join("\\s*")}\\s*$`));
   const approve = prompt.getByTestId("pairing-prompt-approve");
   await expect(approve).toBeDisabled();
@@ -653,6 +648,7 @@ test("ios-sim-notification-switches", async () => {
 
   // The owner clears the APNs key on the Mac.
   const section = await remoteSection(a.page);
+  await openAdvanced(section);
   const notifications = section.getByTestId("iphone-notifications");
   await notifications.getByTestId("iphone-notifications-clear").click();
   await expect(notifications.getByTestId("iphone-notifications-status")).toHaveAttribute("data-configured", "false", { timeout: UI_MS });

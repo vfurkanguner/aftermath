@@ -50,7 +50,7 @@ h1{font-size:16px;margin:0}.muted{color:var(--muted);font-size:12px}
 #lines{display:flex;flex-direction:column;gap:var(--gap);flex:1}
 .line{white-space:pre-wrap;padding:var(--gap);border-radius:8px;border:1px solid color-mix(in srgb,var(--fg) 15%,transparent)}
 .user{align-self:flex-end;max-width:85%}.waiting{opacity:.6;border-style:dashed}
-form{display:flex;gap:var(--gap)}textarea{flex:1;font:inherit;padding:8px;border-radius:8px;min-height:44px}
+[hidden]{display:none!important}form{display:flex;gap:var(--gap)}textarea{flex:1;font:inherit;padding:8px;border-radius:8px;min-height:44px}
 button{font:inherit;padding:8px 16px;border-radius:8px}
 </style></head>
 <body><main>

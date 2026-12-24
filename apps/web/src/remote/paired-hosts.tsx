@@ -2,15 +2,14 @@ import { ADD_DEVICE_COPY, PAIRING_COPY, type PairedHost, UNPAIR_TIMEOUT_MS } fro
 import { Effect, Stream } from "effect";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { TintedIcon } from "@/components/ui/tinted-icon";
 import { ListItem } from "@/components/ui/list-item";
 import { Section } from "@/components/ui/section";
 import { call, onConnected } from "@/data/connection";
-import { RowNote } from "@/settings/row-note";
+import { MachineTile } from "@/machines/machine-card";
 import { PAIRED_HOSTS_CHANGED } from "./add-device-model";
 
 /**
- * Settings → Other Macs (the client side): the hosts this Mac is paired with, each with Connect
+ * Settings → Other Macs (the client side), once there is one: the hosts this Mac is paired with, each with Connect
  * (the host's own window, Task 7) and Remove. Pairing a new one is Remote access's "Add a device"
  * (UI 14: one flow for phones, Macs and servers).
  */
@@ -42,37 +41,31 @@ export function PairedHostsSection() {
 
   const forget = (hostId: string) => void call((c) => c.ForgetHost({ hostId })).then(refresh);
 
+  // Nothing paired: Machines (and Add a device) is where one is added.
+  if (hosts.length === 0) return null;
   return (
-    <Section
-      data-testid="settings-paired-hosts"
-      title={PAIRING_COPY.otherMacsTitle}
-      description={PAIRING_COPY.otherMacsNote}
-    >
-      {hosts.length === 0 ? (
-        <RowNote>{PAIRING_COPY.noPairedHosts}</RowNote>
-      ) : (
-        hosts.map((h) => (
+    <Section data-testid="settings-paired-hosts" title={PAIRING_COPY.otherMacsTitle}>
+      {hosts.map((h) => (
           <ListItem
             key={h.hostId}
             data-testid="paired-host-row"
             data-host-id={h.hostId}
             data-paired-as={h.pairedAs}
             className="rounded-none px-4 py-2.5"
-            icon={<TintedIcon name="computer" hue="violet" size="md" />}
+            icon={<MachineTile icon="monitor" />}
             title={<span data-testid="paired-host-name">{h.name}</span>}
             trailing={
               <>
                 <Button data-testid="paired-host-connect" variant="secondary" size="sm" onClick={() => void window.aftermathShell?.openRemoteWindow?.(h.hostId)}>
                   {PAIRING_COPY.connect}
                 </Button>
-                <Button data-testid="paired-host-forget" variant="danger" size="sm" onClick={() => forget(h.hostId)}>
+                <Button data-testid="paired-host-forget" variant="quiet" size="sm" onClick={() => forget(h.hostId)}>
                   {ADD_DEVICE_COPY.remove}
                 </Button>
               </>
             }
           />
-        ))
-      )}
+      ))}
     </Section>
   );
 }

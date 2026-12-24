@@ -1,6 +1,6 @@
 // UI v2, Goal 5: "Join a shared board from the repo". The desktop app, signed in to an account
 // (the fake Worker, `helpers/fake-oidc.ts`) whose organizations share boards, opens a project whose
-// git `origin` is a GitHub repository. The board shows "Acme shares a board for this repo" with
+// git `origin` is a GitHub repository. The board shows "Acme shares a project for this repo" with
 // Join board / Keep local. Keep local hides that offer for good (after a relaunch too) and offers
 // the next organization's board; Join board makes the board shared and keeps every local card.
 //
@@ -73,18 +73,18 @@ test("ui-v2-board-join-keep-local-then-join", async () => {
   await expect(banner(a)).toBeVisible({ timeout: UI_MS });
   expect(issuer.boardLookups()).toContain(REMOTE);
   await expect(banner(a)).toHaveAttribute("data-board-id", ACME.boardId);
-  await expect(banner(a).getByTestId("board-join-title")).toHaveText("Acme shares a board for this repo");
+  await expect(banner(a).getByTestId("board-join-title")).toHaveText("Acme shares a project for this repo");
   // As the design has it: the repo, how many people, and how many local cards come along.
   await expect(banner(a).getByTestId("board-join-org")).toHaveText("A");
   await expect(banner(a).getByTestId("board-join-body")).toHaveText("github.com/acme/app · 4 people · Your 1 local card comes along");
   await expect(banner(a).getByTestId("board-join-faces").locator('[data-slot="avatar"]')).toHaveCount(4);
   await expect(banner(a).getByTestId("board-join-keep-local")).toHaveText("Keep local");
-  await expect(banner(a).getByTestId("board-join-join")).toHaveText("Join board");
+  await expect(banner(a).getByTestId("board-join-join")).toHaveText("Join project");
 
   // Keep local: Acme's offer goes; the next organization's board for the repo is offered.
   await banner(a).getByTestId("board-join-keep-local").click();
   await expect(banner(a)).toHaveAttribute("data-board-id", LAB.boardId, { timeout: UI_MS });
-  await expect(banner(a).getByTestId("board-join-title")).toHaveText("Lab shares a board for this repo");
+  await expect(banner(a).getByTestId("board-join-title")).toHaveText("Lab shares a project for this repo");
 
   // Still kept local after a relaunch: Lab's board is offered, never Acme's again.
   a = await relaunchInstance(a);
@@ -92,7 +92,7 @@ test("ui-v2-board-join-keep-local-then-join", async () => {
   await ensureBoard(a, projectId);
   await expect(card(a.page, "Local card one")).toBeVisible({ timeout: UI_MS });
   await expect(banner(a)).toHaveAttribute("data-board-id", LAB.boardId, { timeout: UI_MS });
-  await expect(banner(a).getByTestId("board-join-title")).toHaveText("Lab shares a board for this repo");
+  await expect(banner(a).getByTestId("board-join-title")).toHaveText("Lab shares a project for this repo");
   await expect(banner(a).getByTestId("board-join-body")).toHaveText("github.com/acme/app · 1 person · Your 1 local card comes along");
   await expect(banner(a).getByTestId("board-join-faces").locator('[data-slot="avatar"]')).toHaveCount(1);
   await banner(a).getByTestId("board-join-keep-local").click();
@@ -115,13 +115,13 @@ test("ui-v2-board-join-keep-local-then-join", async () => {
   instances = [a];
   await ensureBoard(a, projectId);
   await expect(banner(a)).toHaveAttribute("data-board-id", NEW.boardId, { timeout: UI_MS });
-  await expect(banner(a).getByTestId("board-join-title")).toHaveText("Acme Labs shares a board for this repo");
+  await expect(banner(a).getByTestId("board-join-title")).toHaveText("Acme Labs shares a project for this repo");
   // A second local card: the count follows the board.
   await createCard(a.page, "backlog", "Local card two");
   await expect(banner(a).getByTestId("board-join-body")).toHaveText("github.com/acme/app · Your 2 local cards come along", { timeout: UI_MS });
   await banner(a).getByTestId("board-join-join").click();
   await expect(banner(a)).toHaveCount(0, { timeout: UI_MS });
-  await expect(a.page.getByText("Joined Acme Labs's board")).toBeVisible({ timeout: UI_MS });
+  await expect(a.page.getByText("Joined Acme Labs's project")).toBeVisible({ timeout: UI_MS });
 
   // The local cards came along: both are still on the board, in Backlog.
   await expect(card(a.page, "Local card one")).toBeVisible();

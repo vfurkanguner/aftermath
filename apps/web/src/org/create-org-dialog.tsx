@@ -29,6 +29,7 @@ import {
   type OrgTool,
   toggleBoard,
 } from "./create-org-plan";
+import { waitForSignIn } from "./org-sheets";
 import { OrgLogoPicker } from "./org-logo-picker";
 
 /*
@@ -46,7 +47,7 @@ import { OrgLogoPicker } from "./org-logo-picker";
 
 export const CREATE_ORG_COPY = {
   nameTitle: "Create an organization",
-  nameIntro: "A shared home for boards, people and their agents. Threads and code stay on each machine",
+  nameIntro: "A shared home for projects, people and their agents. Threads and code stay on each machine",
   logoHint: "The name's first letter is its logo until you upload one",
   name: "Name",
   namePlaceholder: "Acme",
@@ -77,12 +78,12 @@ export const CREATE_ORG_COPY = {
   sending: "Sending…",
   signIn: "Sign in",
   connectTitle: "Connect your tools",
-  connectIntro: (name: string) => `Connected once for ${name}. Every shared board can use them, nobody connects again`,
+  connectIntro: (name: string) => `Connected once for ${name}. Every shared project can use them, nobody connects again`,
   connect: "Connect",
   connectLater: "Connecting tools for an organization isn't available yet. You can connect them later from the organization's settings",
   agentsNote: "Agents never use these connections to run. They use the account of the person who owns the card",
   doneTitle: (name: string) => `${name} is ready`,
-  moveBoards: (name: string) => `Move boards to ${name}`,
+  moveBoards: (name: string) => `Move projects to ${name}`,
   open: (name: string) => `Open ${name}`,
   step: (n: number) => `Step ${n} of 4`,
   skip: "Skip for now",
@@ -93,7 +94,7 @@ export const CREATE_ORG_COPY = {
 } as const;
 
 const TOOL_COPY: Readonly<Record<OrgTool, { readonly name: string; readonly meta: string }>> = {
-  github: { name: "GitHub", meta: "People are offered a board when they open one of the organization's repos" },
+  github: { name: "GitHub", meta: "People are offered the project when they open one of the organization's repos" },
   jira: { name: "Jira", meta: "Pull issues assigned to agents onto the board, two-way" },
   linear: { name: "Linear", meta: "Pull issues from a team onto the board, two-way" },
 };
@@ -165,6 +166,19 @@ function OptionRow({ label, hint, children }: { readonly label: string; readonly
   );
 }
 
+/** Step 1 as typed, kept while the person signs in (the dialog closes for Settings and opens again). */
+interface Draft {
+  readonly name: string;
+  readonly logo: string | undefined;
+  readonly address: string | null;
+}
+let keptDraft: Draft | null = null;
+const takeDraft = (): Draft | null => {
+  const draft = keptDraft;
+  keptDraft = null;
+  return draft;
+};
+
 /** The organization as the cloud made it. */
 interface MadeOrg {
   readonly teamId: string;
@@ -179,9 +193,11 @@ function CreateOrgSteps({
   dismiss,
 }: Omit<CreateOrgDialogProps, "open" | "onOpenChange"> & { readonly close: () => void; readonly dismiss: RefObject<(() => void) | null> }) {
   const [step, setStep] = useState<Step>("name");
-  const [name, setName] = useState("");
-  const [logo, setLogo] = useState<string | undefined>(undefined);
-  const [typedAddress, setTypedAddress] = useState<string | null>(null);
+  // Back from signing in: what was typed before is still here.
+  const [kept] = useState(takeDraft);
+  const [name, setName] = useState(kept?.name ?? "");
+  const [logo, setLogo] = useState<string | undefined>(kept?.logo);
+  const [typedAddress, setTypedAddress] = useState<string | null>(kept?.address ?? null);
   const domain = workEmailDomain(me?.email);
   const [joinByDomain, setJoinByDomain] = useState(domain !== null);
   const [invites, setInvites] = useState<readonly ShareInvite[]>([]);
@@ -264,7 +280,8 @@ function CreateOrgSteps({
     });
   };
   const signIn = (): void => {
-    close();
+    keptDraft = { name, logo, address: typedAddress };
+    waitForSignIn({ kind: "create" });
     openSettingsTab("accounts");
   };
   const back = (): void => go(STEPS[Math.max(0, STEPS.indexOf(step) - 1)] ?? "name");

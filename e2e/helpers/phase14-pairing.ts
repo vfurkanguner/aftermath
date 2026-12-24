@@ -10,18 +10,50 @@ import { DATA_KEY_FILE, type Instance, KEYCHAIN_DIR, openStandIn, STAND_IN_KEY_F
 import { openSettings } from "./phase9";
 
 /**
- * UI 14: Settings › Remote access › "Add a device" › Another Mac, past its "Get it ready" step: the
- * dialog at "Pick the Mac" (discovered Macs and the address field). `panel` is the open settings panel.
+ * Settings › Machines › add another Mac: the dialog with the Macs found and the address field (it needs
+ * no remote access on this Mac). `panel` is the open settings panel.
  */
 export const openAddMac = async (page: Page, panel: Locator): Promise<Locator> => {
-  await panel.getByTestId("remote-add-device").click();
+  await panel.locator('[data-testid="settings-tab"][data-tab="machines"]').click();
+  const first = panel.getByTestId("machines-add-mac");
+  const more = panel.getByTestId("machines-add");
+  await expect(first.or(more)).toBeVisible({ timeout: UI_MS });
   const dialog = page.getByTestId("add-device-dialog");
-  await expect(dialog).toBeVisible({ timeout: UI_MS });
-  await dialog.getByTestId("add-device-mac").click();
-  await expect(dialog).toHaveAttribute("data-step", "ready", { timeout: UI_MS });
-  await dialog.getByTestId("add-device-next").click();
+  if (await first.isVisible()) await first.click();
+  else {
+    await more.click();
+    await dialog.getByTestId("add-device-mac").click();
+  }
+  await expect(dialog).toHaveAttribute("data-path", "mac", { timeout: UI_MS });
   await expect(dialog).toHaveAttribute("data-step", "find", { timeout: UI_MS });
   return dialog;
+};
+
+/** Settings › Remote access: a device's or person's "…" menu, open. */
+export const openDeviceMenu = async (row: Locator): Promise<Locator> => {
+  await row.getByTestId("remote-device-more").first().click();
+  const menu = row.page().getByTestId("remote-device-menu");
+  await expect(menu).toBeVisible({ timeout: UI_MS });
+  return menu;
+};
+
+/** Settings › Remote access › Advanced, unfolded: the address, the port, notifications, the access log, Reset identity. */
+export const openAdvanced = async (section: Locator): Promise<void> => {
+  const toggle = section.getByTestId("remote-advanced-toggle");
+  await expect(toggle).toBeVisible({ timeout: UI_MS });
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+};
+
+/** Signing in turns remote access on by itself; when it did not, "Turn on" does. Resolves with it on. */
+export const ensureOn = async (section: Locator): Promise<void> => {
+  const toggle = section.getByTestId("remote-access-switch");
+  await expect(toggle).toBeEnabled({ timeout: UI_MS });
+  const auto = await expect(toggle)
+    .toHaveAttribute("data-checked", "true", { timeout: AUTO_ON_MS })
+    .then(() => true, () => false);
+  if (!auto) await toggle.click();
+  await expect(toggle).toHaveAttribute("data-checked", "true", { timeout: UI_MS });
 };
 
 /*
@@ -103,13 +135,17 @@ export async function remoteSection(page: Page): Promise<Locator> {
   return section;
 }
 
-/** The host: Settings → Remote access → On; its id and LAN port as the server reports them. */
+/** How long signing in may take to turn remote access on by itself (`autoEnableForAccount`). */
+const AUTO_ON_MS = 5_000;
+
+/**
+ * The host: Settings → Remote access → On; its id and LAN port as the server reports them. Signing in
+ * to an account turns it on by itself, so the switch is clicked only when that did not happen: a click
+ * on a switch that has just come on would turn it off.
+ */
 export async function turnOn(host: Instance): Promise<HostAddress> {
   const section = await remoteSection(host.page);
-  const toggle = section.getByTestId("remote-access-switch");
-  await expect(toggle).toBeEnabled({ timeout: UI_MS });
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("data-checked", "true", { timeout: UI_MS });
+  await ensureOn(section);
   const view = await remoteHost(host.page, (h) => h.on);
   await host.page.keyboard.press("Escape");
   return { hostId: view.hostId!, port: view.port! };
@@ -129,8 +165,6 @@ export async function pair(auth: PairingAuth, host: Instance, client: Instance, 
   await remoteHost(host.page, (h) => h.pairing !== null);
 
   const panel = await openSettings(client.page, "remote");
-  const hosts = panel.getByTestId("settings-paired-hosts");
-  await expect(hosts).toBeVisible({ timeout: UI_MS });
   const dialog = await openAddMac(client.page, panel);
   const urlsBefore = (await capturedUrls(client)).length;
   await dialog.getByTestId("connect-address").fill(`127.0.0.1:${address.port}`);
@@ -151,7 +185,7 @@ export async function pair(auth: PairingAuth, host: Instance, client: Instance, 
   const approve = prompt.getByTestId("pairing-prompt-approve");
   await expect(approve).toBeEnabled({ timeout: UI_MS });
   await approve.click();
-  await expect(screen).toHaveAttribute("data-phase", "paired", { timeout: UI_MS });
+  await expect(client.page.getByTestId("add-device-done")).toBeVisible({ timeout: UI_MS });
   await expect(prompt).toBeHidden({ timeout: UI_MS });
   await client.page.getByTestId("add-device-close").click();
   await client.page.keyboard.press("Escape");

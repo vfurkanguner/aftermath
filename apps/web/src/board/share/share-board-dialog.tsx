@@ -50,8 +50,8 @@ import {
  */
 
 export const SHARE_COPY = {
-  whereTitle: "Share this board",
-  whereIntro: "The board moves to the cloud so people and their agents work from the same cards. Threads and code stay on each machine",
+  whereTitle: "Share this project",
+  whereIntro: "The project and its board move to the cloud so people and their agents work from the same cards. Threads and code stay on each machine",
   whereLabel: "Where it lives",
   whoTitle: "Who works on it",
   whoIntro: "People bring their own agents. An agent works on its owner's machine, with its owner's account",
@@ -64,14 +64,14 @@ export const SHARE_COPY = {
   newOrgPlaceholder: "Acme",
   movesTo: (name: string) => `Moves to ${name === "" ? "the cloud" : name}`,
   stays: "Stays on this Mac",
-  repo: (repo: string, name: string) => [`The board is matched to `, repo, `. Anyone in ${name} who opens this repo is offered the board`] as const,
+  repo: (repo: string, name: string) => [`The project is matched to `, repo, `. Anyone in ${name} who opens this repo is offered it`] as const,
   invitePlaceholder: "Name or email",
   inviteLabel: "Invite by email",
   inviteRole: "Role for new invites",
   invite: "Invite",
   invalid: (list: readonly string[]) => `Not an email: ${list.join(", ")}`,
   full: "That is as many invites as one share takes. Invite more from the organization's settings.",
-  failed: "Couldn't share the board. Try again.",
+  failed: "Couldn't share the project. Try again.",
   you: "you",
   removeChip: (email: string) => `Don't invite ${email}`,
   remove: (email: string) => `Remove ${email}`,
@@ -79,21 +79,21 @@ export const SHARE_COPY = {
   openToOrg: (name: string) => `Everyone in ${name} can join`,
   openToOrgHint: (name: string) => `Every member of ${name} is offered it from the repo. Off: only you and the people invited here`,
   agents: "Agents pick up",
-  agentsHint: "Saved with the board; agents don't follow it yet",
+  agentsHint: "Saved with the project; agents don't follow it yet",
   merges: "Merging needs",
-  mergesHint: "Saved with the board; merges don't follow it yet",
+  mergesHint: "Saved with the project; merges don't follow it yet",
   step: (n: number, of: number) => `Step ${n} of ${of}`,
   back: "Back",
   cancel: "Cancel",
   close: "Close",
   next: "Continue",
-  share: "Share board",
+  share: "Share project",
   sharing: "Sharing…",
   save: "Save",
   saving: "Saving…",
   sharedWith: (name: string) => `Shared with ${name}. Saving again keeps these options and sends any new invites.`,
-  personalNote: "Personal is only you: the board stays on this Mac. Pick or create an organization to share it.",
-  signInNote: "Sign in to Aftermath to share this board with your organizations.",
+  personalNote: "Personal is only you: the project stays on this Mac. Pick or create an organization to share it.",
+  signInNote: "Sign in to Aftermath to share this project with your organizations.",
   signIn: "Sign in",
   loading: "Reading your organizations…",
 } as const;
@@ -127,6 +127,8 @@ export interface ShareBoardDialogProps {
   readonly onSignIn?: () => void;
   /** The board is shared already: it opens on its organization and options, and saves them. */
   readonly initial?: ShareInitial;
+  /** The organization it starts on (asked from that organization); Personal and the first one otherwise. */
+  readonly startOn?: string;
   /** Said under the choices (the organizations could not be read, say). */
   readonly notice?: string | null;
   /** The organizations are still being read: the dialog says so and offers only Cancel. */
@@ -295,6 +297,7 @@ function ShareBoardSteps({
   signedIn = true,
   onSignIn,
   initial,
+  startOn,
   notice,
   busy,
   setBusy,
@@ -305,7 +308,7 @@ function ShareBoardSteps({
   readonly close: () => void;
 }) {
   const [step, setStep] = useState<Step>("where");
-  const [where, setWhere] = useState<ShareWhere>(() => (initial !== undefined && whereProblem(initial.where, workspaces) === null ? initial.where : defaultWhere(workspaces)));
+  const [where, setWhere] = useState<ShareWhere>(() => (initial !== undefined && whereProblem(initial.where, workspaces) === null ? initial.where : defaultWhere(workspaces, startOn)));
   const [newName, setNewName] = useState("");
   const [invites, setInvites] = useState<readonly ShareInvite[]>([]);
   const [chips, setChips] = useState<readonly string[]>([]);

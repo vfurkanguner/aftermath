@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
 import { call } from "@/data/connection";
+import { ConsentLists } from "@/settings/org-invite-link";
 import { useSignIn } from "@/settings/sign-in-section";
 import { openSettingsTab, useSettingsTab } from "@/settings/settings-store";
 import { APP_LINK_COPY, joinFailureOf, joinLine, openJoinedOrganization } from "./join-link-model";
@@ -91,6 +92,10 @@ export function JoinLinkDialog({ request, onDone }: JoinLinkDialogProps) {
               <DialogTitle>Sign in to join</DialogTitle>
               <DialogDescription data-testid="app-link-join-sign-in-note">{APP_LINK_COPY.signIn}</DialogDescription>
             </DialogHeader>
+            <p className="flex items-center gap-2.5 border-t border-sidebar-line pt-4 text-ui-sm text-text-muted">
+              <Icon name="account" size="sm" />
+              {APP_LINK_COPY.comeBack}
+            </p>
             <DialogFooter>
               <Button type="button" variant="secondary" data-testid="app-link-join-cancel" onClick={close}>
                 Cancel
@@ -104,7 +109,7 @@ export function JoinLinkDialog({ request, onDone }: JoinLinkDialogProps) {
                   openSettingsTab("accounts");
                 }}
               >
-                Sign in
+                Sign in to join
               </Button>
             </DialogFooter>
           </>
@@ -154,26 +159,7 @@ function PreviewBody({ sheet, onJoin, onClose }: { readonly sheet: Extract<Sheet
         <DialogDescription data-testid="app-link-join-line">{joinLine(view, Date.now())}</DialogDescription>
       </DialogHeader>
       {view.member ? null : (
-        <div className="flex flex-col gap-2">
-          <span className="text-ui-sm text-text-muted">If you join, you can</span>
-          <ul data-testid="app-link-join-allows" className="flex flex-col gap-1">
-            {view.consent.allows.map((line) => (
-              <li key={line} className="flex items-start gap-2 text-ui-base text-text">
-                <Icon name="check" size="sm" className="mt-0.5 shrink-0 text-status-success" />
-                {line}
-              </li>
-            ))}
-          </ul>
-          <span className="text-ui-sm text-text-muted">You cannot</span>
-          <ul className="flex flex-col gap-1">
-            {view.consent.doesNotAllow.map((line) => (
-              <li key={line} className="flex items-start gap-2 text-ui-base text-text">
-                <Icon name="close" size="sm" className="mt-0.5 shrink-0 text-text-muted" />
-                {line}
-              </li>
-            ))}
-          </ul>
-        </div>
+        <ConsentLists consent={view.consent} testId="app-link-join" />
       )}
       {sheet.error === null ? null : (
         <p data-testid="app-link-join-failed" role="alert" className="text-ui-sm text-status-danger">

@@ -25,19 +25,19 @@ test("the words: people and agents, singular and plural", () => {
   expect(presenceLabel(team)).toBe("4 people and 5 agents on this board");
 });
 
-test("a local board: 'Local board · only you', no avatars", () => {
+test("a local board: 'Local project · only you', no avatars", () => {
   const html = renderToStaticMarkup(<BoardPresence sharing={null} />);
   expect(html).toContain('data-scope="local"');
-  expect(html).toContain("Local board · only you");
+  expect(html).toContain("Local project · only you");
   expect(html).toContain("Stored on this Mac. Only you and your agents see it");
-  expect(html).not.toContain("Shared board");
+  expect(html).not.toContain("Shared project");
   expect(html).not.toContain('data-slot="avatar"');
 });
 
 test("a shared board: the badge, the members' avatars and the count", () => {
   const html = renderToStaticMarkup(<><BoardPresence sharing={team} /><BoardMembers sharing={team} /></>);
   expect(html).toContain('data-scope="shared"');
-  expect(html).toContain("Shared board");
+  expect(html).toContain("Shared project");
   expect(html).toContain("4 people · 5 agents");
   expect(html).toContain('aria-label="4 people and 5 agents on this board"');
   expect(html.match(/data-slot="avatar"/g)).toHaveLength(4);

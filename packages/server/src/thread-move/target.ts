@@ -378,6 +378,11 @@ export const importBundle = (
             }
             if (applied !== null && manifest.git !== null) {
               const done = applied as Applied;
+              // A thread that comes back lands on the folder it left: the read-only link here still
+              // names it, though its worktree is gone. That row lets the path go (it is UNIQUE).
+              yield* sql`UPDATE worktrees SET path = path || '#released:' || id
+                WHERE path = ${done.path} AND state = 'removed'
+                  AND (thread_id IS NULL OR thread_id IN (SELECT id FROM threads WHERE move_state = 'moved'))`;
               yield* sql`INSERT INTO worktrees (id, project_id, card_id, thread_id, path, branch, base_ref, base_sha, base_dirty, state, created_at, origin)
                 VALUES (${randomUUID()}, ${projectId}, ${cardId}, ${threadIds.get(root.id)!}, ${done.path}, ${done.branch}, NULL,
                   ${manifest.git.baseSha}, ${manifest.git.baseDirty ? 1 : 0}, 'active', ${now}, ${cardEntry === null ? manifest.git.origin : "card"})`;

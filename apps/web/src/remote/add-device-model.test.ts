@@ -1,6 +1,6 @@
 import type { RemoteHostState } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { hostStep, macStep, PATH_STEPS, phoneStep, phoneWindowBusy, stepAt, timeLeft, unreachableChecks } from "./add-device-model";
+import { macStep, PATH_STEPS, phoneStep, phoneWindowBusy, stepAt, timeLeft, unreachableChecks } from "./add-device-model";
 
 const pairing = (pending: boolean): RemoteHostState["pairing"] => ({
   closesAt: 0,
@@ -38,32 +38,29 @@ const host = (p: RemoteHostState["pairing"]): RemoteHostState => ({
 
 describe("add a device steps", () => {
   it("names each path's steps in order", () => {
-    expect(PATH_STEPS.phone.map((s) => s.id)).toEqual(["open", "scan", "confirm", "done"]);
-    expect(PATH_STEPS.mac.map((s) => s.id)).toEqual(["ready", "find", "confirm", "done"]);
+    expect(PATH_STEPS.phone.map((s) => s.id)).toEqual(["scan", "confirm", "done"]);
+    expect(PATH_STEPS.mac.map((s) => s.id)).toEqual(["find", "confirm", "done"]);
     expect(PATH_STEPS.server.map((s) => s.id)).toEqual(["link", "connect", "done"]);
-    expect(PATH_STEPS.host.map((s) => s.id)).toEqual(["open", "connect", "confirm", "done"]);
   });
 
   it("marks every step before the current one done", () => {
-    expect(stepAt("mac", "confirm")).toEqual({ current: "confirm", done: ["ready", "find"] });
-    expect(stepAt("phone", "open")).toEqual({ current: "open", done: [] });
+    expect(stepAt("mac", "confirm")).toEqual({ current: "confirm", done: ["find"] });
+    expect(stepAt("phone", "scan")).toEqual({ current: "scan", done: [] });
   });
 
   it("follows a Mac pairing's phases", () => {
-    expect(macStep(false, false, null).current).toBe("ready");
-    expect(macStep(false, true, null).current).toBe("find");
-    expect(macStep(true, true, "connecting").current).toBe("find");
-    expect(macStep(true, true, "code").current).toBe("confirm");
-    expect(macStep(true, true, "confirmed").current).toBe("confirm");
-    expect(macStep(true, true, "paired")).toEqual({ current: "done", done: ["ready", "find", "confirm", "done"] });
+    expect(macStep(false, null).current).toBe("find");
+    expect(macStep(true, "connecting").current).toBe("find");
+    expect(macStep(true, "code").current).toBe("confirm");
+    expect(macStep(true, "confirmed").current).toBe("confirm");
+    expect(macStep(true, "paired")).toEqual({ current: "done", done: ["find", "confirm", "done"] });
     // A failure stays on the step where the Mac is picked (with its fixes and Try again).
-    expect(macStep(true, true, "failed").current).toBe("find");
+    expect(macStep(true, "failed").current).toBe("find");
   });
 
   it("follows a phone pairing from the host's window", () => {
-    expect(phoneStep(false, host(pairing(false)), false).current).toBe("open");
-    expect(phoneStep(true, host(pairing(false)), false).current).toBe("scan");
-    expect(phoneStep(true, host(null), true).current).toBe("done");
+    expect(phoneStep(host(pairing(false)), false).current).toBe("scan");
+    expect(phoneStep(host(null), true).current).toBe("done");
   });
 
   it("moves to Confirm only for a phone's request, and treats another device's window as busy", () => {
@@ -76,21 +73,15 @@ describe("add a device steps", () => {
       };
     };
     // A Mac that reached the phone window: its code is not the phone's, and the window is busy.
-    expect(phoneStep(true, host(phoneWindow("mac")), false).current).toBe("scan");
+    expect(phoneStep(host(phoneWindow("mac")), false).current).toBe("scan");
     expect(phoneWindowBusy(host(phoneWindow("mac")))).toBe(true);
     // The phone's own request.
-    expect(phoneStep(true, host(phoneWindow("phone")), false).current).toBe("confirm");
+    expect(phoneStep(host(phoneWindow("phone")), false).current).toBe("confirm");
     expect(phoneWindowBusy(host(phoneWindow("phone")))).toBe(false);
     expect(phoneWindowBusy(host(phoneWindow(null)))).toBe(false);
     // A "Pair a device" window (no phone code) is busy whoever opened it; no window is not.
     expect(phoneWindowBusy(host(pairing(false)))).toBe(true);
     expect(phoneWindowBusy(host(null))).toBe(false);
-  });
-
-  it("shows the host's own window at the same steps", () => {
-    expect(hostStep(null).current).toBe("open");
-    expect(hostStep(pairing(false))).toEqual({ current: "connect", done: ["open"] });
-    expect(hostStep(pairing(true))).toEqual({ current: "confirm", done: ["open", "connect"] });
   });
 });
 

@@ -3,17 +3,10 @@ import { Effect, Stream } from "effect";
 import { useEffect, useRef, useState } from "react";
 import { call, onConnected } from "@/data/connection";
 import { Button } from "@/components/ui/button";
-import { Illustration, type IllustrationName } from "@/components/ui/illustration";
+import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "@/components/ui/status";
 import { type CheckId, unreachableChecks } from "./add-device-model";
-
-/** UI 9: pairing two Macs shows the machines; done shows the ticked list; an end that failed, the cut cloud. */
-const phaseIllustration = (phase: View["phase"]): IllustrationName =>
-  phase === "paired" ? "allDone" : phase === "refused" || phase === "failed" || phase === "error" ? "error" : phase === "browser" ? "signIn" : "machines";
-
-/** The code as shown: two groups of three ("123 456"). */
-const CODE_GROUP = 3;
-export const formatCode = (code: string): string => `${code.slice(0, CODE_GROUP)} ${code.slice(CODE_GROUP)}`;
+import { CodeDigits } from "./code-digits";
 
 type View = PairingPhase | { readonly phase: "error"; readonly message: string };
 
@@ -97,8 +90,8 @@ function PairingFailed({ view, name, onTypeAddress }: { readonly view: Extract<P
   }
   const error = view.error ?? "other";
   return (
-    <div className="flex w-full flex-col items-center gap-3">
-      <div data-testid="pairing-result" data-failure={view.reason} data-error={error} className="flex flex-col items-center gap-1">
+    <div className="flex w-full flex-col items-start gap-3">
+      <div data-testid="pairing-result" data-failure={view.reason} data-error={error} className="flex flex-col gap-1">
         <p className="text-ui-base font-medium text-status-danger">{title}</p>
         <p data-testid="pairing-os-error" className="text-ui-sm text-text">
           {pairingCopy(PAIRING_COPY.connectErrors[error], { detail })}
@@ -112,9 +105,9 @@ function PairingFailed({ view, name, onTypeAddress }: { readonly view: Extract<P
 /** The other Mac is on but its "Pair a device" window is not open: say so, and how to open it. */
 function ClosedRefusal({ name }: { readonly name: string }) {
   return (
-    <div data-testid="pairing-result" data-reason="closed" className="flex flex-col items-center gap-2">
+    <div data-testid="pairing-result" data-reason="closed" className="flex flex-col gap-2">
       <p className="text-ui-base font-medium text-text">{pairingCopy(ADD_DEVICE_COPY.closedTitle, { hostName: name })}</p>
-      <p data-testid="pairing-closed-fix" className="max-w-sm text-ui-sm text-text-muted">
+      <p data-testid="pairing-closed-fix" className="text-ui-sm text-text-muted">
         {pairingCopy(ADD_DEVICE_COPY.closedFix, { hostName: name })}
       </p>
     </div>
@@ -142,7 +135,7 @@ export function PairingScreen({
   readonly port: number;
   /** The name discovery showed (undefined for a typed address) until the host says its own. */
   readonly hostName: string | undefined;
-  readonly onPaired: () => void;
+  readonly onPaired: (hostId: string, name: string) => void;
   /** UI 14: each phase as it arrives (the Add a device stepper follows it). */
   readonly onPhase?: ((phase: View["phase"]) => void) | undefined;
   /** UI 14: a pairing that ended can start again ("Try again"). */
@@ -152,6 +145,8 @@ export function PairingScreen({
 }) {
   const [view, setView] = useState<View>({ phase: "connecting" });
   const [named, setNamed] = useState<string | undefined>(hostName);
+  /** The host's own name for the finished screen (a typed address until it says it). */
+  const hostNamed = useRef(hostName ?? `${address}:${port}`);
   const opened = useRef<string | null>(null);
   const paired = useRef(onPaired);
   paired.current = onPaired;
@@ -177,8 +172,11 @@ export function PairingScreen({
       return Stream.runForEach(client.StartPairing({ address, port }), (next) =>
         Effect.sync(() => {
           setView(next);
-          if (next.phase === "code" || next.phase === "confirmed") setNamed(next.hostName);
-          if (next.phase === "paired") paired.current();
+          if (next.phase === "code" || next.phase === "confirmed") {
+            hostNamed.current = next.hostName;
+            setNamed(next.hostName);
+          }
+          if (next.phase === "paired") paired.current(next.hostId, hostNamed.current);
         }),
       ).pipe(Effect.catch((error) => Effect.sync(() => setView({ phase: "error", message: errorCopy(error) }))));
     });
@@ -193,57 +191,41 @@ export function PairingScreen({
 
   const name = named ?? `${address}:${port}`;
   return (
-    <div data-testid="pairing-screen" data-phase={view.phase} className="flex flex-col items-center gap-3 py-4 text-center">
-      {/* UI 9: one illustration slot for every phase (same size, so a phase change never shifts). */}
-      <Illustration data-testid="pairing-illustration" name={phaseIllustration(view.phase)} size="sm" />
-      {view.phase === "connecting" ? <p className="text-ui-sm text-text-muted">{PAIRING_COPY.connecting}</p> : null}
+    <div data-testid="pairing-screen" data-phase={view.phase} className="flex flex-col items-start gap-4">
+      {view.phase === "connecting" ? (
+        <p role="status" className="flex items-center gap-2.5 text-ui-base text-text-muted">
+          <Spinner />
+          {PAIRING_COPY.connecting}
+        </p>
+      ) : null}
       {view.phase === "browser" ? (
         <>
-          <p data-testid="pairing-signing-in" className="text-ui-sm text-text">
+          <p data-testid="pairing-signing-in" role="status" className="flex items-center gap-2.5 text-ui-base text-text">
+            <Spinner />
             {PAIRING_COPY.signingIn}
           </p>
-          <Button data-testid="pairing-signing-in-cancel" variant="secondary" size="sm" onClick={() => void call((c) => c.AuthCancel({}))}>
+          <Button data-testid="pairing-signing-in-cancel" variant="chip" size="sm" onClick={() => void call((c) => c.AuthCancel({}))}>
             {PAIRING_COPY.cancel}
           </Button>
         </>
       ) : null}
-      {view.phase === "code" ? (
+      {view.phase === "code" || view.phase === "confirmed" ? (
         <>
-          <p data-testid="pairing-confirm-on" className="text-ui-sm text-text">
-            {pairingCopy(PAIRING_COPY.confirmOn, { hostName: view.hostName })}
+          <p className="text-ui-sm text-text-muted">{PAIRING_COPY.promptCode}</p>
+          <CodeDigits data-testid="pairing-code" code={view.code} muted={view.phase === "confirmed"} />
+          <p data-testid={view.phase === "code" ? "pairing-confirm-on" : "pairing-waiting"} role="status" className="text-ui-base text-text">
+            {pairingCopy(view.phase === "code" ? PAIRING_COPY.confirmOn : PAIRING_COPY.waitingForHost, { hostName: view.hostName })}
           </p>
-          <p data-testid="pairing-code" className="font-mono text-3xl tracking-widest text-text tabular-nums">
-            {formatCode(view.code)}
-          </p>
-          <div className="flex gap-2">
-            <Button data-testid="pairing-mismatch" variant="danger" size="sm" onClick={() => void call((c) => c.RejectCode({ pairingId: view.pairingId }))}>
+          <div className="flex w-full items-center gap-2">
+            <Button data-testid="pairing-mismatch" variant="quiet" size="sm" className="-ml-3" onClick={() => void call((c) => c.RejectCode({ pairingId: view.pairingId }))}>
               {PAIRING_COPY.codesDontMatch}
             </Button>
-            <Button data-testid="pairing-match" variant="default" size="sm" onClick={() => void call((c) => c.ConfirmCode({ pairingId: view.pairingId }))}>
-              {PAIRING_COPY.codesMatch}
-            </Button>
+            {view.phase === "code" ? (
+              <Button data-testid="pairing-match" size="sm" className="ml-auto" onClick={() => void call((c) => c.ConfirmCode({ pairingId: view.pairingId }))}>
+                {PAIRING_COPY.codesMatch}
+              </Button>
+            ) : null}
           </div>
-        </>
-      ) : null}
-      {view.phase === "confirmed" ? (
-        <>
-          <p data-testid="pairing-waiting" className="text-ui-sm text-text">
-            {pairingCopy(PAIRING_COPY.waitingForHost, { hostName: view.hostName })}
-          </p>
-          <p data-testid="pairing-code" className="font-mono text-3xl tracking-widest text-text-muted tabular-nums">
-            {formatCode(view.code)}
-          </p>
-          <Button data-testid="pairing-mismatch" variant="danger" size="sm" onClick={() => void call((c) => c.RejectCode({ pairingId: view.pairingId }))}>
-            {PAIRING_COPY.codesDontMatch}
-          </Button>
-        </>
-      ) : null}
-      {view.phase === "paired" ? (
-        <>
-          <p data-testid="pairing-result" className="text-ui-md font-medium text-text">
-            {pairingCopy(PAIRING_COPY.pairedWith, { hostName: name })}
-          </p>
-          <p className="text-ui-sm text-text-muted">{ADD_DEVICE_COPY.mac.doneBody}</p>
         </>
       ) : null}
       {view.phase === "refused" && view.reason === "closed" ? <ClosedRefusal name={view.hostName ?? name} /> : null}

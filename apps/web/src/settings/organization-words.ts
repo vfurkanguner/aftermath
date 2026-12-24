@@ -63,6 +63,13 @@ export const offerableProjects = (fromHosts: readonly TeamProject[], known: read
 export const projectsLine = (permissions: readonly string[], projects: readonly TeamProject[]): string =>
   isFullOwner(permissions) ? "Every project" : projects.length === 0 ? "No projects yet" : projects.map((p) => p.name).join(", ");
 
+/** When a waiting invite was last sent: "Invited today", "Invited 2 days ago". */
+export const invitedAgo = (sentAtS: number | null, nowMs: number): string => {
+  if (sentAtS === null) return "Invited";
+  const days = Math.floor((nowMs - sentAtS * 1000) / 86_400_000);
+  return days < 1 ? "Invited today" : days === 1 ? "Invited yesterday" : `Invited ${days} days ago`;
+};
+
 /** "Furkan (you)" for the signed-in account, else the email. */
 export const memberName = (member: TeamMember, myEmail: string | null): string => {
   const email = member.email ?? member.accountId;

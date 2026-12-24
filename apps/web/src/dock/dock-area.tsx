@@ -42,7 +42,8 @@ import {
 } from "./dock-store";
 import { GroupActions, GroupNewChat } from "./group-actions";
 import { type RestoreResult, dropOwnerOnlyPanels, restoreLayoutAndSweep, startAutosave } from "./layout-persistence";
-import { useHostOwner } from "@/remote/remote-config";
+import { isRemoteWindow, useHostOwner } from "@/remote/remote-config";
+import { withLinkBar } from "@/remote/link-bar";
 import { type ShortcutId, installShortcuts } from "./shortcuts";
 import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
 import { sideColumnShortcut } from "@/side/side-keys";
@@ -107,7 +108,9 @@ const PANELS = {
   [SETTINGS_COMPONENT]: RetiredPanel,
   [ACCOUNT_TERMINAL_COMPONENT]: AccountTerminalPanel,
 };
-const COMPONENTS = Object.fromEntries(Object.entries(PANELS).map(([kind, Panel]) => [kind, guarded(kind, Panel)]));
+const GUARDED = Object.fromEntries(Object.entries(PANELS).map(([kind, Panel]) => [kind, guarded(kind, Panel)]));
+/** A host's window says in each pane, under the tabs, that the link to the host is down. */
+const COMPONENTS = isRemoteWindow() ? withLinkBar(GUARDED) : GUARDED;
 const TAB_COMPONENTS = {
   [TAB_COMPONENT]: ChatTab,
   [TERMINAL_COMPONENT]: TerminalTab,

@@ -175,16 +175,15 @@ test("ui-9-empty-states", async () => {
   }
   await page.keyboard.press("Escape");
 
-  // Machines with only this Mac: the machines illustration and a real "Add a machine".
+  // Machines with only this Mac: the ways to add one, each a real way in.
   const settings = await openSettings(page, "machines");
   const machines = settings.getByTestId("machines-empty");
   await expect(machines).toBeVisible({ timeout: UI_MS });
-  await expectIllustration(machines.locator('svg[data-slot="illustration"]'), "machines", [96, 72]);
   for (const theme of [DS_THEMES[0], DS_THEMES[7]]) {
     await applyTheme(page, theme);
     await p10.screenshot(page, "ui-9-empty-states", `machines-${theme.id}`);
   }
-  await machines.getByTestId("machines-empty-add").click();
+  await machines.getByTestId("machines-add-mac").click();
   await expect(page.getByTestId("add-device-dialog")).toBeVisible({ timeout: UI_MS });
   await page.getByTestId("add-device-close").click();
 });

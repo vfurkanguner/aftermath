@@ -152,9 +152,8 @@ export function ChatArea({
             empty={thread?.lastSeq === 0 ? <ThreadEmpty branch={thread?.worktree?.branch ?? null} /> : null}
             composerHidden={composerHidden}
           />
-          {thread?.move !== undefined ? (
-            <MoveBanner thread={thread} />
-          ) : (
+          {thread === undefined ? null : <MoveBanner thread={thread} />}
+          {thread?.move !== undefined ? null : (
             <ThreadComposer
               threadId={threadId}
               suggestNext={suggestNext}

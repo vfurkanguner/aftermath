@@ -1,6 +1,6 @@
 import { expandRole, type Team } from "@aftermath/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { canManageMembers, inviteLinkLine, linkExpiresIn, memberName, offerableProjects, policyRows, projectsLine, roleChoices, teamLine, teamProjectsOf } from "./organization-words";
+import { canManageMembers, invitedAgo, inviteLinkLine, linkExpiresIn, memberName, offerableProjects, policyRows, projectsLine, roleChoices, teamLine, teamProjectsOf } from "./organization-words";
 
 const web = { hostId: "c-1", projectId: "web", name: "Web app" };
 const api = { hostId: "c-1", projectId: "api", name: "API" };
@@ -72,6 +72,12 @@ describe("organization words", () => {
 describe("invite link words (P8c)", () => {
   const now = Date.UTC(2026, 11, 18, 12, 0, 0);
   const at = (ms: number) => Math.floor((now + ms) / 1000);
+  it("says when a waiting invite was sent", () => {
+    expect(invitedAgo(at(-60_000), now)).toBe("Invited today");
+    expect(invitedAgo(at(-86_400_000 - 1000), now)).toBe("Invited yesterday");
+    expect(invitedAgo(at(-2 * 86_400_000 - 1000), now)).toBe("Invited 2 days ago");
+    expect(invitedAgo(null, now)).toBe("Invited");
+  });
   it("says how long the link lives", () => {
     expect(linkExpiresIn(at(7 * 86_400_000), now)).toBe("expires in 7 days");
     expect(linkExpiresIn(at(5 * 3_600_000 + 10), now)).toBe("expires in 5 hours");
