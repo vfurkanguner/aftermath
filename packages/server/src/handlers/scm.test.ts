@@ -653,3 +653,51 @@ test("P8b Add to board: a Backlog card from the issue, once; the issue list says
     { board },
   );
 });
+
+test("Pull and push: a rejected push is pulled under and pushed; a conflict stops before the push", async () => {
+  await run(
+    "review",
+    (f, h) =>
+      Effect.gen(function* () {
+        const bare = join(f.dir, "remote.git");
+        git(f.dir, "clone", "-q", "--bare", f.repo, bare);
+        git(f.repo, "remote", "add", "origin", bare);
+        git(f.repo, "fetch", "-q");
+        git(f.repo, "branch", "-q", "--set-upstream-to=origin/main", "main");
+        const other = join(f.dir, "other");
+        git(f.dir, "clone", "-q", bare, other);
+        const theirs = (text: string) => {
+          git(other, "pull", "-q", "--rebase");
+          writeFileSync(join(other, "a.txt"), text);
+          git(other, "commit", "-q", "-am", "Theirs");
+          git(other, "push", "-q");
+        };
+        const base = { projectId: f.projectId, target: PROJECT };
+        theirs("theirs\n");
+        writeFileSync(join(f.repo, "b.txt"), "mine\n");
+        git(f.repo, "add", "b.txt");
+        git(f.repo, "commit", "-q", "-m", "Mine");
+        const rejected = yield* Effect.exit(h.ScmPush(base));
+        expect(JSON.stringify(rejected)).toContain("rejected");
+        expect(yield* h.ScmPullRebase({ ...base, push: true })).toEqual({ outcome: "done", message: "Pulled 1 commit. Pushed main to origin" });
+        expect(out(bare, "log", "--format=%s", "main")).toBe("Mine\nTheirs\ninit");
+
+        theirs("again\n");
+        writeFileSync(join(f.repo, "a.txt"), "clash\n");
+        git(f.repo, "commit", "-q", "-am", "Clash");
+        const before = out(bare, "rev-parse", "main");
+        expect((yield* h.ScmPullRebase({ ...base, push: true })).outcome).toBe("conflicts");
+        expect(out(bare, "rev-parse", "main")).toBe(before);
+        const status = yield* h.ScmGetStatus(base);
+        expect(status).toMatchObject({ state: "ok", operation: "rebase" });
+        expect(JSON.stringify(yield* Effect.exit(h.ScmFinishMerge(base)))).toContain("still has conflicts");
+        yield* h.ScmCancelMerge(base);
+        expect(yield* h.ScmGetStatus(base)).not.toHaveProperty("operation");
+        // Without `push`, a pull never pushes; a card's worktree has neither.
+        git(f.repo, "reset", "-q", "--hard", "HEAD~1");
+        expect(yield* h.ScmPullRebase({ ...base, push: false })).toEqual({ outcome: "done", message: "Pulled 1 commit" });
+        expect(JSON.stringify(yield* Effect.exit(h.ScmPullRebase({ projectId: f.projectId, target: CARD, push: true })))).toContain("project checkout");
+      }),
+    { testAllowFileProtocol: true },
+  );
+});
