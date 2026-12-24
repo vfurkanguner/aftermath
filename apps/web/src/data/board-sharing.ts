@@ -2,6 +2,7 @@ import { type AuthState, BOARD_JOIN_COPY, type BoardSharing, type BoardSharingFa
 import { Effect, Stream } from "effect";
 import { useCallback, useSyncExternalStore } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
+import { followIntoOrganization } from "@/shell/workspace-store";
 import { call, onConnected } from "./connection";
 
 /*
@@ -119,7 +120,10 @@ export const joinSharedBoard = async (projectId: string, boardId: string): Promi
     return false;
   }
   write(projectId, result.value);
-  if (result.value.board !== null) pushNoticeToast(BOARD_JOIN_COPY.joined(result.value.board.orgName), "done");
+  if (result.value.board !== null) {
+    followIntoOrganization(projectId, { id: result.value.board.orgId, name: result.value.board.orgName });
+    pushNoticeToast(BOARD_JOIN_COPY.joined(result.value.board.orgName), "done");
+  }
   return true;
 };
 
@@ -131,10 +135,10 @@ export interface ShareBoardRequest {
 }
 
 export const SHARE_FAILED_COPY = {
-  "not-signed-in": "Sign in to Aftermath to share this board.",
-  "no-remote": "This project has no hosted git remote (origin), so no one could find the board. Add one, then share.",
+  "not-signed-in": "Sign in to Aftermath to share this project.",
+  "no-remote": "This project has no hosted git remote (origin), so your team could not find it. Add one, then share.",
   unavailable: "Aftermath's server could not be reached. Try again.",
-  other: "Couldn't share the board. Try again.",
+  other: "Couldn't share the project. Try again.",
   invites: (emails: readonly string[]) => `Shared. These invites didn't go out: ${emails.join(", ")}`,
 } as const;
 
@@ -164,7 +168,11 @@ export const shareBoard = async (
   }
   write(projectId, result.value.sharing);
   entryOf(projectId).load = "done";
-  if (result.value.sharing.board !== null) pushNoticeToast(SHARED_TOAST(result.value.sharing.board.orgName), "done");
+  const board = result.value.sharing.board;
+  if (board !== null) {
+    followIntoOrganization(projectId, { id: board.orgId, name: board.orgName });
+    pushNoticeToast(SHARED_TOAST(board.orgName), "done");
+  }
   return { ok: true, note: result.value.invitesFailed.length === 0 ? null : SHARE_FAILED_COPY.invites(result.value.invitesFailed) };
 };
 

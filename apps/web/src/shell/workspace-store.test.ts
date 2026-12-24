@@ -7,13 +7,16 @@ import {
   boardCounts,
   boardWorkspaceOf,
   currentWorkspaceOf,
+  followIntoOrganization,
   getWorkspaceState,
   moveBoardToWorkspace,
   parseWorkspaceState,
   projectsInWorkspace,
+  removeOrganization,
   resetWorkspaceStateForTests,
   selectWorkspace,
   setOrganizationLogo,
+  syncOrganizations,
   workspaceDetail,
   workspaceLetter,
   workspacesOf,
@@ -70,7 +73,7 @@ describe("workspaces", () => {
 
   it("Add project from an organization says the board is local", () => {
     expect(addProjectHint(false)).toBe("Add project");
-    expect(addProjectHint(true)).toBe("Add project (a local board, in Personal)");
+    expect(addProjectHint(true)).toBe("Add project (only on this Mac, in Personal)");
   });
 });
 
@@ -147,5 +150,37 @@ describe("organization logo (P8c)", () => {
     expect(getWorkspaceState().organizations[0]?.logo).toBe(PNG);
     setOrganizationLogo("acme", null);
     expect(getWorkspaceState().organizations[0]?.logo).toBeUndefined();
+  });
+});
+
+describe("organizations the cloud lists", () => {
+  it("adds the ones this Mac did not know and updates the others, keeping projects and the address", () => {
+    resetWorkspaceStateForTests({ organizations: [{ ...acme, id: "t-1", address: "acme" }], current: "t-1", boards: { b: "t-1" } });
+    syncOrganizations([
+      { id: "t-1", name: "Acme Inc", members: 3 },
+      { id: "t-2", name: "Globex", members: 2 },
+    ]);
+    expect(getWorkspaceState()).toEqual({
+      organizations: [
+        { id: "t-1", name: "Acme Inc", organization: true, address: "acme", members: 3 },
+        { id: "t-2", name: "Globex", organization: true, members: 2 },
+      ],
+      current: "t-1",
+      boards: { b: "t-1" },
+    });
+  });
+  it("does not add one twice under the name of an organization made on this Mac only, and removes none", () => {
+    resetWorkspaceStateForTests({ organizations: [acme, { id: "t-9", name: "Old", organization: true }], current: "acme", boards: {} });
+    syncOrganizations([{ id: "t-1", name: "Acme", members: 1 }]);
+    expect(getWorkspaceState().organizations.map((o) => o.id)).toEqual(["acme", "t-9"]);
+  });
+  it("a removed organization gives its projects back to Personal", () => {
+    resetWorkspaceStateForTests({ ...withAcme, current: "acme" });
+    removeOrganization("acme");
+    expect(getWorkspaceState()).toEqual({ organizations: [], current: "personal", boards: {} });
+  });
+  it("a shared project moves into its organization, made if missing, and the panel follows", () => {
+    followIntoOrganization("p1", { id: "t-1", name: "Acme" });
+    expect(getWorkspaceState()).toEqual({ organizations: [{ id: "t-1", name: "Acme", organization: true }], current: "t-1", boards: { p1: "t-1" } });
   });
 });

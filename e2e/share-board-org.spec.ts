@@ -156,7 +156,7 @@ test("share-board-org-share-reopen-join", async () => {
   const banner = b.page.getByTestId("board-join-banner");
   await expect(banner).toBeVisible({ timeout: UI_MS });
   await expect(banner).toHaveAttribute("data-board-id", shared.board!.boardId);
-  await expect(banner.getByTestId("board-join-title")).toHaveText("Acme shares a board for this repo");
+  await expect(banner.getByTestId("board-join-title")).toHaveText("Acme shares a project for this repo");
   await banner.getByTestId("board-join-join").click();
   await expect(banner).toHaveCount(0, { timeout: UI_MS });
   await expect(b.page.getByTestId("board-presence")).toHaveAttribute("data-scope", "shared", { timeout: UI_MS });
@@ -171,7 +171,7 @@ test("share-board-signed-out-asks-to-sign-in", async () => {
   const projectId = await projectIdOf(a);
   await openBoardViaKey(a.page, projectId);
   const dialog = await openShare(a.page);
-  await expect(dialog.getByTestId("share-sign-in-note")).toHaveText("Sign in to Aftermath to share this board with your organizations.");
+  await expect(dialog.getByTestId("share-sign-in-note")).toHaveText("Sign in to Aftermath to share this project with your organizations.");
   await expect(dialog.getByTestId("share-submit")).toHaveCount(0);
   await expect(dialog).not.toContainText("aren't available");
   await dialog.getByTestId("share-sign-in").click();

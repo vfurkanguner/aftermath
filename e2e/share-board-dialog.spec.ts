@@ -1,5 +1,5 @@
 // Goal 5 "Sharing and organizations", card 1: the Share board dialog,
-// opened from the board's `…` menu. Step 1 "Share this board": where it
+// opened from the board's `…` menu. Step 1 "Share this project": where it
 // lives (Personal, or a new organization by name) and what moves to the cloud and what stays on
 // this Mac. Step 2 "Who works on it" (organizations only): invites with roles, "Everyone in <org>
 // can join", which cards agents pick up, who approves merges. This app is signed out, so the last
@@ -44,10 +44,10 @@ test(TITLE, async () => {
   // Step 1: Personal is picked (signed out: no organization), it is only you: one step; the last
   // button asks to sign in.
   await expect(dialog.locator('[data-step="where"]')).toHaveCount(1);
-  await expect(dialog).toContainText("Share this board");
+  await expect(dialog).toContainText("Share this project");
   await expect(dialog.getByTestId("share-where-personal")).toHaveAttribute("aria-checked", "true");
-  await expect(dialog.getByTestId("share-moves")).toContainText("Cards and goals");
-  await expect(dialog.getByTestId("share-stays")).toContainText("Chats");
+  await expect(dialog.getByTestId("share-moves")).toContainText("Board, cards and goals");
+  await expect(dialog.getByTestId("share-stays")).toContainText("Threads, until you share one");
   await expect(dialog.getByTestId("share-stays")).toContainText("Your accounts and keys");
   await expect(dialog.getByTestId("share-next")).toHaveCount(0);
   await expect(dialog.getByTestId("share-submit")).toHaveCount(0);

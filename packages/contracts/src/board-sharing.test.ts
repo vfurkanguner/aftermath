@@ -32,5 +32,5 @@ test("anything that names no hosted repository has no key", () => {
 });
 
 test("the banner title names the organization", () => {
-  expect(boardJoinTitle("Acme")).toBe("Acme shares a board for this repo");
+  expect(boardJoinTitle("Acme")).toBe("Acme shares a project for this repo");
 });

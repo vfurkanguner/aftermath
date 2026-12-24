@@ -22,7 +22,7 @@ import { NeedsYouStrip } from "./needs-you-strip";
 
 /*
  * UI v3 (BoardCardsSlack): the board's two rows. The title row: the board's icon and its project's
- * name, where it lives ("Local board · only you" / "Shared board"), the running meta and the
+ * name, where it lives ("Local project · only you" / "Shared board"), the running meta and the
  * filter; at the end the people of a shared board, Flat / By goal, Share, New card, New goal,
  * Auto-pull, the merge queue chip and the gear (Board settings, where every board setting lives:
  * the old `…` menu is gone). (Narrow, under 48rem:
@@ -251,7 +251,7 @@ export function BoardToolbar({
               {project?.name ?? BOARD_TITLE}
             </span>
           </h2>
-          {/* Where the board lives ("Local board · only you" / "Shared board"). */}
+          {/* Where the board lives ("Local project · only you" / "Shared board"). */}
           <span className="flex shrink-0 items-center text-ui-base text-s3-muted">
             <BoardPresence sharing={sharing} />
           </span>

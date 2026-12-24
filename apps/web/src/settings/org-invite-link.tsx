@@ -1,5 +1,5 @@
 import { INVITE_LINK_DAYS, INVITE_LINK_ROLES, ROLE_LABELS, type TeamInviteLink, type TeamInviteLinkPreview, type TeamRequestFailed } from "@aftermath/contracts";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { SettingRow } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Section } from "@/components/ui/section";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { call } from "@/data/connection";
+import { cn } from "@/lib/utils";
 import { RowNote } from "./row-note";
 import { inviteLinkLine } from "./organization-words";
 
@@ -124,8 +125,46 @@ export function InviteLinkRow({ teamId, link, onChanged }: { readonly teamId: st
   );
 }
 
-/** "Join with a link": paste an invite link, see what joining allows, then join. */
-export function JoinWithLink({ onJoined }: { readonly onJoined: (teamId: string) => void }) {
+/** What joining allows and what it does not, in the cloud's words. */
+export function ConsentLists({ consent, testId }: { readonly consent: { readonly allows: readonly string[]; readonly doesNotAllow: readonly string[] }; readonly testId: string }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="text-ui-sm text-text-muted">If you join, you can</span>
+      <ul data-testid={`${testId}-allows`} className="flex flex-col gap-1">
+        {consent.allows.map((line) => (
+          <li key={line} className="flex items-start gap-2 text-ui-base text-text">
+            <Icon name="check" size="sm" className="mt-0.5 shrink-0 text-status-success" />
+            {line}
+          </li>
+        ))}
+      </ul>
+      <span className="text-ui-sm text-text-muted">You cannot</span>
+      <ul data-testid={`${testId}-denies`} className="flex flex-col gap-1">
+        {consent.doesNotAllow.map((line) => (
+          <li key={line} className="flex items-start gap-2 text-ui-base text-text">
+            <Icon name="close" size="sm" className="mt-0.5 shrink-0 text-text-muted" />
+            {line}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The 36 px tile of a card's icon or letter. */
+export function CardTile({ children }: { readonly children: ReactNode }) {
+  return (
+    <span aria-hidden="true" className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg border border-sidebar-line bg-surface-2 text-text">
+      {children}
+    </span>
+  );
+}
+
+/**
+ * Join with a link: paste it, see what joining allows, then join. A section of its own, or (`card`)
+ * a card of "Start or join" for someone in no organization yet.
+ */
+export function JoinWithLink({ onJoined, card = false }: { readonly onJoined: (teamId: string, org: { readonly name: string; readonly logo?: string }) => void; readonly card?: boolean }) {
   const [text, setText] = useState("");
   const [preview, setPreview] = useState<{ readonly link: string; readonly view: TeamInviteLinkPreview } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -141,7 +180,7 @@ export function JoinWithLink({ onJoined }: { readonly onJoined: (teamId: string)
       else setError(errorOf(r.error));
     });
   };
-  const join = (link: string) => {
+  const join = (link: string, view: TeamInviteLinkPreview) => {
     setBusy(true);
     setError(null);
     void call((c) => c.JoinTeamByLink({ link })).then((r) => {
@@ -149,26 +188,26 @@ export function JoinWithLink({ onJoined }: { readonly onJoined: (teamId: string)
       if (r.ok) {
         setPreview(null);
         setText("");
-        onJoined(r.value.teamId);
+        onJoined(r.value.teamId, { name: view.name, ...(view.logo === undefined ? {} : { logo: view.logo }) });
       } else setError(errorOf(r.error));
     });
   };
-  return (
-    <Section data-testid="org-join-link" title="Join with a link" description="Paste an invite link someone sent you. You see what joining allows before you join">
-      {preview === null ? (
+  const form = (
         <form
-          className="flex items-center gap-2 px-3.5 py-2.5"
+          className={cn("flex min-w-0 flex-1 items-center gap-2", !card && "px-3.5 py-2.5")}
           onSubmit={(e) => {
             e.preventDefault();
             look();
           }}
         >
-          <Input data-testid="org-join-link-input" aria-label="Invite link" placeholder="https://…/join/…" value={text} onChange={(e) => setText(e.target.value)} className="min-w-0 flex-1" />
+          <Input data-testid="org-join-link-input" aria-label="Invite link" placeholder={card ? "Paste it here" : "https://…/join/…"} value={text} onChange={(e) => setText(e.target.value)} className="min-w-0 flex-1" />
           <Button type="submit" size="sm" variant="secondary" data-testid="org-join-link-continue" disabled={busy || text.trim() === ""}>
-            Continue
+            {busy ? "Checking…" : "Continue"}
           </Button>
         </form>
-      ) : (
+  );
+  const shown =
+    preview === null ? null : (
         <div data-testid="org-join-link-preview" className="flex flex-col gap-2 px-4 py-3">
           <span className="flex items-center gap-2.5">
             {preview.view.logo === undefined ? null : <img src={preview.view.logo} alt="" className="size-7 rounded-md object-cover" />}
@@ -177,44 +216,48 @@ export function JoinWithLink({ onJoined }: { readonly onJoined: (teamId: string)
             </span>
           </span>
           {preview.view.member ? null : (
-            <>
-              <span className="text-ui-sm text-text-muted">If you join, you can</span>
-              <ul data-testid="org-join-link-allows" className="flex flex-col gap-1">
-                {preview.view.consent.allows.map((line) => (
-                  <li key={line} className="flex items-start gap-2 text-ui-base text-text">
-                    <Icon name="check" size="sm" className="mt-0.5 shrink-0 text-status-success" />
-                    {line}
-                  </li>
-                ))}
-              </ul>
-              <span className="text-ui-sm text-text-muted">You cannot</span>
-              <ul className="flex flex-col gap-1">
-                {preview.view.consent.doesNotAllow.map((line) => (
-                  <li key={line} className="flex items-start gap-2 text-ui-base text-text">
-                    <Icon name="close" size="sm" className="mt-0.5 shrink-0 text-text-muted" />
-                    {line}
-                  </li>
-                ))}
-              </ul>
-            </>
+            <ConsentLists consent={preview.view.consent} testId="org-join-link" />
           )}
           <span className="flex justify-end gap-2 pt-1">
             <Button type="button" size="sm" variant="secondary" data-testid="org-join-link-cancel" disabled={busy} onClick={() => setPreview(null)}>
               Cancel
             </Button>
             {preview.view.member ? null : (
-              <Button type="button" size="sm" variant="primary" data-testid="org-join-link-join" disabled={busy} onClick={() => join(preview.link)}>
+              <Button type="button" size="sm" variant="primary" data-testid="org-join-link-join" disabled={busy} onClick={() => join(preview.link, preview.view)}>
                 Join {preview.view.name}
               </Button>
             )}
           </span>
         </div>
-      )}
-      {error === null ? null : (
-        <RowNote data-testid="org-join-link-error" tone="danger">
-          {error}
-        </RowNote>
-      )}
+    );
+  const failed =
+    error === null ? null : (
+      <RowNote data-testid="org-join-link-error" tone="danger">
+        {error}
+      </RowNote>
+    );
+  if (card) {
+    return (
+      <div data-testid="org-join-link" className="rounded-card border border-sidebar-line bg-surface">
+        {shown ?? (
+          <div className="flex items-center gap-3.5 px-4 py-3.5">
+            <CardTile>
+              <Icon name="link" />
+            </CardTile>
+            <div className="flex min-w-0 flex-1 flex-col gap-2">
+              <span className="text-ui-base font-semibold text-text">Have an invite link?</span>
+              {form}
+            </div>
+          </div>
+        )}
+        {failed}
+      </div>
+    );
+  }
+  return (
+    <Section data-testid="org-join-link" title="Join with a link" description="Paste an invite link someone sent you. You see what joining allows before you join">
+      {shown ?? form}
+      {failed}
     </Section>
   );
 }

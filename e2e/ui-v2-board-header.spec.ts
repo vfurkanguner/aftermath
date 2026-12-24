@@ -33,11 +33,11 @@ test(TITLE, async () => {
   const page = e.page;
   const toolbar = page.getByTestId("board-toolbar");
 
-  // A local board: the laptop badge, "Local board · only you", no shared badge and no avatars.
+  // A local board: the laptop badge, "Local project · only you", no shared badge and no avatars.
   const presence = toolbar.getByTestId("board-presence");
   await expect(presence).toBeVisible({ timeout: UI_MS });
   await expect(presence).toHaveAttribute("data-scope", "local");
-  await expect(presence).toHaveText("Local board · only you");
+  await expect(presence).toHaveText("Local project · only you");
   await expect(presence).toHaveAttribute("title", "Stored on this Mac. Only you and your agents see it");
   await expect(toolbar.getByTestId("board-members")).toHaveCount(0);
 
@@ -58,7 +58,7 @@ test(TITLE, async () => {
   await toolbar.getByTestId("board-share").click();
   const dialog = page.getByTestId("share-board-dialog");
   await expect(dialog).toBeVisible({ timeout: UI_MS });
-  await expect(dialog).toContainText("Share this board");
+  await expect(dialog).toContainText("Share this project");
   await screenshot(page, TITLE, "share-dialog");
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0, { timeout: UI_MS });

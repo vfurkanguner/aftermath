@@ -19,6 +19,7 @@ import { ChromeImportHost } from "@/side/browser/chrome-import-host";
 import { SettingsDialog } from "@/settings/settings-dialog-host";
 import { AppLinkHost } from "@/org/join-link-sheet";
 import { BoardSheets } from "@/board/board-sheets-host";
+import { OrgSheets } from "@/org/org-sheets-host";
 import { RemoteChrome } from "@/remote/link-overlay";
 import { HostFolderPickerHost } from "@/remote/host-folder-picker";
 import { RemoteChip } from "@/shell/remote-chip";
@@ -148,6 +149,8 @@ export function App() {
           {/* `aftermath://join/<token>`: what joining gives, then Join (UI v3 P8e). */}
           <AppLinkHost />
           <BoardSheets />
+          {/* Create an organization and Share a project (the workspace menu, an empty organization, Settings). */}
+          <OrgSheets />
           <HostFolderPickerHost />
           {/* First launch: the setup steps (or, for an existing user, their one-time offer). */}
           <OnboardingHost />
