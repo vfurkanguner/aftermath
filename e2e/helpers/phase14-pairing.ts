@@ -103,12 +103,22 @@ export async function remoteSection(page: Page): Promise<Locator> {
   return section;
 }
 
-/** The host: Settings → Remote access → On; its id and LAN port as the server reports them. */
+/** How long signing in may take to turn remote access on by itself (`autoEnableForAccount`). */
+const AUTO_ON_MS = 5_000;
+
+/**
+ * The host: Settings → Remote access → On; its id and LAN port as the server reports them. Signing in
+ * to an account turns it on by itself, so the switch is clicked only when that did not happen: a click
+ * on a switch that has just come on would turn it off.
+ */
 export async function turnOn(host: Instance): Promise<HostAddress> {
   const section = await remoteSection(host.page);
   const toggle = section.getByTestId("remote-access-switch");
   await expect(toggle).toBeEnabled({ timeout: UI_MS });
-  await toggle.click();
+  const auto = await expect(toggle)
+    .toHaveAttribute("data-checked", "true", { timeout: AUTO_ON_MS })
+    .then(() => true, () => false);
+  if (!auto) await toggle.click();
   await expect(toggle).toHaveAttribute("data-checked", "true", { timeout: UI_MS });
   const view = await remoteHost(host.page, (h) => h.on);
   await host.page.keyboard.press("Escape");
