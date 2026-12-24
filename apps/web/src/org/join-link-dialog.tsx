@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Icon } from "@/components/ui/icon";
 import { call } from "@/data/connection";
 import { ConsentLists } from "@/settings/org-invite-link";
 import { useSignIn } from "@/settings/sign-in-section";
@@ -91,6 +92,10 @@ export function JoinLinkDialog({ request, onDone }: JoinLinkDialogProps) {
               <DialogTitle>Sign in to join</DialogTitle>
               <DialogDescription data-testid="app-link-join-sign-in-note">{APP_LINK_COPY.signIn}</DialogDescription>
             </DialogHeader>
+            <p className="flex items-center gap-2.5 border-t border-sidebar-line pt-4 text-ui-sm text-text-muted">
+              <Icon name="account" size="sm" />
+              {APP_LINK_COPY.comeBack}
+            </p>
             <DialogFooter>
               <Button type="button" variant="secondary" data-testid="app-link-join-cancel" onClick={close}>
                 Cancel
@@ -104,7 +109,7 @@ export function JoinLinkDialog({ request, onDone }: JoinLinkDialogProps) {
                   openSettingsTab("accounts");
                 }}
               >
-                Sign in
+                Sign in to join
               </Button>
             </DialogFooter>
           </>

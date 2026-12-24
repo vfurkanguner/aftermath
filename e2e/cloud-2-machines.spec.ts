@@ -77,13 +77,15 @@ test("cloud2-machines-list-and-add", async () => {
   await expect(dialog.getByTestId("add-device-mac")).toContainText("Another Mac");
   await expect(dialog.getByTestId("add-device-server")).toContainText("Server or cloud");
 
-  // Server or cloud: a cloud host (Cloud 3: a name and Create) and an own server's pair link. This
-  // Mac is not signed in: the cloud host says so, and nothing is added (a cloud host belongs to an
-  // account; the control plane is never asked).
+  // Server or cloud: an own server's pair link, with a way to a cloud host (Cloud 3: a name and
+  // Create). This Mac is not signed in: the cloud host says so, and nothing is added (a cloud host
+  // belongs to an account; the control plane is never asked).
   await dialog.getByTestId("add-device-server").click();
   await expect(dialog).toHaveAttribute("data-step", "link", { timeout: UI_MS });
   await expect(dialog).toContainText("Add your own server");
   await page.screenshot({ path: join(SHOTS, "add-server.png") });
+  await dialog.getByTestId("add-device-use-cloud").click();
+  await expect(dialog).toHaveAttribute("data-path", "cloud", { timeout: UI_MS });
   await expect(dialog.getByTestId("add-cloud-name")).toBeVisible({ timeout: UI_MS });
   await expect(dialog).toContainText("wakes when you open it, in about a minute");
   await dialog.getByTestId("add-cloud-name").fill("Team box");
@@ -91,6 +93,8 @@ test("cloud2-machines-list-and-add", async () => {
   await expect(dialog.getByTestId("add-cloud-error")).toHaveText("Sign in on this Mac first: cloud hosts belong to your account.", { timeout: UI_MS });
   await expect(section.getByTestId("machine-row")).toHaveCount(1);
   await expect(section.getByTestId("cloud-usage")).toHaveCount(0);
+  await dialog.getByTestId("add-device-back").click();
+  await dialog.getByTestId("add-device-server").click();
   const link = dialog.getByTestId("add-server-link");
   await expect(link).toBeVisible();
   await expect(dialog.getByTestId("add-server-go")).toBeDisabled();
@@ -109,12 +113,11 @@ test("cloud2-machines-list-and-add", async () => {
   // Nothing was added: still only this Mac.
   await expect(section.getByTestId("machine-row")).toHaveCount(1);
 
-  // Back to the choice, then Another Mac: its first step says how to get the other Mac ready.
+  // Back to the choice, then Another Mac: the Macs found and the address field, at once.
   await dialog.getByTestId("add-device-back").click();
   await expect(dialog).toHaveAttribute("data-path", "choose");
   await dialog.getByTestId("add-device-mac").click();
-  await expect(dialog).toHaveAttribute("data-step", "ready", { timeout: UI_MS });
-  await dialog.getByTestId("add-device-next").click();
+  await expect(dialog).toHaveAttribute("data-step", "find", { timeout: UI_MS });
   await expect(dialog.getByTestId("connect-address")).toBeVisible({ timeout: UI_MS });
   await dialog.getByTestId("add-device-close").click();
   await expect(dialog).toHaveCount(0);

@@ -229,7 +229,8 @@ function PhoneFlow({ onStep, onDone }: { readonly onStep: (s: StepState) => void
               <span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-s3-fill-2 text-ui-xs font-semibold">
                 {i + 1}
               </span>
-              {text}
+              {/* "**words**": what the iPhone's own button says. */}
+              <span>{text.split("**").map((part, j) => (j % 2 === 1 ? <strong key={part} className="font-semibold">{part}</strong> : part))}</span>
             </li>
           ))}
         </ol>
@@ -384,8 +385,21 @@ const serverFailure = (error: unknown): string => {
   return reason === undefined ? MACHINES_COPY.connectFailures.unreachable : MACHINES_COPY.connectFailures[reason];
 };
 
-/** An own server's pair link and, under it, a cloud host; `cloudOnly` (Machines' "Cloud host"): only the latter. */
-function ServerFlow({ onStep, onDone, cloudOnly = false }: { readonly onStep: (s: StepState) => void; readonly onDone: () => void; readonly cloudOnly?: boolean }) {
+/** The pair link's form: its button is in the dialog's footer. */
+const SERVER_FORM = "add-server-form";
+
+/** An own server's pair link; `cloudOnly`: a cloud host instead. `onReady` says when there is a link to add. */
+function ServerFlow({
+  onStep,
+  onDone,
+  onReady,
+  cloudOnly,
+}: {
+  readonly onStep: (s: StepState) => void;
+  readonly onDone: () => void;
+  readonly onReady: (ready: boolean) => void;
+  readonly cloudOnly: boolean;
+}) {
   const [link, setLink] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [state, setState] = useState<"link" | "connect" | "done" | "cloud-done">("link");
@@ -414,39 +428,34 @@ function ServerFlow({ onStep, onDone, cloudOnly = false }: { readonly onStep: (s
     );
   }
   return (
-    <div data-testid="add-device-step-link" className="flex flex-col gap-2">
-      <div className="flex gap-2">
-        <Input
-          data-testid="add-server-link"
-          aria-label={MACHINES_COPY.serverLinkLabel}
-          value={link}
-          placeholder={MACHINES_COPY.serverLinkPlaceholder}
-          spellCheck={false}
-          aria-invalid={error !== null}
-          onChange={(e) => {
-            setLink(e.target.value);
-            setError(null);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && link.trim() !== "") addServer();
-          }}
-        />
-        <Button type="button" data-testid="add-server-go" disabled={link.trim() === ""} onClick={addServer}>
-          {copy.add}
-        </Button>
-      </div>
+    <form
+      id={SERVER_FORM}
+      data-testid="add-device-step-link"
+      className="flex flex-col gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (link.trim() !== "") addServer();
+      }}
+    >
+      <Input
+        data-testid="add-server-link"
+        aria-label={MACHINES_COPY.serverLinkLabel}
+        value={link}
+        placeholder={MACHINES_COPY.serverLinkPlaceholder}
+        spellCheck={false}
+        aria-invalid={error !== null}
+        onChange={(e) => {
+          setLink(e.target.value);
+          onReady(e.target.value.trim() !== "");
+          setError(null);
+        }}
+      />
       {error === null ? null : (
         <span data-testid="add-server-error" role="alert" className="text-ui-sm text-status-danger">
           {error}
         </span>
       )}
-      <span className="text-ui-sm text-text-muted">{MACHINES_COPY.serverLinkHelp}</span>
-      {/* Cloud 3: a managed cloud host, made here (a name and Create). */}
-      <div data-testid="add-device-cloud" className="mt-3 flex flex-col gap-2 border-t border-sidebar-line pt-4">
-        <span className="text-ui-base font-semibold text-text">{copy.orCloud}</span>
-        <CreateCloudHost onCreated={() => setState("cloud-done")} />
-      </div>
-    </div>
+    </form>
   );
 }
 
@@ -470,12 +479,14 @@ export function AddDeviceDialog({
 }) {
   const [path, setPath] = useState<DevicePath | null>(initial);
   const [step, setStep] = useState<StepState | null>(null);
+  const [linkReady, setLinkReady] = useState(false);
   useEffect(() => {
     setPath(open ? initial : null);
     setStep(null);
   }, [open, initial]);
   const pick = (next: DevicePath | null) => {
     setStep(null);
+    setLinkReady(false);
     setPath(next);
   };
   const close = () => (announcePairedHostsChanged(), onClose());
@@ -507,12 +518,23 @@ export function AddDeviceDialog({
         {path === null ? <ChoosePath onPick={pick} /> : null}
         {path === "phone" ? <PhoneFlow onStep={setStep} onDone={close} /> : null}
         {path === "mac" ? <MacFlow onStep={setStep} onPaired={onPaired} onDone={close} /> : null}
-        {path === "server" || path === "cloud" ? <ServerFlow key={path} onStep={setStep} onDone={close} cloudOnly={path === "cloud"} /> : null}
+        {path === "server" || path === "cloud" ? <ServerFlow key={path} onStep={setStep} onDone={close} onReady={setLinkReady} cloudOnly={path === "cloud"} /> : null}
         {done ? null : (
           <DialogFooter>
+            {path === "server" && step?.current === "link" ? (
+              <Button type="button" variant="quiet" size="sm" data-testid="add-device-use-cloud" className="-ml-2 sm:mr-auto" onClick={() => pick("cloud")}>
+                <Icon name="cloud" size="sm" />
+                {ADD_DEVICE_COPY.server.orCloud}
+              </Button>
+            ) : null}
             <Button type="button" variant={path === "phone" ? "chip" : "quiet"} size="sm" data-testid="add-device-close" onClick={close}>
               {path === "phone" ? ADD_DEVICE_COPY.close : ADD_DEVICE_COPY.cancel}
             </Button>
+            {path === "server" && step?.current === "link" ? (
+              <Button type="submit" form={SERVER_FORM} size="sm" data-testid="add-server-go" disabled={!linkReady}>
+                {ADD_DEVICE_COPY.server.add}
+              </Button>
+            ) : null}
           </DialogFooter>
         )}
       </DialogContent>

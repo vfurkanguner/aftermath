@@ -28,6 +28,7 @@ import { useBoardSharing } from "@/data/board-sharing";
 import { call } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
 import { moveOrganizationToCloud } from "@/org/create-org";
+import { openInviteLink } from "@/org/join-link-sheet";
 import { APP_LINK_COPY, openJoinedOrganization } from "@/org/join-link-model";
 import { OrgLogoPicker } from "@/org/org-logo-picker";
 import { inviteAnswered, openCreateOrganization, openShareProject, useOrgSheets } from "@/org/org-sheets";
@@ -103,16 +104,25 @@ export function OrganizationSection({ policy }: { readonly policy: TeamPolicyVie
   }
   if (view === null) {
     return (
-      <Section data-testid="settings-org" title="Organization">
-        <div className="flex items-center gap-3 pr-4">
-          <RowNote data-testid="org-signed-out" className="min-w-0 flex-1">
-            Sign in to Aftermath to see your organizations and invitations.
-          </RowNote>
-          <Button type="button" size="sm" variant="primary" data-testid="org-sign-in" onClick={() => selectSettingsTab("accounts")}>
+      <div data-testid="settings-org" className="flex min-h-full flex-col">
+        <div data-testid="org-signed-out" className="flex min-h-100 flex-1 flex-col items-center justify-center text-center">
+          <span aria-hidden="true" className="flex size-12 items-center justify-center rounded-xl border border-sidebar-line bg-surface text-text">
+            <Icon name="organization" size="lg" />
+          </span>
+          <h3 className="mt-5 text-ui-lg font-semibold text-text">Work on projects with your team</h3>
+          <p className="mt-2 max-w-85 text-ui-base text-text-muted">Sign in to create an organization or join the one you were invited to.</p>
+          <Button type="button" variant="primary" className="mt-5" data-testid="org-sign-in" onClick={() => selectSettingsTab("accounts")}>
             Sign in
           </Button>
         </div>
-      </Section>
+        <JoinWithLink
+          card
+          onLink={(link) => {
+            closeSettings();
+            openInviteLink(link);
+          }}
+        />
+      </div>
     );
   }
   // The one picked here, else the one an invite was asked for, else the workspace in front.

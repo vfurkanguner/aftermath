@@ -12,7 +12,8 @@ import { addOrganization, getWorkspaceState, selectWorkspace } from "@/shell/wor
 export const APP_LINK_COPY = {
   unsupported: "Aftermath can't open that link. Nothing was changed.",
   invalid: "That invite link isn't valid. Ask the organization for a new one.",
-  signIn: "Sign in to Aftermath to join. Your invite waits here until you do.",
+  signIn: "Your invite is kept. After you sign in you see what joining allows, and decide.",
+  comeBack: "You come back here after you sign in",
   disconnected: "This window lost its connection to Aftermath. Try again.",
   offline: "Aftermath's server could not be reached. Check your connection and try again.",
   failed: "Something went wrong. Try again.",

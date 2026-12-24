@@ -164,7 +164,7 @@ export function CardTile({ children }: { readonly children: ReactNode }) {
  * Join with a link: paste it, see what joining allows, then join. A section of its own, or (`card`)
  * a card of "Start or join" for someone in no organization yet.
  */
-export function JoinWithLink({ onJoined, card = false }: { readonly onJoined: (teamId: string, org: { readonly name: string; readonly logo?: string }) => void; readonly card?: boolean }) {
+export function JoinWithLink({ onJoined, card = false, onLink }: { /** Signed out: the join dialog takes the link and keeps it through the sign-in. */ readonly onLink?: (link: string) => void; readonly onJoined?: (teamId: string, org: { readonly name: string; readonly logo?: string }) => void; readonly card?: boolean }) {
   const [text, setText] = useState("");
   const [preview, setPreview] = useState<{ readonly link: string; readonly view: TeamInviteLinkPreview } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -172,6 +172,7 @@ export function JoinWithLink({ onJoined, card = false }: { readonly onJoined: (t
   const look = () => {
     const link = text.trim();
     if (link === "") return;
+    if (onLink !== undefined) return onLink(link);
     setBusy(true);
     setError(null);
     void call((c) => c.PreviewTeamInviteLink({ link })).then((r) => {
@@ -188,7 +189,7 @@ export function JoinWithLink({ onJoined, card = false }: { readonly onJoined: (t
       if (r.ok) {
         setPreview(null);
         setText("");
-        onJoined(r.value.teamId, { name: view.name, ...(view.logo === undefined ? {} : { logo: view.logo }) });
+        onJoined?.(r.value.teamId, { name: view.name, ...(view.logo === undefined ? {} : { logo: view.logo }) });
       } else setError(errorOf(r.error));
     });
   };

@@ -289,7 +289,7 @@ export const ADD_DEVICE_COPY = {
   },
   phone: {
     title: "Add your iPhone",
-    steps: ["Open Aftermath on your iPhone", "Tap Scan a code", "Point it at this screen"],
+    steps: ["Open Aftermath on your iPhone", "Tap **Scan a code**", "Point it at this screen"],
     waiting: "Waiting for your iPhone",
     starting: "Making a code…",
     offTitle: "Turn on remote access first",
@@ -324,7 +324,7 @@ export const ADD_DEVICE_COPY = {
     title: "Add your own server",
     body: "Start Aftermath on the server. It prints a link; paste it here.",
     add: "Add server",
-    orCloud: "Or use a cloud host",
+    orCloud: "Use a cloud host",
     connecting: "Connecting to the server…",
     doneTitle: "Server added",
     doneBody: "It shows under Machines.",
@@ -343,7 +343,7 @@ export const ADD_DEVICE_COPY = {
     remoteOn: { label: "Remote access on the other Mac", fix: "On the other Mac, turn on Settings › Remote access, then click “Pair a device”." },
     firewall: { label: "Firewall", fix: "On the other Mac, let Aftermath through the firewall (System Settings › Network › Firewall › Options)." },
     wifi: { label: "Same network", fix: "Put both Macs on the same network with Wi-Fi client isolation off (guest networks often block devices from reaching each other)." },
-    tailscale: { label: "Tailscale address", fix: "On another network, type the other Mac's Tailscale address (shown under its Reachable on) instead." },
+    tailscale: { label: "Tailscale address", fix: "On another network, type the other Mac's Tailscale address (shown there under Remote access › Advanced) instead." },
     typeAddress: "Type an address",
   },
   /** The other Mac is on but not waiting for a pairing (it used to say a generic "not accepting pairings"). */

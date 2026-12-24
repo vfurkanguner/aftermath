@@ -488,6 +488,7 @@ test("cloud3-app-badges-wake-no-background-wake-create-remove", async () => {
   const dialog = a.page.getByTestId("add-device-dialog");
   await expect(dialog).toBeVisible({ timeout: UI_MS });
   await dialog.getByTestId("add-device-server").click();
+  await dialog.getByTestId("add-device-use-cloud").click();
   await dialog.getByTestId("add-cloud-name").fill("Night builds");
   await dialog.getByTestId("add-cloud-create").click();
   await expect(dialog).toHaveAttribute("data-step", "done", { timeout: UI_MS });

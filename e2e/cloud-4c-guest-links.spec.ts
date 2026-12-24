@@ -71,6 +71,13 @@ test("cloud-4c-guest-link-propose-owner-sends-no-diff", async () => {
   const panel = await openThreadPanel(e.page, thread);
   await sendAndWait(e.page, e.dataDir, panel, thread.id, "hello from the owner");
 
+  // The header's Share says who reads the thread now: nobody else.
+  await panel.getByTestId("thread-share-button").click();
+  const share = e.page.getByTestId("share-menu");
+  await expect(share.getByTestId("share-private")).toContainText("Only you", { timeout: UI_MS });
+  await screenshot(e.page, TITLE, "share-private");
+  await e.page.keyboard.press("Escape");
+
   // The owner makes a link (24 h by default) from the chat's menu.
   await panel.getByTestId("chat-menu").click();
   await e.page.getByTestId("guest-link-open").click();
@@ -86,6 +93,14 @@ test("cloud-4c-guest-link-propose-owner-sends-no-diff", async () => {
   const url = await dialog.getByTestId("guest-link-url-local").inputValue({ timeout: UI_MS });
   expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/guest\/[A-Za-z0-9_-]{20,}$/);
   await screenshot(e.page, TITLE, "link");
+  await e.page.keyboard.press("Escape");
+
+  // With a live link Share no longer says Private.
+  await panel.getByTestId("thread-share-button").click();
+  await expect(share.getByTestId("share-linked")).toBeVisible({ timeout: UI_MS });
+  await expect(share.getByTestId("share-private")).toHaveCount(0);
+  await share.getByTestId("share-copy-link").click();
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
   await e.page.keyboard.press("Escape");
 
   // The first browser opens it: the chat's text, no tool calls.

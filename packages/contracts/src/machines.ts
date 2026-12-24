@@ -407,7 +407,6 @@ export const MACHINES_COPY = {
   },
   serverLinkLabel: "Pair link",
   serverLinkPlaceholder: "aftermath://server?h=…",
-  serverLinkHelp: "The server never needs your password: this Mac vouches for it.",
   serverLinkInvalid: "That isn't a server pair link. Copy the whole line that starts with aftermath://server",
   connectFailures: {
     "not-signed-in": "Sign in on this Mac first: the server is bound to your account.",

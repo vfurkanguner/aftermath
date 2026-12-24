@@ -54,8 +54,16 @@ test("organization-make-invite-share-join-leave", async () => {
   // Signed out: Settings › Organization offers Sign in, not a sentence about where to go.
   let panel = await openSettings(o.page, "org");
   await expect(panel.getByTestId("org-sign-in")).toBeVisible({ timeout: UI_MS });
+  await expect(panel.getByTestId("org-signed-out")).toContainText("Work on projects with your team");
   await shot(o.page, "settings-signed-out");
-  await closeSettings(o.page);
+  // An invite link pasted here is kept through the sign-in by the join dialog.
+  await panel.getByTestId("org-join-link-input").fill("https://auth.example.test/join/l-abcdefgh.abcdefghijklmnop0123");
+  await panel.getByTestId("org-join-link-continue").click();
+  const waiting = o.page.getByTestId("app-link-join");
+  await expect(waiting).toHaveAttribute("data-phase", "sign-in", { timeout: UI_MS });
+  await shot(o.page, "join-signed-out");
+  await waiting.getByTestId("app-link-join-cancel").click();
+  await expect(waiting).toHaveCount(0);
 
   // Create an organization asks to sign in; the typed name waits.
   let dialog = await openCreateOrganization(o.page);

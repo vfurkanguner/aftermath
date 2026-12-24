@@ -11,6 +11,7 @@ import { prefetchReviewPane } from "@/review/load";
 import { SandboxChip, SandboxControl } from "./sandbox-toggle";
 import { ChatLoopChip } from "./loop-chip";
 import { MoveMenu } from "./move-menu";
+import { ShareMenu } from "./share-menu";
 import { WorktreeMenu } from "./worktree-menu";
 import { formatCost, formatCostExact, formatTokens, formatTokensExact } from "@/usage/format";
 
@@ -356,6 +357,7 @@ export const ChatHeader = memo(function ChatHeader({
       {threadId !== null && projectId !== null && review !== null ? (
         <DiffStat threadId={threadId} projectId={projectId} review={review} worktree={isWorktree} />
       ) : null}
+      {meta !== undefined ? <ShareMenu thread={meta} /> : null}
       {/* The thread to another machine or project; its progress stands where the composer was. */}
       {meta !== undefined ? <MoveMenu thread={meta} running={running} /> : null}
       {/* UI v3 (ChatSlack): the info button last, opening the chat's details. */}
