@@ -1509,6 +1509,7 @@ export function Composer({
           threadId={target.threadId}
           queue={queue}
           paused={threadMeta?.queuePaused}
+          canCutIn={running && threadMeta !== undefined && threadMeta.card === undefined}
           onEdit={(message) => void editQueued(message)}
           onRemove={(message) => {
             handledQueued.current.add(message.id);

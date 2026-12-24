@@ -1,11 +1,13 @@
-import { useState } from "react";
-import { AgentMark } from "@/components/agent-mark";
+import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { respond } from "@/data/store";
 import type { Decision, PartView } from "@/data/thread-view";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { cn } from "@/lib/utils";
 import { Icon } from "@/components/ui/icon";
+import { Textarea } from "@/components/ui/textarea";
+import { ASK_CARD_CLASS, ASK_FOOTER_CLASS } from "./ask-card";
+import { planSteps } from "./plan-steps";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
 
@@ -16,13 +18,14 @@ export const planTextOf = (input: unknown): string => {
 };
 
 /**
- * Claude's plan (plan mode's `ExitPlanMode`), for the owner to approve. Pending, it is a row of
- * the composer's tray: the plan itself, then "Start with Auto", "Start with Ask", or "Revise",
+ * Claude's plan (plan mode's `ExitPlanMode`), for the owner to approve. Pending, it is a card
+ * above the composer: the plan itself, then "Start", "Start, ask me first", or "Change the plan",
  * which opens a field for what to change and sends it back. Testids: `plan-card`, `plan-text`,
  * `plan-approve-auto`, `plan-approve-ask`, `plan-revise`, `plan-feedback-input`, `plan-feedback-send`.
  */
 export function PlanCard({ threadId, part, agentLabel }: { threadId: string; part: ApprovalPart; agentLabel: string }) {
   const plan = planTextOf(part.input);
+  const steps = useMemo(() => planSteps(plan), [plan]);
   const [revising, setRevising] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [sending, setSending] = useState(false);
@@ -32,90 +35,78 @@ export function PlanCard({ threadId, part, agentLabel }: { threadId: string; par
     void respond(threadId, part.requestId, decision, undefined, answer).finally(() => setSending(false));
   };
   return (
-    <div data-testid="plan-card" className="flex shrink-0 flex-col gap-4 px-5 pt-4 pb-4 text-sm">
-      <div className="flex items-center gap-2.5 text-[12px] leading-5 text-text-muted">
-        <AgentMark kind="claude" className="size-6" />
-        <span data-testid="approval-title" data-tool={part.toolName}>
-          {agentLabel}'s plan is ready
+    <div data-testid="plan-card" className={cn(ASK_CARD_CLASS, "gap-3")}>
+      <div className="flex items-center gap-3">
+        <span data-testid="approval-title" data-tool={part.toolName} className="min-w-0 flex-1 text-ui-md font-semibold text-text">
+          {agentLabel}'s plan
         </span>
-        <span className="ml-auto flex items-center gap-1.5">
-          <Icon name="plan" size="sm" aria-hidden="true" />
-          Plan mode
-        </span>
+        {steps === null ? null : <span className="shrink-0 text-ui-base text-text-muted">{`${steps.length} steps`}</span>}
       </div>
       {plan === "" ? (
-        <p data-testid="plan-text" className="text-[14px] leading-6 text-text-muted">
-          {agentLabel} wrote the plan in its message above. Approve it to start, or say what to change.
+        <p data-testid="plan-text" className="text-ui-md text-text-muted">
+          {agentLabel} wrote the plan in its message above. Start it, or say what to change.
         </p>
-      ) : (
-        <div data-testid="plan-text" className="max-h-[40vh] overflow-y-auto rounded-xl border border-border bg-surface-2/50 px-5 py-4">
+      ) : steps === null ? (
+        <div data-testid="plan-text" className="max-h-[40vh] overflow-y-auto">
           <RichMarkdown text={plan} scopeId={`plan-${part.requestId}`} streaming={false} holdDiagrams={false} variant="turn" />
         </div>
+      ) : (
+        <ol data-testid="plan-text" data-steps={steps.length} className="flex max-h-[40vh] flex-col gap-3.5 overflow-y-auto">
+          {steps.map((s, i) => (
+            <li key={i} className="flex min-w-0 gap-3">
+              <span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-s3-fill-2 text-ui-xs font-semibold text-text tabular-nums">
+                {i + 1}
+              </span>
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-ui-md font-medium text-text">{s.title}</span>
+                {s.detail === "" ? null : <span className="text-ui-base text-text-muted">{s.detail}</span>}
+              </span>
+            </li>
+          ))}
+        </ol>
       )}
       {revising ? (
-        <div className="flex flex-col gap-2">
-          <textarea
-            data-testid="plan-feedback-input"
-            autoFocus
-            rows={3}
-            value={feedback}
-            onChange={(e) => setFeedback(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && feedback.trim() !== "") send("deny", { feedback: feedback.trim() });
-              if (e.key === "Escape") setRevising(false);
-            }}
-            placeholder="What should change? (⌘↩ to send)"
-            aria-label="What should change in the plan"
-            className="resize-none rounded-xl border border-border bg-surface px-4 py-3 text-[14px] leading-6 text-text outline-none focus:border-tint"
-          />
-        </div>
+        <Textarea
+          data-testid="plan-feedback-input"
+          autoFocus
+          rows={3}
+          value={feedback}
+          onChange={(e) => setFeedback(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && feedback.trim() !== "") send("deny", { feedback: feedback.trim() });
+            if (e.key === "Escape") {
+              // It closes the field; it does not reach the thread's own Esc, which stops the turn.
+              e.preventDefault();
+              setRevising(false);
+            }
+          }}
+          placeholder="What should change? (⌘↩ to send)"
+          aria-label="What should change in the plan"
+        />
       ) : null}
-      {/* Pinned to the tray's bottom edge: a long plan scrolls, the answers stay in reach. */}
-      <div className="sticky bottom-0 -mx-5 -mb-4 flex flex-wrap items-center gap-1.5 border-t border-border bg-surface px-5 py-3">
+      <div className={ASK_FOOTER_CLASS}>
         {revising ? (
           <>
-            <Button data-testid="plan-revise-cancel" size="sm" variant="ghost" className="text-text-muted" disabled={sending} onClick={() => setRevising(false)}>
-              <Icon name="close" size="auto" aria-hidden="true" />
+            <Button data-testid="plan-revise-cancel" size="sm" variant="quiet" disabled={sending} onClick={() => setRevising(false)}>
               Cancel
             </Button>
-            <Button
-              data-testid="plan-feedback-send"
-              size="sm"
-              className="ml-auto"
-              disabled={feedback.trim() === "" || sending}
-              onClick={() => send("deny", { feedback: feedback.trim() })}
-            >
-              <Icon name="send" size="auto" aria-hidden="true" />
+            <span className="flex-1" />
+            <Button data-testid="plan-feedback-send" size="sm" variant="primary" disabled={feedback.trim() === "" || sending} onClick={() => send("deny", { feedback: feedback.trim() })}>
               Send changes
             </Button>
           </>
         ) : (
           <>
-            <Button data-testid="plan-revise" size="sm" variant="ghost" className="text-text-muted" disabled={sending} onClick={() => setRevising(true)}>
-              <Icon name="rename" size="auto" aria-hidden="true" />
-              Revise
+            <Button data-testid="plan-revise" size="sm" variant="quiet" disabled={sending} onClick={() => setRevising(true)}>
+              <Icon name="edit" size="sm" aria-hidden="true" />
+              Change the plan
             </Button>
-            <Button
-              data-testid="plan-approve-ask"
-              size="sm"
-              variant="outline"
-              className="ml-auto"
-              title="Start, asking before each tool"
-              disabled={sending}
-              onClick={() => send("approve", { mode: "ask" })}
-            >
-              <Icon name="ask" size="auto" aria-hidden="true" />
-              Start with Ask
+            <span className="flex-1" />
+            <Button data-testid="plan-approve-ask" size="sm" variant="chip" title="Start, asking before each tool" disabled={sending} onClick={() => send("approve", { mode: "ask" })}>
+              Start, ask me first
             </Button>
-            <Button
-              data-testid="plan-approve-auto"
-              size="sm"
-              title="Start, using tools without asking"
-              disabled={sending}
-              onClick={() => send("approve", { mode: "auto" })}
-            >
-              <Icon name="trusted" size="auto" aria-hidden="true" />
-              Start with Auto
+            <Button data-testid="plan-approve-auto" size="sm" variant="primary" title="Start, using tools without asking" disabled={sending} onClick={() => send("approve", { mode: "auto" })}>
+              Start
             </Button>
           </>
         )}
@@ -131,13 +122,13 @@ export function PlanDecided({ part, decision }: { part: ApprovalPart; decision: 
   const [open, setOpen] = useState(false);
   const mark = approved ? "check" : decision === "deny" ? "rename" : "close";
   const label = approved
-    ? `Plan approved${part.planMode === "auto" ? " · started with Auto" : part.planMode === "ask" ? " · started with Ask" : ""}`
+    ? `Plan approved${part.planMode === "auto" ? " · started" : part.planMode === "ask" ? " · started, asks first" : ""}`
     : decision === "deny"
       ? "Plan sent back"
       : "Cancelled";
   return (
-    <div data-testid="approval-card" data-plan="" className="mb-4 flex items-start gap-2.5 text-[12px] leading-5 text-text-muted">
-      <Icon name={mark} aria-hidden="true" className={cn("mt-0.5 shrink-0", approved ? "text-ok" : "text-text-muted")} />
+    <div data-testid="approval-card" data-plan="" className="flex min-h-8 items-start gap-3 py-1.5 text-ui-base text-text-muted">
+      <Icon name={mark} aria-hidden="true" className={cn("mt-px shrink-0", approved ? "text-ok" : "text-text-muted")} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex items-center gap-2">
           <span data-testid="approval-decision">{label}</span>
@@ -153,7 +144,7 @@ export function PlanDecided({ part, decision }: { part: ApprovalPart; decision: 
           </span>
         )}
         {open && plan !== "" ? (
-          <div className="mt-1 rounded-xl border border-border bg-surface-2/50 px-4 py-3 text-text">
+          <div className="mt-1 rounded-card border border-sidebar-line px-4 py-3 text-text">
             <RichMarkdown text={plan} scopeId={`plan-decided-${part.requestId}`} streaming={false} holdDiagrams={false} variant="turn" />
           </div>
         ) : null}

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { respond } from "@/data/store";
 import type { Decision, PartView } from "@/data/thread-view";
-import { AgentMark } from "@/components/agent-mark";
+import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import {
   answerOf,
@@ -15,14 +15,16 @@ import {
   toggle,
 } from "./question-answers";
 import { Icon } from "@/components/ui/icon";
+import { ASK_CARD_CLASS, ASK_FOOTER_CLASS } from "./ask-card";
+import { ChoiceRow } from "./choice-row";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
 
 /**
- * Claude's `AskUserQuestion`, answered here. Pending, it is a row of the tray docked on the
- * composer, one question at a time: its options (radio, or checkboxes for a multi-select), an
+ * Claude's `AskUserQuestion`, answered here. Pending, it is a card above the composer, one question
+ * at a time: its options (radio, or checkboxes for a multi-select), an
  * "Other" choice with a text field, the picked option's preview; Next (a single choice moves on by
- * itself), Back, Skip, and Submit on the last. Answered, it
+ * itself), Back, Skip, and Send on the last. Answered, it
  * shrinks to the questions and their answers in its turn. Testids: `question-card`, `question`,
  * `question-option` (`data-label`, `aria-checked`), `question-other-input`, `question-submit`,
  * `question-skip`, `question-answer`.
@@ -70,66 +72,38 @@ export function QuestionCard({ threadId, part, agentLabel }: { threadId: string;
     );
   };
   return (
-    <div data-testid="question-card" data-step={step} className="flex shrink-0 flex-col gap-4 px-5 pt-4 pb-4 text-sm">
-      <div className="flex items-center gap-2.5 text-[12px] leading-5 text-text-muted">
-        <AgentMark kind="claude" className="size-6" />
-        <span data-testid="approval-title" data-tool={part.toolName}>
-          {agentLabel} has {questions.length === 1 ? "a question" : `${questions.length} questions`}
-        </span>
-        {questions.length > 1 ? (
-          <span data-testid="question-progress" aria-label={`Question ${step + 1} of ${questions.length}`} className="ml-auto flex items-center gap-2 tabular-nums">
-            {/* One dot per question: done, current (long), ahead. */}
-            <span aria-hidden="true" className="flex items-center gap-1">
-              {questions.map((q, i) => (
-                <span
-                  key={q.question}
-                  className={cn(
-                    "h-1.5 rounded-full transition-all duration-(--motion-fast)",
-                    i === step ? "w-4 bg-tint" : i < step ? "w-1.5 bg-tint/50" : "w-1.5 bg-text-muted/30",
-                  )}
-                />
-              ))}
-            </span>
-            {step + 1} / {questions.length}
-          </span>
-        ) : null}
-      </div>
+    <div data-testid="question-card" data-step={step} className={cn(ASK_CARD_CLASS, "gap-3")}>
+      <span data-testid="approval-title" data-tool={part.toolName} className="sr-only">
+        {agentLabel} has {questions.length === 1 ? "a question" : `${questions.length} questions`}
+      </span>
       {current === undefined ? null : (
         <QuestionField
           key={current.question}
           index={step}
+          count={questions.length}
           question={current}
           choice={choices[step] ?? EMPTY_CHOICE}
           onChange={(c) => set(step, c)}
           focusOnShow={moved.current}
         />
       )}
-      {/* Pinned to the tray's bottom edge: a long card scrolls, the actions stay in reach. */}
-      <div className="sticky bottom-0 -mx-5 -mb-4 flex items-center gap-1.5 border-t border-border bg-surface px-5 py-3">
+      <div className={ASK_FOOTER_CLASS}>
+        <Button data-testid="question-skip" size="sm" variant="quiet" disabled={sending} onClick={() => send("deny")}>
+          Skip
+        </Button>
+        <span className="flex-1" />
         {step > 0 ? (
-          <Button data-testid="question-back" size="sm" variant="ghost" className="text-text-muted" disabled={sending} onClick={() => go(step - 1)}>
-            <Icon name="chevronLeft" size="auto" aria-hidden="true" />
+          <Button data-testid="question-back" size="sm" variant="quiet" disabled={sending} onClick={() => go(step - 1)}>
             Back
           </Button>
         ) : null}
-        <Button data-testid="question-skip" size="sm" variant="ghost" className="ml-auto text-text-muted" disabled={sending} onClick={() => send("deny")}>
-          <Icon name="skip" size="auto" aria-hidden="true" />
-          Skip
-        </Button>
         {last ? (
-          <Button data-testid="question-submit" size="sm" disabled={answers === null || sending} onClick={() => send("approve")}>
-            <Icon name="check" size="auto" aria-hidden="true" />
-            Submit
+          <Button data-testid="question-submit" size="sm" variant="primary" disabled={answers === null || sending} onClick={() => send("approve")}>
+            Send
           </Button>
         ) : (
-          <Button
-            data-testid="question-next"
-            size="sm"
-            disabled={!currentAnswered}
-            onClick={() => go(step + 1)}
-          >
+          <Button data-testid="question-next" size="sm" variant="primary" disabled={!currentAnswered} onClick={() => go(step + 1)}>
             Next
-            <Icon name="chevronRight" size="auto" aria-hidden="true" />
           </Button>
         )}
       </div>
@@ -142,12 +116,14 @@ const AUTO_ADVANCE_MS = 250;
 
 function QuestionField({
   index,
+  count,
   question,
   choice,
   onChange,
   focusOnShow,
 }: {
   index: number;
+  count: number;
   question: Question;
   choice: Choice;
   onChange: (c: Choice) => void;
@@ -169,66 +145,48 @@ function QuestionField({
   // The picked option's preview (a mockup, a snippet), when it has one. Never on hover or focus:
   // the tray grows upward as it opens, which would move the rows out from under the pointer.
   const shownPreview = question.options.find((o) => choice.picked.includes(o.label) && o.preview !== undefined)?.preview;
-  const role = question.multiSelect ? "checkbox" : "radio";
   const rows: Array<{ label: string; description: string; isOther: boolean }> = [
     ...question.options.map((o) => ({ label: o.label, description: o.description, isOther: false })),
     { label: OTHER_LABEL, description: "", isOther: true },
   ];
   return (
     <div ref={groupRef} data-testid="question" data-index={index} role="group" aria-labelledby={`${id}-q`} className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        {question.header === "" ? null : (
-          <span className="text-[11px] font-medium tracking-wide text-text-muted">{question.header}</span>
-        )}
-        <span id={`${id}-q`} className="text-[15px] leading-6 font-medium text-text">
-          {question.question}
-        </span>
-        {question.multiSelect ? <span className="text-[12px] text-text-muted">Choose all that apply</span> : null}
+      <div className="flex items-start gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span id={`${id}-q`} className="text-ui-md font-semibold text-text">
+            {question.question}
+          </span>
+          {question.multiSelect ? <span className="text-ui-base text-text-muted">Choose all that apply</span> : null}
+        </div>
+        {count > 1 ? (
+          <span data-testid="question-progress" aria-label={`Question ${index + 1} of ${count}`} className="shrink-0 text-ui-base text-text-muted tabular-nums">
+            {index + 1} of {count}
+          </span>
+        ) : null}
       </div>
-      <div role={question.multiSelect ? "group" : "radiogroup"} aria-labelledby={`${id}-q`} className="flex flex-col gap-2">
+      <div role={question.multiSelect ? "group" : "radiogroup"} aria-labelledby={`${id}-q`} className="-mx-1.5 flex flex-col gap-0.5">
         {rows.map((row) => {
           const checked = row.isOther ? choice.other : choice.picked.includes(row.label);
           return (
             <div key={row.label} className="flex flex-col">
-              <button
-                type="button"
-                role={role}
-                aria-checked={checked}
+              <ChoiceRow
                 data-testid="question-option"
                 data-label={row.label}
+                on={checked}
+                many={question.multiSelect}
+                title={row.isOther ? "Something else…" : row.label}
+                detail={row.description}
                 onClick={() => onChange(toggle(question, choice, row.isOther ? null : row.label))}
-                className={cn(
-                  "flex w-full items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors duration-(--motion-fast) outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
-                  checked ? "border-tint bg-tint/10" : "border-border bg-surface hover:border-text-muted/40 hover:bg-surface-2",
-                )}
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "flex size-[18px] shrink-0 items-center justify-center border-[1.5px]",
-                    question.multiSelect ? "rounded-[5px]" : "rounded-full",
-                    checked ? "border-tint bg-tint text-tint-foreground" : "border-text-muted/50",
-                  )}
-                >
-                  {checked ? (
-                    question.multiSelect ? <Icon name="check" className="size-3" /> : <span className="size-2 rounded-full bg-current" />
-                  ) : null}
-                </span>
-                {/* The label, its description under it. */}
-                <span className="flex min-w-0 flex-col gap-0.5">
-                  <span className="text-[14px] leading-5 font-medium text-text">{row.isOther ? "Other…" : row.label}</span>
-                  {row.description === "" ? null : <span className="text-[12px] leading-4 text-text-muted">{row.description}</span>}
-                </span>
-              </button>
+              />
               {row.isOther && checked ? (
-                <input
+                <Input
                   data-testid="question-other-input"
                   autoFocus
                   aria-label={`Your answer: ${question.question}`}
                   value={choice.otherText}
                   onChange={(e) => onChange({ ...choice, otherText: e.currentTarget.value })}
                   placeholder="Type your answer"
-                  className="mt-2 h-10 rounded-xl border border-border bg-surface px-4 text-[14px] text-text outline-none focus:border-tint"
+                  className="mx-1.5 mt-2 w-auto"
                 />
               ) : null}
             </div>
@@ -236,10 +194,7 @@ function QuestionField({
         })}
       </div>
       {shownPreview === undefined ? null : (
-        <pre
-          data-testid="question-preview"
-          className="max-h-40 overflow-auto rounded-xl border border-border bg-surface-2 px-4 py-3 font-mono text-[12px] leading-5 whitespace-pre-wrap text-text"
-        >
+        <pre data-testid="question-preview" className="max-h-40 overflow-auto rounded-lg bg-s3-fill px-3 py-2.5 font-mono text-ui-sm whitespace-pre-wrap text-text">
           {shownPreview}
         </pre>
       )}
@@ -257,8 +212,8 @@ export function QuestionDecided({ part, decision }: { part: ApprovalPart; decisi
   const answered = decision !== "deny" && decision !== "cancelled";
   const mark = answered ? "check" : decision === "deny" ? "skip" : "cancelled";
   return (
-    <div data-testid="approval-card" data-question="" className="mb-4 flex items-start gap-2.5 text-[12px] leading-5 text-text-muted">
-      <Icon name={mark} aria-hidden="true" className={cn("mt-0.5 shrink-0", answered ? "text-ok" : "text-text-muted")} />
+    <div data-testid="approval-card" data-question="" className="flex min-h-8 items-start gap-3 py-1.5 text-ui-base text-text-muted">
+      <Icon name={mark} aria-hidden="true" className={cn("mt-px shrink-0", answered ? "text-ok" : "text-text-muted")} />
       <div className="flex min-w-0 flex-1 flex-col">
         <span data-testid="approval-decision">{answered ? "Answered" : decision === "deny" ? "Skipped" : "Cancelled"}</span>
         {answered && part.answers !== null

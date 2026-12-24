@@ -8,6 +8,7 @@ import { launchApp, type Launched, makeTempRoot, removeTempRoot } from "./helper
 import { rawRpc } from "./helpers/observe";
 import { openCdp } from "./helpers/perf";
 import { addProject, FIXTURES_DIR, makeGitRepo, serverPid } from "./helpers/project";
+import { openSteps } from "./helpers/steps";
 import { createReporter, PERF_TAG } from "./helpers/report";
 import { launchTerminalApp, terminals } from "./helpers/terminal";
 import {
@@ -321,6 +322,7 @@ test("subagent-steps-grouped", async () => {
   const { chat } = await firstTurn(page, "sdk-subagent");
   const assistant = chat.getByTestId("message-assistant").last();
   const check = async () => {
+    await openSteps(assistant);
     const group = assistant.getByTestId("subagent-group");
     await expect(group).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
     await expect(group.getByTestId("subagent-title")).toHaveText("Find the config file");
@@ -411,6 +413,7 @@ test("subagent-shown-in-sidebar", async () => {
     await page.evaluate(() => (window as unknown as { __subagentLeft: boolean }).__subagentLeft),
     "the line folded away before it was removed",
   ).toBe(true);
+  await openSteps(panel);
   await expect(panel.getByTestId("subagent-group")).toHaveAttribute("data-run-state", "done");
   await screenshot(page, t, "ended");
   evidence(t, { threadId, runningLine: "Find the config file", clearedAfterTurn: true });
@@ -448,7 +451,7 @@ test("footnote-shows-turn-usage", async () => {
   const { page } = await chatApp();
   const { chat } = await firstTurn(page, "usage-basic");
   const footnote = chat.getByTestId("turn-usage");
-  await expect(footnote).toHaveText("1.5k tokens · $0.01 · 4.2s · 75% cached");
+  await expect(footnote).toHaveAttribute("title", "1.5k tokens · $0.01 · 4.2s · 75% cached");
   await expect(chat.getByTestId("message-assistant").getByTestId("turn-usage")).toHaveCount(0);
   await expect(footnote).toHaveAttribute("aria-expanded", "false");
   await screenshot(page, "footnote-shows-turn-usage", "collapsed");
@@ -525,14 +528,14 @@ test("footnote-unknown-cost", async () => {
   ]);
   await addProject(launched, repo());
   const { chat } = await firstTurn(page, "usage-unknown-cost");
-  await expect(chat.getByTestId("turn-usage")).toHaveText("1.5k tokens · — · 4.2s · 75% cached");
+  await expect(chat.getByTestId("turn-usage")).toHaveAttribute("title", "1.5k tokens · — · 4.2s · 75% cached");
   await screenshot(page, "footnote-unknown-cost", "unknown-cost");
 
   const legacyId = seeded.threads.L!;
   await page.locator(`[data-testid="thread-row"][data-thread-id="${legacyId}"]`).click();
   const legacy = panelOf(page, legacyId);
   const footnote = legacy.getByTestId("turn-usage");
-  await expect(footnote).toHaveText("1.2k tokens · —", { timeout: UI_TIMEOUT_MS });
+  await expect(footnote).toHaveAttribute("title", "1.2k tokens · —", { timeout: UI_TIMEOUT_MS });
   await footnote.click();
   const lines = await detailLines(legacy);
   expect(lines).toContain("Cache read —");
@@ -918,14 +921,14 @@ test("cumulative-usage-differenced", async () => {
   const { chat, threadId } = await firstTurn(page, "usage-cum-1");
   const footnotes = chat.getByTestId("turn-usage");
   const rows = () => usageRows(launched.dataDir).filter((r) => r.threadId === threadId);
-  await expect(footnotes.nth(0)).toContainText("$0.30");
+  await expect(footnotes.nth(0)).toHaveAttribute("title", /\$0\.30/);
   expect(rows()).toHaveLength(1);
   expect(close(rows()[0]!.costUsd!, 0.3)).toBe(true);
   await screenshot(page, "cumulative-usage-differenced", "turn-1-fresh");
 
   // Resumed: the session's running total is 0.75, so this turn is 0.75 − 0.30.
   await sendAndWait(chat, "usage-cum-2", 2);
-  await expect(footnotes.nth(1)).toContainText("$0.45");
+  await expect(footnotes.nth(1)).toHaveAttribute("title", /\$0\.45/);
   await expect(footnotes.nth(1)).not.toContainText("≥");
   const two = rows();
   expect(two).toHaveLength(2);
@@ -938,7 +941,7 @@ test("cumulative-usage-differenced", async () => {
   // The stored session is gone: the resume fails, the engine retries fresh, which reports 0.20.
   await sendAndWait(chat, "usage-cum-3", 3);
   await expect(chat.getByTestId("turn-notice")).toHaveCount(1);
-  await expect(footnotes.nth(2)).toContainText("$0.20");
+  await expect(footnotes.nth(2)).toHaveAttribute("title", /\$0\.20/);
   const three = rows();
   // No zero-usage row from the failed resume attempt.
   expect(three).toHaveLength(3);
@@ -955,7 +958,7 @@ test("cumulative-usage-differenced", async () => {
   // turn is still stored, with the main-loop fallback tokens (the scripted agent's fallback is
   // its reported totals: 120 + 40) and an unknown cost; nothing is billed twice.
   await sendAndWait(chat, "usage-cum-4", 4);
-  await expect(footnotes.nth(3)).toHaveText(/^160 tokens · —/);
+  await expect(footnotes.nth(3)).toHaveAttribute("title", /^160 tokens · —/);
   const four = rows();
   expect(four).toHaveLength(4);
   expect(four[3]!.costUsd).toBeNull();
@@ -995,7 +998,7 @@ test("sdk-frames-usage-per-turn", async () => {
   const rows = () => usageRows(launched.dataDir).filter((r) => r.threadId === threadId);
 
   // Fresh: the totals are the turn. Sonnet 1000 + 2000 cached + 500 written = 3500 prompt, haiku 100.
-  await expect(footnotes.nth(0)).toHaveText(/^3\.9k tokens · \$0\.41/);
+  await expect(footnotes.nth(0)).toHaveAttribute("title", /^3\.9k tokens · \$0\.41/);
   const one = rows();
   expect(one).toHaveLength(1);
   expect(one[0]!.inputTokens).toBe(3600);
@@ -1008,7 +1011,7 @@ test("sdk-frames-usage-per-turn", async () => {
 
   // Resumed: per-model differences (haiku came back without `canonicalModel`, unchanged: no row).
   await sendAndWait(chat, "sdk-cum-2", 2);
-  await expect(footnotes.nth(1)).toHaveText(/^3\.9k tokens · \$0\.50/);
+  await expect(footnotes.nth(1)).toHaveAttribute("title", /^3\.9k tokens · \$0\.50/);
   const two = rows();
   expect(two).toHaveLength(2);
   expect(two[1]!.inputTokens).toBe(3500);
@@ -1021,7 +1024,7 @@ test("sdk-frames-usage-per-turn", async () => {
   // tokens (150 in, 40 out) and an unknown cost. Before the fix the clamped deltas were all zero
   // and the turn vanished.
   await sendAndWait(chat, "sdk-cum-drop", 3);
-  await expect(footnotes.nth(2)).toHaveText(/^190 tokens · —/);
+  await expect(footnotes.nth(2)).toHaveAttribute("title", /^190 tokens · —/);
   const three = rows();
   expect(three).toHaveLength(3);
   expect(three[2]!.costUsd).toBeNull();
@@ -1032,7 +1035,7 @@ test("sdk-frames-usage-per-turn", async () => {
 
   // The drop's snapshot is the new baseline: 0.20 − 0.05, 750 − 250 tokens, a known cost.
   await sendAndWait(chat, "sdk-cum-after-drop", 4);
-  await expect(footnotes.nth(3)).toHaveText(/^500 tokens · \$0\.15/);
+  await expect(footnotes.nth(3)).toHaveAttribute("title", /^500 tokens · \$0\.15/);
   const four = rows();
   expect(four).toHaveLength(4);
   expect(close(four[3]!.costUsd!, 0.15)).toBe(true);
@@ -1068,25 +1071,25 @@ test("sdk-frames-clear-keeps-cost-known", async () => {
   const { chat, threadId } = await firstTurn(page, "sdk-clear-1");
   const footnotes = chat.getByTestId("turn-usage");
   const rows = () => usageRows(launched.dataDir).filter((r) => r.threadId === threadId);
-  await expect(footnotes.nth(0)).toHaveText(/^1\.2k tokens · \$0\.30/);
+  await expect(footnotes.nth(0)).toHaveAttribute("title", /^1\.2k tokens · \$0\.30/);
 
   // `/clear` whose result carries a new session id.
   await sendAndWait(chat, "sdk-clear-new", 2);
-  await expect(footnotes.nth(1)).toHaveText(/^0 tokens · \$0\.00/);
+  await expect(footnotes.nth(1)).toHaveAttribute("title", /^0 tokens · \$0\.00/);
   const two = rows();
   expect(two).toHaveLength(2);
   expect(two[1]!.costUsd).toBe(0);
   expect(two[1]!.sessionId).not.toBe(two[0]!.sessionId);
 
   await sendAndWait(chat, "sdk-clear-next", 3);
-  await expect(footnotes.nth(2)).toHaveText(/^500 tokens · \$0\.12/);
+  await expect(footnotes.nth(2)).toHaveAttribute("title", /^500 tokens · \$0\.12/);
   expect(rows()[2]!.sessionId).toBe(two[1]!.sessionId);
 
   // `/clear` whose result keeps the session id.
   await sendAndWait(chat, "sdk-clear-same", 4);
-  await expect(footnotes.nth(3)).toHaveText(/^0 tokens · \$0\.00/);
+  await expect(footnotes.nth(3)).toHaveAttribute("title", /^0 tokens · \$0\.00/);
   await sendAndWait(chat, "sdk-clear-next", 5);
-  await expect(footnotes.nth(4)).toHaveText(/^500 tokens · \$0\.12/);
+  await expect(footnotes.nth(4)).toHaveAttribute("title", /^500 tokens · \$0\.12/);
   const five = rows();
   expect(five).toHaveLength(5);
   expect(five.every((r) => r.costUsd !== null)).toBe(true);

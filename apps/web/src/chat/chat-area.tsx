@@ -1,5 +1,5 @@
 import { type DockPanelParams, isGeneralProject, newChatMode } from "@aftermath/contracts";
-import { type ComponentProps, type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ComponentProps, type KeyboardEvent, type ReactNode, useCallback, useMemo, useState } from "react";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { ThreadEmpty } from "./thread-empty";
 import { cn } from "@/lib/utils";
@@ -9,7 +9,7 @@ import {
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { useAppSettings } from "@/data/accounts";
-import { lastEffortFor, newChatAgentOf, useAgents, useNewChatAgent, useProject, useThreadMeta } from "@/data/store";
+import { interrupt, lastEffortFor, newChatAgentOf, useAgents, useNewChatAgent, useProject, useThreadMeta } from "@/data/store";
 import { useThreadSelector } from "@/data/use-thread";
 import { composerSuggestion } from "./suggestion";
 import { lazyComponent } from "@/lib/lazy-component";
@@ -90,8 +90,19 @@ export function ChatArea({
     accountId: null,
   };
 
+  /** Esc stops the running turn, unless something in the panel (a menu, a field's own Esc) took the key. */
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key !== "Escape" || !running || threadId === null) return;
+    if (e.defaultPrevented || e.repeat || e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    // A menu or a dialog opened from here sits in a portal: its keys bubble up in React only.
+    if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
+    e.preventDefault();
+    void interrupt(threadId);
+  };
+
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col items-center">
+    // Focusable by click only, so Esc reaches the thread the owner last touched.
+    <div tabIndex={-1} onKeyDown={onKeyDown} className="relative flex min-h-0 flex-1 flex-col items-center outline-none">
       <div className="w-full">
         <ChatHeader
           projectId={general ? null : projectId}

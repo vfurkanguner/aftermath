@@ -3,34 +3,27 @@ import { cn } from "@/lib/utils";
 import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
 import { useEffect, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
-import { isShellPart, type ToolPart } from "./tool-row";
+import { useNow } from "@/lib/use-now";
+import { spentTime } from "./steps";
 import { Icon } from "@/components/ui/icon";
 
 /*
  * The turn's chrome around its parts: the live line while it runs (the mark at work, what the
- * agent is doing, for how long), the copy action under each message, and the folding of a run of
- * shell commands into one group.
+ * agent is doing, for how long), when it ended, and the copy action under each message.
  */
 
 /**
- * When this window first saw each turn running. The stored turn has no start time, so the clock
- * starts here; a module map (not component state) keeps it across a remount of the turn (a
- * virtualised list, a re-shown panel). A window opened mid-turn counts from when it opened.
+ * When this window first saw each turn running: the clock's start where the turn's own start is
+ * not comparable (a remote window, whose clock is not the host's) or not known. A module map (not
+ * component state) keeps it across a remount of the turn.
  */
 const firstSeenRunning = new Map<string, number>();
 
 const SECOND_MS = 1000;
 
-export const formatElapsed = (ms: number): string => {
-  const s = Math.max(0, Math.floor(ms / SECOND_MS));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  return `${m}m ${String(s % 60).padStart(2, "0")}s`;
-};
-
-function useElapsed(turnId: string): number {
+function useElapsed(turnId: string, startedAt: number | undefined): number {
   // Read (and first written) once per mount, not on every render.
-  const [started] = useState(() => {
+  const [seen] = useState(() => {
     const at = firstSeenRunning.get(turnId) ?? Date.now();
     firstSeenRunning.set(turnId, at);
     return at;
@@ -40,27 +33,63 @@ function useElapsed(turnId: string): number {
     const timer = setInterval(() => setNow(Date.now()), SECOND_MS);
     return () => clearInterval(timer);
   }, []);
-  return now - started;
+  return now - (startedAt ?? seen);
 }
 
 /**
- * The running turn's one live line: the mark at work, what the agent is doing now (`label`), and
- * how long the turn has run. Testids `turn-running` / `turn-activity` are the ones e2e reads.
+ * The running turn's one live line: the mark at work, what the agent is doing now (`label`), how
+ * long the turn has run and how to stop it. While it waits for the owner (`waiting`) it says for
+ * what, on an amber dot. Testids `turn-running` / `turn-activity` are the ones e2e reads.
  */
-export function TurnRunning({ turnId, label, children }: { turnId: string; label?: string; children?: React.ReactNode }) {
-  const elapsed = useElapsed(turnId);
+export function TurnRunning({ turnId, startedAt, label, waiting }: { turnId: string; startedAt?: number; label: string; waiting?: string }) {
+  const elapsed = useElapsed(turnId, startedAt);
   return (
-    <div data-testid="turn-running" className="flex items-center gap-2.5 text-text-muted">
-      <Spinner aria-hidden="true" role={undefined} aria-label={undefined} className="size-3.5 text-text" />
-      {children ?? <span data-testid="turn-activity">{label}</span>}
+    <div data-testid="turn-running" className="flex min-h-6 min-w-0 items-center gap-2.5 text-ui-base text-text-muted">
+      {waiting === undefined ? (
+        <>
+          <Spinner aria-hidden="true" role={undefined} aria-label={undefined} className="size-3.5 text-text" />
+          <span data-testid="turn-activity" className="min-w-0 truncate text-text">
+            {label}
+          </span>
+        </>
+      ) : (
+        <>
+          <span aria-hidden="true" className="flex size-3.5 shrink-0 items-center justify-center">
+            <span className="size-1.75 rounded-full bg-status-warning" />
+          </span>
+          <span data-testid="turn-awaiting-approval" className="min-w-0 truncate text-text">
+            {waiting}
+          </span>
+        </>
+      )}
       {/* Hidden from assistive tech: the line sits in the conversation's live log, and a clock
           re-rendered every second would be announced every second. The activity label speaks. */}
-      <span data-testid="turn-elapsed" aria-hidden="true" className="font-mono text-xs tabular-nums">
-        {formatElapsed(elapsed)}
+      <span aria-hidden="true" className="shrink-0 tabular-nums">
+        <span data-testid="turn-elapsed">{spentTime(elapsed)}</span> · Esc to stop
       </span>
     </div>
   );
 }
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/** "now", "6m ago", "3h ago", then the day. */
+export const agoText = (at: number, now: number): string => {
+  const ms = now - at;
+  if (ms < MINUTE_MS) return "now";
+  if (ms < HOUR_MS) return `${Math.floor(ms / MINUTE_MS)}m ago`;
+  if (ms < DAY_MS) return `${Math.floor(ms / HOUR_MS)}h ago`;
+  return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+};
+
+/** When the turn ended, in words that stay true. Only a recent one keeps a clock: an old one's change with the day. */
+export const useAgo = (at: number | undefined): string | null => {
+  const [mounted] = useState(() => Date.now());
+  const now = useNow(at !== undefined && mounted - at < DAY_MS);
+  return at === undefined ? null : agoText(at, now);
+};
 
 /** Forget a finished turn's start, so the map holds only turns still running somewhere. */
 export const forgetTurnStart = (turnId: string): void => {
@@ -137,7 +166,7 @@ export function CopyAction({
           );
       }}
       className={cn(
-        "inline-flex size-6 items-center justify-center rounded-md text-text-muted outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-1 focus-visible:ring-ring",
+        "inline-flex size-6.5 items-center justify-center rounded-md text-text-muted outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-1 focus-visible:ring-ring",
         className,
       )}
     >
@@ -157,69 +186,3 @@ export const assistantText = (parts: readonly PartView[]): string =>
   parts
     .flatMap((p) => (p.kind === "text" && p.parent === undefined && p.text.trim() !== "" ? [p.text.trim()] : []))
     .join("\n\n");
-
-/** The tools that start a subagent: Claude Code's `Agent` (formerly `Task`). */
-const SUBAGENT_TOOLS: ReadonlySet<string> = new Set(["Agent", "Task"]);
-
-/** A tool call that started a subagent, whose steps are grouped under it. */
-export const isSubagentPart = (part: PartView): part is ToolPart => part.kind === "tool" && SUBAGENT_TOOLS.has(part.name);
-
-/** The subagent a part belongs to (its starting tool call's id), if any. */
-const parentOf = (part: PartView): string | undefined =>
-  part.kind === "text" || part.kind === "reasoning" || part.kind === "tool" ? part.parent : undefined;
-
-export type PartSegment =
-  | { kind: "part"; part: PartView; index: number }
-  | { kind: "commands"; parts: ToolPart[]; firstIndex: number }
-  | { kind: "subagent"; part: ToolPart; index: number; children: PartSegment[]; steps: number };
-
-/**
- * The turn's parts as drawn, one level at a time: a subagent's own parts (`parent` set) go under
- * the tool call that started it, recursively; a part whose subagent call is not in the turn stays
- * at the top. On each level every run of two or more consecutive shell commands folds into one.
- * `index` is the part's place in the whole turn (the streaming part is the turn's last).
- */
-export const segmentParts = (parts: readonly PartView[]): PartSegment[] => {
-  // A part nests only under a subagent call that comes before it in the turn: anything else (an
-  // unknown parent, a call of another name, a loop) stays at the top, so no step is ever hidden.
-  const subagentCalls = new Set<string>();
-  const byParent = new Map<string | undefined, number[]>();
-  parts.forEach((part, index) => {
-    const parent = parentOf(part);
-    const key = parent !== undefined && subagentCalls.has(parent) ? parent : undefined;
-    if (isSubagentPart(part)) subagentCalls.add(part.toolCallId);
-    const list = byParent.get(key);
-    if (list === undefined) byParent.set(key, [index]);
-    else list.push(index);
-  });
-  const level = (parent: string | undefined, seen: ReadonlySet<string>): PartSegment[] => {
-    const indices = byParent.get(parent) ?? [];
-    const out: PartSegment[] = [];
-    let k = 0;
-    while (k < indices.length) {
-      const i = indices[k]!;
-      const part = parts[i]!;
-      if (isShellPart(part)) {
-        const run: ToolPart[] = [];
-        let j = k;
-        while (j < indices.length && isShellPart(parts[indices[j]!]!)) run.push(parts[indices[j++]!] as ToolPart);
-        if (run.length >= 2) {
-          out.push({ kind: "commands", parts: run, firstIndex: i });
-          k = j;
-          continue;
-        }
-      }
-      // A call never nests inside itself (a malformed parent loop is drawn flat).
-      if (isSubagentPart(part) && !seen.has(part.toolCallId)) {
-        const children = level(part.toolCallId, new Set([...seen, part.toolCallId]));
-        const steps = (byParent.get(part.toolCallId) ?? []).filter((c) => parts[c]!.kind === "tool").length;
-        out.push({ kind: "subagent", part, index: i, children, steps });
-      } else {
-        out.push({ kind: "part", part, index: i });
-      }
-      k += 1;
-    }
-    return out;
-  };
-  return level(undefined, new Set());
-};

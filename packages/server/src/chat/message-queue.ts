@@ -35,6 +35,8 @@ export interface MessageQueueDeps {
   readonly ensureThread: (threadId: string) => Effect.Effect<unknown, NotFound>;
   /** A turn holds the thread right now. */
   readonly busy: (threadId: string) => boolean;
+  /** Stops the turn that holds the thread; false when there is none it may stop. */
+  readonly stopTurn: (threadId: string, actor: Actor | undefined) => Effect.Effect<boolean>;
   /**
    * The owner's own send (`ChatService.sendMessage`), as the message's sender. `queuedId`'s row is
    * deleted in the transaction that stores the turn's user message: sent and still queued can
@@ -62,6 +64,8 @@ export interface MessageQueueDeps {
  */
 export const makeMessageQueue = (deps: MessageQueueDeps) => {
   const withDb = Effect.provideService(SqlClient.SqlClient, deps.sql);
+  /** Threads whose running turn was stopped to let the first message go (`sendNow`). */
+  const goingNext = new Set<string>();
   const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
   const gone = (id: string) => new NotFound({ what: "queued message", id });
   const notYours = (threadId: string) => new OwnerOnlySetting({ threadId });
@@ -183,8 +187,14 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
   /**
    * Send now: lifts the pause and sends the first message if no turn runs. A non-owner may only
    * release a queue whose first message is their own (it runs as theirs, never as another's).
+   * `stopTurn` stops a running turn first: its end then sends the message instead of pausing.
    */
-  const sendNow = (threadId: string, caller: QueueCaller): Effect.Effect<void, NotFound | OwnerOnlySetting> =>
+  const sendNow = (
+    threadId: string,
+    caller: QueueCaller,
+    stopTurn: boolean,
+    actor: Actor | undefined,
+  ): Effect.Effect<void, NotFound | OwnerOnlySetting> =>
     Effect.gen(function* () {
       yield* deps.ensureThread(threadId);
       const lifted = yield* locked(
@@ -192,6 +202,11 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
         Effect.gen(function* () {
           const head = (yield* Queued.list(threadId).pipe(withDb))[0];
           if (head !== undefined && !mayAct(caller, head)) return yield* Effect.fail(notYours(threadId));
+          // Under the lock no send can start a turn, so the one stopped here is never a queued one's.
+          if (stopTurn && head !== undefined && deps.busy(threadId)) {
+            goingNext.add(threadId);
+            if (!(yield* deps.stopTurn(threadId, actor))) goingNext.delete(threadId);
+          }
           return yield* Queued.unpause(threadId).pipe(withDb);
         }),
       );
@@ -205,7 +220,7 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
    * the queue's own banner.
    */
   const afterTurn = (threadId: string, outcome: QueueTurnOutcome): Effect.Effect<void> =>
-    outcome === "completed"
+    goingNext.delete(threadId) || outcome === "completed"
       ? sendNext(threadId)
       : locked(
           threadId,

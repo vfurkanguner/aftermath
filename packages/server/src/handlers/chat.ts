@@ -220,6 +220,13 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
           Effect.flatMap(([actor, remote]) => chat.sendMessage(threadId, text, attachmentIds ?? [], actor, remote?.isOwner === true)),
           dbBoundary("SendMessage"),
         ),
+      UndoTurn: ({ threadId, turnId }) => chat.undoTurn(threadId, turnId).pipe(dbBoundary("UndoTurn")),
+      EditMessage: ({ threadId, turnId, text, undoChanges }) =>
+        currentActor.pipe(
+          Effect.flatMap((actor) => chat.editMessage({ threadId, turnId, text, undoChanges: undoChanges === true }, actor)),
+          dbBoundary("EditMessage"),
+        ),
+      ForkThread: ({ threadId, turnId }) => chat.forkThread(threadId, turnId).pipe(dbBoundary("ForkThread")),
       // Queued as the sender, like `SendMessage`: the turn it starts later runs as theirs.
       QueueMessage: ({ threadId, text, attachmentIds }) =>
         Effect.all([currentActor, currentRemote]).pipe(
@@ -231,8 +238,8 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         Effect.flatMap(queueCaller, (caller) => chat.removeQueued(threadId, id, caller)).pipe(dbBoundary("RemoveQueuedMessage")),
       TakeQueuedMessage: ({ threadId, id }) =>
         Effect.flatMap(queueCaller, (caller) => chat.takeQueued(threadId, id, caller)).pipe(dbBoundary("TakeQueuedMessage")),
-      SendQueuedNow: ({ threadId }) =>
-        Effect.flatMap(queueCaller, (caller) => chat.sendQueuedNow(threadId, caller)).pipe(dbBoundary("SendQueuedNow")),
+      SendQueuedNow: ({ threadId, stopTurn }) =>
+        Effect.all([queueCaller, currentActor]).pipe(Effect.flatMap(([caller, actor]) => chat.sendQueuedNow(threadId, caller, stopTurn === true, actor))).pipe(dbBoundary("SendQueuedNow")),
       InterruptTurn: ({ threadId }) =>
         currentActor.pipe(Effect.flatMap((actor) => board.interruptTurn(threadId, actor)), Effect.asVoid, dbBoundary("InterruptTurn")),
       // Whoever may stop the thread's turn may stop one of its subagents.

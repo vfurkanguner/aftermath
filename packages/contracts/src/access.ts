@@ -303,6 +303,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   TakeQueuedMessage: project("thread"),
   SendQueuedNow: project("thread"),
   InterruptTurn: project("thread"),
+  EditMessage: OWNER_REMOTE,
+  ForkThread: OWNER_REMOTE,
+  // Writes the owner's files with no agent and no approval in between.
+  UndoTurn: OWNER_REMOTE,
   StopSubagent: project("thread"),
   StopBackgroundJob: project("thread"),
   RespondToApproval: project("approval"),

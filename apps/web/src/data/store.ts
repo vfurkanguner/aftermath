@@ -529,9 +529,61 @@ export const takeQueued = async (threadId: string, id: string): Promise<QueuedMe
 };
 
 /** Resumes a paused queue: its first message is sent now. */
-export const sendQueuedNow = async (threadId: string): Promise<void> => {
-  const r = await call((c) => c.SendQueuedNow({ threadId }));
+/** Sends the first queued message; `stopTurn` stops the turn it waits for first. */
+export const sendQueuedNow = async (threadId: string, stopTurn = false): Promise<void> => {
+  const r = await call((c) => c.SendQueuedNow(stopTurn ? { threadId, stopTurn } : { threadId }));
   if (!r.ok) fail("Could not send the queued message", r.error);
+};
+
+/** Why an undo was refused, in the owner's words; null for another error. */
+const undoRefusedCopy = (error: unknown): string | null => {
+  if (tagOf(error) !== "TurnUndoRefused") return null;
+  const { reason, file } = error as { readonly reason?: string; readonly file?: string };
+  switch (reason) {
+    case "busy":
+      return "An agent is working in this folder. Undo when it is done.";
+    case "moved":
+      return "Nothing was undone: commits were made since.";
+    case "changed":
+      return `Nothing was undone: ${file === undefined ? "a file" : file} changed since.`;
+    case "gone":
+      return "These changes can no longer be undone.";
+    default:
+      return "Nothing was undone: git could not put the files back.";
+  }
+};
+
+/** Puts the files a turn changed back; says why when it cannot. */
+export const undoTurn = async (threadId: string, turnId: string): Promise<boolean> => {
+  const r = await call((c) => c.UndoTurn({ threadId, turnId }));
+  if (r.ok) {
+    const thread = state.workspace === null ? undefined : findThread(state.workspace, threadId);
+    if (thread !== undefined) invalidateWorkdir(thread.projectId, thread.worktree === undefined ? null : thread.id);
+    return true;
+  }
+  const refused = undoRefusedCopy(r.error);
+  if (refused === null) fail("Could not undo the changes", r.error, threadId);
+  else pushNoticeToast(refused);
+  return false;
+};
+
+/** Sends `text` in the place of the message that opened `turnId`; the turns since are taken back. */
+export const editMessage = async (threadId: string, turnId: string, text: string, undoChanges: boolean): Promise<boolean> => {
+  set({ error: null });
+  const r = await call((c) => c.EditMessage({ threadId, turnId, text, ...(undoChanges ? { undoChanges } : {}) }));
+  if (r.ok) return true;
+  const refused = undoRefusedCopy(r.error);
+  if (refused === null) fail("Could not send the message again", r.error, threadId);
+  else pushNoticeToast(refused);
+  return false;
+};
+
+/** A new thread that starts with this one's turns up to `turnId`; null when it could not be made. */
+export const forkThread = async (threadId: string, turnId: string): Promise<Thread | null> => {
+  const r = await call((c) => c.ForkThread({ threadId, turnId }));
+  if (r.ok) return r.value;
+  fail("Could not fork the thread", r.error, threadId);
+  return null;
 };
 
 export const interrupt = async (threadId: string): Promise<void> => {

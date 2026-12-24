@@ -953,12 +953,6 @@
     opacity: 0;
   }
 }
-/* A running tool row's block cursor (ai-elements/tool.tsx): on, then off, no fade. */
-@keyframes tool-cursor-blink {
-  50% {
-    opacity: 0;
-  }
-}
 /*
  * The Aftermath mark at work (chat/aftermath-mark.tsx): one 2.4 s cycle. The ring draws itself
  * from the horizon and lets go (dash 503 = its length), the sun rises out of the horizon and

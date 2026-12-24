@@ -19,10 +19,12 @@ const { screenshot, record, writeReport } = createReporter("chat-turn-error");
 
 const UI_TIMEOUT_MS = 10_000;
 /** Mirrors `SESSION_ERROR_COPY` / `NO_REPLY_COPY` in apps/web/src/chat/turn-end.ts. */
-const SESSION_ERROR = "The session ended with an error";
-const NO_REPLY = "The session ended without a reply";
+const SESSION_ERROR = "Claude stopped before finishing";
+const NO_REPLY = "Claude ended without a reply";
 /** e2e/fixtures/agent/turn-fail-once.json: fails mid-turn the first time, answers on the retry. */
 const FAIL_PROMPT = "turn-fail-once";
+/** The same, in plain words, as the card says it. */
+const FAIL_REASON = "The service had a problem.";
 const FAIL_MESSAGE = "API Error: 500 Internal server error";
 const RECOVERED = "Recovered: the tabs are in.";
 
@@ -63,7 +65,10 @@ test("chat-turn-error-shows-reason-and-retry", async () => {
   await send(page, FAIL_PROMPT);
   // The reason, in place under the owner's message, and Retry.
   const error = page.getByTestId("turn-error");
-  await expect(error).toHaveText(`${SESSION_ERROR}: ${FAIL_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
+  await expect(error).toHaveText(`${SESSION_ERROR}${FAIL_REASON}`, { timeout: UI_TIMEOUT_MS });
+  // The agent's own words are one click away.
+  await page.getByTestId("turn-error-details-toggle").click();
+  await expect(page.getByTestId("turn-error-details")).toContainText(FAIL_MESSAGE);
   await expect(error).toHaveAttribute("data-kind", "failed");
   await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "failed");
   await expect(page.getByTestId("message-user-text")).toHaveText(FAIL_PROMPT);

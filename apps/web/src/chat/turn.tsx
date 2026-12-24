@@ -7,30 +7,39 @@ import { AgentImage, agentTextExtraRemarkPlugins, AgentMediaProvider, AgentMedia
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
 import { useAccounts } from "@/data/accounts";
-import { send, useAgents, useThreadMeta } from "@/data/store";
+import { useAgents } from "@/data/store";
 import { AgentMark } from "@/components/agent-mark";
 import { modelLabelOf } from "./composer-controls";
-import { openAccountTerminal } from "@/dock/panel-openers";
 import { ApprovalCard } from "./approval-card";
 import { sentTags, splitTags } from "./attachment-tags";
 import { AttachmentTag } from "./attachment-tray";
 import { fileIconOf, formatBytes } from "./attachment-kind";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Icon } from "@/components/ui/icon";
 import { call } from "@/data/connection";
 import { isRemoteWindow } from "@/remote/remote-config";
-import { requestSandboxToggle } from "./sandbox-toggle";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
+import { cn } from "@/lib/utils";
 import { schedulePreloadHighlighter } from "./highlighter-preload";
 import { CodeRunThreadContext, ReaderJumpContext } from "@/markdown/contexts";
 import { PathScopeContext } from "@/markdown/local-lookups";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { announceReaderJump } from "./reveal";
-import { CommandGroup, SubagentGroup, ToolRow } from "./tool-row";
+import { type PartSegment, roleOf, segmentParts, splitTurn } from "./segments";
+import { SourceCards } from "./source-cards";
+import { turnSources, webWorkText } from "./sources";
+import { activityLabel, workedText } from "./steps";
+import { BatchRow, SubagentGroup, ToolRow } from "./tool-row";
+import { Fold, StepsCard, TaskCard, TasksLeft, useTurnTasks } from "./turn-steps";
 import { HtmlFileRender } from "@/frames/html-render";
 import { McpAppView } from "@/frames/mcp-app-view";
-import { assistantText, CopyAction, forgetTurnStart, type PartSegment, segmentParts, TurnRunning } from "./turn-chrome";
-import { type TurnEndMarker, turnEndMarker } from "./turn-end";
+import { MessageEditor } from "./message-edit";
+import { MessageActions, TurnActions, UserActions } from "./turn-actions";
+import { assistantText, forgetTurnStart, TurnRunning } from "./turn-chrome";
+import { useAfterEdit, useEdit } from "./turn-editing";
+import { turnEndMarker } from "./turn-end";
+import { TurnEnd } from "./turn-end-card";
 import { TurnUsage } from "./turn-usage";
 
 /** Test-only: how many times each turn rendered, in first-render order (counts only, no ids). */
@@ -164,114 +173,9 @@ function ReasoningPart({ text, streaming, scopeId, turnOpen }: { text: string; s
   );
 }
 
-const ACCOUNT_REMOVED_COPY = "This thread's account was removed.";
-const RETRY_LABEL = "Retry";
-const RETRY_WITHOUT_FILES_LABEL = "Retry without attachments";
-const RETRY_WITHOUT_FILES_HINT = "The attachments cannot be sent again: attach them again if the agent needs them.";
 const AWAITING_APPROVAL_COPY = "Waiting for your approval";
 const AWAITING_ANSWER_COPY = "Waiting for your answer";
 const AWAITING_PLAN_COPY = "Waiting for you to review the plan";
-const SANDBOX_SWITCH_LABEL = "Switch this thread to Unsandboxed";
-const ERROR_BUTTON_CLASS =
-  "mt-2 h-7 rounded-md border border-border px-2.5 text-[12px] text-text hover:bg-surface-2";
-
-/** "<account> needs login", with the button that opens that account's login terminal. Never shows credentials. */
-function LoginRequired({ threadId, accountId }: { threadId: string; accountId: string | null }) {
-  const threadAccount = useThreadMeta(threadId)?.accountId;
-  const id = accountId ?? threadAccount ?? null;
-  const found = useAccounts()?.find((a) => a.id === id);
-  const name = found === undefined ? "This account" : accountLabel(found);
-  return (
-    <div data-testid="login-required-card" className="rounded-lg border border-border bg-surface px-3 py-2.5 text-text">
-      <div>{`${name} needs login. Log in, then send your message again.`}</div>
-      {id === null ? null : (
-        <button
-          type="button"
-          data-testid="login-required-open"
-          className={ERROR_BUTTON_CLASS}
-          onClick={() => openAccountTerminal(id, "login")}
-        >
-          Log in
-        </button>
-      )}
-    </div>
-  );
-}
-
-/**
- * Retry resends the prompt through the ordinary send path. Only the thread's last failed turn
- * offers it (an older one would resend an old prompt at the end), never for a removed account,
- * and not while a press is still in flight. Stored attachments cannot be re-staged from the
- * renderer (no byte read: the CSP allows no fetch of a media URL), so a turn that had some says
- * so on the button instead of dropping them silently.
- */
-function RetryButton({ threadId, turn }: { threadId: string; turn: TurnView }) {
-  const [pending, setPending] = useState(false);
-  const withFiles = turn.userAttachments.length > 0;
-  return (
-    <button
-      type="button"
-      data-testid="turn-retry"
-      disabled={pending}
-      title={withFiles ? RETRY_WITHOUT_FILES_HINT : undefined}
-      className={ERROR_BUTTON_CLASS}
-      onClick={() => {
-        if (pending) return;
-        setPending(true);
-        void send(threadId, turn.userText).finally(() => setPending(false));
-      }}
-    >
-      {withFiles ? RETRY_WITHOUT_FILES_LABEL : RETRY_LABEL}
-    </button>
-  );
-}
-
-/**
- * How a turn that ended without a reply says so (`turnEndMarker`): the reason in place under the
- * owner's message, then Retry when it offers one. An account or sandbox failure keeps its own card.
- */
-function TurnEnd({ threadId, turn, marker, retryable }: { threadId: string; turn: TurnView; marker: TurnEndMarker; retryable: boolean }) {
-  const reason = turn.failureReason;
-  // Retry sits after the marker, never inside it: the marker's text is the reason alone.
-  return (
-    <>
-      {marker.kind === "stopped" || marker.kind === "app-restart" || marker.kind === "watchdog" ? (
-        <div data-testid="turn-interrupted" data-kind={marker.kind} className={marker.kind === "stopped" ? "text-text-muted" : "text-danger"}>
-          {marker.text}
-          {turn.interruptActor === null ? null : (
-            <>
-              {" "}
-              <span data-testid="interrupt-actor">{actorLine(turn.interruptActor)}</span>
-            </>
-          )}
-        </div>
-      ) : (
-        <div data-testid="turn-error" data-kind={marker.kind} data-reason={reason ?? undefined} className="text-danger">
-          {reason === "account-login-required" ? (
-            <LoginRequired threadId={threadId} accountId={turn.failureAccountId} />
-          ) : reason === "account-removed" ? (
-            ACCOUNT_REMOVED_COPY
-          ) : reason === "sandbox-unavailable" ? (
-            <>
-              <div>{marker.text}</div>
-              <button type="button" className={ERROR_BUTTON_CLASS} onClick={() => requestSandboxToggle(threadId)}>
-                {SANDBOX_SWITCH_LABEL}
-              </button>
-            </>
-          ) : (
-            marker.text
-          )}
-        </div>
-      )}
-      {retryable ? (
-        <div>
-          <RetryButton threadId={threadId} turn={turn} />
-        </div>
-      ) : null}
-    </>
-  );
-}
-
 const Part = memo(function Part({
   threadId,
   turnId,
@@ -322,8 +226,9 @@ const Part = memo(function Part({
     case "tool":
       return (
         <>
-          <ToolRow part={part} />
-          <HtmlFileRender threadId={threadId} part={part} />
+          <ToolRow part={part} turnOpen={turnOpen} />
+          {/* A page the agent wrote: behind the fold only its row stays, the Render moves beside the answer. */}
+          {turnOpen || part.parent !== undefined ? <HtmlFileRender threadId={threadId} part={part} /> : null}
           {/* MCP Apps: the call's view, as soon as the tool runs. */}
           {part.app !== undefined ? <McpAppView threadId={threadId} part={part} turnState={turnState} /> : null}
         </>
@@ -356,59 +261,57 @@ const partKey = (part: PartView): string => {
   }
 };
 
-/**
- * The running turn's one live indicator says what the agent is doing now, from its latest part.
- * The parts themselves stay quiet about it (a streaming reasoning block reads "Reasoning", not a
- * second "Thinking"), so the turn never shows two spinners saying the same thing.
- */
-const activityLabel = (last: PartView | undefined): string => {
-  if (last?.kind === "text") return "Writing…";
-  if (last?.kind === "tool" && last.output === null) return "Running a tool…";
-  return "Thinking…";
-};
-
 /** The small line above a message (UI v3 `.cm-label`): muted 12 px, medium. */
 const LABEL_CLASS = "inline-flex min-w-0 items-center gap-1.5 text-ui-sm font-medium text-text-muted";
 
 /**
- * AFT-651: the divider above the first turn on the agent the chat switched to: "Switched from
- * Claude · Opus 5.5 to Codex · GPT-5.5 · context handed over (summary + last 12 turns)". It opens
- * to show the summary of the older turns the new agent was given.
+ * AFT-651: the divider above the first turn on the agent the chat switched to: "Codex took over
+ * from Claude". It opens to say which models, and what the new agent was given of the thread so far.
  */
 function AgentSwitchedLine({ switched }: { switched: AgentSwitchedView }) {
   const agents = useAgents();
+  const [open, setOpen] = useState(false);
   const side = (agent: AgentSwitchedView["fromAgent"], model: string) => {
     const info = agents.find((a) => a.id === agent);
-    return `${info?.label ?? agent} · ${modelLabelOf(info, model)}`;
+    return { name: info?.label ?? agent, model: modelLabelOf(info, model) };
   };
+  const from = side(switched.fromAgent, switched.fromModel);
+  const to = side(switched.toAgent, switched.toModel);
+  const recent = `the last ${switched.recentTurns} ${switched.recentTurns === 1 ? "turn" : "turns"}`;
   const handed =
     switched.recentTurns + switched.summarizedTurns === 0
-      ? "no earlier turns to hand over"
+      ? "There were no earlier turns to hand over."
       : switched.summarizedTurns === 0
-        ? `context handed over (last ${switched.recentTurns} ${switched.recentTurns === 1 ? "turn" : "turns"})`
-        : `context handed over (summary + last ${switched.recentTurns} ${switched.recentTurns === 1 ? "turn" : "turns"})`;
-  const text = `Switched from ${side(switched.fromAgent, switched.fromModel)} to ${side(switched.toAgent, switched.toModel)} · ${handed}`;
-  const line = (
-    <span className="flex min-w-0 items-center gap-2">
-      <AgentMark kind={switched.toAgent} className="size-4 [&_svg]:size-3" />
-      <span className="min-w-0 truncate">{text}</span>
-    </span>
-  );
+        ? `${to.name} was given ${recent}.`
+        : `${to.name} was given a summary and ${recent}.`;
+  const text = `${to.name} took over from ${from.name}`;
+  const rule = <span aria-hidden="true" className="h-px flex-1 bg-sidebar-line" />;
   return (
-    <div data-testid="agent-switched" role="separator" aria-label={text} className="flex items-center gap-3 text-ui-sm text-text-muted">
-      <span aria-hidden="true" className="h-px flex-1 bg-sidebar-line" />
-      {switched.summary === "" ? (
-        line
-      ) : (
-        <details className="group max-w-[80%]">
-          <summary className="cursor-pointer list-none hover:text-text">{line}</summary>
-          <pre data-testid="agent-switched-summary" className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-surface-2 p-2 text-left font-sans text-ui-sm">
-            {switched.summary}
-          </pre>
-        </details>
-      )}
-      <span aria-hidden="true" className="h-px flex-1 bg-sidebar-line" />
-    </div>
+    <Collapsible open={open} onOpenChange={setOpen} data-testid="agent-switched" className="group/switched flex flex-col gap-3">
+      <div role="separator" aria-label={text} className="flex items-center gap-3">
+        {rule}
+        <CollapsibleTrigger
+          data-testid="agent-switched-toggle"
+          onClick={(e) => announceReaderJump(e.currentTarget)}
+          className="flex min-h-6 min-w-0 items-center gap-2 rounded-sm px-1 text-ui-base text-text-muted outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <AgentMark kind={switched.toAgent} className="size-4 [&_svg]:size-3" />
+          <span className="min-w-0 truncate">{text}</span>
+          <Icon name="chevronRight" size="sm" aria-hidden className="shrink-0 transition-transform duration-(--motion-fast) group-data-[state=open]/switched:rotate-90" />
+        </CollapsibleTrigger>
+        {rule}
+      </div>
+      <CollapsibleContent>
+        <div data-testid="agent-switched-details" className="flex flex-col gap-2 rounded-card border border-sidebar-line bg-surface px-4 py-3 text-ui-base text-text-muted">
+          <span>{`${from.name} · ${from.model} to ${to.name} · ${to.model}. ${handed}`}</span>
+          {switched.summary === "" ? null : (
+            <div data-testid="agent-switched-summary" className="max-h-64 overflow-auto whitespace-pre-wrap text-text">
+              {switched.summary}
+            </div>
+          )}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
@@ -443,6 +346,9 @@ function AccountLine({ accountId }: { accountId: string }) {
   );
 }
 
+/** What sending the message being edited would take back. */
+const FADED = "opacity-35 transition-opacity duration-(--motion-fast)";
+
 interface TurnProps {
   threadId: string;
   turn: TurnView;
@@ -460,6 +366,8 @@ interface TurnProps {
 function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, showAccount = false, knownCommands }: TurnProps) {
   if (DIAGNOSTICS_ENABLED) turnRenders.set(turn.turnId, (turnRenders.get(turn.turnId) ?? 0) + 1);
   const running = turn.state === "running";
+  const edit = useEdit(threadId, turn.turnId);
+  const afterEdit = useAfterEdit(threadId, turn.turnId);
   const lastIndex = turn.parts.length - 1;
   const waitingOn = running ? turn.parts.filter((p) => p.kind === "approval" && p.decision === null) : [];
   const awaitingApproval = waitingOn.length > 0;
@@ -471,7 +379,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   /** A level of the turn: parts, folded commands, and subagents with their own steps inside. */
   const renderSegments = (list: readonly PartSegment[]): ReactNode =>
     list.map((s) => {
-      if (s.kind === "commands") return <CommandGroup key={`commands:${s.parts[0]!.toolCallId}`} parts={s.parts} />;
+      if (s.kind === "batch") return <BatchRow key={`batch:${s.parts[0]!.toolCallId}`} kind={s.batch} parts={s.parts} turnOpen={running} />;
       if (s.kind === "subagent") {
         // The report is the subagent's last message, which is often already its last step.
         const lastChild = s.children.at(-1);
@@ -516,8 +424,66 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         />
       );
     });
+  const tasks = useTurnTasks(turn);
+  /**
+   * One flat, keyed list, so the text a turn ends on keeps its place (and its element) when the
+   * turn's work folds away above it.
+   */
+  const renderBody = (): ReactNode[] => {
+    if (!running) {
+      const { work, shown, answered, pages } = splitTurn(segments);
+      // A turn that stopped early, or said nothing, opens on what it did, unless its card (a
+      // restart, a limit, an account) already says why and what is kept.
+      const explained = marker !== null && marker.kind !== "stopped" && marker.kind !== "no-reply" && !(marker.kind === "failed" && turn.failureReason === null);
+      const open = work.length > 0 && !explained && (turn.state !== "completed" || !answered);
+      return [
+        work.length === 0 ? null : (
+          <Fold key="work" id={turn.turnId} label={webWorkText(work) ?? workedText(turn)} byDefault={open}>
+            {renderSegments(work)}
+            {turn.state === "completed" || tasks === null ? null : <TasksLeft tasks={tasks} />}
+          </Fold>
+        ),
+        ...pages.map((p) => <HtmlFileRender key={`page:${p.toolCallId}`} threadId={threadId} part={p} />),
+        ...(renderSegments(shown) as ReactNode[]),
+        sources.length === 0 ? null : <SourceCards key="sources" sources={sources} />,
+      ];
+    }
+    const out: ReactNode[] = [];
+    let run: PartSegment[] = [];
+    const flush = (): void => {
+      if (run.length === 0) return;
+      const list = run;
+      const id = `${turn.turnId}:${list[0]!.index}`;
+      out.push(
+        tasks === null ? (
+          <StepsCard key={`steps:${id}`} id={id} segments={list}>
+            {renderSegments}
+          </StepsCard>
+        ) : (
+          // The agent's own list is on show below; the steps behind it stay one click away.
+          <Fold key={`steps:${id}`} id={id} label={`${list.length} ${list.length === 1 ? "step" : "steps"}`} testId="turn-steps-so-far">
+            {renderSegments(list)}
+          </Fold>
+        ),
+      );
+      run = [];
+    };
+    for (const s of segments) {
+      // An open request is drawn above the composer, not here: it never breaks a run of steps.
+      if (s.kind === "part" && s.part.kind === "approval" && s.part.decision === null) continue;
+      if (roleOf(s) === "work") run.push(s);
+      else {
+        flush();
+        out.push(...(renderSegments([s]) as ReactNode[]));
+      }
+    }
+    flush();
+    if (tasks !== null) out.push(<TaskCard key="tasks" tasks={tasks} />);
+    return out;
+  };
+  const sources = useMemo(() => (running ? [] : turnSources(turn.parts)), [running, turn.parts]);
   const copyText = useMemo(() => (running ? "" : assistantText(turn.parts)), [running, turn.parts]);
-  const marker = useMemo(() => turnEndMarker(turn), [turn]);
+  const marker = useMemo(() => turnEndMarker(turn, agentLabel), [turn, agentLabel]);
   useEffect(() => {
     schedulePreloadHighlighter();
   }, []);
@@ -537,12 +503,13 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
     [turn.userText, tags, userCommand],
   );
   return (
-    <div className="flex flex-col gap-5" data-turn-state={turn.state}>
+    <div className={cn("flex flex-col gap-5", afterEdit && FADED)} data-turn-state={turn.state}>
       {turn.switched === undefined ? null : <AgentSwitchedLine switched={turn.switched} />}
       <div className="group/user flex flex-col items-end gap-1">
       {showAccount && turn.accountId !== null ? <AccountLine accountId={turn.accountId} /> : null}
+      {edit === null ? null : <MessageEditor threadId={threadId} edit={edit} attachments={turn.userAttachments.length} />}
       {/* UI v3 (ChatSlack `.cm-bubble`): a soft fill, 18 px round, at most 72 % of the column. */}
-      <Message from="user" data-testid="message-user" className="max-w-[72%]">
+      <Message from="user" data-testid="message-user" className={cn("max-w-[72%]", edit !== null && "hidden")}>
         <MessageContent className="group-[.is-user]:rounded-bubble group-[.is-user]:bg-s3-fill-2 group-[.is-user]:px-3.5 group-[.is-user]:py-2.25 group-[.is-user]:leading-5.5">
           {turn.userAttachments.length > 0 ? (
             <div className="mb-2 grid grid-cols-2 gap-2">
@@ -579,16 +546,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
           )}
         </MessageContent>
       </Message>
-      {/* Shown on hover or focus only, so a column of questions stays a column of questions. */}
-      {turn.userText === "" ? null : (
-        <CopyAction
-          text={turn.userText}
-          label="Copy message"
-          testId="message-user-copy"
-          className="opacity-0 focus:opacity-100 group-hover/user:opacity-100"
-        />
-      )}
+      {edit === null ? <UserActions threadId={threadId} turn={turn} /> : null}
       </div>
+      <div className={cn("flex flex-col gap-5", edit !== null && FADED)}>
       <ReaderJumpContext.Provider value={announceReaderJump}>
         {showAgent && turn.agent !== null ? (
           <div className="-mb-2.5 flex">
@@ -597,25 +557,26 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         ) : null}
         <Message from="assistant" data-testid="message-assistant" className="max-w-full">
           <MessageContent className="w-full overflow-visible">
-            {renderSegments(segments)}
+            {renderBody()}
             {running ? (
-              <TurnRunning turnId={turn.turnId} label={activityLabel(turn.parts.at(-1))}>
-                {awaitingApproval ? (
-                  <span data-testid="turn-awaiting-approval">{awaitingAnswer ? AWAITING_ANSWER_COPY : awaitingPlan ? AWAITING_PLAN_COPY : AWAITING_APPROVAL_COPY}</span>
-                ) : undefined}
-              </TurnRunning>
+              <TurnRunning
+                turnId={turn.turnId}
+                startedAt={isRemoteWindow() ? undefined : turn.startedAt}
+                label={activityLabel(turn.parts)}
+                waiting={awaitingApproval ? (awaitingAnswer ? AWAITING_ANSWER_COPY : awaitingPlan ? AWAITING_PLAN_COPY : AWAITING_APPROVAL_COPY) : undefined}
+              />
             ) : null}
-            {marker === null ? null : <TurnEnd threadId={threadId} turn={turn} marker={marker} retryable={retryable} />}
+            {running ? null : <TurnActions threadId={threadId} turn={turn} />}
+            {marker === null ? null : <TurnEnd threadId={threadId} turn={turn} marker={marker} live={retryable} />}
           </MessageContent>
         </Message>
       </ReaderJumpContext.Provider>
-      {/* Pulled up from the gap-5 stack so it reads as part of the message (8 px). */}
       {running || (copyText === "" && turn.usage === null) ? null : (
-        <div data-testid="message-actions" className="-mt-3 flex items-start gap-1.5">
-          {copyText === "" ? null : <CopyAction text={copyText} label="Copy response" className="-my-1 -ml-1" />}
-          {turn.usage === null ? null : <TurnUsage usage={turn.usage} />}
-        </div>
+        <MessageActions threadId={threadId} turn={turn} copyText={copyText}>
+          <TurnUsage usage={turn.usage} endedAt={turn.endedAt} />
+        </MessageActions>
       )}
+      </div>
     </div>
   );
 }

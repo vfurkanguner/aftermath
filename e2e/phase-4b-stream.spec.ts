@@ -16,6 +16,7 @@ import {
   serverDiagnostics,
 } from "./helpers/perf";
 import { FIXTURES_DIR, addProject, makeGitRepo, send } from "./helpers/project";
+import { openSteps } from "./helpers/steps";
 import { createReporter, PERF_TAG, readBudgetsFile } from "./helpers/report";
 import { LONG_THREAD_SEED, onlyProjectId, replyHeading, seedLongThread, turnText } from "./helpers/seed";
 
@@ -298,6 +299,7 @@ test("interleaved-parts-keep-order", async () => {
   await idle(page);
   const reply = assistantOf(page, threadId);
   await expect(reply).toContainText("Charlie part closes the reply.", { timeout: UI_TIMEOUT_MS });
+  await openSteps(reply);
 
   // DOM order of the five parts, by document position.
   const domOrder = await reply.evaluate((root) => {

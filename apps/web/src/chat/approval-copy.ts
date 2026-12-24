@@ -1,4 +1,5 @@
 import { approvalAccess } from "@aftermath/contracts";
+import { baseName, isCheckCommand, mcpWords, pathsOf, stringField } from "./steps";
 
 /**
  * The visible line under "Always allow this folder": the folder it remembers (it can be a whole
@@ -40,4 +41,54 @@ export const bashCommand = (part: { readonly toolName: string; readonly input: u
   if (part.toolName !== "Bash" || typeof part.input !== "object" || part.input === null) return null;
   const command = (part.input as Record<string, unknown>).command;
   return typeof command === "string" && command.length > 0 ? command : null;
+};
+
+/** Commands that delete, publish, or run what they fetch: shown at once, whatever the words above say. */
+const OPEN_AT_ONCE = /\b(?:rm|rmdir|sudo|dd|mkfs|shred|chmod|chown|kill|killall|pkill|launchctl|crontab|eval|osascript|security|scp|rsync|ssh)\b|\bgit\s+(?:push|reset|clean|checkout|restore|rebase|branch\s+-D)\b|\b(?:publish|deploy)\b|--force\b|\|\s*(?:ba|z)?sh\b|\b(?:curl|wget)\b|>\s*\/|\n/;
+
+export interface AskWords {
+  /** "Run the checks?" */
+  readonly title: string;
+  /** Under the title: the whole path a file call names. */
+  readonly line: string | null;
+  /** What the toggle opens. */
+  readonly details: "command" | "change" | "details";
+  /** The details start open: the words alone are not enough to answer on. */
+  readonly open: boolean;
+}
+
+const ASK_VERB: Readonly<Record<string, string>> = { Edit: "Edit", MultiEdit: "Edit", NotebookEdit: "Edit", Write: "Write", Read: "Read", LS: "Look in" };
+const clip = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const question = (words: string): string => `${words.replace(/[.?!]+$/, "")}?`;
+
+/**
+ * A permission request as a question in plain words. A command is asked for by its own description
+ * (the agent's words); without one, by what the command plainly is, and the command itself is shown.
+ */
+export const askWords = (part: { readonly toolName: string; readonly input: unknown }): AskWords => {
+  const call = { name: part.toolName, input: part.input };
+  const command = bashCommand(part);
+  if (command !== null) {
+    const description = stringField(call, "description");
+    const open = description === undefined || OPEN_AT_ONCE.test(command);
+    const title = description ?? (isCheckCommand(command) ? "Run the checks" : "Run this command");
+    return { title: question(clip(title, 120)), line: null, details: "command", open };
+  }
+  const verb = ASK_VERB[part.toolName];
+  const path = stringField(call, "file_path") ?? stringField(call, "notebook_path") ?? stringField(call, "path");
+  if (verb !== undefined && path !== undefined) {
+    const paths = pathsOf(call);
+    return {
+      title: question(paths.length > 1 ? `${verb} ${paths.length} files` : `${verb} ${baseName(path)}`),
+      line: paths.length > 1 ? paths.join("\n") : path,
+      details: verb === "Edit" || verb === "Write" ? "change" : "details",
+      open: false,
+    };
+  }
+  const url = stringField(call, "url");
+  if (part.toolName === "WebFetch" && url !== undefined) return { title: "Open this web page?", line: url, details: "details", open: false };
+  const query = stringField(call, "query");
+  if (part.toolName === "WebSearch" && query !== undefined) return { title: question(`Search the web for “${clip(query, 80)}”`), line: null, details: "details", open: false };
+  // A tool this app has no words for: its own name, and what it is given.
+  return { title: question(`Use ${part.toolName.startsWith("mcp__") ? mcpWords(part.toolName) : part.toolName}`), line: null, details: "details", open: true };
 };

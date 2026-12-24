@@ -1,15 +1,17 @@
+import { useId, useMemo, useState } from "react";
 import { actorLine, COMPUTER_ACCESS_TOOL, PLAN_TOOL, QUESTION_TOOL } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
 import { respond } from "@/data/store";
 import type { Decision, PartView, TurnState } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
-import { bashCommand, folderLine, reasonLine, worktreesLine } from "./approval-copy";
+import { ASK_CARD_CLASS } from "./ask-card";
+import { askWords, bashCommand, folderLine, reasonLine, worktreesLine } from "./approval-copy";
 import { ComputerAccessCard, ComputerAccessDecided } from "./computer-access-card";
 import { PlanCard, PlanDecided } from "./plan-card";
 import { QuestionCard, QuestionDecided } from "./question-card";
+import { ToolDetails } from "./tool-details";
 import { toolSummary } from "./tool-summary";
 import { Icon, type IconName } from "@/components/ui/icon";
-import { RunLamp } from "@/components/run-lamp";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
 
@@ -59,9 +61,7 @@ const toolIcon = (part: ApprovalPart): IconName =>
     : (TOOL_ICON[part.toolName] ?? (part.toolName.startsWith("mcp__") ? "mcp" : "tool"));
 
 /**
- * One permission request. Pending, it is a row of the tray docked on the composer
- * (`PendingApprovals` draws the tray): the tool's icon, who asks for what, the call itself, and the
- * answers on the same row. Decided, it shrinks to a single quiet line in its turn. Tests read the
+ * One permission request. Pending, it is a card above the composer (`PendingApprovals`). Decided, it shrinks to a single quiet line in its turn. Tests read the
  * parts by test id (`approval-title` with `data-tool`, `approval-summary`, `approval-reason`,
  * `approval-decision`), never by position.
  */
@@ -76,7 +76,7 @@ export function ApprovalCard({
   part: ApprovalPart;
   agentLabel: string;
   turnState: TurnState;
-  /** A row of the tray above the composer (`PendingApprovals`), not a record inline in its turn. */
+  /** Above the composer (`PendingApprovals`), not a record inline in its turn. */
   pinned?: boolean;
 }) {
   // A request still pending in a turn that ended can never be answered.
@@ -111,9 +111,18 @@ export function ApprovalCard({
   if (decision !== null) {
     return <DecidedLine part={part} agentLabel={agentLabel} summary={summary} reason={reason} decision={decision} />;
   }
+  return <AskCard threadId={threadId} part={part} agentLabel={agentLabel} summary={summary} reason={reason} pinned={pinned} />;
+}
+
+const DETAILS_LABEL = { command: "command", change: "change", details: "details" } as const;
+
+/** A pending request: what the agent wants to do as a question, the call itself behind a toggle, the answers. */
+function AskCard({ threadId, part, agentLabel, summary, reason, pinned }: { threadId: string; part: ApprovalPart; agentLabel: string; summary: string; reason: string | null; pinned: boolean }) {
+  const ask = useMemo(() => askWords(part), [part]);
+  const [open, setOpen] = useState(ask.open);
+  const detailsId = useId();
   const decide = (decision: "approve" | "approve-always" | "approve-folder" | "approve-worktrees" | "deny") =>
     void respond(threadId, part.requestId, decision);
-  const tool = toolIcon(part);
   const command = bashCommand(part);
   // "Always allow this folder" (an outside-cwd ask the server offers to remember): the folder it
   // grants, maybe a whole repo, writes included, is spelled out under the request.
@@ -121,120 +130,76 @@ export function ApprovalCard({
   // A Claude Code worktree's ask also offers every worktree of its repo (`<repo>/.claude/worktrees`).
   const worktrees = folder === null ? null : part.worktreesFolder;
   return (
-    // UI v2 (ApprovalTray.dc.html): who asks for what, the call itself on its own line, then the
-    // answers right-aligned under it, the default (Approve) last.
-    <div
-      data-testid="approval-card"
-      data-pinned={pinned ? "" : undefined}
-      className="flex shrink-0 flex-col gap-2.5 py-3 pr-3 pl-4 text-ui-base"
-    >
-      <div className="flex min-h-5 items-center gap-2">
-        <RunLamp state="needs-you" aria-hidden="true" className="mx-1" />
-        <div data-testid="approval-title" data-tool={part.toolName} className="min-w-0 flex-1 text-text-muted">
-          {agentLabel} wants to run <span className="font-medium text-text">{part.toolName}</span>
+    <div data-testid="approval-card" data-pinned={pinned ? "" : undefined} className={cn(ASK_CARD_CLASS, "gap-3")}>
+      <div className="flex min-w-0 gap-3">
+        <Icon name={toolIcon(part)} aria-hidden="true" className="mt-0.5 shrink-0 text-text" />
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <div data-testid="approval-title" data-tool={part.toolName} className="text-ui-md font-semibold break-words text-text">
+            <span className="sr-only">{`${agentLabel} asks: `}</span>
+            {ask.title}
+          </div>
+          {ask.line === null ? null : (
+            <div data-testid="approval-line" className="text-ui-base break-all whitespace-pre-wrap text-text-muted">
+              {ask.line}
+            </div>
+          )}
+          {/* The exact call, for screen readers and for the guards that approve only that exact text. */}
+          <span data-testid="approval-summary" className="sr-only">
+            {summary}
+          </span>
+          {reason === null ? null : (
+            <div data-testid="approval-reason" className="text-ui-base break-all text-warn">
+              {reason}
+            </div>
+          )}
+          {folder === null ? null : (
+            <div data-testid="approval-folder" className="text-ui-sm break-all text-text-muted">
+              {folderLine(folder)}
+              {worktrees === null ? null : (
+                <span data-testid="approval-worktrees" className="block">
+                  {worktreesLine(worktrees)}
+                </span>
+              )}
+            </div>
+          )}
+          {open ? (
+            <div id={detailsId} data-testid={command === null ? "approval-details" : "approval-command"} className="pt-1">
+              <ToolDetails part={{ kind: "tool", toolCallId: part.requestId, name: part.toolName, input: part.input, output: null, isError: false }} />
+            </div>
+          ) : null}
         </div>
       </div>
-      <code className="flex min-w-0 items-center gap-2 rounded-md bg-bg px-2.5 py-2 font-mono text-ui-sm text-text ring-1 ring-border ring-inset">
-        {/* The call's kind before its text: a shell prompt for a command, the tool's icon otherwise. */}
-        {command !== null ? (
-          <>
-            {/*
-              * A command reads as the design draws it, `$ git status`. The summary ("Run `…`")
-              * stays for screen readers and for the guards that approve only that exact text.
-              */}
-            <span aria-hidden="true" className="text-text-muted">
-              $
-            </span>
-            <span aria-hidden="true" data-testid="approval-command" title={command} className="min-w-0 truncate">
-              {command}
-            </span>
-            <span data-testid="approval-summary" className="sr-only">
-              {summary}
-            </span>
-          </>
-        ) : (
-          <>
-            <Icon name={tool} size="sm" aria-hidden="true" className="text-text-muted" />
-            <span data-testid="approval-summary" title={summary} className="min-w-0 truncate">
-              {summary}
-            </span>
-          </>
-        )}
-      </code>
-      {reason === null ? null : (
-        <div data-testid="approval-reason" className="break-all text-ui-sm text-warn">
-          {reason}
-        </div>
-      )}
-      {folder === null ? null : (
-        <div data-testid="approval-folder" className="break-all text-ui-sm text-text-muted">
-          {folderLine(folder)}
-          {worktrees === null ? null : (
-            <span data-testid="approval-worktrees" className="block">
-              {worktreesLine(worktrees)}
-            </span>
-          )}
-        </div>
-      )}
-      <div className="flex flex-wrap items-center justify-end gap-1.5">
+      <div className="flex flex-wrap items-center gap-2 pl-5">
+        <Button data-testid="approval-details-toggle" size="sm" variant="quiet" aria-expanded={open} aria-controls={open ? detailsId : undefined} onClick={() => setOpen((o) => !o)}>
+          {`${open ? "Hide" : "Show"} ${DETAILS_LABEL[ask.details]}`}
+          <Icon name="chevronRight" size="sm" aria-hidden="true" className={cn("transition-transform duration-(--motion-fast)", open && "rotate-90")} />
+        </Button>
+        <span className="flex-1" />
         {folder === null ? null : (
-          <Button
-            data-testid="approval-allow-folder"
-            size="sm"
-            variant="ghost"
-            className={cn(ANSWER, "font-normal text-text-muted")}
-            title={folder}
-            aria-label="Always allow this folder"
-            onClick={() => decide("approve-folder")}
-          >
+          <Button data-testid="approval-allow-folder" size="sm" variant="quiet" title={folder} aria-label="Always allow this folder" onClick={() => decide("approve-folder")}>
             Allow folder
           </Button>
         )}
         {worktrees === null ? null : (
-          <Button
-            data-testid="approval-allow-worktrees"
-            size="sm"
-            variant="ghost"
-            className={cn(ANSWER, "font-normal text-text-muted")}
-            title={worktrees}
-            aria-label="Always allow all worktrees of this repo"
-            onClick={() => decide("approve-worktrees")}
-          >
+          <Button data-testid="approval-allow-worktrees" size="sm" variant="quiet" title={worktrees} aria-label="Always allow all worktrees of this repo" onClick={() => decide("approve-worktrees")}>
             All worktrees
           </Button>
         )}
         {part.allowAlways === true && part.reason !== "outside-cwd" ? (
-          <Button
-            data-testid="approval-approve-always"
-            size="sm"
-            variant="ghost"
-            className={cn(ANSWER, "font-normal text-text-muted")}
-            title="Always allow this tool in this thread"
-            onClick={() => decide("approve-always")}
-          >
+          <Button data-testid="approval-approve-always" size="sm" variant="quiet" title="Always allow this tool in this thread" onClick={() => decide("approve-always")}>
             Always allow
           </Button>
         ) : null}
-        <Button
-          data-testid="approval-deny"
-          size="sm"
-          variant="ghost"
-          className={cn(ANSWER, "font-normal text-text ring-1 ring-border ring-inset")}
-          onClick={() => decide("deny")}
-        >
-          Deny
+        <Button data-testid="approval-deny" size="sm" variant="chip" onClick={() => decide("deny")}>
+          Don't allow
         </Button>
-        <Button data-testid="approval-approve" size="sm" variant="primary" className={ANSWER} onClick={() => decide("approve")}>
-          <Icon name="check" size="sm" aria-hidden="true" />
-          Approve
+        <Button data-testid="approval-approve" size="sm" variant="primary" onClick={() => decide("approve")}>
+          Allow
         </Button>
       </div>
     </div>
   );
 }
-
-/** The tray's answer buttons: 28 px, a step below `sm`, as in the design. */
-const ANSWER = "h-7 px-3 text-ui-sm has-[>svg]:px-3";
 
 /**
  * An answered (or cancelled) request in its turn: one muted line, the answer's mark first. The
@@ -255,8 +220,8 @@ function DecidedLine({
 }) {
   const mark = DECISION_ICON[decision];
   return (
-    <div data-testid="approval-card" className="mb-4 flex items-start gap-2.5 text-[12px] leading-5 text-text-muted">
-      <Icon name={mark} aria-hidden="true" className={cn("mt-0.5 shrink-0", DECISION_TONE[decision])} />
+    <div data-testid="approval-card" className="flex min-h-8 items-start gap-3 py-1.5 text-ui-base text-text-muted">
+      <Icon name={mark} aria-hidden="true" className={cn("mt-px shrink-0", DECISION_TONE[decision])} />
       <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
         <span data-testid="approval-title" data-tool={part.toolName} className="sr-only">
           {agentLabel} wants to run {part.toolName}

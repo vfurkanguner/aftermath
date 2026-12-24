@@ -1,5 +1,7 @@
 import type { TurnUsageView } from "@/data/thread-view";
 import { memo, useId, useState } from "react";
+import { cn } from "@/lib/utils";
+import { useAgo } from "./turn-chrome";
 import {
   formatCost,
   formatCostExact,
@@ -27,13 +29,24 @@ const summary = (u: TurnUsageView): string => {
 
 const exactOrNone = (n: number | null): string => (n === null ? UNKNOWN : formatTokensExact(n));
 
+const LINE_CLASS = "inline-flex min-h-6.5 items-center rounded-sm px-1 text-ui-base text-text-muted";
+
 /**
- * The per-turn usage footnote: one muted line that expands to the exact numbers. Memoised on the
- * turn's usage object; expand state is local and not persisted.
+ * Under a finished turn: when it ended ("6m ago"). Where the turn's usage is known the time opens
+ * it, and its title is the short version. Memoised on the turn's usage object; expand state is
+ * local and not persisted.
  */
-export const TurnUsage = memo(function TurnUsage({ usage }: { usage: TurnUsageView }) {
+export const TurnUsage = memo(function TurnUsage({ usage, endedAt }: { usage: TurnUsageView | null; endedAt: number | undefined }) {
   const [open, setOpen] = useState(false);
   const detailId = useId();
+  const ago = useAgo(endedAt);
+  if (usage === null) {
+    return ago === null ? null : (
+      <span data-testid="turn-time" title={new Date(endedAt!).toLocaleString()} className={LINE_CLASS}>
+        {ago}
+      </span>
+    );
+  }
   const cost = formatCostExact(usage.costUsd);
   const rows: ReadonlyArray<readonly [string, string]> = [
     ["Input", formatTokensExact(usage.inputTokens)],
@@ -44,6 +57,7 @@ export const TurnUsage = memo(function TurnUsage({ usage }: { usage: TurnUsageVi
     ["Duration", usage.durationMs === null ? UNKNOWN : formatDuration(usage.durationMs)],
     ["Model", usage.models.length === 0 ? UNKNOWN : usage.models.join(", ")],
   ];
+  const short = summary(usage);
   return (
     <div className="flex flex-col items-start gap-1">
       <button
@@ -51,17 +65,18 @@ export const TurnUsage = memo(function TurnUsage({ usage }: { usage: TurnUsageVi
         data-testid="turn-usage"
         aria-expanded={open}
         aria-controls={detailId}
+        aria-label={ago === null ? undefined : `${ago}. This turn used ${short}`}
+        title={short}
         onClick={() => setOpen((o) => !o)}
-        // min-h-6 meets the hit-target rule; the negative margin keeps the line's 16 px of flow.
-        className="-my-1 inline-flex min-h-6 items-center text-xs text-text-muted hover:text-text"
+        className={cn(LINE_CLASS, "outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-ring")}
       >
-        {summary(usage)}
+        {ago ?? "Usage"}
       </button>
       {open ? (
         <dl
           id={detailId}
           data-testid="turn-usage-detail"
-          className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-xs text-text-muted"
+          className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 px-1 text-ui-sm text-text-muted"
         >
           {rows.map(([label, value]) => (
             <div key={label} className="contents">
