@@ -166,12 +166,15 @@ test("ui10-sidebar-details", async () => {
     await page.getByTestId("sidebar-needs-you").click();
     await page.locator(`[data-testid="sidebar-needs-you-row"][data-thread-id="${waiting}"]`).click();
     await expect(row(page, waiting)).toHaveAttribute("aria-current", "true", { timeout: UI_MS });
-    // A project's accordion: busy, it shows the running icon on its row; open, its chats.
+    // A project's accordion: closed and busy, it shows the running icon on its row; open, the chat
+    // inside carries the mark and the row has none.
     const comet = seed.projectIds.comet!;
     const accordion = page.locator(`[data-testid="sidebar-project"][data-project-id="${comet}"]`);
     await showSidebarTab(page, "projects");
+    await setProjectOpen(page, comet, false);
     await expect(accordion.getByTestId("sidebar-project-activity")).toBeVisible();
     await openProjectAccordion(page, comet);
+    await expect(accordion.getByTestId("sidebar-project-activity")).toHaveCount(0);
     await expect(accordion.locator(`[data-testid="sidebar-project-chat"][data-thread-id="${running}"]`)).toBeVisible({ timeout: UI_MS });
     await expect(page.getByTestId("sidebar-panel")).toHaveAttribute("data-view", "all");
     await screenshot(page, "ui10-sidebar-details", "project-accordion");
@@ -230,7 +233,8 @@ test("ui10-sidebar-details", async () => {
     await expect.poll(() => divider.evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
     await openPart.hover();
     await expect.poll(() => fill(openPart)).not.toBe(rest);
-    expect(await fill(switchPart)).toBe(rest);
+    // Polled: the caret part, clicked just before, may still be fading out of its hover fill.
+    await expect.poll(() => fill(switchPart)).toBe(rest);
     await expect.poll(() => divider.evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
     expect(await openPart.evaluate((el) => getComputedStyle(el).cursor)).toBe("pointer");
     await expect(page.getByRole("tooltip").filter({ hasText: "Open board" })).toBeVisible({ timeout: UI_MS });
@@ -363,7 +367,7 @@ test("ui10-sidebar-keyboard", async () => {
  */
 test("ui10-sidebar-spacing-ui-v2", async () => {
   test.setTimeout(180_000);
-  const { page, running, waiting } = await setup();
+  const { page, app, running, waiting } = await setup();
   try {
     const panel = page.getByTestId("sidebar-panel");
     const style = (l: Locator, prop: "borderTopLeftRadius" | "columnGap") => l.evaluate((el, p) => getComputedStyle(el)[p], prop);
@@ -382,6 +386,33 @@ test("ui10-sidebar-spacing-ui-v2", async () => {
     const below = tabs.y - (await page.getByTestId("sidebar-panel-top").evaluate((el) => el.getBoundingClientRect().bottom));
     expect(Math.round(below)).toBe(18);
     expect(Math.round((await box(page.getByTestId("sidebar-list"))).y - (tabs.y + tabs.height))).toBe(8);
+    // One scroller, up and down only: everything but the footer moves, the header too, and no row is
+    // wider than the column. A short window makes both tabs' lists overflow.
+    const scroller = page.getByTestId("sidebar-scroller");
+    const footer = page.getByTestId("sidebar-footer");
+    const header = page.getByTestId("sidebar-all-header");
+    await setContentSize(app, page, 1024, 600);
+    for (const tab of ["recents", "projects"] as const) {
+      await showSidebarTab(page, tab);
+      const footerTop = (await box(footer)).y;
+      const headerTop = (await box(header)).y;
+      const moved = await scroller.evaluate((el) => {
+        el.scrollTo(9999, 9999);
+        return { x: el.scrollLeft, y: el.scrollTop, wider: el.scrollWidth - el.clientWidth };
+      });
+      expect(moved.y, `${tab}: scrolls down`).toBeGreaterThan(0);
+      expect([moved.x, moved.wider], `${tab}: never sideways`).toEqual([0, 0]);
+      expect((await box(footer)).y, `${tab}: the footer stays`).toBe(footerTop);
+      expect((await box(header)).y, `${tab}: the header scrolls away`).toBeLessThan(headerTop);
+      // The last row clears the footer.
+      const last = page.getByTestId(tab === "recents" ? "sidebar-list" : "sidebar-projects-list");
+      const end = await box(last);
+      expect(end.y + end.height).toBeLessThanOrEqual(footerTop);
+      await screenshot(page, "ui10-sidebar-spacing-ui-v2", `scrolled-${tab}`);
+      await scroller.evaluate((el) => el.scrollTo(0, 0));
+    }
+    await showSidebarTab(page, "recents");
+    await setContentSize(app, page, 1440, 900);
     // The footer: 10 px corners on the places, 12 px on the account row; a 30 px avatar.
     expect(await style(page.getByTestId("sidebar-docs"), "borderTopLeftRadius")).toBe("10px");
     const account = page.getByTestId("sidebar-account");

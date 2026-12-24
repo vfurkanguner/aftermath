@@ -273,8 +273,8 @@ const rowSel = (threadId: string) => `[data-testid="thread-row"][data-thread-id=
 const rowOf = (e: P13Env, threadId: string): Locator => e.page.locator(rowSel(threadId));
 const caretOf = (e: P13Env, threadId: string): Locator =>
   e.page.locator(`[data-testid="thread-caret"][data-thread-id="${threadId}"]`);
-const countOf = (e: P13Env, threadId: string): Locator =>
-  e.page.locator(`[data-testid="thread-child-count"][data-thread-id="${threadId}"]`);
+/** The parent's summary in words ("1 card chat · 1 reviewing"): how many card chats it has. */
+const summaryOf = (e: P13Env, threadId: string): Locator => e.page.locator(`#thread-children-${threadId}-summary`);
 const menuOf = (e: P13Env, threadId: string): Locator =>
   e.page.locator(`[data-testid="thread-menu"][data-thread-id="${threadId}"]`);
 /** The sidebar tree that holds `threadId`'s row. */
@@ -317,11 +317,22 @@ test("subchat-row-under-parent", async () => {
   await expect(child).toHaveAttribute("data-parent-id", chat.id);
   await expect(child).toHaveAttribute("data-child-status", "running", { timeout: TURN_MS });
   await expect(rowOf(e, chat.id)).toHaveAttribute("aria-level", "1");
-  await expect(countOf(e, chat.id)).toHaveText("1");
+  await expect(summaryOf(e, chat.id)).toHaveText(/^1 card chat\b/);
   await expect(rowOf(e, chat.id)).toHaveAttribute("aria-expanded", "true");
   await expect(child).toBeVisible();
   // UI v2 audit follow-up (Sidebar.dc.html): a child row is 32 px tall with 10 px corners, as every row.
   expect(await child.evaluate((el) => [Math.round(el.getBoundingClientRect().height), getComputedStyle(el).borderTopLeftRadius])).toEqual([32, "10px"]);
+  // A long card title truncates inside the column: the sidebar never grows sideways.
+  const wider = await child.evaluate((el) => {
+    const title = el.firstElementChild as HTMLElement;
+    const before = title.textContent;
+    title.textContent = "A very long card title that has to end in an ellipsis ".repeat(4);
+    const scroller = el.closest<HTMLElement>('[data-testid="sidebar-scroller"]')!;
+    const out = [scroller.scrollWidth - scroller.clientWidth, Math.max(0, Math.round(el.getBoundingClientRect().right - scroller.getBoundingClientRect().right))];
+    title.textContent = before;
+    return out;
+  });
+  expect(wider).toEqual([0, 0]);
   await screenshot(e.page, "subchat-row-under-parent", "tree");
   evidence("subchat-row-under-parent", { childId, level: 2, status: "running", count: 1, expanded: true, height: 32 });
 });
@@ -334,7 +345,7 @@ test("subchat-row-leaves-and-returns", async () => {
   await rpcMove(e.page, childId, "done", 0, true);
   await expect(rowOf(e, childThread)).toHaveCount(0, { timeout: TURN_MS });
   await expect(caretOf(e, chat.id)).toHaveCount(0);
-  await expect(countOf(e, chat.id)).toHaveCount(0);
+  await expect(summaryOf(e, chat.id)).toHaveCount(0);
   await expect(rowOf(e, chat.id)).not.toHaveAttribute("aria-expanded");
   await rpcMove(e.page, childId, "review", 0);
   await expect(rowOf(e, childThread)).toHaveCount(1, { timeout: TURN_MS });
@@ -351,7 +362,7 @@ test("subchat-row-leaves-and-returns", async () => {
     )
     .toBe(true);
   await expect(rowOf(e, childThread)).toHaveAttribute("data-parent-id", chat.id);
-  await expect(countOf(e, chat.id)).toHaveText("1");
+  await expect(summaryOf(e, chat.id)).toHaveText(/^1 card chat\b/);
   evidence("subchat-row-leaves-and-returns", { childId, doneRows: 0, reviewStatus: boardSays });
 });
 
@@ -378,7 +389,7 @@ test("subchat-row-board-words", async () => {
   await expect(errRow).toHaveAttribute("data-badge", "test-error", { timeout: TURN_MS });
   await expect(errRow).toHaveAttribute("data-child-status", "test-error");
   await expect(errRow.getByTestId("thread-child-status")).toHaveText("Test error");
-  await expect(errRow).toHaveAttribute("title", "Test (e2e) · Test error. Run tests again on the board");
+  await expect(errRow).toHaveAttribute("title", /\nTest \(e2e\) · Test error\. Run tests again on the board$/);
   await expect(errRow.locator('[data-run-lamp="failed"]')).toHaveCount(1);
   // The hang child into Review with the pipeline on: its review runs (and hangs) on a hidden
   // thread, so the card's own thread is idle; the row still says Reviewing, as the board does.
@@ -389,7 +400,7 @@ test("subchat-row-board-words", async () => {
   await expect(reviewRow).toHaveAttribute("data-status", "idle");
   await expect(reviewRow.getByTestId("thread-child-status")).toHaveText("Reviewing");
   await expect(reviewRow.locator('[data-run-lamp="running"]')).toHaveCount(1);
-  await expect(reviewRow).toHaveAttribute("title", "Code Review · Reviewing");
+  await expect(reviewRow).toHaveAttribute("title", /\nCode Review · Reviewing$/);
   expect((await cardDetail(e.page, childId)).card.badge).toBe("reviewing");
   expect((await cardDetail(e.page, errId)).card.badge).toBe("test-error");
   const summary = e.page.locator(`#thread-children-${chat.id}-summary`);

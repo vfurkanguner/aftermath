@@ -50,5 +50,8 @@ export const sidebarGitView = (s: ProjectGitStatus | null): SidebarGitView | nul
   return { branch, ahead, behind, dirty, label: parts.join(", ") };
 };
 
+/** A branch every project sits on by default: its name beside each project says nothing. */
+export const isDefaultBranch = (branch: string): boolean => branch === "main" || branch === "master";
+
 /** The project has a git checkout the Source Control panel can open (the context menu's item). */
 export const hasScm = (s: ProjectGitStatus | null): boolean => s !== null && s.state !== "no-git";

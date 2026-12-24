@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { hasScm, sidebarGitView } from "./project-git-words";
+import { hasScm, isDefaultBranch, sidebarGitView } from "./project-git-words";
 
 const branch = (over: Partial<{ ahead: number; behind: number; dirty: number }> = {}) =>
   ({
@@ -16,6 +16,12 @@ const branch = (over: Partial<{ ahead: number; behind: number; dirty: number }> 
     fetchError: null,
     ...over,
   }) as const;
+
+describe("isDefaultBranch", () => {
+  it("knows the branches a project's row leaves unsaid", () => {
+    expect(["main", "master", "feat/main", "develop"].map(isDefaultBranch)).toEqual([true, true, false, false]);
+  });
+});
 
 describe("sidebarGitView", () => {
   it("shows nothing before the first read and for a folder that is not a checkout", () => {

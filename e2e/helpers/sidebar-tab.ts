@@ -43,8 +43,8 @@ const recentsRanks = (page: Page): Promise<Map<string, number>> =>
     .locator('[data-testid="thread-tree"][aria-label="Recent"] [data-testid="thread-row"][aria-level="1"]')
     .evaluateAll((els) =>
       els.map((el): [string, number] => {
-        const own = (state: string) => el.querySelector(`[data-status-glyph="${state}"]:not([data-testid="thread-child-running"])`) !== null;
-        return [el.getAttribute("data-thread-id") ?? "", own("failed") || own("needs-you") ? 0 : own("running") ? 1 : 2];
+        const own = el.getAttribute("data-own-state");
+        return [el.getAttribute("data-thread-id") ?? "", own === "failed" || own === "needs-you" ? 0 : own === "running" ? 1 : 2];
       }),
     )
     .then((entries) => new Map(entries));

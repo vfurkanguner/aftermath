@@ -102,6 +102,21 @@ export const rowGlyph = (thread: Thread): StatusGlyphState =>
 /** Where a row's state puts it in a list: failed and waiting first, then running, then the rest. */
 export const rowRank = (state: StatusGlyphState): number => (state === "failed" || state === "needs-you" ? 0 : state === "running" ? 1 : 2);
 
+/** The one mark a row with card chats shows: what waits for the owner, then a failure, then a run. */
+const MARK_ORDER: ReadonlyArray<StatusGlyphState> = ["needs-you", "failed", "running"];
+
+/**
+ * A row's single mark, from its own state and its folded card chats' lamp: the more pressing of the
+ * two, its own on a tie. `fromChild` tells which one it is.
+ */
+export const rowMark = (own: StatusGlyphState, child: RunLampState | null): { readonly state: StatusGlyphState; readonly fromChild: boolean } => {
+  for (const state of MARK_ORDER) {
+    if (own === state) return { state, fromChild: false };
+    if (child === state) return { state, fromChild: true };
+  }
+  return { state: own, fromChild: false };
+};
+
 const ACTIVE_COLUMNS: ReadonlyArray<string> = ["in_progress", "review", "test"];
 
 /** Deletable unless its card is in a column the board still runs (`ThreadOnActiveCard`). */

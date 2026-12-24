@@ -7,6 +7,7 @@ import {
   childSummary,
   collapsedLampOf,
   defaultExpanded,
+  rowMark,
   treeKeyAction,
   type VisibleItem,
 } from "./sidebar-tree";
@@ -248,6 +249,17 @@ describe("treeKeyAction", () => {
   ];
   test.each(rows)("%s", (_n, id, key, want) => {
     expect(treeKeyAction(items, id, key as never)).toEqual(want);
+  });
+});
+
+describe("rowMark", () => {
+  test("shows the more pressing of the row's own state and its folded card chats', its own on a tie", () => {
+    expect(rowMark("idle", null)).toEqual({ state: "idle", fromChild: false });
+    expect(rowMark("running", null)).toEqual({ state: "running", fromChild: false });
+    expect(rowMark("idle", "failed")).toEqual({ state: "failed", fromChild: true });
+    expect(rowMark("failed", "needs-you")).toEqual({ state: "needs-you", fromChild: true });
+    expect(rowMark("needs-you", "failed")).toEqual({ state: "needs-you", fromChild: false });
+    expect(rowMark("running", "running")).toEqual({ state: "running", fromChild: false });
   });
 });
 
