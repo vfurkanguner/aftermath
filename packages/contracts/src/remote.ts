@@ -536,6 +536,12 @@ export type LocalNetworkState = typeof LocalNetworkState.Type;
 /** System Settings › Privacy & Security › Local Network. */
 export const LOCAL_NETWORK_SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork";
 
+/** System Settings › Privacy & Security, at what dictation was refused. */
+export const PRIVACY_SETTINGS_URLS = {
+  microphone: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+  speech: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition",
+} as const;
+
 /**
  * The client's pairing, step by step. `browser`: the fresh account ID token round is waiting in the
  * system browser (the renderer opens `url`, an `/auth/begin` URL of this Mac's own server).

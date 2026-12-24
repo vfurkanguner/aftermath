@@ -112,7 +112,7 @@ export const filterListed = (listed: ReadonlyArray<string>): { paths: string[]; 
 };
 
 export const readEditorFile = async (co: Checkout, rel: string): Promise<EditorFile> => {
-  const abs = must(resolveIn(co, rel));
+  const abs = must(resolveIn(co, rel, { jobLogs: true }));
   const st = await stat(abs).catch(io("Opening the file"));
   if (!st.isFile()) throw refused("io", "Opening the file: that is not a file");
   if (st.size > EDITOR_MAX_FILE_BYTES) return { kind: "too-large", size: st.size };

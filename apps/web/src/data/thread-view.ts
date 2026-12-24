@@ -1,4 +1,5 @@
-import type { Actor, AgentId, InterruptReason, StoredAttachmentRef, ThreadEvent, TurnChanges, TurnFailureReason } from "@aftermath/contracts";
+import { UNPROMPTED_TURN_NOTICE } from "@aftermath/contracts";
+import type { Actor, AgentId, EndedJob, InterruptReason, StoredAttachmentRef, ThreadEvent, TurnChanges, TurnFailureReason } from "@aftermath/contracts";
 
 export type TurnState = "running" | "completed" | "failed" | "interrupted";
 export type Decision = "approve" | "approve-always" | "approve-folder" | "deny" | "cancelled";
@@ -10,7 +11,7 @@ export type Decision = "approve" | "approve-always" | "approve-folder" | "deny" 
  */
 export type PartView =
   | { kind: "text"; partId: string; text: string; parent?: string; at?: number }
-  | { kind: "notice"; seq: number; text: string }
+  | { kind: "notice"; seq: number; text: string; job?: EndedJob }
   | { kind: "reasoning"; partId: string; text: string; parent?: string; at?: number }
   | {
       kind: "tool";
@@ -125,6 +126,11 @@ export interface ThreadView {
   /** Turns the owner took back by editing a message: not in `turns`, and later events of theirs stay out. */
   rewound?: ReadonlySet<string>;
 }
+
+const endsOnJob = (turn: TurnView | undefined): boolean => {
+  const last = turn?.parts.at(-1);
+  return last?.kind === "notice" && last.job !== undefined;
+};
 
 export const emptyThreadView: ThreadView = { lastSeq: 0, turns: [], sessionId: null };
 
@@ -446,7 +452,14 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
         room = undefined;
         break;
       case "notice":
-        pushPart(turn, { kind: "notice", seq: e.seq, text: body.text });
+        // The job's own line says what finished: the bare notice beside it would say it twice.
+        if (body.text === UNPROMPTED_TURN_NOTICE && endsOnJob(turns.at(-2))) break;
+        if (body.job !== undefined) {
+          const parts = partsOf(turn);
+          const bare = parts.findIndex((p) => p.kind === "notice" && p.text === UNPROMPTED_TURN_NOTICE);
+          if (bare !== -1) parts.splice(bare, 1);
+        }
+        pushPart(turn, { kind: "notice", seq: e.seq, text: body.text, ...(body.job === undefined ? {} : { job: body.job }) });
         break;
       case "mcp-app":
         changeParts(

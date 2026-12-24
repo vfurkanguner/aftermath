@@ -188,6 +188,7 @@ declare global {
     audio: (id: string, pcm: Uint8Array) => void;
     stop: (id: string) => void;
     cancel: (id: string) => void;
+    openPrivacySettings?: (kind: "microphone" | "speech") => Promise<boolean>;
     onEvent: (listener: (event: DictationEvent) => void) => () => void;
   }
 }

@@ -16,7 +16,7 @@ import { cardMetricsMigration } from "./card-metrics.js";
 import { cardPrechecksMigration } from "./card-prechecks.js";
 import { outcomesMigration } from "./outcomes.js";
 import { problemReportStaleMigration, problemReportsMigration } from "./problem-reports.js";
-import { backgroundJobsMigration } from "./background-jobs.js";
+import { backgroundJobsMigration, backgroundJobTitlesMigration } from "./background-jobs.js";
 import { accountApiKeysMigration } from "./account-api-keys.js";
 import { guestLinksMigration } from "./guest-links.js";
 import { iphoneDevicesMigration, machinesMigration, noiseKeysMigration, remoteMigration } from "./remote.js";
@@ -1783,4 +1783,5 @@ export const migrations = {
   "0093_thread_effort": threadEffortMigration,
   "0094_thread_handoff": threadHandoffMigration,
   "0095_thread_triage": threadTriageMigration,
+  "0096_background_job_titles": backgroundJobTitlesMigration,
 };

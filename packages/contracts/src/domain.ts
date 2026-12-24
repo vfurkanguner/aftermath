@@ -232,6 +232,10 @@ export const BackgroundJob = Schema.Struct({
   kind: Schema.Literals(BACKGROUND_JOB_KINDS),
   /** The command (a shell or board job), or what a subagent was asked, one line. */
   command: Schema.String,
+  /** What it is, in the agent's own few words ("Checkout test"). */
+  title: Schema.optionalKey(Schema.String),
+  /** What it is doing: how far it is ("6 of 13", read from its output), else what it is for. */
+  note: Schema.optionalKey(Schema.String),
   startedAt: Schema.String,
   state: Schema.Literals(BACKGROUND_JOB_STATES),
   /** Why it was cut or died, in words ("the chat was closed"); absent unless `cut` or `died`. */
@@ -240,6 +244,22 @@ export const BackgroundJob = Schema.Struct({
   exitCode: Schema.optionalKey(Schema.NullOr(Schema.Number)),
 });
 export type BackgroundJob = typeof BackgroundJob.Type;
+
+/** A background job that ended, as the line it leaves in its thread shows it (`Notice.job`). */
+export const EndedJob = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literals(BACKGROUND_JOB_KINDS),
+  command: Schema.String,
+  title: Schema.optionalKey(Schema.String),
+  state: Schema.Literals(["done", "failed", "cut", "stopped", "died"]),
+  ranMs: Schema.Number,
+  reason: Schema.optionalKey(Schema.String),
+  /** The last lines it printed; absent when it printed nothing. */
+  output: Schema.optionalKey(Schema.String),
+  /** Its whole log, on the thread's machine. */
+  logFile: Schema.optionalKey(Schema.String),
+});
+export type EndedJob = typeof EndedJob.Type;
 
 /** Thread move: the other machine of a move (its host id when it has one, so its window can open). */
 export const MovePeer = Schema.Struct({

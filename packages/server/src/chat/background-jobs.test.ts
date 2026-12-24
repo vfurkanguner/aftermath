@@ -1,13 +1,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentEvent } from "@aftermath/contracts";
+import type { AgentEvent, EndedJob } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, expect, test } from "vite-plus/test";
 import { dbLayer } from "../db/client.js";
 import * as Jobs from "../db/background-jobs.js";
-import { cutLine, makeBackgroundJobs, outputFileOf } from "./background-jobs.js";
+import { cutLine, makeBackgroundJobs, outputFileOf, progressOf } from "./background-jobs.js";
 
 /*
  * AFT-571: a background job still running when its agent's session ends is marked cut with the
@@ -33,20 +33,26 @@ const run = <A>(dataDir: string, body: (sql: SqlClient.SqlClient) => Effect.Effe
     }).pipe(Effect.provide(dbLayer(dataDir)), Effect.scoped, Effect.orDie),
   );
 
-const setup = (clock: { now: number }) =>
+const setup = (clock: { now: number }, extra: Partial<Parameters<typeof makeBackgroundJobs>[0]> = {}) =>
   Effect.gen(function* () {
     const db = yield* Effect.context<SqlClient.SqlClient>();
     const lines: string[] = [];
     const notices: string[] = [];
+    const ended: EndedJob[] = [];
     const jobs = makeBackgroundJobs({
       withDb: Effect.provideContext(db),
-      chatLine: (threadId, text) => Effect.sync(() => lines.push(`${threadId}: ${text}`)),
+      chatLine: (threadId, text, job) =>
+        Effect.sync(() => {
+          lines.push(`${threadId}: ${text}`);
+          if (job !== undefined) ended.push(job);
+        }),
       notify: (threadId, text) => Effect.sync(() => notices.push(`${threadId}: ${text}`)),
       changed: Effect.void,
       log: () => Effect.void,
       now: () => clock.now,
+      ...extra,
     });
-    return { jobs, lines, notices };
+    return { jobs, lines, notices, ended };
   });
 
 const bash = (id: string, command: string): AgentEvent => ({
@@ -84,7 +90,10 @@ test("a background shell running when its chat's session ends is cut: chat line,
       expect(row?.state).toBe("cut");
       expect(row?.reason).toBe("the thread was closed");
       expect(jobs.running("t1")).toEqual([]);
-      expect(lines).toEqual(["t1: Background job 'pnpm run build:all' was cut when the thread was closed."]);
+      expect(lines).toEqual([
+        "t1: Background job 'echo hi' finished after 0s.",
+        "t1: Background job 'pnpm run build:all' was cut when the thread was closed.",
+      ]);
       expect(notices).toEqual(["t1: Background job 'pnpm run build:all' was cut when the thread was closed."]);
 
       const note = yield* jobs.turnNote("t1");
@@ -131,7 +140,12 @@ test("at boot, jobs the last quit left running are cut as the app's quit", async
       // The app quits (nothing is cut then); the next boot finds both running.
       const next = yield* setup(clock);
       yield* next.jobs.recoverAtBoot;
-      expect(next.lines).toEqual(["t3: Background jobs 'cargo build --release' and 1 more were cut when the app quit."]);
+      // Each job has its own line in the chat; the owner's notice stays one.
+      expect(next.lines).toEqual([
+        "t3: Background job 'cargo build --release' was cut when the app quit.",
+        "t3: Background job 'npm test' was cut when the app quit.",
+      ]);
+      expect(next.notices).toEqual(["t3: Background jobs 'cargo build --release' and 1 more were cut when the app quit."]);
       expect(next.notices).toHaveLength(1);
     }),
   );
@@ -156,4 +170,62 @@ test("AFT-573: clearExpected drops a stale expected close reason so a later unre
       expect(lines).toEqual(["t-clear: Background job 'sleep 60' was cut when the agent's session ended."]);
     }),
   );
+});
+
+test("a background shell is named as the agent named it, says how far it is, and ends with what it printed", async () => {
+  const dir = freshDir();
+  const clock = { now: Date.parse("2026-12-24T10:00:00Z") };
+  let log = "Running 13 tests using 1 worker\n";
+  await run(dir, () =>
+    Effect.gen(function* () {
+      const { jobs, ended } = yield* setup(clock, { readTail: async () => log });
+      yield* jobs.observe("t5", {
+        type: "tool-call",
+        toolCallId: "b1",
+        name: "Bash",
+        input: { command: "pnpm e2e checkout", description: "Test the checkout.", run_in_background: true },
+      });
+      yield* jobs.observe("t5", { type: "tool-result", toolCallId: "b1", output: "Output is being written to: /tmp/x/b1.output", isError: false });
+      yield* jobs.refreshProgress;
+      expect(jobs.running("t5").map((j) => [j.title, j.note])).toEqual([["Test the checkout", undefined]]);
+      log += "[5/13] pay.spec.ts\n[6/13] receipt.spec.ts\n";
+      yield* jobs.refreshProgress;
+      expect(jobs.running("t5").map((j) => j.note)).toEqual(["6 of 13"]);
+      log = "13 checks, 8 failed";
+      clock.now += 268_000;
+      yield* jobs.shell("t5", { toolCallId: "b1", taskId: "k1", state: "failed" });
+      expect(jobs.running("t5")).toEqual([]);
+      expect(ended).toMatchObject([
+        { title: "Test the checkout", command: "pnpm e2e checkout", state: "failed", ranMs: 268_000, output: "13 checks, 8 failed", logFile: "/tmp/x/b1.output" },
+      ]);
+    }),
+  );
+});
+
+test("stopping a background shell stops the agent's own task, and it ends as stopped", async () => {
+  const dir = freshDir();
+  const clock = { now: Date.parse("2026-12-24T10:00:00Z") };
+  const asked: string[] = [];
+  await run(dir, () =>
+    Effect.gen(function* () {
+      const { jobs, ended } = yield* setup(clock, { stopTask: (threadId, taskId) => Effect.sync(() => void asked.push(`${threadId}:${taskId}`)) });
+      yield* jobs.observe("t6", bash("b1", "pnpm dev"));
+      yield* jobs.shell("t6", { toolCallId: "b1", taskId: "k7", state: "running" });
+      const id = jobs.running("t6")[0]!.id;
+      // Another thread's job is not this thread's to stop.
+      expect(yield* jobs.stop("t1", id)).toBe(false);
+      expect(yield* jobs.stop("t6", id)).toBe(true);
+      expect(asked).toEqual(["t6:k7"]);
+      yield* jobs.shell("t6", { toolCallId: "b1", taskId: "k7", state: "failed" });
+      expect(ended.map((j) => j.state)).toEqual(["stopped"]);
+      expect((yield* Jobs.byToolCall("t6", "b1"))?.state).toBe("stopped");
+    }),
+  );
+});
+
+test("how far a job is comes only from a count", () => {
+  expect(progressOf("[1/13] a\n[6/13] b")).toBe("6 of 13");
+  expect(progressOf("test 3 of 20 done")).toBe("3 of 20");
+  expect(progressOf("2026/12/24 build 1/0 src/3/4 v1/2.5")).toBeUndefined();
+  expect(progressOf("8/3")).toBeUndefined();
 });

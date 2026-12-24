@@ -96,14 +96,16 @@ import { secretWarning, useAttachmentTray, type RestoredAttachments, type TrayIt
 import { MODE_LABEL } from "./chat-header";
 import { ChatDropOverlay } from "./drop-overlay";
 import { QueuedMessages } from "./queued-messages";
-import { BackgroundJobs } from "./background-jobs";
+import { JobRows, JobsCount, JobsHeader } from "./background-jobs";
+import { ComposerTray, type TrayTone } from "./composer-tray";
 import { HeldGuestMessages } from "./guest-links";
 import { recordPrompt, shownText, stepHistory, walksHistory, type HistoryWalk } from "./prompt-history";
 import { TagHighlight } from "./tag-highlight";
-import { getDictationView, setDictationSink, subscribeDictation } from "@/voice/dictation";
+import { COUNTDOWN_MS } from "@/voice/auto-send";
+import { getDictationView, setDictationSink, stopDictation, subscribeDictation } from "@/voice/dictation";
 import { noteComposerFocus } from "@/voice/dictation-hotkey";
 import { needsSpaceBefore } from "@/voice/transcript";
-import { DictationButton, DictationStrip } from "@/voice/dictation-ui";
+import { DictationButton, DictationErrorHeader, DictationHeader, LiveWords, useDictationTray, useLiveWords } from "@/voice/dictation-ui";
 import { type PanelVoiceActions, registerPanelVoice } from "@/voice/voice-targets";
 import { startVoiceMode, useVoiceMode, voiceModeAvailable } from "@/voice/voice-mode";
 import { VoiceNotice, VoiceOverlay } from "@/voice/voice-overlay";
@@ -1158,6 +1160,11 @@ export function Composer({
   };
 
   const submit = async () => {
+    // Sent while still speaking: the dictation ends, its words go in, then this runs again.
+    if (dictatingInto(panelId)) {
+      stopDictation({ send: true });
+      return;
+    }
     const body = text.trim();
     // A running turn no longer blocks: the message is queued instead (below).
     if ((body === "" && tray.readyIds.length === 0) || tray.blocking || noProject) return;
@@ -1425,6 +1432,39 @@ export function Composer({
     if (id !== undefined) setDraftWorktree(id, !cur.worktree);
   }, []);
 
+  // What is being dictated here, where it will land: at the caret, spaced as `insertAtCaret` does.
+  const words = useLiveWords(panelId);
+  let live: { before: string; settled: string; unsure: string; after: string } | null = null;
+  if (words !== null) {
+    const at = caret.current ?? { start: text.length, end: text.length };
+    const before = text.slice(0, at.start);
+    const said = words.settled + words.unsure;
+    live = { ...words, before: said !== "" && needsSpaceBefore(before, said) ? `${before} ` : before, after: text.slice(at.end) };
+  }
+  const shown = live === null ? text : live.before + live.settled + live.unsure + live.after;
+
+  // The tray around the composer: a dictation first, then why one failed, then background work.
+  const dictation = useDictationTray(panelId, COUNTDOWN_MS);
+  const jobs = threadMeta?.backgroundJobs ?? [];
+  const [jobsOpen, setJobsOpen] = useState(false);
+  let trayTone: TrayTone | null = null;
+  let trayHeader: ReactNode = null;
+  if (dictation?.kind === "listening") {
+    trayTone = dictation.left === null ? "dictation" : "sending";
+    trayHeader = (
+      <>
+        <DictationHeader aside={jobs.length === 0 ? null : <JobsCount count={jobs.length} open={jobsOpen} onOpen={setJobsOpen} />} />
+        {jobsOpen && jobs.length > 0 && target.kind === "thread" ? <JobRows threadId={target.threadId} jobs={jobs} /> : null}
+      </>
+    );
+  } else if (dictation?.kind === "error") {
+    trayTone = "blocked";
+    trayHeader = <DictationErrorHeader message={dictation.message} />;
+  } else if (jobs.length > 0 && target.kind === "thread") {
+    trayTone = "jobs";
+    trayHeader = <JobsHeader threadId={target.threadId} jobs={jobs} open={jobsOpen} onOpen={setJobsOpen} />;
+  }
+
   return (
     <div
       className={cn(
@@ -1472,8 +1512,6 @@ export function Composer({
           </Tooltip>
         </FoldButtonSpot>
       ) : null}
-      {/* AFT-571: what the agent left running in the background (a board job can be stopped). */}
-      {target.kind === "thread" ? <BackgroundJobs threadId={target.threadId} jobs={threadMeta?.backgroundJobs ?? []} /> : null}
       {target.kind === "thread" ? (
         <QueuedMessages
           threadId={target.threadId}
@@ -1504,7 +1542,6 @@ export function Composer({
         onDragOver={(e) => e.preventDefault()}
       >
         <ChatDropOverlay zone={dropZone} onFiles={addFiles} disabled={starting} />
-        <DictationStrip panelId={panelId} />
         {commandOpen ? (
           <CommandMenu
             id={commandMenuId}
@@ -1523,6 +1560,7 @@ export function Composer({
             onChoose={chooseMention}
           />
         ) : null}
+        <ComposerTray tone={trayTone} left={dictation?.kind === "listening" ? (dictation.left ?? 1) : 1} header={trayHeader}>
         <PromptInput
           maxFiles={0}
           onSubmit={() => void submit()}
@@ -1536,7 +1574,8 @@ export function Composer({
             </PromptInputHeader>
           ) : null}
           <PromptInputBody>
-            <TagHighlight text={text} tags={trayTags} getInput={inputEl} />
+            <TagHighlight text={shown} tags={trayTags} getInput={inputEl} />
+            {live === null ? null : <LiveWords {...live} getInput={inputEl} />}
           {/* Only while the input still shows what the walk put there: text set some other way
               (dictation, an attachment removed, a queued message taken back) has left the walk. */}
           {historyAt !== null && historyWalk.current !== null && text === shownText(historyWalk.current) ? (
@@ -1550,12 +1589,14 @@ export function Composer({
               // Above the tag highlight; a stable gutter so the mirror wraps at the same width. With
               // the hide button in its top right, text keeps clear of it (the mirror copies padding).
               // UI v3 (ComposerSlack), roomier: 16 16 8, 44 on the right beside the hide button; three lines (84) tall.
-              className={cn("relative z-[1] min-h-21 pt-4 pr-4 pb-2 pl-4 [scrollbar-gutter:stable]", fold !== undefined && "pr-11")}
+              className={cn("relative z-[1] min-h-21 pt-4 pr-4 pb-2 pl-4 [scrollbar-gutter:stable]", fold !== undefined && "pr-11", live !== null && "text-transparent caret-transparent")}
               style={{ anchorName: inputAnchor } as CSSProperties}
               placeholder={ghost === null ? PLACEHOLDER : ""}
               // AFT-530: the ghost text is a description, never the field's value or name.
               aria-description={ghost === null ? undefined : `${SUGGESTION_DESCRIPTION}: ${ghost.text}. ${SUGGESTION_KEYS_HINT}`}
-              value={text}
+              value={shown}
+              // Being dictated into: the words come from the voice, and show in the layer above.
+              readOnly={live !== null}
               // While the `@` menu is open the input points at it and at its active row. No
               // `role="combobox"`/`aria-expanded`: a textarea may carry no other role (ARIA in HTML;
               // axe's aria-allowed-role, which the phase-10 audit holds at zero findings), and
@@ -1572,10 +1613,13 @@ export function Composer({
               onChange={(e) => {
                 const input = e.currentTarget;
                 trackMention(input.value, input.selectionStart, input.value.length === text.length + 1);
+                caret.current = { start: input.selectionStart, end: input.selectionEnd };
                 setWalk(null);
                 setText(input.value);
               }}
               onSelect={(e) => {
+                // The words land where the caret was when the dictation began.
+                if (live !== null) return;
                 const input = e.currentTarget;
                 caret.current = { start: input.selectionStart, end: input.selectionEnd };
                 // The caret left the `@…` being typed (a click, an arrow key): the menu goes.
@@ -1590,6 +1634,7 @@ export function Composer({
               // The @ menu takes its keys first, then ↑/↓ may walk the prompt history; Enter while a
               // turn runs queues (submit), never blocks.
               onKeyDown={(e) => {
+                if (live !== null) return;
                 if (ghost !== null && !e.nativeEvent.isComposing) {
                   const action = suggestionKey(e);
                   if (action === "accept") {
@@ -1782,7 +1827,7 @@ export function Composer({
                       data-testid="composer-send"
                       data-queue="true"
                       aria-label={QUEUE_LABEL}
-                      disabled={(text.trim() === "" && tray.readyIds.length === 0) || tray.blocking}
+                      disabled={(shown.trim() === "" && tray.readyIds.length === 0) || tray.blocking}
                       className="shrink-0 rounded-md"
                       variant="ghost"
                     >
@@ -1819,7 +1864,7 @@ export function Composer({
             ) : (
               <>
                 {/* UI v3 (ComposerSlack `voiceBtn`): an idle chat with nothing typed offers voice mode. */}
-                {target.kind === "thread" && panelId !== null && text.trim() === "" && tray.readyIds.length === 0 && voiceModeAvailable() ? (
+                {target.kind === "thread" && panelId !== null && shown.trim() === "" && tray.readyIds.length === 0 && voiceModeAvailable() ? (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
@@ -1838,7 +1883,7 @@ export function Composer({
                 ) : null}
                 <PromptInputSubmit
                   data-testid="composer-send"
-                  disabled={(text.trim() === "" && tray.readyIds.length === 0) || tray.blocking || noProject}
+                  disabled={(shown.trim() === "" && tray.readyIds.length === 0) || tray.blocking || noProject}
                   // UI v3 (ComposerSlack `.s3-send`): the text colour's flat fill, quiet while empty.
                   className={SEND_CLASS}
                 />
@@ -1846,6 +1891,7 @@ export function Composer({
             )}
           </PromptInputFooter>
         </PromptInput>
+        </ComposerTray>
       </div>
     </div>
   );

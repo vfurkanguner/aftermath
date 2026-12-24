@@ -122,6 +122,12 @@ export const DICTATION_STOP_CHANNEL = "aftermath:dictation-stop";
 /** Renderer → main, send: `{ id }`, drop the dictation; `done` comes back with `cancelled`. */
 export const DICTATION_CANCEL_CHANNEL = "aftermath:dictation-cancel";
 
+/**
+ * Renderer → main, invoke: `"microphone"` or `"speech"`, opens System Settings where macOS keeps
+ * that permission (the URL is fixed in main). Resolves `false` when refused.
+ */
+export const DICTATION_OPEN_PRIVACY_CHANNEL = "aftermath:dictation-open-privacy";
+
 /** Main → renderer: a `DictationEvent` for the dictation this window started. */
 export const DICTATION_EVENT_CHANNEL = "aftermath:dictation-event";
 

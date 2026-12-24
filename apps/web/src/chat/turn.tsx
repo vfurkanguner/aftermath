@@ -40,6 +40,7 @@ import { Fold, StepsCard, TaskCard, TasksLeft, useTurnTasks } from "./turn-steps
 import { HtmlFileRender } from "@/frames/html-render";
 import { McpAppView } from "@/frames/mcp-app-view";
 import { MessageEditor } from "./message-edit";
+import { JobEnded, JobFollowUp } from "./job-ended";
 import { MessageActions, TurnActions, UserActions } from "./turn-actions";
 import { assistantText, forgetTurnStart, TurnRunning } from "./turn-chrome";
 import { useAfterEdit, useEdit } from "./turn-editing";
@@ -244,6 +245,7 @@ const Part = memo(function Part({
       if (part.decision === null && (turnOpen || part.app === true)) return null;
       return <ApprovalCard threadId={threadId} part={part} agentLabel={agentLabel} turnState={turnState} />;
     case "notice":
+      if (part.job !== undefined) return <JobEnded threadId={threadId} job={part.job} />;
       return (
         <div data-testid="turn-notice" className="text-sm text-text-muted">
           {part.text}
@@ -654,6 +656,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
               />
             ) : null}
             {running ? null : <TurnActions threadId={threadId} turn={turn} />}
+            {running ? null : <JobFollowUp threadId={threadId} turn={turn} />}
             {marker === null ? null : <TurnEnd threadId={threadId} turn={turn} marker={marker} live={retryable} />}
           </MessageContent>
         </Message>

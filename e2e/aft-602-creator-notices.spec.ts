@@ -120,12 +120,16 @@ test("aft-602-a-board-job-killed-from-outside-is-reported-died", async () => {
   await expect.poll(() => boardJobOf(e, threadId)?.state, { timeout: TURN_MS }).toBe("died");
   expect(boardJobOf(e, threadId)?.reason).toContain("SIGKILL");
   const log = panel.locator('[role="log"]');
-  await expect(log.getByTestId("turn-notice").filter({ hasText: /Background job 'sleep 120' died after \d+s: it was killed \(SIGKILL/ })).toBeVisible({ timeout: UI_MS });
-  await expect(log.getByTestId("turn-notice").filter({ hasText: /Its log is empty\./ })).toBeVisible({ timeout: UI_MS });
+  const ended = log.getByTestId("job-ended");
+  await expect(ended).toHaveText(/^sleep 120 stopped by itself after \d+s$/, { timeout: UI_MS });
+  await ended.getByTestId("job-ended-toggle").click();
+  await expect(ended).toContainText("It was killed (SIGKILL");
+  await expect(ended).toContainText("It printed nothing");
   await expect(panel.getByTestId("background-job")).toHaveCount(0, { timeout: UI_MS });
   // The chat is woken with the result, never left silent.
-  await expect.poll(() => sent(e, threadId).filter((m) => m.startsWith(JOB_WAKE)).length, { timeout: TURN_MS }).toBe(1);
-  expect(sent(e, threadId).find((m) => m.startsWith(JOB_WAKE))).toContain("died");
+  // The turn is the server's own (AFT-573): no message of the owner's, only the agent's answer, which echoes it here.
+  await expect(log.getByText(JOB_WAKE)).toHaveCount(1, { timeout: TURN_MS });
+  expect(sent(e, threadId).filter((m) => m.startsWith(JOB_WAKE))).toHaveLength(0);
   await screenshot(e.page, "aft-602-a-board-job-killed-from-outside-is-reported-died", "died");
 });
 
@@ -144,7 +148,10 @@ test("aft-602-a-board-job-the-app-quit-ended-is-reported-died-after-restart", as
 
   const panel = await openThreadById(e.page, threadId);
   const line = /Background job 'sleep 120' died: (the app quit or restarted while it ran|it was still running when the app started again)/;
-  await expect(panel.locator('[role="log"]').getByTestId("turn-notice").filter({ hasText: line })).toBeVisible({ timeout: UI_MS });
+  const ended = panel.locator('[role="log"]').getByTestId("job-ended");
+  await expect(ended).toHaveText(/^sleep 120 stopped by itself after /, { timeout: UI_MS });
+  await ended.getByTestId("job-ended-toggle").click();
+  await expect(ended).toContainText(/The app quit or restarted while it ran|It was still running when the app started again/);
   expect(notices(e, threadId).filter((n) => line.test(n))).toHaveLength(1);
   await expect(panel.getByTestId("background-job")).toHaveCount(0, { timeout: UI_MS });
   await screenshot(e.page, "aft-602-a-board-job-the-app-quit-ended-is-reported-died-after-restart", "died-after-restart");

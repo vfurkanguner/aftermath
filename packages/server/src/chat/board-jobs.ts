@@ -2,14 +2,14 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, sep } from "node:path";
-import type { BackgroundJob, TurnToolResult, TurnToolServer } from "@aftermath/contracts";
+import type { BackgroundJob, EndedJob, TurnToolResult, TurnToolServer } from "@aftermath/contracts";
 import { Effect } from "effect";
 import type { SqlClient } from "effect/sql";
 import * as Jobs from "../db/background-jobs.js";
 import { AFTERMATH_DIR } from "../workdir.js";
 import { sandboxedArgv, type SuiteSandbox } from "../sandbox/suite-sandbox.js";
 import { openPidRecord, type PidRecordStore } from "../terminal/pid-record.js";
-import { type BackgroundJobs, formatDuration, readLogTail, shortCommand } from "./background-jobs.js";
+import { type BackgroundJobs, endedJob, formatDuration, jobWords, readLogTail, shortCommand } from "./background-jobs.js";
 
 /*
  * AFT-571: `board_run_job`. A long job (a build, a suite, a release) the server runs itself, not
@@ -46,7 +46,7 @@ export interface BoardJobsDeps {
   readonly jobs: BackgroundJobs;
   readonly withDb: <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.Effect<A, E>;
   /** A line in the thread's chat (and its card's activity). */
-  readonly chatLine: (threadId: string, text: string) => Effect.Effect<void>;
+  readonly chatLine: (threadId: string, text: string, job?: EndedJob) => Effect.Effect<void>;
   /** The job ended (not stopped): the server may start a short turn to report it. */
   readonly ended?: (threadId: string, text: string) => Effect.Effect<void>;
   readonly log: (line: string) => Effect.Effect<void>;
@@ -59,6 +59,8 @@ export interface BoardJobsDeps {
 
 /** AFT-602: running jobs are checked this often for a process that is gone with no exit seen. */
 export const JOB_LIVENESS_MS = 60_000;
+/** Running jobs' output is read this often for how far they are. */
+export const JOB_PROGRESS_MS = 3_000;
 /** AFT-602: the ids of the jobs the last server stopped as it closed (written as it quits, read at boot). */
 export const JOBS_CLOSED_FILE = "jobs-closed";
 
@@ -108,6 +110,9 @@ export interface BoardJobs {
   readonly start: (p: {
     readonly threadId: string;
     readonly command: string;
+    /** What the job is and what it is for, in the agent's few words. */
+    readonly title?: string | undefined;
+    readonly note?: string | undefined;
     readonly cwd: string;
     readonly sandbox?: SuiteSandbox | undefined;
     /**
@@ -207,6 +212,17 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
       return `${tail === "" ? "\nIts log is empty." : `\n\n\`\`\`\n${tail}\n\`\`\``}\nLog: ${logFile}`;
     });
 
+  /** The ended job for its chat line, from its row; undefined when the row is gone. */
+  const ended = (id: string, end: { readonly state: EndedJob["state"]; readonly ranMs: number; readonly reason?: string | null }) =>
+    Effect.gen(function* () {
+      const row = yield* deps.withDb(Jobs.get(id));
+      if (row === undefined) return undefined;
+      const file = row.output_file;
+      const output = file === null ? "" : yield* Effect.promise(() => readLogTail(file));
+      const { state, ranMs, reason } = end;
+      return endedJob(row, { state, ranMs, ...(reason === undefined || reason === null ? {} : { reason }) }, output);
+    });
+
   const open: BoardJobs["open"] = Effect.gen(function* () {
     // AFT-602: why each job the last server ran is no longer running, known before the sweep.
     const closed = readClosed(deps.dataDir);
@@ -218,10 +234,10 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
     record = opened.store;
     for (const row of left) {
       const reason = wasAlive.get(row.id) === true ? DIED_REASONS.sweptAtBoot : closed.has(row.id) ? DIED_REASONS.appQuit : DIED_REASONS.vanishedWhileAway;
-      const ended = yield* deps.withDb(Jobs.end(row.id, { state: "died", at: new Date(now()).toISOString(), reason }));
-      if (!ended) continue;
+      const did = yield* deps.withDb(Jobs.end(row.id, { state: "died", at: new Date(now()).toISOString(), reason }));
+      if (!did) continue;
       const line = `Background job '${row.command}' died: ${reason}. It was started at ${row.started_at}.${yield* logPart(row.output_file)}`;
-      yield* deps.chatLine(row.thread_id, line);
+      yield* deps.chatLine(row.thread_id, line, yield* ended(row.id, { state: "died", ranMs: now() - Date.parse(row.started_at), reason }));
       if (deps.ended !== undefined) yield* deps.ended(row.thread_id, line);
     }
   }).pipe(Effect.catchCause(() => deps.log("board jobs not recovered at boot")));
@@ -257,7 +273,7 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
       const ran = formatDuration(now() - startedAt);
       const how = stopped ? `was stopped after ${ran}` : diedOf !== null ? `died after ${ran}: ${diedOf}` : `finished with exit code ${code} after ${ran}`;
       const line = `Background job '${command}' ${how}.${yield* logPart(logFile)}`;
-      yield* deps.chatLine(threadId, line);
+      yield* deps.chatLine(threadId, line, yield* ended(id, { state, ranMs: now() - startedAt, reason: diedOf }));
       if (!stopped && deps.ended !== undefined) yield* deps.ended(threadId, line);
     }).pipe(Effect.catchCause(() => deps.log(`board job ${id} end not recorded`)));
 
@@ -273,8 +289,11 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
     }
   }, deps.livenessMs ?? JOB_LIVENESS_MS);
   livenessTimer.unref();
+  // How far the running jobs are ("6 of 13"), read from what they print.
+  const progressTimer = setInterval(() => void Effect.runFork(deps.jobs.refreshProgress), JOB_PROGRESS_MS);
+  progressTimer.unref();
 
-  const start: BoardJobs["start"] = ({ threadId, command, cwd, sandbox, env, logDir, logRoot }) =>
+  const start: BoardJobs["start"] = ({ threadId, command, title, note, cwd, sandbox, env, logDir, logRoot }) =>
     Effect.gen(function* () {
       const id = randomUUID();
       const safeLogDir = ensureContainedLogDir(logDir, logRoot ?? cwd);
@@ -293,8 +312,16 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
       const pid = child.pid ?? null;
       if (pid !== null) void record?.add(pid);
       running.set(id, { child, threadId, command: named, startedAt: startedAtMs, logFile, stopping: false, silent: false });
-      yield* deps.withDb(Jobs.insert({ id, threadId, kind: "board", toolCallId: null, command: named, cwd, outputFile: logFile, pid, startedAt }));
-      const job: BackgroundJob = { id, kind: "board", command: named, startedAt, state: "running" };
+      yield* deps.withDb(Jobs.insert({ id, threadId, kind: "board", toolCallId: null, command: named, title, note, cwd, outputFile: logFile, pid, startedAt }));
+      const job: BackgroundJob = {
+        id,
+        kind: "board",
+        command: named,
+        ...(title === undefined ? {} : { title }),
+        ...(note === undefined ? {} : { note }),
+        startedAt,
+        state: "running",
+      };
       yield* deps.jobs.track(threadId, job);
       child.once("error", (error) => {
         if (pid !== null) record?.remove(pid);
@@ -351,6 +378,8 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
           "in the same sandbox.",
         params: [
           { name: "command", description: "The shell command (run with /bin/sh -c).", required: true },
+          { name: "title", description: "What the job is, for the owner, in two to four plain words: \"Checkout test\", \"Web app\". No command, no path.", required: false },
+          { name: "note", description: "What it is for, a few plain words: \"Kept open for the test\".", required: false },
           { name: "cwd", description: "The folder to run it in (absolute); default: this chat's folder.", required: false },
         ],
         call: (input) =>
@@ -362,6 +391,8 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
             const job = yield* start({
               threadId: turn.threadId,
               command,
+              title: jobWords(input.title),
+              note: jobWords(input.note),
               cwd,
               sandbox: turn.sandbox,
               env: turn.env,
@@ -386,6 +417,7 @@ export const makeBoardJobs = (deps: BoardJobsDeps): BoardJobs => {
     closeAll: () => {
       closing = true;
       clearInterval(livenessTimer);
+      clearInterval(progressTimer);
       // AFT-602: the next boot tells these jobs' chats they died with the app's quit.
       const ids = [...running.entries()].filter(([, e]) => !e.silent).map(([id]) => id);
       if (ids.length > 0) {

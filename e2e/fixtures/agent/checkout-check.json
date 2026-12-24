@@ -1,0 +1,28 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-jobs",
+      "tool": "board_run_job",
+      "input": {
+        "command": "for i in 1 2 3 4 5 6; do echo \"[$i/13] checkout.spec.ts\"; done; while [ ! -f .finish-check ]; do sleep 0.2; done; echo 'Timeout 60000ms exceeded'; echo 'waiting for the payment input to be visible'; echo '13 checks, 8 failed'; exit 1",
+        "title": "Checkout test"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-jobs",
+      "tool": "board_run_job",
+      "input": {
+        "command": "sleep 121",
+        "title": "Web app",
+        "note": "Kept open for the test"
+      }
+    },
+    {
+      "type": "text",
+      "text": "The test is running in the background. I will tell you what I find.",
+      "chunkSize": 16
+    }
+  ]
+}

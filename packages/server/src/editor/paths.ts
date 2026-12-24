@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { EDITOR_HIDDEN_NAMES, EDITOR_MAX_PATH } from "@aftermath/contracts";
 import { isInsideDir, isInsideExcluded, physicalPath } from "../fs/physical-path.js";
 import { AFTERMATH_DIR } from "../workdir.js";
@@ -37,11 +37,15 @@ export const isWellFormed = (rel: string): boolean => {
   return rel.split("/").every((part) => part !== "" && part !== "." && part !== ".." && fold(part) !== GIT_DIR);
 };
 
+/** Background jobs keep their logs in `.aftermath/jobs`. */
+const JOB_LOGS_DIR = "jobs";
+
 /**
  * Where `rel` really lands in `co`, or why it may not be touched. `allowRoot`: the checkout itself
- * is a valid answer (listing the top folder); never for a write, rename or delete.
+ * is a valid answer (listing the top folder); never for a write, rename or delete. `jobLogs`: a
+ * background job's own log opens too, though it lies in `.aftermath`; for reading only.
  */
-export const resolveIn = (co: Checkout, rel: string, opts: { readonly allowRoot?: boolean } = {}): Resolved => {
+export const resolveIn = (co: Checkout, rel: string, opts: { readonly allowRoot?: boolean; readonly jobLogs?: boolean } = {}): Resolved => {
   if (!isWellFormed(rel)) return { ok: false, why: "Not a path in this checkout" };
   if (rel === "" && opts.allowRoot !== true) return { ok: false, why: "Not a path in this checkout" };
   let abs: string;
@@ -57,7 +61,8 @@ export const resolveIn = (co: Checkout, rel: string, opts: { readonly allowRoot?
   if (inside !== "" && inside.split(sep).some((part) => fold(part) === GIT_DIR)) {
     return { ok: false, why: "The repository's .git is not editable here" };
   }
-  if (co.excludeAftermath && isInsideExcluded(join(co.root, AFTERMATH_DIR), abs)) {
+  const jobLog = opts.jobLogs === true && dirname(abs) === join(co.root, AFTERMATH_DIR, JOB_LOGS_DIR) && abs.endsWith(".log");
+  if (co.excludeAftermath && !jobLog && isInsideExcluded(join(co.root, AFTERMATH_DIR), abs)) {
     return { ok: false, why: "Card worktrees open from the picker, not from the project root" };
   }
   return { ok: true, abs, rel };

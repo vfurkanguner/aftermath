@@ -31,6 +31,7 @@ import {
   DICTATION_AUDIO_CHANNEL,
   DICTATION_CANCEL_CHANNEL,
   DICTATION_EVENT_CHANNEL,
+  DICTATION_OPEN_PRIVACY_CHANNEL,
   DICTATION_PREPARE_CHANNEL,
   DICTATION_START_CHANNEL,
   DICTATION_STOP_CHANNEL,
@@ -256,6 +257,8 @@ contextBridge.exposeInMainWorld("aftermathShell", {
     audio: (id: string, pcm: Uint8Array): void => ipcRenderer.send(DICTATION_AUDIO_CHANNEL, { id, pcm }),
     stop: (id: string): void => ipcRenderer.send(DICTATION_STOP_CHANNEL, { id }),
     cancel: (id: string): void => ipcRenderer.send(DICTATION_CANCEL_CHANNEL, { id }),
+    /** System Settings, where macOS keeps the refused permission. */
+    openPrivacySettings: (kind: "microphone" | "speech"): Promise<boolean> => ipcRenderer.invoke(DICTATION_OPEN_PRIVACY_CHANNEL, kind),
     onEvent: (listener: (event: DictationEvent) => void): (() => void) => {
       const handler = (_event: unknown, payload: DictationEvent): void => listener(payload);
       ipcRenderer.on(DICTATION_EVENT_CHANNEL, handler);

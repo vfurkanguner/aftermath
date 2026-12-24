@@ -9,10 +9,11 @@
 // - the session ends and nothing is said: no notice in the chat, the job still shown as running;
 // - the line names no command or no reason, or the job is stored as failed instead of cut;
 // - a board_run_job job dies with its turn, is not listed, or Stop leaves its process running.
+import { writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { openThreadById } from "./helpers/audit";
 import { rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { disposeP13, e2eLaunchEnv, newP13Tracker, setupP13, UI_MS, type P13Env } from "./helpers/phase13";
@@ -27,6 +28,10 @@ const launchEnv = () => e2eLaunchEnv({ AFTERMATH_TEST_SCRIPTED_AGENT: AGENT_FIXT
 /** e2e/fixtures/agent/background-build.json: a background `pnpm run build:all`, then the turn hangs. */
 const PROMPT = "background-build please";
 const COMMAND = "pnpm run build:all";
+/** The same, as the chat draws it. */
+const CUT_SHOWN = `${COMMAND} was cut off when the turn was stopped`;
+/** Opens the list of running jobs in the composer's tray. */
+const openJobs = (panel: Locator): Promise<void> => panel.getByTestId("background-jobs-toggle").click({ timeout: TURN_MS });
 const CUT_LINE = `Background job '${COMMAND}' was cut when the turn was stopped.`;
 
 // Playwright rejects a hook whose first parameter is not an object pattern.
@@ -58,16 +63,18 @@ test("chat-background-job-cut-notice", async () => {
   await sendRpc(e.page, thread.id, PROMPT);
 
   // While it runs, the chat shows it above the composer.
+  const tray = panel.getByTestId("background-jobs");
+  await expect(tray).toContainText("1 running in the background", { timeout: TURN_MS });
+  await openJobs(panel);
   const row = panel.getByTestId("background-job");
-  await expect(row).toHaveCount(1, { timeout: TURN_MS });
-  await expect(row).toContainText("Running in background");
+  await expect(row).toHaveCount(1);
   await expect(row).toContainText(COMMAND);
   await screenshot(e.page, "chat-background-job-cut-notice", "running");
 
   // The owner stops the turn: its session ends, and the build with it.
   await panel.getByTestId("composer-stop").click();
   await expect.poll(() => notices(e, thread.id), { timeout: TURN_MS }).toContain(CUT_LINE);
-  await expect(panel.locator('[role="log"]').getByText(CUT_LINE)).toBeVisible({ timeout: UI_MS });
+  await expect(panel.getByTestId("job-ended")).toHaveText(CUT_SHOWN, { timeout: UI_MS });
   await expect(row).toHaveCount(0, { timeout: UI_MS });
   await screenshot(e.page, "chat-background-job-cut-notice", "cut");
 });
@@ -110,10 +117,10 @@ test("chat-cut-note-rides-on-the-next-message-not-the-system-prompt", async () =
 
   // A background build is cut when the owner stops its turn.
   await sendRpc(e.page, thread.id, PROMPT);
-  await expect(panel.getByTestId("background-job")).toHaveCount(1, { timeout: TURN_MS });
+  await expect(panel.getByTestId("background-jobs")).toBeVisible({ timeout: TURN_MS });
   await panel.getByTestId("composer-stop").click();
   await expect.poll(() => notices(e, thread.id), { timeout: TURN_MS }).toContain(CUT_LINE);
-  await expect(log.getByText(CUT_LINE)).toBeVisible({ timeout: UI_MS });
+  await expect(log.getByTestId("job-ended")).toHaveText(CUT_SHOWN, { timeout: UI_MS });
 
   // The next message carries the note to the agent; the owner's own message stays theirs.
   const noted = await sendRpc(e.page, thread.id, "after the cut");
@@ -180,10 +187,10 @@ test("chat-board-job-outlives-turn-and-stops", async () => {
   expect((result?.body as { output: string; isError: boolean }).isError).toBe(false);
   expect((result?.body as { output: string }).output).toMatch(/^Started job /);
 
+  await openJobs(panel);
   const row = panel.getByTestId("background-job");
   await expect(row).toHaveCount(1, { timeout: UI_MS });
   await expect(row).toHaveAttribute("data-kind", "board");
-  await expect(row).toContainText("Job running");
   await expect(row).toContainText("sleep 120");
   const stored = boardJobOf(e, thread.id);
   expect(stored?.state).toBe("running");
@@ -194,13 +201,61 @@ test("chat-board-job-outlives-turn-and-stops", async () => {
   // Stop from the chat: its process group ends, and the chat says it was stopped.
   await row.getByTestId("background-job-stop").click();
   await expect(row).toHaveCount(0, { timeout: TURN_MS });
-  await expect(panel.locator('[role="log"]').getByText(/Background job 'sleep 120' was stopped after \d+s\./)).toBeVisible({
-    timeout: UI_MS,
-  });
+  await expect(panel.getByTestId("job-ended")).toHaveText(/^sleep 120 was stopped after \d+s$/, { timeout: UI_MS });
+  // The owner's own stop: nothing to find out, nothing to run again.
+  await expect(panel.getByTestId("job-follow-up")).toHaveCount(0);
   await expect.poll(() => boardJobOf(e, thread.id)?.state, { timeout: UI_MS }).toBe("stopped");
   await expect.poll(() => alive(stored!.pid!), { timeout: UI_MS }).toBe(false);
   // A stop is the owner's own: no report turn starts for it.
   await e.page.waitForTimeout(1_000);
   expect(storedEvents(e.dataDir, thread.id).filter((ev) => ev.type === "user-message")).toHaveLength(1);
   await screenshot(e.page, "chat-board-job-outlives-turn-and-stops", "stopped");
+});
+
+// Background-*.dc.html: two jobs the agent named (e2e/fixtures/agent/checkout-check.json). The tray
+// counts them; opened, it says what each is and how far; the one that fails leaves a line that opens
+// to what it printed, and under the agent's report the ways on, which ask the agent in words.
+test("chat-background-work-as-drawn", async () => {
+  test.setTimeout(TURN_MS * 4);
+  const e = await setupP13(tr, launchEnv());
+  const thread = await rpcValue<{ id: string }>(e.page, "CreateThread", {
+    projectId: e.projectId,
+    agent: "claude",
+    model: "default",
+    permissionMode: "auto",
+    title: "Checkout",
+  });
+  const panel = await openThreadById(e.page, thread.id);
+  const turn = await sendRpc(e.page, thread.id, "checkout-check please");
+  expect((await waitTurnEnd(e.dataDir, thread.id, turn, TURN_MS)).type).toBe("turn-completed");
+  const tray = panel.getByTestId("background-jobs");
+  await expect(tray).toContainText("2 running in the background", { timeout: UI_MS });
+  await expect(panel.getByTestId("background-job")).toHaveCount(0);
+  await screenshot(e.page, "chat-background-work-as-drawn", "running");
+  await openJobs(panel);
+  const check = panel.getByTestId("background-job").filter({ hasText: "Checkout test" });
+  await expect(check).toContainText("6 of 13", { timeout: UI_MS });
+  await expect(panel.getByTestId("background-job").filter({ hasText: "Web app" })).toContainText("Kept open for the test");
+  await screenshot(e.page, "chat-background-work-as-drawn", "list");
+
+  // The check fails.
+  writeFileSync(join(e.repo, ".finish-check"), "");
+  const ended = panel.getByTestId("job-ended");
+  await expect(ended).toHaveText(/^Checkout test finished in \d+s$/, { timeout: TURN_MS });
+  await expect(tray).toContainText("1 running in the background", { timeout: UI_MS });
+  await expect(panel.getByTestId("job-follow-up")).toBeVisible({ timeout: TURN_MS });
+  await screenshot(e.page, "chat-background-work-as-drawn", "finished");
+  await ended.getByTestId("job-ended-toggle").click();
+  await expect(ended.getByTestId("job-output")).toContainText("13 checks, 8 failed");
+  await expect(ended).not.toContainText("for i in 1 2 3");
+  await ended.getByTestId("job-command-toggle").click();
+  await expect(ended).toContainText("for i in 1 2 3");
+  await screenshot(e.page, "chat-background-work-as-drawn", "details");
+  await ended.getByTestId("job-open-log").click();
+  await expect(e.page.getByTestId("side-panel").getByText("waiting for the payment input to be visible").first()).toBeVisible({ timeout: UI_MS });
+
+  // Find out why asks the agent, as the owner; then there is nothing left to offer.
+  await panel.getByTestId("job-find-out-why").click();
+  await expect(panel.getByTestId("message-user-text").last()).toHaveText("Find out why this failed: Checkout test", { timeout: UI_MS });
+  await expect(panel.getByTestId("job-follow-up")).toHaveCount(0, { timeout: UI_MS });
 });

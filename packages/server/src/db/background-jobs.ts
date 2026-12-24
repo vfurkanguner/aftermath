@@ -36,12 +36,22 @@ export const backgroundJobsMigration = Effect.gen(function* () {
   for (const statement of BACKGROUND_JOBS_DDL) yield* sql.unsafe(statement);
 });
 
+/** Migration `0096_background_job_titles`: what a job is called and what it is for. Idempotent. */
+export const backgroundJobTitlesMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('background_jobs')`;
+  if (!columns.some((c) => c.name === "title")) yield* sql`ALTER TABLE background_jobs ADD COLUMN title TEXT`;
+  if (!columns.some((c) => c.name === "note")) yield* sql`ALTER TABLE background_jobs ADD COLUMN note TEXT`;
+});
+
 export interface JobRow {
   readonly id: string;
   readonly thread_id: string;
   readonly kind: BackgroundJob["kind"];
   readonly tool_call_id: string | null;
   readonly command: string;
+  readonly title: string | null;
+  readonly note: string | null;
   readonly cwd: string | null;
   readonly output_file: string | null;
   readonly pid: number | null;
@@ -57,6 +67,8 @@ export const toJob = (r: JobRow): BackgroundJob => ({
   id: r.id,
   kind: r.kind,
   command: r.command,
+  ...(r.title === null ? {} : { title: r.title }),
+  ...(r.note === null ? {} : { note: r.note }),
   startedAt: r.started_at,
   state: r.state,
   ...(r.reason === null ? {} : { reason: r.reason }),
@@ -69,6 +81,8 @@ export const insert = (j: {
   readonly kind: BackgroundJob["kind"];
   readonly toolCallId: string | null;
   readonly command: string;
+  readonly title?: string | undefined;
+  readonly note?: string | undefined;
   readonly cwd?: string | null;
   readonly outputFile?: string | null;
   readonly pid?: number | null;
@@ -76,8 +90,8 @@ export const insert = (j: {
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* sql`INSERT INTO background_jobs (id, thread_id, kind, tool_call_id, command, cwd, output_file, pid, started_at, state)
-      VALUES (${j.id}, ${j.threadId}, ${j.kind}, ${j.toolCallId}, ${j.command}, ${j.cwd ?? null}, ${j.outputFile ?? null}, ${j.pid ?? null}, ${j.startedAt}, 'running')`;
+    yield* sql`INSERT INTO background_jobs (id, thread_id, kind, tool_call_id, command, title, note, cwd, output_file, pid, started_at, state)
+      VALUES (${j.id}, ${j.threadId}, ${j.kind}, ${j.toolCallId}, ${j.command}, ${j.title ?? null}, ${j.note ?? null}, ${j.cwd ?? null}, ${j.outputFile ?? null}, ${j.pid ?? null}, ${j.startedAt}, 'running')`;
   });
 
 export const get = (id: string) =>
@@ -119,10 +133,10 @@ export const markTold = (ids: ReadonlyArray<string>) =>
     yield* sql`UPDATE background_jobs SET told = 1 WHERE id IN (SELECT value FROM json_each(${encoded}))`;
   });
 
-export const setCommand = (id: string, command: string) =>
+export const setCommand = (id: string, command: string, title?: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* sql`UPDATE background_jobs SET command = ${command} WHERE id = ${id}`;
+    yield* sql`UPDATE background_jobs SET command = ${command}, title = COALESCE(${title ?? null}, title) WHERE id = ${id}`;
   });
 
 export const setOutputFile = (id: string, outputFile: string) =>

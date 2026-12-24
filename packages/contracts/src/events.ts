@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { AgentId, NonNegativeInt, PermissionMode, TURN_FAILURE_REASONS } from "./domain.js";
+import { AgentId, EndedJob, NonNegativeInt, PermissionMode, TURN_FAILURE_REASONS } from "./domain.js";
 import { StoredAttachmentRef } from "./media.js";
 import { BoundedName, CostUsd, UsageModelRow, UsageSnapshot } from "./usage-totals.js";
 import { McpAppEvent, type McpAppResultSignal, type McpAppViewSignal } from "./mcp-apps.js";
@@ -169,10 +169,14 @@ export const TurnFailed = Schema.Struct({
    */
   resetsAt: Schema.optionalKey(Schema.String),
 });
+/** The notice that opens an unprompted turn (no user message stands above its reply). */
+export const UNPROMPTED_TURN_NOTICE = "Background work finished.";
 /** A server note shown inside the turn, e.g. that a stale agent session was replaced. */
 export const Notice = Schema.Struct({
   type: Schema.Literal("notice"),
   text: Schema.String,
+  /** The notice says a background job ended: the job, so the chat can draw it (`text` says it in words). */
+  job: Schema.optionalKey(EndedJob),
 });
 /**
  * AFT-651: the chat switched agent (and model) before this turn. Written at the start of the first

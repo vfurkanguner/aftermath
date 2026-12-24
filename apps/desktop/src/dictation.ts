@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { app, type BrowserWindow, systemPreferences, type WebContents } from "electron";
+import { PRIVACY_SETTINGS_URLS } from "@aftermath/contracts";
+import { app, type BrowserWindow, shell, systemPreferences, type WebContents } from "electron";
 import {
   audioLine,
   cancelLine,
@@ -20,6 +21,7 @@ import {
   DICTATION_AUDIO_CHANNEL,
   DICTATION_CANCEL_CHANNEL,
   DICTATION_EVENT_CHANNEL,
+  DICTATION_OPEN_PRIVACY_CHANNEL,
   DICTATION_PREPARE_CHANNEL,
   type DictationEvent,
   type DictationReadiness,
@@ -250,6 +252,12 @@ export const installDictationIpc = (win: BrowserWindow): void => {
     if (!ownPage(event.senderFrame)) return { ok: false, reason: "helper-failed" };
     const askMicrophone = !(typeof options === "object" && options !== null && (options as { microphone?: unknown }).microphone === false);
     return prepare(askMicrophone);
+  });
+  contents.ipc.handle(DICTATION_OPEN_PRIVACY_CHANNEL, async (event, kind: unknown): Promise<boolean> => {
+    if (!ownPage(event.senderFrame) || (kind !== "microphone" && kind !== "speech")) return false;
+    // Looked up at call time: E2E replaces it in the main process.
+    await shell.openExternal(PRIVACY_SETTINGS_URLS[kind]);
+    return true;
   });
   contents.ipc.on(DICTATION_START_CHANNEL, (event, payload: unknown) => {
     const request = parseStart(payload);

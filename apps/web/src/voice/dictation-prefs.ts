@@ -18,6 +18,8 @@ export interface DictationPrefs {
   readonly words: readonly string[];
   /** Silence (ms) after speech before a dictation sends itself; `null` is Off. */
   readonly autoSendMs: AutoSendDelay;
+  /** The microphone's name as macOS gives it, or "" for the system's. */
+  readonly microphone: string;
 }
 
 export const DEFAULT_PREFS: DictationPrefs = {
@@ -26,9 +28,11 @@ export const DEFAULT_PREFS: DictationPrefs = {
   locale: "",
   words: [],
   autoSendMs: DEFAULT_AUTO_SEND_MS,
+  microphone: "",
 };
 const STORAGE_KEY = "aftermath.dictation";
 const MAX_WORDS = 200;
+const MAX_MICROPHONE_NAME = 200;
 const MAX_WORD_LENGTH = 64;
 const LOCALE_PATTERN = /^(?:[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8}){0,3})?$/;
 
@@ -62,7 +66,8 @@ export const sanitizePrefs = (v: unknown): DictationPrefs => {
   const autoSendMs = (AUTO_SEND_CHOICES as readonly unknown[]).includes(o.autoSendMs)
     ? (o.autoSendMs as AutoSendDelay)
     : DEFAULT_AUTO_SEND_MS;
-  return { hotkey, commandHotkey, locale, words, autoSendMs };
+  const microphone = typeof o.microphone === "string" && o.microphone.length <= MAX_MICROPHONE_NAME ? o.microphone : "";
+  return { hotkey, commandHotkey, locale, words, autoSendMs, microphone };
 };
 const sanitize = sanitizePrefs;
 

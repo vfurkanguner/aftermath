@@ -15,6 +15,7 @@ import {
 import {
   type AccountContext,
   type BackgroundJob,
+  type EndedJob,
   type McpAppViewSignal,
   AccountInvalid,
   AGENT_ENV_ALLOW_KEY_PREFIX,
@@ -1069,21 +1070,22 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     let jobsQuitting = false;
     const jobs = makeBackgroundJobs({
       withDb,
-      chatLine: (threadId, text) =>
+      chatLine: (threadId, text, job) =>
         Effect.gen(function* () {
           const last = yield* lastTurnOf(threadId).pipe(withDb);
-          yield* hub.append(threadId, last?.turnId ?? randomUUID(), { type: "notice", text });
+          yield* hub.append(threadId, last?.turnId ?? randomUUID(), { type: "notice", text, ...(job === undefined ? {} : { job }) });
           const card = yield* Cards.cardOfChat(threadId).pipe(withDb);
           if (Option.isSome(card)) yield* CardActivity.add(card.value.cardId, text).pipe(withDb);
         }),
       notify: (threadId, text) => Effect.suspend(() => jobCutNotice(threadId, text)),
       changed: Effect.suspend(() => hub.workspaceChanged),
+      stopTask: (threadId, taskId) => Effect.suspend(() => background.stopTask(threadId, taskId)),
       log,
     });
-    const jobChatLine = (threadId: string, text: string) =>
+    const jobChatLine = (threadId: string, text: string, job?: EndedJob) =>
       Effect.gen(function* () {
         const last = yield* lastTurnOf(threadId).pipe(withDb);
-        yield* hub.append(threadId, last?.turnId ?? randomUUID(), { type: "notice", text });
+        yield* hub.append(threadId, last?.turnId ?? randomUUID(), { type: "notice", text, ...(job === undefined ? {} : { job }) });
         const card = yield* Cards.cardOfChat(threadId).pipe(withDb);
         if (Option.isSome(card)) yield* CardActivity.add(card.value.cardId, text.split("\n")[0] ?? text).pipe(withDb);
       }).pipe(Effect.catchCause(() => log(`thread ${threadId} job line not written`)));
@@ -3401,7 +3403,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       },
       backgroundJobs: jobs,
       boardJobs,
-      stopBackgroundJob: (threadId, jobId) => boardJobs.stop(threadId, jobId),
+      stopBackgroundJob: (threadId, jobId) =>
+        boardJobs.stop(threadId, jobId).pipe(Effect.flatMap((did) => (did ? Effect.succeed(true) : jobs.stop(threadId, jobId)))),
       stopThreadJobs: (threadId) => boardJobs.stopThread(threadId).pipe(Effect.asVoid),
       composerCommands: (threadId) =>
         agentCommandsOf(threadId).pipe(

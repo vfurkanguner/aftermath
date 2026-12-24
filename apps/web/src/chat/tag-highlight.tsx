@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type CSSProperties, type JSX } from "react";
+import { useEffect, useLayoutEffect, useRef, type CSSProperties, type JSX, type RefObject } from "react";
 import { useUiFont } from "@/settings/fonts";
 import { mirrorSegments, tagKindOf } from "./attachment-tags";
 
@@ -67,19 +67,14 @@ const markStyle = (kind: "image" | "file"): CSSProperties => ({
   boxShadow: `0 0 0 2px var(--tag-${kind}-bg)`,
 });
 
-export function TagHighlight({
-  text,
-  tags,
-  getInput,
-}: {
-  text: string;
-  tags: ReadonlyArray<string>;
-  getInput: () => HTMLTextAreaElement | null;
-}): JSX.Element | null {
+/** A mirror laid exactly over the input while `active`: its ref and style, for whoever paints text on it. */
+export const useInputMirror = (
+  getInput: () => HTMLTextAreaElement | null,
+  active: boolean,
+): { readonly ref: RefObject<HTMLDivElement | null>; readonly style: CSSProperties } => {
   const mirrorRef = useRef<HTMLDivElement>(null);
   // A font change (Settings → Appearance) re-renders, so the layout effect copies the new metrics.
   useUiFont();
-  const active = tags.length > 0;
 
   /** Lays the mirror exactly over the textarea, fractional pixels included (offset* round). */
   const syncGeometry = (mirror: HTMLDivElement, input: HTMLTextAreaElement): void => {
@@ -136,11 +131,24 @@ export function TagHighlight({
     // Keyed on whether the layer exists; `getInput` reads a ref, so a fresh closure changes nothing.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
+  return { ref: mirrorRef, style: MIRROR_STYLE };
+};
 
+export function TagHighlight({
+  text,
+  tags,
+  getInput,
+}: {
+  text: string;
+  tags: ReadonlyArray<string>;
+  getInput: () => HTMLTextAreaElement | null;
+}): JSX.Element | null {
+  const active = tags.length > 0;
+  const mirror = useInputMirror(getInput, active);
   if (!active) return null;
   let offset = 0;
   return (
-    <div ref={mirrorRef} aria-hidden="true" data-testid="composer-tag-highlight" style={MIRROR_STYLE}>
+    <div ref={mirror.ref} aria-hidden="true" data-testid="composer-tag-highlight" style={mirror.style}>
       {mirrorSegments(text, tags).map((seg) => {
         const start = offset;
         offset += seg.text.length;

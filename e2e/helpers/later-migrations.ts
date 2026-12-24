@@ -122,7 +122,7 @@ import { fileURLToPath } from "node:url";
  */
 
 /** The newest migration this helper undoes (`0095_thread_triage`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 95;
+export const UNDONE_THROUGH_MIGRATION_ID = 96;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -228,7 +228,7 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
   // 0086, 0085: plain columns (no index names them).
   dropColumns([["threads", "archived_at"], ["threads", "pinned_files"], ["cards", "column_def_id"]]);
   // 0084: nothing (a `cards` rebuild its re-run skips).
-  // 0083: the table (its indexes go with it).
+  // 0096 and 0083: the table (its columns and indexes go with it).
   if (hasTable("background_jobs")) {
     db.exec('DROP TABLE "background_jobs"');
     dropped.push("background_jobs");
