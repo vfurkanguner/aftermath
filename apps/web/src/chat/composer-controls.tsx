@@ -1,7 +1,6 @@
 import { type Account, type AgentInfo, type AgentModel, type DetectedAgent, effortLabel, isGeneralProject } from "@aftermath/contracts";
 import { AgentMark } from "@/components/agent-mark";
 import { Button } from "@/components/ui/button";
-import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { filterOptions } from "@/components/ui/combobox-match";
 import { Icon } from "@/components/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -10,6 +9,7 @@ import { useWorkspace } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { EffortSlider } from "./effort-slider";
 import { ModelMenu } from "./model-menu";
+import { ProjectMenu } from "./project-menu";
 
 /*
  * The composer's controls (UI v3, ComposerSlack.dc.html): inside the message box's bottom row,
@@ -41,16 +41,12 @@ function ProjectTile({ name, className }: { readonly name: string; readonly clas
 
 /** The draft header reads the root head under this same key; this reuses its entry. */
 const DRAFT_HEAD_REFRESH_KEY = "draft";
-const PROJECT_MENU_LABEL = "Start in";
-
-const NO_PROJECT_VALUE = "\u0000no-project";
 const NO_PROJECT_LABEL = "No project";
-const NO_PROJECT_DESC = "Daily thread · not tied to a git project";
+const NO_PROJECT_DESC = "A thread without files";
 
 /**
  * A draft's project chip: the project's tile, its name and the checked-out branch — or "No project"
- * for project-free daily activity chats. Its menu lists "No project" and every real project of the
- * workspace; picking one moves the draft there.
+ * for a thread without one. Its menu picks another project, or adds one; the draft moves there.
  */
 export function ProjectChip({
   projectId,
@@ -69,59 +65,31 @@ export function ProjectChip({
   const head = useProjectHead(isNone ? null : selected.id, null, DRAFT_HEAD_REFRESH_KEY);
   const branch =
     head?.state === "branch" ? head.name : head?.state === "detached" ? head.sha.slice(0, 7) : null;
-  const options: ComboboxOption[] = [
-    {
-      value: NO_PROJECT_VALUE,
-      label: NO_PROJECT_LABEL,
-      keywords: ["general", "daily", "scratch", "none"],
-      description: NO_PROJECT_DESC,
-      icon: "chat",
-      testId: "composer-project-none",
-    },
-    ...projects.map((p) => ({
-      value: p.id,
-      label: p.name,
-      keywords: [p.path],
-      description: p.path,
-      icon: <ProjectTile name={p.name} className="size-4.5 rounded-sm" />,
-      testId: "composer-project-option",
-    })),
-  ];
   return (
-    <Combobox
-      aria-label={PROJECT_MENU_LABEL}
-      searchPlaceholder="Search projects…"
-      emptyText="No projects match"
-      options={options}
-      value={isNone ? NO_PROJECT_VALUE : selected.id}
-      onValueChange={(v) => onChange(v === NO_PROJECT_VALUE ? null : v)}
-      disabled={disabled}
-      side="top"
-      contentClassName="w-72"
-      trigger={
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid="composer-project"
-          aria-label={isNone ? "No project (daily thread)" : `Project: ${name}${branch === null ? "" : `, branch ${branch}`}`}
-          title={isNone ? NO_PROJECT_DESC : branch === null ? name : `${name} · ${branch}`}
-          className={cn(CHIP_CLASS, isNone && CHIP_QUIET_CLASS, "min-w-0 shrink")}
-        >
-          {isNone ? <Icon name="chat" size="sm" className="text-text-muted" aria-hidden="true" /> : <ProjectTile name={name} />}
-          <span className="min-w-0 truncate">{name}</span>
-          {branch === null ? null : (
-            <span
-              data-testid="composer-project-branch"
-              className="min-w-0 truncate font-mono text-ui-xs text-text-muted @max-md/panel:hidden"
-            >
-              {branch}
-            </span>
-          )}
-          <Icon name="chevronDown" size="sm" className="text-text-muted" aria-hidden="true" />
-        </Button>
-      }
-    />
+    <ProjectMenu projectId={projectId} onChange={onChange}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        data-testid="composer-project"
+        disabled={disabled}
+        aria-label={isNone ? "No project" : `Project: ${name}${branch === null ? "" : `, branch ${branch}`}`}
+        title={isNone ? NO_PROJECT_DESC : branch === null ? name : `${name} · ${branch}`}
+        className={cn(CHIP_CLASS, isNone && CHIP_QUIET_CLASS, "min-w-0 shrink data-[state=open]:bg-s3-fill")}
+      >
+        {isNone ? <Icon name="chat" size="sm" className="text-text-muted" aria-hidden="true" /> : <ProjectTile name={name} />}
+        <span className="min-w-0 truncate">{name}</span>
+        {branch === null ? null : (
+          <span
+            data-testid="composer-project-branch"
+            className="min-w-0 truncate font-mono text-ui-xs text-text-muted @max-md/panel:hidden"
+          >
+            {branch}
+          </span>
+        )}
+        <Icon name="chevronDown" size="sm" className="text-text-muted" aria-hidden="true" />
+      </Button>
+    </ProjectMenu>
   );
 }
 

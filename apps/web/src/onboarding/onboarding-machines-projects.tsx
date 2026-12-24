@@ -1,4 +1,5 @@
-import { type CloneFailed, type CloudUsage, type FoundRepo, type Machine, MACHINES_COPY, type MachineConnectFailed } from "@aftermath/contracts";
+import { type CloudUsage, type FoundRepo, type Machine, MACHINES_COPY, type MachineConnectFailed } from "@aftermath/contracts";
+import { CloneForm } from "@/components/clone-form";
 import { Effect, Stream } from "effect";
 import { type ReactNode, type RefObject, useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -277,14 +278,6 @@ const COPY_JOINS = (org: string) => `Joins ${org} board`;
 const COPY_ON_BOARD = (org: string) => `${org} board`;
 const COPY_CHOOSE_FOLDER = "Choose a folder";
 const COPY_CLONE = "Clone from GitHub";
-const COPY_CLONE_PLACEHOLDER = "owner/repo, or its GitHub URL";
-const COPY_CLONE_GO = "Clone";
-const COPY_CLONING = "Cloning…";
-const COPY_CLONE_FAILED: Readonly<Record<CloneFailed["reason"], string>> = {
-  invalid: "Type a GitHub repository: owner/repo, or its URL.",
-  exists: "A folder of that name is already in your code folder. Choose it with Choose a folder.",
-  failed: "Could not clone it. Check the name, and that git can reach GitHub with your account.",
-};
 const COPY_ADD_FAILED = (path: string) => `Could not add ${path}`;
 const COPY_SETUP_NOTE = (name: string) => `${name} has a setup script (`;
 const COPY_SETUP_NOTE_END = "). Cloud machines run it before an agent starts";
@@ -352,57 +345,6 @@ function BoardBadge({ org, children }: { readonly org: string; readonly children
       <span aria-hidden="true">{`${workspaceLetter({ id: org, name: org, organization: true }, null)} ·`}</span>
       {children}
     </Chip>
-  );
-}
-
-/** Clone from GitHub: a repository name or URL, cloned into the code folder and added. */
-function CloneForm({ onDone }: { readonly onDone: () => void }) {
-  const [repo, setRepo] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const clone = () => {
-    setBusy(true);
-    setError(null);
-    void call((c) => c.CloneRepo({ repo })).then(async (r) => {
-      if (!r.ok) {
-        setBusy(false);
-        setError(COPY_CLONE_FAILED[(r.error as Partial<CloneFailed> | undefined)?.reason ?? "failed"]);
-        return;
-      }
-      const added = await call((c) => c.AddProject({ path: r.value.path }));
-      setBusy(false);
-      if (!added.ok) setError(COPY_ADD_FAILED(r.value.path));
-      else onDone();
-    });
-  };
-  return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
-        <Input
-          data-testid="onboarding-clone-input"
-          aria-label={COPY_CLONE}
-          autoFocus
-          className="max-w-90 rounded-lg"
-          placeholder={COPY_CLONE_PLACEHOLDER}
-          value={repo}
-          onChange={(e) => {
-            setRepo(e.target.value);
-            setError(null);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && repo.trim() !== "" && !busy) clone();
-          }}
-        />
-        <Button data-testid="onboarding-clone-submit" variant="primary" size="sm" className="font-semibold" disabled={busy || repo.trim() === ""} onClick={clone}>
-          {busy ? COPY_CLONING : COPY_CLONE_GO}
-        </Button>
-      </div>
-      {error === null ? null : (
-        <span data-testid="onboarding-clone-error" className="text-ui-sm text-status-danger">
-          {error}
-        </span>
-      )}
-    </div>
   );
 }
 
@@ -501,7 +443,7 @@ export function ProjectStep({ beforeContinue }: { readonly beforeContinue: RefOb
             {COPY_CLONE}
           </Button>
         </div>
-        {cloning ? <CloneForm onDone={() => setCloning(false)} /> : null}
+        {cloning ? <CloneForm testId="onboarding-clone" className="max-w-90" onDone={() => setCloning(false)} /> : null}
         {setup === null ? null : (
           <p data-testid="onboarding-project-setup" className="text-ui-sm text-text-muted">
             {COPY_SETUP_NOTE(setup.name)}
