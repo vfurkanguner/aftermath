@@ -9,7 +9,7 @@ import { superviseServer, type SupervisedServer } from "./server-process.js";
 import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
 import { announceWindowState, installNotifier } from "./notify.js";
-import { createShellWindow, e2eHidden, isAppPage, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
+import { createShellWindow, e2eHidden, isAppPage, installEngineActions, openWindow, reloadWindow, showEngineNotStarted, showEngineRestarting, showEngineStopped, watchWindowState } from "./window.js";
 import { APP_LINK_READY_CHANNEL, APP_LINK_TAKE_CHANNEL, OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_MAIL_APP_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL, REMOTE_NOTIFY_CHANNEL, REMOTE_NOTIFY_CLICK_CHANNEL } from "./ipc.js";
 import { LOCAL_NETWORK_SETTINGS_URL, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { resolveAuthUrl } from "./auth-url.js";
@@ -274,7 +274,9 @@ const onShellMessage = (m: SERVER_TO_SHELL): void => {
 };
 
 /** Everything this Mac's own window gets once it is open (the first one and every reopen). */
+const installedWindows = new WeakSet<BrowserWindow>();
 const installWindow = (opened: BrowserWindow): void => {
+  installedWindows.add(opened);
   window = opened;
   installAuthUrlIpc(opened);
   installRemoteWindowIpc(opened);
@@ -325,7 +327,7 @@ const openMainWindow = (): void => {
     // Closed again while it loaded.
     if (win.isDestroyed()) return;
     installWindow(win);
-    if (stoppedWith !== undefined) await showError(win, STOPPED_TITLE, stoppedWith);
+    if (stoppedWith !== undefined) await showEngineStopped(win, stoppedWith);
   });
   // The Dock icon comes back with the window.
   background.syncDock();
@@ -336,13 +338,75 @@ const openMainWindow = (): void => {
     });
 };
 
-/** The server is gone for good: replace the shell with the "Server stopped" page. */
+/** The server is gone for good: replace the shell with the "engine stopped" page. */
 const onServerStopped = (lastError: string): void => {
   background.onServerStopped();
   // Kept for a window opened later.
   stoppedWith = lastError;
-  if (window && !window.isDestroyed()) void showError(window, STOPPED_TITLE, lastError);
+  if (window && !window.isDestroyed()) void showEngineStopped(window, lastError);
 };
+
+/** Starts the server (and its respawns). The first start also installs what follows the server. */
+const startServer = async (): Promise<SupervisedServer> => {
+  // The server learns the window state after every (re)ready, never before: its first
+  // parentPort message must stay the config. A respawn starts blind, so it is told again.
+  const started = await superviseServer(APP_VERSION, { ...profile, authUrl: resolveAuthUrl(), secrets: launchSecrets }, onServerStopped, {
+    onShellMessage,
+    onReady: () => queueMicrotask(sendWindowState),
+  });
+  server = started;
+  stoppedWith = undefined;
+  console.error(`[desktop] server ready on port ${started.endpoint.port} (version ${APP_VERSION})`);
+  if (followsServer) return started;
+  followsServer = true;
+  // C1 §5: sleep and wake reach the board (posted to whichever server child is current).
+  installPowerEvents(powerMonitor, (m) => server?.post(m));
+  // HTML renders: a render frame never reaches this Mac or the private network.
+  // The dev renderer's origin is the app page's own (a packaged app loads file://).
+  const devRenderer = app.isPackaged ? undefined : process.env.AFTERMATH_RENDERER_URL;
+  let appOrigins: string[] = [];
+  try {
+    if (devRenderer) {
+      const dev = new URL(devRenderer);
+      appOrigins = [dev.origin, `ws://${dev.host}`];
+    }
+  } catch {
+    appOrigins = [];
+  }
+  installRenderGuard(session.defaultSession, () => server?.endpoint.port, appOrigins);
+  return started;
+};
+let followsServer = false;
+
+/** The engine page's Restart: a new server, then the app in the window again. */
+let restarting = false;
+const restartEngine = async (): Promise<void> => {
+  if (restarting) return;
+  restarting = true;
+  try {
+    const win = window;
+    if (win !== undefined && !win.isDestroyed()) await showEngineRestarting(win);
+    const started = await startServer();
+    background.onServerRestarted();
+    if (win === undefined || win.isDestroyed()) return;
+    await reloadWindow(win, started.endpoint);
+    if (!installedWindows.has(win)) installWindow(win);
+    else sendWindowState();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (server !== undefined) onServerStopped(message);
+    else if (window !== undefined && !window.isDestroyed()) await showEngineNotStarted(window, message);
+  } finally {
+    restarting = false;
+  }
+};
+
+/** The engine page's Show log: the server's log file, or its folder before there is one. */
+const showServerLog = async (): Promise<void> => {
+  const dir = path.join(app.getPath("home"), "Library", "Logs", "Aftermath");
+  if ((await shell.openPath(path.join(dir, "server.log"))) !== "") await shell.openPath(dir);
+};
+installEngineActions((action) => void (action === "restart" ? restartEngine() : showServerLog()));
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -421,39 +485,16 @@ if (!app.requestSingleInstanceLock()) {
     const bootWindow = background.openedAtLogin() ? undefined : createShellWindow();
     window = bootWindow?.win;
     try {
-      // The server learns the window state after every (re)ready, never before: its first
-      // parentPort message must stay the config. A respawn starts blind, so it is told again.
-      server = await superviseServer(APP_VERSION, { ...profile, authUrl: resolveAuthUrl(), secrets: launchSecrets }, onServerStopped, {
-        onShellMessage,
-        onReady: () => queueMicrotask(sendWindowState),
-      });
-      console.error(
-        `[desktop] server ready on port ${server.endpoint.port} (version ${APP_VERSION})`,
-      );
-      // C1 §5: sleep and wake reach the board (posted to whichever server child is current).
-      installPowerEvents(powerMonitor, (m) => server?.post(m));
-      // HTML renders: a render frame never reaches this Mac or the private network.
-      // The dev renderer's origin is the app page's own (a packaged app loads file://).
-      const devRenderer = app.isPackaged ? undefined : process.env.AFTERMATH_RENDERER_URL;
-      let appOrigins: string[] = [];
-      try {
-        if (devRenderer) {
-          const dev = new URL(devRenderer);
-          appOrigins = [dev.origin, `ws://${dev.host}`];
-        }
-      } catch {
-        appOrigins = [];
-      }
-      installRenderGuard(session.defaultSession, () => server?.endpoint.port, appOrigins);
+      const started = await startServer();
       if (bootWindow === undefined) {
         const hidden = await background.staysHidden();
         if (!hidden || windowWanted) openMainWindow();
         return;
       }
-      const opened = await bootWindow.load(server.endpoint);
+      const opened = await bootWindow.load(started.endpoint);
       if (!opened.isDestroyed()) {
         installWindow(opened);
-        if (stoppedWith !== undefined) await showError(opened, STOPPED_TITLE, stoppedWith);
+        if (stoppedWith !== undefined) await showEngineStopped(opened, stoppedWith);
       }
     } catch (error) {
       // Closing the pre-created boot window mid-load rejects `loadURL`/`loadFile` with ERR_ABORTED

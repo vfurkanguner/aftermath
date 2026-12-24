@@ -66,15 +66,16 @@ const savedBackground = (): string => {
   }
   return cachedBackground;
 };
+/** The icon set's bug (Phosphor), as the page below carries no icons. */
+const BUG_PATH =
+  "M144,92a12,12,0,1,1,12,12A12,12,0,0,1,144,92ZM100,80a12,12,0,1,0,12,12A12,12,0,0,0,100,80Zm116,64A87.76,87.76,0,0,1,213,167l22.24,9.72A8,8,0,0,1,232,192a7.89,7.89,0,0,1-3.2-.67L207.38,182a88,88,0,0,1-158.76,0L27.2,191.33A7.89,7.89,0,0,1,24,192a8,8,0,0,1-3.2-15.33L43,167A87.76,87.76,0,0,1,40,144v-8H16a8,8,0,0,1,0-16H40v-8a87.76,87.76,0,0,1,3-23L20.8,79.33a8,8,0,1,1,6.4-14.66L48.62,74a88,88,0,0,1,158.76,0l21.42-9.36a8,8,0,0,1,6.4,14.66L213,89.05a87.76,87.76,0,0,1,3,23v8h24a8,8,0,0,1,0,16H216ZM56,120H200v-8a72,72,0,0,0-144,0Zm64,95.54V136H56v8A72.08,72.08,0,0,0,120,215.54ZM200,144v-8H136v79.54A72.08,72.08,0,0,0,200,144Z";
 const WIDTH = 1440;
 const HEIGHT = 900;
 const MIN_WIDTH = 960;
 const MIN_HEIGHT = 600;
 const WEB_INDEX = path.resolve(here, "../../web/dist/index.html");
-export const BOOT_FAILED_TITLE = "Server failed to start";
 /** A host's window's own session partition (persisted, one per host). */
 const REMOTE_PARTITION_PREFIX = "persist:remote-";
-export const STOPPED_TITLE = "Server stopped";
 const WEB_LINK_PROTOCOLS = ["http:", "https:"];
 
 const isWebLink = (url: string): boolean => {
@@ -86,20 +87,58 @@ const isWebLink = (url: string): boolean => {
 };
 const NO_CONFIG: RendererConfig = { serverUrl: "", token: "", diagnostics: false };
 
-const errorPage = (title: string, message: string): string => {
-  const escape = (s: string) =>
-    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escape(title)}</title>
-<style>body{background:${BACKGROUND};color:#ececec;font:14px -apple-system,system-ui,sans-serif;padding:64px}
-h1{font-size:18px}pre{color:#ef4444;white-space:pre-wrap}</style></head>
-<body><h1>${escape(title)}</h1><pre>${escape(message)}</pre></body></html>`;
+export const ENGINE_STOPPED_TITLE = "Aftermath’s engine stopped";
+export const ENGINE_NOT_STARTED_TITLE = "Aftermath’s engine didn’t start";
+/** Where the engine page's two buttons lead: never loaded, the navigation guard takes them as commands. */
+const ENGINE_ACTION_URL = "https://engine.aftermath.invalid/";
+export type EngineAction = "restart" | "log";
+
+/**
+ * The page a window shows while its server is down for good (it stopped, or never started). A plain
+ * document of its own, as the app's page needs that server; on the owner's theme background.
+ */
+const enginePage = (state: { readonly restarting?: boolean; readonly bootFailure?: string }): string => {
+  const { restarting = false, bootFailure } = state;
+  const escape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const background = savedBackground();
+  const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(background.slice(i, i + 2), 16)) as [number, number, number];
+  const text = r * 0.299 + g * 0.587 + b * 0.114 > 140 ? "#1a1a1a" : "#f2f2f2";
+  const mix = (share: number) => `color-mix(in srgb,${text} ${share}%,transparent)`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Aftermath</title>
+<style>*{box-sizing:border-box}body{margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:${background};color:${text};font:13.5px/20px Inter,-apple-system,system-ui,sans-serif;-webkit-app-region:drag;user-select:none}
+.mark{display:flex;align-items:center;justify-content:center;width:48px;height:48px;border-radius:14px;border:1px solid ${mix(8)};background:${mix(6)}}
+h1{margin:18px 0 0;font-size:18px;line-height:24px;font-weight:650}p{margin:6px 0 0;max-width:380px;color:${mix(64)}}
+nav{display:flex;gap:8px;margin-top:22px}a{-webkit-app-region:no-drag;display:inline-flex;align-items:center;height:34px;padding:0 14px;border-radius:7px;font-size:12.5px;font-weight:500;color:${text};background:${mix(6)};text-decoration:none}
+pre{margin:14px 0 0;max-width:560px;max-height:120px;overflow:auto;font:12px/18px ui-monospace,Menlo,monospace;color:${mix(64)};white-space:pre-wrap;user-select:text;-webkit-app-region:no-drag}
+a.main{background:${text};color:${background}}a:focus-visible{outline:2px solid ${mix(50)};outline-offset:2px}a[aria-disabled]{pointer-events:none;opacity:.5}</style></head>
+<body role="alertdialog" aria-labelledby="t" aria-describedby="d"><span class="mark" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 256 256" fill="currentColor"><path d="${BUG_PATH}"/></svg></span>
+<h1 id="t">${bootFailure === undefined ? ENGINE_STOPPED_TITLE : ENGINE_NOT_STARTED_TITLE}</h1><p id="d">${bootFailure === undefined ? "Your files and threads are saved. Restarting takes a few seconds and running work continues." : "Your files and threads are saved."}</p>${bootFailure === undefined ? "" : `<pre>${escape(bootFailure)}</pre>`}
+<nav><a href="${ENGINE_ACTION_URL}log">Show log</a><a class="main" href="${ENGINE_ACTION_URL}restart"${restarting ? ' aria-disabled="true"' : ""}>${restarting ? "Restarting…" : "Restart engine"}</a></nav></body></html>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 };
 
-/** Replaces whatever the window shows with an error page. */
-export const showError = async (win: BrowserWindow, title: string, message: string) => {
-  console.error(`[desktop] showing error page: ${title}`);
-  await win.loadURL(errorPage(title, message));
+/** What the engine page's buttons do (`main.ts` owns the server). */
+let onEngineAction: ((action: EngineAction) => void) | undefined;
+export const installEngineActions = (run: (action: EngineAction) => void): void => {
+  onEngineAction = run;
+};
+
+/** Replaces whatever the window shows with the "engine stopped" page; the reason goes to the log only. */
+export const showEngineStopped = async (win: BrowserWindow, reason: string) => {
+  console.error(`[desktop] showing the engine page: ${reason}`);
+  await win.loadURL(enginePage({}));
+};
+/** The server never started: the page names why, as no log may hold it yet. */
+export const showEngineNotStarted = async (win: BrowserWindow, reason: string) => {
+  console.error(`[desktop] showing the engine page: ${reason}`);
+  await win.loadURL(enginePage({ bootFailure: reason }));
+};
+export const showEngineRestarting = (win: BrowserWindow): Promise<void> => win.loadURL(enginePage({ restarting: true }));
+
+/** Each window's own `load`, so a window that showed the engine page can load the app again. */
+const loaders = new WeakMap<BrowserWindow, ShellWindowHandle["load"]>();
+export const reloadWindow = async (win: BrowserWindow, server: ServerEndpoint): Promise<void> => {
+  await loaders.get(win)?.(server);
 };
 
 /**
@@ -235,7 +274,11 @@ export const createShellWindow = (
     void shell.openExternal(url).catch(() => undefined);
   });
   const guard = (event: { preventDefault(): void }, url: string) => {
-    if (!isAllowed(url)) event.preventDefault();
+    if (isAllowed(url)) return;
+    event.preventDefault();
+    if (!url.startsWith(ENGINE_ACTION_URL) || !win.webContents.getURL().startsWith("data:text/html")) return;
+    const action = url.slice(ENGINE_ACTION_URL.length);
+    if (action === "restart" || action === "log") onEngineAction?.(action);
   };
   // No app window ever opens. A web link (Streamdown's link dialog calls window.open) goes
   // to the OS browser, so the app itself makes no network call; every other scheme is dropped.
@@ -272,7 +315,7 @@ export const createShellWindow = (
         }
       : NO_CONFIG;
     if (failure !== undefined) {
-      await showError(win, BOOT_FAILED_TITLE, failure);
+      await showEngineNotStarted(win, failure);
       return win;
     }
     if (devUrl) await win.loadURL(devUrl);
@@ -280,6 +323,7 @@ export const createShellWindow = (
     return win;
   };
 
+  loaders.set(win, load);
   return { win, load };
 };
 

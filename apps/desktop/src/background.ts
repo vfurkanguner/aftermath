@@ -61,6 +61,8 @@ export interface Background {
   setUpdating(on: boolean): void;
   /** The server stopped for good: nothing runs any more. */
   onServerStopped(): void;
+  /** The owner restarted it. */
+  onServerRestarted(): void;
   /** `before-quit`: true when the app stays, in the background (the quit must then be prevented). */
   keepOnQuit(): boolean;
   /** The Dock icon as it should be now; call when a window opened or the last one closed. */
@@ -205,6 +207,9 @@ export const installBackground = (deps: BackgroundDeps): Background => {
     onServerStopped: () => {
       serverStopped = true;
       if (state !== null) onState({ ...state, running: NOTHING_RUNNING, needsYou: 0, items: [] });
+    },
+    onServerRestarted: () => {
+      serverStopped = false;
     },
     keepOnQuit: () => {
       const forced = quitting || updating || Date.now() - shutdownAt < SHUTDOWN_MS;

@@ -143,8 +143,8 @@ export const KEYCHAIN_READ_FAILED = "keychain-read-failed";
 export const STAND_IN_KEY_FILE = "stand-in.key";
 /** `e2e/helpers/hide-window.cjs`: the packaged probe's stand-in dir below its scratch HOME. */
 export const PROBE_KEYCHAIN_DIR = ".aftermath-probe-keychain";
-/** The boot-failure page (`apps/desktop/src/window.ts` `BOOT_FAILED_TITLE`) and the Keychain refusal's code. */
-export const BOOT_FAILED_TITLE = "Server failed to start";
+/** The boot-failure page (`apps/desktop/src/window.ts` `ENGINE_NOT_STARTED_TITLE`) and the Keychain refusal's code. */
+export const BOOT_FAILED_TITLE = "Aftermath’s engine didn’t start";
 export const KEYCHAIN_UNAVAILABLE = "keychain-unavailable";
 /** The stand-ins' layout (AES-256-GCM): iv | tag | ciphertext. */
 const STAND_IN_IV_BYTES = 12;

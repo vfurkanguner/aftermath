@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
  * The downgrade helpers (phase 4b/5b/9/10/13) bring a database back to an earlier migration by
  * undoing that migration and deleting its ledger rows and every later one. Every later migration
  * then runs again at boot, so its objects must be gone too, or the re-run fails ("table already
- * exists") and the app stops at "Server failed to start". This undoes the migrations added after
+ * exists") and the app stops at "engine didn’t start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
  * - 0089_card_acceptance: `cards.acceptance`, `cards.acceptance_gate`;
@@ -137,7 +137,7 @@ const hasColumn = (db: DatabaseSync, table: string, column: string): boolean =>
 
 export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] } {
   // A migration newer than this helper knows would be re-run over its own objects and stop the
-  // boot with a confusing "Server failed to start": say exactly what to add instead.
+  // boot with a confusing "engine didn’t start": say exactly what to add instead.
   const head = serverHeadMigration();
   if (head !== UNDONE_THROUGH_MIGRATION_ID) {
     throw new Error(

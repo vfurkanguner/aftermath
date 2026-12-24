@@ -22,9 +22,9 @@ const SECOND_INSTANCE_LOG = "[desktop] second-instance: focusing window";
 const RESPAWN_LOG = /\[desktop\] server exited \(code -?\d+\), respawning \(1\/3\)/;
 const CONNECTED = `Connected · v${DESKTOP_VERSION}`;
 const PS_MAX_BUFFER = 64 * 1024 * 1024;
-/** Mirrors the desktop's limit: 3 respawns within 60 s, then "Server stopped". */
+/** Mirrors the desktop's limit: 3 respawns within 60 s, then the "engine stopped" page. */
 const MAX_RESPAWNS = 3;
-const STOPPED_TITLE = "Server stopped";
+const STOPPED_TITLE = "Aftermath’s engine stopped";
 
 let current: Launched | undefined;
 
@@ -197,7 +197,7 @@ test("server-crash-recovers", async () => {
 
 test("server-boot-failure", async () => {
   const { page } = await start({ AFTERMATH_TEST_FAIL_BOOT: "1" });
-  await expect(page.getByText("Server failed to start").first()).toBeVisible({
+  await expect(page.getByText("Aftermath’s engine didn’t start").first()).toBeVisible({
     timeout: STATUS_TIMEOUT_MS,
   });
   await screenshot(page, "server-boot-failure");
@@ -337,7 +337,6 @@ test("server-stopped-after-respawn-limit", async () => {
     process.kill(pid);
   }
   await expect(page.getByText(STOPPED_TITLE).first()).toBeVisible({ timeout: STATUS_TIMEOUT_MS });
-  await expect(page.getByText(/Server exited with code/).first()).toBeVisible();
   const respawns = output().match(
     /\[desktop\] server exited \(code -?\d+\), respawning \(\d\/3\)/g,
   );
@@ -353,4 +352,8 @@ test("server-stopped-after-respawn-limit", async () => {
   expect(respawns).toHaveLength(MAX_RESPAWNS);
   expect(stoppedListeners).toEqual([]);
   await screenshot(page, "server-stopped-after-respawn-limit");
+  // Restart engine: a new server, and the app in the same window again.
+  await page.getByRole("link", { name: "Restart engine" }).click();
+  await connected(page);
+  expect(await serverUrl(page)).not.toContain(`:${port}/`);
 });

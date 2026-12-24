@@ -29,7 +29,7 @@ import {
 import { Data, Effect } from "effect";
 
 /**
- * A boot failure; its `message` is what the desktop's "Server failed to start" page shows.
+ * A boot failure; its `message` is what the desktop's "engine didn’t start" page shows.
  * Lives here (not in `http.ts`) so the data-dir and schema checks can raise it without an
  * import cycle; `http.ts` re-exports it.
  */

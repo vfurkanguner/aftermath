@@ -40,7 +40,7 @@ import { gitRoot } from "../chat/git.js";
 import { createWorktree, removeWorktree, repoFacts } from "../git/worktree.js";
 import { dryRunBoardSetup } from "../kanban/board-dry-run.js";
 import { duplicateBoard } from "../kanban/board-duplicate.js";
-import { BOARD_SHARED_KEY_PREFIX } from "../kanban/board-sharing.js";
+import { BOARD_SHARED_KEY_PREFIX, parseJoined } from "../kanban/board-sharing.js";
 import { removeProject } from "../kanban/remove-project.js";
 import { readTestSettings } from "../kanban/e2e-config.js";
 import { SqlClient } from "effect/sql";
@@ -578,7 +578,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           if (project === null || isGeneralProject(project) || Option.isNone(chat)) return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
           // A shared board's cards are the organization's too: it is left there, not deleted from here.
           const shared = yield* Settings.get(projectKey(BOARD_SHARED_KEY_PREFIX, projectId)).pipe(Effect.provideContext(db));
-          if (shared !== null) return yield* Effect.fail(new ProjectRemoveRefused({ reason: "shared" }));
+          if (parseJoined(shared) !== null) return yield* Effect.fail(new ProjectRemoveRefused({ reason: "shared" }));
           const wasArchived = project.archivedAt !== undefined;
           // Archived first, so the dispatcher starts none of its cards meanwhile; undone when refused.
           yield* Projects.setArchived(projectId, true).pipe(Effect.provideContext(db));

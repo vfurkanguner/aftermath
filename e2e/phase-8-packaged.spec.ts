@@ -126,7 +126,7 @@ const PTY_FOREIGN_PREBUILD = /\/node-pty\/prebuilds\/(win32|linux)-/;
 const REACT_VIRTUAL = "/packages/server/node_modules/@tanstack/react-virtual";
 const BYTES_PER_KB = 1024;
 
-const BOOT_FAILED_TITLE = "Server failed to start";
+const BOOT_FAILED_TITLE = "Aftermath’s engine didn’t start";
 const SECOND_INSTANCE_LOG = "[desktop] second-instance: focusing window";
 const SECOND_INSTANCE_TIMEOUT_MS = 20_000;
 /** Phase 10 (F14): a packaged Search answers far inside the 5 000 ms test delay it must ignore. */
