@@ -1155,6 +1155,15 @@
   }
 }
 
+/* What ⌘F finds in a thread (`thread-find.tsx`): every match, and the current one inverted. */
+::highlight(thread-find) {
+  background-color: var(--s3-fill-2);
+}
+::highlight(thread-find-current) {
+  background-color: var(--text);
+  color: var(--bg);
+}
+
 /* A turn born live: fades in once from a few pixels below. History never carries the class. */
 .am-enter {
   animation: am-slide-from-bottom var(--motion-base) var(--motion-easing);

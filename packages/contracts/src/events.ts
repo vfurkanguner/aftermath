@@ -149,6 +149,9 @@ export const Usage = Schema.Struct({
   durationMs: Schema.optionalKey(NonNegativeInt),
   /** As the agent reported it; the next turn's baseline. */
   cumulative: Schema.optionalKey(UsageSnapshot),
+  /** How full the agent's context was at the turn's end, and the model's window; both or neither. */
+  contextTokens: Schema.optionalKey(NonNegativeInt),
+  contextWindow: Schema.optionalKey(NonNegativeInt),
 });
 export const TurnCompleted = Schema.Struct({
   type: Schema.Literal("turn-completed"),
@@ -274,6 +277,14 @@ export const TurnsRewound = Schema.Struct({
   fromTurnId: Schema.String,
 });
 
+/**
+ * The owner made room in the thread (`SumUpThread`), written under its last turn: the agent goes on
+ * in a new session that gets the turns so far summed up. The owner still reads every message.
+ */
+export const ThreadSummedUp = Schema.Struct({
+  type: Schema.Literal("thread-summed-up"),
+});
+
 export const EventBody = Schema.Union([
   UserMessage,
   TurnStarted,
@@ -299,6 +310,7 @@ export const EventBody = Schema.Union([
   TurnChanges,
   TurnUndone,
   TurnsRewound,
+  ThreadSummedUp,
 ]);
 export type EventBody = typeof EventBody.Type;
 export type EventType = EventBody["type"];

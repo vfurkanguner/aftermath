@@ -586,6 +586,12 @@ export const forkThread = async (threadId: string, turnId: string): Promise<Thre
   return null;
 };
 
+/** Makes room in the agent's context: it goes on from a summary (`SumUpThread`). */
+export const sumUpThread = async (threadId: string): Promise<void> => {
+  const r = await call((c) => c.SumUpThread({ threadId }));
+  if (!r.ok) fail("Could not sum up the thread", r.error, threadId);
+};
+
 export const interrupt = async (threadId: string): Promise<void> => {
   const r = await call((c) => c.InterruptTurn({ threadId }));
   if (!r.ok) fail("Could not stop", r.error);

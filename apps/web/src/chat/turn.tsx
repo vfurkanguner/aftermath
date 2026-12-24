@@ -25,6 +25,7 @@ import { schedulePreloadHighlighter } from "./highlighter-preload";
 import { CodeRunThreadContext, ReaderJumpContext } from "@/markdown/contexts";
 import { PathScopeContext } from "@/markdown/local-lookups";
 import { RichMarkdown } from "@/markdown/rich-markdown";
+import { splitQuote } from "./quote";
 import { announceReaderJump } from "./reveal";
 import { type PartSegment, roleOf, segmentParts, splitTurn } from "./segments";
 import { SourceCards } from "./source-cards";
@@ -346,6 +347,8 @@ function AccountLine({ accountId }: { accountId: string }) {
   );
 }
 
+const SUMMED_UP = "Older messages were summed up";
+
 /** What sending the message being edited would take back. */
 const FADED = "opacity-35 transition-opacity duration-(--motion-fast)";
 
@@ -494,13 +497,14 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   const tags = useMemo(() => sentTags(turn.userAttachments), [turn.userAttachments]);
   // AFT-587 / AFT-620: a message that is a known command shows it as a chip, its arguments after it.
   // Plain text like `/tmp is full` is not in the thread's catalog and stays plain text.
+  const { quote, text: userText } = useMemo(() => splitQuote(turn.userText), [turn.userText]);
   const userCommand = useMemo(() => {
-    const parsed = parseCommand(turn.userText);
+    const parsed = parseCommand(userText);
     return parsed !== null && knownCommands !== undefined && knownCommands.has(parsed.name) ? parsed : null;
-  }, [turn.userText, knownCommands]);
+  }, [userText, knownCommands]);
   const userSegments = useMemo(
-    () => splitTags(userCommand === null ? turn.userText : turn.userText.trim().slice(userCommand.name.length + 1).trimStart(), tags),
-    [turn.userText, tags, userCommand],
+    () => splitTags(userCommand === null ? userText : userText.trim().slice(userCommand.name.length + 1).trimStart(), tags),
+    [userText, tags, userCommand],
   );
   return (
     <div className={cn("flex flex-col gap-5", afterEdit && FADED)} data-turn-state={turn.state}>
@@ -508,9 +512,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
       <div className="group/user flex flex-col items-end gap-1">
       {showAccount && turn.accountId !== null ? <AccountLine accountId={turn.accountId} /> : null}
       {edit === null ? null : <MessageEditor threadId={threadId} edit={edit} attachments={turn.userAttachments.length} />}
-      {/* UI v3 (ChatSlack `.cm-bubble`): a soft fill, 18 px round, at most 72 % of the column. */}
-      <Message from="user" data-testid="message-user" className={cn("max-w-[72%]", edit !== null && "hidden")}>
-        <MessageContent className="group-[.is-user]:rounded-bubble group-[.is-user]:bg-s3-fill-2 group-[.is-user]:px-3.5 group-[.is-user]:py-2.25 group-[.is-user]:leading-5.5">
+      {/* A soft fill, 14 px round, at most 72 % of the column. */}
+      <Message from="user" data-testid="message-user" className={cn("relative w-fit max-w-[72%]", edit !== null && "hidden")}>
+        <MessageContent className="group-[.is-user]:rounded-xl group-[.is-user]:bg-s3-fill group-[.is-user]:px-3.5 group-[.is-user]:py-2.5 group-[.is-user]:leading-5.25">
           {turn.userAttachments.length > 0 ? (
             <div className="mb-2 grid grid-cols-2 gap-2">
               {turn.userAttachments.map((a, i) =>
@@ -525,7 +529,13 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
               )}
             </div>
           ) : null}
-          {turn.userText === "" ? null : (
+          {quote === null ? null : (
+            <span data-testid="message-quote" className="flex items-start gap-2 text-ui-base text-text-muted" title={quote}>
+              <Icon name="reply" size="sm" aria-hidden className="mt-0.5" />
+              <span className="line-clamp-2 min-w-0">{quote}</span>
+            </span>
+          )}
+          {userText === "" ? null : (
             <span data-testid="message-user-text" className="whitespace-pre-wrap break-words">
               {userCommand === null ? null : (
                 <span
@@ -545,8 +555,8 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
             </span>
           )}
         </MessageContent>
+        <UserActions threadId={threadId} turn={turn} />
       </Message>
-      {edit === null ? <UserActions threadId={threadId} turn={turn} /> : null}
       </div>
       <div className={cn("flex flex-col gap-5", edit !== null && FADED)}>
       <ReaderJumpContext.Provider value={announceReaderJump}>
@@ -575,6 +585,13 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
         <MessageActions threadId={threadId} turn={turn} copyText={copyText}>
           <TurnUsage usage={turn.usage} endedAt={turn.endedAt} />
         </MessageActions>
+      )}
+      {turn.summedUp !== true ? null : (
+        <div role="separator" aria-label={SUMMED_UP} data-testid="thread-summed-up" className="flex items-center gap-3 text-ui-base text-text-muted">
+          <span aria-hidden="true" className="h-px flex-1 bg-sidebar-line" />
+          {SUMMED_UP}
+          <span aria-hidden="true" className="h-px flex-1 bg-sidebar-line" />
+        </div>
       )}
       </div>
     </div>

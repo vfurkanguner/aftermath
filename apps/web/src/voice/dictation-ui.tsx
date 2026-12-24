@@ -50,68 +50,9 @@ const useLanguageLabel = (): string => {
   }
 };
 
-/** Radix's radio group takes no empty value: the system's language is this. */
-const SYSTEM_LANGUAGE = "system";
-
 /**
- * The chevron beside the mic: the language the next dictation listens for (Settings › Dictation's
- * choice, the same preference). The recogniser's list is asked only when the menu opens.
- */
-function DictationLanguageMenu({ disabled }: { disabled: boolean }) {
-  const [open, setOpen] = useState(false);
-  const { locale } = useDictationPrefs();
-  const engine = useEngineLocales(open);
-  const systemName = languageName(navigator.language);
-  // A saved choice the recogniser no longer lists stays visible (and checked) rather than vanishing.
-  const locales = locale === "" || engine.locales.includes(locale) ? engine.locales : [locale, ...engine.locales];
-  const names = languageNames(locales);
-  return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              data-testid="dictation-language"
-              aria-label="Dictation language"
-              disabled={disabled}
-              className="-ml-1 w-6 shrink-0 text-text-muted hover:text-text @max-[360px]/panel:hidden"
-            >
-              <Icon name="chevronDown" className="size-3" aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-        </TooltipTrigger>
-        <TooltipContent side="top">Dictation language</TooltipContent>
-      </Tooltip>
-      <DropdownMenuContent side="top" align="end" className="max-h-80 w-80 overflow-y-auto" data-testid="dictation-language-menu">
-        <DropdownMenuLabel>Dictation language</DropdownMenuLabel>
-        <DropdownMenuRadioGroup
-          value={locale === "" ? SYSTEM_LANGUAGE : locale}
-          onValueChange={(v) => setDictationPrefs({ locale: v === SYSTEM_LANGUAGE ? "" : v })}
-        >
-          <DropdownMenuRadioItem value={SYSTEM_LANGUAGE} data-testid="dictation-language-system">
-            <span className="truncate">System language · {systemName}</span>
-          </DropdownMenuRadioItem>
-          <DropdownMenuSeparator />
-          {locales.map((tag) => (
-            <DropdownMenuRadioItem key={tag} value={tag} data-testid={`dictation-language-${tag}`}>
-              <span className="truncate" lang={tag}>
-                {names.get(tag) ?? tag}
-              </span>
-              {engine.installed.has(tag) ? <span className="ml-auto pl-2 text-[11px] text-text-muted">installed</span> : null}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-/**
- * The composer's mic button: starts a dictation into this composer, or stops the one running. The
- * chevron beside it picks the language.
+ * The composer's mic button: starts a dictation into this composer, or stops the one running. Its
+ * language is chosen in Settings › Dictation.
  */
 export const DictationButton = memo(function DictationButton({ panelId, disabled }: { panelId: string | null; disabled?: boolean }) {
   const view = useDictation();
@@ -149,8 +90,6 @@ export const DictationButton = memo(function DictationButton({ panelId, disabled
               : `Dictate in ${language} (hold ${key}, or tap to start and stop)`}
         </TooltipContent>
       </Tooltip>
-      {/* A running dictation keeps its language: the choice is for the next one. */}
-      <DictationLanguageMenu disabled={mine} />
     </div>
   );
 });

@@ -194,12 +194,12 @@ export function MessageActions({ threadId, turn, copyText, children }: { threadI
 
 const ON_HOVER = "opacity-0 focus:opacity-100 group-hover/user:opacity-100";
 
-/** Beside a sent message, on hover or focus only, so a column of questions stays one. */
+/** At a sent message's left, on hover or focus only: it takes no room in the thread. */
 export function UserActions({ threadId, turn }: { threadId: string; turn: TurnView }) {
   const rewritable = useRewritable(threadId);
   if (turn.userText === "") return null;
   return (
-    <div className="flex gap-0.5">
+    <div className="absolute top-2 right-full mr-1 flex gap-0.5">
       {rewritable ? (
         <IconAction icon="edit" label="Edit message" testId="message-user-edit" className={ON_HOVER} onClick={() => startEdit(threadId, turn.turnId, turn.userText)} />
       ) : null}

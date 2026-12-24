@@ -226,6 +226,7 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
           Effect.flatMap((actor) => chat.editMessage({ threadId, turnId, text, undoChanges: undoChanges === true }, actor)),
           dbBoundary("EditMessage"),
         ),
+      SumUpThread: ({ threadId }) => chat.sumUpThread(threadId).pipe(dbBoundary("SumUpThread")),
       ForkThread: ({ threadId, turnId }) => chat.forkThread(threadId, turnId).pipe(dbBoundary("ForkThread")),
       // Queued as the sender, like `SendMessage`: the turn it starts later runs as theirs.
       QueueMessage: ({ threadId, text, attachmentIds }) =>

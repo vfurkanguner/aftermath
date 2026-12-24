@@ -87,6 +87,9 @@ import {
 } from "@/data/store";
 import { compactTags, onlyTags, removeTag, renameTags } from "./attachment-tags";
 import { HistoryBanner } from "./history-banner";
+import { getQuote, setQuote, useQuote, withQuote } from "./quote";
+import { QuoteRow } from "./quote-menu";
+import { ThreadRoom } from "./thread-room";
 import { AttachmentTag, AttachmentTray } from "./attachment-tray";
 import { fileIconOf } from "./attachment-kind";
 import { secretWarning, useAttachmentTray, type RestoredAttachments, type TrayItem } from "./attachments";
@@ -288,8 +291,8 @@ const AccountPicker = memo(function AccountPicker({
               ? disabledHint
               : `Account: ${label}${current?.identity?.email ? ` (${current.identity.email})` : ""}${current?.credentialWarning === true ? `. ${CREDENTIAL_WARNING}` : ""}`
           }
-          // UI v3 (ComposerSlack): the account's initial on a round soft fill, then the caret.
-          className={cn(CHIP_CLASS, "shrink-0 bg-transparent px-1.5 dark:bg-transparent", removed && current === undefined && "text-warn")}
+          // UI v3 (ComposerSlack): the account's initial on a round soft fill.
+          className={cn(CHIP_CLASS, "shrink-0 px-1.5", removed && current === undefined && "text-warn")}
         >
           {current === undefined ? (
             <Icon name="account" size="sm" className="shrink-0 text-warn" aria-hidden="true" />
@@ -309,7 +312,6 @@ const AccountPicker = memo(function AccountPicker({
           ) : null}
           {/* The name is the control's text (and its tooltip); only the avatar is drawn. */}
           <span className="sr-only">{label}</span>
-          <Icon name="chevronDown" size="sm" className="text-text-muted" aria-hidden="true" />
         </Button>
       }
     />
@@ -422,7 +424,6 @@ const MODE_HINT: Readonly<Record<PermissionMode, string>> = {
 /** The `DataTransfer` type of a drag that carries files (a dock tab's drag does not). */
 const FILES_DRAG_TYPE = "Files";
 
-const MENTION_LABEL = "Mention a file or note";
 /** UI v3 (ComposerSlack `.s3-send`): send and stop, 32 by 30, the text colour's flat fill. */
 const SEND_CLASS =
   "h-7.5 w-8 shrink-0 rounded-md bg-text text-bg hover:bg-text/90 disabled:bg-s3-fill-2 disabled:text-text-muted disabled:opacity-100";
@@ -596,10 +597,6 @@ const dictatingInto = (panelId: string | null): boolean => {
 };
 
 const ComposerModeControls = memo(function ComposerModeControls({
-  agents,
-  agentId,
-  model,
-  effort,
   mode,
   scripted,
   isDraft,
@@ -611,15 +608,8 @@ const ComposerModeControls = memo(function ComposerModeControls({
   running,
   movable,
   onToggleMode,
-  onDraftModelChange,
-  onThreadModelChange,
-  onEffortChange,
   onDraftWorktreeToggle,
 }: {
-  agents: AgentInfo[];
-  agentId: AgentInfo["id"];
-  model: string;
-  effort: string | null | undefined;
   mode: PermissionMode;
   scripted: boolean;
   isDraft: boolean;
@@ -631,15 +621,19 @@ const ComposerModeControls = memo(function ComposerModeControls({
   running: boolean;
   movable: boolean;
   onToggleMode: () => void;
-  onDraftModelChange: (nextAgent: AgentInfo["id"], nextModel: string) => void;
-  /** AFT-651: a thread's pick; absent while a turn runs (the chip is fixed then). */
-  onThreadModelChange: ((nextAgent: AgentInfo["id"], nextModel: string) => void) | undefined;
-  onEffortChange: (effort: string) => void;
   onDraftWorktreeToggle: () => void;
 }) {
   return (
     <>
-      {/* AFT-642: the mode is its own chip again, the model chip beside it. */}
+      {isDraft && draftProjectId !== null && !isGeneralProjectId(draftProjectId) ? (
+        <WorktreeToggle
+          projectId={draftProjectId}
+          on={draftWorktree}
+          locked={starting}
+          sideTerminal={draftHasSideTerminal}
+          onToggle={onDraftWorktreeToggle}
+        />
+      ) : null}
       <Button
         type="button"
         variant="ghost"
@@ -660,14 +654,6 @@ const ComposerModeControls = memo(function ComposerModeControls({
           )}
           {MODE_LABEL[mode]}
       </Button>
-      <AgentModelPill
-        agents={agents}
-        agent={agentId}
-        model={model}
-        effort={effort}
-        onChange={isDraft ? onDraftModelChange : onThreadModelChange}
-        onEffortChange={onEffortChange}
-      />
       {!isDraft && movable && threadId !== null ? (
         // Where the chat runs; picking another machine moves it there. A narrow panel keeps its
         // icon alone (the name stays in its label and title); the row wraps rather than clip it.
@@ -683,15 +669,6 @@ const ComposerModeControls = memo(function ComposerModeControls({
         >
           {SCRIPTED_LABEL}
         </span>
-      ) : null}
-      {isDraft && draftProjectId !== null && !isGeneralProjectId(draftProjectId) ? (
-        <WorktreeToggle
-          projectId={draftProjectId}
-          on={draftWorktree}
-          locked={starting}
-          sideTerminal={draftHasSideTerminal}
-          onToggle={onDraftWorktreeToggle}
-        />
       ) : null}
     </>
   );
@@ -773,6 +750,7 @@ export function Composer({
    */
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(null);
   const [text, setText] = useState(initial.text);
+  const quote = useQuote(target.kind === "thread" ? target.threadId : null);
   /** AFT-530: the suggestion (its turn) the owner dismissed with Esc. */
   const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
   const ghost = suggestion !== null && text === "" && dismissedSuggestion !== suggestion.id && blockedHint === undefined ? suggestion : null;
@@ -1088,21 +1066,6 @@ export function Composer({
   };
   const inputEl = (): HTMLTextAreaElement | null =>
     composerRef.current?.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR) ?? null;
-  /** The @ button: types an `@` at the caret (a space first after a word) and opens the menu. */
-  const insertMention = (): void => {
-    const input = inputEl();
-    // A field never focused reports a caret at 0: the last caret it had, else the end of the text.
-    const focused = input !== null && document.activeElement === input;
-    const start = Math.min(focused ? input.selectionStart : (caret.current?.start ?? text.length), text.length);
-    const end = Math.min(focused ? input.selectionEnd : (caret.current?.end ?? start), text.length);
-    const before = text.slice(0, start);
-    const lead = before === "" || /\s$/.test(before) ? "" : " ";
-    const at = start + lead.length;
-    setWalk(null);
-    setText(`${before}${lead}@${text.slice(end)}`);
-    setMention({ at, query: "", active: 0 });
-    pendingCaret.current = at + 1;
-  };
   useLayoutEffect(() => {
     const at = pendingCaret.current;
     // A folded input cannot take focus: the caret waits until it is shown again.
@@ -1208,7 +1171,14 @@ export function Composer({
     // Nothing blocks, so every item is ready and `readyIds` is the tray's order: the tags are
     // renumbered to it, which is all a sent (or queued) message needs to show them again.
     const compacted = compactTags(body, tray.items);
-    const sent = compacted.text;
+    // A command goes bare (it does not run inside a message), so the quote waits for the next one.
+    const quoted = target.kind === "thread" && !body.startsWith("/") ? getQuote(target.threadId) : null;
+    const sent = quoted === null ? compacted.text : withQuote(quoted, compacted.text);
+    if (quoted !== null && target.kind === "thread") setQuote(target.threadId, null);
+    const putBack = (): void => {
+      if (quoted !== null && target.kind === "thread") setQuote(target.threadId, quoted);
+      restore(compacted.text);
+    };
     const attachmentIds = tray.readyIds;
     const held = tray.hold().map((item, i) => ({ ...item, tag: compacted.tags[i] ?? item.tag }));
     // Remembered as typed for ↑ (attachments are not): a message of tags alone is not worth recalling.
@@ -1245,7 +1215,7 @@ export function Composer({
       });
       // If the thread exists, the text and attachments are restored by the thread's composer instead.
       if (result.status === "failed") {
-        restore(sent);
+        putBack();
         failed(null);
       } else {
         tray.release(held);
@@ -1258,7 +1228,7 @@ export function Composer({
         // The server holds it now: the tray's ids are no longer this composer's.
         tray.release(held);
       } else {
-        restore(sent);
+        putBack();
         failed(target.threadId);
       }
     } else {
@@ -1271,7 +1241,7 @@ export function Composer({
           ...(pending.accountId === undefined ? {} : { accountId: pending.accountId }),
         });
         if (!switched) {
-          restore(sent);
+          putBack();
           failed(target.threadId);
           return;
         }
@@ -1283,7 +1253,7 @@ export function Composer({
       if (await send(target.threadId, sent, attachmentIds)) {
         tray.release(held);
       } else {
-        restore(sent);
+        putBack();
         failed(target.threadId);
       }
     }
@@ -1559,6 +1529,7 @@ export function Composer({
           // UI v3 (ComposerSlack): the panel's own background, 14 px round, the text at 16 % as its edge.
           className="am-composer-frame isolate rounded-xl border border-control-ring bg-bg [&_[data-slot=input-group]]:rounded-xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
         >
+          {quote === null || target.kind !== "thread" ? null : <QuoteRow threadId={target.threadId} quote={quote} />}
           {tray.items.length > 0 || tray.trayError !== null ? (
             <PromptInputHeader className="p-0">
               <AttachmentTray tray={tray} onRemove={removeAttachment} notice={secretNotice} />
@@ -1690,9 +1661,9 @@ export function Composer({
             ) : null}
           </PromptInputBody>
           {/*
-            * UI v3 (ComposerSlack.dc.html): one row inside the box, 4 8 8: attach and mention, the
-            * controls (account, the project on a draft, the mode with the model, where it runs,
-            * Worktree on a draft), then the microphone and send. The controls wrap on a narrow
+            * One row inside the box: attach, what the message works on (the project and Worktree on a
+            * draft, the mode, the machine), then at the end who answers (the account, the model with
+            * its effort), the microphone and send. The controls wrap on a narrow
             * panel rather than clip, and the row wraps under them when even one chip cannot fit.
             */}
           <PromptInputFooter className="flex-wrap justify-start gap-1 px-3 pt-1 pb-3">
@@ -1720,23 +1691,51 @@ export function Composer({
             >
               <Icon name="add" size="sm" />
             </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              data-testid="composer-mention"
-              aria-label={MENTION_LABEL}
-              title={MENTION_LABEL}
-              disabled={starting || blockedHint !== undefined}
-              className="size-7.5 shrink-0 text-text-muted hover:text-text @max-md/panel:hidden"
-              // Keeps the caret where it was: the input never loses focus to the button.
-              onPointerDown={(e) => e.preventDefault()}
-              onClick={insertMention}
-            >
-              <Icon name="mention" size="sm" />
-            </Button>
             {/* At least 160 px: narrower, the row breaks and the controls take a line of their own. */}
             <div data-testid="composer-controls" className="flex min-w-40 flex-1 flex-wrap items-center gap-1">
+              {target.kind === "draft" ? (
+                <ProjectChip
+                  projectId={target.projectId}
+                  disabled={starting}
+                  onChange={(projectId) => {
+                    if (target.onProject !== undefined) target.onProject(projectId);
+                    else if (panelId !== null) setDraftProject(panelId, projectId);
+                  }}
+                />
+              ) : null}
+              <ComposerModeControls
+                mode={values.mode}
+                scripted={agent?.scripted === true}
+                isDraft={target.kind === "draft"}
+                draftProjectId={target.kind === "draft" ? target.projectId : null}
+                draftWorktree={target.kind === "draft" && target.worktree}
+                draftHasSideTerminal={draftHasSideTerminal}
+                starting={starting}
+                threadId={target.kind === "thread" ? target.threadId : null}
+                running={running}
+                movable={target.kind === "thread" && target.movable === true}
+                onToggleMode={toggleMode}
+                onDraftWorktreeToggle={onDraftWorktreeToggle}
+              />
+              {pending === null ? null : (
+                <span
+                  data-testid="agent-switch-pending"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-s3-fill-2 px-2 text-ui-sm leading-6 text-text-muted"
+                >
+                  <span>
+                    {agents.find((a) => a.id === pending.agent)?.label ?? pending.agent}: switches on your next message
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="agent-switch-undo"
+                    className="font-medium text-text hover:underline"
+                    onClick={() => setPendingSwitch(null)}
+                  >
+                    Undo
+                  </button>
+                </span>
+              )}
+              <span aria-hidden="true" className="flex-1" />
               {target.kind === "draft" ? (
                 <AccountPicker
                   accounts={accounts}
@@ -1761,56 +1760,17 @@ export function Composer({
                   onChange={onThreadAccountChange}
                 />
               ) : null}
-              {target.kind === "draft" ? (
-                <ProjectChip
-                  projectId={target.projectId}
-                  disabled={starting}
-                  onChange={(projectId) => {
-                    if (target.onProject !== undefined) target.onProject(projectId);
-                    else if (panelId !== null) setDraftProject(panelId, projectId);
-                  }}
-                />
-              ) : null}
-              <ComposerModeControls
+              <AgentModelPill
                 agents={agents}
-                agentId={pending?.agent ?? values.agent}
+                agent={pending?.agent ?? values.agent}
                 model={pending?.model ?? values.model}
                 effort={pending === null ? values.effort : lastEffortFor(pending.agent, pending.model)}
-                mode={values.mode}
-                scripted={agent?.scripted === true}
-                isDraft={target.kind === "draft"}
-                draftProjectId={target.kind === "draft" ? target.projectId : null}
-                draftWorktree={target.kind === "draft" && target.worktree}
-                draftHasSideTerminal={draftHasSideTerminal}
-                starting={starting}
-                threadId={target.kind === "thread" ? target.threadId : null}
-                running={running}
-                movable={target.kind === "thread" && target.movable === true}
-                onToggleMode={toggleMode}
-                onDraftModelChange={onDraftModelChange}
-                onThreadModelChange={running || switchingAccount ? undefined : onThreadModelChange}
+                // AFT-651: a thread's pick applies from its next turn; fixed while one runs.
+                onChange={target.kind === "draft" ? onDraftModelChange : running || switchingAccount ? undefined : onThreadModelChange}
                 onEffortChange={onEffortChange}
-                onDraftWorktreeToggle={onDraftWorktreeToggle}
               />
-              {pending === null ? null : (
-                <span
-                  data-testid="agent-switch-pending"
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-s3-fill-2 px-2 text-ui-sm leading-6 text-text-muted"
-                >
-                  <span>
-                    {agents.find((a) => a.id === pending.agent)?.label ?? pending.agent}: switches on your next message
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="agent-switch-undo"
-                    className="font-medium text-text hover:underline"
-                    onClick={() => setPendingSwitch(null)}
-                  >
-                    Undo
-                  </button>
-                </span>
-              )}
             </div>
+            {target.kind === "thread" ? <ThreadRoom threadId={target.threadId} running={running} /> : null}
             <DictationButton panelId={panelId} disabled={starting} />
             <span aria-hidden="true" className="mx-0.5 h-4.5 w-px shrink-0 bg-sidebar-line" />
             {running ? (

@@ -82,6 +82,8 @@ export interface TurnView {
   changes?: Pick<TurnChanges, "files" | "more" | "undo">;
   /** The owner undid the turn's changes: how many files went back. */
   undone?: number;
+  /** The owner made room after this turn: older messages were summed up for the agent. */
+  summedUp?: true;
   /** AFT-651: the chat switched agent before this turn (its divider); absent when it did not. */
   switched?: AgentSwitchedView;
   /** When the turn began and ended (epoch ms, the host's clock); absent until known. */
@@ -118,6 +120,8 @@ export interface ThreadView {
   lastSeq: number;
   turns: TurnView[];
   sessionId: string | null;
+  /** How full the agent's context was after its last request; absent when unknown (or just summed up). */
+  room?: { readonly used: number; readonly window: number };
   /** Turns the owner took back by editing a message: not in `turns`, and later events of theirs stay out. */
   rewound?: ReadonlySet<string>;
 }
@@ -213,6 +217,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
   let sessionId = view.sessionId;
   let turns = view.turns;
   let rewound = view.rewound;
+  let room = view.room;
   let turnsCopied = false;
   // Objects created by this call: safe to change in place, never shared with `view`.
   const ownTurns = new Set<TurnView>();
@@ -397,6 +402,9 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
         break;
       case "usage":
         turn.usage = addUsage(turn.usage, body);
+        if (body.contextTokens !== undefined && body.contextWindow !== undefined && body.contextWindow > 0) {
+          room = { used: body.contextTokens, window: body.contextWindow };
+        }
         break;
       case "turn-completed":
         turn.state = "completed";
@@ -430,8 +438,13 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
       case "agent-switched": {
         const { type: _type, ...switched } = body;
         turn.switched = switched;
+        room = undefined;
         break;
       }
+      case "thread-summed-up":
+        turn.summedUp = true;
+        room = undefined;
+        break;
       case "notice":
         pushPart(turn, { kind: "notice", seq: e.seq, text: body.text });
         break;
@@ -447,7 +460,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
     }
   }
   if (lastSeq === view.lastSeq) return view;
-  return { lastSeq, turns, sessionId, ...(rewound === undefined ? {} : { rewound }) };
+  return { lastSeq, turns, sessionId, ...(room === undefined ? {} : { room }), ...(rewound === undefined ? {} : { rewound }) };
 };
 
 /** One event: `foldEvents(view, [e])`. */

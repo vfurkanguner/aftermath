@@ -543,17 +543,27 @@ test("footnote-unknown-cost", async () => {
   await screenshot(page, "footnote-unknown-cost", "legacy-detail");
 });
 
+/** The thread's details, where its usage lives. */
+const openDetails = async (chat: Locator): Promise<void> => {
+  const toggle = chat.getByTestId("chat-details-toggle");
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+};
+const threadTotal = async (chat: Locator): Promise<Locator> => {
+  await openDetails(chat);
+  return chat.getByTestId("chat-details-usage-total");
+};
+
 test("thread-total-in-top-bar", async () => {
   test.setTimeout(LONG_TEST_MS);
   const { page } = await chatApp();
   const origin = await page.evaluate(() => performance.timeOrigin);
   const { chat } = await firstTurn(page, "usage-basic");
-  const total = chat.getByTestId("chat-usage");
-  await expect(total).toHaveText("1.5k tokens · $0.01", { timeout: UI_TIMEOUT_MS });
+  const total = await threadTotal(chat);
+  await expect(total).toContainText("1.5k tokens · $0.01", { timeout: UI_TIMEOUT_MS });
   await screenshot(page, "thread-total-in-top-bar", "one-turn");
 
   await sendAndWait(chat, "usage-second", 2);
-  await expect(total).toHaveText("1.7k tokens · $0.02", { timeout: UI_TIMEOUT_MS });
+  await expect(total).toContainText("1.7k tokens · $0.02", { timeout: UI_TIMEOUT_MS });
   // Exact numbers in its title: 1,700 tokens and $0.02 exactly (0.0123 + 0.0077).
   await expect(total).toHaveAttribute("title", /1,700 tokens/);
   await expect(total).toHaveAttribute("title", /\$0\.02(?!\d)/);
@@ -564,7 +574,7 @@ test("thread-total-in-top-bar", async () => {
   await page.getByTestId("new-chat").click();
   const draft = draftPanels(page).first();
   await expect(draft).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  await expect(draft.getByTestId("chat-usage")).toHaveCount(0);
+  await expect(draft.getByTestId("chat-details-toggle")).toHaveCount(0);
   await screenshot(page, "thread-total-in-top-bar", "draft-has-none");
 });
 
@@ -831,7 +841,7 @@ test("expensive-thread-opens", async () => {
   await expect(activeTab(page)).toHaveAttribute("data-thread-id", seeded.threads.B1!, { timeout: UI_TIMEOUT_MS });
   const chat = panelOf(page, seeded.threads.B1!);
   // The thread's lifetime, the −40-day turn included: 4.8k + 3.3k + 10k tokens, 2.00 + 9.99 known.
-  await expect(chat.getByTestId("chat-usage")).toHaveText("18.1k tokens · ≥ $11.99", { timeout: UI_TIMEOUT_MS });
+  await expect(await threadTotal(chat)).toContainText("18.1k tokens · ≥ $11.99", { timeout: UI_TIMEOUT_MS });
   await screenshot(page, "expensive-thread-opens", "thread-open");
 });
 
@@ -951,7 +961,7 @@ test("cumulative-usage-differenced", async () => {
   const sum3 = three.reduce((s, r) => s + (r.costUsd ?? 0), 0);
   expect(close(sum3, 0.95)).toBe(true);
   // The thread total is the sum of the turns (0.30 + 0.45 + 0.20), not the last running total.
-  await expect(chat.getByTestId("chat-usage")).toHaveText("530 tokens · $0.95", { timeout: UI_TIMEOUT_MS });
+  await expect(await threadTotal(chat)).toContainText("530 tokens · $0.95", { timeout: UI_TIMEOUT_MS });
   await screenshot(page, "cumulative-usage-differenced", "turn-3-fresh-after-missing-resume");
 
   // The running total drops below the baseline without a clear restart (final-review I1): the
@@ -967,7 +977,7 @@ test("cumulative-usage-differenced", async () => {
   expect(four[3]!.sessionId).toBe(four[2]!.sessionId);
   const knownSum = four.reduce((s, r) => s + (r.costUsd ?? 0), 0);
   expect(close(knownSum, 0.95)).toBe(true);
-  await expect(chat.getByTestId("chat-usage")).toHaveText("690 tokens · ≥ $0.95", { timeout: UI_TIMEOUT_MS });
+  await expect(await threadTotal(chat)).toContainText("690 tokens · ≥ $0.95", { timeout: UI_TIMEOUT_MS });
   await screenshot(page, "cumulative-usage-differenced", "turn-4-drop-without-restart");
 
   evidence("cumulative-usage-differenced", {
@@ -1044,7 +1054,7 @@ test("sdk-frames-usage-per-turn", async () => {
   const turnIds = new Set(four.map((r) => r.turnId));
   expect(turnIds.size).toBe(4);
   // 3920 + 3900 + 190 + 500 tokens; 0.41 + 0.50 + 0.15 known, the drop unknown.
-  await expect(chat.getByTestId("chat-usage")).toHaveText("8.5k tokens · ≥ $1.06", { timeout: UI_TIMEOUT_MS });
+  await expect(await threadTotal(chat)).toContainText("8.5k tokens · ≥ $1.06", { timeout: UI_TIMEOUT_MS });
   await screenshot(page, "sdk-frames-usage-per-turn", "turn-4-after-drop");
 
   evidence("sdk-frames-usage-per-turn", {
@@ -1094,7 +1104,7 @@ test("sdk-frames-clear-keeps-cost-known", async () => {
   expect(five).toHaveLength(5);
   expect(five.every((r) => r.costUsd !== null)).toBe(true);
   // 1200 + 0 + 500 + 0 + 500 tokens; 0.30 + 0.12 + 0.12, every cost known: no `≥`.
-  await expect(chat.getByTestId("chat-usage")).toHaveText("2.2k tokens · $0.54", { timeout: UI_TIMEOUT_MS });
+  await expect(await threadTotal(chat)).toContainText("2.2k tokens · $0.54", { timeout: UI_TIMEOUT_MS });
   await screenshot(page, "sdk-frames-clear-keeps-cost-known", "after-two-clears");
 
   evidence("sdk-frames-clear-keeps-cost-known", {
@@ -1332,7 +1342,8 @@ test("backfill-stopped-shows-partial", async () => {
   await expect(activeTab(page)).toHaveAttribute("data-thread-id", seeded.threads.B1!, { timeout: UI_TIMEOUT_MS });
   const chat = panelOf(page, seeded.threads.B1!);
   await expect(chat.getByTestId("chat-header")).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  await expect(chat.getByTestId("chat-usage")).toHaveCount(0);
+  await openDetails(chat);
+  await expect(chat.getByTestId("chat-details-usage-total")).toHaveCount(0);
   await screenshot(page, "backfill-stopped-shows-partial", "thread-header-without-total");
   evidence("backfill-stopped-shows-partial", {
     test: "backfill-stopped-shows-partial",

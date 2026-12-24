@@ -356,6 +356,15 @@ export const ChatRpcs = RpcGroup.make(
     error: Schema.Union([NotFound, DbError]),
   }),
   /**
+   * Makes room in the agent's context: its session ends, and the next message starts one that gets
+   * the turns so far summed up (`thread-summed-up`). The thread's messages stay. Refused while a
+   * turn or a background job runs.
+   */
+  Rpc.make("SumUpThread", {
+    payload: { threadId: Schema.String },
+    error: Schema.Union([NotFound, ThreadBusy, DbError]),
+  }),
+  /**
    * Puts a message at the end of the thread's queue (`Thread.queue`) instead of sending it: the
    * server sends it once the turns before it completed. On an idle thread whose queue is not
    * paused it is sent at once, so a turn that ended just before this call never strands it.

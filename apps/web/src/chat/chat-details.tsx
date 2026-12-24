@@ -302,7 +302,10 @@ function UsageByTurn({ thread }: { thread: Thread }) {
   return (
     <Section title="Usage" testId="chat-details-usage">
       {total !== undefined && total.turns > 0 ? (
-        <p data-testid="chat-details-usage-total" className="m-0 font-mono text-ui-xs text-text tabular-nums">
+        <p
+          data-testid="chat-details-usage-total"
+          title={`${formatTokensExact(total.inputTokens + total.outputTokens)} tokens (${formatTokensExact(total.inputTokens)} in, ${formatTokensExact(total.outputTokens)} out) · ${total.costUsd === null ? "cost unknown" : `${formatCostExact(total.costUsd)}${total.unknownCostTurns > 0 ? " or more" : ""}`}`}
+          className="m-0 font-mono text-ui-xs text-text tabular-nums">
           {`${formatTokens(total.inputTokens + total.outputTokens)} tokens · ${formatCost(total.costUsd, total.unknownCostTurns > 0)} · ${total.turns} ${total.turns === 1 ? "turn" : "turns"}`}
         </p>
       ) : (

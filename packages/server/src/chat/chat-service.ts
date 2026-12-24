@@ -460,6 +460,7 @@ const forkedBody = (body: EventBody): EventBody | null => {
     case "suggestion":
     case "mcp-app":
     case "turns-rewound":
+    case "thread-summed-up":
       return null;
     case "turn-changes":
       return { ...body, undo: false };
@@ -669,6 +670,8 @@ export interface ChatServiceShape {
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected | ThreadActionRefused | TurnUndoRefused>;
   /** A new thread that starts with this one's turns up to `turnId` (`ForkThread`). */
   readonly forkThread: (threadId: string, turnId: string) => Effect.Effect<Thread, NotFound>;
+  /** Ends the agent's session; the next message hands a new one the turns summed up (`SumUpThread`). */
+  readonly sumUpThread: (threadId: string) => Effect.Effect<void, NotFound | ThreadBusy>;
   /** `ThreadBusy` while a thread move holds the thread (see `setMoveHold`). */
   readonly setPermissionMode: (
     threadId: string,
@@ -3211,6 +3214,23 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return yield* threadView(fork.id);
       });
 
+    const sumUpThread: ChatServiceShape["sumUpThread"] = (threadId) =>
+      Effect.gen(function* () {
+        const thread = yield* getThread(threadId);
+        yield* claimIdle(threadId);
+        yield* Effect.gen(function* () {
+          const last = yield* lastTurnOf(threadId).pipe(withDb);
+          if (last === null) return;
+          // Its background work runs in the session that would end.
+          if (jobs.running(threadId).length + hub.subagents(threadId).length > 0) return yield* Effect.fail(new ThreadBusy({ threadId }));
+          jobs.expectEnd(threadId, "chat-moved");
+          commandsRegistry.forget(threadId);
+          background.closeThread(threadId, registry.get(thread.agent));
+          yield* Threads.restartSession(threadId, { fromAgent: thread.agent, fromModel: thread.model }).pipe(withDb);
+          yield* hub.append(threadId, last.turnId, { type: "thread-summed-up" });
+        }).pipe(Effect.ensuring(releaseHold(threadId)));
+      });
+
     const subscribeThread = (threadId: string, afterSeq: number) =>
       Effect.map(getThread(threadId), () => hub.subscribe(threadId, afterSeq));
 
@@ -3315,6 +3335,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       undoTurn,
       editMessage,
       forkThread,
+      sumUpThread,
       setPermissionMode,
       setEffort,
       setSandbox,

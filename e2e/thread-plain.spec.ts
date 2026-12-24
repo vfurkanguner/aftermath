@@ -7,7 +7,10 @@
 // - an edited message leaves the turns it replaces on screen (or brings them back after a relaunch),
 //   or the agent is still handed them;
 // - "Undo the changes made since" sends the message with the files still changed;
-// - a fork changes the original, or loses its turns.
+// - a fork changes the original, or loses its turns;
+// - find counts words nobody can see, or stops at the wrong place;
+// - a quoted reply reaches the agent without the words it answers, or keeps its quote afterwards;
+// - the thread's fullness is shown when nothing said it, or "Sum up now" loses the messages.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -157,4 +160,115 @@ test("thread-plain-try-again-and-fork", async () => {
   await expect(e.page.getByText("Cart totals (copy)").first()).toBeVisible({ timeout: UI_MS });
   await screenshot(e.page, "thread-plain-try-again-and-fork", "fork");
   await expect(e.page.getByTestId("message-user-text").filter({ visible: true })).toHaveText(["first question"]);
+});
+
+test("thread-plain-model-picker", async () => {
+  test.setTimeout(TURN_MS * 3);
+  const e = await setupP13(tr, launchEnv());
+  const threadId = await newThread(e, "Release checklist");
+  await turn(e, threadId, "What is left before we can release?");
+  const panel = await openThreadById(e.page, threadId);
+  await panel.getByTestId("agent-picker").click();
+  const menu = e.page.getByTestId("agent-model-menu");
+  await expect(menu.getByTestId("model-option").first()).toHaveAttribute("aria-selected", "true", { timeout: UI_MS });
+  await screenshot(e.page, "thread-plain-model-picker", "open");
+  await menu.locator('[data-testid="agent-option"][data-agent="codex"]').hover();
+  await expect(menu.locator('[data-testid="model-menu"][data-agent="codex"]')).toBeVisible();
+  await e.page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await panel.getByTestId("chat-details-toggle").click();
+  await expect(panel.getByTestId("chat-details")).toBeVisible();
+  await screenshot(e.page, "thread-plain-model-picker", "details");
+});
+
+const LONG = "It is now rounded once, on the whole cart.";
+/** A thread whose last turn left its context 72% full (the Claude adapter's own mapping). */
+const longThread = async () => {
+  const e = await setupP13(tr, launchEnv());
+  const threadId = await newThread(e, "Checkout refactor");
+  await turn(e, threadId, "long-talk why are totals off by a cent when tax is rounded?");
+  const panel = await openThreadById(e.page, threadId);
+  await expect(panel.getByTestId("message-assistant")).toContainText(LONG, { timeout: UI_MS });
+  return { e, threadId, panel };
+};
+
+test("thread-plain-find", async () => {
+  test.setTimeout(TURN_MS * 3);
+  const { e, panel } = await longThread();
+  await panel.getByTestId("composer-input").click();
+  await e.page.keyboard.press("Meta+f");
+  const find = panel.getByTestId("thread-find");
+  await expect(find.getByTestId("thread-find-input")).toBeFocused();
+  await e.page.keyboard.type("rounded");
+  await expect(find.getByTestId("thread-find-count")).toHaveText("1 of 3");
+  await e.page.keyboard.press("Enter");
+  await expect(find.getByTestId("thread-find-count")).toHaveText("2 of 3");
+  const marks = () =>
+    e.page.evaluate(() => ["thread-find", "thread-find-current"].map((n) => [...(CSS.highlights.get(n) ?? [])].map((r) => String(r))));
+  await expect.poll(marks).toEqual([["rounded", "rounded"], ["rounded"]]);
+  await screenshot(e.page, "thread-plain-find", "find");
+  await e.page.keyboard.press("Shift+Enter");
+  await e.page.keyboard.press("Shift+Enter");
+  await expect(find.getByTestId("thread-find-count")).toHaveText("3 of 3");
+  await e.page.keyboard.type(" zzz");
+  await expect(find.getByTestId("thread-find-count")).toHaveText("No matches");
+  await e.page.keyboard.press("Escape");
+  await expect(find).toHaveCount(0);
+  await expect.poll(marks).toEqual([[], []]);
+  await expect(panel.getByTestId("composer-input")).toBeFocused();
+});
+
+test("thread-plain-quote", async () => {
+  test.setTimeout(TURN_MS * 3);
+  const { e, threadId, panel } = await longThread();
+  const words = "three small roundings could add up to a cent";
+  await panel.getByTestId("message-assistant").evaluate((root, wanted) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      const at = node.data.indexOf(wanted);
+      if (at === -1) continue;
+      window.getSelection()!.setBaseAndExtent(node, at, node, at + wanted.length);
+      return;
+    }
+    throw new Error("the words are not there");
+  }, words);
+  const menu = panel.getByTestId("quote-menu");
+  await expect(menu).toBeVisible({ timeout: UI_MS });
+  await screenshot(e.page, "thread-plain-quote", "menu");
+  await menu.getByTestId("quote-reply").click();
+  await expect(menu).toHaveCount(0);
+  await expect(panel.getByTestId("composer-quote")).toHaveText(words);
+  await expect(panel.getByTestId("composer-input")).toBeFocused();
+  await e.page.keyboard.type("Is this only for carts with three items?");
+  await screenshot(e.page, "thread-plain-quote", "composer");
+  await e.page.keyboard.press("Enter");
+  await expect(panel.getByTestId("composer-quote")).toHaveCount(0);
+  await expect(panel.getByTestId("message-quote")).toHaveText(words, { timeout: UI_MS });
+  await expect(bubbles(panel).last()).toHaveText("Is this only for carts with three items?");
+  const sent = storedEvents(e.dataDir, threadId).map((x) => x.body).findLast((b) => b.type === "user-message");
+  expect(sent).toMatchObject({ text: `> ${words}\n\nIs this only for carts with three items?` });
+  await screenshot(e.page, "thread-plain-quote", "sent");
+});
+
+test("thread-plain-room", async () => {
+  test.setTimeout(TURN_MS * 4);
+  const { e, threadId, panel } = await longThread();
+  const ring = panel.getByTestId("thread-room");
+  await expect(ring).toHaveAccessibleName("Room in this thread: 72% full", { timeout: UI_MS });
+  await ring.click();
+  const room = e.page.getByTestId("thread-room-panel");
+  await expect(room).toContainText("72% full");
+  await screenshot(e.page, "thread-plain-room", "room");
+  await room.getByTestId("thread-room-sum-up").click();
+  await expect(panel.getByTestId("thread-summed-up")).toBeVisible({ timeout: UI_MS });
+  await expect(ring).toHaveCount(0);
+  // Every message is still there, and the next turn's agent is handed them.
+  await expect(panel.getByTestId("message-assistant")).toContainText(LONG);
+  await turn(e, threadId, "and now?");
+  // The echo agent repeats what it was handed: the turns so far, then the new message.
+  const handed = panel.getByTestId("message-assistant").last();
+  await expect(handed).toContainText(LONG, { timeout: UI_MS });
+  await expect(handed).toContainText("and now?");
+  await screenshot(e.page, "thread-plain-room", "summed-up");
 });
