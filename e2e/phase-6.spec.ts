@@ -53,6 +53,7 @@ import {
   worktrees,
 } from "./helpers/board";
 import { worktreePathFor, worktreesDirFor } from "./helpers/worktree-chat";
+import { openEndedSteps } from "./helpers/steps";
 
 /*
  * Phase 6, Task 7: the board, the engine and card worktrees on the real built app (hidden
@@ -1502,6 +1503,7 @@ test("gate-media-terminal-in-worktree", async () => {
   expect(rootAsk.reason).toBe("outside-cwd");
   await screenshot(page, "gate-media-terminal-in-worktree", "root-asks");
   await rootChat.getByTestId("approval-deny").click();
+  await openEndedSteps(rootChat);
   await expect(rootChat.getByTestId("approval-decision")).toHaveText("Denied", { timeout: UI_TIMEOUT_MS });
   await sleep(NOTHING_HAPPENS_MS);
   expect(existsSync(join(wtA, "x.txt"))).toBe(false);
@@ -1630,6 +1632,7 @@ test("auto-allow-folder", async () => {
 
   // 2. "Always allow this folder" remembers the repository for the project.
   await lastCard().getByTestId("approval-allow-folder").click();
+  await openEndedSteps(panelOf(page, threadId));
   await expect(lastCard().getByTestId("approval-decision")).toHaveText("Approved for this folder", { timeout: UI_TIMEOUT_MS });
   await waitColumn(page, "write-main a", "review");
   await expect.poll(() => endedTurns(page, threadId), { timeout: UI_TIMEOUT_MS }).toBe(1);
@@ -1658,6 +1661,7 @@ test("auto-allow-folder", async () => {
   await expect(lastCard().getByTestId("approval-allow-folder")).toHaveCount(0);
   await screenshot(page, "auto-allow-folder", "guarded-asks");
   await lastCard().getByTestId("approval-deny").click();
+  await openEndedSteps(panelOf(page, threadId));
   await expect(lastCard().getByTestId("approval-decision")).toHaveText("Denied", { timeout: UI_TIMEOUT_MS });
   await expect.poll(() => endedTurns(page, threadId), { timeout: RUN_DONE_MS }).toBe(3);
   // AFT-584: the card's worktree is outside the repo; the denied write left the main checkout's `.aftermath/` alone.

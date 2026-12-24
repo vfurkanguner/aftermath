@@ -486,7 +486,7 @@ test("auto-mode-no-prompt", async () => {
   await completed(page);
   await expect(page.getByTestId("approval-card")).toHaveCount(0);
   const row = page.getByTestId("tool-row");
-  await expect(row).toContainText("Edited src/app.ts");
+  await expect(row).toContainText("Edited app.ts");
   await expect(row).toHaveAttribute("data-state", "done");
   await screenshot(page, "auto-mode-no-prompt", "done");
 });

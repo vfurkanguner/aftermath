@@ -70,6 +70,7 @@ import { noiseRequest } from "./helpers/remote-rpc";
 import { HEADER_NONCE, lanRequest, makeDevice, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
 import { openTerminalViaKey, run, waitForLine } from "./helpers/terminal";
 import { target } from "./helpers/target";
+import { openEndedSteps } from "./helpers/steps";
 
 const { screenshot, evidence, record, writeReport } = p14;
 // In order, one test at a time ("default", not parallel): its tests advertise this Mac over Bonjour
@@ -661,6 +662,7 @@ test("link-owner-does-everything", async () => {
   await expect(remote.getByTestId("approval-card")).toBeVisible({ timeout: UI_MS });
   await screenshot(remote, t, "b-approval");
   await remote.getByTestId("approval-approve").click();
+  await openEndedSteps(remote);
   await expect(remote.getByTestId("approval-decision")).toHaveText(/^Approved\b/, { timeout: UI_MS });
   await expect(remote.getByText("Done.")).toBeVisible({ timeout: UI_MS });
   const chatPanel = remote.getByTestId("chat-panel").first();
@@ -711,6 +713,7 @@ test("link-owner-does-everything", async () => {
   expect(cardOnA.card.column).not.toBe("todo");
   await expect(r.a.page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`)).toBeVisible({ timeout: UI_MS });
   await r.a.page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`).click();
+  await openEndedSteps(r.a.page);
   await expect(r.a.page.getByTestId("approval-decision")).toHaveText(/^Approved\b/, { timeout: UI_MS });
   await screenshot(r.a.page, t, "a-same-state");
   evidence(t, { threadId, cardId, cardRuns: runs, spotlightHits, bookmarkOnA: onA, cardColumnOnA: cardOnA.card.column });

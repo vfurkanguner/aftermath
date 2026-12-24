@@ -74,6 +74,7 @@ import {
   xOf,
   type P10Env,
 } from "./helpers/phase11";
+import { openSteps } from "./helpers/steps";
 
 const { screenshot, evidence, record, writeReport } = p11;
 /** The `window.name` value that arms the blocked-store init script for one navigation. */
@@ -1935,7 +1936,10 @@ const taskRows = (page: Page): Promise<string[]> =>
   );
 
 /** The tool rows' header lines of a chat panel. */
-const toolRowTexts = (panel: Locator): Promise<string[]> => panel.getByTestId("tool-row").evaluateAll((els) => els.map((el) => el.textContent ?? ""));
+const toolRowTexts = async (panel: Locator): Promise<string[]> => {
+  await openSteps(panel);
+  return panel.getByTestId("tool-row").evaluateAll((els) => els.map((el) => el.textContent ?? ""));
+};
 
 test("side-tasks-launcher-empty", async () => {
   const t = "side-tasks-launcher-empty";

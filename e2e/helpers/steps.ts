@@ -1,4 +1,4 @@
-import type { Locator, Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 /**
  * Opens what a turn folds away: a finished turn's work ("Worked for 12s"), a running turn's earlier
@@ -16,4 +16,10 @@ async function openAll(toggles: Locator): Promise<void> {
     const toggle = toggles.nth(i);
     if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
   }
+}
+
+/** Waits for the turn to end, then opens what it folded away. */
+export async function openEndedSteps(scope: Page | Locator): Promise<void> {
+  await expect(scope.getByTestId("turn-running")).toHaveCount(0, { timeout: 30_000 });
+  await openSteps(scope);
 }

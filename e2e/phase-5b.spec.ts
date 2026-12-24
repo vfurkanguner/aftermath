@@ -312,9 +312,9 @@ async function settledTop(panel: Locator): Promise<number> {
 }
 
 /*
- * A subagent's steps (Claude's `Agent` call, SDK frames with `parent_tool_use_id`) are grouped under
- * that call: one closed group once it is done, its own text and tools inside, its report last, and
- * the grouping comes back the same from the stored events after a reload.
+ * A subagent's steps (Claude's `Agent` call, SDK frames with `parent_tool_use_id`) belong to that
+ * call: the turn shows one row for it, which opens it in the side panel with its own text and tools
+ * and its report last; the grouping comes back the same from the stored events after a reload.
  */
 test("subagent-steps-grouped", async () => {
   test.setTimeout(LONG_TEST_MS);
@@ -322,26 +322,29 @@ test("subagent-steps-grouped", async () => {
   const { chat } = await firstTurn(page, "sdk-subagent");
   const assistant = chat.getByTestId("message-assistant").last();
   const check = async () => {
-    await openSteps(assistant);
-    const group = assistant.getByTestId("subagent-group");
-    await expect(group).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
-    await expect(group.getByTestId("subagent-title")).toHaveText("Find the config file");
-    await expect(group.getByTestId("subagent-status")).toHaveText("Done · 2 steps");
-    // Finished: closed, so the main agent's own text reads on, the subagent's text out of the way.
-    await expect(group).toHaveAttribute("data-run-state", "done");
-    await expect(group).toHaveAttribute("data-state", "closed");
-    await expect(assistant).toContainText("I'll ask a subagent to look.");
+    // Finished: one line over the main agent's answer, the subagent's text out of the way.
+    const fold = assistant.getByTestId("sub-threads-toggle");
+    await expect(fold).toHaveText(/^1 thread, done/, { timeout: UI_TIMEOUT_MS });
     await expect(assistant).toContainText("The subagent found a.txt.");
-    await expect(assistant.getByText("Listing the folder first.")).toHaveCount(0);
-    // Every tool row of the turn is inside the group (the subagent's two), none at the top.
+    await openSteps(assistant);
+    await expect(assistant).toContainText("I'll ask a subagent to look.");
+    // Every tool row of the turn is the subagent's (its two), none of the turn's own.
     await expect(assistant.getByTestId("tool-row")).toHaveCount(0);
-    await group.getByTestId("subagent-toggle").click();
-    await expect(group.getByTestId("tool-row")).toHaveCount(2);
-    await expect(group).toContainText("Listing the folder first.");
-    await expect(group.getByTestId("subagent-report")).toContainText("a.txt: it holds the config.");
-    await expect(group.getByTestId("subagent-prompt")).toContainText("Instructions");
+    await fold.click();
+    const group = assistant.getByTestId("subagent-group");
+    await expect(group).toHaveCount(1);
+    await expect(group).toHaveAttribute("data-run-state", "done");
+    await expect(group.getByTestId("sub-thread-open")).toHaveText("Find the config file");
+    await expect(group.getByTestId("sub-thread-state")).toHaveText("Done");
+    await expect(group.getByTestId("sub-thread-note")).toHaveText("Found a.txt: it holds the config.");
+    await expect(page.getByText("Listing the folder first.")).toHaveCount(0);
+    await group.getByTestId("sub-thread-open").click();
+    const side = page.getByTestId("subagent-page");
+    await expect(side.getByTestId("tool-row")).toHaveCount(2);
+    await expect(side.getByTestId("subagent-prompt")).toHaveText("Look for the project's config file and report its name.");
+    await expect(side.getByTestId("subagent-report")).toContainText("a.txt: it holds the config.");
     // The subagent's text keeps its place before that message's tool call.
-    const order = await group.evaluate((el) => {
+    const order = await side.evaluate((el) => {
       const text = el.textContent ?? "";
       return [text.indexOf("Listing the folder first."), text.indexOf("List files")];
     });
@@ -413,7 +416,7 @@ test("subagent-shown-in-sidebar", async () => {
     await page.evaluate(() => (window as unknown as { __subagentLeft: boolean }).__subagentLeft),
     "the line folded away before it was removed",
   ).toBe(true);
-  await openSteps(panel);
+  await panel.getByTestId("sub-threads-toggle").click();
   await expect(panel.getByTestId("subagent-group")).toHaveAttribute("data-run-state", "done");
   await screenshot(page, t, "ended");
   evidence(t, { threadId, runningLine: "Find the config file", clearedAfterTurn: true });
