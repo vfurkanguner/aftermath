@@ -53,6 +53,20 @@ describe("what a failed ssh run means", () => {
   test("the detail keeps the last meaningful lines", () => {
     expect(sshDetail("@@@@\nWarning: Permanently added 'x' to the list of known hosts.\nline one\nline two\n")).toBe("line one · line two");
   });
+  test("a crash there is told by its message, not its stack", () => {
+    const crash = [
+      "node:internal/modules/esm/resolve:275",
+      "    throw new ERR_MODULE_NOT_FOUND(",
+      "          ^",
+      "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'ws'",
+      "\u001b[90m    at packageResolve (node:internal/modules/esm/resolve:275:9)\u001b[39m",
+      "    at ModuleJob._link (node:internal/modules/esm/module_job:182:49) {",
+      "  code: 'ERR_MODULE_NOT_FOUND'",
+      "}",
+      "Node.js v22.24.0",
+    ].join("\n");
+    expect(sshDetail(crash)).toBe("Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'ws'");
+  });
 });
 
 describe("the remote scripts", () => {

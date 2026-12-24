@@ -221,7 +221,8 @@ const remoteSection = async (page: Page): Promise<Locator> => {
   const panel = await openSettings(page, "remote");
   const section = panel.getByTestId("settings-remote");
   await expect(section).toBeVisible({ timeout: UI_MS });
-  await expect(section.getByRole("heading", { name: SECTION_TITLE })).toBeVisible();
+  // The panel is named after the section; the section itself starts with this Mac.
+  await expect(page.getByRole("heading", { name: SECTION_TITLE, exact: true })).toBeVisible();
   return section;
 };
 

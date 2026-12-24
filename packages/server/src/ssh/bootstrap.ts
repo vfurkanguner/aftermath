@@ -200,7 +200,7 @@ export const startScript = (version: string): string => {
   return `set -eu
 R="$HOME/.aftermath"
 V=${q(version)}
-fail() { echo "$*" >&2; [ -f "$R/run/server.log" ] && tail -n 15 "$R/run/server.log" >&2; exit ${BOOTSTRAP_EXIT.start}; }
+fail() { echo "$*" >&2; [ -f "$R/run/server.log" ] && tail -n 40 "$R/run/server.log" >&2; exit ${BOOTSTRAP_EXIT.start}; }
 ${FIND_NODE}
 [ -n "$NODE" ] || fail "Node 22 or later is needed"
 CLI="$R/server/$V/dist/cli.js"
