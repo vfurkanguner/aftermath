@@ -81,21 +81,67 @@ export interface PlanWindowView {
   readonly left: number | null;
   readonly tone: StatusTone;
   readonly reset: string | null;
+  /** When it resets, in epoch ms; `null` when not reported or already past. */
+  readonly resetsAt: number | null;
+  /** When it runs out at the pace so far, if that is before the reset and it is getting low. */
+  readonly runsOut: number | null;
   readonly observedAt: string;
 }
+
+/** How long a window lasts; `null` where Claude and Codex do not say. */
+const windowLength = (window: string): number | null =>
+  window === "five_hour" ? 5 * HOUR : window.startsWith("seven_day") || window.startsWith(MODEL_WINDOW_PREFIX) ? 7 * DAY : null;
+
+/** Less of a window than this has passed: its pace says nothing yet. */
+const PACE_FROM = 0.05;
+
+/** When the window runs out if it goes on being used as it was up to the last reading; `null` when the reset comes first. */
+export const runsOutAt = (limit: RateLimitStatus): number | null => {
+  const length = windowLength(limit.window);
+  const [resetsAt, seen] = [Date.parse(limit.resetsAt ?? ""), Date.parse(limit.observedAt)];
+  if (length === null || limit.usedPct === null || limit.usedPct <= 0 || Number.isNaN(resetsAt) || Number.isNaN(seen)) return null;
+  const start = resetsAt - length;
+  const passed = seen - start;
+  if (passed < length * PACE_FROM) return null;
+  const at = start + (passed * PCT_MAX) / limit.usedPct;
+  return at < resetsAt ? at : null;
+};
+
+const weekdayLong = new Intl.DateTimeFormat("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit", hour12: false });
+const weekdayShort = new Intl.DateTimeFormat("en-GB", { weekday: "short" });
+const inWords = (at: number, now: number, day: (at: number) => string): string => (at - now < DAY ? (resetText(at, now) ?? "").replace(/^resets /, "") : day(at));
+
+/**
+ * The line under a window on the Usage page: `Resets in 2 h 10 m`, `Resets Sunday 11:27`; when it
+ * runs out first, `Runs out Fri` with `resets Sun` after it.
+ */
+export const windowLine = (v: PlanWindowView, now: number): { readonly warn: string | null; readonly text: string } => {
+  if (v.resetsAt === null) return { warn: null, text: v.reset ?? (v.left === PCT_MAX ? "Not started" : "") };
+  if (v.runsOut === null) return { warn: null, text: `Resets ${inWords(v.resetsAt, now, (at) => weekdayLong.format(at).replace(",", ""))}` };
+  // A 5-hour window in hours; a weekly one in days, as both have to fit under it.
+  const day = (at: number): string => (new Date(at).toDateString() === new Date(now).toDateString() ? "today" : weekdayShort.format(at));
+  const words = (at: number): string => (v.window === "five_hour" ? inWords(at, now, day) : day(at));
+  return {
+    warn: v.runsOut <= now ? "Runs out soon" : `Runs out ${words(v.runsOut)}`,
+    text: `resets ${words(v.resetsAt)}`,
+  };
+};
 
 export const windowView = (limit: RateLimitStatus, now: number): PlanWindowView => {
   const resetsAt = limit.resetsAt === null ? null : Date.parse(limit.resetsAt);
   const passed = resetsAt !== null && !Number.isNaN(resetsAt) && resetsAt <= now;
   const left = passed ? null : leftPct(limit.usedPct);
+  const tone = !passed && limit.status === "rejected" ? "danger" : leftTone(left);
   return {
     window: limit.window,
     label: windowLabel(limit.window),
     status: passed ? "unknown" : limit.status,
     left,
     // A blocked window is out, whatever share was last reported.
-    tone: !passed && limit.status === "rejected" ? "danger" : leftTone(left),
+    tone,
     reset: resetText(resetsAt, now),
+    resetsAt: passed || resetsAt === null || Number.isNaN(resetsAt) ? null : resetsAt,
+    runsOut: passed || (tone !== "warning" && tone !== "danger") || left === 0 ? null : runsOutAt(limit),
     observedAt: limit.observedAt,
   };
 };
@@ -140,26 +186,21 @@ export const planAccounts = (
 export const hasPlanData = (a: PlanAccountView): boolean =>
   a.weekly !== null || a.others.length > 0 || a.overage !== null || a.extra !== null;
 
-const money = (currency: string) =>
-  new Intl.NumberFormat("en-US", { style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-export const NO_MONTHLY_CAP = "No monthly cap on this plan; limits reset weekly.";
+/** Whole amounts without cents: `$12.50`, `$50`. */
+const money = (currency: string, amount: number): string =>
+  new Intl.NumberFormat("en-US", { style: "currency", currency, minimumFractionDigits: Number.isInteger(amount) ? 0 : 2, maximumFractionDigits: 2 }).format(amount);
 
 /**
- * The extra-usage line: spend and limit when reported (`$12.50 of $50.00 spent this month`), the
- * overage window's share when that is all there is, else the plan has no monthly figure at all.
- * Never a monthly quota of the plan itself.
+ * The extra-usage line: `$12.50 of $50 this month`, the overage window's share when that is all
+ * there is; `null` when it is off or not reported (the plan has no monthly figure to show).
  */
-export const extraText = (extra: ExtraUsage | null, overage: PlanWindowView | null): string => {
+export const extraText = (extra: ExtraUsage | null, overage: PlanWindowView | null): string | null => {
   if (extra !== null && extra.enabled) {
-    const fmt = money(extra.currency);
-    if (extra.spent !== null && extra.limit !== null) return `${fmt.format(extra.spent)} of ${fmt.format(extra.limit)} spent this month`;
-    if (extra.spent !== null) return `${fmt.format(extra.spent)} spent this month, no limit set`;
-    return "Extra usage on; spend not reported";
+    if (extra.spent === null) return "On; spend not reported";
+    const spent = money(extra.currency, extra.spent);
+    return extra.limit === null ? `${spent} this month, no limit set` : `${spent} of ${money(extra.currency, extra.limit)} this month`;
   }
-  if (overage !== null && overage.left !== null) return `${overage.left}% of the monthly extra-usage limit left`;
-  if (extra !== null) return `Extra usage off. ${NO_MONTHLY_CAP}`;
-  return NO_MONTHLY_CAP;
+  return overage !== null && overage.left !== null ? "This month" : null;
 };
 
 /** Share of the extra-usage limit left, when spend and limit are both reported. */

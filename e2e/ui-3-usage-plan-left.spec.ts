@@ -74,8 +74,7 @@ test("plan-left-no-data-then-check", async () => {
   await openUsageFromStatusBar(page);
   const empty = page.getByTestId("usage-plan-empty").first();
   await expect(empty).toBeVisible({ timeout: UI_MS });
-  await expect(empty).toContainText("No plan limits yet");
-  await expect(empty).toContainText("Appears after the first Claude turn on this account.");
+  await expect(empty).toContainText("No limits yet. They appear after the first turn.");
   await expect(empty.getByRole("button", { name: "Check now" })).toBeVisible();
   await screenshot(page, t, "no-data");
 
@@ -85,19 +84,20 @@ test("plan-left-no-data-then-check", async () => {
   await expect(weekly).toContainText("62% left");
   await expect(weekly).toHaveAttribute("data-tone", "success");
   await expect(weekly.getByRole("meter")).toHaveAttribute("aria-valuenow", "62");
-  await expect(weekly).toContainText(/resets [A-Z][a-z]{2} \d{2}:\d{2}/);
+  await expect(weekly).toContainText(/Resets [A-Z][a-z]+day \d{2}:\d{2}|Runs out .+ · resets [A-Z][a-z]{2}/);
   await expect(row(card, "seven_day_opus")).toContainText("15% left");
   await expect(row(card, "seven_day_opus")).toHaveAttribute("data-tone", "danger");
   const five = row(card, "five_hour");
   await expect(five).toContainText("70% left");
-  await expect(five).toContainText(/resets in 2 h (9|10) m/);
+  await expect(five).toContainText(/Resets in 2 h (9|10) m/);
   // Usage v2: the 5-hour window first, then weekly, Opus under it.
   const order = await card.locator('[data-testid="usage-rate-limit"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-window")));
   expect(order).toEqual(["five_hour", "seven_day", "seven_day_opus"]);
-  await expect(card.getByTestId("usage-extra")).toContainText("$12.50 of $50.00 spent this month");
+  await expect(card.getByTestId("usage-extra")).toContainText("25% used");
+  await expect(card.getByTestId("usage-extra")).toContainText("$12.50 of $50 this month");
   // The usage chip: 70 % of the window left.
   await expect(fiveHourOf(page)).toHaveText("70%");
-  await expect(card.getByTestId("usage-current-badge")).toHaveText("Current");
+  await expect(card.getByTestId("usage-current-badge")).toHaveText("In use");
   await screenshot(page, t, "checked");
   evidence(t, { order, fiveHour: "70%" });
 });
@@ -182,11 +182,11 @@ test("plan-chip-follows-selected-account", async () => {
   await expect(fiveHourOf(page)).toHaveText("—");
   await screenshot(page, t, "picked-b-no-data");
 
-  // The Usage panel keeps every account and marks B "Current"; B's Check now fills the chip live.
+  // The Usage panel keeps every account and marks B "In use"; B's Check now fills the chip live.
   await openUsageFromStatusBar(page);
   const bCard = page.getByTestId(`rate-limits-account-${b.id}`);
   await expect(bCard).toHaveAttribute("data-current", "true", { timeout: UI_MS });
-  await expect(bCard.getByTestId("usage-current-badge")).toHaveText("Current");
+  await expect(bCard.getByTestId("usage-current-badge")).toHaveText("In use");
   await expect(page.getByTestId(`rate-limits-account-${firstId}`)).toHaveAttribute("data-current", "false");
   await expect(page.getByTestId(`rate-limits-account-${firstId}`).getByTestId("usage-current-badge")).toHaveCount(0);
   await bCard.getByTestId(`usage-check-now-${b.id}`).click();
@@ -200,6 +200,14 @@ test("plan-chip-follows-selected-account", async () => {
   await expect(accountNameOf(page)).toHaveText("B", { timeout: UI_MS });
   await expect(fiveHourOf(page)).toHaveText("95%");
   await screenshot(page, t, "after-restart");
+
+  // Use on the other row switches to it, as its own row says at once; then back to B.
+  await openUsageFromStatusBar(page);
+  await page.getByTestId(`usage-use-${firstId}`).click();
+  await expect(page.getByTestId(`rate-limits-account-${firstId}`)).toHaveAttribute("data-current", "true", { timeout: UI_MS });
+  await expect(accountNameOf(page)).toHaveText(DEFAULT_ACCOUNT_NAME, { timeout: UI_MS });
+  await page.getByTestId(`usage-use-${b.id}`).click();
+  await expect(accountNameOf(page)).toHaveText("B", { timeout: UI_MS });
 
   // Picking the first account again brings its numbers back.
   await pickInComposer(page, DEFAULT_ACCOUNT_NAME);

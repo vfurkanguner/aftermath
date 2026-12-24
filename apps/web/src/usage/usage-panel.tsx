@@ -1,4 +1,4 @@
-import { ACCOUNT_KIND_INFO, type DockPanelParams, type UsageRange, type UsageSummary, type UsageTotals } from "@aftermath/contracts";
+import { ACCOUNT_KIND_INFO, accountName, type DockPanelParams, type UsageRange, type UsageSummary, type UsageTotals } from "@aftermath/contracts";
 import type { IDockviewPanelProps } from "dockview-react";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,8 @@ import { cn } from "@/lib/utils";
 import { type BreakdownRow, BreakdownList, costText, totalTokens } from "./breakdown-list";
 import { type ChartMetric, DailyChart } from "./daily-chart";
 import { formatPct, formatTokens } from "./format";
-import { PlanLeft, planName } from "./plan-left";
+import { openAddAccount } from "@/settings/settings-store";
+import { PlanLeft, planName, USAGE_BUTTON, usePlanChecks } from "./plan-left";
 
 const DEFAULT_RANGE: UsageRange = "30d";
 const RANGES: ReadonlyArray<{ readonly value: UsageRange; readonly label: string }> = [
@@ -32,7 +33,7 @@ const EMPTY_COPY = "Totals appear after an agent turn finishes.";
 const FAILED_COPY = "Could not load usage.";
 
 const ALL_ACCOUNTS = "all";
-const accountLabel = (a: { name: string; removed: boolean }): string => (a.removed ? `${a.name} (removed)` : a.name);
+const accountLabel = (a: { name: string; removed: boolean }): string => (a.removed ? `${accountName(a)} (removed)` : accountName(a));
 
 /** A usage card (UI v3): 14 px corners, the card face, a quiet hairline, 16 px in. */
 const CARD = "flex flex-col rounded-panel border border-sidebar-line bg-surface p-4";
@@ -112,11 +113,16 @@ function Body({
   range,
   visible,
   accountId,
+  checks,
+  filters,
 }: {
   summary: UsageSummary;
   range: UsageRange;
   visible: boolean;
   accountId: string | null;
+  checks: ReturnType<typeof usePlanChecks>;
+  /** The account and range pickers, at the end of "Spend". */
+  filters: React.ReactNode;
 }) {
   const agents = useAgents();
   const accounts = useAccounts();
@@ -178,45 +184,56 @@ function Body({
   const empty = summary.tiles.last30.turns === 0;
   return (
     <>
-      {/* The design's 1.6 : 1 split, as 5 : 3 of eight columns; one column when narrow. */}
-      <div className="grid grid-cols-1 gap-3 @3xl/usage:grid-cols-8">
-        <section
-          data-testid="usage-chart"
-          data-metric={metric}
-          role="region"
-          aria-label={`Spend, ${RANGE_WORDS[range]}`}
-          className={cn(CARD, "min-w-0 gap-3 @3xl/usage:col-span-5 @3xl/usage:self-start")}
-        >
-          <div className="flex items-start gap-3">
-            <div data-testid="usage-tile" data-range={range} className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="text-ui-sm text-s3-muted">{`Spend · ${RANGE_WORDS[range]}`}</span>
-              <span data-value title={costText(spend)} className="usage-figure truncate font-bold text-text tabular-nums">
-                {costText(spend)}
-              </span>
-              <span data-sub className="truncate text-ui-sm text-s3-muted tabular-nums">
-                {subText(spend)}
-              </span>
+      <PlanLeft
+        limits={summary.rateLimits}
+        extras={summary.extraUsage ?? []}
+        accountId={accountId}
+        visible={visible}
+        accountNames={lists.accountNames}
+        accountKinds={lists.accountKinds}
+        modelsByAccount={lists.modelsByAccount}
+        checks={checks}
+      />
+      <div className="flex flex-col gap-2.5">
+        <div className="flex min-h-8 flex-wrap items-center gap-2.5">
+          <h3 className="mr-auto text-ui-md font-semibold text-text">Spend</h3>
+          {filters}
+        </div>
+        <div className="grid grid-cols-1 gap-2.5 @3xl/usage:grid-cols-8">
+          <section
+            data-testid="usage-chart"
+            data-metric={metric}
+            role="region"
+            aria-label={`Spend, ${RANGE_WORDS[range]}`}
+            className={cn(CARD, "min-w-0 gap-3 @3xl/usage:col-span-5 @3xl/usage:self-start")}
+          >
+            <div className="flex items-start gap-3">
+              <div data-testid="usage-tile" data-range={range} className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="text-ui-sm text-s3-muted">{`Spend · ${RANGE_WORDS[range]}`}</span>
+                <span data-value title={costText(spend)} className="usage-figure truncate font-bold text-text tabular-nums">
+                  {costText(spend)}
+                </span>
+                <span data-sub className="truncate text-ui-sm text-s3-muted tabular-nums">
+                  {subText(spend)}
+                </span>
+              </div>
+              {empty ? null : (
+                <Segmented testId="usage-metric" label="Chart metric" options={METRICS} value={metric} onChange={setMetric} />
+              )}
             </div>
-            {empty ? null : (
-              <Segmented testId="usage-metric" label="Chart metric" options={METRICS} value={metric} onChange={setMetric} />
+            {empty ? (
+              <EmptyState data-testid="usage-empty" icon="usage" title={EMPTY_TITLE} description={EMPTY_COPY} />
+            ) : (
+              <DailyChart daily={summary.daily} metric={metric} />
             )}
-          </div>
-          {empty ? (
-            <EmptyState data-testid="usage-empty" icon="usage" title={EMPTY_TITLE} description={EMPTY_COPY} />
-          ) : (
-            <DailyChart daily={summary.daily} metric={metric} />
-          )}
-        </section>
-        <div className="flex min-w-0 flex-col gap-3 @3xl/usage:col-span-3">
-          <PlanLeft
-            limits={summary.rateLimits}
-            extras={summary.extraUsage ?? []}
-            accountId={accountId}
-            visible={visible}
-            accountNames={lists.accountNames}
-            accountKinds={lists.accountKinds}
-            modelsByAccount={lists.modelsByAccount}
-          />
+          </section>
+          <BreakdownList testId="usage-by-account" title="By account" rows={lists.byAccount} plain className="@3xl/usage:col-span-3" />
+        </div>
+      </div>
+      {empty ? null : (
+        <div className="grid grid-cols-1 gap-3 @2xl/usage:grid-cols-3">
+          <BreakdownList testId="usage-by-project" title="Projects" rows={lists.byProject} />
+          <BreakdownList testId="usage-by-model" title="Models" rows={lists.byModel} />
           <section role="region" aria-label="Totals" className={cn(CARD, "gap-2.5")}>
             {/* The ranges the spend card is not showing, so every range's total stays in view. */}
             {RANGES.filter((r) => r.value !== range).map((r) => {
@@ -238,13 +255,6 @@ function Body({
               value={formatPct(spend.cacheHitRatio)}
             />
           </section>
-        </div>
-      </div>
-      {empty ? null : (
-        <div className="grid grid-cols-1 gap-3 @2xl/usage:grid-cols-3">
-          <BreakdownList testId="usage-by-project" title="Projects" rows={lists.byProject} />
-          <BreakdownList testId="usage-by-model" title="Models" rows={lists.byModel} />
-          <BreakdownList testId="usage-by-account" title="By account" rows={lists.byAccount} />
           <BreakdownList testId="usage-threads" title="Top threads" rows={lists.threads} wide />
         </div>
       )}
@@ -280,6 +290,7 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
     if (state !== "loading") setShownAccountId(accountId);
   }, [state, accountId]);
   const visible = usePanelVisible(api);
+  const checks = usePlanChecks();
   const timeZone = summary?.timeZone ?? currentTimeZone();
   // Merge live accounts with summary accounts so switching ranges (e.g. 30d -> Today) never hides
   // the filter dropdown or traps the user on an account with zero turns in the new range.
@@ -290,23 +301,13 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
     }
     for (const a of summary?.byAccount ?? []) {
       const live = (liveAccounts ?? []).find((x) => x.id === a.accountId);
-      const label = live !== undefined ? (live.identity?.name ?? live.identity?.email ?? live.name) : accountLabel(a);
+      const label = live !== undefined ? accountName(live) : accountLabel(a);
       byId.set(a.accountId, { accountId: a.accountId, label });
     }
     return [...byId.values()];
   }, [liveAccounts, summary]);
-  return (
-    <div data-testid="usage-panel" data-state={state} className="@container/usage flex h-full min-h-0 flex-col bg-bg">
-      <PageHeader icon="usage" title="Usage">
-        {summary?.computing === true ? (
-          <span data-testid="usage-computing" title={`Times in ${timeZone}`} className="text-ui-sm text-s3-muted">
-            computing…
-          </span>
-        ) : summary?.partial === true ? (
-          <span data-testid="usage-partial" className="text-ui-sm text-status-warning">
-            computing failed — partial
-          </span>
-        ) : null}
+  const filters = (
+    <>
         {filterAccounts.length > 0 || accountId !== null ? (
           <Select value={accountId ?? ALL_ACCOUNTS} onValueChange={(v) => setAccountId(v === ALL_ACCOUNTS ? null : v)}>
             <SelectTrigger
@@ -329,10 +330,32 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
           </Select>
         ) : null}
         <Segmented testId="usage-range" label="Range" options={RANGES} value={range} onChange={setRange} />
+    </>
+  );
+  return (
+    <div data-testid="usage-panel" data-state={state} className="@container/usage flex h-full min-h-0 flex-col bg-bg">
+      <PageHeader icon="usage" title="Usage">
+        {summary?.computing === true ? (
+          <span data-testid="usage-computing" title={`Times in ${timeZone}`} className="text-ui-sm text-s3-muted">
+            computing…
+          </span>
+        ) : summary?.partial === true ? (
+          <span data-testid="usage-partial" className="text-ui-sm text-status-warning">
+            computing failed — partial
+          </span>
+        ) : null}
+        <Button data-testid="usage-refresh" variant="outline" className={USAGE_BUTTON} disabled={checks.running} onClick={checks.runAll}>
+          <Icon name="refresh" size="sm" className={checks.running ? "animate-spin" : undefined} />
+          Refresh
+        </Button>
+        <Button data-testid="usage-add-account" variant="outline" className={USAGE_BUTTON} onClick={openAddAccount}>
+          <Icon name="add" size="sm" />
+          Add account
+        </Button>
       </PageHeader>
-      <PageBody className="max-w-245">
+      <PageBody className="max-w-245 gap-7 pt-6">
         {summary !== null ? (
-          <Body summary={summary} range={summary.range} visible={visible} accountId={state === "loading" ? shownAccountId : accountId} />
+          <Body summary={summary} range={summary.range} visible={visible} accountId={state === "loading" ? shownAccountId : accountId} checks={checks} filters={filters} />
         ) : failed ? (
           <EmptyState
             data-testid="usage-error"
