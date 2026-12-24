@@ -7,7 +7,7 @@ import { BoardMark } from "../board-mark";
 import { ConfirmDialog } from "../confirm-dialog";
 import { type OpenSignal, useOpenSignal } from "../open-signal";
 import { ShareBoardButton } from "../share/share-board-button";
-import { AdvancedPane } from "./advanced";
+import { AdvancedPane, TestsPane } from "./advanced";
 import { AutomationsPane } from "./automations";
 import { GeneralPane, SourcesPane } from "./general";
 import { SettingsSheetContext, type SettingsSheetApi } from "./rows";
@@ -15,7 +15,7 @@ import { WorkflowPane } from "./workflow";
 
 /*
  * The board settings sheet (UI v3 BoardSettingsSheetSlack): a left nav (General, Workflow,
- * Automations, Sources, Advanced) and the chosen pane. Every pane stays mounted while the sheet is
+ * Automations, Sources, Tests, Advanced) and the chosen pane. Every pane stays mounted while the sheet is
  * open, so an edit is never lost by moving between them; each group saves on its own. Automations
  * holds the board's rules (P7f), each saved as it changes.
  *
@@ -29,12 +29,13 @@ import { WorkflowPane } from "./workflow";
 export type BoardDialog = "settings" | "share" | "tests" | "agents" | "environment" | "pipeline" | "merge" | "cardKey" | "folders" | "orphans" | "runnerMachines";
 export type BoardDialogSignals = Readonly<Partial<Record<BoardDialog, number>>>;
 
-type Pane = "general" | "workflow" | "automations" | "sources" | "advanced";
+type Pane = "general" | "workflow" | "automations" | "sources" | "tests" | "advanced";
 const PANES: ReadonlyArray<{ readonly id: Pane; readonly label: string; readonly icon: IconName }> = [
   { id: "general", label: "General", icon: "settings" },
   { id: "workflow", label: "Workflow", icon: "board" },
   { id: "automations", label: "Automations", icon: "auto" },
   { id: "sources", label: "Sources", icon: "external" },
+  { id: "tests", label: "Tests", icon: "test" },
   { id: "advanced", label: "Advanced", icon: "tool" },
 ];
 
@@ -43,7 +44,7 @@ const TARGET: Readonly<Record<Exclude<BoardDialog, "share">, { readonly pane: Pa
   settings: { pane: "general", group: null },
   pipeline: { pane: "workflow", group: "pipeline" },
   merge: { pane: "advanced", group: "merge" },
-  tests: { pane: "advanced", group: "tests" },
+  tests: { pane: "tests", group: "tests" },
   agents: { pane: "advanced", group: "agents" },
   environment: { pane: "advanced", group: "environment" },
   folders: { pane: "advanced", group: "folders" },
@@ -205,6 +206,9 @@ function BoardSettingsSheet({
               </div>
               <div hidden={pane !== "sources"}>
                 <SourcesPane projectId={projectId} />
+              </div>
+              <div hidden={pane !== "tests"}>
+                <TestsPane projectId={projectId} />
               </div>
               <div hidden={pane !== "advanced"}>
                 <AdvancedPane projectId={projectId} />

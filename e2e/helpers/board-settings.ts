@@ -2,11 +2,11 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 /*
  * Board settings (2026-12-19): the board toolbar's `…` menu is gone; every board setting lives in
- * the sheet the gear opens. A spec that opened "Test settings…" now opens the sheet at Advanced;
+ * the sheet the gear opens. A spec that opened "Test settings…" now opens the sheet at Tests;
  * a group's rarely used rows sit under its "More" (`<group>-more`), opened here when asked.
  */
 
-export type BoardSettingsPane = "general" | "workflow" | "automations" | "sources" | "advanced";
+export type BoardSettingsPane = "general" | "workflow" | "automations" | "sources" | "tests" | "advanced";
 
 const SHEET_MS = 10_000;
 

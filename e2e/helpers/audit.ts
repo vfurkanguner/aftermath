@@ -622,8 +622,8 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     name: "test-settings",
     reach: async (ctx) => {
       await openDemoBoard(ctx);
-      // Board settings › Advanced › Tests (the board's `…` menu is gone, 2026-12-19).
-      await openBoardSettings(ctx.page, "advanced");
+      // Board settings › Tests (the board's `…` menu is gone, 2026-12-19).
+      await openBoardSettings(ctx.page, "tests");
       await expect(ctx.page.getByTestId("board-test-settings")).toBeVisible({ timeout: UI_MS });
       await expect(ctx.page.getByTestId("test-settings-detected")).toBeVisible({ timeout: UI_MS });
     },

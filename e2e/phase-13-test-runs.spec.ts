@@ -1361,8 +1361,8 @@ test("test-run-settings-rows", async () => {
   const before = await read();
   expect(before).toMatchObject({ e2eCommand: "", appStartCommand: "", appUrl: "", timeoutMin: 15, detected: "e2e.config.ts" });
   // The board settings' rows write the same settings: each field on blur, each switch at once.
-  // Board settings › Advanced › Tests (the board's `…` menu is gone, 2026-12-19).
-  await openBoardSettings(e.page, "advanced");
+  // Board settings › Tests (the board's `…` menu is gone, 2026-12-19).
+  await openBoardSettings(e.page, "tests");
   await e.page.getByTestId("test-settings-e2e-command").fill("pnpm exec e2e run --tag smoke");
   await e.page.getByTestId("test-settings-timeout").fill("20");
   await e.page.getByTestId("test-settings-timeout").blur();
@@ -1425,8 +1425,8 @@ test("test-run-suite-only-setting", async () => {
   const e = await setupP13E2e(tr);
   await setWindowSize(e, WINDOW_WIDE);
   // Board › Tests: the suite outside the sandbox (a skipped turn needs it), then "Run the suite only".
-  // Board settings › Advanced › Tests › More (the board's `…` menu is gone, 2026-12-19).
-  await openBoardSettings(e.page, "advanced", { more: "test-settings-more" });
+  // Board settings › Tests › More (the board's `…` menu is gone, 2026-12-19).
+  await openBoardSettings(e.page, "tests", { more: "test-settings-more" });
   const dialog = e.page.getByTestId("board-test-settings");
   await expect(dialog.getByTestId("test-settings-test-turn-auto")).toBeChecked({ timeout: UI_MS });
   await expect(dialog.getByTestId("test-settings-test-turn")).toContainText("Run the suite only (no test-writing turn)");

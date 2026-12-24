@@ -68,7 +68,7 @@ const COPY = {
   you: "You",
   owner: "Owner",
   /** The board's kind after the project's name; boards are local until sharing lands (Goal 5). */
-  board: "Local board",
+  board: "Local project",
 } as const;
 
 const NO_COMMENTS: ReadonlyArray<CardComment> = [];

@@ -277,7 +277,7 @@ test("drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-i
     [drawer.getByTestId("drawer-priority"), "height", "28px"],
   ]);
   // UI v2 header: the project and board, who works the card, five tabs.
-  await expect(drawer.getByTestId("drawer-place")).toContainText("Local board");
+  await expect(drawer.getByTestId("drawer-place")).toContainText("Local project");
   await expect(drawer.getByTestId("drawer-agent-owner")).toBeVisible();
   await expect(drawer.getByTestId("drawer-tab")).toHaveText(["Overview", "Comments", "Review", "Tests", "Activity"]);
   await screenshot(e.page, "drawer-opens-on-the-tab-the-state-calls-for-with-one-action-and-the-rest-in-the-menu", "overview");
