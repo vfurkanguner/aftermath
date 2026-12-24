@@ -17,7 +17,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { git } from "./helpers/board";
 import { disposeP13, newP13Tracker, setupP13 } from "./helpers/phase13";
 import { p14 } from "./helpers/phase14";
-import { openScmFromSidebar } from "./helpers/scm";
+import { openScmFromSidebar, pickScmMenu, scmMenuText } from "./helpers/scm";
 
 const { screenshot, record, writeReport } = p14;
 const tr = newP13Tracker();
@@ -107,14 +107,14 @@ test("git-panel-stage-commit-undo", async () => {
   await expect(page.getByTestId("scm-message")).toHaveValue("");
 
   // Undo the commit: HEAD goes back, the change stays staged.
-  const item = page.getByTestId("scm-undo-item").first();
-  await expect(item).toContainText("Commit “Bump a to 2” on main");
-  await page.getByTestId("scm-undo").click();
+  expect(await scmMenuText(page, "scm-undo")).toContain("Commit “Bump a to 2” on main");
+  await pickScmMenu(page, "scm-undo");
   await idle(page);
   await expect.poll(() => git(e.repo, "rev-parse", "HEAD"), { timeout: UI_MS }).toBe(before);
   expect(git(e.repo, "diff", "--cached", "--name-only")).toBe("src/app.ts");
   await expect(row(page, "staged", "src/app.ts")).toBeVisible({ timeout: UI_MS });
-  await expect(page.getByTestId("scm-undo-item").first()).toHaveAttribute("data-undone", "true");
+  // Undone: it is not offered again.
+  await expect.poll(() => scmMenuText(page, "scm-undo"), { timeout: UI_MS }).toBeNull();
 });
 
 test("git-panel-discard-and-undo", async () => {
@@ -140,13 +140,13 @@ test("git-panel-discard-and-undo", async () => {
   await expect(page.getByTestId("scm-clean")).toBeVisible({ timeout: UI_MS });
 
   // Undo the newest discard (the untracked file), then the one before it.
-  await page.getByTestId("scm-undo").click();
+  await pickScmMenu(page, "scm-undo");
   await idle(page);
   await expect.poll(() => existsSync(join(e.repo, "scratch.txt")), { timeout: UI_MS }).toBe(true);
   expect(readFileSync(join(e.repo, "scratch.txt"), "utf8")).toBe("keep me\n");
-  // The list shows that undo before the next one is offered.
-  await expect(page.getByTestId("scm-undo-item").first()).toHaveAttribute("data-undone", "true", { timeout: UI_MS });
-  await page.getByTestId("scm-undo").click();
+  // The menu then offers the one before it.
+  await expect.poll(() => scmMenuText(page, "scm-undo"), { timeout: UI_MS }).toContain("src/app.ts");
+  await pickScmMenu(page, "scm-undo");
   await idle(page);
   await expect.poll(() => readFileSync(join(e.repo, "src/app.ts"), "utf8"), { timeout: UI_MS }).toBe("export const a = 3;\n");
 });
@@ -175,7 +175,8 @@ test("git-panel-branch-publish-push", async () => {
   await expect(page.getByTestId("scm-notice")).toContainText("Committed", { timeout: UI_MS });
 
   // Publish: the remote gets the branch at HEAD, and the branch tracks it.
-  await expect(page.getByTestId("scm-push")).toHaveText("Publish");
+  await expect(page.getByTestId("scm-push")).toContainText("Publish branch");
+  await expect(page.getByTestId("scm-push")).toContainText("Only on this Mac");
   await page.getByTestId("scm-push").click();
   await expect(page.getByTestId("scm-notice")).toContainText("Published feature/panel to origin", { timeout: UI_MS });
   expect(git(bare, "rev-parse", "feature/panel")).toBe(git(e.repo, "rev-parse", "HEAD"));
@@ -183,7 +184,7 @@ test("git-panel-branch-publish-push", async () => {
   await expect(page.getByTestId("scm-header")).toHaveText("feature/panel → origin/feature/panel", { timeout: UI_MS });
 
   // A pushed commit can't be undone from the panel (no history rewrite of pushed work).
-  await page.getByTestId("scm-undo").click();
+  await pickScmMenu(page, "scm-undo");
   await expect(page.getByTestId("scm-notice")).toContainText("already pushed", { timeout: UI_MS });
 
   // Back to main from the branch list.

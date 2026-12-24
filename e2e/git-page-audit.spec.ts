@@ -169,9 +169,9 @@ test("git-page-audit", async () => {
     await row("src/board/lane.tsx").getByTestId("scm-row-stage").click();
     await expect(row("src/board/lane.tsx")).toHaveAttribute("data-staged", "none", { timeout: UI_MS });
     await row("src/board/lane.tsx").getByTestId("scm-row-open").click();
-    await page.getByRole("radio", { name: "Split", exact: true }).click();
+    await page.getByTestId("scm-side-by-side").click();
     await shot("changes-split");
-    await page.getByRole("radio", { name: "Unified", exact: true }).click();
+    await page.getByTestId("scm-side-by-side").click();
     await page.getByTestId("scm-stage-all").click();
     await expect(page.getByTestId("scm-stage-all")).toHaveAttribute("aria-checked", "true", { timeout: UI_MS });
     await page.getByTestId("scm-message").fill("Lane drags keep the goal filter");
@@ -184,20 +184,21 @@ test("git-page-audit", async () => {
     await shot("empty");
     // Every tab lists the repository's rows, and its count is the number it lists.
     const tabs: ReadonlyArray<readonly [string, string, number | null]> = [
-      ["history", "scm-log-row", null],
-      ["branches", "git-branch-row", 7],
-      ["worktrees", "git-worktree-row", 3],
-      ["pr", "pull-requests-row", 5],
-      ["issues", "git-issue-row", 4],
+      ["scm-left-history", "scm-log-row", null],
+      ["scm-tab-branches", "git-branch-row", 7],
+      ["git-branches-worktrees", "git-worktree-row", 3],
+      ["scm-tab-pr", "pull-requests-row", 5],
+      ["scm-tab-issues", "git-issue-row", 4],
     ];
     for (const [t, rowId, count] of tabs) {
-      await page.getByTestId(`scm-tab-${t}`).click({ timeout: UI_MS });
+      await page.getByTestId(t).click({ timeout: UI_MS });
       await expect(page.getByTestId(rowId).first()).toBeVisible({ timeout: UI_MS });
       if (count !== null) {
         await expect(page.getByTestId(rowId)).toHaveCount(count, { timeout: UI_MS });
-        await expect(page.getByTestId(`scm-tab-${t}`)).toContainText(String(count));
+        // The branch counts are on the Branches tab's own switch, as drawn.
+        await expect(page.getByTestId(t === "scm-tab-branches" ? "git-branches-local" : t)).toContainText(String(count));
       }
-      await shot(t);
+      await shot(t.split("-").at(-1)!);
     }
   } finally {
     rmSync(ghDir, { recursive: true, force: true });

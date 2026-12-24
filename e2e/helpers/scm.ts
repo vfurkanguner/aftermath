@@ -38,3 +38,20 @@ export async function showBoardTab(page: Page, projectId: string, timeout = 20_0
   await page.locator(`[data-testid="dock-tab"][data-kind="board"][data-project-id="${projectId}"]`).click({ timeout });
   await expect(readyBoard(page, projectId)).toBeVisible({ timeout });
 }
+
+/** Picks an item of the Changes list's "…" (undo, undo last sync, fetch, pick parts of the open file). */
+export async function pickScmMenu(page: Page, id: string, timeout = 20_000): Promise<void> {
+  await page.getByTestId("scm-changes-menu").click({ timeout });
+  await page.getByTestId(id).click({ timeout });
+}
+
+/** Whether the Changes list's "…" offers `id` (opens and closes the menu); its words when it does. */
+export async function scmMenuText(page: Page, id: string, timeout = 20_000): Promise<string | null> {
+  await page.getByTestId("scm-changes-menu").click({ timeout });
+  await expect(page.getByTestId("scm-menu-fetch")).toBeVisible({ timeout });
+  const item = page.getByTestId(id);
+  const text = (await item.count()) === 0 ? null : await item.innerText();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("scm-menu-fetch")).toHaveCount(0, { timeout });
+  return text;
+}

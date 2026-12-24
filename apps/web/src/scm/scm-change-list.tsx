@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Icon } from "@/components/ui/icon";
@@ -8,10 +9,10 @@ import { GitRowMenu } from "./git-row-menu";
 import { type ScmFileRow, splitPath } from "./scm-view";
 
 /*
- * UI v3 Changes (GitSlack.dc.html): the changed files as one flat list. A row is the file's box
- * (ticked: staged, so it goes into the commit; a dash: part of it is staged), its path with the
- * folder dimmed, and its change as a muted letter. The head line ticks every file at once and
- * says how many are picked; its "…" holds the bulk actions. Discard shows on a row's hover.
+ * Changes: the changed files as one flat list. A row is the file's box (ticked: it goes into the
+ * commit; a dash: part of it does), its path with the folder quiet, and its change as a coloured
+ * letter. The head line ticks every file at once; its "…" (`menu`, the page's own items after the
+ * bulk ones) holds everything else. Discard shows on a row's hover.
  */
 
 type Selected = { readonly path: string; readonly side: "staged" | "unstaged" };
@@ -47,8 +48,8 @@ function Box({
       <span
         aria-hidden="true"
         className={cn(
-          "inline-flex size-4 items-center justify-center rounded-sm",
-          state === "none" ? "border-2 border-s3-muted" : "bg-text text-bg",
+          "inline-flex size-4 items-center justify-center rounded-check",
+          state === "none" ? "shadow-check" : "bg-text text-bg",
         )}
       >
         {state === "none" ? null : <Icon name={state === "all" ? "check" : "minus"} size="sm" className="size-3" />}
@@ -65,7 +66,10 @@ export function ScmChangeList({
   onStage,
   onUnstage,
   onDiscard,
+  menu,
 }: {
+  /** The page's items at the end of the "…". */
+  readonly menu?: ReactNode;
   readonly rows: ReadonlyArray<ScmFileRow>;
   readonly readOnly: boolean;
   readonly selected: Selected | null;
@@ -81,38 +85,37 @@ export function ScmChangeList({
   const paths = (r: ScmFileRow) => (r.entry.origPath === undefined ? [r.entry.path] : [r.entry.path, r.entry.origPath]);
   const plural = rows.length === 1 ? "file" : "files";
   return (
-    <div data-testid="scm-changes" className="flex min-h-0 flex-col gap-2.5">
-      <div className="flex h-7 shrink-0 items-center gap-2.5 px-2">
+    <div data-testid="scm-changes" className="flex min-h-0 flex-1 flex-col">
+      <div className="flex h-9 shrink-0 items-center gap-2.5 border-b border-sidebar-line pr-1.5 pl-3.5 text-ui-sm text-s3-muted">
         <Box
           data-testid="scm-stage-all"
           state={all}
-          label={all === "all" ? "Unstage every file" : "Stage every file"}
+          label={all === "all" ? "Leave every file out of the commit" : "Put every file in the commit"}
           disabled={readOnly || files.length === 0}
           onToggle={() => (all === "all" ? onUnstage(files.flatMap(paths)) : onStage(files.filter((r) => r.staged !== "all").flatMap(paths)))}
         />
-        <h2 className="min-w-0 flex-1 truncate text-ui-base font-semibold">
-          {rows.length} changed {plural}
-        </h2>
-        <span data-testid="scm-picked" className="shrink-0 text-ui-sm text-s3-muted tabular-nums">
+        <h2 className="min-w-0 flex-1 truncate">{rows.length === 0 ? "No changed files" : `${rows.length} changed ${plural}`}</h2>
+        <span data-testid="scm-picked" className="sr-only">
           {picked} selected
         </span>
-        <GitRowMenu label="More actions for the changes" data-testid="scm-changes-menu">
+        <GitRowMenu label="Discard all, undo and more" data-testid="scm-changes-menu">
           <DropdownMenuItem data-testid="scm-stage-every" disabled={readOnly || all === "all"} onSelect={() => onStage(files.flatMap(paths))}>
             <Icon name="add" size="sm" />
-            Stage every file
+            Pick every file
           </DropdownMenuItem>
           <DropdownMenuItem data-testid="scm-unstage-every" disabled={readOnly || picked === 0} onSelect={() => onUnstage(files.filter((r) => r.staged !== "none").flatMap(paths))}>
             <Icon name="minus" size="sm" />
-            Unstage every file
+            Pick none
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem data-testid="scm-discard-all" variant="destructive" disabled={readOnly || discardable.length === 0} onSelect={() => onDiscard(discardable)}>
             <Icon name="discard" size="sm" />
             Discard every change
           </DropdownMenuItem>
+          {menu}
         </GitRowMenu>
       </div>
-      <ul className="flex min-h-0 flex-col gap-px overflow-auto">
+      <ul aria-label="Changed files" className="flex min-h-0 flex-1 flex-col overflow-auto">
         {rows.map((row) => {
           const path = row.entry.path;
           const isSelected = selected?.path === path;
@@ -129,8 +132,8 @@ export function ScmChangeList({
               data-change={row.change}
               data-selected={isSelected || undefined}
               className={cn(
-                "group/row relative flex h-8.5 items-center gap-2.5 rounded-lg px-2 hover:bg-s3-fill",
-                isSelected && "bg-s3-fill-2 hover:bg-s3-fill-2",
+                "group/row relative flex h-8 shrink-0 items-center gap-2.5 px-3.5 hover:bg-s3-fill",
+                isSelected && "bg-s3-fill",
               )}
             >
               <Box
@@ -147,7 +150,7 @@ export function ScmChangeList({
                 aria-current={isSelected || undefined}
                 title={row.entry.origPath === undefined ? path : `${row.entry.origPath} → ${path}`}
                 onClick={() => onSelect(row)}
-                className="flex min-h-6 min-w-0 flex-1 items-center truncate text-left text-ui-sm outline-offset-2 after:absolute after:inset-0"
+                className="flex min-h-6 min-w-0 flex-1 items-center truncate text-left text-ui-base outline-offset-2 after:absolute after:inset-0"
               >
                 <span className="min-w-0 truncate">
                   {dir === "" ? null : <span className="text-s3-muted">{dir}</span>}
@@ -173,7 +176,7 @@ export function ScmChangeList({
                   <TooltipContent>Discard changes</TooltipContent>
                 </Tooltip>
               ) : null}
-              <ChangeLetter data-testid="scm-row-status" change={row.change} className={conflict ? "text-status-danger" : undefined} />
+              <ChangeLetter data-testid="scm-row-status" change={row.change} />
             </li>
           );
         })}

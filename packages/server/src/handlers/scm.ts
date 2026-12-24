@@ -26,7 +26,9 @@ import * as ScmUndo from "../db/scm-undo.js";
 import * as Worktrees from "../db/worktrees.js";
 import { projectGitDir, withGitDetail, workdirGitCheck } from "../git/project-git-dir.js";
 import { layoutLanes } from "../git/scm/graph-lanes.js";
+import * as MergeFlow from "../git/scm/merge-flow.js";
 import * as Pr from "../git/scm/pr.js";
+import * as PrPage from "../git/scm/pr-page.js";
 import * as Scm from "../git/scm/scm-service.js";
 import * as P8b from "../git/scm/scm-p8b.js";
 import { worktreeList } from "../git/scm/worktree-list.js";
@@ -292,8 +294,13 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             if (r.kind === "state") {
               return (r.state === "unsafe-repo" ? { state: r.state, detail: r.detail } : { state: r.state }) satisfies ScmStatus;
             }
-            const status = yield* Scm.readStatus(r.repo);
+            const [status, operation, author] = yield* Effect.all(
+              [Scm.readStatus(r.repo), MergeFlow.inProgress(r.repo), Scm.scmReadValue(r.repo, ["config", "--get", "user.name"])],
+              { concurrency: 3 },
+            );
             return {
+              ...(operation === null ? {} : { operation: operation.operation }),
+              ...(author === "" ? {} : { author }),
               state: "ok",
               header: status.header,
               entries: status.entries,
@@ -394,6 +401,58 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             );
             return { items: [...items].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), unavailable };
           }).pipe(dbBoundary("ScmPrList")),
+
+        ScmPrView: ({ projectId, number }) =>
+          Effect.gen(function* () {
+            const r = yield* repoFor(projectId, { kind: "project" });
+            const worktrees = yield* Worktrees.listByProject(projectId).pipe(withSql);
+            return yield* PrPage.prView(r.repo, number, new Set(worktrees.map((w) => w.branch)));
+          }).pipe(dbBoundary("ScmPrView")),
+
+        ScmPrFiles: ({ projectId, number }) =>
+          repoFor(projectId, { kind: "project" }).pipe(Effect.flatMap((r) => PrPage.prFiles(r.repo, number)), dbBoundary("ScmPrFiles")),
+
+        ScmPrMerge: ({ projectId, number, headSha, method, deleteBranch }) =>
+          repoFor(projectId, { kind: "project" }).pipe(
+            Effect.flatMap((r) => PrPage.prMerge(r.repo, { number, headSha, method, deleteBranch })),
+            dbBoundary("ScmPrMerge"),
+          ),
+
+        ScmPrCheckLog: ({ projectId, runId, jobId }) =>
+          repoFor(projectId, { kind: "project" }).pipe(Effect.flatMap((r) => PrPage.checkLog(r.repo, runId, jobId)), dbBoundary("ScmPrCheckLog")),
+
+        ScmPrRerun: ({ projectId, runIds }) =>
+          repoFor(projectId, { kind: "project" }).pipe(Effect.flatMap((r) => PrPage.rerun(r.repo, runIds)), dbBoundary("ScmPrRerun")),
+
+        ScmPrStart: ({ projectId, head, base }) =>
+          repoFor(projectId, { kind: "project" }).pipe(
+            Effect.flatMap((r) => PrPage.prStart(r.repo, { ...(head === undefined ? {} : { head }), ...(base === undefined ? {} : { base }) })),
+            dbBoundary("ScmPrStart"),
+          ),
+
+        ScmPrDraftText: ({ projectId, head, base }) =>
+          Effect.gen(function* () {
+            const r = yield* repoFor(projectId, { kind: "project" });
+            const prompt = yield* PrPage.prDraftPrompt(r.repo, head, base);
+            const drafter = opts.drafter;
+            if (drafter === undefined) return yield* Effect.fail(new ScmRefused({ reason: "model-error", message: "Drafting is not available" }));
+            const text = yield* drafter(PrPage.PR_DRAFT_SYSTEM, prompt).pipe(
+              Effect.mapError((why) => new ScmRefused({ reason: "model-error", message: `The draft failed: ${why}` })),
+            );
+            const draft = PrPage.splitPrDraft(cleanDraft(text));
+            if (draft.title === "") return yield* Effect.fail(new ScmRefused({ reason: "model-error", message: "The draft came back empty" }));
+            return draft;
+          }).pipe(dbBoundary("ScmPrDraftText")),
+
+        // "Push and open": the branch's sha is read under the lock and pushed by it, never forced.
+        ScmPrCreate: ({ projectId, head, base, title, body, reviewers, draft }) =>
+          Effect.gen(function* () {
+            yield* PrPage.checkNewPr({ title, reviewers });
+            const r = yield* writableFor(projectId, { kind: "project" });
+            const target = yield* locked(r, PrPage.headOf(r.repo, head, base));
+            yield* Scm.push(r.repo, target).pipe(Effect.ensuring(after(r, false)));
+            return yield* PrPage.prCreate(r.repo, { head, base, title, body, reviewers, draft });
+          }).pipe(dbBoundary("ScmPrCreate")),
 
         // UI v3 Issues: as `ScmPrList`, everyone's issues; one project's when `projectId` is given.
         ScmIssueList: ({ state, projectId, filter }) =>
@@ -559,7 +618,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
           Effect.gen(function* () {
             const r = yield* repoFor(projectId, target);
             const status = yield* Scm.readStatus(r.repo);
-            return yield* Scm.conflictState(r.repo, status.entries);
+            return yield* MergeFlow.conflictScreen(r.repo, status.entries);
           }).pipe(dbBoundary("ScmConflicts")),
 
         ScmConflictFile: ({ projectId, target, path }) =>
@@ -723,6 +782,37 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
               ),
             ),
             dbBoundary("ScmPull"),
+          ),
+
+        // "Pull and push": the fetch and the push run outside the lock, the rebase inside it. Pushes only
+        // what the finished rebase left, by its sha; a stop at conflicts returns before the push.
+        ScmPullRebase: ({ projectId, target, push }) =>
+          projectOnly(target, "Pull").pipe(
+            Effect.andThen(writableFor(projectId, target)),
+            Effect.flatMap((r) =>
+              Effect.gen(function* () {
+                yield* Scm.fetch(r.repo, r.root);
+                const pulled = yield* locked(r, MergeFlow.rebaseOnUpstream(r.repo));
+                if (pulled.outcome === "conflicts" || !push) return pulled;
+                const pushed = yield* Scm.push(r.repo, yield* locked(r, Scm.pushTarget(r.repo)));
+                return { outcome: "done" as const, message: `${pulled.message}. ${pushed.message}` };
+              }).pipe(Effect.ensuring(after(r, true))),
+            ),
+            dbBoundary("ScmPullRebase"),
+          ),
+
+        ScmFinishMerge: ({ projectId, target }) =>
+          writableFor(projectId, target).pipe(
+            Effect.flatMap((r) =>
+              locked(r, Scm.readStatus(r.repo).pipe(Effect.flatMap((status) => MergeFlow.finish(r.repo, status.entries)))).pipe(Effect.ensuring(after(r, true))),
+            ),
+            dbBoundary("ScmFinishMerge"),
+          ),
+
+        ScmCancelMerge: ({ projectId, target }) =>
+          writableFor(projectId, target).pipe(
+            Effect.flatMap((r) => locked(r, MergeFlow.cancel(r.repo)).pipe(Effect.ensuring(after(r, true)))),
+            dbBoundary("ScmCancelMerge"),
           ),
 
         ScmFetch: ({ projectId, target }) =>

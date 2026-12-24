@@ -1,5 +1,6 @@
 import type { ScmBranch, ScmCardTarget, ScmTarget, ScmWorktree } from "@aftermath/contracts";
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { ConfirmDialog } from "@/board/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -7,7 +8,7 @@ import { Icon, type IconName } from "@/components/ui/icon";
 import { call } from "@/data/connection";
 import { useNow } from "@/lib/use-now";
 import { copyText, GitRowMenu } from "./git-row-menu";
-import { GitBar, GitCell, GitList, GitNote, GitRow, GitRowText } from "./git-ui";
+import { GitCell, GitList, GitNote, GitRow, GitRowText } from "./git-ui";
 import { diskSize, idleDays, idleWorktrees, pruneConfirmText, worktreeLabel } from "./git-view";
 
 /*
@@ -33,6 +34,7 @@ const idleText = (days: number): string => `Idle ${days} ${days === 1 ? "day" : 
 
 export function GitWorktrees({
   projectId,
+  bar,
   worktrees,
   error,
   targets,
@@ -44,6 +46,8 @@ export function GitWorktrees({
   onAdd,
 }: {
   readonly projectId: string;
+  /** The Branches tab's bar: the summary and New worktree go in it. */
+  readonly bar: HTMLElement | null;
   /** null while the first read runs. */
   readonly worktrees: ReadonlyArray<ScmWorktree> | null;
   readonly error: string | null;
@@ -83,12 +87,12 @@ export function GitWorktrees({
 
   return (
     <div data-testid="git-worktrees" className="flex min-h-0 flex-1 flex-col">
-      <GitBar>
+      {bar === null
+        ? null
+        : createPortal(
+            <>
         <span className="text-ui-sm text-s3-muted" data-testid="git-worktrees-summary">
-          {list.length} {list.length === 1 ? "worktree" : "worktrees"}
-          {total > 0 ? ` · ${diskSize(total)} on disk` : ""}
-          {prunable > 0 ? ` · ${prunable} missing on disk` : ""}
-          {list.some((w) => w.cardId !== null) ? " · one per card" : ""}
+          {[total > 0 ? `${diskSize(total)} on disk` : "", prunable > 0 ? `${prunable} missing on disk` : ""].filter((t) => t !== "").join(" · ")}
         </span>
         <span className="flex-1" />
         {idle.length > 0 ? (
@@ -123,7 +127,9 @@ export function GitWorktrees({
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
-      </GitBar>
+            </>,
+            bar,
+          )}
       {error !== null ? (
         <p role="alert" className="px-5 py-2 text-ui-sm text-status-danger">
           {error}

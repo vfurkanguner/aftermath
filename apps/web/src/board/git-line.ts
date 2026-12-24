@@ -13,7 +13,7 @@ export const FETCHING = "Fetching…";
 export const UNDO_LAST_SYNC = "Undo last sync";
 export const UNDO_SYNC_TITLE = "Undo last sync?";
 export const UNDO_SYNC_CONFIRM = "Undo sync";
-export const FETCH_PAUSED = "Background fetch paused — press Fetch now";
+export const FETCH_PAUSED = "Background fetch is paused. Fetch to start it again.";
 
 /** The Undo confirmation: the branch goes back; cards already started from the synced commit stay. */
 export const undoSyncText = (branch: string): string =>

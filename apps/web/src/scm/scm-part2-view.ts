@@ -2,7 +2,9 @@ import {
   type LineSelection,
   type ParsedPatch,
   type RenderedSide,
+  type ScmConflictState,
   type ScmLaneSegment,
+  type ScmOperation,
   selectionBetween,
 } from "@aftermath/contracts";
 
@@ -39,7 +41,8 @@ export const linesLabel = (s: LineSelection): string => {
 // S8: conflict regions of a file with markers.
 // ---------------------------------------------------------------------------------------------
 
-export type ConflictChoice = "ours" | "theirs" | "both";
+/** One side of a conflict, both (git's "ours" first), or the owner's own lines. */
+export type ConflictChoice = "ours" | "theirs" | "both" | { readonly text: string };
 
 export type Segment =
   | { readonly kind: "text"; readonly lines: ReadonlyArray<string> }
@@ -115,6 +118,7 @@ export const resolveSegments = (segments: ReadonlyArray<Segment>, choices: Reado
     if (choice === "ours") lines.push(...s.ours);
     else if (choice === "theirs") lines.push(...s.theirs);
     else if (choice === "both") lines.push(...s.ours, ...s.theirs);
+    else if (choice !== null) lines.push(...(choice.text === "" ? [] : choice.text.split("\n")));
     else {
       lines.push(`<<<<<<< ${s.oursLabel}`.trimEnd(), ...s.ours);
       if (s.base !== null) lines.push("|||||||", ...s.base);
@@ -128,17 +132,81 @@ export const conflictCount = (segments: ReadonlyArray<Segment>): number => segme
 
 export const hasMarkers = (text: string): boolean => /^(?:<{7}|>{7})(?: |$)/m.test(text);
 
+const MERGE_WORDS: Readonly<Record<ScmOperation, { readonly doing: string; readonly name: string }>> = {
+  merge: { doing: "Merging", name: "merge" },
+  rebase: { doing: "Rebasing onto", name: "rebase" },
+  "cherry-pick": { doing: "Cherry-picking", name: "cherry-pick" },
+  revert: { doing: "Reverting", name: "revert" },
+};
+
+/** The merge screen's words: what is coming in, and its two last buttons. No operation: clashes with nothing to finish. */
+export const mergeWords = (state: Pick<ScmConflictState, "operation" | "theirs" | "otherLabel" | "otherSha">) => {
+  if (state.operation === null) return { title: "Conflicts", finish: null, cancel: null, cancelTitle: "" };
+  const w = MERGE_WORDS[state.operation];
+  const what = state.theirs ?? state.otherLabel ?? state.otherSha?.slice(0, 7) ?? "";
+  return { title: `${w.doing} ${what}`.trim(), finish: `Finish ${w.name}`, cancel: `Cancel ${w.name}`, cancelTitle: `Cancel the ${w.name}?` };
+};
+
+/** "2 of 3 files need you" (every file is done once none is left). */
+export const mergeLeftText = (left: number, total: number): string =>
+  left === 0 ? (total === 1 ? "The file is done" : `All ${total} files are done`) : `${left} of ${total} ${total === 1 ? "file needs" : "files need"} you`;
+
 /**
- * The whole-file and per-region side names. During a rebase git's "ours" is the upstream being
- * rebased onto and "theirs" is the owner's commit being replayed, so plain Ours/Theirs would
- * read backwards there.
+ * Which of git's sides is the owner's. In a rebase git's "ours" is the branch the commits go on
+ * top of and "theirs" is the owner's own commit, so the screen swaps them back.
  */
-export const conflictSideLabels = (
-  operation: string | null,
-): { readonly takeOurs: string; readonly takeTheirs: string; readonly ours: string; readonly theirs: string } =>
-  operation === "rebase"
-    ? { takeOurs: "Keep upstream", takeTheirs: "Keep my commit", ours: "Upstream", theirs: "My commit" }
-    : { takeOurs: "Take ours", takeTheirs: "Take theirs", ours: "Ours", theirs: "Theirs" };
+export const conflictSides = (state: Pick<ScmConflictState, "operation" | "theirs" | "branch"> | null) => {
+  const mine = { name: "Yours", from: state?.branch ?? "" };
+  const other = { name: "Theirs", from: state?.theirs ?? "" };
+  return state?.operation === "rebase"
+    ? [{ side: "theirs" as const, ...mine }, { side: "ours" as const, ...other }]
+    : [{ side: "ours" as const, ...mine }, { side: "theirs" as const, ...other }];
+};
+
+/** A file with conflicts as the merge screen draws it: numbered lines, and each conflict with both sides from the same line. */
+export type ConflictBlock =
+  | { readonly kind: "text"; readonly from: number; readonly lines: ReadonlyArray<string> }
+  | { readonly kind: "conflict"; readonly index: number; readonly from: number; readonly ours: ReadonlyArray<string>; readonly theirs: ReadonlyArray<string> };
+
+/** Numbers a parsed file's lines as it will read once its choices are saved (an open conflict counts its longer side). */
+export const conflictBlocks = (segments: ReadonlyArray<Segment>, choices: ReadonlyArray<ConflictChoice | null>): ReadonlyArray<ConflictBlock> => {
+  let from = 1;
+  let index = 0;
+  return segments.map((s): ConflictBlock => {
+    const at = from;
+    if (s.kind === "text") {
+      from += s.lines.length;
+      return { kind: "text", from: at, lines: s.lines };
+    }
+    const choice = choices[index] ?? null;
+    const size =
+      choice === null
+        ? Math.max(s.ours.length, s.theirs.length)
+        : choice === "both"
+          ? s.ours.length + s.theirs.length
+          : typeof choice === "string"
+            ? s[choice].length
+            : choice.text === ""
+              ? 0
+              : choice.text.split("\n").length;
+    from += size;
+    return { kind: "conflict", index: index++, from: at, ours: s.ours, theirs: s.theirs };
+  });
+};
+
+/** What "Let Claude resolve the rest" asks: the open files only, and nothing past them (the owner finishes the merge). */
+export const conflictPrompt = (state: ScmConflictState): string => {
+  const words = mergeWords(state);
+  const what = state.operation === null ? "Some files here have conflicts." : `A ${MERGE_WORDS[state.operation].name} stopped on conflicts here${state.theirs === undefined ? "" : ` (${state.theirs} into ${state.branch ?? "this branch"})`}.`;
+  return [
+    `${what} Resolve the conflicts in these files:`,
+    "",
+    ...state.files.map((f) => `- ${f.path}`),
+    "",
+    "Keep what both sides meant to do, and remove every conflict marker. Edit only these files. Don't stage, commit, or push anything, and don't abort: I check the result and " +
+      (words.finish === null ? "commit it myself." : "finish it myself on the Git page."),
+  ].join("\n");
+};
 
 const checkoutName = (where: { readonly kind: "project" } | { readonly kind: "card"; readonly title: string | null }): string =>
   where.kind === "project" ? "The project checkout" : where.title !== null && where.title !== "" ? `The worktree of card “${where.title}”` : "A card's worktree";
@@ -256,7 +324,7 @@ export const LANE_W = 12;
 /** UI 2: one history row, on the 4 px grid with room for the author's avatar. */
 export const ROW_H = 32;
 /** UI v3: the Git page's history row (subject over author and time, GitHub Desktop style). */
-export const HISTORY_ROW_H = 48;
+export const HISTORY_ROW_H = 52;
 
 const x = (lane: number) => lane * LANE_W + LANE_W / 2;
 

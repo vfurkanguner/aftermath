@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { git } from "./helpers/board";
-import { openScmFromSidebar } from "./helpers/scm";
+import { openScmFromSidebar, pickScmMenu } from "./helpers/scm";
 import { disposeP13, newP13Tracker, setupP13 } from "./helpers/phase13";
 import { p14 } from "./helpers/phase14";
 
@@ -65,6 +65,7 @@ test("git-developer-dir-stage-and-unstage-one-hunk", async () => {
   await changed.getByTestId("scm-row-open").click();
   const diff = panel.locator('[data-testid="scm-diff"][data-path="f.txt"]');
   await expect(diff).toBeVisible({ timeout: UI_MS });
+  await pickScmMenu(page, "scm-parts");
   await expect(diff.getByTestId("scm-hunk")).toHaveCount(2, { timeout: UI_MS });
   await expect(diff.getByTestId("scm-hunk-stage")).toHaveCount(2);
   await screenshot(page, "git-developer-dir-stage-and-unstage-one-hunk", "two-hunks");
@@ -80,7 +81,7 @@ test("git-developer-dir-stage-and-unstage-one-hunk", async () => {
   expect(readFileSync(join(e.repo, "f.txt"), "utf8")).toBe(text(EDITED));
 
   // From the staged side, unstage that hunk: nothing staged, the worktree untouched.
-  await panel.getByTestId("scm-diff-sides").getByRole("radio", { name: "Staged", exact: true }).click();
+  await panel.getByTestId("scm-diff-sides").getByRole("radio", { name: "In the commit", exact: true }).click();
   await expect(diff.getByTestId("scm-hunk")).toHaveCount(1, { timeout: UI_MS });
   await diff.getByTestId("scm-hunk-unstage").click();
   await expect(staged).toHaveCount(0, { timeout: UI_MS });
