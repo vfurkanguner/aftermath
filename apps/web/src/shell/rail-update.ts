@@ -1,5 +1,5 @@
 /*
- * The status bar's update pill (UI v3: the update left the rail for the status bar). It reads the
+ * The status bar's update pill, for an update whose toast (`update-toast.tsx`) was put off or that is installing (UI v3: the update left the rail for the status bar). It reads the
  * release update's state the host publishes in the settings (`releaseUpdate`, written by
  * packages/server/src/release-update) and nothing else.
  *

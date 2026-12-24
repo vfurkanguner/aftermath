@@ -1,10 +1,11 @@
-import { IMPORT_MAX, type ImportColumn, type ImportSummary, importSummaryText, type TrackerSource } from "@aftermath/contracts";
+import { IMPORT_MAX, type ImportColumn, type ImportSummary, importSummaryText, TRACKER_SOURCES, type TrackerSource } from "@aftermath/contracts";
 import { type DragEvent, useCallback, useState } from "react";
-import { BOARD_SOURCE_NAME, SourceGlyph } from "@/components/source-logos";
+import { BOARD_SOURCE_NAME } from "@/components/source-logos";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, dialogAction, DialogContent, DialogFooter, DialogHeader, dialogPanel, DialogTitle } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
-import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { importTickets } from "@/data/board";
 import { cn } from "@/lib/utils";
 import { closeTicketImport, useTicketImport } from "../board-ui-store";
@@ -16,31 +17,26 @@ import { CSV_COPY, CSV_MAX_BYTES, type ParsedTickets, parseTicketCsv } from "./t
  * priority) with a checkbox each, and the checked ones are imported into Backlog or To do. The
  * file is read here once: nothing connects to Jira or Linear, no token is asked for or kept.
  *
- * Since the 2026-12-14 design sync the board's Import button asks first which tracker: the dialog
- * then names it, and a CSV from the other tracker is refused (it says which one it is). The other
- * way in is an agent: asked in a chat, it reads tickets with the owner's own Atlassian or Linear
- * connector and puts them on the board (`board_create_card` with `source`).
+ * The board's Import button asks first which tracker: the dialog then shows where that one's export
+ * is. The file itself says which tracker it is from, so either is taken. The other way in is an
+ * agent: asked in a thread, it reads tickets with the owner's own Atlassian or Linear connector and
+ * puts them on the board (`board_create_card` with `source`).
  */
 
 /** Where each tracker's CSV export is. */
-const EXPORT_PATH: Readonly<Record<TrackerSource, string>> = {
-  jira: "Jira (Issues → Export → CSV)",
-  linear: "Linear (Export → CSV)",
+export const EXPORT_PATH: Readonly<Record<TrackerSource, string>> = {
+  jira: "Issues › Export › CSV",
+  linear: "Settings › Import / Export › Export CSV",
 };
 
 export const IMPORT_COPY = {
-  title: (tracker: TrackerSource | null) => (tracker === null ? "Import tickets" : `Import from ${BOARD_SOURCE_NAME[tracker]}`),
-  description: (tracker: TrackerSource | null) =>
-    tracker === null
-      ? `Drop a CSV exported from ${EXPORT_PATH.jira} or ${EXPORT_PATH.linear}. Aftermath reads the file once and never connects to Jira or Linear.`
-      : `Drop a CSV exported from ${EXPORT_PATH[tracker]}. Aftermath reads the file once and never connects to ${BOARD_SOURCE_NAME[tracker]}.`,
-  agent: (tracker: TrackerSource | null) =>
-    `Or ask an agent in a thread: it reads the tickets with your ${tracker === null ? "Atlassian or Linear" : tracker === "jira" ? "Atlassian" : "Linear"} connector and adds them to the board.`,
-  otherTracker: (found: TrackerSource, asked: TrackerSource) =>
-    `This is a ${BOARD_SOURCE_NAME[found]} export, not a ${BOARD_SOURCE_NAME[asked]} one. Choose ${BOARD_SOURCE_NAME[found]} under Import, or drop a ${BOARD_SOURCE_NAME[asked]} CSV.`,
-  drop: "Drop a CSV file here, or choose one",
-  choose: "Choose file",
-  into: "Add new cards to",
+  title: (source: TrackerSource | null) => (source === null ? "Import tickets" : `Import from ${BOARD_SOURCE_NAME[source]}`),
+  found: (file: string, n: number) => `${file}, ${n} ticket${n === 1 ? "" : "s"}`,
+  drop: "Drop your CSV here",
+  or: "or",
+  choose: "choose a file",
+  where: "Where to find the file",
+  into: "Add them to",
   import: (n: number) => `Import ${n} ticket${n === 1 ? "" : "s"}`,
   cancel: "Cancel",
   done: "Done",
@@ -60,10 +56,6 @@ const COLUMNS: ReadonlyArray<{ readonly value: ImportColumn; readonly label: str
 /** The rows checked at first: every one with a key, up to the cap. */
 const initialChecks = (parsed: ParsedTickets): Set<number> =>
   parsed.ok ? new Set(parsed.rows.flatMap((r, i) => (r.key === null ? [] : [i])).slice(0, IMPORT_MAX)) : new Set();
-
-/** The file as read, refused when it comes from the other tracker than the one asked for. */
-export const forTracker = (parsed: ParsedTickets, tracker: TrackerSource | null): ParsedTickets =>
-  parsed.ok && tracker !== null && parsed.source !== tracker ? { ok: false, error: IMPORT_COPY.otherTracker(parsed.source, tracker) } : parsed;
 
 export function TicketImportDialog({ projectId }: { projectId: string }) {
   const { open, tracker } = useTicketImport(projectId);
@@ -97,12 +89,12 @@ export function TicketImportDialog({ projectId }: { projectId: string }) {
         return;
       }
       void file.text().then((text) => {
-        const next = forTracker(parseTicketCsv(text), tracker);
+        const next = parseTicketCsv(text);
         setParsed(next);
         setChecked(initialChecks(next));
       });
     },
-    [tracker],
+    [],
   );
 
   const onDrop = (e: DragEvent<HTMLLabelElement>) => {
@@ -133,21 +125,73 @@ export function TicketImportDialog({ projectId }: { projectId: string }) {
       return next;
     });
 
+  const shownSource = parsed?.ok ? parsed.source : null;
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : close())}>
-      <DialogContent data-testid="ticket-import" data-tracker={tracker ?? undefined} className="max-w-2xl">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            {tracker !== null ? <SourceGlyph source={tracker} /> : null}
-            {IMPORT_COPY.title(tracker)}
-          </DialogTitle>
-          <DialogDescription>{IMPORT_COPY.description(tracker)}</DialogDescription>
+      <DialogContent
+        data-testid="ticket-import"
+        data-tracker={tracker ?? undefined}
+        showCloseButton={false}
+        aria-describedby={undefined}
+        className={cn(dialogPanel, parsed?.ok && summary === null ? "max-w-150 sm:max-w-150" : "max-w-115 sm:max-w-115")}
+      >
+        <DialogHeader className="gap-1.25 text-left">
+          <DialogTitle className="text-ui-title font-semibold">{IMPORT_COPY.title(shownSource)}</DialogTitle>
+          {parsed?.ok && summary === null ? (
+            <p data-testid="ticket-import-format" data-source={parsed.source} className="text-ui-row text-text-muted">
+              {IMPORT_COPY.found(fileName, rows.length)}
+              {rows.length > IMPORT_MAX ? ` · ${IMPORT_COPY.max}` : null}
+            </p>
+          ) : null}
         </DialogHeader>
 
         {summary !== null ? (
-          <p data-testid="ticket-import-summary" role="status" className="rounded-md bg-surface-2 px-3 py-2 text-ui-base text-text">
+          <p data-testid="ticket-import-summary" role="status" className="mt-4 text-ui-row text-text">
             {importSummaryText(summary)}
           </p>
+        ) : parsed?.ok ? (
+          <>
+            <ul data-testid="ticket-import-preview" aria-label="Tickets" className="mt-4 max-h-80 overflow-y-auto rounded-xl border border-sidebar-line bg-surface">
+              {rows.map((r, i) => (
+                <li key={`${i}-${r.ticket.key}`} data-testid="ticket-import-row" data-key={r.key ?? ""} className="border-t border-sidebar-line first:border-t-0">
+                  <label className={cn("flex h-9.5 items-center gap-3 px-3.5 text-ui-base", checked.has(i) ? "text-text" : "text-text-muted")}>
+                    <Checkbox
+                      data-testid="ticket-import-check"
+                      aria-label={`Import ${r.key ?? r.title}`}
+                      checked={checked.has(i)}
+                      disabled={r.key === null}
+                      onChange={(e) => toggle(i, e.currentTarget.checked)}
+                    />
+                    <span className="min-w-14.5 shrink-0 font-mono text-ui-sm whitespace-nowrap text-text-muted">{r.key ?? IMPORT_COPY.noKey}</span>
+                    <span className="min-w-0 flex-1 truncate" title={r.title}>
+                      {r.title}
+                    </span>
+                    <span className="w-12.5 shrink-0 truncate text-text-muted" title={r.typeLabel}>
+                      {r.typeLabel || NONE}
+                    </span>
+                    <span className="w-14 shrink-0 truncate text-text-muted" title={r.priorityLabel}>
+                      {r.priorityLabel || NONE}
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-4 flex items-center gap-2.5 text-ui-base text-text-muted">
+              <span id={`ticket-import-into-${projectId}`}>{IMPORT_COPY.into}</span>
+              <Select value={column} onValueChange={(v) => setColumn(v === "todo" ? "todo" : "backlog")}>
+                <SelectTrigger data-testid="ticket-import-column" aria-labelledby={`ticket-import-into-${projectId}`} size="xs" className="border-control-ring text-ui-base">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {COLUMNS.map((c) => (
+                    <SelectItem key={c.value} value={c.value}>
+                      {c.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </>
         ) : (
           <>
             <label
@@ -160,123 +204,61 @@ export function TicketImportDialog({ projectId }: { projectId: string }) {
               onDragLeave={() => setOver(false)}
               onDrop={onDrop}
               className={cn(
-                "flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border px-4 py-6 text-ui-base text-text-muted transition-colors hover:bg-surface-2 focus-within:ring-3 focus-within:ring-ring/50",
-                over && "bg-surface-2 text-text",
+                "mt-4.5 flex cursor-pointer flex-col items-center gap-1.5 rounded-lg border border-dashed border-control-ring px-5 py-8.5 text-center transition-colors focus-within:ring-3 focus-within:ring-ring/50 hover:bg-s3-fill",
+                over && "bg-s3-fill",
               )}
             >
-              <Icon name="fileData" aria-hidden="true" />
-              <span>{fileName === "" ? IMPORT_COPY.drop : fileName}</span>
+              <Icon name="fileText" size="auto" aria-hidden="true" className="size-6 text-text-muted" />
+              <span className="mt-1.5 text-ui-md font-semibold text-text">{IMPORT_COPY.drop}</span>
+              <span className="text-ui-sm text-text-muted">
+                {IMPORT_COPY.or} <span className="text-text underline underline-offset-3">{IMPORT_COPY.choose}</span>
+              </span>
               <input
                 data-testid="ticket-import-file"
                 type="file"
                 accept=".csv,text/csv"
-                aria-label={IMPORT_COPY.choose}
+                aria-label={`${IMPORT_COPY.drop} ${IMPORT_COPY.or} ${IMPORT_COPY.choose}`}
                 className="sr-only"
                 onChange={(e) => read(e.currentTarget.files?.[0])}
               />
             </label>
-
-            {parsed !== null && !parsed.ok ? (
-              <p data-testid="ticket-import-error" role="alert" className="text-ui-sm text-status-danger">
+            {parsed !== null ? (
+              <p data-testid="ticket-import-error" role="alert" className="mt-3 text-ui-base text-status-danger">
                 {parsed.error}
               </p>
             ) : null}
-
-            {parsed?.ok ? (
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center gap-2 text-ui-sm text-text-muted">
-                  <SourceGlyph source={parsed.source} />
-                  <span data-testid="ticket-import-format" data-source={parsed.source}>
-                    {`${BOARD_SOURCE_NAME[parsed.source]} · ${rows.length} ticket${rows.length === 1 ? "" : "s"}`}
-                  </span>
-                  {rows.length > IMPORT_MAX ? <span>{IMPORT_COPY.max}</span> : null}
+            <h3 className="mt-3.5 text-ui-sm text-text-muted">{IMPORT_COPY.where}</h3>
+            <dl>
+              {(tracker === null ? TRACKER_SOURCES : [tracker]).map((s) => (
+                <div key={s} data-testid="ticket-import-where" className="flex h-10 items-center gap-3 text-ui-base">
+                  <dt className="w-13 font-medium text-text">{BOARD_SOURCE_NAME[s]}</dt>
+                  <dd className="text-text-muted">{EXPORT_PATH[s]}</dd>
                 </div>
-                <div className="max-h-72 overflow-auto rounded-md border border-border">
-                  <table data-testid="ticket-import-preview" className="w-full text-left text-ui-sm">
-                    <thead className="sticky top-0 bg-surface text-text-muted">
-                      <tr>
-                        <th className="w-8 px-2 py-1.5 font-normal">
-                          <span className="sr-only">Import</span>
-                        </th>
-                        <th className="px-2 py-1.5 font-normal">Key</th>
-                        <th className="px-2 py-1.5 font-normal">Title</th>
-                        <th className="px-2 py-1.5 font-normal">Type</th>
-                        <th className="px-2 py-1.5 font-normal">Priority</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {rows.map((r, i) => (
-                        <tr key={`${i}-${r.ticket.key}`} data-testid="ticket-import-row" data-key={r.key ?? ""} className="border-t border-border">
-                          <td className="px-2 py-1.5">
-                            <input
-                              type="checkbox"
-                              data-testid="ticket-import-check"
-                              aria-label={`Import ${r.key ?? r.title}`}
-                              checked={checked.has(i)}
-                              disabled={r.key === null}
-                              onChange={(e) => toggle(i, e.currentTarget.checked)}
-                              className="size-icon-sm accent-tint"
-                            />
-                          </td>
-                          <td className="px-2 py-1.5 font-mono text-ui-xs whitespace-nowrap text-text-muted">{r.key ?? IMPORT_COPY.noKey}</td>
-                          <td className="max-w-80 truncate px-2 py-1.5 text-text" title={r.title}>
-                            {r.title}
-                          </td>
-                          <td className="px-2 py-1.5 whitespace-nowrap text-text-muted">{r.typeLabel || NONE}</td>
-                          <td className="px-2 py-1.5 whitespace-nowrap text-text-muted">{r.priorityLabel || NONE}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <div className="flex items-center gap-3 text-ui-sm text-text-muted">
-                  <span id={`ticket-import-into-${projectId}`}>{IMPORT_COPY.into}</span>
-                  <SegmentedControl
-                    data-testid="ticket-import-column"
-                    aria-labelledby={`ticket-import-into-${projectId}`}
-                    value={column}
-                    onValueChange={(v) => setColumn(v === "todo" ? "todo" : "backlog")}
-                    className="h-7"
-                  >
-                    {COLUMNS.map((c) => (
-                      <SegmentedControlItem key={c.value} value={c.value} className="h-6 px-2 text-ui-sm">
-                        {c.label}
-                      </SegmentedControlItem>
-                    ))}
-                  </SegmentedControl>
-                </div>
-              </div>
-            ) : null}
-            <p data-testid="ticket-import-agent" className="text-ui-sm text-text-muted">
-              {IMPORT_COPY.agent(tracker)}
-            </p>
+              ))}
+            </dl>
           </>
         )}
 
-        <DialogFooter>
+        <DialogFooter className="mt-5.5">
           {summary !== null ? (
             <>
-              <Button type="button" variant="outline" data-testid="ticket-import-again" onClick={reset}>
+              <Button type="button" variant="ghost" className={cn(dialogAction, "text-text-muted")} data-testid="ticket-import-again" onClick={reset}>
                 {IMPORT_COPY.again}
               </Button>
-              <Button type="button" variant="primary" data-testid="ticket-import-done" onClick={close}>
+              <Button type="button" variant="primary" className={dialogAction} data-testid="ticket-import-done" onClick={close}>
                 {IMPORT_COPY.done}
               </Button>
             </>
           ) : (
             <>
-              <Button type="button" variant="outline" data-testid="ticket-import-cancel" onClick={close}>
+              <Button type="button" variant="ghost" className={cn(dialogAction, "text-text-muted")} data-testid="ticket-import-cancel" onClick={close}>
                 {IMPORT_COPY.cancel}
               </Button>
-              <Button
-                type="button"
-                variant="primary"
-                data-testid="ticket-import-submit"
-                disabled={busy || chosen.length === 0}
-                onClick={onImport}
-              >
-                {IMPORT_COPY.import(chosen.length)}
-              </Button>
+              {parsed?.ok ? (
+                <Button type="button" variant="primary" className={dialogAction} data-testid="ticket-import-submit" disabled={busy || chosen.length === 0} onClick={onImport}>
+                  {IMPORT_COPY.import(chosen.length)}
+                </Button>
+              ) : null}
             </>
           )}
         </DialogFooter>

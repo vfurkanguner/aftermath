@@ -7,8 +7,9 @@
  * nor a release without both files or with a tag that is not a plain `v<major>.<minor>.<patch>`.
  */
 
-/** The public repo whose releases are the app's update channel. */
-export const RELEASES_REPO = "vfurkanguner/aftermath";
+import { RELEASES_REPO } from "@aftermath/contracts";
+
+export { RELEASES_REPO };
 export const RELEASES_URL = `https://api.github.com/repos/${RELEASES_REPO}/releases?per_page=30`;
 
 const PLAIN = /^v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/;

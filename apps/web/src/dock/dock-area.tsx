@@ -1,6 +1,8 @@
-import { isGeneralProject } from "@aftermath/contracts";
-import { type DockviewApi, DockviewReact, type DockviewReadyEvent } from "dockview-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type DockPanelParams, isGeneralProject } from "@aftermath/contracts";
+import { type DockviewApi, DockviewReact, type DockviewReadyEvent, type IDockviewPanelProps } from "dockview-react";
+import { type FunctionComponent, useCallback, useEffect, useRef, useState } from "react";
+import { agentName } from "@/board/card-footer-view";
+import { CrashGuard } from "@/components/tab-crash";
 import { BoardPanel } from "@/board/board-panel";
 import { ScmPanel } from "@/scm/scm-panel";
 import { ScmTab } from "@/scm/scm-tab";
@@ -72,7 +74,24 @@ const AccountTerminalPanel = lazyComponent(() => import("./account-terminal-pane
 /** A retired panel kind: renders nothing until the restore drops it. */
 const RetiredPanel = (): null => null;
 
-const COMPONENTS = {
+/** What is safe when a thread's tab breaks: its agent runs in the server, not in the tab. */
+const threadCrashNote = (threadId: string | undefined): string => {
+  const thread = threadId === undefined ? undefined : getWorkspace()?.projects.flatMap((p) => p.threads).find((t) => t.id === threadId);
+  if (thread === undefined) return "Nothing you saved is lost.";
+  return thread.status === "running" ? `The thread itself is safe, and ${agentName(thread.agent)} is still running.` : "The thread itself is safe.";
+};
+
+/** A panel behind its own crash guard. Its scope names the kind, never what it shows. */
+const guarded = (scope: string, Panel: FunctionComponent<IDockviewPanelProps<DockPanelParams>>) =>
+  function GuardedPanel(props: IDockviewPanelProps<DockPanelParams>) {
+    return (
+      <CrashGuard scope={scope} note={() => threadCrashNote((props.params as { readonly threadId?: string }).threadId)}>
+        <Panel {...props} />
+      </CrashGuard>
+    );
+  };
+
+const PANELS = {
   [PANEL_COMPONENT]: ChatPanel,
   [TERMINAL_COMPONENT]: TerminalPanel,
   [USAGE_COMPONENT]: UsagePanel,
@@ -88,6 +107,7 @@ const COMPONENTS = {
   [SETTINGS_COMPONENT]: RetiredPanel,
   [ACCOUNT_TERMINAL_COMPONENT]: AccountTerminalPanel,
 };
+const COMPONENTS = Object.fromEntries(Object.entries(PANELS).map(([kind, Panel]) => [kind, guarded(kind, Panel)]));
 const TAB_COMPONENTS = {
   [TAB_COMPONENT]: ChatTab,
   [TERMINAL_COMPONENT]: TerminalTab,

@@ -14,7 +14,7 @@ import {
   shownCount,
   unfilterFor,
 } from "./board-ui-store";
-import { forTracker, IMPORT_COPY } from "./import/ticket-import-dialog";
+import { EXPORT_PATH, IMPORT_COPY } from "./import/ticket-import-dialog";
 import { parseTicketCsv } from "./import/ticket-csv";
 
 /*
@@ -97,23 +97,17 @@ describe("the row", () => {
 describe("the Import dialog for one tracker", () => {
   const fixture = (name: string) => readFileSync(new URL(`./import/fixtures/${name}`, import.meta.url), "utf8");
 
-  test("names the tracker it was opened for", () => {
+  test("names the tracker the file came from, and where each export is", () => {
     expect(IMPORT_COPY.title("jira")).toBe("Import from Jira");
-    expect(IMPORT_COPY.title("linear")).toBe("Import from Linear");
     expect(IMPORT_COPY.title(null)).toBe("Import tickets");
-    expect(IMPORT_COPY.description("linear")).toContain("Linear (Export → CSV)");
-    expect(IMPORT_COPY.description("linear")).not.toContain("Jira");
-    expect(IMPORT_COPY.agent("jira")).toContain("Atlassian connector");
+    expect(IMPORT_COPY.found("jira-export.csv", 6)).toBe("jira-export.csv, 6 tickets");
+    expect(EXPORT_PATH.linear).toContain("Export CSV");
   });
 
-  test("takes that tracker's CSV, refuses the other's, and takes either from the board menu", () => {
+  test("the file says which tracker it is from", () => {
     const jira = parseTicketCsv(fixture("jira-export.csv"));
     const linear = parseTicketCsv(fixture("linear-export.csv"));
-    expect(forTracker(jira, "jira")).toBe(jira);
-    expect(forTracker(linear, null)).toBe(linear);
-    const refused = forTracker(linear, "jira");
-    expect(refused.ok).toBe(false);
-    if (!refused.ok) expect(refused.error).toBe("This is a Linear export, not a Jira one. Choose Linear under Import, or drop a Jira CSV.");
+    expect([jira.ok && jira.source, linear.ok && linear.source]).toEqual(["jira", "linear"]);
   });
 
   test("Import opens the dialog with the tracker chosen", async () => {

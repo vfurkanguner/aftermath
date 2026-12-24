@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
@@ -14,14 +14,15 @@ import { DEVELOPER_ID_REQUIREMENT, type Run, type RunResult, verifyRelease } fro
 /*
  * Release updates (owner decision 2026-12-15): the app's one update path. A packaged app checks the
  * public GitHub Releases shortly after boot and every 15 minutes (owner 2026-12-19; GitHub's unauthenticated
- * limit is 60 requests an hour per address). A newer published release makes the
- * rail's update tile active (`releaseUpdate.state` "available"); nothing happens without the
- * owner's "Restart to update" (`install`). Then the updater:
+ * limit is 60 requests an hour per address). For a newer published release the updater:
  *
- *   1. downloads the release's zip and .sha256 into `<dataDir>/release-update/<version>/` and
- *      verifies them (verify.ts: the SHA-256, then Aftermath's Developer ID signature, team and
- *      bundle id, then the version). A refusal is reported (`failed`) and nothing is installed.
- *   2. waits until no card or chat turn runs and no merge is in flight, holds the dispatcher (no new
+ *   1. downloads its zip and .sha256 by itself, in the background, into
+ *      `<dataDir>/release-update/<version>/` and verifies them (verify.ts: the SHA-256, then
+ *      Aftermath's Developer ID signature, team and bundle id, then the version). It is then ready
+ *      (`available`, `downloaded`). A refusal is reported (`failed`) and nothing is installed; the
+ *      owner's "Try again" downloads again. A download kept from an earlier launch is verified, not
+ *      fetched, again.
+ *   2. does nothing more without the owner's "Restart" (`install`). Then it waits until no card or chat turn runs and no merge is in flight, holds the dispatcher (no new
  *      start), checks once more, then starts the swap script (swap-script.ts) detached: it quits the
  *      app, swaps the bundle, opens the new one and rolls back when it never reports healthy.
  *
@@ -33,6 +34,8 @@ export const CHECK_INTERVAL_MS = 15 * 60_000;
 const FIRST_CHECK_MS = 8_000;
 const RETRY_BACKOFF_MS = [60_000, 2 * 60_000, 5 * 60_000] as const;
 const IDLE_POLL_MS = 15_000;
+/** How often a running download reports its bytes. */
+const PROGRESS_EVERY_MS = 500;
 /** The swap script quits the app well within this; a server still alive after it releases the hold. */
 const SWAP_GIVE_UP_MS = 5 * 60_000;
 /** A release zip is ~200 MB; anything past this is not ours. */
@@ -66,12 +69,16 @@ export interface ReleaseUpdateDeps {
 export interface ReleaseUpdater {
   /** A check now. Never throws; coalesces with a running one. */
   readonly check: () => Promise<void>;
-  /** The owner's "Restart to update". Never throws. */
+  /** Downloads and verifies the update found, unless it is already here. Never throws. */
+  readonly download: () => Promise<void>;
+  /** The owner's "Restart" on a downloaded update, or "Try again" (a download) without one. Never throws. */
   readonly install: () => Promise<void>;
   readonly view: () => ReleaseUpdateView;
   readonly stop: () => void;
 }
 
+/** A version's own folder under the state folder. */
+const VERSION_DIR = /^\d+\.\d+\.\d+$/;
 const USER_AGENT = "Aftermath-Updater";
 
 /** Never throws: an exit code and the combined output. */
@@ -104,6 +111,8 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
 
   let view: ReleaseUpdateView = { state: "idle" };
   let candidate: ReleaseCandidate | null = null;
+  /** The verified download, waiting for the owner's Restart. */
+  let downloaded: { readonly version: string; readonly app: string; readonly dir: string } | null = null;
   let checking: Promise<void> | null = null;
   let installing = false;
   let stopped = false;
@@ -168,15 +177,15 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
     const checkedAt = now();
     if (notModified) {
       if (candidate !== null && badVersions().has(candidate.version)) candidate = null;
-      await set(candidate === null ? { state: "idle", checkedAt } : { state: "available", version: candidate.version, checkedAt });
-      return;
+    } else {
+      const prevVersion = candidate?.version ?? null;
+      candidate = pickRelease(releases, deps.version, badVersions());
+      if (candidate !== null && candidate.version !== prevVersion) deps.log(`release update: v${candidate.version} available`);
     }
-    const prevVersion = candidate?.version ?? null;
-    candidate = pickRelease(releases, deps.version, badVersions());
-    if (candidate !== null && candidate.version !== prevVersion) {
-      deps.log(`release update: v${candidate.version} available`);
-    }
-    await set(candidate === null ? { state: "idle", checkedAt } : { state: "available", version: candidate.version, checkedAt });
+    if (candidate === null) return set({ state: "idle", checkedAt });
+    // A download that failed stays failed until the owner tries again (or a newer release comes).
+    if (view.state === "failed" && view.version === candidate.version) return set({ ...view, checkedAt });
+    await set({ state: "available", version: candidate.version, checkedAt, ...(downloaded?.version === candidate.version ? { downloaded: true } : {}) });
   };
 
   const check = (): Promise<void> => {
@@ -184,15 +193,18 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
       .catch((e: unknown) => deps.log(`release update: check failed: ${String(e)}`))
       .finally(() => {
         checking = null;
+        if (deps.manual !== true && view.state === "available") void download();
       });
     return checking;
   };
 
   /** Downloads `url` into `file`, returning its SHA-256 (hex); throws past `max` bytes. */
-  const download = async (url: string, file: string, max: number): Promise<string> => {
+  const fetchFile = async (url: string, file: string, max: number, onBytes?: (received: number, total: number | null) => void): Promise<string> => {
     const res = await deps.fetch(url, { headers: { "User-Agent": USER_AGENT }, redirect: "follow", signal: AbortSignal.timeout(30 * 60_000) });
     if (!res.ok || res.body === null) throw new Error(`${url} answered ${res.status}`);
     const hash = createHash("sha256");
+    const length = Number(res.headers.get("content-length"));
+    const total = Number.isSafeInteger(length) && length > 0 && length <= max ? length : null;
     let bytes = 0;
     const meter = new Transform({
       transform(chunk: Buffer, _enc, done) {
@@ -202,6 +214,7 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
           return;
         }
         hash.update(chunk);
+        onBytes?.(bytes, total);
         done(null, chunk);
       },
     });
@@ -209,36 +222,74 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
     return hash.digest("hex");
   };
 
-  /** Downloads and verifies `c`; the verified app's path, or null (the view says why). */
-  const fetchVerified = async (c: ReleaseCandidate): Promise<{ app: string; dir: string } | null> => {
+  /** Leaves only `keep`'s folder: an update that was downloaded and never installed is replaced by the next. */
+  const dropOtherDownloads = (keep: string): void => {
+    for (const name of readdirSync(stateDir)) if (VERSION_DIR.test(name) && name !== keep) rmSync(join(stateDir, name), { recursive: true, force: true });
+  };
+
+  /** Downloads and verifies `c`; false when refused (the view says why). */
+  const fetchVerified = async (c: ReleaseCandidate): Promise<boolean> => {
     const dir = join(stateDir, c.version);
     const zipPath = join(dir, c.zipName);
     const shaPath = `${zipPath}.sha256`;
     const extractDir = join(dir, "app");
-    const fail = async (message: string) => {
+    const checkedAt = view.checkedAt ?? now();
+    const fail = async (cause: "download" | "verify", message: string) => {
       deps.log(`release update: ${c.version} refused: ${message}`);
       rmSync(dir, { recursive: true, force: true });
-      await set({ state: "failed", version: c.version, checkedAt: view.checkedAt ?? now(), message });
-      return null;
+      await set({ state: "failed", version: c.version, checkedAt, cause, message });
+      return false;
+    };
+    const verify = (zipDigest: string) =>
+      verifyRelease({ zipPath, zipName: c.zipName, zipDigest, sha256Text: readFileSync(shaPath, "utf8"), version: c.version, extractDir, run: deps.run });
+    const ready = async (app: string) => {
+      downloaded = { version: c.version, app, dir };
+      await set({ state: "available", version: c.version, checkedAt, downloaded: true });
+      return true;
+    };
+    const emptyExtractDir = () => {
+      rmSync(extractDir, { recursive: true, force: true });
+      mkdirSync(extractDir, { recursive: true });
     };
     try {
+      dropOtherDownloads(c.version);
+      if (existsSync(zipPath) && existsSync(shaPath)) {
+        emptyExtractDir();
+        const hash = createHash("sha256");
+        await pipeline(createReadStream(zipPath), hash);
+        const kept = await verify(hash.digest("hex"));
+        if (kept.ok) return ready(kept.app);
+      }
       rmSync(dir, { recursive: true, force: true });
-      mkdirSync(extractDir, { recursive: true });
-      await download(c.sha256Url, shaPath, MAX_SHA_BYTES);
-      const zipDigest = await download(c.zipUrl, zipPath, MAX_ZIP_BYTES);
-      const result = await verifyRelease({
-        zipPath,
-        zipName: c.zipName,
-        zipDigest,
-        sha256Text: readFileSync(shaPath, "utf8"),
-        version: c.version,
-        extractDir,
-        run: deps.run,
+      emptyExtractDir();
+      await set({ state: "downloading", version: c.version, checkedAt });
+      await fetchFile(c.sha256Url, shaPath, MAX_SHA_BYTES);
+      let toldAt = 0;
+      const zipDigest = await fetchFile(c.zipUrl, zipPath, MAX_ZIP_BYTES, (received, total) => {
+        const at = Date.now();
+        if (total === null || at - toldAt < PROGRESS_EVERY_MS) return;
+        toldAt = at;
+        void set({ state: "downloading", version: c.version, checkedAt, received, total });
       });
-      if (!result.ok) return fail(result.reason);
-      return { app: result.app, dir };
+      const result = await verify(zipDigest);
+      return result.ok ? ready(result.app) : fail("verify", result.reason);
     } catch (e) {
-      return fail(`the download failed: ${e instanceof Error ? e.message : String(e)}`);
+      return fail("download", `the download failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const download = async (): Promise<void> => {
+    if (installing || swapping || stopped) return;
+    if (checking !== null) await checking;
+    const c = candidate;
+    if (c === null || downloaded?.version === c.version) return;
+    installing = true;
+    try {
+      await fetchVerified(c);
+    } catch (e) {
+      deps.log(`release update: download failed: ${String(e)}`);
+    } finally {
+      installing = false;
     }
   };
 
@@ -273,7 +324,7 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
     } catch (e) {
       deps.log(`release update: swap not started: ${String(e)}`);
       await deps.holdDispatch(false);
-      await set({ state: "failed", version: c.version, checkedAt: view.checkedAt ?? now(), message: "the install could not start" });
+      await set({ state: "failed", version: c.version, checkedAt: view.checkedAt ?? now(), cause: "install", message: "the install could not start" });
       return true;
     }
     swapping = true;
@@ -285,7 +336,7 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
       swapping = false;
       void deps.holdDispatch(false);
       deps.log(`release update: the install of ${c.version} did not restart the app`);
-      void set({ state: "failed", version: c.version, checkedAt: view.checkedAt ?? now(), message: "the app did not restart" });
+      void set({ state: "failed", version: c.version, checkedAt: view.checkedAt ?? now(), cause: "install", message: "the app did not restart" });
     }, SWAP_GIVE_UP_MS);
     if (deps.manual !== true) giveUpTimer.unref();
     return true;
@@ -296,13 +347,16 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
     if (checking !== null) await checking;
     const c = candidate;
     if (c === null || (view.state !== "available" && view.state !== "failed")) return;
+    const got = downloaded;
+    // Nothing here to install yet (the download failed): get it, and let the owner choose when to restart.
+    if (got === null || got.version !== c.version || !existsSync(got.app)) {
+      downloaded = null;
+      return download();
+    }
     installing = true;
     try {
       const checkedAt = view.checkedAt;
       const keep = checkedAt === undefined ? {} : { checkedAt };
-      await set({ state: "downloading", version: c.version, ...keep });
-      const got = await fetchVerified(c);
-      if (got === null) return;
       // Never mid-run: wait for an idle board (the owner already said yes).
       let waiting = false;
       while (!stopped) {
@@ -332,6 +386,7 @@ export const makeReleaseUpdater = (deps: ReleaseUpdateDeps): ReleaseUpdater => {
 
   return {
     check,
+    download,
     install: () => install().catch((e: unknown) => deps.log(`release update: install failed: ${String(e)}`)),
     view: () => view,
     stop: () => {

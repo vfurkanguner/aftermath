@@ -293,10 +293,10 @@ export const POWER_DEFAULTS: PowerPrefs = { keepAwake: "while-working" };
 /**
  * Release updates (owner decision 2026-12-15): the app's one update path, the public GitHub
  * Releases. `idle`: no newer published release (or none checked yet); `available`: `version` is
- * newer and waits for the owner's "Restart to update"; `downloading` (and verifying), `waiting`
- * (downloaded and verified; cards are running, it installs once none is) and `installing` follow
- * that consent; `failed`: the download or its verification was refused (`message` says why), a
- * click tries again. `checkedAt`: the last check that reached GitHub (ms since the epoch).
+ * newer; once `downloaded` (and verified) it waits for the owner's Restart; `downloading`: it comes by
+ * itself, in the background; `waiting` (cards are running, it installs once none is) and `installing`
+ * follow the owner's Restart; `failed`: the download, its verification or the install was refused
+ * (`cause`, and `message` in full), a click tries again. `checkedAt`: the last check that reached GitHub (ms since the epoch).
  */
 export const RELEASE_UPDATE_STATES = ["idle", "available", "downloading", "waiting", "installing", "failed"] as const;
 export const ReleaseUpdateView = Schema.Struct({
@@ -304,6 +304,13 @@ export const ReleaseUpdateView = Schema.Struct({
   version: Schema.optionalKey(Schema.String),
   checkedAt: Schema.optionalKey(Schema.Number),
   message: Schema.optionalKey(Schema.String),
+  /** `available`: it is downloaded and verified, so only the restart is left. */
+  downloaded: Schema.optionalKey(Schema.Boolean),
+  /** `downloading`: the bytes so far, of how many. */
+  received: Schema.optionalKey(Schema.Number),
+  total: Schema.optionalKey(Schema.Number),
+  /** `failed`: which step; absent from an older host. */
+  cause: Schema.optionalKey(Schema.Literals(["download", "verify", "install"])),
 });
 export type ReleaseUpdateView = typeof ReleaseUpdateView.Type;
 
@@ -477,8 +484,8 @@ export const SettingsRpcs = RpcGroup.make(
   /** Shows one fixed-text notification, ignoring the visibility rules. */
   Rpc.make("SendTestNotification", { payload: {}, error: DbError }),
   /**
-   * The owner's "Restart to update": downloads and verifies the newer release, then installs it and
-   * relaunches once no card runs. A no-op without one (`releaseUpdate.state` other than available or failed).
+   * The owner's Restart: installs the downloaded release and relaunches once no card runs. Without a
+   * download (it failed): downloads it again. A no-op without a newer release.
    */
   Rpc.make("InstallReleaseUpdate", { payload: {}, error: DbError }),
   /** Checks GitHub Releases for a newer Aftermath version now (packaged app only; no-op in dev). */

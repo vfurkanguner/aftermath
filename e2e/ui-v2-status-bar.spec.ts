@@ -126,11 +126,13 @@ test("status-bar-actions", async () => {
   const bar = page.getByTestId("status-bar");
 
   await bar.getByTestId("status-shortcuts").click();
-  const spotlight = page.getByTestId("spotlight");
-  await expect(spotlight).toBeVisible({ timeout: UI_MS });
-  await expect(page.getByTestId("spotlight-input")).toHaveValue(">");
+  const shortcuts = page.getByTestId("keyboard-shortcuts");
+  await expect(shortcuts.getByTestId("keyboard-shortcut")).toHaveCount(16, { timeout: UI_MS });
+  await screenshot(page, "status-bar-actions", "shortcuts");
+  await shortcuts.getByTestId("keyboard-shortcuts-search").fill("split");
+  await expect(shortcuts.getByTestId("keyboard-shortcut")).toHaveText([/^Split right/, /^Split down/]);
   await page.keyboard.press("Escape");
-  await expect(spotlight).toHaveCount(0, { timeout: UI_MS });
+  await expect(shortcuts).toHaveCount(0, { timeout: UI_MS });
 
   await bar.getByTestId("status-keep-awake").click();
   await expect(page.getByTestId("settings-power")).toBeVisible({ timeout: UI_MS });

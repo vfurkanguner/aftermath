@@ -7,6 +7,7 @@ import { useAppInfo } from "@/rpc/use-app-info";
 import { ConnectionBanner } from "@/shell/connection-banner";
 import { DockArea } from "@/dock/dock-area";
 import { startShellEvents } from "@/shell/shell-events";
+import { UpdateToast } from "@/shell/update-toast";
 import { ToastMount } from "@/shell/toast-mount";
 import { Sidebar } from "@/shell/sidebar";
 import { StatusBar } from "@/shell/status-bar";
@@ -141,6 +142,7 @@ export function App() {
           <StatusBar />
           <SideToggles />
           <ToastMount />
+          <UpdateToast version={app.info?.version} />
           <SpotlightHost />
           <PairingPrompt />
           <ChromeImportHost />

@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
+  dialogAction as ACTION,
+  dialogPanel,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -9,9 +11,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-
-/** The buttons of the drawn dialogs: 34 px tall. */
-const ACTION = "h-8.5 rounded-md px-3.5 text-ui-sm";
 
 /**
  * A two-button confirmation (`confirm-dialog`). Closing it any other way (Escape, the overlay)
@@ -55,7 +54,7 @@ export function ConfirmDialog({
       <DialogContent
         data-testid={testId}
         showCloseButton={false}
-        className="flex max-w-105 flex-col gap-0 rounded-bubble border-sidebar-line bg-bg sm:max-w-105"
+        className={cn(dialogPanel, "max-w-105 sm:max-w-105")}
         {...(description === undefined ? { "aria-describedby": undefined } : {})}
       >
         <DialogHeader className="gap-1.25 text-left">

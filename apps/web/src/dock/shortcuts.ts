@@ -119,6 +119,12 @@ export const formatShortcut = (id: ShortcutId): string => {
   return `${COMMAND_GLYPH}${alt === true ? OPTION_GLYPH : ""}${shift ? SHIFT_GLYPH : ""}${key.toUpperCase()}`;
 };
 
+/** The same keys one by one, in the order the shortcuts dialog draws them: ⇧ ⌘ T, ⌘ ⌥ S. */
+export const shortcutKeys = (id: ShortcutId): ReadonlyArray<string> => {
+  const { key, shift, alt } = SHORTCUT_KEYS[id];
+  return [...(shift ? [SHIFT_GLYPH] : []), COMMAND_GLYPH, ...(alt === true ? [OPTION_GLYPH] : []), key.toUpperCase()];
+};
+
 /** The dock's ids: every shortcut but the Spotlight's. */
 export type DockShortcutId = Exclude<ShortcutId, "spotlight">;
 

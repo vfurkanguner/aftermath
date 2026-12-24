@@ -47,6 +47,13 @@ const dialogFooterButton = {
   primary: "rounded-md px-4",
 } as const;
 
+/**
+ * A small dialog's look (a question, an import, the shortcuts): pass `dialogPanel` to
+ * `DialogContent`, with a width, and `dialogAction` to its footer's 34 px buttons.
+ */
+const dialogPanel = "flex flex-col gap-0 rounded-bubble border-sidebar-line bg-bg";
+const dialogAction = "h-8.5 rounded-md px-3.5 text-ui-sm";
+
 function DialogContent({
   className,
   children,
@@ -151,5 +158,7 @@ export {
   DialogPortal,
   DialogTitle,
   DialogTrigger,
+  dialogAction,
   dialogFooterButton,
+  dialogPanel,
 };

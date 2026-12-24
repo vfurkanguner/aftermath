@@ -1,5 +1,4 @@
 import {
-  Fragment,
   type KeyboardEvent,
   type PointerEvent,
   useEffect,
@@ -32,6 +31,7 @@ import {
   useSideLayout,
 } from "./side-layout-store";
 import { Icon } from "@/components/ui/icon";
+import { CrashGuard } from "@/components/tab-crash";
 
 /*
  * The right column's frame (Task 1): a header strip with the maximise button, a drag handle on its
@@ -95,7 +95,11 @@ function SideBody({ chat }: { chat: ActiveChat }) {
     return <NewTabPage chat={chat} onChoose={(kind) => (chooseKind(chat, tab.id, kind) ? tab.id : null)} />;
   }
   // Keyed by tab: a chat switch must unmount the other chat's view, never reuse its instance.
-  return <Fragment key={tab.id}>{kindOf(tab.kind)?.render({ chat, tab })}</Fragment>;
+  return (
+    <CrashGuard key={tab.id} scope={`side-${tab.kind}`} note={() => "The thread beside it still works."}>
+      {kindOf(tab.kind)?.render({ chat, tab })}
+    </CrashGuard>
+  );
 }
 
 export function SidePanel() {

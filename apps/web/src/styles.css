@@ -1534,8 +1534,16 @@
 [data-slot="dialog-content"].rounded-frame {
   border-radius: var(--radius-frame);
 }
+/* The small dialogs (a question, an import, the shortcuts): 18 px, lifted off a darker scrim. */
+[data-slot="dialog-content"].rounded-bubble {
+  border-radius: var(--radius-bubble);
+  box-shadow: 0 24px 60px rgb(0 0 0 / 0.5);
+}
 [data-slot="dialog-overlay"] {
   background-color: rgb(0 0 0 / 0.38);
+}
+[data-slot="dialog-overlay"]:has(+ .rounded-bubble) {
+  background-color: rgb(0 0 0 / 0.55);
 }
 
 /*

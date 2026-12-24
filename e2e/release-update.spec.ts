@@ -81,3 +81,50 @@ test("release-update-no-old-section", async () => {
   await screenshot(page, "release-update-no-old-section", "general");
   await closeSettings(page);
 });
+
+// A dev build has no updates: the page's own preview hook (diagnostics runs only) shows each state.
+test("release-update-toast-states", async () => {
+  test.setTimeout(120_000);
+  const page = await setup();
+  const toast = page.getByTestId("update-toast");
+  const show = (view: unknown) => page.evaluate((v) => (window as unknown as { __aftermathUpdate: (v: unknown) => void }).__aftermathUpdate(v), view);
+  await expect(toast).toHaveCount(0);
+
+  await show({ state: "downloading", version: "9.9.9", received: 74 * 1024 * 1024, total: 120 * 1024 * 1024 });
+  await expect(toast).toContainText("Downloading Aftermath 9.9.9");
+  await expect(toast.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "62");
+  await expect(toast).toContainText("74 of 120 MB");
+  await screenshot(page, "release-update-toast-states", "downloading");
+
+  await show({ state: "failed", version: "9.9.9", cause: "download", message: "ECONNRESET" });
+  await expect(toast).toContainText("The update didn’t download");
+  await toast.getByTestId("update-toast-details-toggle").click();
+  await expect(toast.getByTestId("update-toast-details")).toHaveText("ECONNRESET");
+  await expect(toast.getByTestId("update-toast-go")).toHaveText("Try again");
+  await screenshot(page, "release-update-toast-states", "failed");
+
+  await show({ state: "available", version: "9.9.9", downloaded: true });
+  await expect(toast).toContainText("Aftermath 9.9.9 is ready");
+  await expect(toast.getByTestId("update-toast-go")).toHaveText("Restart");
+  await screenshot(page, "release-update-toast-states", "ready");
+  await toast.getByTestId("update-toast-later").click();
+  await expect(toast).toHaveCount(0);
+});
+
+// A tab that breaks shows it in the tab alone, and comes back with Reload tab.
+test("tab-crash-stays-in-the-tab", async () => {
+  test.setTimeout(120_000);
+  const page = await setup();
+  await page.getByTestId("thread-row").first().click();
+  const panel = page.locator('[data-panel-kind="thread"]');
+  await expect(panel).toBeVisible({ timeout: UI_MS });
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("aftermath:crash-tab", { detail: "chat" })));
+  const crashed = page.getByTestId("tab-crashed");
+  await expect(crashed).toContainText("This tab stopped working");
+  await expect(crashed).toContainText("The thread itself is safe");
+  await expect(page.getByTestId("sidebar")).toBeVisible();
+  await screenshot(page, "tab-crash-stays-in-the-tab");
+  await crashed.getByTestId("tab-crashed-reload").click();
+  await expect(panel).toBeVisible({ timeout: UI_MS });
+  await expect(crashed).toHaveCount(0);
+});
