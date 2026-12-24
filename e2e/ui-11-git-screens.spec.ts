@@ -105,17 +105,17 @@ test("ui11-source-control-rows-badges-folders-every-theme", async () => {
   // The folder before the name, dimmed.
   await expect(row("untracked", "docs/guide.md").getByTestId("scm-row-open")).toHaveText("docs/guide.md");
 
-  // Pull and Push carry plain counts.
+  // The header's button carries a plain count.
   await expect(panel.getByTestId("scm-ahead")).toHaveText("1");
   // Every tab names itself with an icon.
-  for (const t of ["changes", "history", "branches", "worktrees", "pr", "issues"]) await expect(panel.getByTestId(`scm-tab-${t}`).locator("[data-tab-icon]")).toHaveCount(1);
+  for (const t of ["changes", "branches", "pr", "issues"]) await expect(panel.getByTestId(`scm-tab-${t}`).locator("[data-tab-icon]")).toHaveCount(1);
 
   // The selected file's diff header: its path; its side for screen readers.
   await row("changes", "src/app.ts").getByTestId("scm-row-open").click();
   const diff = panel.getByTestId("scm-diff");
   await expect(diff).toHaveAttribute("data-path", "src/app.ts", { timeout: UI_MS });
   await expect(diff.getByTestId("scm-diff-side")).toHaveText("Working tree");
-  await expect(diff.getByTestId("scm-hunk").first()).toBeVisible({ timeout: UI_MS });
+  await expect(diff).toContainText("export const a = 2;", { timeout: UI_MS });
 
   // Every theme: an audit screenshot.
   for (const theme of DS_THEMES) {
@@ -124,7 +124,7 @@ test("ui11-source-control-rows-badges-folders-every-theme", async () => {
   }
 
   // History (UI v3): no lane; the checked-out branch's chip first and marked.
-  await panel.getByTestId("scm-tab-history").click();
+  await panel.getByTestId("scm-left-history").click();
   const log = panel.getByTestId("scm-log-row");
   await expect(log.first()).toContainText("readme", { timeout: UI_MS });
   await expect(log.first().locator('[data-testid="scm-log-ref"]').first()).toHaveAttribute("data-head", "true");
@@ -136,7 +136,7 @@ test("ui11-source-control-rows-badges-folders-every-theme", async () => {
   // A clean tree: the UI 8 illustration, not an icon.
   git(e.repo, "add", "-A");
   git(e.repo, "commit", "-q", "-m", "all");
-  await panel.getByTestId("scm-tab-changes").click();
+  await panel.getByTestId("scm-left-changes").click();
   const clean = panel.getByTestId("scm-clean");
   await expect(clean).toBeVisible({ timeout: UI_MS });
   await expect(clean.locator('[data-slot="illustration"]')).toHaveAttribute("data-illustration", "noChanges");

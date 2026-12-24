@@ -179,7 +179,8 @@ esac
   await openScmFromSidebar(page, e.projectId, UI_MS);
 
   // History: Revert asks first; Cancel changes nothing, Revert makes the revert commit.
-  await tab(page, "history");
+  await tab(page, "changes");
+  await page.getByTestId("scm-left-history").click({ timeout: UI_MS });
   const addB = page.locator('[data-testid="scm-log-row"]').filter({ hasText: "add b" });
   await addB.click({ timeout: UI_MS });
   const detail = page.getByTestId("scm-commit-detail");
@@ -195,7 +196,8 @@ esac
   expect(existsSync(join(repo, "b.txt"))).toBe(false);
 
   // Worktrees: sizes; New worktree of `spare`; Prune idle takes `stale` only, after the confirmation.
-  await tab(page, "worktrees");
+  await tab(page, "branches");
+  await page.getByTestId("git-branches-worktrees").click({ timeout: UI_MS });
   const list = page.getByTestId("git-worktrees");
   const staleRow = list.locator(`[data-testid="git-worktree-row"][data-path="${stale}"]`);
   await expect(staleRow).toHaveAttribute("data-idle", "true", { timeout: UI_MS });

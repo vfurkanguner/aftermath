@@ -101,7 +101,7 @@ test("ui2-sidebar-git-line-opens-source-control-and-follows-it", async () => {
   // The line opens this project's Source Control as a dock tab, with its three views.
   const panel = await openScmFromSidebar(page, e.projectId, UI_MS);
   await expect(page.locator(`[data-testid="dock-tab"][data-kind="scm"][data-project-id="${e.projectId}"]`)).toBeVisible();
-  for (const view of ["changes", "history", "pr"]) await expect(panel.getByTestId(`scm-tab-${view}`)).toBeVisible();
+  for (const id of ["scm-left-changes", "scm-left-history", "scm-tab-pr"]) await expect(panel.getByTestId(id)).toBeVisible();
   const row = panel.locator('[data-testid="scm-row"][data-group~="untracked"][data-path="notes.md"]');
   await expect(row).toBeVisible({ timeout: UI_MS });
   // UI v3: the change's mark is an icon; its kind is on the badge.
@@ -120,8 +120,8 @@ test("ui2-sidebar-git-line-opens-source-control-and-follows-it", async () => {
   await expect(panel.getByTestId("scm-clean")).toBeVisible({ timeout: UI_MS });
 
   // ⌥⌘↑ pushes while focus is in the panel: the remote has the commit, the line is in sync again.
-  // UI v3: a clean tree shows "Nothing to commit" (no message box), so focus the page's Fetch.
-  await panel.getByTestId("scm-fetch").focus();
+  // UI v3: a clean tree shows "Nothing to commit" (no message box), so focus the page's Push.
+  await panel.getByTestId("scm-push").focus();
   await page.keyboard.press("Alt+Meta+ArrowUp");
   await expect(panel.getByTestId("scm-notice")).toContainText("origin", { timeout: UI_MS });
   expect(git(bare, "rev-parse", "main")).toBe(git(e.repo, "rev-parse", "HEAD"));
@@ -163,7 +163,7 @@ test("ui2-project-context-menu-opens-source-control", async () => {
   await expect(menu).toBeHidden({ timeout: UI_MS });
 
   // History: the clone's one commit, with its branch chips.
-  await panel.getByTestId("scm-tab-history").click();
+  await panel.getByTestId("scm-left-history").click();
   const log = panel.getByTestId("scm-log-row");
   await expect(log).toHaveCount(1, { timeout: UI_MS });
   await expect(log.first()).toContainText("init");
