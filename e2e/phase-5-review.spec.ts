@@ -21,7 +21,7 @@ import {
 } from "./helpers/perf";
 import { addProject, launchChat, makeGitRepo, send } from "./helpers/project";
 import { createReporter, PERF_TAG } from "./helpers/report";
-import { cspViolations, indexFacts, type IndexFacts, reviewFiles, statText } from "./helpers/review";
+import { cspViolations, indexFacts, type IndexFacts, NO_CHANGES, reviewFiles, statText } from "./helpers/review";
 
 /*
  * Task 6 fix round 1: the review pane on the real built app (hidden windows).
@@ -456,6 +456,8 @@ test("review-hidden-tab-keeps-scroll", async () => {
 // first (seen: 3). It runs in the serial perf lane, like the other timing tests.
 test("review-column-keeps-turn-list", { tag: PERF_TAG }, async () => {
   const r = repo();
+  // The Changes button comes with the first change.
+  writeFileSync(join(r, "by-hand.txt"), "one\n");
   const { page, panel } = await openThread(r);
   const input = panel.getByTestId("composer-input");
   for (const text of ["stream-long one", "stream-long two"]) {
@@ -740,7 +742,7 @@ async function waitStat(panel: Locator, text: string, ms = UI_TIMEOUT_MS): Promi
 test("diff-stat-after-turn", async () => {
   const r = repo();
   const { launched, page, panel, threadId } = await openThread(r);
-  await waitStat(panel, "+0 −0");
+  await waitStat(panel, NO_CHANGES);
   const statsSeen = [await statText(panel)];
   await turn(panel, "diff-edit");
   await waitStat(panel, "+1 −1");
@@ -958,7 +960,7 @@ test("diff-large-truncated", { tag: PERF_TAG }, async () => {
 test("diff-refresh-cross-thread-and-manual", async () => {
   const r = repo();
   const { page, panel: a } = await openThread(r);
-  await waitStat(a, "+0 −0");
+  await waitStat(a, NO_CHANGES);
   await a.getByTestId("composer-input").click();
   await press(page, "Meta+Backslash");
   await expect(page.getByTestId("draft-thread")).toBeVisible({ timeout: UI_TIMEOUT_MS });
@@ -1007,6 +1009,8 @@ test("diff-refresh-cross-thread-and-manual", async () => {
 
 test("diff-no-git-and-missing", async () => {
   const r = repo();
+  // The Changes button comes with the first change.
+  writeFileSync(join(r, "by-hand.txt"), "one\n");
   const { launched, page, panel } = await openThread(r);
   await openReview(panel);
   rmSync(join(r, ".git"), { recursive: true, force: true });
@@ -1020,6 +1024,7 @@ test("diff-no-git-and-missing", async () => {
 
   // A second project, then its folder deleted entirely.
   const r2 = repo();
+  writeFileSync(join(r2, "by-hand.txt"), "one\n");
   await addProject(launched, r2);
   await page.locator('[data-testid="chat-panel"]').filter({ has: page.getByTestId("draft-thread") }).getByTestId("composer-input").fill("echo y");
   await page.locator('[data-testid="chat-panel"]').filter({ has: page.getByTestId("draft-thread") }).getByTestId("composer-send").click();

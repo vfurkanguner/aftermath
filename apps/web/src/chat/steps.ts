@@ -51,6 +51,7 @@ const VERB: Readonly<Record<string, readonly [string, string]>> = {
   delete: ["Deleting", "Deleted"],
   download: ["Downloading", "Downloaded"],
   fetch: ["Fetching", "Fetched"],
+  find: ["Finding", "Found"],
   fix: ["Fixing", "Fixed"],
   format: ["Formatting", "Formatted"],
   generate: ["Generating", "Generated"],

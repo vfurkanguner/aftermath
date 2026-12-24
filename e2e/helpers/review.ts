@@ -11,9 +11,15 @@ import type { Locator, Page } from "@playwright/test";
 
 export type ReviewRow = { path: string; status: string; kind: string; name: string };
 
-/** The stat's counts as shown (`+1 −1`, `~+20000 −0`), without the chip's "Changes" word (UI v3). */
-export const statText = async (panel: Locator): Promise<string> =>
-  ((await panel.getByTestId("chat-diff-stat").getByTestId("chat-diff-counts").textContent()) ?? "").replace(/\s+/g, " ").trim();
+/** What `statText` reads when nothing changed: the header has no Changes button then. */
+export const NO_CHANGES = "no changes";
+
+/** The Changes button's counts as shown (`+1 −1`, `~+20000 −0`), without its word; `NO_CHANGES` without the button. */
+export const statText = async (panel: Locator): Promise<string> => {
+  const stat = panel.getByTestId("chat-diff-stat");
+  if ((await stat.count()) === 0) return NO_CHANGES;
+  return ((await stat.getByTestId("chat-diff-counts").textContent()) ?? "").replace(/\s+/g, " ").trim();
+};
 
 /** Every listed file of the review pane, in order. */
 export function reviewFiles(panel: Locator): Promise<ReviewRow[]> {

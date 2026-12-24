@@ -558,7 +558,9 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
     }
     flush();
     flushThreads();
-    out.push(<SubThreads key="threads" threadId={threadId} turn={turn} subagents={NO_SUBAGENTS} />);
+    // The keys keep their order once the turn ends: a row that jumps ahead makes React move an app's
+    // view (mcp-app-view.tsx), and a moved iframe loads again, empty.
+    out.push(<SubThreads key="own-threads" threadId={threadId} turn={turn} subagents={NO_SUBAGENTS} />);
     if (tasks !== null) out.push(<TaskCard key="tasks" tasks={tasks} />);
     return out;
   };
