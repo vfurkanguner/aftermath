@@ -101,9 +101,9 @@ test("approval-tray-v2-bash", async () => {
   expect(Math.round(approveBox.height)).toBe(32);
   expect(Math.round(denyBox.height)).toBe(32);
 
-  // The tray's fill is the surface (UI v3 ChatSlack `.s3-ask`), not a warning tint.
+  // The card's fill is the surface (UI v3 ChatSlack `.s3-ask`), not a warning tint.
   const fill = await surfaceFill(page);
-  await expect(tray).toHaveCSS("background-color", fill);
+  await expect(card).toHaveCSS("background-color", fill);
   await screenshot(page, "approval-tray-v2-bash", "tray");
   evidence("approval-tray-v2-bash", {
     title: (await title.textContent())?.trim(),

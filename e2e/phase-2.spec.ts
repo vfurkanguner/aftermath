@@ -435,9 +435,9 @@ test("command-group-and-copy", async () => {
   await expect(group).toContainText("Ran 2 commands");
   const rows = group.getByTestId("tool-row");
   await expect(rows).toHaveCount(2);
-  await expect(rows.nth(0)).toContainText("Find folders whose name starts with posely-f");
+  await expect(rows.nth(0)).toContainText("Found folders whose name starts with posely-f");
   await expect(rows.nth(0).getByRole("button").first()).toHaveAttribute("title", "ls -d posely-f*");
-  await expect(rows.nth(1)).toContainText("Count top-level files in each folder");
+  await expect(rows.nth(1)).toContainText("Counted top-level files in each folder");
   await screenshot(page, "command-group-and-copy", "group-open");
   // The group folds and unfolds.
   await group.getByRole("button", { name: /Ran 2 commands/ }).click();
@@ -1874,6 +1874,7 @@ test("approval-guard-approves-exact-once", async () => {
     expect(judgeGuardedBash(verdict, bashCommandsOf(launched.dataDir, threadId), GUARD_COMMAND).violations).toContain(
       "an unexpected approval card was denied",
     );
+    await openSteps(page);
     await expect(page.getByTestId("approval-decision")).toHaveText(["Approved", "Denied", "Denied", "Denied"]);
     await screenshot(page, "approval-guard-approves-exact-once", "denied");
   } finally {
