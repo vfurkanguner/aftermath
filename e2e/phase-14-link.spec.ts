@@ -1056,7 +1056,7 @@ const SOCKETS_PER_DEVICE = 8;
 const FREEZE_MS = 20_000;
 const FILES_ROUTE = "/files";
 const HELLO_ROUTE = "/hello";
-const COPY_RECONNECTING = (host: string): string => `Reconnecting to ${host}…`;
+const COPY_RECONNECTING = (host: string): string => `Reconnecting to ${host}`;
 const COPY_CLOCK = (host: string): string => `This Mac's clock differs from ${host}'s by more than 30 s`;
 const COPY_IDENTITY = (host: string): string => `${host}'s identity changed — pair again`;
 const IMAGE_NAME = "replay.png";
@@ -1425,7 +1425,7 @@ test("link-reconnect-restart", async () => {
 
   // Drop 1, mid-run: A's listener restarts (Remote access Off → On).
   await localValue(r.a.page, "SetRemoteAccess", { on: false });
-  for (const w of [bWin, cWin]) await expect(w.getByTestId("link-overlay")).toHaveText(COPY_RECONNECTING(r.host.hostName), { timeout: LINK_MS });
+  for (const w of [bWin, cWin]) await expect(w.getByTestId("link-title")).toHaveText(COPY_RECONNECTING(r.host.hostName), { timeout: LINK_MS });
   await screenshot(bWin, t, "b-reconnecting");
   await screenshot(cWin, t, "c-reconnecting");
   await localValue(r.a.page, "SetRemoteAccess", { on: true });
@@ -1514,7 +1514,7 @@ test("remote-host-frozen", async () => {
   try {
     await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "reconnecting", { timeout: LINK_DEAD_AFTER_MS + UI_SLACK_MS });
     noticedMs = Date.now() - frozenAt;
-    await expect(remote.getByTestId("link-overlay")).toHaveText(COPY_RECONNECTING(r.host.hostName));
+    await expect(remote.getByTestId("link-title")).toHaveText(COPY_RECONNECTING(r.host.hostName));
     await screenshot(remote, t, "b-reconnecting");
     await sleep(Math.max(0, FREEZE_MS - (Date.now() - frozenAt)));
   } finally {
@@ -2178,6 +2178,12 @@ test("thread-move-pull", async () => {
   await remote.getByTestId("machine-picker").click();
   await screenshot(remote, t, "b-move-menu");
   await remote.getByTestId("thread-move-continue-here").click();
+  // Asked first: what goes with the thread.
+  const ask = remote.getByTestId("thread-move-dialog");
+  await expect(ask).toContainText("Move to This Mac?", { timeout: UI_MS });
+  await expect(ask.locator('[data-part="branch"]')).toContainText(chat.branch);
+  await screenshot(remote, t, "b-move-confirm");
+  await ask.getByTestId("thread-move-confirm").click();
   await expect.poll(() => moveRows(r.b.dataDir, "in").at(-1)?.state, { timeout: MOVE_MS }).toBe("committed");
   const arrived = moveRows(r.b.dataDir, "in").at(-1)!.threadId!;
 
@@ -2289,7 +2295,30 @@ test("thread-move-push", async () => {
   await expect(r.b.page.getByTestId("thread-move-banner")).toHaveAttribute("data-state", "moved", { timeout: UI_MS });
   await expect(r.b.page.getByTestId("thread-move-open-on")).toBeVisible({ timeout: UI_MS });
   await screenshot(r.b.page, t, "b-moved-banner");
-  evidence(t, { moveId: started.moveId, arrived, worktree: wt.path });
+
+  // Bring back, before A's first turn: a new copy here with the work, the old one points to it.
+  await r.b.page.getByTestId("thread-move-bring-back").click();
+  await expect(r.b.page.getByTestId("thread-move-open-back")).toBeVisible({ timeout: MOVE_MS });
+  const home = moveRows(r.b.dataDir, "in").at(-1)!.threadId!;
+  const homeWt = worktreeOf(r.b.dataDir, home)!;
+  expect(homeWt.branch).toBe(chat.branch);
+  expect(readFileSync(join(homeWt.path, "untracked.txt"), "utf8")).toBe("untracked\n");
+  await screenshot(r.b.page, t, "b-back-banner");
+  await r.b.page.getByTestId("thread-move-open-back").click();
+  await expect(r.b.page.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+
+  // The header's Move: the machines and what they can do now; the confirm says what goes with it.
+  await r.b.page.getByTestId("thread-move-button").click();
+  const menu = r.b.page.getByTestId("move-menu");
+  await expect(menu.getByTestId("move-menu-current")).toContainText("This Mac", { timeout: UI_MS });
+  const toA = menu.locator(`[data-testid="thread-move-to"][data-host-id="${r.host.hostId}"]`);
+  await expect(toA).toContainText("Available", { timeout: UI_MS });
+  await screenshot(r.b.page, t, "b-header-move-menu");
+  await toA.click();
+  await expect(r.b.page.getByTestId("thread-move-dialog").locator('[data-part="changes"]')).toContainText(/file/, { timeout: UI_MS });
+  await screenshot(r.b.page, t, "b-header-move-confirm");
+  await r.b.page.getByTestId("thread-move-dialog-cancel").click();
+  evidence(t, { moveId: started.moveId, arrived, worktree: wt.path, home });
 });
 
 // ---------------------------------------------------------------- the Mac-name guard across workers

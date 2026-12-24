@@ -352,7 +352,7 @@ test("remote-packaged", async () => {
   await screen.getByTestId("pairing-match").click();
   await expect(screen).toHaveAttribute("data-phase", "confirmed", { timeout: UI_MS });
   await prompt.getByTestId("pairing-prompt-approve").click();
-  await expect(screen).toHaveAttribute("data-phase", "paired", { timeout: UI_MS });
+  await expect(b.page.getByTestId("add-device-done")).toBeVisible({ timeout: UI_MS });
   await b.page.getByTestId("add-device-close").click();
   await b.page.keyboard.press("Escape");
   await a.page.keyboard.press("Escape");

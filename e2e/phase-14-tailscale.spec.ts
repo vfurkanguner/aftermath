@@ -29,6 +29,7 @@ import { type MacNames, macNameGuard, macNames, stopAll as stopDnsSd } from "./h
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { rawRpc } from "./helpers/observe";
 import { DATA_KEY_FILE, disposeInstances, type Instance, type InstanceName, KEYCHAIN_DIR, launchInstance, openStandIn, p14, relaunchInstance, STAND_IN_KEY_FILE, UI_MS } from "./helpers/phase14";
+import { openAdvanced } from "./helpers/phase14-pairing";
 import { createThread, openSettings } from "./helpers/phase9";
 import { openThreadPanel } from "./helpers/phase10";
 import { hello, makeDevice, seedPairedDevice } from "./helpers/remote-signer";
@@ -47,7 +48,9 @@ test.skip(target() === "packaged", "the packaged app ignores test switches: it w
 // ---------------------------------------------------------------- spec values (restated, E2E cannot import the app)
 
 const COPY_TAILNET_CHIP = "Tailscale · encrypted by WireGuard";
-const COPY_LAN_CHIP = "LAN · not encrypted";
+/** The Connection rows in Settings › Remote access. */
+const COPY_TAILNET_PATH = "Encrypted";
+const COPY_LAN_PATH = "Not encrypted";
 const COPY_VIA_TAILNET = "via tailnet";
 const COPY_TAILNET_MISSING = "Tailscale isn't running on this Mac. Waiting for it…";
 const COPY_CHECK_FAILED_START = "Tailscale couldn't confirm who is connecting";
@@ -288,8 +291,9 @@ test("tailnet-routes-learned-and-used: the host shows its tailnet, B learns the 
   expect(host.reach).toBe("lan-and-tailscale");
   expect(host.sameUserCheck).toBe(true);
   const panel = await openSettings(r.a.page, "remote");
-  await expect(panel.getByTestId("remote-path-lan")).toHaveText(COPY_LAN_CHIP);
-  await expect(panel.getByTestId("remote-path-tailnet")).toHaveText(COPY_TAILNET_CHIP);
+  await expect(panel.getByTestId("remote-path-lan")).toContainText(COPY_LAN_PATH);
+  await expect(panel.getByTestId("remote-path-tailnet")).toContainText(COPY_TAILNET_PATH);
+  await openAdvanced(panel);
   await expect(panel.getByTestId("remote-tailnet-address")).toHaveText(DNS_NAME);
   await screenshot(r.a.page, t, "a-reachable-on-lan-and-tailscale");
   await r.a.page.keyboard.press("Escape");
@@ -331,9 +335,9 @@ test("tailnet-routes-learned-and-used: the host shows its tailnet, B learns the 
   // A: the device row says how it is connected.
   const aPanel = await openSettings(r.a.page, "remote");
   const device = aPanel.locator('[data-testid="remote-device"][data-online="true"]');
-  await expect(device.getByTestId("remote-device-via")).toHaveText(COPY_VIA_TAILNET, { timeout: UI_MS });
-  await expect(aPanel.getByTestId("remote-path-lan")).toHaveCount(0);
-  await expect(aPanel.getByTestId("remote-path-tailnet")).toHaveText(COPY_TAILNET_CHIP);
+  await expect(device.getByTestId("remote-device-note")).toContainText(COPY_VIA_TAILNET, { timeout: UI_MS });
+  await expect(aPanel.getByTestId("remote-path-lan")).toHaveAttribute("data-used", "false");
+  await expect(aPanel.getByTestId("remote-path-tailnet")).toContainText(COPY_TAILNET_PATH);
   await screenshot(r.a.page, t, "a-device-via-tailnet");
   evidence(t, { host: tsOnly, bStoredAfterLearning: afterLearning, bStoredAfterTailnetDial: stored(), cliCalls: r.tailnet.calls() });
 });
@@ -359,7 +363,7 @@ test("tailnet-same-user-check: an unanswered whois fails closed and says so, ano
 
   // The owner turns "Only my Tailscale devices" off (Advanced): B connects; signatures still decide.
   const aPanel = await openSettings(r.a.page, "remote");
-  await aPanel.getByTestId("remote-advanced-toggle").click();
+  await openAdvanced(aPanel);
   await expect(aPanel.getByTestId("remote-same-user-switch")).toHaveAttribute("data-checked", "true");
   await aPanel.getByTestId("remote-same-user-switch").click();
   await expect(aPanel.getByTestId("remote-same-user-switch")).toHaveAttribute("data-checked", "false", { timeout: UI_MS });
@@ -380,9 +384,9 @@ test("tailnet-reach-modes: LAN only refuses tailnet connections; Tailscale only 
   await hostState(r.a.page, (h) => h.on && h.reach === "lan-only");
   expect(await helloStatus(r.host.port)).toBe("refused");
   const panel = await openSettings(r.a.page, "remote");
-  await expect(panel.getByTestId("remote-path-lan")).toHaveText(COPY_LAN_CHIP);
-  await expect(panel.getByTestId("remote-path-tailnet")).toHaveCount(0);
-  await panel.getByTestId("remote-advanced-toggle").click();
+  await expect(panel.getByTestId("remote-path-lan")).toContainText(COPY_LAN_PATH);
+  await expect(panel.getByTestId("remote-path-tailnet")).toHaveAttribute("data-used", "false");
+  await openAdvanced(panel);
   await expect(panel.getByTestId("remote-reach")).toHaveAttribute("data-reach", "lan-only");
   await screenshot(r.a.page, t, "a-lan-only");
 
@@ -401,8 +405,8 @@ test("tailnet-reach-modes: LAN only refuses tailnet connections; Tailscale only 
   const bound = await hostState(r.a.page, (h) => h.reach === "tailscale-only" && h.problem === null && h.tailnet !== null);
   expect(bound.port).toBe(r.host.port);
   await expect.poll(() => helloStatus(r.host.port), { timeout: UI_MS }).toBe(200);
-  await expect(panel.getByTestId("remote-path-tailnet")).toHaveText(COPY_TAILNET_CHIP, { timeout: UI_MS });
-  await expect(panel.getByTestId("remote-path-lan")).toHaveCount(0);
+  await expect(panel.getByTestId("remote-path-tailnet")).toContainText(COPY_TAILNET_PATH, { timeout: UI_MS });
+  await expect(panel.getByTestId("remote-path-lan")).toHaveAttribute("data-used", "false");
   await screenshot(r.a.page, t, "a-tailscale-only-bound");
   evidence(t, { waiting, bound });
 });

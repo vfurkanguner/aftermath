@@ -55,8 +55,7 @@ import {
   proxySession,
   remoteSection,
   signInAccount,
-  turnOn,
-} from "./helpers/phase14-pairing";
+  turnOn, openAdvanced, openDeviceMenu } from "./helpers/phase14-pairing";
 import { addProjectRpc, createThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
 import { type RemoteSession, remoteSession } from "./helpers/remote-rpc";
 import { lanRequest, makeDevice, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
@@ -74,12 +73,10 @@ const REVOKE_REACH_MS = 1_000;
 const CLOSE = { revoked: 4001, hostSignedOut: 4002, identityReset: 4003, unpaired: 4004 } as const;
 /** Copy (spec, exact). */
 const COPY = {
-  accounts: "Accounts",
   revokeDevice: "Remove",
-  revokeAccount: "Revoke account",
+  revokeAccount: "Remove person",
   resetIdentity: "Reset identity",
   verifiedByAccount: "verified by Aftermath account",
-  anotherPerson: "Another person",
   chip: (n: number, names: string[]) => `${n} connected: ${names.join(", ")}`,
   connected: (deviceName: string) => `${deviceName} connected`,
   /** The client's notifications for an open host's threads: this Mac's own titles (server `notify/copy.ts`). */
@@ -276,26 +273,31 @@ test("accounts-view", async () => {
   await expect(bRow).toHaveAttribute("data-online", "true", { timeout: UI_MS });
   await r.b.app.close();
   await expect(bRow).toHaveAttribute("data-online", "false", { timeout: UI_MS });
-  await expect(accounts).toContainText(COPY.accounts);
   const owner = accountRow(accounts, r.bDevice.accountId);
   const ayse = accountRow(accounts, r.cDevice.accountId);
   await expect(owner).toHaveAttribute("data-kind", "owner", { timeout: UI_MS });
   await expect(ayse).toHaveAttribute("data-kind", "person");
-  await expect(ayse.getByTestId("remote-account-name")).toHaveText(FAKE_ACCOUNTS.ayse.name);
   await expect(ayse.getByTestId("remote-account-email")).toHaveText(FAKE_ACCOUNTS.ayse.email);
-  await expect(ayse.getByTestId("remote-account-verified")).toHaveText(COPY.verifiedByAccount);
-  await expect(ayse.getByTestId("remote-account-kind")).toHaveText(COPY.anotherPerson);
-  // Grants: alpha ticked, beta not; the owner has no grant boxes (sees everything).
-  await expect(ayse.locator(`[data-testid="remote-account-grant"][data-project-id="${r.alpha}"]`)).toBeChecked();
-  if (r.beta !== undefined) await expect(ayse.locator(`[data-testid="remote-account-grant"][data-project-id="${r.beta}"]`)).not.toBeChecked();
-  await expect(owner.getByTestId("remote-account-grant")).toHaveCount(0);
-  // C's device: name, paired date, last seen, address, online.
+  // C's row: whose device it is, and that it is connected now.
   const cRow = deviceRow(accounts, r.cDevice.deviceId);
-  await expect(cRow.getByTestId("remote-device-name")).toHaveText(AYSE_DEVICE);
+  await expect(cRow.getByTestId("remote-device-note")).toHaveText(`${AYSE_DEVICE}, approved by you`);
   await expect(cRow).toHaveAttribute("data-online", "true", { timeout: UI_MS });
-  await expect(cRow.getByTestId("remote-device-address")).toHaveText("127.0.0.1");
-  await expect(cRow.getByTestId("remote-device-paired")).not.toBeEmpty();
-  await expect(cRow.getByTestId("remote-device-last-seen")).not.toBeEmpty();
+  await expect(cRow.getByTestId("remote-device-last-seen")).toHaveText("Connected");
+  // Its menu: who, when it paired, its address, and the projects (alpha ticked, beta not).
+  const menu = await openDeviceMenu(cRow);
+  await expect(menu.getByTestId("remote-account-name")).toHaveText(FAKE_ACCOUNTS.ayse.name);
+  await expect(menu.getByTestId("remote-account-verified")).toHaveText(COPY.verifiedByAccount);
+  await expect(menu.getByTestId("remote-device-address")).toHaveText("127.0.0.1");
+  await expect(menu.getByTestId("remote-device-paired")).not.toBeEmpty();
+  await expect(menu.locator(`[data-testid="remote-account-grant"][data-project-id="${r.alpha}"]`)).toHaveAttribute("aria-checked", "true");
+  if (r.beta !== undefined) await expect(menu.locator(`[data-testid="remote-account-grant"][data-project-id="${r.beta}"]`)).toHaveAttribute("aria-checked", "false");
+  await screenshot(r.a.page, "accounts-person-menu");
+  await r.a.page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  // The owner's own Mac has no projects to tick (it sees everything).
+  const ownMenu = await openDeviceMenu(owner);
+  await expect(ownMenu.getByTestId("remote-account-grant")).toHaveCount(0);
+  await r.a.page.keyboard.press("Escape");
   await expect(bRow).toHaveAttribute("data-online", "false");
   await expect(bRow.getByTestId("remote-device-name")).toHaveText(OWNER_DEVICE);
   await screenshot(r.a.page, "accounts-view");
@@ -316,7 +318,8 @@ test("accounts-view", async () => {
 
   // Granting beta from the view: the audit gets a `grant` row; the audit list shows pair + grant.
   if (r.beta !== undefined) {
-    await ayse.locator(`[data-testid="remote-account-grant"][data-project-id="${r.beta}"]`).check();
+    const grants = await openDeviceMenu(ayse);
+    await grants.locator(`[data-testid="remote-account-grant"][data-project-id="${r.beta}"]`).click();
     await expect.poll(() => auditRows(r.a).filter((x) => x.event === "grant").length, { timeout: UI_MS }).toBe(1);
   }
   const list = (await rawRpc(r.a.page, "ListRemoteAudit", { limit: 50 })) as { ok: boolean; value: { kind: string; accountId: string | null }[] };
@@ -325,7 +328,12 @@ test("accounts-view", async () => {
   expect(kinds.filter((k) => k === "pair")).toHaveLength(2);
   if (r.beta !== undefined) expect(kinds).toContain("grant");
   expect(kinds).toContain("connect");
-  await expect(accounts.getByTestId("remote-audit-row").first()).toBeVisible({ timeout: UI_MS });
+  // The log is under Advanced.
+  await r.a.page.keyboard.press("Escape");
+  const { section } = await accountsSection(r.a.page);
+  await openAdvanced(section);
+  await section.getByTestId("remote-audit").scrollIntoViewIfNeeded();
+  await expect(section.getByTestId("remote-audit-row").first()).toBeVisible({ timeout: UI_MS });
   await screenshot(r.a.page, "accounts-audit");
   evidence("accounts-view", { view, audit: list.value });
 });
@@ -339,10 +347,12 @@ test("revoke-device", async () => {
   const b1 = await live(r, r.bDevice);
   const { accounts } = await accountsSection(r.a.page);
   const cRow = deviceRow(accounts, r.cDevice.deviceId);
-  await expect(cRow.getByTestId("remote-device-revoke")).toHaveText(COPY.revokeDevice);
-  await cRow.getByTestId("remote-device-revoke").click();
+  const menu = await openDeviceMenu(cRow);
+  await expect(menu.getByTestId("remote-device-revoke")).toHaveText(`${COPY.revokeDevice} ${AYSE_DEVICE}`);
+  await menu.getByTestId("remote-device-revoke").click();
+  await screenshot(r.a.page, "revoke-device-asks");
   const t0 = Date.now();
-  await cRow.getByTestId("remote-device-revoke-confirm").click();
+  await r.a.page.getByTestId("remote-device-revoke-confirm").click();
   const [x1, x2] = await Promise.all([c1.closedAt, c2.closedAt]);
   const s1 = await c1.streamEnded;
   expect(x1.code).toBe(CLOSE.revoked);
@@ -396,10 +406,11 @@ test("revoke-account", async () => {
   const b1 = await live(r, r.bDevice);
   const { accounts } = await accountsSection(r.a.page);
   const ayse = accountRow(accounts, r.cDevice.accountId);
-  await expect(ayse.getByTestId("remote-account-revoke")).toHaveText(COPY.revokeAccount);
-  await ayse.getByTestId("remote-account-revoke").click();
+  const menu = await openDeviceMenu(ayse);
+  await expect(menu.getByTestId("remote-account-revoke")).toHaveText(COPY.revokeAccount);
+  await menu.getByTestId("remote-account-revoke").click();
   const t0 = Date.now();
-  await ayse.getByTestId("remote-account-revoke-confirm").click();
+  await r.a.page.getByTestId("remote-account-revoke-confirm").click();
   const [x1, x2] = await Promise.all([c1.closedAt, c2.closedAt]);
   expect([x1.code, x2.code]).toEqual([CLOSE.revoked, CLOSE.revoked]);
   expect(Math.max(x1.at, x2.at) - t0).toBeLessThanOrEqual(REVOKE_REACH_MS);
@@ -492,6 +503,7 @@ test("reset-identity", async () => {
   const b1 = await live(r, r.bDevice);
   const pubBefore = String(query(r.a, `SELECT public_key AS k FROM remote_host`)[0]!.k);
   const { section } = await accountsSection(r.a.page);
+  await openAdvanced(section);
   await expect(section.getByTestId("remote-reset-identity")).toHaveText(COPY.resetIdentity);
   await section.getByTestId("remote-reset-identity").click();
   await screenshot(r.a.page, "reset-identity-confirm");

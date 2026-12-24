@@ -33,6 +33,12 @@ export const remoteWindowHandlersLayer = RemoteWindowRpcs.toLayer(
     const withSql = Effect.provideService(SqlClient.SqlClient, sql);
     return {
       WatchLink: () => Stream.unwrap(Effect.map(windowHost, (hostId) => links.watch(hostId))).pipe(dbBoundaryStream("WatchLink")),
+      RetryLink: () =>
+        windowHost.pipe(
+          Effect.map((hostId) => links.existing(hostId)?.dialNow()),
+          Effect.asVoid,
+          dbBoundary("RetryLink"),
+        ),
       ForgetWindowHost: () =>
         windowHost.pipe(
           // Fix round 1 (M6): the host's report copies go with it.

@@ -44,6 +44,7 @@ import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-
 import { tapConnectionFor, tapLines } from "./helpers/lan-tap";
 import { rawRpc } from "./helpers/observe";
 import { disposeInstances, type Instance, launchInstance, p14, relaunchInstance, UI_MS } from "./helpers/phase14";
+import { ensureOn, openAdvanced } from "./helpers/phase14-pairing";
 import { openSettings } from "./helpers/phase9";
 import { serverPid } from "./helpers/project";
 import { hello, hostProofVerifies, lanRequest, lanUpgrade, makeDevice, type RawAnswer, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
@@ -90,7 +91,7 @@ const POLL_MS = 50;
 const ABSENT_WAIT_MS = 3_000;
 
 const SECTION_TITLE = "Remote access";
-const COPY_SIGN_IN_FIRST = "Sign in to turn on remote access";
+const COPY_SIGN_IN_FIRST = "Sign in to turn on";
 const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
@@ -254,13 +255,11 @@ const remoteHost = async (page: Page, until: (h: RemoteHost) => boolean = () => 
 /** Settings → Remote access → On, then the host as the server reports it. */
 const turnOn = async (inst: Instance, t: string): Promise<RemoteHost> => {
   const section = await remoteSection(inst.page);
-  const toggle = section.getByTestId("remote-access-switch");
-  await expect(toggle).toBeEnabled({ timeout: UI_MS });
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("data-checked", "true", { timeout: UI_MS });
+  await ensureOn(section);
   const host = await remoteHost(inst.page, (h) => h.on);
+  await openAdvanced(section);
   await expect(section.getByTestId("remote-port")).toHaveText(String(host.port), { timeout: UI_MS });
-  await expect(section.getByTestId("remote-host-name")).toHaveText(host.hostName);
+  await expect(section.getByTestId("remote-host-name")).toHaveText(`${host.hostName} is reachable`);
   await screenshot(inst.page, t, "on");
   return host;
 };
@@ -319,7 +318,7 @@ test("remote-off-by-default", async () => {
   const host = await remoteHost(inst.page);
   expect(host).toMatchObject({ on: false, hostId: null, hostPub: null, port: null, pairing: null, connected: [] });
   const section = await remoteSection(inst.page);
-  await expect(section.getByTestId("remote-access-switch")).toHaveAttribute("data-checked", "false");
+  await expect(section.getByTestId("remote-off")).toBeVisible();
   await screenshot(inst.page, t, "off");
   const seen = await presentAfter(type.env, ABSENT_WAIT_MS);
   expect(seen).toEqual([]);
@@ -330,9 +329,9 @@ test("remote-on-needs-sign-in", async () => {
   const t = "remote-on-needs-sign-in";
   const { inst } = await launchHost();
   const section = await remoteSection(inst.page);
-  const toggle = section.getByTestId("remote-access-switch");
-  await expect(toggle).toBeDisabled();
-  await expect(section.getByTestId("remote-access-note")).toHaveText(COPY_SIGN_IN_FIRST);
+  // Nothing to switch: the button signs in first.
+  await expect(section.getByTestId("remote-access-switch")).toHaveCount(0);
+  await expect(section.getByTestId("remote-sign-in")).toHaveText(COPY_SIGN_IN_FIRST);
   await screenshot(inst.page, t, "signed-out");
   const refused = await rawRpc(inst.page, "SetRemoteAccess", { on: true });
   expect(refused).toEqual({ ok: false, tag: "NotSignedIn" });
@@ -708,9 +707,8 @@ test("remote-sign-out-closes", async () => {
   const advertGoneMs = removed!.at - started;
   expect(advertGoneMs).toBeLessThanOrEqual(SIGN_OUT_REACH_MS + MDNS_GOODBYE_HOLD_MS);
   const section = await remoteSection(inst.page);
-  await expect(section.getByTestId("remote-access-switch")).toHaveAttribute("data-checked", "false", { timeout: UI_MS });
-  await expect(section.getByTestId("remote-access-switch")).toBeDisabled();
-  await expect(section.getByTestId("remote-access-note")).toHaveText(COPY_SIGN_IN_FIRST);
+  await expect(section.getByTestId("remote-access-switch")).toHaveCount(0, { timeout: UI_MS });
+  await expect(section.getByTestId("remote-sign-in")).toHaveText(COPY_SIGN_IN_FIRST);
   const after = await remoteHost(inst.page, (h) => !h.on);
   await screenshot(inst.page, t, "signed-out");
   const seen = await presentAfter(type.env, ABSENT_WAIT_MS);

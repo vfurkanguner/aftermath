@@ -47,6 +47,8 @@ export const APP_LINK_TAKE_CHANNEL = "aftermath:app-link-take";
 
 /** What the page learns of a link: an invite link's token (its shape checked), or that one came. */
 export type AppLinkEvent =
+  /** Not a link: a host's window that lost its access asks for it here ("Add another Mac"). */
+  | { readonly kind: "add-mac" }
   | { readonly kind: "join"; readonly token: string }
   | { readonly kind: "invalid-join" }
   | { readonly kind: "unsupported" };
@@ -89,6 +91,12 @@ export const OPEN_AUTH_URL_CHANNEL = "aftermath:open-auth-url";
  * Connect focuses it). Resolves `false` for an unknown host.
  */
 export const OPEN_REMOTE_WINDOW_CHANNEL = "aftermath:open-remote-window";
+
+/**
+ * Renderer → main, from a paired host's window that lost its access: brings this Mac's own window to
+ * the front; payload `{ addMac: true }` also opens "Add another Mac" there. Resolves `false` when refused.
+ */
+export const SHOW_MAIN_WINDOW_CHANNEL = "aftermath:show-main-window";
 
 /**
  * Renderer → main (pairing failed, Settings › Remote access): open System Settings › Privacy &

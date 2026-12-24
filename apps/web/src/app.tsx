@@ -20,6 +20,7 @@ import { SettingsDialog } from "@/settings/settings-dialog-host";
 import { AppLinkHost } from "@/org/join-link-sheet";
 import { BoardSheets } from "@/board/board-sheets-host";
 import { OrgSheets } from "@/org/org-sheets-host";
+import { AddMacHost } from "@/remote/add-mac-host";
 import { RemoteChrome } from "@/remote/link-overlay";
 import { HostFolderPickerHost } from "@/remote/host-folder-picker";
 import { RemoteChip } from "@/shell/remote-chip";
@@ -144,6 +145,7 @@ export function App() {
           <ToastMount />
           <SpotlightHost />
           <PairingPrompt />
+          <AddMacHost />
           <ChromeImportHost />
           <SettingsDialog />
           {/* `aftermath://join/<token>`: what joining gives, then Join (UI v3 P8e). */}

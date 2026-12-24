@@ -6,7 +6,8 @@ import { ADD_DEVICE_COPY, type ConnectError, type LocalNetworkState, type Pairin
  * prompt render these; nothing here touches React or the server.
  */
 
-export type DevicePath = "phone" | "mac" | "server";
+/** `cloud`: the server path with only a cloud host in it, opened from Machines; not one of the three choices. */
+export type DevicePath = "phone" | "mac" | "server" | "cloud";
 export const DEVICE_PATHS: readonly DevicePath[] = ["phone", "mac", "server"];
 
 export interface FlowStep {
@@ -17,11 +18,11 @@ export interface FlowStep {
 const steps = <K extends string>(labels: Readonly<Record<K, string>>): readonly FlowStep[] =>
   (Object.keys(labels) as K[]).map((id) => ({ id, label: labels[id] }));
 
-export const PATH_STEPS: Readonly<Record<DevicePath | "host", readonly FlowStep[]>> = {
+export const PATH_STEPS: Readonly<Record<DevicePath, readonly FlowStep[]>> = {
   phone: steps(ADD_DEVICE_COPY.steps.phone),
   mac: steps(ADD_DEVICE_COPY.steps.mac),
   server: steps(ADD_DEVICE_COPY.steps.server),
-  host: steps(ADD_DEVICE_COPY.steps.host),
+  cloud: steps(ADD_DEVICE_COPY.steps.server),
 };
 
 /** Where a sequence stands: the current step and the ones gone through (every step before it). */
@@ -30,28 +31,26 @@ export interface StepState {
   readonly done: readonly string[];
 }
 
-export const stepAt = (path: DevicePath | "host", current: string): StepState => {
+export const stepAt = (path: DevicePath, current: string): StepState => {
   const list = PATH_STEPS[path];
   const index = list.findIndex((s) => s.id === current);
   return { current, done: list.slice(0, Math.max(0, index)).map((s) => s.id) };
 };
 
-/** Another Mac: before a target is picked, "ready" or "find"; then the pairing's phase decides. */
-export const macStep = (picked: boolean, readySeen: boolean, phase: PairingPhase["phase"] | "error" | null): StepState => {
-  if (!picked || phase === null) return stepAt("mac", readySeen ? "find" : "ready");
-  if (phase === "code" || phase === "confirmed") return stepAt("mac", "confirm");
-  if (phase === "paired") return { current: "done", done: ["ready", "find", "confirm", "done"] };
+/** Another Mac: "find" until one is picked (and while its connection is on its way or failed); then the pairing's phase decides. */
+export const macStep = (picked: boolean, phase: PairingPhase["phase"] | "error" | null): StepState => {
+  if (picked && (phase === "code" || phase === "confirmed")) return stepAt("mac", "confirm");
+  if (picked && phase === "paired") return { current: "done", done: ["find", "confirm", "done"] };
   return stepAt("mac", "find");
 };
 
 /**
- * A phone: "open" until the owner moves on; then "scan" while the window waits, "confirm" once the
- * phone shows its code (a phone's request is pending), "done" once a new phone device was listed.
- * A Mac's request (it can reach a phone window too) never moves these steps.
+ * A phone: "scan" while the window waits, "confirm" once the phone shows its code (a phone's request
+ * is pending), "done" once a new phone device was listed. A Mac's request (it can reach a phone window
+ * too) never moves these steps.
  */
-export const phoneStep = (openSeen: boolean, host: RemoteHostState | null, paired: boolean): StepState => {
-  if (paired) return { current: "done", done: ["open", "scan", "confirm", "done"] };
-  if (!openSeen) return stepAt("phone", "open");
+export const phoneStep = (host: RemoteHostState | null, paired: boolean): StepState => {
+  if (paired) return { current: "done", done: ["scan", "confirm", "done"] };
   if (host?.pairing?.pending?.deviceKind === "phone") return stepAt("phone", "confirm");
   return stepAt("phone", "scan");
 };
@@ -66,13 +65,6 @@ export const phoneWindowBusy = (host: RemoteHostState | null): boolean => {
   if (pairing === null) return false;
   if (pairing.phoneUrl === undefined) return true;
   return pairing.pending !== null && pairing.pending.deviceKind !== "phone";
-};
-
-/** The host's own "Pair a device" window: waiting, a device connecting, the code to confirm. */
-export const hostStep = (pairing: RemoteHostState["pairing"]): StepState => {
-  if (pairing === null) return stepAt("host", "open");
-  if (pairing.pending !== null) return stepAt("host", "confirm");
-  return stepAt("host", "connect");
 };
 
 /** One staged check after a failed connection: `fail` is the likely cause, `check` still to look at, `ok` ruled out. */

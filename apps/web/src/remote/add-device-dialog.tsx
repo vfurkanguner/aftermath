@@ -14,59 +14,76 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Icon, type IconName } from "@/components/ui/icon";
-import { Illustration, type IllustrationName } from "@/components/ui/illustration";
 import { Input } from "@/components/ui/input";
-import { StatusBadge } from "@/components/ui/status";
-import { Stepper } from "@/components/ui/stepper";
-import { TintedIcon } from "@/components/ui/tinted-icon";
-import type { Hue } from "@/components/ui/hue";
+import { Spinner } from "@/components/ui/spinner";
 import { call, onConnected } from "@/data/connection";
-import { CreateCloudHost } from "@/machines/machines-section";
+import { CreateCloudHost } from "@/machines/create-cloud-host";
+import { MachineTile } from "@/machines/machine-card";
 import { reopenPairingPrompt } from "@/settings/pairing-prompt";
 import { PhonePairingQr } from "@/settings/phone-pairing-qr";
+import { openSettingsTab } from "@/settings/settings-store";
 import { announcePairedHostsChanged, DEVICE_PATHS, type DevicePath, macStep, PATH_STEPS, phoneStep, phoneWindowBusy, type StepState, stepAt, timeLeft } from "./add-device-model";
-import { formatCode, PairingScreen } from "./pairing-screen";
+import { CodeDigits } from "./code-digits";
+import { PairingScreen } from "./pairing-screen";
 
 /*
  * UI 14: the one "Add a device" flow, opened from Settings › Remote access and from Machines.
- * Choose Phone · Another Mac · Server or cloud, then one screen per step under a progress stepper
- * (`data-step` on the dialog), each with its illustration. Pairing itself is the existing protocol:
+ * Choose iPhone · Another Mac · Server or cloud, then one screen per path that follows the pairing
+ * (`data-step` on the dialog). Pairing itself is the existing protocol:
  * a phone scans the host window's QR code (or signs in with the same account), a Mac runs
  * `StartPairing`, a server is admitted from its pair link (`AddServer`).
  */
 
-const PATH_LOOK: Readonly<Record<DevicePath, { icon: IconName; hue: Hue }>> = {
-  phone: { icon: "phone", hue: "teal" },
-  mac: { icon: "computer", hue: "violet" },
-  server: { icon: "cloud", hue: "blue" },
-};
+const PATH_ICON: Readonly<Record<DevicePath, IconName>> = { phone: "phone", mac: "computer", server: "server", cloud: "cloud" };
 
-/** One step's screen: its illustration, a title, a line, then what the step needs. */
-function StepPanel({ illustration, title, body, testId, children }: { readonly illustration: IllustrationName; readonly title: string; readonly body?: ReactNode; readonly testId: string; readonly children?: ReactNode }) {
+/** One step's words, with what it needs under them. */
+function StepPanel({ title, body, testId, children }: { readonly title: string; readonly body?: ReactNode; readonly testId: string; readonly children?: ReactNode }) {
   return (
-    <div data-testid={testId} className="flex flex-col items-center gap-3 text-center">
-      <Illustration name={illustration} size="md" />
-      <span className="text-ui-md font-medium text-text">{title}</span>
-      {body === undefined ? null : <span className="max-w-sm text-ui-sm text-text-muted">{body}</span>}
-      {children}
+    <div data-testid={testId} role="status" className="flex flex-col items-start gap-1.5">
+      <span className="text-ui-base font-semibold text-text">{title}</span>
+      {body === undefined ? null : <span className="text-ui-base text-text-muted">{body}</span>}
+      {children === undefined ? null : <div className="mt-2.5 flex flex-wrap items-center gap-2">{children}</div>}
+    </div>
+  );
+}
+
+/** The flow's end: what is connected now, Done, and what to do with it. */
+function DonePanel({ title, body, onDone, action }: { readonly title: string; readonly body: string; readonly onDone: () => void; readonly action?: { readonly label: string; readonly run: () => void } | undefined }) {
+  return (
+    <div data-testid="add-device-done" className="flex flex-col items-center py-2 text-center">
+      <span aria-hidden="true" className="flex size-12 items-center justify-center rounded-xl border border-sidebar-line bg-surface-2 text-text">
+        <Icon name="check" />
+      </span>
+      <DialogTitle className="mt-4">{title}</DialogTitle>
+      <DialogDescription className="mt-2">{body}</DialogDescription>
+      <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+        <Button type="button" variant={action === undefined ? "default" : "chip"} data-testid="add-device-close" onClick={onDone}>
+          {ADD_DEVICE_COPY.done}
+        </Button>
+        {action === undefined ? null : (
+          <Button type="button" data-testid="add-device-start-thread" onClick={action.run}>
+            {action.label}
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
 
 function ChoosePath({ onPick }: { readonly onPick: (path: DevicePath) => void }) {
   return (
-    <ul data-testid="add-device-choices" className="flex flex-col gap-2">
+    <ul data-testid="add-device-choices" className="flex flex-col divide-y divide-sidebar-line overflow-hidden rounded-card border border-sidebar-line bg-surface">
       {DEVICE_PATHS.map((path) => (
         <li key={path}>
           <button
             type="button"
             data-testid={`add-device-${path}`}
             onClick={() => onPick(path)}
-            className="flex w-full items-center gap-3 rounded-lg bg-surface-2 px-3 py-3 text-left outline-none hover:bg-border focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="flex min-h-15.5 w-full items-center gap-3.5 px-3.5 py-2.5 text-left outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset"
           >
-            <TintedIcon name={PATH_LOOK[path].icon} hue={PATH_LOOK[path].hue} size="lg" />
+            <MachineTile icon={PATH_ICON[path]} />
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="text-ui-base font-medium text-text">{ADD_DEVICE_COPY.choices[path].label}</span>
+              <span className="text-ui-base font-semibold text-text">{ADD_DEVICE_COPY.choices[path].label}</span>
               <span className="text-ui-sm text-text-muted">{ADD_DEVICE_COPY.choices[path].note}</span>
             </span>
             <Icon name="chevronRight" size="sm" className="text-text-muted" />
@@ -81,13 +98,10 @@ function ChoosePath({ onPick }: { readonly onPick: (path: DevicePath) => void })
 
 const phoneDevices = (accounts: readonly RemoteAccountView[]): number => accounts.reduce((n, a) => n + a.devices.filter((d) => d.kind === "phone").length, 0);
 
-/** `atScan`: opened to show an already-open phone window's code, so it starts at "Scan or sign in". */
-function PhoneFlow({ onStep, atScan }: { readonly onStep: (s: StepState) => void; readonly atScan: boolean }) {
+/** The host window's code beside what to do on the iPhone. The window opens with this screen (its code carries a one-time token). */
+function PhoneFlow({ onStep, onDone }: { readonly onStep: (s: StepState) => void; readonly onDone: () => void }) {
   const [host, setHost] = useState<RemoteHostState | null>(null);
   const [signedIn, setSignedIn] = useState(false);
-  const [email, setEmail] = useState<string | null>(null);
-  const [accountSignIn, setAccountSignIn] = useState(false);
-  const [openSeen, setOpenSeen] = useState(atScan);
   const [phones, setPhones] = useState<number | null>(null);
   const baseline = useRef<number | null>(null);
   const opened = useRef(false);
@@ -100,7 +114,7 @@ function PhoneFlow({ onStep, atScan }: { readonly onStep: (s: StepState) => void
         Effect.all(
           [
             Stream.runForEach(client.WatchRemoteHost({}), (next) => Effect.sync(() => setHost(next))),
-            Stream.runForEach(client.AuthState({}), (next) => Effect.sync(() => (setSignedIn(next.signedIn), setEmail(next.email)))),
+            Stream.runForEach(client.AuthState({}), (next) => Effect.sync(() => setSignedIn(next.signedIn))),
             Stream.runForEach(client.WatchRemoteAccounts({}), (next) => Effect.sync(() => setPhones(phoneDevices(next)))),
           ],
           { concurrency: "unbounded", discard: true },
@@ -108,34 +122,26 @@ function PhoneFlow({ onStep, atScan }: { readonly onStep: (s: StepState) => void
       ),
     [],
   );
-  useEffect(() => {
-    let live = true;
-    void call((c) => c.GetSignInOptions({})).then((r) => live && r.ok && setAccountSignIn(r.value.account));
-    return () => {
-      live = false;
-    };
-  }, []);
   if (phones !== null && baseline.current === null) baseline.current = phones;
   const paired = phones !== null && baseline.current !== null && phones > baseline.current;
 
-  // The host's phone window opens once remote access is on and the owner moved on to "Scan or sign
-  // in" (the QR code carries its one-time token; just looking at the path opens nothing), and only
-  // when no window is open: opening replaces the window, which would drop another device's pairing
-  // in flight (that one is shown as busy, with Review and Stop).
+  // The phone window opens once remote access is on, and only when no window is open: opening
+  // replaces the window, which would drop another device's pairing in flight (that one is shown as
+  // busy, with Review and Stop).
   const on = host?.on === true;
   const noWindow = host !== null && host.pairing === null;
   useEffect(() => {
-    if (!on || !openSeen || opened.current || !noWindow) return;
+    if (!on || opened.current || !noWindow) return;
     opened.current = true;
     void call((c) => c.OpenPairingWindow({ phone: true }));
-  }, [on, openSeen, noWindow]);
+  }, [on, noWindow]);
   const windowOpen = host?.pairing != null;
-  const phoneUrlNow = host?.pairing?.phoneUrl;
+  const phoneUrl = host?.pairing?.phoneUrl;
   /** A phone window was shown in this dialog: once it closes without a pairing, say why and offer Try again. */
   const [sawWindow, setSawWindow] = useState(false);
   useEffect(() => {
-    if (phoneUrlNow !== undefined) setSawWindow(true);
-  }, [phoneUrlNow]);
+    if (phoneUrl !== undefined) setSawWindow(true);
+  }, [phoneUrl]);
   const busy = phoneWindowBusy(host);
   useEffect(() => {
     if (!windowOpen) return;
@@ -148,107 +154,97 @@ function PhoneFlow({ onStep, atScan }: { readonly onStep: (s: StepState) => void
   }, [pending]);
 
   // Another device's window or request is not this phone's: it never moves these steps.
-  const step = phoneStep(openSeen, busy ? null : host, paired);
+  const step = phoneStep(busy ? null : host, paired);
   useEffect(() => onStep(step), [step.current, onStep]);
 
+  const copy = ADD_DEVICE_COPY.phone;
+  if (step.current === "done") return <DonePanel title={copy.doneTitle} body={copy.doneBody} onDone={onDone} />;
   if (host !== null && !host.on) {
     return (
-      <StepPanel testId="add-device-phone-off" illustration="phonePairing" title={ADD_DEVICE_COPY.phone.openTitle} body={signedIn ? ADD_DEVICE_COPY.phone.needsRemote : ADD_DEVICE_COPY.phone.signInFirst}>
+      <StepPanel testId="add-device-phone-off" title={copy.offTitle} body={signedIn ? copy.needsRemote : copy.signInFirst}>
         {signedIn ? (
           <Button data-testid="add-device-turn-on" size="sm" onClick={() => void call((c) => c.SetRemoteAccess({ on: true }))}>
-            {ADD_DEVICE_COPY.phone.turnOn}
+            {copy.turnOn}
           </Button>
-        ) : null}
+        ) : (
+          <Button data-testid="add-device-sign-in" size="sm" onClick={() => (onDone(), openSettingsTab("remote"))}>
+            {copy.signIn}
+          </Button>
+        )}
       </StepPanel>
     );
-  }
-  if (step.current === "open") {
-    return (
-      <StepPanel testId="add-device-step-open" illustration="phonePairing" title={ADD_DEVICE_COPY.phone.openTitle} body={ADD_DEVICE_COPY.phone.openBody}>
-        <Button data-testid="add-device-next" size="sm" onClick={() => setOpenSeen(true)}>
-          {ADD_DEVICE_COPY.next}
-        </Button>
-      </StepPanel>
-    );
-  }
-  if (step.current === "done") {
-    return <StepPanel testId="add-device-done" illustration="allDone" title={ADD_DEVICE_COPY.phone.doneTitle} body={ADD_DEVICE_COPY.phone.doneBody} />;
   }
   if (busy) {
     return (
-      <StepPanel testId="add-device-phone-busy" illustration="phonePairing" title={ADD_DEVICE_COPY.phone.qrTitleOnly} body={ADD_DEVICE_COPY.phone.busy}>
-        <span className="flex gap-2">
-          {pending !== null ? (
-            <Button data-testid="add-device-busy-review" size="sm" variant="secondary" onClick={reopenPairingPrompt}>
-              {PAIRING_COPY.review}
-            </Button>
-          ) : null}
-          <Button data-testid="add-device-busy-stop" size="sm" variant="secondary" onClick={() => void call((c) => c.ClosePairingWindow({}))}>
-            {ADD_DEVICE_COPY.phone.stop}
+      <StepPanel testId="add-device-phone-busy" title={copy.busyTitle} body={copy.busy}>
+        {pending !== null ? (
+          <Button data-testid="add-device-busy-review" size="sm" onClick={reopenPairingPrompt}>
+            {PAIRING_COPY.review}
           </Button>
-        </span>
-      </StepPanel>
-    );
-  }
-  if (step.current === "confirm" && pending !== null && pending.deviceKind === "phone") {
-    return (
-      <StepPanel testId="add-device-step-confirm" illustration="phonePairing" title={ADD_DEVICE_COPY.phone.confirmTitle} body={ADD_DEVICE_COPY.phone.confirmBody}>
-        <p data-testid="add-device-code" className="font-mono text-3xl tracking-widest text-text tabular-nums">
-          {formatCode(pending.code)}
-        </p>
-        <Button data-testid="add-device-review" size="sm" onClick={reopenPairingPrompt}>
-          {ADD_DEVICE_COPY.phone.review}
+        ) : null}
+        <Button data-testid="add-device-busy-stop" size="sm" variant="chip" onClick={() => void call((c) => c.ClosePairingWindow({}))}>
+          {copy.stop}
         </Button>
       </StepPanel>
     );
   }
-  const phoneUrl = host?.pairing?.phoneUrl;
-  const account = accountSignIn && signedIn;
-  return (
-    <div data-testid="add-device-step-scan" className="flex flex-col gap-4">
-      {sawWindow && !windowOpen ? (
-        // The window closed without a pairing: denied, or its countdown ran out before a scan.
-        <div className="flex flex-col items-center gap-2 text-center">
-          <span data-testid="add-device-not-paired" data-reason={sawRequest ? "not-paired" : "expired"} className="text-ui-sm text-status-danger">
-            {sawRequest ? ADD_DEVICE_COPY.phone.notPaired : ADD_DEVICE_COPY.phone.expired}
-          </span>
-          <Button
-            data-testid="add-device-retry"
-            size="sm"
-            variant="secondary"
-            onClick={() => (setSawRequest(false), void call((c) => c.OpenPairingWindow({ phone: true })))}
-          >
-            {ADD_DEVICE_COPY.tryAgain}
+  if (step.current === "confirm" && pending !== null) {
+    return (
+      <StepPanel testId="add-device-step-confirm" title={copy.confirmTitle} body={copy.confirmBody}>
+        <div className="flex w-full flex-col items-start gap-4">
+          <CodeDigits data-testid="add-device-code" code={pending.code} />
+          <Button data-testid="add-device-review" size="sm" onClick={reopenPairingPrompt}>
+            {copy.review}
           </Button>
         </div>
-      ) : null}
-      {account ? (
-        <div data-testid="add-device-account-path" className="flex items-start gap-3 rounded-lg bg-surface-2 p-3">
-          <TintedIcon name="account" hue="teal" size="md" />
-          <span className="flex min-w-0 flex-col gap-0.5">
-            <span className="text-ui-base font-medium text-text">{ADD_DEVICE_COPY.phone.accountTitle}</span>
-            <span className="text-ui-sm text-text-muted">{pairingCopy(ADD_DEVICE_COPY.phone.accountBody, { email: email ?? "your Aftermath account" })}</span>
+      </StepPanel>
+    );
+  }
+  if (sawWindow && !windowOpen) {
+    // The window closed without a pairing: denied, or its countdown ran out before a scan.
+    return (
+      <div className="flex flex-col items-start gap-3">
+        <span data-testid="add-device-not-paired" role="alert" data-reason={sawRequest ? "not-paired" : "expired"} className="text-ui-base text-status-danger">
+          {sawRequest ? copy.notPaired : copy.expired}
+        </span>
+        <Button data-testid="add-device-retry" size="sm" onClick={() => (setSawRequest(false), void call((c) => c.OpenPairingWindow({ phone: true })))}>
+          {ADD_DEVICE_COPY.tryAgain}
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div data-testid="add-device-step-scan" className="flex flex-col gap-5">
+      <div className="flex items-center gap-6">
+        {phoneUrl === undefined ? (
+          <span role="status" className="flex size-45 shrink-0 items-center justify-center rounded-xl bg-surface text-ui-sm text-text-muted">
+            {copy.starting}
+          </span>
+        ) : (
+          <PhonePairingQr url={phoneUrl} />
+        )}
+        <ol className="flex flex-col gap-3.5">
+          {copy.steps.map((text, i) => (
+            <li key={text} className="flex gap-3 text-ui-base text-text">
+              <span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-s3-fill-2 text-ui-xs font-semibold">
+                {i + 1}
+              </span>
+              {text}
+            </li>
+          ))}
+        </ol>
+      </div>
+      {host?.pairing == null ? null : (
+        <div className="flex items-center justify-between gap-3 border-b border-sidebar-line pb-4.5 text-ui-sm text-text-muted">
+          <span data-testid={host.pairing.connecting ? "add-device-connecting" : "add-device-waiting"} role="status" className="flex items-center gap-2.5">
+            <Spinner />
+            {host.pairing.connecting ? copy.connecting : copy.waiting}
+          </span>
+          <span data-testid="add-device-countdown" className="tabular-nums">
+            {pairingCopy(copy.closesIn, { time: timeLeft(host.pairing.closesAt, now) })}
           </span>
         </div>
-      ) : null}
-      <span className="text-ui-sm font-medium text-text-muted">{account ? ADD_DEVICE_COPY.phone.qrTitle : ADD_DEVICE_COPY.phone.qrTitleOnly}</span>
-      {phoneUrl !== undefined ? (
-        <PhonePairingQr url={phoneUrl} />
-      ) : sawWindow && !windowOpen ? null : (
-        <span className="text-ui-sm text-text-muted">{PAIRING_COPY.connecting}</span>
       )}
-      <span className="flex items-center gap-2">
-        {host?.pairing?.connecting ? (
-          <StatusBadge data-testid="add-device-connecting" tone="running" dot>
-            {ADD_DEVICE_COPY.phone.connecting}
-          </StatusBadge>
-        ) : null}
-        {host?.pairing == null ? null : (
-          <span data-testid="add-device-countdown" className="text-ui-sm text-text-muted tabular-nums">
-            {pairingCopy(ADD_DEVICE_COPY.phone.closesIn, { time: timeLeft(host.pairing.closesAt, now) })}
-          </span>
-        )}
-      </span>
     </div>
   );
 }
@@ -279,49 +275,48 @@ function MacFind({ onPick }: { readonly onPick: (t: Target) => void }) {
     if (parsed !== null) onPick({ ...parsed, name: undefined });
   };
   return (
-    <div data-testid="add-device-step-find" className="flex flex-col gap-4">
-      <div className="flex flex-col gap-1.5">
-        <span className="text-ui-sm text-text-muted">{PAIRING_COPY.discoveredLabel}</span>
-        {hosts.length === 0 ? (
-          <p data-testid="connect-discovered-empty" className="text-ui-sm text-text-muted">
-            {PAIRING_COPY.discoveredEmpty}
-          </p>
-        ) : (
-          <ul className="flex flex-col gap-1">
-            {hosts.map((h) => (
-              <li key={h.hostId}>
-                <button
-                  type="button"
-                  data-testid="discovered-host"
-                  data-host-id={h.hostId}
-                  disabled={h.addresses.length === 0}
-                  onClick={() => onPick({ address: h.addresses[0]!, port: h.port, name: h.name })}
-                  className="flex w-full items-center gap-3 rounded-lg bg-surface-2 px-3 py-2 text-left text-ui-base text-text outline-none hover:bg-border focus-visible:ring-3 focus-visible:ring-ring/50"
-                >
-                  <TintedIcon name="computer" hue="violet" size="md" />
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span data-testid="discovered-host-name" className="truncate">
-                      {h.name}
-                    </span>
-                    {/* Two Macs with one name: what tells them apart. */}
-                    {h.hint !== undefined ? (
-                      <span data-testid="discovered-host-hint" className="truncate text-ui-sm text-text-muted">
-                        {h.hint}
-                      </span>
-                    ) : null}
-                  </span>
-                  {h.paired ? <StatusBadge tone="neutral">{PAIRING_COPY.paired}</StatusBadge> : null}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+    <div data-testid="add-device-step-find" className="flex flex-col gap-5">
+      {hosts.length === 0 ? (
+        <p data-testid="connect-discovered-empty" role="status" className="flex items-center gap-2.5 rounded-card border border-sidebar-line bg-surface px-3.5 py-4 text-ui-sm text-text-muted">
+          <Spinner />
+          {PAIRING_COPY.discoveredEmpty}
+        </p>
+      ) : (
+        <ul className="flex flex-col divide-y divide-sidebar-line rounded-card border border-sidebar-line bg-surface">
+          {hosts.map((h) => (
+            <li key={h.hostId} data-testid="discovered-host" data-host-id={h.hostId} className="flex min-h-15.5 items-center gap-3.5 px-3.5 py-2.5">
+              <MachineTile icon="monitor" />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span data-testid="discovered-host-name" className="truncate text-ui-base font-semibold text-text">
+                  {h.name}
+                </span>
+                {/* Two Macs with one name: what tells them apart. */}
+                <span data-testid={h.hint === undefined ? undefined : "discovered-host-hint"} className="truncate text-ui-sm text-text-muted">
+                  {h.hint ?? (h.paired ? ADD_DEVICE_COPY.mac.pairedAlready : ADD_DEVICE_COPY.mac.onNetwork)}
+                </span>
+              </span>
+              <Button
+                type="button"
+                variant="chip"
+                size="sm"
+                data-testid="discovered-host-connect"
+                aria-label={`${PAIRING_COPY.connect} ${h.name}`}
+                disabled={h.addresses.length === 0}
+                onClick={() => onPick({ address: h.addresses[0]!, port: h.port, name: h.name })}
+              >
+                {PAIRING_COPY.connect}
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="flex flex-col gap-1.5">
         <span className="text-ui-sm text-text-muted">{PAIRING_COPY.addressLabel}</span>
         <div className="flex gap-2">
           <Input
             data-testid="connect-address"
+            aria-label={PAIRING_COPY.addressLabel}
+            aria-invalid={invalid}
             value={typed}
             placeholder={PAIRING_COPY.addressPlaceholder}
             spellCheck={false}
@@ -333,7 +328,7 @@ function MacFind({ onPick }: { readonly onPick: (t: Target) => void }) {
               if (e.key === "Enter") connectTyped();
             }}
           />
-          <Button type="button" data-testid="connect-address-go" disabled={typed.trim() === ""} onClick={connectTyped}>
+          <Button type="button" variant="chip" data-testid="connect-address-go" disabled={typed.trim() === ""} onClick={connectTyped}>
             {PAIRING_COPY.connect}
           </Button>
         </div>
@@ -347,24 +342,27 @@ function MacFind({ onPick }: { readonly onPick: (t: Target) => void }) {
   );
 }
 
-function MacFlow({ onStep, onPaired }: { readonly onStep: (s: StepState) => void; readonly onPaired?: (() => void) | undefined }) {
-  const [readySeen, setReadySeen] = useState(false);
+function MacFlow({ onStep, onPaired, onDone }: { readonly onStep: (s: StepState) => void; readonly onPaired?: (() => void) | undefined; readonly onDone: () => void }) {
   const [target, setTarget] = useState<Target | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [phase, setPhase] = useState<PairingPhase["phase"] | "error" | null>(null);
-  const step = macStep(target !== null, readySeen, phase);
+  const [paired, setPaired] = useState<{ readonly hostId: string; readonly name: string } | null>(null);
+  const step = macStep(target !== null, paired === null ? phase : "paired");
   useEffect(() => onStep(step), [step.current, onStep]);
 
-  if (!readySeen) {
+  if (target === null) return <MacFind onPick={(t) => (setPhase(null), setTarget(t))} />;
+  if (paired !== null) {
+    const copy = ADD_DEVICE_COPY.mac;
     return (
-      <StepPanel testId="add-device-step-ready" illustration="machines" title={ADD_DEVICE_COPY.mac.readyTitle} body={ADD_DEVICE_COPY.mac.readyBody}>
-        <Button data-testid="add-device-next" size="sm" onClick={() => setReadySeen(true)}>
-          {ADD_DEVICE_COPY.next}
-        </Button>
-      </StepPanel>
+      <DonePanel
+        title={pairingCopy(copy.doneTitle, { hostName: paired.name })}
+        body={copy.doneBody}
+        onDone={onDone}
+        // Its own window, on its new thread screen: what starts there runs there.
+        action={{ label: pairingCopy(copy.startThread, { hostName: paired.name }), run: () => (onDone(), void window.aftermathShell?.openRemoteWindow?.(paired.hostId)) }}
+      />
     );
   }
-  if (target === null) return <MacFind onPick={(t) => (setPhase(null), setTarget(t))} />;
   return (
     <PairingScreen
       key={attempt}
@@ -372,7 +370,7 @@ function MacFlow({ onStep, onPaired }: { readonly onStep: (s: StepState) => void
       port={target.port}
       hostName={target.name}
       onPhase={setPhase}
-      onPaired={() => (announcePairedHostsChanged(), onPaired?.())}
+      onPaired={(hostId, name) => (setPaired({ hostId, name }), announcePairedHostsChanged(), onPaired?.())}
       onRetry={() => (setPhase(null), setAttempt((n) => n + 1))}
       onTypeAddress={() => (setPhase(null), setTarget(null))}
     />
@@ -386,11 +384,14 @@ const serverFailure = (error: unknown): string => {
   return reason === undefined ? MACHINES_COPY.connectFailures.unreachable : MACHINES_COPY.connectFailures[reason];
 };
 
-function ServerFlow({ onStep }: { readonly onStep: (s: StepState) => void }) {
+/** An own server's pair link and, under it, a cloud host; `cloudOnly` (Machines' "Cloud host"): only the latter. */
+function ServerFlow({ onStep, onDone, cloudOnly = false }: { readonly onStep: (s: StepState) => void; readonly onDone: () => void; readonly cloudOnly?: boolean }) {
   const [link, setLink] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [state, setState] = useState<"link" | "connect" | "done">("link");
-  useEffect(() => onStep(state === "done" ? { current: "done", done: ["link", "connect", "done"] } : stepAt("server", state)), [state, onStep]);
+  const [state, setState] = useState<"link" | "connect" | "done" | "cloud-done">("link");
+  const step = state === "cloud-done" ? "done" : state;
+  useEffect(() => onStep(step === "done" ? { current: "done", done: ["link", "connect", "done"] } : stepAt("server", step)), [step, onStep]);
+  const copy = ADD_DEVICE_COPY.server;
   const addServer = () => {
     setState("connect");
     setError(null);
@@ -402,17 +403,26 @@ function ServerFlow({ onStep }: { readonly onStep: (s: StepState) => void }) {
       }
     });
   };
-  if (state === "done") return <StepPanel testId="add-device-done" illustration="allDone" title={ADD_DEVICE_COPY.server.doneTitle} body={ADD_DEVICE_COPY.server.doneBody} />;
-  if (state === "connect") return <StepPanel testId="add-device-step-connect" illustration="machines" title={ADD_DEVICE_COPY.server.connecting} />;
+  if (state === "done") return <DonePanel title={copy.doneTitle} body={copy.doneBody} onDone={onDone} />;
+  if (state === "cloud-done") return <DonePanel title={copy.cloudDoneTitle} body={copy.cloudDoneBody} onDone={onDone} />;
+  if (state === "connect") return <StepPanel testId="add-device-step-connect" title={copy.connecting} />;
+  if (cloudOnly) {
+    return (
+      <div data-testid="add-device-cloud">
+        <CreateCloudHost onCreated={() => setState("cloud-done")} />
+      </div>
+    );
+  }
   return (
-    <div data-testid="add-device-step-link" className="flex flex-col gap-1.5">
-      <span className="text-ui-sm text-text-muted">{MACHINES_COPY.serverLinkLabel}</span>
+    <div data-testid="add-device-step-link" className="flex flex-col gap-2">
       <div className="flex gap-2">
         <Input
           data-testid="add-server-link"
+          aria-label={MACHINES_COPY.serverLinkLabel}
           value={link}
           placeholder={MACHINES_COPY.serverLinkPlaceholder}
           spellCheck={false}
+          aria-invalid={error !== null}
           onChange={(e) => {
             setLink(e.target.value);
             setError(null);
@@ -422,19 +432,19 @@ function ServerFlow({ onStep }: { readonly onStep: (s: StepState) => void }) {
           }}
         />
         <Button type="button" data-testid="add-server-go" disabled={link.trim() === ""} onClick={addServer}>
-          {MACHINES_COPY.connect}
+          {copy.add}
         </Button>
       </div>
-      <span className="text-ui-sm text-text-muted">{MACHINES_COPY.serverLinkHelp}</span>
       {error === null ? null : (
-        <span data-testid="add-server-error" className="text-ui-sm text-status-danger">
+        <span data-testid="add-server-error" role="alert" className="text-ui-sm text-status-danger">
           {error}
         </span>
       )}
+      <span className="text-ui-sm text-text-muted">{MACHINES_COPY.serverLinkHelp}</span>
       {/* Cloud 3: a managed cloud host, made here (a name and Create). */}
-      <div data-testid="add-device-cloud" className="flex flex-col gap-1.5 pt-3">
-        <span className="text-ui-sm text-text-muted">{MACHINES_COPY.addOptions.cloud.label}</span>
-        <CreateCloudHost onCreated={() => setState("done")} />
+      <div data-testid="add-device-cloud" className="mt-3 flex flex-col gap-2 border-t border-sidebar-line pt-4">
+        <span className="text-ui-base font-semibold text-text">{copy.orCloud}</span>
+        <CreateCloudHost onCreated={() => setState("cloud-done")} />
       </div>
     </div>
   );
@@ -451,14 +461,11 @@ export function AddDeviceDialog({
   open,
   onClose,
   initial = null,
-  phoneAtScan = false,
   onPaired,
 }: {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly initial?: DevicePath | null;
-  /** Opened to show an open phone window's code ("Scan the code"): the phone path starts at its scan step. */
-  readonly phoneAtScan?: boolean;
   readonly onPaired?: () => void;
 }) {
   const [path, setPath] = useState<DevicePath | null>(initial);
@@ -471,34 +478,43 @@ export function AddDeviceDialog({
     setStep(null);
     setPath(next);
   };
+  const close = () => (announcePairedHostsChanged(), onClose());
+  const done = step?.current === "done";
+  const title = path === null ? ADD_DEVICE_COPY.title : path === "cloud" ? ADD_DEVICE_COPY.add.replace("{what}", ADD_DEVICE_COPY.choices.cloud.inTitle) : ADD_DEVICE_COPY[path].title;
+  const body = path === null ? ADD_DEVICE_COPY.chooseNote : path === "cloud" ? ADD_DEVICE_COPY.choices.cloud.note : path === "phone" ? ADD_DEVICE_COPY.choices.phone.note : ADD_DEVICE_COPY[path].body;
   return (
-    <Dialog open={open} onOpenChange={(o) => (o ? undefined : (announcePairedHostsChanged(), onClose()))}>
-      <DialogContent data-testid="add-device-dialog" data-path={path ?? "choose"} data-step={step?.current ?? (path === null ? "choose" : PATH_STEPS[path][0]!.id)} showCloseButton={false} className="max-w-lg">
-        <DialogHeader>
-          <DialogTitle>{path === null ? ADD_DEVICE_COPY.title : `${ADD_DEVICE_COPY.title} · ${ADD_DEVICE_COPY.choices[path].label}`}</DialogTitle>
-          <DialogDescription>{path === null ? ADD_DEVICE_COPY.chooseNote : ADD_DEVICE_COPY.choices[path].note}</DialogDescription>
-        </DialogHeader>
-        {path === null ? null : <Stepper data-testid="add-device-stepper" steps={PATH_STEPS[path]} current={step?.current ?? PATH_STEPS[path][0]!.id} done={step?.done ?? []} />}
+    <Dialog open={open} onOpenChange={(o) => (o ? undefined : close())}>
+      <DialogContent
+        data-testid="add-device-dialog"
+        data-path={path ?? "choose"}
+        data-step={step?.current ?? (path === null ? "choose" : PATH_STEPS[path][0]!.id)}
+        showCloseButton={false}
+        className={done ? "sm:max-w-100" : path === "phone" ? "sm:max-w-120" : path === "mac" ? "sm:max-w-115" : "sm:max-w-110"}
+      >
+        {done ? null : (
+          <DialogHeader>
+            {path === null ? null : (
+              <Button type="button" variant="quiet" size="sm" data-testid="add-device-back" className="-ml-2 self-start" onClick={() => pick(null)}>
+                <Icon name="arrowLeft" size="sm" />
+                {ADD_DEVICE_COPY.back}
+              </Button>
+            )}
+            <DialogTitle>{title}</DialogTitle>
+            {/* The choice says it all by its rows, the iPhone screen by its steps. */}
+            <DialogDescription className={path === null || path === "phone" ? "sr-only" : undefined}>{body}</DialogDescription>
+          </DialogHeader>
+        )}
         {path === null ? <ChoosePath onPick={pick} /> : null}
-        {path === "phone" ? <PhoneFlow onStep={setStep} atScan={phoneAtScan && path === initial} /> : null}
-        {path === "mac" ? <MacFlow onStep={setStep} onPaired={onPaired} /> : null}
-        {path === "server" ? <ServerFlow onStep={setStep} /> : null}
-        <DialogFooter>
-          {path !== null && step?.current !== "done" ? (
-            <Button type="button" variant="ghost" data-testid="add-device-back" onClick={() => pick(null)}>
-              <Icon name="chevronLeft" size="sm" />
-              {ADD_DEVICE_COPY.back}
+        {path === "phone" ? <PhoneFlow onStep={setStep} onDone={close} /> : null}
+        {path === "mac" ? <MacFlow onStep={setStep} onPaired={onPaired} onDone={close} /> : null}
+        {path === "server" || path === "cloud" ? <ServerFlow key={path} onStep={setStep} onDone={close} cloudOnly={path === "cloud"} /> : null}
+        {done ? null : (
+          <DialogFooter>
+            <Button type="button" variant={path === "phone" ? "chip" : "quiet"} size="sm" data-testid="add-device-close" onClick={close}>
+              {path === "phone" ? ADD_DEVICE_COPY.close : ADD_DEVICE_COPY.cancel}
             </Button>
-          ) : null}
-          <Button
-            type="button"
-            variant={step?.current === "done" ? "default" : "outline"}
-            data-testid="add-device-close"
-            onClick={() => (announcePairedHostsChanged(), onClose())}
-          >
-            {step?.current === "done" ? ADD_DEVICE_COPY.done : ADD_DEVICE_COPY.close}
-          </Button>
-        </DialogFooter>
+          </DialogFooter>
+        )}
       </DialogContent>
     </Dialog>
   );

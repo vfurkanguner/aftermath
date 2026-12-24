@@ -40,7 +40,8 @@ import {
 } from "./dock-store";
 import { GroupActions, GroupNewChat } from "./group-actions";
 import { type RestoreResult, dropOwnerOnlyPanels, restoreLayoutAndSweep, startAutosave } from "./layout-persistence";
-import { useHostOwner } from "@/remote/remote-config";
+import { isRemoteWindow, useHostOwner } from "@/remote/remote-config";
+import { withLinkBar } from "@/remote/link-bar";
 import { type ShortcutId, installShortcuts } from "./shortcuts";
 import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
 import { sideColumnShortcut } from "@/side/side-keys";
@@ -72,7 +73,7 @@ const AccountTerminalPanel = lazyComponent(() => import("./account-terminal-pane
 /** A retired panel kind: renders nothing until the restore drops it. */
 const RetiredPanel = (): null => null;
 
-const COMPONENTS = {
+const PANELS = {
   [PANEL_COMPONENT]: ChatPanel,
   [TERMINAL_COMPONENT]: TerminalPanel,
   [USAGE_COMPONENT]: UsagePanel,
@@ -88,6 +89,8 @@ const COMPONENTS = {
   [SETTINGS_COMPONENT]: RetiredPanel,
   [ACCOUNT_TERMINAL_COMPONENT]: AccountTerminalPanel,
 };
+/** A host's window says in each pane, under the tabs, that the link to the host is down. */
+const COMPONENTS = isRemoteWindow() ? withLinkBar(PANELS) : PANELS;
 const TAB_COMPONENTS = {
   [TAB_COMPONENT]: ChatTab,
   [TERMINAL_COMPONENT]: TerminalTab,

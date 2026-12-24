@@ -10,7 +10,7 @@ import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
 import { announceWindowState, installNotifier } from "./notify.js";
 import { createShellWindow, e2eHidden, isAppPage, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
-import { APP_LINK_READY_CHANNEL, APP_LINK_TAKE_CHANNEL, OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_MAIL_APP_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL, REMOTE_NOTIFY_CHANNEL, REMOTE_NOTIFY_CLICK_CHANNEL } from "./ipc.js";
+import { APP_LINK_READY_CHANNEL, APP_LINK_TAKE_CHANNEL, OPEN_AUTH_URL_CHANNEL, OPEN_LOCAL_NETWORK_SETTINGS_CHANNEL, OPEN_MAIL_APP_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL, REMOTE_NOTIFY_CHANNEL, REMOTE_NOTIFY_CLICK_CHANNEL, SHOW_MAIN_WINDOW_CHANNEL } from "./ipc.js";
 import { LOCAL_NETWORK_SETTINGS_URL, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX, REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { resolveAuthUrl } from "./auth-url.js";
 import { initKeychain, launchSecrets, writeAccountToken, writeMcpSecrets } from "./keychain.js";
@@ -183,6 +183,7 @@ const installRemoteWindowIpc = (win: BrowserWindow): void => {
       if (scoped === undefined) return undefined;
       const opened = await openWindow(endpoint, { hostId, hostName: scoped.name, token: scoped.token });
       installRemoteNotifyIpc(opened, scoped.name);
+      installShowMainWindowIpc(opened);
       opened.on("closed", () => {
         releaseWindowToken(endpoint.port, endpoint.token, hostId, scoped.token);
         if (remoteWindows.get(hostId) === opening) remoteWindows.delete(hostId);
@@ -234,6 +235,20 @@ const installAppLinkIpc = (win: BrowserWindow): void => {
     const frame = event.senderFrame;
     if (frame === null || frame.parent !== null || !isAppPage(frame.url)) return null;
     return appLinks.take();
+  });
+};
+
+/** A host's window that lost its access: this Mac's own window in front, and "Add another Mac" there when asked. */
+const installShowMainWindowIpc = (win: BrowserWindow): void => {
+  win.webContents.ipc.handle(SHOW_MAIN_WINDOW_CHANNEL, (event, payload: unknown): boolean => {
+    const frame = event.senderFrame;
+    if (frame === null || frame.parent !== null || !isAppPage(frame.url)) return false;
+    openMainWindow();
+    if (typeof payload === "object" && payload !== null && (payload as { addMac?: unknown }).addMac === true) {
+      appLinks.put({ kind: "add-mac" });
+      if (window !== undefined && !window.isDestroyed()) window.webContents.send(APP_LINK_READY_CHANNEL);
+    }
+    return true;
   });
 };
 

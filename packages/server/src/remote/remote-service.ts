@@ -1175,6 +1175,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
                         pairedAt: d.pairedAt,
                         lastSeenAt: d.lastSeenAt,
                         kind: d.kind === "phone" ? ("phone" as const) : ("mac" as const),
+                        notifies: d.notifies === 1,
                         address: online ? p!.address : null,
                         online,
                         via: online ? p!.via : null,

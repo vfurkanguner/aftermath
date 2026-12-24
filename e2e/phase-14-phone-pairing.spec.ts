@@ -31,6 +31,7 @@ import { type MacNames, macNameGuard, macNames, stopAll as stopDnsSd } from "./h
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { FAKE_ACCOUNTS, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
+import { ensureOn, openAdvanced, openDeviceMenu } from "./helpers/phase14-pairing";
 import { closeSettings, createThread, openSettings, rpcValue, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { type RemoteExit, remoteSession } from "./helpers/remote-rpc";
 import { canonicalRequest, HEADER_DEVICE, HEADER_NONCE, HEADER_SIG, HEADER_TS, hello, hostProofVerifies, lanRequest, signedHeaders } from "./helpers/remote-signer";
@@ -57,15 +58,12 @@ const THREAD_TITLE = "Phone wire";
 const TURN_TEXT = "hello from the phone test";
 
 /** Copy (plan-chosen, contracts `PAIRING_COPY`). */
-const COPY_PAIR_A_PHONE = "Pair a phone";
 const COPY_SIGN_IN_ACCOUNT = "Sign in";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 const COPY_PHONE_WAITING = /^Waiting for your iPhone · closes in \d+:\d{2}$/;
 const COPY_PHONE_TITLE = "Pair an iPhone";
 const COPY_YOUR_PHONE = "Your iPhone (scanned the code)";
-const COPY_PHONE_LABEL = "iPhone";
-const COPY_ANOTHER_PERSON = "Another person";
 const COPY_NOT_VERIFIED = "not verified";
 
 // In order, one test at a time ("default", not parallel): its tests advertise this Mac over Bonjour
@@ -172,38 +170,30 @@ const openPhoneWindow = async (t: string, env: Record<string, string> = {}): Pro
   const a = await launchHost(env);
   await signInOwner(a);
   const section = await remoteSection(a.page);
-  const toggle = section.getByTestId("remote-access-switch");
-  await expect(toggle).toBeEnabled({ timeout: UI_MS });
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("data-checked", "true", { timeout: UI_MS });
+  await ensureOn(section);
   await remoteHost(a.page, (h) => h.on);
-  const pairPhone = section.getByTestId("remote-pair-phone");
-  await expect(pairPhone).toHaveText(COPY_PAIR_A_PHONE, { timeout: UI_MS });
-  await pairPhone.click();
-  // UI 14: "Pair a phone" opens the Add a device flow on the phone path; its window opens at
-  // "Scan or sign in" (Next), not while the owner only reads "Open the app".
+  await section.getByTestId("remote-add-device").click();
+  // The choice opens nothing on the host; the iPhone screen opens its window and shows the code.
   const dialog = a.page.getByTestId("add-device-dialog");
-  await expect(dialog).toHaveAttribute("data-path", "phone", { timeout: UI_MS });
-  await expect(dialog).toHaveAttribute("data-step", "open");
+  await expect(dialog).toHaveAttribute("data-path", "choose", { timeout: UI_MS });
   expect((await remoteHost(a.page, () => true)).pairing).toBeNull();
-  await dialog.getByTestId("add-device-next").click();
+  await dialog.getByTestId("add-device-phone").click();
   await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
   const host = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
-  const qr = dialog.getByTestId("remote-phone-pairing");
+  const qr = dialog.getByTestId("remote-phone-qr");
   await expect(qr).toBeVisible({ timeout: UI_MS });
-  await expect(qr.getByTestId("remote-phone-qr")).toBeVisible();
-  await expect(qr.getByTestId("remote-phone-qr")).toHaveAttribute("aria-label", COPY_PHONE_TITLE);
-  await expect(qr.getByTestId("remote-phone-url")).toHaveText(host.pairing!.phoneUrl!);
+  await expect(qr).toHaveAttribute("aria-label", COPY_PHONE_TITLE);
+  await expect(qr).toHaveAttribute("data-url", host.pairing!.phoneUrl!);
   await expect(dialog.getByTestId("add-device-countdown")).toBeVisible();
   await screenshot(a.page, t, "a-phone-qr");
   // The window stays open with its countdown once the dialog is closed.
   await dialog.getByTestId("add-device-close").click();
   await expect(dialog).toHaveCount(0);
   await expect(section.getByTestId("remote-pairing-window")).toHaveText(COPY_PHONE_WAITING);
-  // "Scan the code" on that open window shows its code at once (no "Open the app" first).
+  // "Show the code" on that open window shows the same code again.
   await section.getByTestId("remote-pair-show-code").click();
   await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
-  await expect(dialog.getByTestId("remote-phone-url")).toHaveText(host.pairing!.phoneUrl!);
+  await expect(dialog.getByTestId("remote-phone-qr")).toHaveAttribute("data-url", host.pairing!.phoneUrl!);
   await dialog.getByTestId("add-device-close").click();
   await expect(dialog).toHaveCount(0);
   const raw = host.pairing!.phoneUrl!;
@@ -308,6 +298,8 @@ const query = (dbFile: string, sql: string, ...params: string[]): Record<string,
 
 // ---------------------------------------------------------------- tests
 
+const COPY_WANTS = `${PHONE_NAME} wants to connect`;
+
 test("phone-pairing-qr-owner", async () => {
   const t = "phone-pairing-qr-owner";
   const { a, url, host } = await openPhoneWindow(t);
@@ -324,10 +316,9 @@ test("phone-pairing-qr-owner", async () => {
   // The owner's prompt: their own account, "iPhone", the phone's name, "Your iPhone", the same code.
   const prompt = a.page.getByTestId("pairing-prompt");
   await expect(prompt).toBeVisible({ timeout: UI_MS });
-  await expect(prompt.getByTestId("pairing-prompt-name")).toHaveText(FAKE_ACCOUNTS.owner.name);
-  await expect(prompt.getByTestId("pairing-prompt-verification")).toHaveText(COPY_PHONE_LABEL);
-  await expect(prompt.getByTestId("pairing-prompt-device")).toHaveText(PHONE_NAME);
-  await expect(prompt.getByTestId("pairing-prompt-kind")).toHaveText(COPY_YOUR_PHONE);
+  await expect(prompt.getByTestId("pairing-prompt-who")).toHaveText(`${FAKE_ACCOUNTS.owner.email} · ${COPY_YOUR_PHONE}`);
+  await expect(prompt).toHaveAttribute("data-verification", "qr");
+  await expect(prompt.getByTestId("pairing-prompt-device")).toHaveText(COPY_WANTS);
   await expect(prompt.getByTestId("pairing-prompt-code")).toHaveText(new RegExp(`^\\s*${code.split("").join("\\s*")}\\s*$`));
   await expect(prompt.getByTestId("pairing-prompt-projects")).toHaveCount(0);
   const approve = prompt.getByTestId("pairing-prompt-approve");
@@ -359,16 +350,14 @@ test("phone-pairing-qr-owner", async () => {
 });
 
 test("ui14-phone-guided-flow", async () => {
-  // UI 14: Remote access › Add a device › Phone walks Open the app → Scan or sign in → Confirm the
-  // code → Done. The account path is offered first when signed in (the QR stays as the fallback);
-  // the host's prompt shows the same steps, a countdown and who is asking (name, device); the paired phone is listed with its phone icon and Remove. Every theme screenshotted.
+  // Remote access › Add a device › iPhone: the code beside what to do on the iPhone, then the code to
+  // compare, then connected. The host's prompt says which device asks and whose it is; the paired
+  // phone is listed with when it was last seen and Remove. Every theme screenshotted.
   const t = "ui14-phone-guided-flow";
   const a = await launchHost();
   await signInOwner(a);
   const section = await remoteSection(a.page);
-  const toggle = section.getByTestId("remote-access-switch");
-  await expect(toggle).toBeEnabled({ timeout: UI_MS });
-  await toggle.click();
+  await ensureOn(section);
   await remoteHost(a.page, (h) => h.on);
 
   await section.getByTestId("remote-add-device").click();
@@ -380,22 +369,9 @@ test("ui14-phone-guided-flow", async () => {
   }
   await applyTheme(a.page, DS_THEMES[0]);
   await dialog.getByTestId("add-device-phone").click();
-  await expect(dialog).toHaveAttribute("data-step", "open", { timeout: UI_MS });
-  await expect(dialog.getByTestId("add-device-stepper").locator('[data-slot="stepper-step"]')).toHaveCount(4);
-  await expect(dialog.locator('[data-slot="illustration"][data-illustration="phonePairing"]')).toBeVisible();
-  await dialog.getByTestId("add-device-next").click();
   await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
   const host = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
-  // Signed in with an account: the account path comes before the QR code.
-  const accountPath = dialog.getByTestId("add-device-account-path");
-  if ((await accountPath.count()) > 0) {
-    const order = await dialog.evaluate((el) => {
-      const ids = Array.from(el.querySelectorAll("[data-testid]")).map((n) => n.getAttribute("data-testid"));
-      return [ids.indexOf("add-device-account-path"), ids.indexOf("remote-phone-qr")];
-    });
-    expect(order[0]).toBeLessThan(order[1]!);
-  }
-  await expect(dialog.getByTestId("remote-phone-url")).toHaveText(host.pairing!.phoneUrl!);
+  await expect(dialog.getByTestId("remote-phone-qr")).toHaveAttribute("data-url", host.pairing!.phoneUrl!);
   await expect(dialog.getByTestId("add-device-countdown")).toHaveText(/\d:\d\d/);
   for (const theme of DS_THEMES) {
     await applyTheme(a.page, theme);
@@ -414,7 +390,7 @@ test("ui14-phone-guided-flow", async () => {
   await dialog.getByTestId("add-device-retry").click();
   const reopened = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined && h.pairing.phoneUrl !== host.pairing!.phoneUrl);
   await expect(notPaired).toHaveCount(0, { timeout: UI_MS });
-  await expect(dialog.getByTestId("remote-phone-url")).toHaveText(reopened.pairing!.phoneUrl!);
+  await expect(dialog.getByTestId("remote-phone-qr")).toHaveAttribute("data-url", reopened.pairing!.phoneUrl!);
 
   const url = new URL(reopened.pairing!.phoneUrl!);
   const q = url.searchParams;
@@ -422,9 +398,7 @@ test("ui14-phone-guided-flow", async () => {
   const { socket, code } = await phoneReachesCode(url, phone, qrMac(q.get("t")!, q.get("h")!, phone.devicePub, phone.pushKexPub));
   const prompt = a.page.getByTestId("pairing-prompt");
   await expect(prompt).toBeVisible({ timeout: UI_MS });
-  await expect(prompt.getByTestId("pairing-prompt-steps").locator('[data-state="current"]')).toHaveAttribute("data-step", "confirm");
-  await expect(prompt.getByTestId("pairing-prompt-countdown")).toHaveText(/closes in \d:\d\d/);
-  await expect(prompt.getByTestId("pairing-prompt-device")).toHaveText(PHONE_NAME);
+  await expect(prompt.getByTestId("pairing-prompt-device")).toHaveText(COPY_WANTS);
   // Behind the prompt, the dialog is at the same step with the same code.
   await expect(dialog).toHaveAttribute("data-step", "confirm", { timeout: UI_MS });
   await expect(dialog.getByTestId("add-device-code")).toHaveText(new RegExp(`^\\s*${code.split("").join("\\s*")}\\s*$`));
@@ -449,9 +423,10 @@ test("ui14-phone-guided-flow", async () => {
   // The paired phone: its phone icon, last seen, Remove.
   const row = section.getByTestId("remote-device").filter({ hasText: PHONE_NAME });
   await expect(row).toBeVisible({ timeout: UI_MS });
-  await expect(row.locator('[data-slot="tinted-icon"]').first()).toBeVisible();
   await expect(row.getByTestId("remote-device-last-seen")).toBeVisible();
-  await expect(row.getByTestId("remote-device-revoke")).toHaveText("Remove");
+  const rowMenu = await openDeviceMenu(row);
+  await expect(rowMenu.getByTestId("remote-device-revoke")).toHaveText("Remove");
+  await a.page.keyboard.press("Escape");
   await screenshot(a.page, t, "paired-list");
 });
 
@@ -463,9 +438,7 @@ test("ui14-phone-busy-while-a-mac-window-is-open", async () => {
   const a = await launchHost();
   await signInOwner(a);
   const section = await remoteSection(a.page);
-  const toggle = section.getByTestId("remote-access-switch");
-  await expect(toggle).toBeEnabled({ timeout: UI_MS });
-  await toggle.click();
+  await ensureOn(section);
   await remoteHost(a.page, (h) => h.on);
   await section.getByTestId("remote-pair-open").click();
   const macWindow = await remoteHost(a.page, (h) => h.pairing !== null);
@@ -474,10 +447,9 @@ test("ui14-phone-busy-while-a-mac-window-is-open", async () => {
   await section.getByTestId("remote-add-device").click();
   const dialog = a.page.getByTestId("add-device-dialog");
   await dialog.getByTestId("add-device-phone").click();
-  await dialog.getByTestId("add-device-next").click();
   const busy = dialog.getByTestId("add-device-phone-busy");
   await expect(busy).toBeVisible({ timeout: UI_MS });
-  await expect(busy).toContainText("Another device is pairing with this Mac");
+  await expect(busy).toContainText("Another device is pairing");
   // No request is waiting, so only Stop is offered; the Mac's window is still the open one.
   await expect(dialog.getByTestId("add-device-busy-review")).toHaveCount(0);
   await expect(dialog.getByTestId("remote-phone-qr")).toHaveCount(0);
@@ -491,7 +463,7 @@ test("ui14-phone-busy-while-a-mac-window-is-open", async () => {
   const phoneWindow = await remoteHost(a.page, (h) => h.pairing?.phoneUrl !== undefined);
   await expect(busy).toHaveCount(0, { timeout: UI_MS });
   await expect(dialog).toHaveAttribute("data-step", "scan", { timeout: UI_MS });
-  await expect(dialog.getByTestId("remote-phone-url")).toHaveText(phoneWindow.pairing!.phoneUrl!);
+  await expect(dialog.getByTestId("remote-phone-qr")).toHaveAttribute("data-url", phoneWindow.pairing!.phoneUrl!);
   await screenshot(a.page, t, "phone-window-after-stop");
 });
 
@@ -713,6 +685,7 @@ test("phone-push-approval-capture-and-rpc-once", async () => {
     // Settings → Remote access → iPhone notifications: no key yet (signed in, so pushes would go
     // through the account: AFT-552); a bad Key ID is refused; a real P-256 .p8 (made here, never
     // stored in the repo) is accepted and shown by its Key ID only.
+    await openAdvanced(section);
     const notifications = section.getByTestId("iphone-notifications");
     await expect(notifications).toBeVisible({ timeout: UI_MS });
     await expect(notifications.getByTestId("iphone-notifications-status")).toHaveText(copyRelayed(0), { timeout: UI_MS });
@@ -759,6 +732,7 @@ test("phone-push-approval-capture-and-rpc-once", async () => {
     // Settings counts the registered phone (read again when the section opens).
     await closeSettings(a.page);
     const reopened = await remoteSection(a.page);
+    await openAdvanced(reopened);
     await expect(reopened.getByTestId("iphone-notifications-status")).toHaveText(copyKeySet(1), { timeout: UI_MS });
 
     // An approval in an ask thread: one APNs request to the phone's token, the placeholder alert.
@@ -827,8 +801,8 @@ test("phone-push-approval-capture-and-rpc-once", async () => {
     // Revoked: its push key and registration go at once, and nothing more is sent to it.
     const deviceRow = reopened.locator(`[data-testid="remote-device"][data-device-id="${deviceId}"]`);
     await expect(deviceRow).toBeVisible({ timeout: UI_MS });
-    await deviceRow.getByTestId("remote-device-revoke").click();
-    await deviceRow.getByTestId("remote-device-revoke-confirm").click();
+    await (await openDeviceMenu(deviceRow)).getByTestId("remote-device-revoke").click();
+    await a.page.getByTestId("remote-device-revoke-confirm").click();
     await expect.poll(() => query(db, `SELECT id FROM paired_devices WHERE id = ? AND revoked_at IS NOT NULL`, deviceId).length, { timeout: UI_MS }).toBe(1);
     expect(query(db, `SELECT device_id FROM device_push_keys WHERE device_id = ?`, deviceId)).toEqual([]);
     expect(query(db, `SELECT device_id FROM push_registrations WHERE device_id = ?`, deviceId)).toEqual([]);
@@ -883,6 +857,7 @@ test("phone-push-through-the-account-worker", async () => {
     const db = join(a.dataDir, DB_FILE);
 
     // Signed in, no key: Settings says pushes go through the account; there is no key to remove.
+    await openAdvanced(section);
     const notifications = section.getByTestId("iphone-notifications");
     const status = notifications.getByTestId("iphone-notifications-status");
     await expect(status).toHaveText(copyRelayed(0), { timeout: UI_MS });
@@ -907,6 +882,7 @@ test("phone-push-through-the-account-worker", async () => {
     }
     await closeSettings(a.page);
     const reopened = await remoteSection(a.page);
+    await openAdvanced(reopened);
     await expect(reopened.getByTestId("iphone-notifications-status")).toHaveText(copyRelayed(1), { timeout: UI_MS });
     await screenshot(a.page, t, "a-push-through-account");
 
@@ -972,6 +948,7 @@ test("phone-push-through-the-account-worker", async () => {
     // push goes to Apple directly (captured) for the production token the Worker would not serve.
     await closeSettings(a.page);
     const keyed = await remoteSection(a.page);
+    await openAdvanced(keyed);
     const keyForm = keyed.getByTestId("iphone-notifications");
     const p8 = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "pem", type: "pkcs8" }).toString();
     await keyForm.getByTestId("apns-key-id").fill(KEY_ID);
@@ -1301,9 +1278,9 @@ test("phone-pairing-wrong-qr-is-another-person", async () => {
   const { socket, code } = await phoneReachesCode(url, phone, randomBytes(32).toString(B64));
   const prompt = a.page.getByTestId("pairing-prompt");
   await expect(prompt).toBeVisible({ timeout: UI_MS });
-  await expect(prompt.getByTestId("pairing-prompt-verification")).toHaveText(COPY_NOT_VERIFIED);
-  await expect(prompt.getByTestId("pairing-prompt-device")).toHaveText(PHONE_NAME);
-  await expect(prompt.getByTestId("pairing-prompt-kind")).toHaveText(COPY_ANOTHER_PERSON);
+  await expect(prompt.getByTestId("pairing-prompt-who")).toContainText(COPY_NOT_VERIFIED);
+  await expect(prompt.getByTestId("pairing-prompt-device")).toHaveText(COPY_WANTS);
+  await expect(prompt).toHaveAttribute("data-kind", "person");
   await expect(prompt.getByTestId("pairing-prompt-code")).toHaveText(new RegExp(`^\\s*${code.split("").join("\\s*")}\\s*$`));
   await screenshot(a.page, t, "a-prompt-not-owner");
   // "Codes don't match" from the phone ends it on the host too, and nothing is stored.

@@ -1,3 +1,4 @@
+import { openAddMac } from "@/remote/add-mac-host";
 import { useCallback, useEffect, useState } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
 import { lazyComponent } from "@/lib/lazy-component";
@@ -25,6 +26,7 @@ export function AppLinkHost() {
         setRequest({ token: event.token, seq: nextSeq++ });
         return;
       }
+      if (event.kind === "add-mac") return openAddMac();
       const notice = appLinkNotice(event);
       if (notice !== null) pushNoticeToast(notice);
     });
