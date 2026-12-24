@@ -13,6 +13,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { StatusDot } from "@/components/ui/status";
 import { cn } from "@/lib/utils";
 import { fileIconOf } from "@/scm/file-icon";
+import { ChangeLetter } from "@/scm/git-file";
 import {
   createEntry,
   type EditorTabState,
@@ -42,10 +43,26 @@ const MARK_TONE: Readonly<Record<EditorGitMark, "warning" | "success" | "danger"
 };
 
 /** Indent per depth level, from the spacing tokens (computed, so a style rather than a class). */
-const indentOf = (depth: number): React.CSSProperties => ({ paddingLeft: `calc(var(--space-2) + ${Math.min(depth, 12)} * var(--space-3))` });
+const indentOf = (depth: number): React.CSSProperties => ({ paddingLeft: `calc(${2 + 4 * Math.min(depth, 12)} * var(--space-1))` });
+
+/** The lines down from each open folder over a row. */
+function Guides({ depth }: { depth: number }) {
+  return Array.from({ length: Math.min(depth, 12) }, (_, i) => (
+    <span key={i} aria-hidden="true" className="absolute inset-y-0 w-px bg-sidebar-line" style={{ left: `calc(${3.25 + 4 * i} * var(--space-1))` }} />
+  ));
+}
 
 const ROW =
-  "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md pr-2 text-left text-ui-base text-text outline-none hover:bg-surface-2 focus-visible:ring-3 focus-visible:ring-ring/50 data-[active=true]:bg-selected-row";
+  "relative z-10 flex h-6.5 w-full min-w-0 shrink-0 items-center gap-2 pr-3 text-left text-ui-base text-text outline-none -outline-offset-2 hover:bg-s3-fill focus-visible:outline-2 focus-visible:outline-ring data-[active=true]:bg-s3-fill";
+
+/** A changed entry's name takes its change's colour. */
+const MARK_TEXT: Readonly<Partial<Record<EditorGitMark, string>>> = {
+  modified: "text-status-warning",
+  added: "text-status-success",
+  untracked: "text-status-success",
+  deleted: "text-status-danger",
+  conflicted: "text-status-danger",
+};
 
 const parentOf = (path: string): string => path.split("/").slice(0, -1).join("/");
 const join = (dir: string, name: string): string => (dir === "" ? name : `${dir}/${name}`);
@@ -156,8 +173,8 @@ function DirChildren({ tabId, s, dir, depth, readOnly, onDelete }: { tabId: stri
   return (
     <>
       {editingNew !== null ? (
-        <div className="flex h-7 items-center gap-1.5 pr-2" style={indentOf(depth)}>
-          <Icon name={editingNew.entry === "dir" ? "folder" : "file"} size="sm" className="shrink-0 text-text-muted" />
+        <div className="relative z-10 flex h-7 shrink-0 items-center gap-2 pr-2" style={indentOf(depth)}>
+          <Icon name={editingNew.entry === "dir" ? "folder" : "file"} size="sm" className="shrink-0 text-s3-muted" />
           <NameInput
             initial=""
             label={editingNew.entry === "dir" ? "New folder name" : "New file name"}
@@ -171,7 +188,7 @@ function DirChildren({ tabId, s, dir, depth, readOnly, onDelete }: { tabId: stri
         </div>
       ) : null}
       {state === undefined || state.kind === "loading" ? (
-        <div className="flex h-7 items-center gap-2 text-ui-sm text-text-muted" style={indentOf(depth)}>
+        <div className="flex h-6.5 items-center gap-2 text-ui-sm text-s3-muted" style={indentOf(depth)}>
           <Spinner className="size-icon-sm" />
           Loading…
         </div>
@@ -182,9 +199,9 @@ function DirChildren({ tabId, s, dir, depth, readOnly, onDelete }: { tabId: stri
           {state.entries.map((entry) => (
             <TreeRow key={entry.path} tabId={tabId} s={s} entry={entry} depth={depth} readOnly={readOnly} onDelete={onDelete} />
           ))}
-          {state.truncated ? <div className="py-1 text-ui-sm text-text-muted" style={indentOf(depth)}>Not every entry is shown</div> : null}
+          {state.truncated ? <div className="py-1 text-ui-sm text-s3-muted" style={indentOf(depth)}>Not every entry is shown</div> : null}
           {state.entries.length === 0 && editingNew === null ? (
-            <div className="py-1 text-ui-sm text-text-muted" style={indentOf(depth)}>Empty</div>
+            <div className="py-1 text-ui-sm text-s3-muted" style={indentOf(depth)}>Empty</div>
           ) : null}
         </>
       )}
@@ -198,8 +215,8 @@ function TreeRow({ tabId, s, entry, depth, readOnly, onDelete }: { tabId: string
   const renaming = s.editing?.kind === "rename" && s.editing.path === entry.path;
   if (renaming) {
     return (
-      <div className="flex h-7 items-center gap-1.5 pr-2" style={indentOf(depth)}>
-        <Icon name={entry.kind === "dir" ? "folder" : fileIconOf(entry.path)} size="sm" className="shrink-0 text-text-muted" />
+      <div className="relative z-10 flex h-7 shrink-0 items-center gap-2 pr-2" style={indentOf(depth)}>
+        <Icon name={entry.kind === "dir" ? "folder" : fileIconOf(entry.path)} size="sm" className="shrink-0 text-s3-muted" />
         <NameInput
           initial={entry.name}
           label={`Rename ${entry.name}`}
@@ -232,22 +249,28 @@ function TreeRow({ tabId, s, entry, depth, readOnly, onDelete }: { tabId: string
           data-kind={entry.kind}
           data-active={entry.kind === "file" && s.active === entry.path}
           aria-expanded={entry.kind === "dir" ? open : undefined}
-          className={ROW} style={indentOf(depth)}
+          className={ROW}
+          style={indentOf(depth)}
           onClick={() => (entry.kind === "dir" ? toggleDir(tabId, entry.path) : openFile(tabId, entry.path))}
           onKeyDown={onKeyDown}
         >
+          <Guides depth={depth} />
           {entry.kind === "dir" ? (
-            <Icon name={open ? "chevronDown" : "chevronRight"} size="sm" className="shrink-0 text-text-muted" />
+            <Icon name={open ? "chevronDown" : "chevronRight"} size="sm" className="size-3 shrink-0 text-s3-muted" />
           ) : (
-            <span className="size-icon-sm shrink-0" aria-hidden="true" />
+            <span className="size-3 shrink-0" aria-hidden="true" />
           )}
           <Icon
             name={entry.kind === "dir" ? (open ? "folderOpen" : "folder") : fileIconOf(entry.path)}
             size="sm"
-            className="shrink-0 text-text-muted"
+            className={cn("shrink-0", (entry.kind === "dir" && mark !== undefined ? MARK_TEXT[mark] : undefined) ?? "text-s3-muted")}
           />
-          <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-          {mark !== undefined ? <StatusDot data-testid="editor-tree-mark" data-mark={mark} tone={MARK_TONE[mark]} label={MARK_LABEL[mark]} /> : null}
+          <span className={cn("min-w-0 flex-1 truncate", mark !== undefined && MARK_TEXT[mark])}>{entry.name}</span>
+          {mark === undefined ? null : entry.kind === "dir" ? (
+            <StatusDot data-testid="editor-tree-mark" data-mark={mark} tone={MARK_TONE[mark]} label={MARK_LABEL[mark]} className="size-1.5" />
+          ) : (
+            <ChangeLetter data-testid="editor-tree-mark" data-mark={mark} change={mark} />
+          )}
         </button>
       </EntryMenu>
       {open ? <DirChildren tabId={tabId} s={s} dir={entry.path} depth={depth + 1} readOnly={readOnly} onDelete={onDelete} /> : null}
@@ -258,7 +281,7 @@ function TreeRow({ tabId, s, entry, depth, readOnly, onDelete }: { tabId: string
 /** The whole tree of the tab's checkout. `readOnly`: why writes are refused now (a running card), else null. */
 export function FileTree({ tabId, s, readOnly, onDelete }: { tabId: string; s: EditorTabState; readOnly: string | null; onDelete: (path: string) => void }) {
   return (
-    <div role="group" aria-label="Files" data-testid="editor-tree" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-1 py-1">
+    <div role="group" aria-label="Files" data-testid="editor-tree" className="flex min-h-0 flex-1 flex-col overflow-y-auto py-1.5 pl-1.5">
       <DirChildren tabId={tabId} s={s} dir="" depth={0} readOnly={readOnly} onDelete={onDelete} />
     </div>
   );

@@ -108,6 +108,7 @@ test("editor-tree-edit-save-quick-open-search", async () => {
   await expect(docTab(page, "src/app.ts")).toHaveAttribute("data-dirty", "false");
   await expect(treeRow(page, "src/app.ts").getByTestId("editor-tree-mark")).toHaveAttribute("data-mark", "modified", { timeout: UI_MS });
   await expect(treeRow(page, "src").getByTestId("editor-tree-mark")).toBeVisible();
+  await expect(page.getByTestId("editor-status")).toContainText("TypeScript");
   await screenshot(page, "editor-tree-edit-save-quick-open-search", "saved");
 
   // ⌘P quick open: fuzzy, opens the file.
@@ -119,6 +120,7 @@ test("editor-tree-edit-save-quick-open-search", async () => {
   await expect(content(page)).toContainText("the needle is here");
 
   // ⌘⇧F project search: a result jumps to its line.
+  await expect(content(page)).toBeFocused();
   await page.keyboard.press("Meta+Shift+f");
   const input = page.getByTestId("editor-search-input");
   await expect(input).toBeFocused({ timeout: UI_MS });
@@ -204,6 +206,68 @@ test("editor-open-path-line-from-chat", async () => {
   await expect(code(e.page)).toHaveAttribute("data-path", "src/app.ts", { timeout: UI_MS });
   await expect(activeLine(e.page)).toHaveText("export const c = 3;", { timeout: UI_MS });
   await screenshot(e.page, "editor-open-path-line-from-chat", "opened");
+});
+
+// The drawing's Editor: letters and colours in the tree, a bar on changed lines, the cursor and the
+// save in the status line, a second file beside the first, a new file, and the way to Changes.
+test("editor-changed-lines-split-new-file-and-show-changes", async () => {
+  test.setTimeout(90_000);
+  const e = await setupP10(tr);
+  seedFiles(e.repo);
+  writeFileSync(join(e.repo, "src/app.ts"), APP_TS.replace("export const c = 3;", "export const c = 33;"));
+  await openEditor(e, "editor drawing chat");
+  const page = e.page;
+  const bars = page.locator('[data-testid="editor-pane"][data-path="src/app.ts"] .cm-changedLine');
+  await openPath(page, "src/app.ts");
+  await expect(treeRow(page, "src/app.ts").getByTestId("editor-tree-mark")).toContainText("M", { timeout: UI_MS });
+  await expect(bars).toHaveCount(1, { timeout: UI_MS });
+  await expect(bars.first()).toHaveAttribute("data-change", "modified");
+
+  // Typing marks its line at once, and the status line says where and that it is not saved.
+  await content(page).locator(".cm-line").first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" // x");
+  await expect(page.getByTestId("editor-status")).toContainText(/Ln 1, Col \d+/);
+  await expect(page.getByTestId("editor-status")).toContainText("Unsaved");
+  await expect(bars).toHaveCount(2);
+
+  // Split needs a second file, which then stands beside the first; a tab click trades them.
+  await expect(page.getByTestId("editor-split")).toBeDisabled();
+  await treeRow(page, "src/util.ts").click();
+  await page.getByTestId("editor-split").click();
+  await expect(page.getByTestId("editor-pane")).toHaveCount(2);
+  await screenshot(page, "editor-changed-lines-split-new-file-and-show-changes", "split");
+  const paths = () => page.getByTestId("editor-pane").evaluateAll((els) => els.map((el) => el.getAttribute("data-path")));
+  expect(await paths()).toEqual(["src/util.ts", "src/app.ts"]);
+  await docTab(page, "src/app.ts").click();
+  await expect.poll(paths).toEqual(["src/app.ts", "src/util.ts"]);
+  await page.getByTestId("editor-split").click();
+  await expect(page.getByTestId("editor-pane")).toHaveCount(1);
+  await screenshot(page, "editor-changed-lines-split-new-file-and-show-changes", "unsaved");
+
+  // Saved: the line stays marked, now from the diff.
+  await content(page).click();
+  await page.keyboard.press("Meta+s");
+  await expect(docTab(page, "src/app.ts")).toHaveAttribute("data-dirty", "false", { timeout: UI_MS });
+  await expect(page.getByTestId("editor-status")).not.toContainText("Unsaved");
+  await expect(bars).toHaveCount(2);
+
+  // A new file goes in the open file's folder.
+  await page.getByTestId("editor-new-file").click();
+  await page.getByTestId("editor-tree-name-input").fill("fresh.ts");
+  await page.keyboard.press("Enter");
+  await expect(treeRow(page, "src/fresh.ts")).toBeVisible({ timeout: UI_MS });
+  await expect(code(page)).toHaveAttribute("data-path", "src/fresh.ts", { timeout: UI_MS });
+
+  // Files hidden and shown again; Show changes opens the Changes tab on the file.
+  await docTab(page, "src/app.ts").click();
+  await page.getByTestId("editor-more").click();
+  await page.getByTestId("editor-hide-tree").click();
+  await expect(page.getByTestId("editor-tree")).toHaveCount(0);
+  await page.getByTestId("editor-toggle-tree").click();
+  await expect(page.getByTestId("editor-tree")).toBeVisible();
+  await page.getByTestId("editor-show-changes").click();
+  await expect(page.getByTestId("changes-file")).toHaveAttribute("data-path", "src/app.ts", { timeout: UI_MS });
 });
 
 // Follow-ups 5.1: unsaved buffers are never dropped without the app's own confirm. Closing the

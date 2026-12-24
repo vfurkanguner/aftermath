@@ -39,9 +39,10 @@ import { landDraft } from "@/scm/scm-part2-view";
 import { requestScmReveal } from "@/scm/scm-reveal";
 import { errorText, fileRowsOf, type ScmFileRow, splitPath } from "@/scm/scm-view";
 import { openInEditorLater } from "../editor/open-later";
-import { onTabClosed, type SideTab } from "../side-tabs-store";
+import type { SideTab } from "../side-tabs-store";
 import { baseText, canDiscard, discardConfirmText, emptyText, firstChangedLine, inStatus } from "./changes-view";
 import { CommitLine, type CommitWay } from "./commit-line";
+import { memoryOf } from "./open-changes";
 
 /*
  * The side panel's Changes tab: the current thread's checkout (the project root, or its card's or
@@ -85,26 +86,6 @@ const readTree = (): boolean => {
     return false;
   }
 };
-
-/** Per tab, what the owner picked: kept while the tab is hidden (only the active tab is mounted). */
-interface TabMemory {
-  base: DiffBaseChoice | null;
-  selected: string | null;
-  message: string;
-}
-const memory = new Map<string, TabMemory>();
-const memoryOf = (tabId: string): TabMemory => {
-  let m = memory.get(tabId);
-  if (m === undefined) {
-    m = { base: null, selected: null, message: "" };
-    memory.set(tabId, m);
-  }
-  return m;
-};
-// A closed tab's memory goes with it (this module loads with the first Changes tab, before any closes).
-onTabClosed((tab) => {
-  if (tab.kind === "changes") memory.delete(tab.id);
-});
 
 const FAILURE_COPY: Record<DiffError, string> = {
   timeout: "Git took too long to compute the diff.",

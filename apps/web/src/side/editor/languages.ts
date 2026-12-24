@@ -54,5 +54,17 @@ export const extOf = (path: string): string => {
   return dot <= 0 ? "" : name.slice(dot + 1).toLowerCase();
 };
 
+const NAMES: Readonly<Record<string, string>> = {
+  js: "JavaScript", mjs: "JavaScript", cjs: "JavaScript", jsx: "JavaScript React",
+  ts: "TypeScript", mts: "TypeScript", cts: "TypeScript", tsx: "TypeScript React",
+  json: "JSON", jsonc: "JSON", css: "CSS", scss: "SCSS", html: "HTML", htm: "HTML", vue: "Vue", svelte: "Svelte",
+  md: "Markdown", mdx: "MDX", py: "Python", rs: "Rust", go: "Go", java: "Java", kt: "Kotlin", swift: "Swift", rb: "Ruby",
+  c: "C", h: "C", cc: "C++", cpp: "C++", hpp: "C++", m: "Objective-C", mm: "Objective-C++",
+  sql: "SQL", yml: "YAML", yaml: "YAML", toml: "TOML", sh: "Shell", zsh: "Shell", bash: "Shell",
+};
+
+/** The file's language as the Editor's status line names it. */
+export const languageNameOf = (path: string): string => NAMES[extOf(path)] ?? "Plain text";
+
 /** The file's language, or null for plain text. */
 export const languageLoaderOf = (path: string): Loader | null => BY_EXT[extOf(path)] ?? null;

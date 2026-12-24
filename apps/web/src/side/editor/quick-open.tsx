@@ -3,7 +3,7 @@ import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from "@
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
 import { fileIconOf } from "@/scm/file-icon";
-import { listFiles, openFile, setQuickOpen } from "./editor-store";
+import { focusEditor, listFiles, openFile, setQuickOpen } from "./editor-store";
 import { fuzzyRank } from "./editor-view";
 
 /*
@@ -34,7 +34,14 @@ export function QuickOpen({ tabId, open }: { tabId: string; open: boolean }) {
   const shown = useMemo(() => fuzzyRank(query, paths ?? [], SHOWN), [query, paths]);
   return (
     <Dialog open={open} onOpenChange={(o) => setQuickOpen(tabId, o)}>
-      <DialogContent className="overflow-hidden p-0" data-testid="editor-quick-open">
+      <DialogContent
+        className="overflow-hidden p-0"
+        data-testid="editor-quick-open"
+        onCloseAutoFocus={(e) => {
+          // To the file's text once it is there, so typing and the Editor's keys go on from it.
+          if (focusEditor(tabId)) e.preventDefault();
+        }}
+      >
         <DialogHeader className="sr-only">
           <DialogTitle>Open file</DialogTitle>
           <DialogDescription>Type part of a file's name or path</DialogDescription>

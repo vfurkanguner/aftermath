@@ -1,4 +1,4 @@
-import { type DiffBase, type DiffBaseChoice, type DiffFile, parsePatch, type ScmEntry } from "@aftermath/contracts";
+import { type DiffBase, type DiffBaseChoice, parsePatch, type ScmEntry } from "@aftermath/contracts";
 
 /*
  * The side panel's Changes tab (owner request 2026-12-10, "git diff on the right side, when
