@@ -113,15 +113,16 @@ export function GitPullRequestPage({ projectId, number, visible, onBack }: { rea
   return (
     <div data-testid="pull-request" data-number={number} data-state={pr?.prState.toLowerCase()} className="min-h-0 flex-1 overflow-auto">
       <div className="mx-auto flex max-w-195 flex-col px-7 py-4.5">
-        <button
+        <Button
           type="button"
+          variant="quiet"
           data-testid="pull-request-back"
           onClick={onBack}
-          className="-ml-0.5 flex w-fit items-center gap-1.5 rounded-sm text-ui-sm text-s3-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60"
+          className="-ml-0.5 h-auto w-fit gap-1.5 rounded-sm p-0 text-ui-sm font-normal hover:bg-transparent has-[>svg]:px-0"
         >
           <Icon name="arrowLeft" size="sm" />
           Pull requests
-        </button>
+        </Button>
         {error !== null ? (
           <p role="alert" data-testid="pull-request-error" className="mt-3 text-ui-sm text-status-danger">
             Could not read the pull request: {error}
@@ -397,8 +398,9 @@ function Files({ projectId, number, headSha }: { readonly projectId: string; rea
         const open = toggled.has(f.path) !== i < OPEN_FILES;
         return (
           <li key={f.path} data-testid="pull-request-file" data-path={f.path} className="overflow-hidden rounded-card shadow-hairline">
-            <button
+            <Button
               type="button"
+              variant="ghost"
               aria-expanded={open}
               onClick={() =>
                 setToggled((old) => {
@@ -407,14 +409,14 @@ function Files({ projectId, number, headSha }: { readonly projectId: string; rea
                   return next;
                 })
               }
-              className="flex h-10 w-full items-center gap-2 px-3.5 text-left text-ui-base text-text outline-none hover:bg-s3-fill focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+              className="h-10 w-full justify-start gap-2 rounded-none px-3.5 text-left text-ui-base font-normal text-text focus-visible:ring-inset has-[>svg]:px-3.5"
             >
               <Icon name={open ? "chevronDown" : "chevronRight"} size="sm" className="text-s3-muted" />
               <PathText path={f.path} />
               <Counts additions={f.additions} deletions={f.deletions} />
               <span className="flex-1" />
               <ChangeLetter change={changeOfDiffStatus(f.status)} />
-            </button>
+            </Button>
             {open ? (
               <div className="overflow-auto border-t border-sidebar-line">
                 <FileDiffBody file={f} diffStyle="unified" signs />

@@ -271,8 +271,8 @@ function FilterMenu({
         >
           <Icon name="filter" size="sm" />
           {count > 0 ? (
-            <span data-testid="pull-requests-filter-count" className="absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-s3-fill-2 px-1 text-[9px] text-text tabular-nums">
-              {count}
+            <span data-testid="pull-requests-filter-count" className="absolute -top-0.5 -right-0.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-s3-fill-2 px-1 text-ui-xs leading-none text-text tabular-nums">
+              <span className="scale-85">{count}</span>
             </span>
           ) : null}
         </Button>

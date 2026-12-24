@@ -1,5 +1,6 @@
 import type { ScmBranchHeader, ScmCardTarget, ScmTarget } from "@aftermath/contracts";
 import type { ComponentProps, ReactElement, ReactNode } from "react";
+import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
@@ -35,10 +36,11 @@ function HeaderButton({
   ...props
 }: ComponentProps<"button"> & { readonly icon: ReactNode; readonly over: ReactNode; readonly under: ReactNode; readonly end?: ReactNode }) {
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
       className={cn(
-        "flex h-full min-w-0 items-center gap-2.75 border-r border-sidebar-line pr-3 pl-4 text-left outline-none enabled:hover:bg-s3-fill focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset data-[state=open]:bg-s3-fill",
+        "h-full min-w-0 shrink justify-start gap-2.75 rounded-none border-r border-sidebar-line py-0 pr-3 pl-4 text-left focus-visible:ring-inset has-[>svg]:pr-3 has-[>svg]:pl-4 disabled:opacity-100 data-[state=open]:bg-s3-fill",
         className,
       )}
       {...props}
@@ -49,7 +51,7 @@ function HeaderButton({
         {under}
       </span>
       {end}
-    </button>
+    </Button>
   );
 }
 

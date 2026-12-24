@@ -1,4 +1,5 @@
 import type * as React from "react";
+import { Button } from "@/components/ui/button";
 import { Avatar } from "@/components/ui/avatar";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
@@ -98,17 +99,17 @@ export function GitWho({ name, agent }: { readonly name: string; readonly agent?
   );
 }
 
-const INITIAL = { xs: "size-3.75 text-[8px]", sm: "size-4 text-[8px]", md: "size-6 text-[9px]", lg: "size-7 text-ui-xs" } as const;
+const INITIAL = { xs: "size-3.75 [&>span]:scale-75", sm: "size-4 [&>span]:scale-75", md: "size-6 [&>span]:scale-85", lg: "size-7" } as const;
 
 /** A person's initial on a quiet disc (the Code tab, a pull request's page). Their name is beside it. */
 export function Initial({ name, size, className, ...props }: React.ComponentProps<"span"> & { readonly name: string; readonly size: keyof typeof INITIAL }) {
   return (
     <span
       aria-hidden="true"
-      className={cn("inline-flex shrink-0 items-center justify-center rounded-full bg-s3-fill leading-none font-semibold text-text select-none", INITIAL[size], className)}
+      className={cn("inline-flex shrink-0 items-center justify-center rounded-full bg-s3-fill text-ui-xs leading-none font-semibold text-text select-none", INITIAL[size], className)}
       {...props}
     >
-      {initialOf(name)}
+      <span>{initialOf(name)}</span>
     </span>
   );
 }
@@ -125,10 +126,12 @@ export function GitNote({ children, className, ...props }: React.ComponentProps<
 /** One word of the toolbar: pressed on a soft fill. */
 export function BarButton({ className, ...props }: React.ComponentProps<"button">) {
   return (
-    <button
+    <Button
       type="button"
+      variant="quiet"
+      size="row"
       className={cn(
-        "inline-flex h-7 shrink-0 items-center rounded-md px-2.75 text-ui-base font-medium whitespace-nowrap text-s3-muted outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/60 aria-pressed:bg-s3-fill aria-pressed:text-text aria-selected:bg-s3-fill aria-selected:text-text",
+        "px-2.75 text-ui-base hover:bg-transparent aria-pressed:bg-s3-fill aria-pressed:text-text aria-selected:bg-s3-fill aria-selected:text-text",
         className,
       )}
       {...props}

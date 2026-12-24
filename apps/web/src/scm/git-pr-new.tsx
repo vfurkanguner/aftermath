@@ -262,16 +262,18 @@ function BranchPick({
       onValueChange={onPick}
       disabled={disabled}
       trigger={
-        <button
+        <Button
           type="button"
+          variant="outline"
+          size="sm"
           data-testid={testId}
           aria-label={`${label}: ${value}`}
           disabled={disabled}
-          className="inline-flex h-8 max-w-64 items-center gap-2 rounded-lg px-2.75 font-mono text-ui-sm text-text shadow-outline outline-none hover:bg-s3-fill focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-60"
+          className="max-w-64 shrink gap-2 rounded-lg px-2.75 font-mono text-ui-sm font-normal has-[>svg]:px-2.75"
         >
           <span className="min-w-0 truncate">{value === "" ? "…" : value}</span>
           <Icon name="chevronDown" size="sm" className="text-s3-muted" />
-        </button>
+        </Button>
       }
       options={options.map((b) => ({ value: b, label: b, data: { "data-branch": b } }))}
     />
