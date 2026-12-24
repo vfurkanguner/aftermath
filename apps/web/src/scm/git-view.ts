@@ -28,11 +28,11 @@ export const matchesCommit = (row: Pick<ScmLogRow, "subject" | "author" | "sha">
 };
 
 /** Whose pull requests the list shows. */
-export type PrScope = "everyone" | "mine" | "review" | "agents";
+export type PrScope = "everyone" | "mine" | "review";
 
 /** The scope's own cut of the list (on top of the server's author). */
 export const inPrScope = (pr: ScmPrListItem, scope: PrScope): boolean =>
-  scope === "review" ? pr.prState === "OPEN" && reviewLine(pr).loud : scope === "agents" ? pr.byAgent : true;
+  scope === "review" ? pr.prState === "OPEN" && reviewLine(pr).loud : true;
 
 /** GitHub's new-issue page of the repository an issue's URL is in, or null. */
 export const newIssueUrl = (issueUrl: string | undefined): string | null => {

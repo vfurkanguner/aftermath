@@ -70,6 +70,8 @@ export const ScmStatus = Schema.Union([
     queuedMerges: NonNegativeInt,
     /** The merge, rebase, cherry-pick or revert in progress; absent when none is (or from an older server). */
     operation: Schema.optionalKey(ScmOperation),
+    /** The name git signs commits with here (`user.name`); absent when none is set. */
+    author: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({ state: Schema.Literal("no-git") }),
   /** AFT-601: which check of the `.git` failed and the command that fixes it. */

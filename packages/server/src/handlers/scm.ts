@@ -294,9 +294,13 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             if (r.kind === "state") {
               return (r.state === "unsafe-repo" ? { state: r.state, detail: r.detail } : { state: r.state }) satisfies ScmStatus;
             }
-            const [status, operation] = yield* Effect.all([Scm.readStatus(r.repo), MergeFlow.inProgress(r.repo)], { concurrency: 2 });
+            const [status, operation, author] = yield* Effect.all(
+              [Scm.readStatus(r.repo), MergeFlow.inProgress(r.repo), Scm.scmReadValue(r.repo, ["config", "--get", "user.name"])],
+              { concurrency: 3 },
+            );
             return {
               ...(operation === null ? {} : { operation: operation.operation }),
+              ...(author === "" ? {} : { author }),
               state: "ok",
               header: status.header,
               entries: status.entries,

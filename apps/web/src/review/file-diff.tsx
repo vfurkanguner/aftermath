@@ -141,7 +141,7 @@ export type DiffSelection = {
 };
 
 /** The rendered diff of a parsed patch. */
-function ParsedDiff({ patch, diffStyle, selection }: { patch: string; diffStyle: DiffStyle; selection?: DiffSelection }) {
+function ParsedDiff({ patch, diffStyle, selection, signs = false }: { patch: string; diffStyle: DiffStyle; selection?: DiffSelection; signs?: boolean }) {
   const parsed = useMemo(() => parseSingle(patch), [patch]);
   const scheme = useThemeScheme();
   // The callback is read through a ref, so the options object stays the same across renders.
@@ -158,6 +158,7 @@ function ParsedDiff({ patch, diffStyle, selection }: { patch: string; diffStyle:
       unsafeCSS: UNSAFE_CSS,
       // The review row already names the file.
       disableFileHeader: true,
+      ...(signs ? { diffIndicators: "classic" as const } : {}),
       // The code scrollers live in the diff's open shadow root: each is made focusable and named
       // after every render (G18), so the keyboard can scroll them. Sideways scrolling is kept.
       onPostRender: markDiffScrollers,
@@ -168,7 +169,7 @@ function ParsedDiff({ patch, diffStyle, selection }: { patch: string; diffStyle:
           }
         : {}),
     }),
-    [diffStyle, scheme, selectable],
+    [diffStyle, scheme, selectable, signs],
   );
   if (parsed === null) return <Unrenderable />;
   return <FileDiff fileDiff={parsed} options={options} selectedLines={selection?.selected ?? null} disableWorkerPool />;
@@ -197,12 +198,18 @@ export function sameFile(a: DiffFile, b: DiffFile): boolean {
   );
 }
 
-type BodyProps = { file: DiffFile; diffStyle: DiffStyle; selection?: DiffSelection };
+type BodyProps = {
+  file: DiffFile;
+  diffStyle: DiffStyle;
+  selection?: DiffSelection;
+  /** Marks changed lines with − and + (the Git page) instead of a bar. */
+  signs?: boolean;
+};
 const sameBodyProps = (a: BodyProps, b: BodyProps): boolean =>
-  a.diffStyle === b.diffStyle && sameFile(a.file, b.file) && a.selection?.selected === b.selection?.selected && (a.selection === undefined) === (b.selection === undefined);
+  a.diffStyle === b.diffStyle && a.signs === b.signs && sameFile(a.file, b.file) && a.selection?.selected === b.selection?.selected && (a.selection === undefined) === (b.selection === undefined);
 
 /** A single file's diff body. It never reads a file: only the patch the server sent. */
-export const FileDiffBody = memo(function FileDiffBody({ file, diffStyle, selection }: BodyProps) {
+export const FileDiffBody = memo(function FileDiffBody({ file, diffStyle, selection, signs = false }: BodyProps) {
   if (file.status === "type-changed") {
     return (
       <div data-testid="review-type-changed" className={NOTICE}>
@@ -266,7 +273,7 @@ export const FileDiffBody = memo(function FileDiffBody({ file, diffStyle, select
   }
   return (
     <ErrorBoundary scope="file diff" fallback={() => <Unrenderable />}>
-      <ParsedDiff patch={file.patch} diffStyle={diffStyle} {...(selection === undefined ? {} : { selection })} />
+      <ParsedDiff patch={file.patch} diffStyle={diffStyle} signs={signs} {...(selection === undefined ? {} : { selection })} />
     </ErrorBoundary>
   );
 }, sameBodyProps);
