@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxAction, type ComboboxOption } from "@/components/ui/combobox";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { blockedBy, groupMachines, wakeable } from "@/chat/machine-groups";
-import { useSshHosts } from "@/chat/machine-picker";
+import { useSshHosts } from "@/chat/move-targets";
 import {
   rememberMachines,
   setColumnPlacement,

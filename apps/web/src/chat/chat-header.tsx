@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { prefetchReviewPane } from "@/review/load";
 import { SandboxChip, SandboxControl } from "./sandbox-toggle";
 import { ChatLoopChip } from "./loop-chip";
-import { MoveStatus } from "./thread-move";
+import { MoveMenu } from "./move-menu";
 import { WorktreeMenu } from "./worktree-menu";
 import { formatCost, formatCostExact, formatTokens, formatTokensExact } from "@/usage/format";
 
@@ -224,7 +224,7 @@ function BranchControl({
  * with the sidebar-line hairline below.
  *
  * Kept from UI v2, because nothing else says them: the scheduled / from-terminal badges, "Folder
- * missing", the dirty-base note, the unsandboxed chip and the thread move status. The worktree
+ * missing", the dirty-base note, the unsandboxed chip and the thread's Move. The worktree
  * menu opens from the branch control (a chat's own worktree).
  * Memoised: its props are the thread's and project's stable records.
  */
@@ -356,8 +356,8 @@ export const ChatHeader = memo(function ChatHeader({
       {threadId !== null && projectId !== null && review !== null ? (
         <DiffStat threadId={threadId} projectId={projectId} review={review} worktree={isWorktree} />
       ) : null}
-      {/* Thread move: its progress (the composer's machine picker starts it). */}
-      {meta !== undefined && meta.parentThreadId === null ? <MoveStatus thread={meta} /> : null}
+      {/* The thread to another machine or project; its progress stands where the composer was. */}
+      {meta !== undefined ? <MoveMenu thread={meta} running={running} /> : null}
       {/* UI v3 (ChatSlack): the info button last, opening the chat's details. */}
       {details !== null && threadId !== null ? (
         <button

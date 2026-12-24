@@ -692,6 +692,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // Thread move: started and watched on this machine only; the other machine talks to the move
   // routes on the LAN app (owner devices), never to these.
   MoveThreadTo: HOST_ONLY,
+  BringThreadBack: HOST_ONLY,
   WatchThreadMoves: HOST_ONLY,
   CancelThreadMove: HOST_ONLY,
   StartAgentSignIn: HOST_ONLY,

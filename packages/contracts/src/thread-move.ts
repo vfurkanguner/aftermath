@@ -223,6 +223,8 @@ export const ThreadMoveView = Schema.Struct({
   bytesTotal: Size,
   /** Fixed words for a failure (`MOVE_COPY.errors`), null otherwise. */
   error: Schema.NullOr(Schema.String),
+  /** An `out` move that finished: the thread the other machine made (an `in` move of it brought it back). */
+  peerThreadId: Schema.optionalKey(Schema.String),
 });
 export type ThreadMoveView = typeof ThreadMoveView.Type;
 
@@ -248,10 +250,67 @@ export class ThreadMoveRefused extends Schema.TaggedError<ThreadMoveRefused>()("
 
 export const MOVE_COPY = {
   moving: "Moving to {name}… {pct}%",
-  arriving: "Arriving from {name}…",
+  movingTo: "Moving to {name}",
+  arriving: "Arriving from {name}",
   movedTo: "Moved to {name}",
   openOn: "Open on {name}",
-  movedHint: "This thread continues on {name}. Its history stays here, read-only.",
+  movedHint: "This copy is read-only",
+  /** Under the banner's title while a move runs, by how far it is. */
+  steps: {
+    preparing: "Getting the thread ready",
+    transferring: "Copying the conversation and its files",
+    transferringBranch: "Copying the conversation, the branch and its changes",
+    importing: "Setting it up there",
+    committing: "Almost done",
+  },
+  arrivingHint: "You can use it here in a moment",
+  bringBack: "Bring back",
+  bringingBack: "Bringing it back from {name}",
+  back: "Back on this Mac",
+  backHint: "The thread continues in a new copy. This older one is read-only.",
+  openBack: "Open thread",
+  failedTitle: "The thread didn't move",
+  dismiss: "Dismiss",
+  /** The header's Move: another machine, or another project here. */
+  menu: {
+    button: "Move",
+    title: "Move this thread",
+    search: "Move to…",
+    machine: "Machine",
+    project: "Project",
+    noProject: "No project",
+    asleep: "Asleep",
+    notConnected: "Not connected",
+    movedToProject: "Moved to {name}.",
+    movedToNoProject: "Moved out of the project.",
+  },
+  /** Asked before a thread moves: what goes with it, and what the move still needs. */
+  confirm: {
+    title: "Move to {name}?",
+    body: "The thread continues there, right where it is now.",
+    hereBody: "The thread continues here, right where it is now.",
+    asleepBody: "{name} is asleep. It wakes first, which takes about a minute, and the thread then continues there.",
+    sshBody: "Aftermath is set up on {name} first, over SSH. The thread then continues there.",
+    conversation: "Conversation",
+    turn: "1 turn",
+    turns: "{n} turns",
+    allOfIt: "All of it",
+    branch: "Branch",
+    changes: "Changed files",
+    noChanges: "None",
+    file: "1 file",
+    files: "{n} files",
+    /** A thread that works in the project's own folder: no branch moves. */
+    folder: "Files",
+    folderStays: "It uses {name}'s copy of the project",
+    account: "{agent} account",
+    move: "Move thread",
+    wake: "Wake and move",
+    connect: "Connect and move",
+    again: "Try again",
+    moving: "Moving…",
+    waking: "Waking {name}…",
+  },
   cancel: "Cancel",
   done: "Continued on {name}",
   /** The composer's machine picker (UI v2): where the chat runs; picking another machine moves it. */
@@ -269,8 +328,7 @@ export const MOVE_COPY = {
     /** The menu's first moment, before the machine list arrives. */
     loading: "Looking for your machines…",
     /** A cloud host asleep: picking it wakes it; picked again once awake, it takes the chat. */
-    wake: "Asleep · pick to wake it (about a minute)",
-    waking: "Waking {name} (about a minute). Pick it again once it's awake.",
+    wake: "Asleep. It wakes first, in about a minute",
     /** AFT-644: an SSH host from ~/.ssh/config never connected: picking it connects, then moves the chat. */
     sshNotConnected: "SSH · not connected yet",
     sshInstalling: "Installing Aftermath on {alias}…",
@@ -284,10 +342,10 @@ export const MOVE_COPY = {
     busy: "Stop the thread first: a turn, an approval, a queued message or a background agent is still going.",
     "card-busy": "The card is running or in the merge queue. Stop it or take it out first.",
     moving: "This thread is already moving.",
-    "no-project": "No project here has this repository. Add it first.",
-    "missing-base": "This machine's copy of the project lacks the branch's base commit. Pull it first.",
-    "branch-conflict": "This machine has the branch with other commits. Nothing was moved.",
-    "slug-taken": "A worktree with this name already exists here. Nothing was moved.",
+    "no-project": "The machine you are moving to doesn't have this project. Add it there, then move again.",
+    "missing-base": "The project on the machine you are moving to is behind. Pull there, then move again.",
+    "branch-conflict": "The machine you are moving to has this branch with other commits. Nothing was moved.",
+    "slug-taken": "The machine you are moving to already has a worktree with this name. Nothing was moved.",
     "unsupported-repo": "The worktree uses submodules or is not on its own branch.",
     offline: "The other machine is not reachable.",
     refused: "The other machine refused the move.",
@@ -343,12 +401,24 @@ export const SIGN_IN_COPY = {
   agentLabel: { claude: "Claude Code", codex: "Codex" } satisfies Record<SignInAgent, string>,
   /** The note's action beside the picker, and the dialog's title. */
   action: "Sign in to {agent} on {machine}",
+  title: "Sign in to {agent}",
+  on: "On {machine}",
+  step1: "Sign in on the page we open",
+  step2: "Paste the code it gives you",
+  step2Device: "Type this code on that page",
   starting: "Starting the sign-in on {machine}…",
-  openLink: "Open the sign-in page",
+  openLink: "Open sign-in page",
   deviceCode: "Enter this code on the page:",
   copy: "Copy",
-  pasteLabel: "Paste the code the page shows",
-  submit: "Continue",
+  copied: "Copied",
+  cancel: "Cancel",
+  close: "Done",
+  closeFailed: "Close",
+  retry: "Try again",
+  pasteLabel: "Code",
+  submit: "Sign in",
+  submitting: "Signing in…",
+  sendFailed: "The code could not be sent. Try again.",
   waiting: "Waiting for the sign-in to finish on {machine}…",
   done: "Signed in to {agent} on {machine}.",
   moving: "Signed in. Moving the thread…",
@@ -372,6 +442,12 @@ export const SIGN_IN_COPY = {
 export const ThreadMoveRpcs = RpcGroup.make(
   Rpc.make("MoveThreadTo", {
     payload: { threadId: Schema.String, hostId: Schema.String },
+    success: Schema.Struct({ moveId: Schema.String }),
+    error: Schema.Union([NotFound, ThreadMoveRefused, DbError]),
+  }),
+  /** Pulls a thread that was moved from here back from the machine it went to; it arrives as a new thread. */
+  Rpc.make("BringThreadBack", {
+    payload: { threadId: Schema.String },
     success: Schema.Struct({ moveId: Schema.String }),
     error: Schema.Union([NotFound, ThreadMoveRefused, DbError]),
   }),
