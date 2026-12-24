@@ -135,8 +135,8 @@ const onReveal = (e: Event): void => {
 };
 
 const DELETE_REFUSED: Record<"busy" | "card", string> = {
-  busy: "A turn is running in this chat. Stop it first, then delete the chat.",
-  card: "This is the chat of a card that is In progress, Review or Test. Move the card to Done (or back to To do) first.",
+  busy: "A turn is running in this thread. Stop it first, then delete the thread.",
+  card: "This is the thread of a card that is In progress, Review or Test. Move the card to Done (or back to To do) first.",
 };
 
 /** The delete confirmation's text: what goes with the chat, and what stays. */
@@ -145,7 +145,7 @@ const deleteText = (thread: Thread, hasChildren: boolean): string =>
     thread.queue === undefined ? "" : `, and its ${thread.queue.length} queued message(s) are never sent`
   }. This cannot be undone.${
     thread.worktree === undefined ? "" : ` Its worktree (${thread.worktree.branch}) stays on disk.`
-  }${hasChildren ? " Its card chats leave the sidebar; open them from their cards." : ""}`;
+  }${hasChildren ? " Its card threads leave the sidebar; open them from their cards." : ""}`;
 
 /**
  * A sidebar chat's delete confirmation, shared by root and child rows. A refusal (a running turn,
@@ -188,7 +188,7 @@ function DeleteThreadDialog({
       open={open}
       title={`Delete “${thread.card?.title ?? thread.title}”?`}
       description={deleteText(thread, hasChildren)}
-      confirmLabel="Delete chat"
+      confirmLabel="Delete thread"
       danger
       busy={deleting}
       testId="thread-delete-dialog"
@@ -565,7 +565,7 @@ const ThreadRow = memo(function ThreadRow({
             // The row opens this menu from the keyboard (`opensMenu`); see there.
             tabIndex={-1}
             aria-hidden="true"
-            aria-label={`Chat options for ${thread.title}`}
+            aria-label={`Thread options for ${thread.title}`}
             // At the row's right edge on hover; the time sits left of it.
             className={cn(
               "absolute top-1/2 right-1 size-6 -translate-y-1/2 text-text-muted opacity-0 hover:text-text group-hover/thread:opacity-100 focus-visible:opacity-100",
@@ -742,7 +742,7 @@ const ChildRow = memo(function ChildRow({
                 // The row opens this menu from the keyboard (`opensMenu`); see there.
                 tabIndex={-1}
                 aria-hidden="true"
-                aria-label={`Chat options for ${title}`}
+                aria-label={`Thread options for ${title}`}
                 className={cn(
                   "absolute top-1/2 right-1 size-6 -translate-y-1/2 text-text-muted opacity-0 hover:text-text group-hover/thread:opacity-100 focus-visible:opacity-100",
                   menuOpen && "opacity-100",
@@ -1032,7 +1032,7 @@ function NewChatWorktreeItem({ projectId, onSelect }: { projectId: string | unde
   return (
     <DropdownMenuItem data-testid="new-chat-worktree" disabled={!usable} onSelect={onSelect}>
       <Icon name="branch" size="auto" />
-      New chat in a worktree
+      New thread in a worktree
     </DropdownMenuItem>
   );
 }
@@ -1466,7 +1466,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                 <TooltipTrigger asChild>
                   <SidebarIconButton
                     testId="open-spotlight"
-                    label={`Search chats, ${formatShortcut(SPOTLIGHT_SHORTCUT_ID)}`}
+                    label={`Search threads, ${formatShortcut(SPOTLIGHT_SHORTCUT_ID)}`}
                     icon="search"
                     onClick={() => openSpotlight()}
                   />
@@ -1486,18 +1486,18 @@ export function Sidebar({ app }: { app: AppInfoState }) {
               // Non-modal on purpose (the primitive default): see dropdown-menu.tsx.
               <DropdownMenu modal={false}>
                 <DropdownMenuTrigger asChild>
-                  <button type="button" data-testid="new-chat-menu" aria-label="New chat options" className={NEW_CHAT_MENU_TRIGGER}>
+                  <button type="button" data-testid="new-chat-menu" aria-label="New thread options" className={NEW_CHAT_MENU_TRIGGER}>
                     <Icon name="chevronDown" size="auto" className="size-3" />
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem data-testid="new-chat-plain" onSelect={() => newChat(false)}>
                     <Icon name="compose" size="auto" />
-                    New chat
+                    New thread
                   </DropdownMenuItem>
                   <DropdownMenuItem data-testid="new-chat-daily" onSelect={() => openDraft(null, { focusComposer: true })}>
                     <Icon name="chat" size="auto" />
-                    New daily chat
+                    New daily thread
                   </DropdownMenuItem>
                   <NewChatWorktreeItem projectId={current?.project.id} onSelect={() => newChat(true)} />
                 </DropdownMenuContent>
@@ -1593,7 +1593,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                   className={cn(SWITCH_TAB, overChatsTab && "bg-s3-fill-2")}
                 >
                   <Icon name="chatCircle" aria-hidden="true" />
-                  Chats
+                  Threads
                 </TabsTrigger>
                 <TabsTrigger value="projects" data-testid="sidebar-tab-projects" className={SWITCH_TAB}>
                   <Icon name="folder" aria-hidden="true" />
@@ -1611,8 +1611,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                 className={cn("mt-0 flex shrink-0 grow flex-col rounded-lg data-[state=inactive]:hidden", overChats && DROP_OVER)}
               >
                 <div data-testid="sidebar-list" className="mt-2 flex flex-col">
-                  {/* Every project's chats mixed, newest first; each row's hover names its project. */}
-                  <section data-testid="sidebar-recent" aria-label="Chats" className="flex flex-col">
+                  {/* Every project's threads mixed, newest first; each row's hover names its project. */}
+                  <section data-testid="sidebar-recent" aria-label="Threads" className="flex flex-col">
                     <RecentTree
                       threads={recent}
                       projectNames={projectNames}

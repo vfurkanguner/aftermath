@@ -39,7 +39,7 @@ const TAB_META: Record<SettingsTabId, TabMeta> = {
   general: { label: "General", icon: "settings", localOnly: false },
   appearance: { label: "Appearance", icon: "theme", localOnly: false },
   // AFT-530: the suggested next message in the composer (a host's own setting).
-  chat: { label: "Chat", icon: "chat", localOnly: false },
+  chat: { label: "Thread", icon: "chat", localOnly: false },
   voice: { label: "Voice", icon: "mic", localOnly: true },
   sandbox: { label: "Sandbox", icon: "trusted", localOnly: false },
   device: { label: "Device", icon: "phone", localOnly: false },

@@ -164,14 +164,14 @@ function ReasoningPart({ text, streaming, scopeId, turnOpen }: { text: string; s
   );
 }
 
-const ACCOUNT_REMOVED_COPY = "This chat's account was removed.";
+const ACCOUNT_REMOVED_COPY = "This thread's account was removed.";
 const RETRY_LABEL = "Retry";
 const RETRY_WITHOUT_FILES_LABEL = "Retry without attachments";
 const RETRY_WITHOUT_FILES_HINT = "The attachments cannot be sent again: attach them again if the agent needs them.";
 const AWAITING_APPROVAL_COPY = "Waiting for your approval";
 const AWAITING_ANSWER_COPY = "Waiting for your answer";
 const AWAITING_PLAN_COPY = "Waiting for you to review the plan";
-const SANDBOX_SWITCH_LABEL = "Switch this chat to Unsandboxed";
+const SANDBOX_SWITCH_LABEL = "Switch this thread to Unsandboxed";
 const ERROR_BUTTON_CLASS =
   "mt-2 h-7 rounded-md border border-border px-2.5 text-[12px] text-text hover:bg-surface-2";
 

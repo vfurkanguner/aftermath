@@ -13,7 +13,7 @@ const { screenshot, record, writeReport } = createReporter("aft-614-report-jobs-
 const tr = newP13Tracker();
 /** `REPORT_JOBS_HINT` (apps/web/src/settings/chat-section.tsx). */
 const HINT =
-  "When a long job the agent ran with board_run_job ends, or a card the chat created merges, stalls or needs you, and the chat is idle, the agent gets a short turn to report it. Off: the chat only shows the line.";
+  "When a long job the agent ran with board_run_job ends, or a card the thread created merges, stalls or needs you, and the thread is idle, the agent gets a short turn to report it. Off: the thread only shows the line.";
 
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {

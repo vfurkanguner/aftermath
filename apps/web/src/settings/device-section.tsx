@@ -10,7 +10,7 @@ import { ManagedLabel, useLocked } from "./managed";
 /** Spec copy (plan 2026-11-30-device-panel, Global Constraints). */
 const LABEL = "Let Claude use the device";
 const HINT =
-  "Claude can see and use the simulator or emulator open in a chat's Device tab: screenshots, taps, typing, buttons, launching apps. Off, the tab still works by hand.";
+  "Claude can see and use the simulator or emulator open in a thread's Device tab: screenshots, taps, typing, buttons, launching apps. Off, the tab still works by hand.";
 const UPDATE_FAILED = "Could not save the change. Try again.";
 /** Card 2026-12-11: the only trace of Lightweight mode while simslim is not installed. */
 export const SIMSLIM_HINT = "Install simslim to run lighter simulators:";

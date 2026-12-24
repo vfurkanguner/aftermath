@@ -242,11 +242,11 @@ export const NESTED_REPO_REFUSED_MESSAGE =
  * cause, not the sandbox. `unreadable` keeps the generic sandbox copy.
  */
 export const GIT_LINKED_CHECKOUT_MESSAGE =
-  "This project's .git is a linked checkout or submodule, so the Bash sandbox can't protect it. Turn the sandbox off for this chat, or open the main checkout.";
+  "This project's .git is a linked checkout or submodule, so the Bash sandbox can't protect it. Turn the sandbox off for this thread, or open the main checkout.";
 export const GIT_CONFIG_REDIRECT_MESSAGE =
-  "This project's git config points git at another folder or runs a program from inside .git, so the Bash sandbox can't protect it. Remove that setting, or turn the sandbox off for this chat.";
+  "This project's git config points git at another folder or runs a program from inside .git, so the Bash sandbox can't protect it. Remove that setting, or turn the sandbox off for this thread.";
 export const GIT_WORKTREE_LINK_MESSAGE =
-  "This worktree's link to the project's .git is not the one git writes, so the Bash sandbox can't protect it. Remove and recreate the worktree, or turn the sandbox off for this chat.";
+  "This worktree's link to the project's .git is not the one git writes, so the Bash sandbox can't protect it. Remove and recreate the worktree, or turn the sandbox off for this thread.";
 const GIT_ISSUE_MESSAGES: Readonly<Record<ProjectGitIssue, string>> = {
   unreadable: SANDBOX_UNAVAILABLE_MESSAGE,
   "git-dir-not-a-directory": GIT_LINKED_CHECKOUT_MESSAGE,
@@ -270,7 +270,7 @@ export const gitRefusedMessage = (check: { readonly issue: ProjectGitIssue; read
  * Settings shows the reason on its row.
  */
 export const extraPathRefusedMessage = (path: string): string =>
-  `The extra write folder ${shownPath(path)} is no longer allowed (see Settings → Sandbox). Remove it there, or turn the sandbox off for this chat.`;
+  `The extra write folder ${shownPath(path)} is no longer allowed (see Settings → Sandbox). Remove it there, or turn the sandbox off for this thread.`;
 /** A path in a message: at most this many characters (a planted entry can be any length). */
 const SHOWN_PATH_MAX = 200;
 const EMPTY_PATH_SHOWN = "(empty)";
@@ -1114,7 +1114,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           {
             name: THREAD_READ_TOOL,
             description:
-              "Reads this chat's earlier turns, as stored by Aftermath (whichever agent ran them). Without `turn`: lists the turns, " +
+              "Reads this thread's earlier turns, as stored by Aftermath (whichever agent ran them). Without `turn`: lists the turns, " +
               "numbered from 1, one line each (`offset`: the first turn to list). With `turn`: that turn's whole text, the user's " +
               "message then the reply, a page at a time from character `offset`. Use it for details a context handoff summarized.",
             params: [
@@ -1134,7 +1134,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                     offset: offset !== undefined && Number.isFinite(offset) ? offset : undefined,
                   });
                 }),
-                Effect.catchCause(() => Effect.succeed({ text: "The chat's history could not be read.", isError: true })),
+                Effect.catchCause(() => Effect.succeed({ text: "The thread's history could not be read.", isError: true })),
               ),
           },
         ],
@@ -2204,7 +2204,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                 // Its move publishes no `thread-idle`: this turn end publishes the one, below.
                 followCardAccount(threadId, false).pipe(
                   Effect.catchCause((cause) =>
-                    Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`turn ${turnId} card chat not moved to its card's account`),
+                    Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`turn ${turnId} card thread not moved to its card's account`),
                   ),
                 ),
               ),
@@ -2259,8 +2259,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         if (!unprompted) {
           yield* followCardAccount(threadId).pipe(
             Effect.catchTags({
-              AccountNotFound: () => log(`card chat ${threadId} not moved: its card's account is gone`),
-              AccountInvalid: () => log(`card chat ${threadId} not moved: its card's account cannot be used`),
+              AccountNotFound: () => log(`card thread ${threadId} not moved: its card's account is gone`),
+              AccountInvalid: () => log(`card thread ${threadId} not moved: its card's account cannot be used`),
             }),
           );
         }
@@ -2830,7 +2830,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         const thread = yield* getThread(threadId);
         if (thread.accountId === card.value.accountId) return;
         yield* moveAccount(threadId, card.value.accountId, true, announceIdle);
-        yield* log(`card chat ${threadId} moved to its card's account`);
+        yield* log(`card thread ${threadId} moved to its card's account`);
       });
 
     const claimForMove: ChatServiceShape["claimForMove"] = (threadIds) =>
@@ -2939,12 +2939,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         if (agentChanges && (thread.card !== undefined || (yield* Threads.isCardThread(threadId).pipe(withDb)))) {
           return yield* refuse(
             "card-run",
-            `A card's chat runs on the card's agent (${registry.get(thread.agent).info.label}), so the board's runs stay on it. Change the card's agent on the board instead.`,
+            `A card's thread runs on the card's agent (${registry.get(thread.agent).info.label}), so the board's runs stay on it. Change the card's agent on the board instead.`,
           );
         }
         // Like a send's claim: checked and held in one synchronous step.
         yield* Effect.suspend(() => {
-          if (moveHeld.has(threadId)) return refuse("moving", "This chat is moving to another machine. Switch once it has arrived.");
+          if (moveHeld.has(threadId)) return refuse("moving", "This thread is moving to another machine. Switch once it has arrived.");
           if (turns.has(threadId) || held.has(threadId) || hub.status(threadId) !== "idle") {
             return refuse("busy", "A turn is running. Stop the turn (or wait for it to end), then switch.");
           }
@@ -2954,7 +2954,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           if ((agentChanges || p.model !== thread.model) && running > 0) {
             return refuse(
               "background",
-              `${registry.get(thread.agent).info.label} still runs ${running === 1 ? "a background job" : `${running} background jobs`} in this chat; switching would end ${running === 1 ? "it" : "them"}. Stop ${running === 1 ? "it" : "them"} first, then switch.`,
+              `${registry.get(thread.agent).info.label} still runs ${running === 1 ? "a background job" : `${running} background jobs`} in this thread; switching would end ${running === 1 ? "it" : "them"}. Stop ${running === 1 ? "it" : "them"} first, then switch.`,
             );
           }
           held.add(threadId);

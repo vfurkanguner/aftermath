@@ -253,7 +253,7 @@ describe("treeKeyAction", () => {
 });
 
 describe("rowMark", () => {
-  test("shows the more pressing of the row's own state and its folded card chats', its own on a tie", () => {
+  test("shows the more pressing of the row's own state and its folded card threads', its own on a tie", () => {
     expect(rowMark("idle", null)).toEqual({ state: "idle", fromChild: false });
     expect(rowMark("running", null)).toEqual({ state: "running", fromChild: false });
     expect(rowMark("idle", "failed")).toEqual({ state: "failed", fromChild: true });
@@ -265,10 +265,10 @@ describe("rowMark", () => {
 
 describe("childSummary", () => {
   const states = (...threads: Thread[]) => threads.map(childState);
-  test("counts the chats, then each state in the rows' words", () => {
-    expect(childSummary(states(t("a", boardCard("todo", null))))).toBe("1 card chat");
+  test("counts the threads, then each state in the rows' words", () => {
+    expect(childSummary(states(t("a", boardCard("todo", null))))).toBe("1 card thread");
     expect(childSummary(states(t("a", boardCard("review", "reviewing")), t("b", boardCard("test", "test-error"))))).toBe(
-      "2 card chats · 1 test error · 1 reviewing",
+      "2 card threads · 1 test error · 1 reviewing",
     );
     expect(
       childSummary(
@@ -280,7 +280,7 @@ describe("childSummary", () => {
           t("e", boardCard("todo", null)),
         ),
       ),
-    ).toBe("5 card chats · 1 needs approval · 2 queued · 1 reviewing");
+    ).toBe("5 card threads · 1 needs approval · 2 queued · 1 reviewing");
   });
   test("a collapsed parent's lamp: needs you, then failed, then running", () => {
     const reviewing = t("a", boardCard("review", "reviewing"));

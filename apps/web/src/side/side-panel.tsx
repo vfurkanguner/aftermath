@@ -71,7 +71,7 @@ interface Drag {
 }
 
 /** The empty state's copy, with no chat to follow. */
-const EMPTY_COPY = "Open a chat to use the side panel";
+const EMPTY_COPY = "Open a thread to use the side panel";
 
 /** The active tab of the chat's set: only this body is ever mounted. */
 function SideBody({ chat }: { chat: ActiveChat }) {

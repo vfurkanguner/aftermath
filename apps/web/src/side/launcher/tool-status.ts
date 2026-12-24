@@ -64,7 +64,7 @@ export const changesStatus = (totals: { readonly files: number; readonly additio
     ? still("No changes")
     : still(`+${totals.additions} ${MINUS}${totals.deletions} · ${plural(totals.files, "file", "files")}`);
 
-export const NOTES_STATUS: ToolStatus = still("Card and chat notes");
+export const NOTES_STATUS: ToolStatus = still("Card and thread notes");
 
 /** Agent Session History: every past session, searchable (card 2026-12-14). */
 export const HISTORY_STATUS: ToolStatus = still("Search past agent sessions");

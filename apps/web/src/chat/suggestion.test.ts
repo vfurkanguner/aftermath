@@ -27,7 +27,7 @@ describe("composerSuggestion (AFT-530)", () => {
     expect(view.turns[0]!.parts.map((p) => p.kind)).toEqual(["text"]);
   });
 
-  test("skipped: setting off, a turn running, an empty new chat, no suggestion", () => {
+  test("skipped: setting off, a turn running, an empty new thread, no suggestion", () => {
     const view = foldEvents(emptyThreadView, turn("a", { type: "turn-completed" }, "Commit this"));
     expect(composerSuggestion(view, { enabled: false, running: false })).toBeNull();
     expect(composerSuggestion(view, { enabled: true, running: true })).toBeNull();

@@ -68,7 +68,7 @@ test("side-open-page", async () => {
   const launcher = page.getByTestId("side-new-tab-page");
   await expect(launcher).toBeVisible({ timeout: UI_MS });
   await expect(launcher.getByRole("heading")).toHaveText("Open");
-  await expect(launcher).toContainText("for this chat");
+  await expect(launcher).toContainText("for this thread");
   await expect(page.getByTestId("side-launcher-search")).toHaveAttribute("placeholder", "Open a tool, file or URL");
   await expect(page.getByTestId("side-pin-hint")).toHaveText("Pin a tool to keep it in the tab bar");
 
@@ -80,7 +80,7 @@ test("side-open-page", async () => {
   await expect(status(page, "terminal")).toHaveAttribute("data-live", "false");
   await expect(status(page, "device")).toHaveText("No device");
   await expect(status(page, "editor")).toHaveText("No files open");
-  await expect(status(page, "notes")).toHaveText("Card and chat notes");
+  await expect(status(page, "notes")).toHaveText("Card and thread notes");
   await expect(status(page, "history")).toHaveText("Search past agent sessions");
   await expect(page.getByTestId("side-recent")).toHaveCount(0);
   await screenshot(page, t, "launcher");

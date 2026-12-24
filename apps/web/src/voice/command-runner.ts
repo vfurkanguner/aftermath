@@ -190,7 +190,7 @@ const quote = (text: string): string => {
 };
 
 const DOCK: Partial<Record<CommandId, { readonly command: DockCommand; readonly text: string }>> = {
-  "new-chat": { command: "new-tab", text: "New chat." },
+  "new-chat": { command: "new-tab", text: "New thread." },
   "open-board": { command: "board", text: "Board." },
   "open-settings": { command: "settings", text: "Settings." },
   "open-terminal": { command: "terminal", text: "Terminal." },
@@ -256,7 +256,7 @@ export const runVoiceCommand = (utterance: string, panelId: string | null): void
   }
   const panel = panelVoice(panelId);
   if (panel === null) {
-    note("Open a chat first.");
+    note("Open a thread first.");
     return;
   }
   const fresh = () => panelVoice(panelId);
@@ -271,7 +271,7 @@ export const runVoiceCommand = (utterance: string, panelId: string | null): void
       const queued = panel.running;
       pending(queued ? "Queueing the message…" : "Sending the message…", () => {
         const now = fresh();
-        if (now === null) return "The chat closed; nothing was sent.";
+        if (now === null) return "The thread closed; nothing was sent.";
         if (now.text !== said) return "The message changed; not sent.";
         if (!now.canSend) return "Nothing to send.";
         now.send();

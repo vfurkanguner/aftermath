@@ -28,8 +28,8 @@ const VERSION = /^\d{1,6}(\.\d{1,6}){0,3}$/;
 /** The settings a team may lock: `section.field` of `AppSettings`, with the values each accepts. */
 export const LOCKABLE_SETTINGS = {
   "notify.enabled": { label: "Notifications", values: [true, false] },
-  "sandbox.newChats": { label: "Sandbox for new chats", values: ["on", "off"] },
-  "sandbox.newChatMode": { label: "Approvals for new chats", values: ["auto", "ask"] },
+  "sandbox.newChats": { label: "Sandbox for new threads", values: ["on", "off"] },
+  "sandbox.newChatMode": { label: "Approvals for new threads", values: ["auto", "ask"] },
   "device.claudeUsesDevice": { label: "Let Claude use the device", values: [true, false] },
   "browser.claudeUsesBrowser": { label: "Let Claude use the browser", values: [true, false] },
   "browser.chromeImport": { label: "Import browser sessions from Chrome", values: [true, false] },
@@ -99,7 +99,7 @@ export const modelAllowed = (policy: Pick<TeamPolicy, "allowedModels"> | null | 
 
 /** The words a held-back turn shows when its model is not one the team allows. */
 export const modelNotAllowedNotice = (model: string): string =>
-  `Your team does not allow the model ${model}. Pick one of the models your team allows in a new chat.`;
+  `Your team does not allow the model ${model}. Pick one of the models your team allows in a new thread.`;
 
 const parts = (version: string): number[] => {
   const core = /^v?(\d+(?:\.\d+)*)/.exec(version.trim());

@@ -32,7 +32,7 @@ const KIND_ROWS: ReadonlyArray<{
 ];
 const WHEN_LABEL: Readonly<Record<NotifyWhen, string>> = {
   background: "When Aftermath is in the background",
-  "background-or-hidden": "In the background, or when the chat isn't visible",
+  "background-or-hidden": "In the background, or when the thread isn't visible",
 };
 const UPDATE_FAILED = "Could not save the change. Try again.";
 const TEST_FAILED = "Could not send the test notification.";

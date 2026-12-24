@@ -103,7 +103,7 @@ export const keptReason = (
   if (w.locked) return "locked";
   if (w.prunable) return "its folder is missing";
   if (w.detached || w.branch === null) return "detached HEAD";
-  if (w.origin !== null || w.cardId !== null || w.threadId !== null) return "belongs to a card or chat";
+  if (w.origin !== null || w.cardId !== null || w.threadId !== null) return "belongs to a card or thread";
   if (w.dirty !== false) return "has uncommitted changes";
   if (!isIdleWorktree(w, now)) return "used recently";
   return null;

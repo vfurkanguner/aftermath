@@ -29,7 +29,7 @@ const tagOf = (error: unknown): string =>
 type Refusal = { readonly reason: "elsewhere" | "taken" | "live"; readonly where: string | null; readonly threadId: string | null };
 const refusalOf = (error: unknown): Refusal | null => (tagOf(error) === "OutsideSessionRefused" ? (error as Refusal) : null);
 
-export const TAKEN_COPY = "Another chat already continues this session.";
+export const TAKEN_COPY = "Another thread already continues this session.";
 export const IMPORT_FAILED_COPY = "Could not continue this session. Try again.";
 /** The preview's note when it shows only the first messages (an import keeps the newest ones). */
 export const PREVIEW_TRUNCATED_COPY = "Only the beginning is shown here; the session is imported (older messages may be left out).";
@@ -366,7 +366,7 @@ function PreviewPane({
           {session.source === "codex"
             ? live
               ? CODEX_LIVE_COPY
-              : "A Codex session: continues it in a Codex chat in Aftermath."
+              : "A Codex session: continues it in a Codex thread in Aftermath."
             : live
               ? "Still active in the terminal: Aftermath will continue a copy of it."
               : "Continues this session in Aftermath, as /resume would."}

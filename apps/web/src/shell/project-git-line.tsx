@@ -30,7 +30,7 @@ export function ProjectContextMenu({ projectId, children }: { readonly projectId
         </ContextMenuItem>
         <ContextMenuItem data-testid="project-menu-new-chat" onSelect={() => openDraft(projectId, { focusComposer: true })}>
           <Icon name="add" />
-          New chat
+          New thread
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem data-testid="project-menu-scm" disabled={!scm} onSelect={() => openScm(projectId)}>

@@ -44,7 +44,7 @@ describe("machine picker", () => {
     expect(cloud.map((m) => m.id)).toEqual(["c1"]);
   });
 
-  test("a machine takes the chat only when connected, reachable and without a problem", () => {
+  test("a machine takes the thread only when connected, reachable and without a problem", () => {
     expect(blockedBy(machine({}))).toBeNull();
     expect(blockedBy(machine({ state: "working" }))).toBeNull();
     expect(blockedBy(machine({ state: "unknown" }))).toBeNull();

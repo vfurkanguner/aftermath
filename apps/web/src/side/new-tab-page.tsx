@@ -31,7 +31,7 @@ import { activateTab, onTabsRekeyed, sideTabsOf } from "./side-tabs-store";
  */
 
 export const NEW_TAB_HEADING = "Open";
-export const NEW_TAB_SCOPE = "for this chat";
+export const NEW_TAB_SCOPE = "for this thread";
 export const SEARCH_PLACEHOLDER = "Open a tool, file or URL";
 export const RECENT_HEADING = "Recently opened";
 export const PIN_HINT = "Pin a tool to keep it in the tab bar";

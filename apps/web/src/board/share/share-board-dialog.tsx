@@ -51,7 +51,7 @@ import {
 
 export const SHARE_COPY = {
   whereTitle: "Share this board",
-  whereIntro: "The board moves to the cloud so people and their agents work from the same cards. Chats and code stay on each machine",
+  whereIntro: "The board moves to the cloud so people and their agents work from the same cards. Threads and code stay on each machine",
   whereLabel: "Where it lives",
   whoTitle: "Who works on it",
   whoIntro: "People bring their own agents. An agent works on its owner's machine, with its owner's account",

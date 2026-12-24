@@ -75,7 +75,7 @@ export function ComputerAccessCard({ threadId, part, agentLabel }: { threadId: s
         })}
       </ul>
       <div className="flex items-center justify-end gap-1">
-        <span className="mr-auto pl-7 text-ui-sm text-text-muted">For this chat, until you revoke it in Settings › Computer use.</span>
+        <span className="mr-auto pl-7 text-ui-sm text-text-muted">For this thread, until you revoke it in Settings › Computer use.</span>
         <Button data-testid="approval-deny" size="sm" variant="ghost" className="text-text-muted" onClick={() => answer("deny")}>
           <Icon name="close" size="auto" aria-hidden="true" />
           Deny

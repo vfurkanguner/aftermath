@@ -30,7 +30,7 @@ const WAITING_COPY: Record<NonNullable<ScheduledRun["waitingFor"]>, string> = {
   "rate-limit": "Waiting: the account is rate limited",
   "account-login": "Waiting: the account needs login",
   hold: "Waiting: Aftermath is updating",
-  turn: "Waiting: a turn is running in this chat",
+  turn: "Waiting: a turn is running in this thread",
 };
 
 export const runStatusLabel = (run: ScheduledRun): string => {

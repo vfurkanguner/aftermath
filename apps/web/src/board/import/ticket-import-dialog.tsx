@@ -35,7 +35,7 @@ export const IMPORT_COPY = {
       ? `Drop a CSV exported from ${EXPORT_PATH.jira} or ${EXPORT_PATH.linear}. Aftermath reads the file once and never connects to Jira or Linear.`
       : `Drop a CSV exported from ${EXPORT_PATH[tracker]}. Aftermath reads the file once and never connects to ${BOARD_SOURCE_NAME[tracker]}.`,
   agent: (tracker: TrackerSource | null) =>
-    `Or ask an agent in a chat: it reads the tickets with your ${tracker === null ? "Atlassian or Linear" : tracker === "jira" ? "Atlassian" : "Linear"} connector and adds them to the board.`,
+    `Or ask an agent in a thread: it reads the tickets with your ${tracker === null ? "Atlassian or Linear" : tracker === "jira" ? "Atlassian" : "Linear"} connector and adds them to the board.`,
   otherTracker: (found: TrackerSource, asked: TrackerSource) =>
     `This is a ${BOARD_SOURCE_NAME[found]} export, not a ${BOARD_SOURCE_NAME[asked]} one. Choose ${BOARD_SOURCE_NAME[found]} under Import, or drop a ${BOARD_SOURCE_NAME[asked]} CSV.`,
   drop: "Drop a CSV file here, or choose one",

@@ -101,7 +101,7 @@ export const buildTrayModel = (s: BackgroundState): TrayModel => ({
       return item(`needs-${n}`, menuTitle(i.title), { type: "open", ...(target === undefined ? {} : { target }) });
     }),
     ...(s.items.length === 0 ? [] : [SEPARATOR]),
-    item("new-chat", "New chat", { type: "open", target: { type: "new-chat" } }),
+    item("new-chat", "New thread", { type: "open", target: { type: "new-chat" } }),
     SEPARATOR,
     item("settings", "Settings…", { type: "open", target: { type: "open-settings" } }),
     item("updates", "Check for Updates…", { type: "check-release" }),

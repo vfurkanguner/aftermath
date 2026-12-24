@@ -76,7 +76,7 @@ function RenameRow({ thread }: { thread: Thread }) {
     if (r === "ok") {
       setEditing(false);
       setError(null);
-    } else setError(r === "invalid" ? "A title needs 1 to 120 characters." : "Could not rename the chat.");
+    } else setError(r === "invalid" ? "A title needs 1 to 120 characters." : "Could not rename the thread.");
   };
   if (!editing) {
     return (
@@ -96,7 +96,7 @@ function RenameRow({ thread }: { thread: Thread }) {
       <div className="flex gap-1.5">
         <input
           data-testid="chat-details-rename-input"
-          aria-label="Chat title"
+          aria-label="Thread title"
           // A rename opened on purpose takes the typing at once.
           // oxlint-disable-next-line jsx-a11y/no-autofocus
           autoFocus
@@ -136,7 +136,7 @@ function PinnedFiles({ thread }: { thread: Thread }) {
     e.preventDefault();
     const clean = validPinnedFile(path);
     if (clean === null) {
-      setError("Write a path inside this chat's folder, like src/app.ts.");
+      setError("Write a path inside this thread's folder, like src/app.ts.");
       return;
     }
     if (pinned.includes(clean)) {
@@ -212,7 +212,7 @@ function Actions({ thread }: { thread: Thread }) {
           {
             value: NO_PROJECT_TARGET,
             label: "No project",
-            description: "Move to daily chats",
+            description: "Move to daily threads",
             keywords: ["general", "daily", "none"],
             icon: "chat" as const,
             testId: "chat-details-move-none",
@@ -352,15 +352,15 @@ export function ChatDetails({ threadId, onClose }: { threadId: string; onClose: 
   return (
     <aside
       data-testid="chat-details"
-      aria-label="Chat details"
+      aria-label="Thread details"
       className="absolute top-12 right-0 bottom-0 z-30 flex w-80 max-w-full flex-col overflow-y-auto border-l border-sidebar-line bg-surface"
     >
       <div className="flex items-center gap-2 px-4 pt-3 pb-2">
-        <span className="flex-1 text-ui-xs font-semibold text-s3-muted">Chat details</span>
+        <span className="flex-1 text-ui-xs font-semibold text-s3-muted">Thread details</span>
         <button
           type="button"
           data-testid="chat-details-close"
-          aria-label="Close chat details"
+          aria-label="Close thread details"
           onClick={onClose}
           className="flex size-7 items-center justify-center rounded-md text-s3-muted hover:bg-s3-fill hover:text-text"
         >

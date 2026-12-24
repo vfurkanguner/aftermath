@@ -464,9 +464,9 @@ export function NavRow({
 export function NewChatButton({ onClick, menu, shortcut }: { readonly onClick: () => void; readonly menu: ReactNode; readonly shortcut: string }) {
   return (
     <div className="group/new relative">
-      <button type="button" data-testid="new-chat" title={`New chat ${shortcut}`} onClick={onClick} className={cn(TOP_ROW, rowTone(false))}>
+      <button type="button" data-testid="new-chat" title={`New thread ${shortcut}`} onClick={onClick} className={cn(TOP_ROW, rowTone(false))}>
         <RowIcon name="compose" />
-        <span className="min-w-0 flex-1 truncate">New chat</span>
+        <span className="min-w-0 flex-1 truncate">New thread</span>
         <span
           aria-hidden="true"
           className="shrink-0 text-ui-xs text-s3-muted group-hover/new:opacity-0 group-has-[[data-state=open]]/new:opacity-0 group-has-[[data-testid=new-chat-menu]:focus-visible]/new:opacity-0"

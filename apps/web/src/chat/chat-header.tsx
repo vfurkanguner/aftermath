@@ -18,7 +18,7 @@ export const MODE_LABEL: Record<PermissionMode, string> = { auto: "Auto", ask: "
 
 const FOLDER_MISSING = "Folder missing";
 const CHANGES_LABEL = "Changes";
-const DRAFT_TITLE = "New chat";
+const DRAFT_TITLE = "New thread";
 /** A header badge (UI v2): one shape for every kind, sentence case, the theme's smallest size. */
 const BADGE = "shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-ui-xs text-text-muted";
 const DIRTY_BASE = "Started from the last commit";
@@ -191,7 +191,7 @@ function BranchControl({
         {branch}
       </span>
       {worktree ? (
-        <span data-testid="chat-worktree-badge" title="This chat works in its own git worktree" className="shrink-0 text-ui-xs">
+        <span data-testid="chat-worktree-badge" title="This thread works in its own git worktree" className="shrink-0 text-ui-xs">
           worktree
         </span>
       ) : null}
@@ -363,9 +363,9 @@ export const ChatHeader = memo(function ChatHeader({
         <button
           type="button"
           data-testid="chat-details-toggle"
-          aria-label="Chat details"
+          aria-label="Thread details"
           aria-pressed={details.open}
-          title="Chat details"
+          title="Thread details"
           onClick={details.onToggle}
           className={cn(
             "flex size-7 shrink-0 items-center justify-center rounded-md text-text-muted hover:bg-s3-fill hover:text-text",

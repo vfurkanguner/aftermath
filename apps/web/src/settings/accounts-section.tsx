@@ -19,7 +19,7 @@ const ADD_LABEL = "Add an agent account";
 const AGENTS_TITLE = "Agents";
 const LOADING_COPY = "Loading accounts…";
 const EMPTY_TITLE = "No agent accounts yet";
-const EMPTY_NOTE = "Add one to start chats: pick the agent, then sign in with its own login.";
+const EMPTY_NOTE = "Add one to start threads: pick the agent, then sign in with its own login.";
 const LIMIT_NOTE = `You have the most accounts Aftermath keeps (${ACCOUNTS_MAX}). Remove one to add another.`;
 
 /**

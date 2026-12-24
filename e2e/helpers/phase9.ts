@@ -83,7 +83,7 @@ export const COPY = {
 } as const;
 /** T6's summary: n = every suppressed notification, k = the approvals among them (so updates = n − k). */
 export const SUMMARY_TEXT = /^(\d+) more updates?(?: · (\d+) needs? approval)?$/;
-export const ACCOUNT_REMOVED_TEXT = "This chat's account was removed.";
+export const ACCOUNT_REMOVED_TEXT = "This thread's account was removed.";
 export const SANDBOX_UNAVAILABLE_TEXT = "The Bash sandbox could not start. This chat can be switched to Unsandboxed.";
 export const ACCOUNT_LOGIN_LAST_ERROR = "Account needs login";
 

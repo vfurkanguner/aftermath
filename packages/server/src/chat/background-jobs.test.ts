@@ -82,13 +82,13 @@ test("a background shell running when its chat's session ends is cut: chat line,
 
       const row = yield* Jobs.byToolCall("t1", "b1");
       expect(row?.state).toBe("cut");
-      expect(row?.reason).toBe("the chat was closed");
+      expect(row?.reason).toBe("the thread was closed");
       expect(jobs.running("t1")).toEqual([]);
-      expect(lines).toEqual(["t1: Background job 'pnpm run build:all' was cut when the chat was closed."]);
-      expect(notices).toEqual(["t1: Background job 'pnpm run build:all' was cut when the chat was closed."]);
+      expect(lines).toEqual(["t1: Background job 'pnpm run build:all' was cut when the thread was closed."]);
+      expect(notices).toEqual(["t1: Background job 'pnpm run build:all' was cut when the thread was closed."]);
 
       const note = yield* jobs.turnNote("t1");
-      expect(note).toContain("`pnpm run build:all`: ran 12m 3s, cut when the chat was closed.");
+      expect(note).toContain("`pnpm run build:all`: ran 12m 3s, cut when the thread was closed.");
       expect(note).toContain("error: still compiling");
       expect(note).not.toContain("step 1\n");
       expect(note).toContain("board_run_job");

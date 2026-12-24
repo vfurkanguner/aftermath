@@ -63,6 +63,6 @@ test("a drag still resets the counter on any move to another column", () => {
 
 test("the activity line says the move was made for the owner and reset the rounds", () => {
   expect(ownerMoveLine("in_progress", "Claude", "Agent import")).toBe(
-    "Moved to In progress by Claude for the owner (chat “Agent import”); automatic rounds reset",
+    "Moved to In progress by Claude for the owner (thread “Agent import”); automatic rounds reset",
   );
 });

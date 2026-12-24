@@ -450,7 +450,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
       set({ error: worktreeCopy });
       pushNoticeToast(worktreeCopy);
     } else {
-      fail("Could not start chat", created.error);
+      fail("Could not start thread", created.error);
     }
     return { status: "failed" };
   }
@@ -585,7 +585,7 @@ export const rename = async (threadId: string, title: string): Promise<RenameRes
 
 const ACCOUNT_MOVE_REFUSED: Readonly<Record<string, string>> = {
   ThreadBusy: "Stop the running turn first, then switch the account.",
-  AccountInvalid: "This chat cannot move to that account.",
+  AccountInvalid: "This thread cannot move to that account.",
   AccountNotFound: "That account is gone. Pick another one.",
 };
 
@@ -606,13 +606,13 @@ export const setThreadAccount = async (threadId: string, accountId: string): Pro
 /** UI v3 P8d: why archive or move-to-project was refused, in words. */
 export const THREAD_ACTION_REFUSED: Readonly<Record<string, string>> = {
   ThreadBusy: "Stop the running turn first.",
-  card: "A card's chat stays with its card.",
-  "sub-chat": "A sub-chat stays with the chat it belongs to.",
-  worktree: "This chat works in its project's worktree, so it stays in that project.",
-  "has-sub-chats": "Chats hang under this one; they would stay behind.",
-  "same-project": "The chat is already in that project.",
-  scheduled: "A scheduled task's chat stays in the task's project.",
-  InvalidPinnedFiles: "That isn't a file path in this chat's folder.",
+  card: "A card's thread stays with its card.",
+  "sub-chat": "A sub-thread stays with the thread it belongs to.",
+  worktree: "This thread works in its project's worktree, so it stays in that project.",
+  "has-sub-chats": "Threads hang under this one; they would stay behind.",
+  "same-project": "The thread is already in that project.",
+  scheduled: "A scheduled task's thread stays in the task's project.",
+  InvalidPinnedFiles: "That isn't a file path in this thread's folder.",
 };
 
 const refusalText = (error: unknown): string | undefined => {
@@ -638,11 +638,11 @@ const threadAction = async (
 
 /** UI v3 P8d: archives the chat (it leaves the sidebar) or brings it back. */
 export const setThreadArchived = (threadId: string, archived: boolean): Promise<ThreadActionResult> =>
-  threadAction((c) => c.SetThreadArchived({ threadId, archived }), archived ? "Could not archive the chat." : "Could not unarchive the chat.");
+  threadAction((c) => c.SetThreadArchived({ threadId, archived }), archived ? "Could not archive the thread." : "Could not unarchive the thread.");
 
 /** UI v3 P8d: moves the chat to another project (null: project-free General workspace). */
 export const moveThreadToProject = (threadId: string, projectId: string | null): Promise<ThreadActionResult> =>
-  threadAction((c) => c.MoveThreadToProject({ threadId, projectId }), "Could not move the chat.");
+  threadAction((c) => c.MoveThreadToProject({ threadId, projectId }), "Could not move the thread.");
 
 /** UI v3 P8d: the chat's pinned files, the whole list. */
 export const setThreadPinnedFiles = (threadId: string, paths: ReadonlyArray<string>): Promise<ThreadActionResult> =>
@@ -652,7 +652,7 @@ export const setThreadPinnedFiles = (threadId: string, paths: ReadonlyArray<stri
 export const setPinned = async (threadId: string, pinned: boolean): Promise<void> => {
   set({ error: null });
   const r = await call((c) => c.SetThreadPinned({ threadId, pinned }));
-  if (!r.ok) fail(pinned ? "Could not pin the chat" : "Could not unpin the chat", r.error);
+  if (!r.ok) fail(pinned ? "Could not pin the thread" : "Could not unpin the thread", r.error);
 };
 
 /**
@@ -667,7 +667,7 @@ export const deleteThread = async (threadId: string): Promise<DeleteThreadResult
   const tag = tagOf(r.error);
   if (tag === "ThreadBusy") return "busy";
   if (tag === "ThreadOnActiveCard") return "card";
-  fail("Could not delete the chat", r.error);
+  fail("Could not delete the thread", r.error);
   return "error";
 };
 

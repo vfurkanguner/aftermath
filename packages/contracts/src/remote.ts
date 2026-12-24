@@ -270,7 +270,7 @@ export const ADD_DEVICE_COPY = {
   close: "Close",
   tryAgain: "Try again",
   choices: {
-    phone: { label: "Phone", note: "Your iPhone with the Aftermath app: see and steer your chats from anywhere." },
+    phone: { label: "Phone", note: "Your iPhone with the Aftermath app: see and steer your threads from anywhere." },
     mac: { label: "Another Mac", note: "A Mac on this network or your tailnet with remote access turned on." },
     server: { label: "Server or cloud", note: "A Linux server running the Aftermath image, or a cloud host." },
   },

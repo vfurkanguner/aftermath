@@ -9,7 +9,7 @@ import { ManagedLabel, useLocked } from "./managed";
  */
 
 export const APPROVALS_LABEL = "Approvals";
-export const APPROVALS_HINT = "When agents edit files or run commands in a new chat. Each chat can switch.";
+export const APPROVALS_HINT = "When agents edit files or run commands in a new thread. Each thread can switch.";
 
 const MODE_LABEL: Readonly<Record<NewChatMode, string>> = { ask: "Ask every time", auto: "Auto" };
 /** Ask first: the cautious choice reads first, as the design draws it. */

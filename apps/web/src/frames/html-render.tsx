@@ -20,7 +20,7 @@ const DEFAULT_HEIGHT = HEIGHTS[1];
 const LOADING = "Preparing…";
 const UNAVAILABLE: Record<string, string> = {
   "not-found": "The file is not there any more.",
-  "outside-roots": "That file is outside this chat's folder.",
+  "outside-roots": "That file is outside this thread's folder.",
   "not-html": "That is not an HTML file.",
   "too-large": "Too large to render here.",
 };

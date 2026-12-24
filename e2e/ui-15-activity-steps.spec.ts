@@ -47,7 +47,7 @@ const LONG = `Merge check failed: npx vp run -r typecheck (exit 2)\n\n${"src/car
 
 /** The seeded lines, oldest first, with the tone each must get (minutes ago). */
 const LINES: ReadonlyArray<readonly [number, string, string]> = [
-  [180, "Created in To do by Claude (chat “plan the cart”)", "neutral"],
+  [180, "Created in To do by Claude (thread “plan the cart”)", "neutral"],
   [170, "Started by the dispatcher", "running"],
   [150, "Moved to Review by Claude", "neutral"],
   [149, "Moved to Test by Claude", "neutral"],

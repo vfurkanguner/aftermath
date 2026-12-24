@@ -44,7 +44,7 @@ export function AppErrorPanel({ reset }: { reset: () => void }) {
     >
       <p className="text-[15px] font-medium">Something went wrong</p>
       <p className="max-w-[420px] text-[13px] text-text-muted">
-        Part of the window failed to draw. Your chats and projects are safe.
+        Part of the window failed to draw. Your threads and projects are safe.
       </p>
       <div className="flex gap-2">
         <button

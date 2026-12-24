@@ -110,7 +110,7 @@ describe("screens", () => {
     ["settings/settings-dialog.tsx", "roomier: 32 px between sections, 32 px sides", "flex flex-col gap-8 px-8 pt-7 pb-12", "gap-7 px-7.5 pt-6 pb-10"],
     ["components/ui/page.tsx", "roomier: a 56 px page head, a 32 px column inset", "flex h-14 shrink-0 items-center gap-3 border-b border-sidebar-line pr-4 pl-6", "h-13 shrink-0"],
     ["scm/git-ui.tsx", "roomier: Git rows 52 px, 24 px sides", "flex min-h-13 items-center gap-3 border-b border-sidebar-line px-6", "min-h-12 items-center gap-3"],
-    ["chat/chat-area.tsx", "roomier: the chat column 24 px in from its sides", "mx-auto w-full max-w-190 gap-8 px-6", "max-w-190 gap-8 px-5"],
+    ["chat/chat-area.tsx", "roomier: the thread column 24 px in from its sides", "mx-auto w-full max-w-190 gap-8 px-6", "max-w-190 gap-8 px-5"],
     ["board/board-card.tsx", "roomier: a card's 16 px inset", 'HANDLE_CLASS = "block cursor-grab rounded-card p-4 outline-none"', "rounded-card p-3 outline-none"],
   ];
   test.each(rows)("%s: %s", (file, _what, has, hasNot) => {

@@ -22,7 +22,7 @@ export type Permission = ProjectPermission | TeamPermission;
 
 /** What each permission allows, in the words the invite's consent screen and the members list use. */
 export const PERMISSION_MEANINGS: Readonly<Record<Permission, string>> = {
-  "project.read": "Read the project's chats, cards and their results",
+  "project.read": "Read the project's threads, cards and their results",
   "project.write": "Start agents that run commands, change files and use the connected accounts in the project",
   "board.manage": "Change how the project's board runs: its settings, presets, worktrees and deleting cards",
   "machines.manage": "Create, wake, put to sleep and remove the team's machines",
@@ -141,7 +141,7 @@ export const consentLines = (permissions: Iterable<unknown>, projectNames: reado
   const where = projectNames.length === 0 ? "no projects yet" : projectNames.join(", ");
   const allows: string[] = [];
   const doesNotAllow: string[] = [];
-  if (set.includes("project.read")) allows.push(`Read chats, cards and their results in: ${where}`);
+  if (set.includes("project.read")) allows.push(`Read threads, cards and their results in: ${where}`);
   if (set.includes("project.write")) {
     allows.push(`Run commands and change files on the team's machine in: ${where}`);
     allows.push("Use the accounts connected there (agents' API keys, GitHub) when starting agents");

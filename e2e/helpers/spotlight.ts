@@ -238,8 +238,8 @@ export const SHORTCUT_EFFECTS: Readonly<Record<string, CommandEffect>> = {
  * (F10: "failing on any unmapped id").
  */
 export const COMMAND_EFFECTS: ReadonlyArray<{ ids: readonly string[]; title: RegExp; effect: CommandEffect }> = [
-  { ids: ["new-chat", "new-thread", "new-draft"], title: /^new chat$/i, effect: newTabEffect },
-  { ids: ["new-chat-worktree", "new-worktree-chat", "worktree-chat"], title: /new chat in a worktree/i, effect: newTabEffect },
+  { ids: ["new-chat", "new-thread", "new-draft"], title: /^new thread$/i, effect: newTabEffect },
+  { ids: ["new-chat-worktree", "new-worktree-chat", "worktree-chat"], title: /new thread in a worktree/i, effect: newTabEffect },
   { ids: ["open-board", "board"], title: /board/i, effect: SHORTCUT_EFFECTS.board! },
   { ids: ["open-usage", "usage"], title: /usage/i, effect: SHORTCUT_EFFECTS.usage! },
   { ids: ["open-settings", "settings"], title: /settings/i, effect: SHORTCUT_EFFECTS.settings! },

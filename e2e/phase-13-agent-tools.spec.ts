@@ -455,7 +455,7 @@ test("agent-start-toast-board-hidden", async () => {
   expect(c.column).toBe("todo");
   expect(runRows(e, c.id).map((r) => `${r.kind}:${r.state}:${r.depth}`)).toEqual(["test:cancelled:1"]);
   expect((await detailOf(e, c.id)).activity.map((a) => a.text)).toEqual([
-    "Created in Test (e2e) by Claude (chat “toast chat”)",
+    "Created in Test (e2e) by Claude (thread “toast chat”)",
     COPY_UNDONE,
   ]);
   evidence("agent-start-toast-board-hidden", { boardPanels: 0, toast: testingToast("chat test card"), undone: true });

@@ -79,7 +79,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   {
     id: "new-chat",
     icon: "compose",
-    title: "New chat",
+    title: "New thread",
     shortcut: "new-tab",
     keywords: ["new tab", "draft", "conversation"],
     run: (ctx) => newChat(ctx),
@@ -87,7 +87,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   {
     id: "new-daily-chat",
     icon: "chat",
-    title: "New daily chat",
+    title: "New daily thread",
     shortcut: null,
     keywords: ["general", "daily", "no project", "scratch", "chat"],
     run: () => openDraft(null, { focusComposer: true }),
@@ -95,7 +95,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   {
     id: "new-chat-worktree",
     icon: "branch",
-    title: "New chat in a worktree",
+    title: "New thread in a worktree",
     shortcut: null,
     keywords: ["branch", "git", "isolated"],
     run: (ctx) => {
@@ -109,7 +109,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
     icon: "splitRight",
     title: "Split right",
     shortcut: "split-right",
-    keywords: ["new chat", "pane", "side"],
+    keywords: ["new thread", "pane", "side"],
     run: (ctx) => newChat(ctx, "right"),
   },
   {
@@ -117,7 +117,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
     icon: "splitDown",
     title: "Split down",
     shortcut: "split-down",
-    keywords: ["new chat", "pane", "below"],
+    keywords: ["new thread", "pane", "below"],
     run: (ctx) => newChat(ctx, "below"),
   },
   {

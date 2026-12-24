@@ -52,7 +52,7 @@ export const UNPROMPTED_LOST_NOTICE =
  * this chat's settings changed since it started, so its answer could not be shown.
  */
 export const UNPROMPTED_NOT_SHOWN_NOTICE =
-  "Claude's answer to finished background work could not be shown: this chat's settings changed since its session started. Its other background work still runs. Send a message to continue.";
+  "Claude's answer to finished background work could not be shown: this thread's settings changed since its session started. Its other background work still runs. Send a message to continue.";
 
 /** The notice for an unprompted turn the agent streamed nothing for. */
 export const unpromptedLostNotice = (adapter: AgentAdapter | undefined, threadId: string): string =>

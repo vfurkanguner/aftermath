@@ -89,7 +89,7 @@ const CREDENTIAL_WARNING =
 const RELINK_NOTE =
   "Re-link renames the file that replaced the link to <name>.aftermath-unlinked-<time> and links it again. Nothing is deleted.";
 const REMOVE_NOTE =
-  "Chats keep their history; sending from them fails until you pick another account. Nothing in the config folder is deleted.";
+  "Threads keep their history; sending from them fails until you pick another account. Nothing in the config folder is deleted.";
 const NEEDS_SIGN_IN_NOTE = "Sign in to use this account: its own login opens in a terminal.";
 const READ_LOGIN_NOTE = "Press Check to see who is signed in.";
 const READING_LOGIN = "Reading the login…";

@@ -64,7 +64,7 @@ const PROJECT_MENU_LABEL = "Start in";
 
 const NO_PROJECT_VALUE = "\u0000no-project";
 const NO_PROJECT_LABEL = "No project";
-const NO_PROJECT_DESC = "Daily chat · not tied to a git project";
+const NO_PROJECT_DESC = "Daily thread · not tied to a git project";
 
 /**
  * A draft's project chip: the project's tile, its name and the checked-out branch — or "No project"
@@ -123,7 +123,7 @@ export function ProjectChip({
           variant="ghost"
           size="sm"
           data-testid="composer-project"
-          aria-label={isNone ? "No project (daily chat)" : `Project: ${name}${branch === null ? "" : `, branch ${branch}`}`}
+          aria-label={isNone ? "No project (daily thread)" : `Project: ${name}${branch === null ? "" : `, branch ${branch}`}`}
           title={isNone ? NO_PROJECT_DESC : branch === null ? name : `${name} · ${branch}`}
           className={cn(CHIP_CLASS, isNone && CHIP_QUIET_CLASS, "min-w-0 shrink")}
         >

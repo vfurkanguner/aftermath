@@ -19,10 +19,10 @@ export const LOOP_EXPIRY_MS = 30 * 86_400_000;
 export const LOOP_SELF_MIN_S = 60;
 export const LOOP_SELF_MAX_S = 3_600;
 export const LOOP_SELF_DEFAULT_S = 1_200;
-export const LOOP_USAGE = "/loop [interval] <prompt> — e.g. /loop 10m check the board, /loop every 2 hours /review, /loop check the deploy (self-paced), /loop alone (keep at this chat's task)";
+export const LOOP_USAGE = "/loop [interval] <prompt> — e.g. /loop 10m check the board, /loop every 2 hours /review, /loop check the deploy (self-paced), /loop alone (keep at this thread's task)";
 /** What a bare `/loop` runs each time. */
 export const LOOP_AUTONOMOUS_PROMPT =
-  "Continue this chat's current task on your own: check what has changed since your last look and act on it. If nothing needs doing, say so in one line.";
+  "Continue this thread's current task on your own: check what has changed since your last look and act on it. If nothing needs doing, say so in one line.";
 /** The tool server every loop turn gets (`mcp__aftermath-loop__board_loop_next`). */
 export const LOOP_SERVER_NAME = "aftermath-loop";
 export const LOOP_NEXT_TOOL = "board_loop_next";

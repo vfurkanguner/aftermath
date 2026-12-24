@@ -393,7 +393,7 @@ const TRIGGERS: ReadonlyArray<{ readonly id: ScheduleTrigger; readonly label: st
   { id: "manual", label: "Only by hand" },
 ];
 const TARGETS: ReadonlyArray<{ readonly id: ScheduleTarget; readonly label: string; readonly hint: string }> = [
-  { id: "chat", label: "Open a chat", hint: "Each run opens a new chat. It runs unattended (like a card) until you write in it." },
+  { id: "chat", label: "Open a thread", hint: "Each run opens a new thread. It runs unattended (like a card) until you write in it." },
   { id: "card", label: "Create a card", hint: "Each run becomes a card the board can pick up" },
 ];
 const COLUMNS: ReadonlyArray<{ readonly id: ScheduleCardColumn; readonly label: string }> = [
@@ -911,7 +911,7 @@ function RunHistory({ task, projectId, onOpen }: { readonly task: ScheduledTask;
                     openThread(run.threadId as string, projectId);
                   }}
                 >
-                  Open chat
+                  Open thread
                 </Button>
               ) : run.cardId !== null ? (
                 <Button

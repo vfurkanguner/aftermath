@@ -413,7 +413,7 @@ export type Workspace = typeof Workspace.Type;
 
 export const TITLE_MAX = 120;
 const PROMPT_TITLE_MAX = 60;
-const FALLBACK_TITLE = "New chat";
+const FALLBACK_TITLE = "New thread";
 
 /**
  * A pasted attachment's placeholder in a prompt ("[Image #1]", "[Pasted text #2 +40 lines]"): it

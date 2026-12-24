@@ -34,7 +34,7 @@ test("show: the call's argument (boolean or text), else the tool's default", () 
   expect(sideRevealShow(open, { show: "maybe" })).toBe(true);
 });
 
-test("the reveal decision: none without show, a hint in another chat, else the reveal", () => {
+test("the reveal decision: none without show, a hint in another thread, else the reveal", () => {
   expect(sideRevealDecision({ show: false, chatKey: "a", activeChatKey: "a" })).toBe("none");
   expect(sideRevealDecision({ show: true, chatKey: "a", activeChatKey: "a" })).toBe("reveal");
   expect(sideRevealDecision({ show: true, chatKey: "a", activeChatKey: "b" })).toBe("hint");

@@ -107,10 +107,10 @@ test("isIdleWorktree / keptReason: only a clean, unowned, unlocked, old worktree
   expect(keptReason({ ...idle, detached: true, branch: null }, now)).toBe("detached HEAD");
   expect(keptReason({ ...idle, prunable: true }, now)).toBe("its folder is missing");
   expect(keptReason({ ...idle, origin: "card", cardId: "c" }, now)).toBe(
-    "belongs to a card or chat",
+    "belongs to a card or thread",
   );
   expect(keptReason({ ...idle, origin: "chat", threadId: "t" }, now)).toBe(
-    "belongs to a card or chat",
+    "belongs to a card or thread",
   );
   expect(keptReason({ ...idle, dirty: true }, now)).toBe("has uncommitted changes");
   // Unknown dirty state is never idle.

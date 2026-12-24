@@ -231,7 +231,7 @@ export function childSummary(states: ReadonlyArray<ChildState>): string {
     if (seen !== undefined) seen.n += 1;
     else counts.set(word, { n: 1, rank: LAMP_ORDER.indexOf(state.lamp) * 1000 + i });
   });
-  const parts = [`${states.length} card ${states.length === 1 ? "chat" : "chats"}`];
+  const parts = [`${states.length} card ${states.length === 1 ? "thread" : "threads"}`];
   for (const [word, { n }] of [...counts].sort((x, y) => x[1].rank - y[1].rank)) parts.push(`${n} ${word}`);
   return parts.join(" · ");
 }

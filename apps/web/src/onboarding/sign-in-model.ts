@@ -98,4 +98,4 @@ export const inviteLine = (invite: SignInInvite): string =>
   invite.inviter === null ? `You're invited to ${invite.team}` : `${invite.inviter} invited you to ${invite.team}`;
 
 /** Under "Skip for now": what works without an account, and what signing in adds. */
-export const SKIP_NOTE = "Chats, the board and your Macs work without an account. Sign in later for your phone, the cloud and shared boards";
+export const SKIP_NOTE = "Threads, the board and your Macs work without an account. Sign in later for your phone, the cloud and shared boards";

@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { Icon } from "@/components/ui/icon";
 import { TURN_SCROLL_CLASS } from "./turn-list";
 
-const EMPTY_COPY = "Type your first message below to start this chat.";
+const EMPTY_COPY = "Type your first message below to start this thread.";
 const EMPTY_SCROLLER_LABEL = "Conversation";
 
 /**

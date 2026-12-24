@@ -72,7 +72,7 @@ export const DEVICE_INSTALL_TOOL = `mcp__${DEVICE_SERVER_NAME}__device_install_a
  * project's build (its scripts) outside the chat's sandbox, so it is refused without asking.
  */
 export const DEVICE_SANDBOXED_BUILD_COPY =
-  "This chat is sandboxed: Aftermath does not build Xcode projects for it. Build it yourself (xcodebuild -sdk iphonesimulator -derivedDataPath ./build), then pass the .app's path.";
+  "This thread is sandboxed: Aftermath does not build Xcode projects for it. Build it yourself (xcodebuild -sdk iphonesimulator -derivedDataPath ./build), then pass the .app's path.";
 /** `device_screenshot`'s longest side, in pixels (also the tools' coordinate space). */
 export const DEVICE_TOOL_SCREEN_MAX = 1600;
 

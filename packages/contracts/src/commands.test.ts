@@ -38,7 +38,7 @@ describe("buildCatalog", () => {
     expect(isFillIn(catalog, "loop")).toBe(false);
   });
 
-  it("a Claude chat before its first turn: its known built-in /loop, never the fill-in", () => {
+  it("a Claude thread before its first turn: its known built-in /loop, never the fill-in", () => {
     const catalog = buildCatalog([...AGENT_BUILTINS["claude"]!, cmd("deploy", "project")], [], ["loop"]);
     expect(catalog.find((c) => c.name === "loop")?.source).toBe("builtin");
     expect(isFillIn(catalog, "loop")).toBe(false);
@@ -63,7 +63,7 @@ describe("buildCatalog", () => {
 });
 
 describe("AGENT_BUILTINS", () => {
-  it("a Codex chat lists its app-server built-ins /compact and /review", () => {
+  it("a Codex thread lists its app-server built-ins /compact and /review", () => {
     expect(buildCatalog([...AGENT_BUILTINS["codex"]!]).map((c) => `${c.source}:${c.name}`)).toEqual(["builtin:compact", "builtin:review"]);
   });
 });

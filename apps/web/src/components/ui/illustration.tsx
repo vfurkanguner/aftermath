@@ -153,7 +153,7 @@ const DRAWINGS = {
   /** No chats yet: a message, and the reply still to come. */
   emptyChats: {
     hue: "pink",
-    title: "No chats",
+    title: "No threads",
     draw: (i) => (
       <>
         <Backdrop i={i} />

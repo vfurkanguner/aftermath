@@ -151,7 +151,7 @@ function SpotlightBody({
     () =>
       new Map(
         (workspace?.projects ?? []).map(
-          (e) => [e.project.id, isGeneralProject(e.project) ? "Daily chat" : e.project.name] as const,
+          (e) => [e.project.id, isGeneralProject(e.project) ? "Daily thread" : e.project.name] as const,
         ),
       ),
     [workspace],

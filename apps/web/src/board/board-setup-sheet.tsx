@@ -47,7 +47,7 @@ const COPY = {
   starting: "Starting the agent…",
   proposed: (agent: string, ago: string) => `${agent} proposed this setup · ${ago}`,
   runAgain: "Run again",
-  openChat: "Open chat",
+  openChat: "Open thread",
   ask: "Ask the agent",
   tryIt: "Try it",
   stop: "Stop",

@@ -317,7 +317,7 @@ test("subchat-row-under-parent", async () => {
   await expect(child).toHaveAttribute("data-parent-id", chat.id);
   await expect(child).toHaveAttribute("data-child-status", "running", { timeout: TURN_MS });
   await expect(rowOf(e, chat.id)).toHaveAttribute("aria-level", "1");
-  await expect(summaryOf(e, chat.id)).toHaveText(/^1 card chat\b/);
+  await expect(summaryOf(e, chat.id)).toHaveText(/^1 card thread\b/);
   await expect(rowOf(e, chat.id)).toHaveAttribute("aria-expanded", "true");
   await expect(child).toBeVisible();
   // UI v2 audit follow-up (Sidebar.dc.html): a child row is 32 px tall with 10 px corners, as every row.
@@ -362,7 +362,7 @@ test("subchat-row-leaves-and-returns", async () => {
     )
     .toBe(true);
   await expect(rowOf(e, childThread)).toHaveAttribute("data-parent-id", chat.id);
-  await expect(summaryOf(e, chat.id)).toHaveText(/^1 card chat\b/);
+  await expect(summaryOf(e, chat.id)).toHaveText(/^1 card thread\b/);
   evidence("subchat-row-leaves-and-returns", { childId, doneRows: 0, reviewStatus: boardSays });
 });
 
@@ -404,7 +404,7 @@ test("subchat-row-board-words", async () => {
   expect((await cardDetail(e.page, childId)).card.badge).toBe("reviewing");
   expect((await cardDetail(e.page, errId)).card.badge).toBe("test-error");
   const summary = e.page.locator(`#thread-children-${chat.id}-summary`);
-  await expect(summary).toHaveText("2 card chats · 1 test error · 1 reviewing");
+  await expect(summary).toHaveText("2 card threads · 1 test error · 1 reviewing");
   await expect(rowOf(e, chat.id)).toHaveAttribute("aria-expanded", "true");
   await screenshot(e.page, "subchat-row-board-words", "reviewing-and-test-error");
   // Folded: the parent's lamp is the failure, its summary the same words.
@@ -418,7 +418,7 @@ test("subchat-row-board-words", async () => {
   // The card states are a stream (2026-12-05): a reload reads them whole from its snapshot, and a
   // later move sends only what changed. Both say the same words as the board.
   await e.page.reload();
-  await expect(summary).toHaveText("2 card chats · 1 test error · 1 reviewing", { timeout: TURN_MS });
+  await expect(summary).toHaveText("2 card threads · 1 test error · 1 reviewing", { timeout: TURN_MS });
   if ((await rowOf(e, chat.id).getAttribute("aria-expanded")) === "true") await caretOf(e, chat.id).click();
   await expect(rowOf(e, chat.id)).toHaveAttribute("aria-expanded", "false");
   await expect(rowOf(e, chat.id).locator("..").locator('[data-testid="thread-child-running"]')).toHaveAttribute(
@@ -435,7 +435,7 @@ test("subchat-row-board-words", async () => {
   evidence("subchat-row-board-words", {
     reviewing: { childId, badge: "reviewing", text: "Reviewing" },
     testError: { childId: errId, badge: "test-error", text: "Test error" },
-    summary: "2 card chats · 1 test error · 1 reviewing",
+    summary: "2 card threads · 1 test error · 1 reviewing",
   });
 });
 
@@ -594,7 +594,7 @@ test("subchat-delete-parent-ui", async () => {
   await openRowMenu(e, chat.id);
   await e.page.getByTestId("thread-menu-delete").click();
   const dialog = e.page.getByTestId("thread-delete-dialog");
-  await expect(dialog).toContainText("Its card chats leave the sidebar; open them from their cards.", { timeout: UI_MS });
+  await expect(dialog).toContainText("Its card threads leave the sidebar; open them from their cards.", { timeout: UI_MS });
   await e.page.getByTestId("thread-delete-dialog-confirm").click();
   await expect(rowOf(e, chat.id)).toHaveCount(0, { timeout: TURN_MS });
   await expect(rowOf(e, childThread)).toHaveCount(0, { timeout: TURN_MS });

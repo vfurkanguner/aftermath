@@ -65,7 +65,7 @@ export interface CommandsSignal {
 export const FILL_IN_COMMANDS: ReadonlyArray<ComposerCommand> = [
   {
     name: "loop",
-    description: "Run a prompt or slash command on a recurring interval in this chat",
+    description: "Run a prompt or slash command on a recurring interval in this thread",
     argumentHint: "[interval] <prompt>",
     source: "fill-in",
   },

@@ -46,7 +46,7 @@ import { OrgLogoPicker } from "./org-logo-picker";
 
 export const CREATE_ORG_COPY = {
   nameTitle: "Create an organization",
-  nameIntro: "A shared home for boards, people and their agents. Chats and code stay on each machine",
+  nameIntro: "A shared home for boards, people and their agents. Threads and code stay on each machine",
   logoHint: "The name's first letter is its logo until you upload one",
   name: "Name",
   namePlaceholder: "Acme",

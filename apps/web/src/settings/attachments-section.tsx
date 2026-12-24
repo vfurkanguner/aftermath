@@ -20,7 +20,7 @@ const ROWS: ReadonlyArray<CapRow> = [
   {
     key: "pdfMaxBytes",
     label: "Largest PDF",
-    hint: "Claude reads a PDF itself when it is small enough (up to 8 MB and 100 pages, about 12 MB per chat); a bigger one is handed over as a file.",
+    hint: "Claude reads a PDF itself when it is small enough (up to 8 MB and 100 pages, about 12 MB per thread); a bigger one is handed over as a file.",
   },
   {
     key: "textInlineMaxBytes",

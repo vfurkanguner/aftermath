@@ -61,7 +61,7 @@ export const STEP_COPY = {
   phone: {
     label: "Phone",
     title: "Your phone",
-    description: "Follow chats, answer approvals and watch the board from your iPhone.",
+    description: "Follow threads, answer approvals and watch the board from your iPhone.",
     lead: false,
   },
 } as const;
@@ -260,7 +260,7 @@ const COPY_ADD_AGENT_HINT = "Opens a login in a terminal. Setup steps aside mean
 const COPY_LOG_IN = "Sign in";
 const COPY_INSTALL = "Install";
 const COPY_CHECK_AGAIN = "Check again";
-const COPY_DEFAULT_FOR_NEW = "Default for new chats";
+const COPY_DEFAULT_FOR_NEW = "Default for new threads";
 const COPY_DEFAULT_FOR_NEW_HINT = "Change it any time in the composer";
 
 /** The composer's default agent and model (`GetNewChatOptions`), as "Claude · Opus 5.5"; `null` until known. */

@@ -65,7 +65,7 @@ export const MOVES = [
   { icon: "history", text: "Card activity" },
 ] as const;
 export const STAYS = [
-  { icon: "chat", text: "Chats" },
+  { icon: "chat", text: "Threads" },
   { icon: "worktree", text: "Worktrees and code" },
   { icon: "key", text: "Your accounts and keys" },
   { icon: "terminal", text: "Terminal sessions" },

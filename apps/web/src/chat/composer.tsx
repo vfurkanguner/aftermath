@@ -318,7 +318,7 @@ const AccountPicker = memo(function AccountPicker({
 
 const WORKTREE_LABEL = "Worktree";
 const WORKTREE_HINT = "Work in a new git worktree of this project";
-const WORKTREE_ON_HINT = "On: the first message creates a new git worktree for this chat";
+const WORKTREE_ON_HINT = "On: the first message creates a new git worktree for this thread";
 /** Why the toggle cannot work, from the project head the top bar already reads (no new field). */
 const WORKTREE_DISABLED_REASON = {
   "no-git": "Not a git repository",
@@ -328,7 +328,7 @@ const WORKTREE_DISABLED_REASON = {
  * Final review I2: a column terminal of the draft runs in the project root; turning the toggle on
  * under it would make the chat a worktree chat whose terminal stays in the wrong checkout.
  */
-const WORKTREE_SIDE_TERMINAL_REASON = "Close this chat's side panel terminals first: they run in the project folder";
+const WORKTREE_SIDE_TERMINAL_REASON = "Close this thread's side panel terminals first: they run in the project folder";
 /** The draft header reads the root head under this same project key; this reuses its entry. */
 const DRAFT_HEAD_REFRESH_KEY = "draft";
 

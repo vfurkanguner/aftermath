@@ -1920,7 +1920,7 @@ test("side-panel-overlay-drag-no-app-render", async () => {
 // ------------------------------------------------------------------ Tasks: the agent's task list
 
 /** `TASKS_EMPTY_COPY` (apps/web/src/side/tasks/tasks-tab.tsx). */
-const TASKS_EMPTY_COPY = "The agent hasn't made a task list in this chat yet.";
+const TASKS_EMPTY_COPY = "The agent hasn't made a task list in this thread yet.";
 /** `STREAM_RELEASE_DELAY_MS` (apps/web/src/data/use-thread.ts): a hidden panel's stream is let go after this. */
 const STREAM_RELEASE_DELAY_MS = 10_000;
 /** The Tasks tests that run several turns or wait out a stream release: past the default 30 s. */

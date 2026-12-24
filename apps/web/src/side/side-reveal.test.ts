@@ -73,7 +73,7 @@ test("show: false leaves the panel alone; background reads do by default", async
   expect(await revealSideTool(chat, BROWSER_SNAPSHOT, { show: true }, NONE)).toBe("reveal");
 });
 
-test("the owner is in another chat: only a hint, nothing takes their focus", async () => {
+test("the owner is in another thread: only a hint, nothing takes their focus", async () => {
   const chat = "t-background";
   activeChat = "t-owner-typing";
   const page = chatWithAgentPage(chat);
@@ -103,7 +103,7 @@ test("every kind goes through the same path: a kind's own target picks the item"
 
 const TERMINAL_OPEN = "mcp__aftermath-terminal__terminal_open";
 const TERMINALS = new Map([["terminal" as const, terminalRevealTarget]]);
-const opened = (id: string) => `Opened a terminal in this chat's folder [terminal:${id}]. The command is typed at its prompt, not run.`;
+const opened = (id: string) => `Opened a terminal in this thread's folder [terminal:${id}]. The command is typed at its prompt, not run.`;
 
 test("terminal_open (a password / 2FA / ssh prompt): the closed column opens on a Terminal tab attached to that shell", async () => {
   const chat = "t-term";
@@ -133,13 +133,13 @@ test("terminal_open (a password / 2FA / ssh prompt): the closed column opens on 
   expect(await revealSideTool(chat, TERMINAL_OPEN, {}, TERMINALS, "Could not open a terminal")).toBe("none");
 });
 
-test("terminal_open while the owner types in another chat: only a hint, which the owner's chat sees naming the agent's", async () => {
+test("terminal_open while the owner types in another thread: only a hint, which the owner's thread sees naming the agent's", async () => {
   const chat = "t-term-bg";
   activeChat = "t-owner";
   expect(await revealSideTool(chat, TERMINAL_OPEN, {}, TERMINALS, opened("term-c"))).toBe("hint");
   expect(toggleRight).not.toHaveBeenCalled();
   expect(revealHintElsewhere("t-owner")).toEqual({ chatKey: chat, kind: "terminal" });
-  expect(revealHintElsewhere(chat), "in the agent's chat itself it is that chat's own hint").not.toEqual({ chatKey: chat, kind: "terminal" });
+  expect(revealHintElsewhere(chat), "in the agent's thread itself it is that thread's own hint").not.toEqual({ chatKey: chat, kind: "terminal" });
   expect(revealHintElsewhere("t-owner"), "a stable snapshot").toBe(revealHintElsewhere("t-owner"));
   clearRevealHint(chat);
   expect(revealHintElsewhere("t-owner")?.chatKey).not.toBe(chat);

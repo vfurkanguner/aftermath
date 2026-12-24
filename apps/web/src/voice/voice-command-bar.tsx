@@ -18,7 +18,7 @@ const BAR_CLASS =
 const BUTTON_CLASS =
   "h-6 shrink-0 rounded-md bg-surface px-2 text-xs text-text outline-none hover:bg-border focus-visible:ring-[3px] focus-visible:ring-ring/50";
 /** What the listening bar suggests saying. */
-const EXAMPLES = "“send”, “approve”, “stop”, “new chat”, “open the board” · “gönder”, “onayla”, “yeni sohbet”";
+const EXAMPLES = "“send”, “approve”, “stop”, “new thread”, “open the board” · “gönder”, “onayla”, “yeni sohbet”";
 
 /**
  * A pending command's countdown, as a shrinking line (none when motion is reduced). Keyed by the

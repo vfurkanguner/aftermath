@@ -44,7 +44,7 @@ beforeEach(() => {
   toggleRight.mockClear();
 });
 
-test("device_open: the chat gets a Device tab showing that device, in front, the column opened", async () => {
+test("device_open: the thread gets a Device tab showing that device, in front, the column opened", async () => {
   const chat = "thread-open";
   tabs.openBackgroundTab(chat, "tasks");
   await followDeviceTool(chat, "AAAA-1111", true);

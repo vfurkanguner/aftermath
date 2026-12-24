@@ -56,7 +56,7 @@ test("changes: +added −removed · files, with a real minus sign", () => {
 });
 
 test("notes: the fixed line", () => {
-  expect(NOTES_STATUS).toEqual({ text: "Card and chat notes", live: false });
+  expect(NOTES_STATUS).toEqual({ text: "Card and thread notes", live: false });
 });
 
 test("metrics: tokens and cost, none before any usage", () => {

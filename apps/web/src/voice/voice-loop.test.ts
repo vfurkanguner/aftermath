@@ -56,10 +56,10 @@ test("a reply is read without code, link targets, marks or a subagent's words", 
   expect(speakableReply([text("I ran it."), text("sub talk", "call-1"), text("All **42** pass.")])).toBe("I ran it. All 42 pass.");
   expect(speakableReply([])).toBe(SPOKEN_EMPTY);
   const md = "## Summary\n- Changed `goal-lanes.tsx`\n- See [the spec](https://x.test/s)\n\n```ts\nconst a = 1;\n```\n| a | b |\n|---|---|\nDone";
-  expect(speakableMarkdown(md)).toBe("Summary. Changed goal-lanes.tsx. See the spec. (code in the chat). Done");
+  expect(speakableMarkdown(md)).toBe("Summary. Changed goal-lanes.tsx. See the spec. (code in the thread). Done");
 });
 
-test("a long reply stops at a sentence and points to the chat", () => {
+test("a long reply stops at a sentence and points to the thread", () => {
   const long = `${"This is one sentence. ".repeat(80)}`.trim();
   const spoken = capSpoken(long, 200);
   expect(spoken.endsWith(SPOKEN_REST)).toBe(true);

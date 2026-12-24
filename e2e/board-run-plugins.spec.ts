@@ -87,7 +87,7 @@ test(TITLE, async () => {
   const loudRow = section.locator("label").filter({ has: e.page.getByTestId(`board-run-plugin-${NOISY}`) });
   await expect(loudRow).toContainText("loud");
   await expect(loudRow).toContainText("has hooks");
-  await expect(loudRow).toContainText("on in your chats");
+  await expect(loudRow).toContainText("on in your threads");
   const tidyRow = section.locator("label").filter({ has: e.page.getByTestId(`board-run-plugin-${ALLOWED}`) });
   await expect(tidyRow).toContainText("tidy");
   await expect(tidyRow).not.toContainText("has hooks");

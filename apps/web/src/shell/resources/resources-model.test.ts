@@ -100,7 +100,7 @@ describe("resources table", () => {
     expect(sortedProcesses(procs, { key: "cpu", desc: true }).map((p) => p.pid)).toEqual([3, 2]);
   });
 
-  test("actions: a card run stops its card, a chat its turn, an orphan its verified stop, the app nothing", () => {
+  test("actions: a card run stops its card, a thread its turn, an orphan its verified stop, the app nothing", () => {
     expect(groupActions({ ...agent, stopsCardRun: true })).toEqual({ stop: "card", reveal: "card" });
     // A card-thread chat turn with no live run (or beside another live run): its chat's stop, not StopCard.
     expect(groupActions(agent)).toEqual({ stop: "turn", reveal: "card" });

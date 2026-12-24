@@ -45,9 +45,9 @@ test("the refusal tells the agent to ask the owner", () => {
 });
 
 test("the activity lines name the agent, the owner and the chat", () => {
-  expect(ownerStopLine("Claude", "Stop it")).toBe("Stopped by Claude for the owner (chat “Stop it”)");
+  expect(ownerStopLine("Claude", "Stop it")).toBe("Stopped by Claude for the owner (thread “Stop it”)");
   expect(ownerCancelLine("Claude", "Stop it")).toBe(
-    "Cancelled by Claude for the owner (chat “Stop it”): archived in Backlog, not started or merged until the owner restores it",
+    "Cancelled by Claude for the owner (thread “Stop it”): archived in Backlog, not started or merged until the owner restores it",
   );
-  expect(ownerResumeNowLine("Claude", "Limits back")).toBe("Resumed now by Claude for the owner (chat “Limits back”)");
+  expect(ownerResumeNowLine("Claude", "Limits back")).toBe("Resumed now by Claude for the owner (thread “Limits back”)");
 });

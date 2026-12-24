@@ -48,7 +48,7 @@ export function SideToggles() {
     if (meta !== undefined) openThread(elsewhere.chatKey, meta.projectId);
     if (!rightOpen) toggleRight();
   };
-  const elsewhereTitle = elsewhere === null ? "" : (getThreadMeta(elsewhere.chatKey)?.title.trim() || "another chat");
+  const elsewhereTitle = elsewhere === null ? "" : (getThreadMeta(elsewhere.chatKey)?.title.trim() || "another thread");
   return (
     <>
       <div

@@ -51,7 +51,7 @@ const GENERAL_COPY = {
   archive: "Archive board",
   restore: "Restore board",
   archiveTitle: "Archive this board?",
-  archiveBody: "It leaves the board lists and no Todo card starts by itself. Its cards, chats and settings are kept; restore it from the boards menu or here.",
+  archiveBody: "It leaves the board lists and no Todo card starts by itself. Its cards, threads and settings are kept; restore it from the boards menu or here.",
 } as const;
 
 export function GeneralPane({ projectId, openShare }: { projectId: string; openShare: () => void }) {

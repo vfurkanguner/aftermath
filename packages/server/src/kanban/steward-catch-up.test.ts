@@ -61,7 +61,7 @@ describe("rounds that went only on catching up with main", () => {
   });
   test("only the rounds since the owner last acted count, and the retry is fresh after the owner acts", () => {
     const before = [{ text: "Tests failed → fix run 1/3" }, { text: ROUNDS_CATCH_UP_RETRY_LINE }];
-    const owner = { text: "Moved to In progress by Claude for the owner (chat “x”); automatic rounds reset" };
+    const owner = { text: "Moved to In progress by Claude for the owner (thread “x”); automatic rounds reset" };
     expect(roundsWentOnMain([...before, owner, ...conflicts], 3)).toBe(true);
   });
   test("no round lines at all: no", () => {

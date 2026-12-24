@@ -100,7 +100,7 @@ describe("board steward: automatic resolve runs for a main conflict, no round sp
   test("UI 15 (c5304651): a try that ended in a harness error, then the owner's move: the next conflict on the same main gets a run", () => {
     const line = mainConflictStewardLine("main", "9fee4b18".padEnd(40, "0"));
     const activity = [
-      { text: "Moved to Code Review by Claude (chat “x”)" },
+      { text: "Moved to Code Review by Claude (thread “x”)" },
       { text: "Merging main into the card's branch conflicts." },
       { text: line },
       { text: "Harness error (Worktree dependencies: the harness could not install the dependencies) → no round spent, waiting for the owner" },
@@ -109,7 +109,7 @@ describe("board steward: automatic resolve runs for a main conflict, no round sp
     expect(stewardTries(activity, line)).toBe(1);
     expect(mainConflictStep({ autoPipeline: true, tries: stewardTries(activity, line) })).toEqual({ kind: "resolve" });
     // The owner's move gives the steward fresh tries.
-    const after = [...activity, { text: line }, { text: "Moved to Code Review by Claude for the owner (chat “x”); automatic rounds reset" }];
+    const after = [...activity, { text: line }, { text: "Moved to Code Review by Claude for the owner (thread “x”); automatic rounds reset" }];
     expect(stewardTries(after, line)).toBe(0);
     // Another main commit is another conflict: its own tries.
     expect(stewardTries(activity, mainConflictStewardLine("main", "a".repeat(40)))).toBe(0);

@@ -90,7 +90,7 @@ const FAILURE_COPY: Record<DiffError, string> = {
   "git-missing": "Git was not found. Install git to see changes.",
   "unsupported-repo": "This partial clone needs a newer git to diff without fetching, so it was not diffed.",
   disconnected: "Not connected to the server.",
-  unavailable: "The diff is unavailable for this chat.",
+  unavailable: "The diff is unavailable for this thread.",
 };
 
 /** The checkout the chat works in, as the Editor and Source Control see it. */
@@ -407,7 +407,7 @@ function ChangesBody({
       ) : state === "no-git" ? (
         <EmptyState className="h-full" illustration="noResults" title="Not a git repository" description="There is no history to compare this folder with." />
       ) : state === "missing" ? (
-        <EmptyState className="h-full" illustration="error" title="Folder missing" description="This chat's checkout could not be found." />
+        <EmptyState className="h-full" illustration="error" title="Folder missing" description="This thread's checkout could not be found." />
       ) : files.length === 0 ? (
         <EmptyState data-testid="changes-empty" className="h-full" illustration="noChanges" title="No changes" description={emptyText(base, worktree)} />
       ) : (
@@ -492,7 +492,7 @@ function ChangesBody({
 export function ChangesTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
   const meta = useThreadMeta(chat.threadId);
   if (chat.threadId === null || meta === undefined) {
-    return <EmptyState className="h-full" illustration="noChanges" title="No changes yet" description="This chat's changes show here after its first message." />;
+    return <EmptyState className="h-full" illustration="noChanges" title="No changes yet" description="This thread's changes show here after its first message." />;
   }
   const worktree = meta.worktree !== undefined;
   return (

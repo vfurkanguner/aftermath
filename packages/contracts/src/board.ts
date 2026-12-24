@@ -582,7 +582,7 @@ export const WAITING_FOR_AGENT_SLOT_COPY = "Waiting for an agent slot";
 /** AFT-527: a queued agent run held by the release update's dispatcher hold. */
 export const WAITING_FOR_DISPATCH_HOLD_COPY = "Waiting for the app update";
 /** AFT-527: a queued agent run whose card chat runs a turn. */
-export const WAITING_FOR_THREAD_COPY = "Waiting for its chat's turn to end";
+export const WAITING_FOR_THREAD_COPY = "Waiting for its thread's turn to end";
 /** AFT-527: a queued agent run whose card is not in its run's column: nothing starts it there. */
 export const WAITING_FOR_CARD_COLUMN_COPY = "Waiting for its card to be back in its column";
 /** AFT-527: a queued agent run nothing holds: the dispatcher starts it next. */

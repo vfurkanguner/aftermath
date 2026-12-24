@@ -165,7 +165,7 @@ export function GitWorktrees({
                         <span className="truncate">{target.title}</span>
                       </>
                     ) : (
-                      <span className="truncate">{w.origin === "chat" ? "A worktree chat" : w.origin === "card" ? "A card's worktree" : "No card or chat"}</span>
+                      <span className="truncate">{w.origin === "chat" ? "A worktree thread" : w.origin === "card" ? "A card's worktree" : "No card or thread"}</span>
                     )
                   }
                 />

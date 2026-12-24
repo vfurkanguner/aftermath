@@ -113,7 +113,7 @@ test("a checkout that disappears keeps unsaved buffers open and says so; a clean
   expect(s.loadError).toBeNull();
 });
 
-test("a tab on another checkout goes back to the chat's own unless it holds unsaved files", async () => {
+test("a tab on another checkout goes back to the thread's own unless it holds unsaved files", async () => {
   const tabId = await openTab();
   expect(store.editorTabSnapshot(tabId)!.home).toEqual(WT);
   store.setTarget(tabId, ROOT);

@@ -1490,11 +1490,11 @@ test("sandbox-symlink-swap", async () => {
 
 /** Review P9-M3: the copy of a refusal caused by the project's .git shape (verbatim from chat-service). */
 const GIT_LINKED_CHECKOUT_TEXT =
-  "This project's .git is a linked checkout or submodule, so the Bash sandbox can't protect it. Turn the sandbox off for this chat, or open the main checkout.";
+  "This project's .git is a linked checkout or submodule, so the Bash sandbox can't protect it. Turn the sandbox off for this thread, or open the main checkout.";
 const GIT_CONFIG_REDIRECT_TEXT =
-  "This project's git config points git at another folder or runs a program from inside .git, so the Bash sandbox can't protect it. Remove that setting, or turn the sandbox off for this chat.";
+  "This project's git config points git at another folder or runs a program from inside .git, so the Bash sandbox can't protect it. Remove that setting, or turn the sandbox off for this thread.";
 const GIT_WORKTREE_LINK_TEXT =
-  "This worktree's link to the project's .git is not the one git writes, so the Bash sandbox can't protect it. Remove and recreate the worktree, or turn the sandbox off for this chat.";
+  "This worktree's link to the project's .git is not the one git writes, so the Bash sandbox can't protect it. Remove and recreate the worktree, or turn the sandbox off for this thread.";
 /** How often the no-CLI test samples the server's children for a `claude`. */
 const CLI_SPAWN_POLL_MS = 20;
 
@@ -1684,7 +1684,7 @@ test("sandbox-extra-path-stale", async () => {
   symlinkSync(ssh, extra);
   const refused = await refusedTurn(page, dataDir, thread.id);
   expect(refused.reason).toBe("sandbox-unavailable");
-  expect(refused.message).toBe(`The extra write folder ${extra} is no longer allowed (see Settings → Sandbox). Remove it there, or turn the sandbox off for this chat.`);
+  expect(refused.message).toBe(`The extra write folder ${extra} is no longer allowed (see Settings → Sandbox). Remove it there, or turn the sandbox off for this thread.`);
   expect(refused.echoed).toBe(false);
   const stored = (await appSettings(page)) as { sandboxPathIssues?: (string | null)[] };
   expect(stored.sandboxPathIssues).toEqual(["protected"]);
@@ -2010,7 +2010,7 @@ test("notify-click-focuses-thread", async () => {
   const { page, launched, projectId, dataDir } = await setup();
   const t1 = await createThread(page, projectId, "Open chat");
   const t2 = await createThread(page, projectId, "Closed chat");
-  await openThread(page, "Open chat");
+  await openThread(page, "Open thread");
   let from = await logLength(launched);
   await waitTurnEnd(dataDir, t2.id, await sendRpc(page, t2.id, "done"));
   const n2 = await waitForNotification(launched.app, (x) => forChat(x, "Closed chat"), { from });
@@ -2034,7 +2034,7 @@ test("notify-click-focuses-thread", async () => {
   await sleep(NOTIFY_THREAD_COOLDOWN_MS + 200);
   from = await logLength(launched);
   await waitTurnEnd(dataDir, t1.id, await sendRpc(page, t1.id, "done"));
-  const stale = await waitForNotification(launched.app, (x) => forChat(x, "Open chat"), { from });
+  const stale = await waitForNotification(launched.app, (x) => forChat(x, "Open thread"), { from });
   const pid = await appServerPid(page);
   process.kill(pid, "SIGKILL");
   await expect.poll(async () => appServerPid(page).catch(() => pid), { timeout: 30_000 }).not.toBe(pid);

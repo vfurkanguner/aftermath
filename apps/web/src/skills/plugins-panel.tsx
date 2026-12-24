@@ -101,7 +101,7 @@ export function PluginsPanel() {
         ) : null}
         {copied !== null ? (
           <p data-testid="plugins-copied" role="status" className="text-ui-sm text-s3-muted">
-            Copied <span className="font-mono text-text">/plugin install {copied}</span>: paste it in a chat to install the plugin.
+            Copied <span className="font-mono text-text">/plugin install {copied}</span>: paste it in a thread to install the plugin.
           </p>
         ) : null}
 

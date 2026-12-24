@@ -357,7 +357,7 @@ function TeamView({
         )}
       </Section>
 
-      <Section data-testid="org-boards" title="Shared boards" description={`Boards that live in ${team.name}. Chats and code stay on each member's machine`}>
+      <Section data-testid="org-boards" title="Shared boards" description={`Boards that live in ${team.name}. Threads and code stay on each member's machine`}>
         {shared.length === 0 ? (
           <RowNote>No boards shared into {team.name} from this Mac yet. Share a board from its header.</RowNote>
         ) : (
@@ -369,7 +369,7 @@ function TeamView({
               icon={<Icon name="board" />}
               title={p.project.name}
               meta={<span className="font-mono">{p.project.path}</span>}
-              trailing={`${p.threads.length} ${p.threads.length === 1 ? "chat" : "chats"}`}
+              trailing={`${p.threads.length} ${p.threads.length === 1 ? "thread" : "threads"}`}
             />
           ))
         )}

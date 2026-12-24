@@ -19,8 +19,8 @@ import * as Jobs from "../db/background-jobs.js";
 /** Why a session ended, as a cut job's line says it ("… was cut when <reason>"). */
 export const CUT_REASONS = {
   "app-quit": "the app quit",
-  "chat-closed": "the chat was closed",
-  "chat-moved": "the chat moved to another account",
+  "chat-closed": "the thread was closed",
+  "chat-moved": "the thread moved to another account",
   "card-ended": "the card's run ended",
   "card-stopped": "the card was stopped",
   "card-watchdog": "the board's watchdog stopped the card's run",

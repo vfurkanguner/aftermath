@@ -378,7 +378,7 @@ export const MACHINES_COPY = {
     spentOf: "${spent} of ${limit}",
     unavailable: "Usage is not available (sign in, or cloud hosts are not set up).",
   },
-  removeCloudNote: "Deletes the host and its disk: its projects, chats and secrets. This cannot be undone.",
+  removeCloudNote: "Deletes the host and its disk: its projects, threads and secrets. This cannot be undone.",
   serverLinkLabel: "Pair link",
   serverLinkPlaceholder: "aftermath://server?h=…",
   serverLinkHelp: "Run the server once; it prints this link and a QR code. The server never needs your password: this Mac vouches for it.",

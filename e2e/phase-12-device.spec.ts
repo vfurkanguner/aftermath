@@ -1253,7 +1253,7 @@ test.describe("device service", () => {
     expect(second.units[0]!.keyframe).toBe(true);
     // Chat 1 now sees chat 2 as the owner (a draft: "New chat").
     const back = await rpc!.call("OpenDevice", { platform: "ios", id: P().udid, chatKey: chat1 }, OPEN_IOS_MS);
-    expect(back.ok ? null : back.error).toMatchObject({ _tag: "DeviceInUse", chatKey: chat2, title: "New chat" });
+    expect(back.ok ? null : back.error).toMatchObject({ _tag: "DeviceInUse", chatKey: chat2, title: "New thread" });
     // Input reaches the device; the stream keeps flowing while it is watched.
     await rpc!.ok("DeviceInput", { deviceSessionId: moved.deviceSessionId, event: { type: "button", name: "home" } });
     const before = second.units.length;

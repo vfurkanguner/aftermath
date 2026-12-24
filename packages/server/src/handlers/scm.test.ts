@@ -557,7 +557,7 @@ test("P8b worktrees: idle ones flagged; Prune idle removes only those, keeps the
       expect(Object.fromEntries(pruned.kept.map((k) => [k.path, k.reason]))).toEqual({
         [messy]: "has uncommitted changes",
         [fresh]: "detached HEAD",
-        [f.worktree]: "belongs to a card or chat",
+        [f.worktree]: "belongs to a card or thread",
         [f.repo]: "the main checkout",
         "/elsewhere": "not a worktree of this repository",
       });

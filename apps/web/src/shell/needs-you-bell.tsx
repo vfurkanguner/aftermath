@@ -23,7 +23,7 @@ const selectWaitingChats = (
   (workspace?.projects ?? []).flatMap(({ project, threads }) =>
     needsYouChats([{ threads }]).map((t) => ({
       ...t,
-      projectName: isGeneralProject(project) ? "Daily chat" : project.name,
+      projectName: isGeneralProject(project) ? "Daily thread" : project.name,
     })),
   );
 
