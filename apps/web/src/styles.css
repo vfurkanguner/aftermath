@@ -1413,6 +1413,10 @@
 ::selection {
   background-color: color-mix(in srgb, var(--tint) 30%, transparent);
 }
+/* In a thread it stays quiet, under the "Reply to this" it offers. */
+[role="log"] ::selection {
+  background-color: color-mix(in srgb, var(--text) 18%, transparent);
+}
 
 /* `components/ai-elements/code-block.tsx` renders both shiki colour sets: dark themes read the dark one. */
 :root:not([data-scheme="light"]) .shiki-dual :is(pre, span)[style*="--shiki-dark"] {

@@ -35,7 +35,7 @@ function EndCard({ icon, tone, title, text, testId, kind, reason, children, belo
     <div role="alert" className="not-prose flex w-full min-w-0 flex-col gap-3.5 rounded-card border border-control-ring bg-surface p-4.5">
       <div className="flex min-w-0 gap-3">
         <span aria-hidden="true" className={cn("flex size-8 shrink-0 items-center justify-center rounded-md", TILE[tone])}>
-          <Icon name={icon} />
+          <Icon name={icon} weight={tone === "danger" ? "fill" : "regular"} />
         </span>
         <div data-testid={testId} data-kind={kind} data-reason={reason} className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span data-testid="turn-end-title" className="text-ui-md font-semibold text-text">

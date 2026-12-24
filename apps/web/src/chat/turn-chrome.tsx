@@ -65,7 +65,7 @@ export function TurnRunning({ turnId, startedAt, label, waiting, hint = true }: 
       {/* Hidden from assistive tech: the line sits in the conversation's live log, and a clock
           re-rendered every second would be announced every second. The activity label speaks. */}
       <span aria-hidden="true" className="shrink-0 tabular-nums">
-        <span data-testid="turn-elapsed">{spentTime(elapsed)}</span>
+        <span data-testid="turn-elapsed" aria-hidden="true">{spentTime(elapsed)}</span>
         {hint ? " · Esc to stop" : null}
       </span>
     </div>

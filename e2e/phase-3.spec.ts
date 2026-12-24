@@ -31,6 +31,7 @@ import {
 import { rawRpc, rpcSession, threadFacts, type RpcDetailedExit } from "./helpers/observe";
 import { addProject, launchChat, makeGitRepo, realPath, send, serverPid } from "./helpers/project";
 import { createReporter } from "./helpers/report";
+import { openSteps } from "./helpers/steps";
 
 const { screenshot, evidence, record, writeReport } = createReporter("phase-3");
 
@@ -1213,6 +1214,7 @@ test("reasoning-media-text", async () => {
   });
   await send(page, "media-reasoning");
   await completed(page);
+  await openSteps(page);
   const reasoning = page.getByTestId("reasoning");
   if (!(await reasoning.getByText("reasoning shot").isVisible())) {
     await reasoning.locator("button").first().click();

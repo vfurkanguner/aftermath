@@ -1532,7 +1532,7 @@ test("layout-restore-prunes-and-flags", async () => {
   await screenshot(p2, "layout-restore-prunes-and-flags", "restored");
 
   await sendIn(panelOf(p2, c), "echo x");
-  await expect(panelOf(p2, c).getByTestId("turn-error")).toHaveText(`The session ended with an error: Project folder not found: ${storedRepo2}`, {
+  await expect(panelOf(p2, c).getByTestId("turn-error")).toHaveText(`Claude stopped before finishingProject folder not found: ${storedRepo2}`, {
     timeout: UI_TIMEOUT_MS,
   });
   await screenshot(p2, "layout-restore-prunes-and-flags", "send-fails");

@@ -346,7 +346,7 @@ test("subagent-steps-grouped", async () => {
     // The subagent's text keeps its place before that message's tool call.
     const order = await side.evaluate((el) => {
       const text = el.textContent ?? "";
-      return [text.indexOf("Listing the folder first."), text.indexOf("List files")];
+      return [text.indexOf("Listing the folder first."), text.indexOf("Listed files")];
     });
     expect(order[0]).toBeGreaterThanOrEqual(0);
     expect(order[0]).toBeLessThan(order[1]!);

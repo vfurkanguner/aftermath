@@ -75,6 +75,17 @@ export function ModelMenu({
     onChange(a, m);
     setOpen(false);
   };
+  const chosen = (list: HTMLElement[]): HTMLElement | undefined => list.find((el) => el.getAttribute("aria-selected") === "true") ?? list[0];
+  /** Three stops: the search, the lists, the effort. Caught early: the popover's own loop would move the focus a second time. */
+  const onTab = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key !== "Tab" || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const list = searching ? chosen(all('[role="option"]')) : (all('[role="tab"][data-current="true"]')[0] ?? all('[role="tab"]')[0]);
+    const stops = [search.current ?? undefined, list, slider()].filter((el) => el !== undefined);
+    const at = e.target === search.current ? 0 : e.target === slider() ? stops.length - 1 : 1;
+    stops[(at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length]?.focus();
+  };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.nativeEvent.isComposing || e.defaultPrevented) return;
     const from = e.target as HTMLElement;
@@ -85,13 +96,6 @@ export function ModelMenu({
     };
     const [tabs, options] = [all('[role="tab"]'), all('[role="option"]')];
     const rows = tabs.includes(from) ? tabs : options.includes(from) ? options : null;
-    const chosen = (list: HTMLElement[]): HTMLElement | undefined => list.find((el) => el.getAttribute("aria-selected") === "true") ?? list[0];
-    if (e.key === "Tab") {
-      // Three stops: the search, the lists, the effort.
-      const stops = [search.current ?? undefined, chosen(searching ? options : tabs), slider()].filter((el) => el !== undefined);
-      const at = inSearch ? 0 : from === slider() ? stops.length - 1 : 1;
-      return go(stops[(at + (e.shiftKey ? -1 : 1) + stops.length) % stops.length]);
-    }
     if (inSearch) {
       if (e.key === "ArrowDown") return go(searching ? options[0] : chosen(tabs));
       if (e.key === "Enter" && hits[0] !== undefined) {
@@ -162,6 +166,7 @@ export function ModelMenu({
           e.preventDefault();
           root.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
         }}
+        onKeyDownCapture={onTab}
         onKeyDown={onKeyDown}
       >
         <div className="flex h-11 shrink-0 items-center gap-2.5 border-b border-sidebar-line px-4.5">

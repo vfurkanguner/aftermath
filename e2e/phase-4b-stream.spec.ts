@@ -437,7 +437,7 @@ test("stream-failure-keeps-text", async () => {
   const threadId = await firstThreadId(page);
   await idle(page);
   const live = assistantOf(page, threadId);
-  await expect(live.getByTestId("turn-error")).toHaveText(`The session ended with an error: ${CRASH_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
+  await expect(live.getByTestId("turn-error")).toHaveText(`Claude stopped before finishing${CRASH_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
   await expect(live).toContainText(CRASH_TAIL);
   const liveText = await live.innerText();
   await screenshot(page, "stream-failure-keeps-text", "failed");
@@ -456,7 +456,7 @@ test("stream-failure-keeps-text", async () => {
 
   await reopen(page, threadId);
   const replayed = assistantOf(page, threadId);
-  await expect(replayed.getByTestId("turn-error")).toHaveText(`The session ended with an error: ${CRASH_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
+  await expect(replayed.getByTestId("turn-error")).toHaveText(`Claude stopped before finishing${CRASH_MESSAGE}`, { timeout: UI_TIMEOUT_MS });
   await expect(replayed).toHaveText(liveText, { useInnerText: true });
   await screenshot(page, "stream-failure-keeps-text", "replayed");
 

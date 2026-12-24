@@ -75,16 +75,17 @@ test("approval-tray-v2-bash", async () => {
   await expect(title).toHaveText(/ asks: .+\?$/);
   await expect(title).not.toContainText("Bash");
 
-  // The exact call is one click away. The summary keeps its "Run `…`" wording for screen readers:
+  // The summary keeps its "Run `…`" wording for screen readers:
   // the live guard (helpers/live-ui.ts) approves only that exact text.
   await expect(card.getByTestId("approval-summary")).toHaveText("Run `pnpm test`");
-  await expect(card.getByTestId("approval-command")).toHaveCount(0);
+  // The agent gave this call no words of its own, so the command is open from the start.
   const toggle = card.getByTestId("approval-details-toggle");
-  await expect(toggle).toHaveText("Show command");
-  await screenshot(page, "approval-tray-v2-bash", "tray");
-  await toggle.click();
   await expect(toggle).toHaveText("Hide command");
   await expect(card.getByTestId("approval-command")).toContainText("pnpm test");
+  await screenshot(page, "approval-tray-v2-bash", "command");
+  await toggle.click();
+  await expect(toggle).toHaveText("Show command");
+  await expect(card.getByTestId("approval-command")).toHaveCount(0);
 
   // The answers, in the design's order: Always allow, Don't allow, Allow last.
   const answers = card.locator("button").filter({ hasText: /allow/i });
@@ -103,7 +104,7 @@ test("approval-tray-v2-bash", async () => {
   // The tray's fill is the surface (UI v3 ChatSlack `.s3-ask`), not a warning tint.
   const fill = await surfaceFill(page);
   await expect(tray).toHaveCSS("background-color", fill);
-  await screenshot(page, "approval-tray-v2-bash", "command");
+  await screenshot(page, "approval-tray-v2-bash", "tray");
   evidence("approval-tray-v2-bash", {
     title: (await title.textContent())?.trim(),
     answers: await answers.allTextContents(),
