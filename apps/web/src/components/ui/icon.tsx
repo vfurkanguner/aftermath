@@ -25,6 +25,7 @@ import { ArrowsLeftRightIcon } from "@phosphor-icons/react/ArrowsLeftRight";
 import { ArrowsOutIcon } from "@phosphor-icons/react/ArrowsOut";
 import { AtIcon } from "@phosphor-icons/react/At";
 import { AsteriskIcon } from "@phosphor-icons/react/Asterisk";
+import { BinocularsIcon } from "@phosphor-icons/react/Binoculars";
 import { BookOpenTextIcon } from "@phosphor-icons/react/BookOpenText";
 import { BookmarkSimpleIcon } from "@phosphor-icons/react/BookmarkSimple";
 import { BracketsCurlyIcon } from "@phosphor-icons/react/BracketsCurly";
@@ -254,6 +255,7 @@ export const GLYPHS: Readonly<Record<IconName, PhosphorIcon>> = {
   link: LinkIcon,
   duplicate: StackIcon,
   search: MagnifyingGlassIcon,
+  noResults: BinocularsIcon,
   send: PaperPlaneTiltIcon,
   sendNow: PaperPlaneRightIcon,
   enter: ArrowElbowDownLeftIcon,

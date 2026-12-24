@@ -71,6 +71,7 @@ import {
   type QuestionAnswers,
   type SubagentRun,
   type Thread,
+  type ThreadWaiting,
   type ThreadEvent,
   type TurnContext,
   type TurnFailureReason,
@@ -448,6 +449,7 @@ export const toThread = (
   queue: ThreadQueueView = NO_QUEUE,
   subagents: ReadonlyArray<SubagentRun> = [],
   backgroundJobs: ReadonlyArray<BackgroundJob> = [],
+  waiting?: ThreadWaiting,
 ): Thread => ({
   id: row.id,
   projectId: row.projectId,
@@ -457,6 +459,7 @@ export const toThread = (
   ...(row.effort === undefined ? {} : { effort: row.effort }),
   permissionMode: row.permissionMode,
   status,
+  ...(waiting === undefined || status !== "awaiting-approval" ? {} : { waiting }),
   accountId: row.accountId,
   sandbox: row.sandbox,
   createdAt: row.createdAt,
@@ -1267,7 +1270,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       Effect.gen(function* () {
         const row = yield* getThread(threadId);
         const queued = yield* queue.snapshot;
-        return toThread(row, hub.status(threadId), !usage.computing() && !usage.partial(), queueView(queued, threadId), hub.subagents(threadId), jobs.running(threadId));
+        return toThread(row, hub.status(threadId), !usage.computing() && !usage.partial(), queueView(queued, threadId), hub.subagents(threadId), jobs.running(threadId), gate.waiting(threadId));
       });
 
     const buildWorkspace: Effect.Effect<Workspace> = Effect.gen(function* () {
@@ -1282,7 +1285,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           list = [];
           byProject.set(row.projectId, list);
         }
-        list.push(toThread(row, hub.status(row.id), usageReady, queueView(queued, row.id), hub.subagents(row.id), jobs.running(row.id)));
+        list.push(toThread(row, hub.status(row.id), usageReady, queueView(queued, row.id), hub.subagents(row.id), jobs.running(row.id), gate.waiting(row.id)));
       }
       return {
         projects: projects.map((project) => ({

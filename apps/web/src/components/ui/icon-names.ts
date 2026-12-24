@@ -74,6 +74,7 @@ export const ICON_NAMES = [
   "link",
   "duplicate",
   "search",
+  "noResults",
   "send",
   "sendNow",
   "enter",

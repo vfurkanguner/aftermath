@@ -24,7 +24,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { Illustration } from "@/components/ui/illustration";
+import { Icon } from "@/components/ui/icon";
 import { getThreadMeta, useWorkspace } from "@/data/store";
 import { activePanelKind, hasDockPanels, useDockState } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
@@ -347,8 +347,9 @@ function SpotlightBody({
       <div role="status" className={showEmpty ? "flex flex-col items-center px-3 py-6 text-center text-sm text-text-muted" : undefined}>
         {showEmpty ? (
           <>
-            {/* UI 9: the no-results illustration; the words below say it. */}
-            <Illustration data-testid="spotlight-empty-illustration" name="noResults" size="sm" className="mb-3" />
+            <span data-testid="spotlight-empty-illustration" aria-hidden="true" className="mt-2 mb-4 flex size-12 items-center justify-center rounded-card border border-sidebar-line bg-s3-fill text-text">
+              <Icon name="noResults" size="auto" className="size-6.5" />
+            </span>
             <div data-testid="spotlight-empty">{emptyText(parsed.query)}</div>
             <div data-testid="spotlight-empty-hint" className="mt-1 text-xs">
               {EMPTY_HINT_TEXT}

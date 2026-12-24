@@ -277,6 +277,17 @@ export const triageOf = (thread: { readonly triage?: ThreadTriage | undefined; r
   return Date.parse(thread.updatedAt) > Date.parse(mark.at) ? null : mark;
 };
 
+/** What a thread in `awaiting-approval` asks (its oldest pending request), for the "Needs you" list. */
+export const ThreadWaiting = Schema.Struct({
+  requestId: Schema.String,
+  kind: Schema.Literals(["approval", "question", "plan"]),
+  /** In a few words: "Wants to push 3 commits", or the question itself. */
+  text: Schema.String,
+  /** The whole call (a command, a path, an address), when it is short enough to answer on without opening the thread. */
+  detail: Schema.optionalKey(Schema.String),
+});
+export type ThreadWaiting = typeof ThreadWaiting.Type;
+
 export const Thread = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -287,6 +298,8 @@ export const Thread = Schema.Struct({
   effort: Schema.optionalKey(EffortLevel),
   permissionMode: PermissionMode,
   status: ThreadStatus,
+  /** What it waits for, while `status` is `awaiting-approval`; absent from an older host. */
+  waiting: Schema.optionalKey(ThreadWaiting),
   /** The account the thread runs on (phase 9); the owner may move a non-card chat to another. */
   accountId: Schema.String,
   /** `off` only behind the owner's confirmed "Unsandboxed" toggle (phase 9). */
@@ -359,6 +372,8 @@ export const Thread = Schema.Struct({
       badge: Schema.optionalKey(Schema.NullOr(Schema.String)),
       queuePosition: Schema.optionalKey(Schema.NullOr(Schema.Number)),
       liveKind: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      /** The change waits in Merge for the owner's approval (`strictHeldForOwner`). */
+      held: Schema.optionalKey(Schema.Literal(true)),
       /** Card keys (2026-12-15): the card's key, "AFT-12"; filled in with the badge (absent otherwise). */
       key: Schema.optionalKey(Schema.String),
     }),

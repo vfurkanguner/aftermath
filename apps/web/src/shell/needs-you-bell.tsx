@@ -1,36 +1,93 @@
-import { isGeneralProject, type Project, type Thread } from "@aftermath/contracts";
-import { useState } from "react";
-import { useWorkspaceSelector } from "@/data/store";
+import { useMemo, useState } from "react";
+import { respond, useWorkspace } from "@/data/store";
 import { openThread } from "@/dock/dock-store";
+import { Icon } from "@/components/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { StatusGlyph } from "@/components/run-lamp";
 import { cn } from "@/lib/utils";
-import { needsYouChats, shortAgo } from "./sidebar-details";
+import { NEEDS_YOU_ICON, type NeedsYouItem, needsYouItems } from "./needs-you-items";
+import { shortAgo } from "./sidebar-details";
 import { SidebarIconButton } from "./sidebar-panel";
 
 /*
- * The needs-you bell in the sidebar's header (SidebarSlack.dc.html): a count while chats wait, in
- * every workspace; its popover lists them, a row opens its chat. While the sidebar is hidden the
- * top bar shows the same bell beside the sidebar toggle, only when a chat waits.
+ * The needs-you bell in the sidebar's header (Needs-you-items.dc.html): a count while something
+ * waits, in every project; its popover says what each one asks, with the button that answers it.
+ * While the sidebar is hidden the top bar shows the same bell beside the sidebar toggle, only when
+ * something waits.
  */
 
-type WaitingChat = Thread & { readonly projectName: string };
+/** The row's quiet button (28 px); `solid` for the answer itself. */
+const ACTION = "h-7 shrink-0 rounded-md px-2.5 text-ui-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
 
-const selectWaitingChats = (
-  workspace: { readonly projects: ReadonlyArray<{ readonly project: Project; readonly threads: ReadonlyArray<Thread> }> } | null,
-): ReadonlyArray<WaitingChat> =>
-  (workspace?.projects ?? []).flatMap(({ project, threads }) =>
-    needsYouChats([{ threads }]).map((t) => ({
-      ...t,
-      projectName: isGeneralProject(project) ? "Daily thread" : project.name,
-    })),
+/**
+ * One waiting thing. Its title opens the thread. Allow first shows the whole command, path or
+ * address (the words above it are the agent's own), then allows it.
+ */
+function Row({ item, now, onOpen }: { readonly item: NeedsYouItem; readonly now: number; readonly onOpen: () => void }) {
+  const [asked, setAsked] = useState<string | null>(null);
+  const ask = item.ask;
+  const showing = ask !== undefined && asked === ask.requestId;
+  const answer = (decision: "approve" | "deny") => {
+    if (ask === undefined) return;
+    setAsked(null);
+    void respond(item.threadId, ask.requestId, decision);
+  };
+  return (
+    <div data-testid="sidebar-needs-you-item" data-thread-id={item.threadId} data-tone={item.tone} className="rounded-lg hover:bg-s3-fill">
+      <div className="flex min-h-14.5 items-center gap-3 pr-2 pl-2.5">
+        <button
+          type="button"
+          data-testid="sidebar-needs-you-row"
+          data-thread-id={item.threadId}
+          title={`${item.title} · ${item.projectName}`}
+          onClick={onOpen}
+          className="flex min-w-0 flex-1 items-center gap-3 rounded-md py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+        >
+          <Icon name={NEEDS_YOU_ICON[item.tone]} size="md" aria-hidden="true" className={item.tone === "failed" ? "text-status-danger" : "text-text-muted"} />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate text-ui-base font-medium text-text">{item.title}</span>
+            <span data-testid="sidebar-needs-you-text" className="truncate text-ui-sm text-text-muted">
+              {item.text}
+            </span>
+          </span>
+          <span className="shrink-0 text-ui-sm text-text-muted tabular-nums">{shortAgo(item.updatedAt, now)}</span>
+        </button>
+        {showing ? null : (
+          <button
+            type="button"
+            data-testid="sidebar-needs-you-action"
+            aria-label={`${item.action}: ${item.title}`}
+            onClick={ask === undefined ? onOpen : () => setAsked(ask.requestId)}
+            className={cn(ACTION, "bg-s3-fill text-text hover:bg-s3-fill-2")}
+          >
+            {item.action}
+          </button>
+        )}
+      </div>
+      {showing ? (
+        <div data-testid="sidebar-needs-you-ask" className="flex flex-col gap-2 px-2.5 pb-2.5">
+          <pre tabIndex={0} aria-label="What it wants to do" className="m-0 max-h-40 overflow-auto rounded-md bg-s3-fill px-2.5 py-2 font-mono text-ui-xs whitespace-pre-wrap text-text [overflow-wrap:anywhere]">
+            {ask.detail}
+          </pre>
+          <div className="flex justify-end gap-1.5">
+            <button type="button" data-testid="sidebar-needs-you-deny" onClick={() => answer("deny")} className={cn(ACTION, "text-text-muted hover:bg-s3-fill hover:text-text")}>
+              Don’t allow
+            </button>
+            <button type="button" data-testid="sidebar-needs-you-allow" autoFocus onClick={() => answer("approve")} className={cn(ACTION, "bg-text text-bg hover:bg-text/90")}>
+              Allow
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
+}
 
 export function NeedsYouBell({ place = "sidebar" }: { readonly place?: "sidebar" | "top-bar" }) {
   const topBar = place === "top-bar";
-  const waiting = useWorkspaceSelector(selectWaitingChats);
+  const workspace = useWorkspace();
   const [open, setOpen] = useState(false);
+  const waiting = useMemo(() => needsYouItems(workspace?.projects ?? [], Date.now()), [workspace]);
   const n = waiting.length;
   const now = Date.now();
   if (topBar && n === 0 && !open) return null;
@@ -69,34 +126,28 @@ export function NeedsYouBell({ place = "sidebar" }: { readonly place?: "sidebar"
         sideOffset={6}
         data-testid="sidebar-needs-you-popover"
         aria-label="Needs you"
-        className="flex w-80 flex-col gap-0.5 rounded-xl p-1.5"
+        className="flex w-100 max-w-full flex-col rounded-xl p-1.5"
       >
-        <div className="flex h-7.5 items-center px-2 text-ui-sm font-semibold text-s3-muted">Needs you</div>
+        <div className="flex h-8.5 items-center gap-1.75 px-2.5 text-ui-base font-semibold text-text">
+          Needs you
+          {n === 0 ? null : <span className="font-normal text-text-muted tabular-nums">{n}</span>}
+        </div>
         {n === 0 ? (
-          <div data-testid="sidebar-needs-you-empty" className="px-2 pb-2 text-ui-sm text-text-muted">
+          <div data-testid="sidebar-needs-you-empty" className="px-2.5 pb-2 text-ui-sm text-text-muted">
             Nothing is waiting for you.
           </div>
         ) : (
-          <div className="flex max-h-96 flex-col gap-0.5 overflow-y-auto">
-            {waiting.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                data-testid="sidebar-needs-you-row"
-                data-thread-id={t.id}
-                onClick={() => {
+          <div className="flex max-h-120 flex-col overflow-y-auto">
+            {waiting.map((item) => (
+              <Row
+                key={item.threadId}
+                item={item}
+                now={now}
+                onOpen={() => {
                   setOpen(false);
-                  openThread(t.id, t.projectId);
+                  openThread(item.threadId, item.projectId);
                 }}
-                className="flex w-full items-start gap-2.5 rounded-md px-2 py-2.25 text-left outline-none hover:bg-s3-fill focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
-              >
-                <StatusGlyph state="needs-you" aria-hidden="true" className="mt-0.75" />
-                <span className="flex min-w-0 flex-1 flex-col gap-0.75">
-                  <span className="truncate text-ui-base font-medium text-text">{t.title}</span>
-                  <span className="truncate text-ui-sm text-text-muted">{`${t.projectName} · Waiting for approval`}</span>
-                </span>
-                <span className="shrink-0 text-ui-xs text-text-muted tabular-nums">{shortAgo(t.updatedAt, now)}</span>
-              </button>
+              />
             ))}
           </div>
         )}

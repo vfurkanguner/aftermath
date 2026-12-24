@@ -29,6 +29,7 @@ import { createReporter, mergePerf, perfOk, type PerfMetric } from "./report";
 import { seedLongThread, LONG_THREAD_SEED } from "./seed";
 import { webAssetsDir } from "./target";
 import { LEAK_HEAP_SLACK_BYTES, LEAK_LISTENERS_SLACK, LEAK_NODES_SLACK } from "./usage-perf";
+import { showSidebarTab } from "./sidebar-tab";
 
 /*
  * Phase 10 helpers: the launch on a scratch home with the scripted agent (corpora expanded), the
@@ -266,7 +267,10 @@ export async function setupP10(t: Tracker, env: Record<string, string> = {}, h: 
   const launched = await launchTracked(t, h, env);
   const repo = repoOf(t);
   const projectId = await addProjectRpc(launched.page, repo);
+  await showSidebarTab(launched.page, "projects");
   await expect(launched.page.locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`)).toBeAttached({ timeout: UI_MS });
+  // Back to the plain list the app opens on: every thread's row shows, whatever its project.
+  await showSidebarTab(launched.page, "recents");
   return { h, launched, app: launched.app, page: launched.page, dataDir: launched.dataDir, repo, projectId, project: repoName(repo) };
 }
 

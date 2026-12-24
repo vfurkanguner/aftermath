@@ -204,6 +204,14 @@ export const toggleVoiceMute = (): void => {
   }
 };
 
+/** Stops the reply being read and listens at once. */
+export const interruptVoice = (): void => {
+  if (!view.active || view.phase !== "speaking") return;
+  speaking = null;
+  speechOut()?.stop();
+  listen();
+};
+
 /** Reads `text` aloud, then listens again. */
 const speak = (text: string): void => {
   const api = speechOut();

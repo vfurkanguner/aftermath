@@ -178,7 +178,7 @@ test("rail-v2-bell", async () => {
     await screenshot(page, "rail-v2-bell", "popover");
     const waitingRow = pop.locator(`[data-testid="sidebar-needs-you-row"][data-thread-id="${waitingId}"]`);
     await expect(waitingRow).toContainText("Rail waiting chat");
-    await expect(waitingRow).toContainText("Waiting for approval");
+    await expect(waitingRow).toContainText("Wants to");
     await waitingRow.click();
     await expect(pop).toBeHidden({ timeout: UI_MS });
     // Opening it makes its row current in the panel.
@@ -190,6 +190,15 @@ test("rail-v2-bell", async () => {
     await page.getByTestId("top-bar-needs-you").click();
     await expect(page.locator(`[data-testid="sidebar-needs-you-row"][data-thread-id="${waitingId}"]`)).toBeVisible({ timeout: UI_MS });
     await screenshot(page, "rail-v2-bell", "sidebar-hidden");
+    // Allow shows the whole call first; allowing it there answers the thread and empties the list.
+    const item = page.locator(`[data-testid="sidebar-needs-you-item"][data-thread-id="${waitingId}"]`);
+    await item.getByTestId("sidebar-needs-you-action").click();
+    await expect(item.getByTestId("sidebar-needs-you-ask").locator("pre")).not.toBeEmpty();
+    await screenshot(page, "rail-v2-bell", "allow");
+    await item.getByTestId("sidebar-needs-you-allow").click();
+    await expect(page.getByTestId("sidebar-needs-you-empty")).toBeVisible({ timeout: UI_MS });
+    await page.keyboard.press("Escape");
+    await expect(row(page, waitingId!)).not.toHaveAttribute("data-status", "awaiting-approval", { timeout: UI_MS });
     evidence("rail-v2-bell", { needsYou: 1 });
   } finally {
     if (waitingId !== null) await rawRpc(page, "InterruptTurn", { threadId: waitingId }).catch(() => undefined);
