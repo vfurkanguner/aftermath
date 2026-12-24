@@ -121,8 +121,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0092_general_project`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 92;
+/** The newest migration this helper undoes (`0095_thread_triage`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 95;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -168,6 +168,12 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
       dropped.push(trg);
     }
   };
+  // 0095, 0094 and 0093.
+  dropColumns([
+    ["threads", "triage"],
+    ["threads", "handoff_pending"],
+    ["threads", "effort"],
+  ]);
   // 0092: project-free General workspace (`projects.kind` + partial unique index).
   dropIndexes(["projects_one_general"]);
   dropColumns([["projects", "kind"]]);

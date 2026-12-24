@@ -77,11 +77,10 @@ test.afterAll(() => writeReport());
 const testEnv = () => ({ AFTERMATH_TEST_REMOTE_BIND: LOOPBACK, AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp` });
 
 /**
- * Password fields that would be sign-in credentials (Google client, Apple key, email sender). An
- * agent account's own API key (Settings › Accounts, Codex: `account-api-key-input-<id>`) is that
- * agent's login, not Aftermath's sign-in, and is allowed.
+ * Password fields that would be sign-in credentials (Google client, Apple key, email sender): the
+ * page has none (an agent account's API key is typed in its own dialog).
  */
-const SIGN_IN_SECRET_INPUTS = (panel: Locator): Locator => panel.locator('input[type="password"]:not([data-testid^="account-api-key-input-"])');
+const SIGN_IN_SECRET_INPUTS = (panel: Locator): Locator => panel.locator('input[type="password"]');
 
 test("sign-in-account-no-credential-fields: Settings has no credential field; without a Worker no account button, passkeys stay", async () => {
   const a = await launchInstance("A", { env: testEnv() });

@@ -836,11 +836,11 @@ export interface ChatServiceShape {
   /**
    * Internal (Settings › Agent account): the host's agent credential env every turn gets
    * (`TurnContext.agentCredentialEnv`, asked on each attempt; empty when the host uses the CLI's
-   * own login). Set once by the server; none before. `hold`: why a default-account turn may not run
+   * own login), or an added Claude account's own. Set once by the server; none before. `hold`: why a default-account turn may not run
    * (a managed host with Claude sign-in off and no key), asked before each attempt's adapter call.
    */
   readonly setAgentCredentialEnv: (
-    provider: Effect.Effect<Readonly<Record<string, string>>>,
+    provider: (accountId: string | undefined) => Effect.Effect<Readonly<Record<string, string>>>,
     hold?: Effect.Effect<string | null>,
   ) => void;
   /**
@@ -1174,7 +1174,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const inputPrefixProviders: Array<(threadId: string) => string> = [];
     let projectMcp: ProjectMcpProvider | null = null;
     let projectEnvOf: ProjectEnvProvider | null = null;
-    let agentCredentialEnvOf: Effect.Effect<Readonly<Record<string, string>>> | null = null;
+    let agentCredentialEnvOf: ((accountId: string | undefined) => Effect.Effect<Readonly<Record<string, string>>>) | null = null;
     let agentCredentialHold: Effect.Effect<string | null> | null = null;
     let cloudSpend: { readonly gate: RunGate; readonly spent: SpendListener } | null = null;
     let modelAllowed: ((model: string) => boolean) | null = null;
@@ -1887,9 +1887,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             const ownerChat = !nonOwnerTurn && !cardThread && !unattendedChat;
             const managedMcp = ownerChat && projectMcp !== null ? yield* projectMcp.servers(thread.projectId) : {};
             // Settings › Agent account: the host's key, for every turn on the default agent account
-            // (its owner pays for them). An account added in Settings › Accounts keeps its own login.
+            // (its owner pays for them). A Claude account added in Settings › Accounts has its own key, or its own login.
             const agentCredentialEnv =
-              agentCredentialEnvOf === null || ready.account.configDir !== null ? {} : yield* agentCredentialEnvOf;
+              agentCredentialEnvOf === null || (ready.account.configDir !== null && ready.account.kind !== "claude")
+                ? {}
+                : yield* agentCredentialEnvOf(ready.account.configDir === null ? undefined : ready.account.id);
             // AFT-612: a card's run loads the project's setup and the plugins it allowed, never the
             // rest of the owner's user config (read on the turn's account, afresh each attempt). A
             // runner machine's chat for another Mac's card run too (its turn prompt says `boardRun`).

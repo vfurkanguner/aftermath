@@ -71,7 +71,7 @@ import { send } from "./helpers/project";
 import { openTerminalViaKey, run, waitForLine } from "./helpers/terminal";
 
 const { screenshot, evidence, record, writeReport } = p14;
-const SECTION_TITLE = "Sign-in";
+const SECTION_TITLE = "Aftermath";
 /** `apps/desktop/src/keychain.ts` `RETIRED_FILES`: deleted at launch. */
 const RETIRED_KEYCHAIN_FILES = [...["apple", "google"].map((p) => `${p}-client.bin`), "email-sender.bin"];
 
@@ -100,8 +100,6 @@ const signInSection = async (page: Page): Promise<Locator> => {
   const section = panel.getByTestId("settings-sign-in");
   await expect(section).toBeVisible({ timeout: UI_MS });
   await expect(section.getByRole("heading", { name: SECTION_TITLE })).toBeVisible();
-  // UI 13: the section also points to this Mac's devices (the Remote access tab).
-  await expect(section.getByTestId("sign-in-devices")).toBeVisible();
   return section;
 };
 

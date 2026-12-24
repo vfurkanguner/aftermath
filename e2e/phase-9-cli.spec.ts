@@ -25,6 +25,7 @@ import { rawRpc } from "./helpers/observe";
 import { descendantsOf, envKeysOf, psAll } from "./helpers/packaged";
 import { appServerPid } from "./helpers/perf";
 import { repoName } from "./helpers/project";
+import { showSidebarTab } from "./helpers/sidebar-tab";
 import { bashTurn, startBlackhole, startFakeAnthropic, type Blackhole, type FakeAnthropic } from "./helpers/fake-anthropic";
 import {
   addProjectRpc,
@@ -185,7 +186,9 @@ async function setupCli(extraEnv: Record<string, string> = {}): Promise<CliEnv> 
   const repo = makeBoardRepo();
   cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(launched.page, repo);
+  await showSidebarTab(launched.page, "projects");
   await expect(launched.page.locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`)).toBeAttached({ timeout: UI_MS });
+  await showSidebarTab(launched.page, "recents");
   const peers = new Set<string>();
   const childEnvKeys = new Set<string>();
   const serverPid = await appServerPid(launched.page);

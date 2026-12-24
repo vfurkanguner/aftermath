@@ -7,6 +7,7 @@ import { expect, type ElectronApplication, type Locator, type Page } from "@play
 import { card, cardDetail, dragCard, drawerTab, readyBoard, rpcMove } from "./board";
 import { closeBoardSettings, openBoardSettings } from "./board-settings";
 import { SECOND_ACCOUNT, type DemoSeed } from "./demo-seed";
+import { showMcpShare } from "./mcp-share";
 import { rawRpc } from "./observe";
 import { showSidebarTab } from "./sidebar-tab";
 import { collectPageErrors, createThread, draftPanel, sendRpc, sleep, startAnimationRecorder, stopAnimationRecorder, TURN_RAIL_MIN_PANEL_PX, UI_MS, waitTurnEnd, type PageErrors } from "./phase10";
@@ -905,6 +906,8 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       const panel = page.locator('[data-testid="settings-panel"][data-state="ready"]');
       await expect(panel).toBeVisible({ timeout: UI_MS });
       await panel.locator('[data-testid="settings-tab"][data-tab="accounts"]').click();
+      // Lab's line shows by itself (its servers could not be shared); Work's is in its menu.
+      await showMcpShare(page, SECOND_ACCOUNT.id);
       await expect(panel.getByTestId("account-mcp-share")).toHaveCount(2, { timeout: UI_MS });
       await panel.getByTestId("account-mcp-share").first().scrollIntoViewIfNeeded();
     },
@@ -1133,9 +1136,9 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
           if (kind === "add") {
             const panel = page.locator('[data-testid="settings-panel"]');
             await panel.getByTestId("account-add").click();
-            await panel.getByTestId("account-add-next").click();
-            await panel.getByTestId("account-method-subscription").click();
-            await expect(panel.locator('[data-testid="account-add-panel"][data-step="method"]')).toBeVisible({ timeout: UI_MS });
+            const dialog = page.getByTestId("account-sign-in-dialog");
+            await dialog.getByTestId("account-add-next").click();
+            await expect(dialog).toHaveAttribute("data-step", "method", { timeout: UI_MS });
           }
         },
         leave: async ({ page }) => {

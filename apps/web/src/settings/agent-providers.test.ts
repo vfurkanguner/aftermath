@@ -13,10 +13,10 @@ describe("AGENT_PROVIDERS", () => {
     }
   });
 
-  it("offers Antigravity's three sign-ins: Google account, Gemini API key, Vertex AI", () => {
+  it("offers Antigravity's sign-ins: Google account (or with a code), Gemini API key, Vertex AI", () => {
     const p = AGENT_PROVIDERS.find((x) => x.id === "antigravity")!;
     expect(p.kind).toBe("antigravity");
-    expect(p.methods.map((m) => m.label)).toEqual(["Google account", "Gemini API key", "Vertex AI"]);
+    expect(p.methods.map((m) => m.label)).toEqual(["Google account", "Google account, with a code", "Gemini API key", "Vertex AI"]);
   });
 
   it("never asks for a password, token or key in its copy", () => {

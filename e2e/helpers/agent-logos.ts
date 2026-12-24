@@ -20,14 +20,6 @@ export const GOOGLE_AI_MARK_PATH =
 /** The mark's gradient stops (`--brand-gemini-1..3`: #1c7dff, #4c8df6, #a07ad8), the same in every theme. */
 export const GOOGLE_AI_MARK_STOPS = ["rgb(28, 125, 255)", "rgb(76, 141, 246)", "rgb(160, 122, 216)"] as const;
 
-/** The account kinds' names as a row's second line says them (`ACCOUNT_KIND_INFO`). */
-const KIND_BY_LABEL: Readonly<Record<string, keyof typeof AGENT_BRAND_LOGO>> = {
-  Claude: "claude",
-  Codex: "codex",
-  Antigravity: "antigravity",
-  Muse: "muse",
-};
-
 /** The Antigravity logo inside `scope` is the Google AI mark, filled with its gradient in brand colours. */
 export async function expectGoogleAiMark(scope: Locator, what: string): Promise<void> {
   const logo = scope.locator('svg[data-brand-logo="antigravity"]').first();
@@ -50,35 +42,16 @@ export async function expectGoogleAiMark(scope: Locator, what: string): Promise<
 }
 
 /**
- * The open Settings › Accounts tab (`panel`, the settings panel) shows each agent's real logo: in
- * the Agents list (Claude, Codex, Antigravity) and on every agent account's row.
+ * The open Settings › Accounts tab (`panel`, the settings panel) leads each agent's row with its
+ * real logo: no letter tile, no generic icon.
  */
 export async function expectAgentLogos(panel: Locator, theme: string): Promise<void> {
-  const agents = panel.getByTestId("settings-agents");
-  await agents.scrollIntoViewIfNeeded();
   for (const [agent, logo] of Object.entries(AGENT_BRAND_LOGO)) {
-    const row = agents.locator(`[data-testid="settings-agent"][data-agent="${agent}"]`);
-    await expect(row.locator(`svg[data-brand-logo="${logo}"]`), `${theme}: the Agents list's ${agent} logo`).toBeVisible({ timeout: UI_MS });
-    // A real logo only: no letter tile, no generic icon.
-    await expect(row.locator('[data-icon="code"]'), `${theme}: ${agent} has no generic icon`).toHaveCount(0);
-  }
-  await expectGoogleAiMark(agents.locator('[data-testid="settings-agent"][data-agent="antigravity"]'), `${theme} Agents list`);
-
-  // Every agent account's row leads its second line with its agent's logo.
-  const kinds = panel.locator('[data-testid^="account-kind-"]');
-  const count = await kinds.count();
-  for (let i = 0; i < count; i++) {
-    const kindEl = kinds.nth(i);
-    const id = (await kindEl.getAttribute("data-testid"))!.slice("account-kind-".length);
-    const label = ((await kindEl.textContent()) ?? "").trim();
-    const kind = KIND_BY_LABEL[label];
-    expect(kind, `${theme}: account ${id}'s agent "${label}" is a known agent`).toBeDefined();
-    const row = panel.getByTestId(`account-row-${id}`);
+    const row = panel.getByTestId(`account-row-${agent}-default`);
     await row.scrollIntoViewIfNeeded();
-    await expect(row.locator(`svg[data-brand-logo="${AGENT_BRAND_LOGO[kind!]}"]`).first(), `${theme}: account ${id} (${label}) shows its logo`).toBeVisible({
-      timeout: UI_MS,
-    });
-    if (kind === "antigravity") await expectGoogleAiMark(row, `${theme} account ${id}`);
+    await expect(row.locator(`svg[data-brand-logo="${logo}"]`), `${theme}: ${agent}'s logo`).toBeVisible({ timeout: UI_MS });
+    await expect(row.locator('[data-icon="code"]'), `${theme}: ${agent} has no generic icon`).toHaveCount(0);
+    if (agent === "antigravity") await expectGoogleAiMark(row, `${theme} accounts`);
   }
 }
 

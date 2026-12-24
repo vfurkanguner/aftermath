@@ -40,6 +40,7 @@ import {
   mcpEchoTurn,
   mcpShareDiag,
   mcpShareRow,
+  showMcpShare,
   removeSharedMcp,
   siblingsOf,
   writeSharedMcp,
@@ -1886,11 +1887,13 @@ test("mcp-share-non-default", async () => {
   expect(def).toBeNull();
   // Review M3: the line exists only after the account's first turn (just run).
   const settings = await openSettings(e.page, "accounts");
-  const row = mcpShareRow(e.page, b.accountId);
+  const row = await showMcpShare(e.page, b.accountId);
   await expect(row).toHaveText(/Uses 2 MCP servers from your default account/, { timeout: UI_MS });
   await expect(row).toHaveAttribute("data-count", "2");
   expect(await row.getAttribute("data-reason")).toBeNull();
-  await expect(settings.getByTestId("account-row-claude-default").getByTestId("account-mcp-share")).toHaveCount(0);
+  await settings.getByTestId("account-more-claude-default").click();
+  await expect(e.page.getByTestId("account-setup-claude-default")).toHaveCount(0);
+  await e.page.keyboard.press("Escape");
   await shot(e.page, t, "settings");
   // An unchanged file adds no read; an edited one shows in the next echo.
   const reads0 = (await mcpShareDiag(e.page)).fileReads;
@@ -1924,7 +1927,7 @@ test("mcp-share-local-wins", async () => {
   expect(echo?.names).toEqual(["beta"]);
   expect(echo?.digest).toBe(mcpDigest({ beta: shared.beta }));
   await openSettings(e.page, "accounts");
-  await expect(mcpShareRow(e.page, b.accountId)).toHaveAttribute("data-count", "1", { timeout: UI_MS });
+  await expect(await showMcpShare(e.page, b.accountId)).toHaveAttribute("data-count", "1", { timeout: UI_MS });
   await shot(e.page, t, "own-wins");
   await closeApp(tr, e);
   // Fake-API tier (review I6): the real bundled CLI on the same account offers the model the tools
@@ -1976,6 +1979,7 @@ test("mcp-share-parse-failure", async () => {
     c.write();
     const echo = await mcpEchoTurn(e, b.threadId);
     expect(echo, `${c.reason}: the turn has no mcp option`).toBeNull();
+    if (i === 0) await showMcpShare(e.page, b.accountId);
     await expect(row).toHaveAttribute("data-reason", c.reason, { timeout: UI_MS });
     const logLine = e.launched.output().split("\n").reverse().find((l) => MCP_LOG(c.reason).test(l)) ?? "";
     expect(logLine, `${c.reason}: logged`).not.toBe("");
@@ -2033,7 +2037,7 @@ test("mcp-share-no-leak", { tag: PERF_TAG }, async () => {
   const echo = await mcpEchoTurn(e, b.threadId);
   expect(echo?.names).toEqual(["secretHttp", "secretStdio"]);
   await openSettings(e.page, "accounts");
-  await expect(mcpShareRow(e.page, b.accountId)).toHaveAttribute("data-count", "2", { timeout: UI_MS });
+  await expect(await showMcpShare(e.page, b.accountId)).toHaveAttribute("data-count", "2", { timeout: UI_MS });
   await shot(e.page, t, "settings");
   const diag1 = JSON.stringify(await p10Diag(e.page));
   const out1 = e.launched.output();

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
@@ -37,6 +37,7 @@ import type { ServerConfig } from "../config.js";
 import * as Accounts from "../db/accounts.js";
 import type { AccountRow } from "../db/accounts.js";
 import * as Settings from "../db/settings.js";
+import { vertexKeyFileOf } from "../agent-credentials/service.js";
 import { loginPathReady } from "../login-path.js";
 import { CACHE_WRITE_DIRS, TEMP_WRITE_DIRS } from "../sandbox/policy.js";
 import type { AccountCommand } from "../terminal/terminal-service.js";
@@ -105,6 +106,11 @@ export interface AccountServiceShape {
   readonly checkLogin: (id: string, identityOnly?: boolean) => Effect.Effect<Account, AccountNotFound | AccountInvalid>;
   /** No write and no `changes` frame when nothing changes (a turn may report `ok` each time). */
   readonly markStatus: (id: string, status: AccountStatus, credentialWarning?: boolean) => Effect.Effect<void>;
+  /**
+   * A Claude account's turns run (or no longer run) on a stored API key. While they do, a login
+   * check never marks it as needing a sign-in: the CLI's own login is not what it runs on.
+   */
+  readonly markApiKey: (id: string, inUse: boolean) => Effect.Effect<void>;
   /** The live list on subscribe, then after every write. */
   readonly changes: Stream.Stream<ReadonlyArray<Account>>;
   /** Every account's config dir, removed accounts' included: the sandbox denies writes to all. */
@@ -244,7 +250,10 @@ export const accountServiceLayer = (
         return SHARED_SETUP_ENTRIES.filter((entry) => offered.has(entry));
       };
 
+      /** Accounts whose turns run on a stored API key (`markApiKey`). */
+      const keyed = new Set<string>();
       const toAccount = (row: AccountRow): Account => ({
+        ...(keyed.has(row.id) ? { apiKey: true } : {}),
         id: row.id,
         kind: row.kind,
         name: row.name,
@@ -536,6 +545,9 @@ export const accountServiceLayer = (
             links.delete(id);
             mcpShares.delete(id);
             identities.delete(id);
+            // The stored key went with the row (`markRemoved`); so does the plain Vertex file made from it.
+            keyed.delete(id);
+            yield* Effect.promise(() => rm(join(config.dataDir, vertexKeyFileOf(id)), { force: true }).catch(() => undefined));
             registry.get(row.kind).closeAccount?.(id);
             log("removed (dir kept)");
             yield* changed(id);
@@ -638,7 +650,7 @@ export const accountServiceLayer = (
           if (identity === null) identities.delete(id);
           else identities.set(id, identity);
           const before = rows.get(id);
-          const nextStatus = ok ? "ok" : "needs-login";
+          const nextStatus = ok || keyed.has(id) ? "ok" : "needs-login";
           if ((known !== null && identityChanged) || (mode === "full" && before !== undefined && before.status !== nextStatus)) {
             registry.get(row.kind).closeAccount?.(row.id);
           }
@@ -648,6 +660,19 @@ export const accountServiceLayer = (
             yield* PubSub.publish(hub, liveList());
           }
           return yield* get(id);
+        });
+
+      const markApiKey: AccountServiceShape["markApiKey"] = (id, inUse) =>
+        Effect.gen(function* () {
+          const row = rows.get(id);
+          if (!isLive(row) || inUse === keyed.has(id)) return;
+          if (inUse) keyed.add(id);
+          else keyed.delete(id);
+          // A warm session holds the credential it started with.
+          registry.get(row.kind).closeAccount?.(id);
+          yield* PubSub.publish(hub, liveList());
+          if (inUse) yield* markStatus(id, "ok", false);
+          else yield* Effect.forkDetach(checkLogin(id).pipe(Effect.ignore));
         });
 
       const checkLogin: AccountServiceShape["checkLogin"] = (id, identityOnly = false) =>
@@ -724,6 +749,7 @@ export const accountServiceLayer = (
         relink,
         checkLogin,
         markStatus,
+        markApiKey,
         changes,
         configDirs,
         terminalCommand,

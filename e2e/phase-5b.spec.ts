@@ -79,7 +79,7 @@ const SETTLE_READ_MS = 100;
 const AFTER_FOOTNOTE_SAMPLE_MS = 1_000;
 const AFTER_FOOTNOTE_EVERY_MS = 50;
 /** UI 3: a "Plan left" card with no windows yet says why. */
-const NO_LIMITS_NOTE = "Appears after the first Claude turn on this account.";
+const NO_LIMITS_NOTE = "No limits yet. They appear after the first turn.";
 const BAIT_TOKENS = 999_999;
 const SANTIAGO = "America/Santiago";
 /** Santiago's DST begins at 00:00 on 2026-09-06: that midnight never happens on a wall clock. */
@@ -841,9 +841,9 @@ test("rate-limit-status", async () => {
 
   const expectedReset = (p: Page, iso: string) =>
     p.evaluate((ms) => {
-      // UI 3: a reset a day or more away reads as the weekday and the 24-hour time.
-      const at = new Intl.DateTimeFormat("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false }).format(ms);
-      return `resets ${at.replace(",", "")}`;
+      // A reset a day or more away reads as the weekday and the 24-hour time.
+      const at = new Intl.DateTimeFormat("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit", hour12: false }).format(ms);
+      return `Resets ${at.replace(",", "")}`;
     }, Date.parse(iso));
   const checkRows = async (p: Page) => {
     const five = p.locator('[data-testid="usage-rate-limit"][data-window="five_hour"]');
@@ -872,7 +872,7 @@ test("rate-limit-status", async () => {
     expect(fill).toBe(danger);
   };
   await checkRows(page);
-  await expect(page.getByText(NO_LIMITS_NOTE)).toHaveCount(0);
+  await expect(page.getByTestId("rate-limits-account-claude-default").getByText(NO_LIMITS_NOTE)).toHaveCount(0);
   await screenshot(page, "rate-limit-status", "rows");
   const stored = rateLimitRows(dataDir);
 
@@ -890,7 +890,7 @@ test("rate-limit-status", async () => {
 
   const fresh = await launch();
   await openUsageReady(fresh.page);
-  await expect(fresh.page.getByText(NO_LIMITS_NOTE)).toBeVisible();
+  await expect(fresh.page.getByText(NO_LIMITS_NOTE).first()).toBeVisible();
   await expect(fresh.page.getByTestId("usage-rate-limit")).toHaveCount(0);
   // UI 3: the "Plan left" section stays, its card in the no-data state; the status bar's usage chip
   // reads "—" for the selected Claude account (no data yet), never another account's numbers.

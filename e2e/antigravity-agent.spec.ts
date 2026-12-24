@@ -17,7 +17,7 @@
 //   Antigravity;
 // - an Antigravity tool call skips the approval gate: an ask-mode chat runs its command unasked,
 //   or a denied edit still happens.
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { AGENT_BRAND_LOGO, expectAgentLogos, expectGoogleAiMark, scrollSettingsToTop } from "./helpers/agent-logos";
 import { applyTheme, DS_THEMES } from "./helpers/design-system";
 import { pickFromModelMenu } from "./helpers/live-ui";
@@ -186,7 +186,7 @@ test("antigravity-real-logos-in-accounts-and-the-agent-picker", async () => {
   // row show the Google AI mark in its gradient, Codex OpenAI's logo, Claude its own, in every theme.
   const settings = await openSettings(e.page, "accounts");
   await expect(settings.getByTestId(`account-row-${ACCOUNT}`)).toBeVisible({ timeout: UI_MS });
-  await expect(settings.getByTestId(`account-kind-${ACCOUNT}`)).toHaveText("Antigravity");
+  await expect(settings.getByTestId(`account-name-${ACCOUNT}`)).toHaveText("Antigravity");
   for (const theme of DS_THEMES) {
     await applyTheme(e.page, theme);
     await expectAgentLogos(settings, theme.id);
@@ -211,6 +211,24 @@ test("antigravity-real-logos-in-accounts-and-the-agent-picker", async () => {
   evidence(t, { themes: DS_THEMES.map((th) => th.id), logos: AGENT_BRAND_LOGO });
 });
 
+/** What the server keeps of Antigravity's sign-in (never the key). */
+const storedSignIn = async (page: Page): Promise<unknown> => {
+  const r = await rawRpc(page, "GetAntigravitySignIn", { accountId: ACCOUNT });
+  return r.ok ? r.value : null;
+};
+/** The sign-in dialog, from the account's menu. */
+const openSignIn = async (page: Page): Promise<Locator> => {
+  await page.getByTestId(`account-more-${ACCOUNT}`).click();
+  await page.getByTestId(`account-login-${ACCOUNT}`).click();
+  return page.getByTestId("account-sign-in-dialog");
+};
+const openKeyStep = async (page: Page, method: "api-key" | "vertex"): Promise<Locator> => {
+  const dialog = await openSignIn(page);
+  await dialog.getByTestId(`account-method-${method}`).click();
+  await dialog.getByTestId("account-add-start").click();
+  return dialog;
+};
+
 test("antigravity-account-signs-in-three-ways", async () => {
   test.setTimeout(TURN_MS * 2);
   const e = await setup();
@@ -219,67 +237,56 @@ test("antigravity-account-signs-in-three-ways", async () => {
   const settings = await openSettings(e.page, "accounts");
   const card = settings.getByTestId(`account-row-${ACCOUNT}`);
   await expect(card).toBeVisible({ timeout: UI_MS });
-  await expect(card.getByTestId(`account-kind-${ACCOUNT}`)).toHaveText("Antigravity");
+  await expect(card.getByTestId(`account-name-${ACCOUNT}`)).toHaveText("Antigravity");
   await expect(card).toHaveAttribute("data-default", "true");
-  // Signed out (no agy in E2E): Google's installer and the remote sign-in are offered.
-  await expect(card.getByTestId(`account-install-${ACCOUNT}`)).toHaveText("Install Antigravity CLI");
-  await expect(card.getByTestId(`account-login-code-${ACCOUNT}`)).toHaveText("Sign in with a code");
-
-  // Google account (agy's own login) to start with.
-  const signIn = card.getByTestId(`account-agy-signin-${ACCOUNT}`);
-  await expect(signIn).toHaveAttribute("data-method", "google", { timeout: UI_MS });
-  await expect(signIn).toContainText("never reads agy's credentials");
-  // agy's own rules apply before Aftermath's approvals: cards and reviews need the sandbox.
-  await expect(signIn.getByTestId(`account-agy-rules-${ACCOUNT}`)).toHaveText(
-    "Antigravity applies its own permission rules and MCP servers (~/.gemini/config) before Aftermath's approvals, so it runs cards and reviews only with the sandbox on.",
-  );
-  // Only an Antigravity account says so: Claude's and Codex's go through the gate whole.
-  await expect(settings.locator('[data-testid^="account-agy-rules-"]')).toHaveCount(1);
+  // No agy in E2E: Google's installer is offered, the sign-ins are in its menu.
+  await expect(card.getByTestId(`account-install-${ACCOUNT}`)).toHaveText("Install", { timeout: UI_MS });
+  expect(await storedSignIn(e.page)).toEqual({ method: "google", project: null, location: null, keySet: false });
+  const dialog = await openSignIn(e.page);
+  await expect(dialog.getByTestId("account-method-subscription")).toContainText("Google account");
+  await expect(dialog.getByTestId("account-method-code")).toContainText("with a code");
+  // agy's own rules apply before Aftermath's approvals: said before signing in.
+  await expect(dialog).toContainText("It runs cards and reviews only with the sandbox on.");
 
   // A Gemini API key: write-only.
-  await signIn.getByTestId(`account-agy-method-${ACCOUNT}-gemini-api-key`).click();
-  const key = signIn.getByTestId(`account-agy-key-${ACCOUNT}`);
+  await dialog.getByTestId("account-method-api-key").click();
+  await dialog.getByTestId("account-add-start").click();
+  const key = dialog.getByTestId("account-key-input");
   await expect(key).toHaveAttribute("type", "password");
-  await expect(signIn.getByTestId(`account-agy-save-${ACCOUNT}`)).toBeDisabled();
+  await expect(dialog.getByTestId("account-key-save")).toBeDisabled();
   await key.fill("AIza-e2e-test-key");
-  await signIn.getByTestId(`account-agy-save-${ACCOUNT}`).click();
-  await expect(signIn).toHaveAttribute("data-method", "gemini-api-key", { timeout: UI_MS });
-  await expect(signIn.getByTestId(`account-agy-key-set-${ACCOUNT}`)).toBeVisible();
-  await expect(key).toHaveValue("");
-  const keyed = await rawRpc(e.page, "GetAntigravitySignIn", { accountId: ACCOUNT });
-  expect(keyed.ok ? keyed.value : null).toEqual({ method: "gemini-api-key", project: null, location: null, keySet: true });
-  expect(JSON.stringify(keyed)).not.toContain("AIza");
   await screenshot(e.page, "antigravity-account-signs-in-three-ways", "gemini-key");
+  await dialog.getByTestId("account-key-save").click();
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+  const keyed = await storedSignIn(e.page);
+  expect(keyed).toEqual({ method: "gemini-api-key", project: null, location: null, keySet: true });
+  expect(JSON.stringify(keyed)).not.toContain("AIza");
 
   // Vertex AI: project and location, Application Default Credentials (no key).
-  await signIn.getByTestId(`account-agy-method-${ACCOUNT}-vertex`).click();
-  await signIn.getByTestId(`account-agy-project-${ACCOUNT}`).fill("my-project");
-  await signIn.getByTestId(`account-agy-location-${ACCOUNT}`).fill("us-central1");
-  await signIn.getByTestId(`account-agy-save-${ACCOUNT}`).click();
-  await expect(signIn).toHaveAttribute("data-method", "vertex", { timeout: UI_MS });
-  const vertex = await rawRpc(e.page, "GetAntigravitySignIn", { accountId: ACCOUNT });
-  expect(vertex.ok ? vertex.value : null).toEqual({ method: "vertex", project: "my-project", location: "us-central1", keySet: false });
+  await openKeyStep(e.page, "vertex");
+  await dialog.getByTestId("account-key-project").fill("my-project");
+  await dialog.getByTestId("account-key-location").fill("us-central1");
   await screenshot(e.page, "antigravity-account-signs-in-three-ways", "vertex");
+  await dialog.getByTestId("account-key-save").click();
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+  expect(await storedSignIn(e.page)).toEqual({ method: "vertex", project: "my-project", location: "us-central1", keySet: false });
 
-  // Back to the Google account: what was stored goes.
-  await signIn.getByTestId(`account-agy-method-${ACCOUNT}-google`).click();
-  await expect(signIn).toHaveAttribute("data-method", "google", { timeout: UI_MS });
-  const google = await rawRpc(e.page, "GetAntigravitySignIn", { accountId: ACCOUNT });
-  expect(google.ok ? google.value : null).toEqual({ method: "google", project: null, location: null, keySet: false });
+  // Back to the Google account: what was stored goes, and its login opens.
+  await openSignIn(e.page);
+  await dialog.getByTestId("account-add-start").click();
+  await expect(e.page.getByTestId("settings-panel")).toHaveCount(0, { timeout: UI_MS });
+  expect(await storedSignIn(e.page)).toEqual({ method: "google", project: null, location: null, keySet: false });
 
-  // Only an Antigravity account takes one; a Claude account has no such section.
+  // Only an Antigravity account takes one.
   const onClaude = await rawRpc(e.page, "SetAntigravitySignIn", { accountId: "claude-default", method: "gemini-api-key", apiKey: "k" });
   expect(onClaude.ok).toBe(false);
-  await expect(settings.getByTestId("account-agy-signin-claude-default")).toHaveCount(0);
 
-  // Add account: Antigravity is live, with its three sign-in methods.
-  await settings.getByTestId("account-add").click();
-  await expect(settings.getByTestId("account-provider-antigravity")).toBeEnabled({ timeout: UI_MS });
-  await settings.getByTestId("account-provider-antigravity").click();
-  await settings.getByTestId("account-add-next").click();
-  await expect(settings.getByTestId("account-method-subscription")).toContainText("Google account");
-  await expect(settings.getByTestId("account-method-api-key")).toContainText("Gemini API key");
-  await expect(settings.getByTestId("account-method-vertex")).toContainText("Vertex AI");
+  // Add account: Antigravity is there, with its sign-in methods.
+  await (await openSettings(e.page, "accounts")).getByTestId("account-add").click();
+  await dialog.getByTestId("account-provider-antigravity").click();
+  await dialog.getByTestId("account-add-next").click();
+  await expect(dialog.getByRole("radio")).toHaveCount(4);
+  await expect(dialog.getByTestId("account-method-vertex")).toContainText("Vertex AI");
   await screenshot(e.page, "antigravity-account-signs-in-three-ways", "add-antigravity");
   evidence("antigravity-account-signs-in-three-ways", { methods: ["google", "gemini-api-key", "vertex"], keyReturned: false });
 });
@@ -293,56 +300,42 @@ test("antigravity-save-without-a-new-key-keeps-the-stored-key", async () => {
   const e = await setup();
   await setWindowSize(e, WINDOW_WIDE);
   const settings = await openSettings(e.page, "accounts");
-  const card = settings.getByTestId(`account-row-${ACCOUNT}`);
-  await expect(card).toBeVisible({ timeout: UI_MS });
-  const signIn = card.getByTestId(`account-agy-signin-${ACCOUNT}`);
-  await expect(signIn).toHaveAttribute("data-method", "google", { timeout: UI_MS });
-  const key = signIn.getByTestId(`account-agy-key-${ACCOUNT}`);
-  const save = signIn.getByTestId(`account-agy-save-${ACCOUNT}`);
-  const keySet = signIn.getByTestId(`account-agy-key-set-${ACCOUNT}`);
-  const project = signIn.getByTestId(`account-agy-project-${ACCOUNT}`);
-  const location = signIn.getByTestId(`account-agy-location-${ACCOUNT}`);
-  const stored = async () => {
-    const r = await rawRpc(e.page, "GetAntigravitySignIn", { accountId: ACCOUNT });
-    return r.ok ? r.value : null;
-  };
+  await expect(settings.getByTestId(`account-row-${ACCOUNT}`)).toBeVisible({ timeout: UI_MS });
 
   // Vertex AI with a key.
-  await signIn.getByTestId(`account-agy-method-${ACCOUNT}-vertex`).click();
-  await project.fill("first-project");
-  await location.fill("us-central1");
+  const dialog = await openKeyStep(e.page, "vertex");
+  const key = dialog.getByTestId("account-key-input");
+  const save = dialog.getByTestId("account-key-save");
+  await dialog.getByTestId("account-key-project").fill("first-project");
+  await dialog.getByTestId("account-key-location").fill("us-central1");
   await key.fill("vertex-e2e-key");
   await save.click();
-  await expect(signIn).toHaveAttribute("data-method", "vertex", { timeout: UI_MS });
-  await expect(keySet).toHaveText("A key is set.", { timeout: UI_MS });
-  await expect(key).toHaveValue("");
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
 
   // Only the project and location change; the key field stays empty: the key is kept.
-  await project.fill("second-project");
-  await location.fill("global");
-  await save.click();
-  await expect
-    .poll(stored, { timeout: UI_MS, intervals: [250] })
-    .toEqual({ method: "vertex", project: "second-project", location: "global", keySet: true });
-  await expect(keySet).toHaveText("A key is set.");
-  await expect(settings.getByTestId(`account-error-${ACCOUNT}`)).toHaveCount(0);
+  await openKeyStep(e.page, "vertex");
+  await expect(dialog).toContainText("A key is set", { timeout: UI_MS });
+  await expect(key).toHaveValue("");
+  await expect(dialog.getByTestId("account-key-project")).toHaveValue("first-project");
+  await dialog.getByTestId("account-key-project").fill("second-project");
+  await dialog.getByTestId("account-key-location").fill("global");
   await screenshot(e.page, t, "vertex-kept");
+  await save.click();
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+  expect(await storedSignIn(e.page)).toEqual({ method: "vertex", project: "second-project", location: "global", keySet: true });
 
-  // A Gemini key: a re-save with the field empty succeeds and keeps it (no error shown).
-  await signIn.getByTestId(`account-agy-method-${ACCOUNT}-gemini-api-key`).click();
   // Another method's key is never carried over: the Gemini sign-in asks for its own.
-  await expect(keySet).toHaveCount(0);
+  await openKeyStep(e.page, "api-key");
+  await expect(dialog).not.toContainText("A key is set");
   await expect(save).toBeDisabled();
   await key.fill("AIza-e2e-kept");
   await save.click();
-  await expect(signIn).toHaveAttribute("data-method", "gemini-api-key", { timeout: UI_MS });
-  await expect(keySet).toBeVisible({ timeout: UI_MS });
-  await expect(save).toBeEnabled();
-  await save.click();
-  await expect(save).toBeEnabled({ timeout: UI_MS });
-  await expect(settings.getByTestId(`account-error-${ACCOUNT}`)).toHaveCount(0);
-  await expect(keySet).toBeVisible();
-  expect(await stored()).toEqual({ method: "gemini-api-key", project: null, location: null, keySet: true });
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+  // Opened again: it says a key is set, and Back leaves it as it is.
+  await openKeyStep(e.page, "api-key");
+  await expect(dialog).toContainText("A key is set", { timeout: UI_MS });
   await screenshot(e.page, t, "gemini-kept");
-  evidence(t, { vertexKeyKept: true, geminiResave: "ok" });
+  await dialog.getByTestId("account-add-back").click();
+  expect(await storedSignIn(e.page)).toEqual({ method: "gemini-api-key", project: null, location: null, keySet: true });
+  evidence(t, { vertexKeyKept: true, geminiKeyKept: true });
 });

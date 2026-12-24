@@ -49,7 +49,9 @@ export const OUTSIDE_ROOT = outsideScratchRoot("phase-9-outside");
 // ---------------------------------------------------------------- names (mirror the contracts)
 
 export const DEFAULT_ACCOUNT_ID = "claude-default";
-export const DEFAULT_ACCOUNT_NAME = "Claude (default)";
+/** The seeded name, and how the UI says it. */
+export const DEFAULT_ACCOUNT_STORED_NAME = "Claude (default)";
+export const DEFAULT_ACCOUNT_NAME = "Claude";
 export const ACCOUNT_NAME_MAX = 40;
 export const ACCOUNTS_MAX = 8;
 export const SHARED_SETUP_ENTRIES = ["CLAUDE.md", "settings.json", "agents", "commands", "skills", "hooks", "output-styles", "plugins"] as const;

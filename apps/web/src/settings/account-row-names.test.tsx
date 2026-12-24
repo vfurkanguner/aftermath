@@ -47,7 +47,7 @@ const titleOf = (html: string, testId: string): string | undefined => {
 };
 
 test("a row's name and its details line carry their whole text as a title", () => {
-  const html = renderToStaticMarkup(<row.AccountRow account={account({})} />);
+  const html = renderToStaticMarkup(<row.AccountRow account={account({})} onSignIn={() => {}} />);
   expect(titleOf(html, "account-name-antigravity-default")).toBe("Antigravity");
   expect(titleOf(html, "account-details-antigravity-default")).toMatch(/^Antigravity · .+/);
 });
@@ -57,10 +57,12 @@ test("the details title names who is signed in, as the line does", () => {
     <row.AccountRow
       account={account({
         status: "ok",
+        name: "Antigravity (default)",
         identity: { name: null, email: "dev@example.com", orgName: "Acme", plan: null, authMethod: null },
       })}
+      onSignIn={() => {}}
     />,
   );
-  expect(titleOf(html, "account-name-antigravity-default")).toBe("dev@example.com");
+  expect(titleOf(html, "account-name-antigravity-default")).toBe("Antigravity");
   expect(titleOf(html, "account-details-antigravity-default")).toContain("dev@example.com · Acme");
 });

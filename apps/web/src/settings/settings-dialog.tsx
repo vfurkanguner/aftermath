@@ -33,13 +33,15 @@ type TabMeta = {
   readonly icon: IconName;
   /** Shown in this Mac's window only: a host's window has no such settings. */
   readonly localOnly: boolean;
+  /** Listed in a host's window only: on this Mac, Accounts has it. */
+  readonly hostOnly?: true;
 };
 
 const TAB_META: Record<SettingsTabId, TabMeta> = {
   general: { label: "General", icon: "settings", localOnly: false },
   appearance: { label: "Appearance", icon: "theme", localOnly: false },
   // AFT-530: the suggested next message in the composer (a host's own setting).
-  chat: { label: "Thread", icon: "chat", localOnly: false },
+  chat: { label: "Threads", icon: "chat", localOnly: false },
   voice: { label: "Voice", icon: "mic", localOnly: true },
   sandbox: { label: "Sandbox", icon: "trusted", localOnly: false },
   device: { label: "Device", icon: "phone", localOnly: false },
@@ -53,8 +55,8 @@ const TAB_META: Record<SettingsTabId, TabMeta> = {
   // Settings › Organization: this Mac's Aftermath account in its organizations.
   org: { label: "Organization", icon: "organization", localOnly: true },
   accounts: { label: "Accounts", icon: "accounts", localOnly: true },
-  // How this machine's agents sign in: a host's own setting, so its window shows it too.
-  agent: { label: "Agent account", icon: "key", localOnly: false },
+  // How a host's own agents sign in; this Mac's are rows of Accounts.
+  agent: { label: "Agent account", icon: "key", localOnly: false, hostOnly: true },
   // Cloud 2: every machine this Mac can use (its own list and connections).
   machines: { label: "Machines", icon: "computer", localOnly: true },
   remote: { label: "Remote access", icon: "remote", localOnly: true },
@@ -73,7 +75,7 @@ export function SettingsBody({ requested }: { readonly requested: SettingsTabId 
   // A host's window shows the host's shared settings only: accounts, sign-in, remote access and
   // pairing, this Mac's microphone and its sleep are host-only.
   const remote = isRemoteWindow();
-  const tabs = SETTINGS_TABS.filter((t) => !remote || !TAB_META[t].localOnly);
+  const tabs = SETTINGS_TABS.filter((t) => (remote ? !TAB_META[t].localOnly : TAB_META[t].hostOnly !== true || t === requested));
   const tab = tabs.includes(requested) ? requested : "general";
   const ready = settings !== null && (remote || accounts !== null);
   const listRef = useRef<HTMLDivElement | null>(null);

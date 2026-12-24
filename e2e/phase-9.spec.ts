@@ -24,6 +24,7 @@ import { rawRpc } from "./helpers/observe";
 import { descendantsOf, envKeysOf, psAll } from "./helpers/packaged";
 import { appServerPid, rendererAtRest } from "./helpers/perf";
 import { repoName, stubFolderDialog } from "./helpers/project";
+import { showSidebarTab } from "./helpers/sidebar-tab";
 import { termLines } from "./helpers/terminal";
 import { seedUsageHistory } from "./helpers/usage-perf";
 import { writeDb } from "./helpers/usage";
@@ -48,6 +49,7 @@ import {
   DIAGNOSTICS_ENV,
   DEFAULT_ACCOUNT_ID,
   DEFAULT_ACCOUNT_NAME,
+  DEFAULT_ACCOUNT_STORED_NAME,
   echoedOptions,
   echoTurn,
   FAKE_CLAUDE_AUTH,
@@ -126,7 +128,16 @@ const PRESENCE_SETTLE_MS = 600;
 const CARD_RUN_MS = 30_000;
 const SHOULD_NOT_PASS_KEY = "should-not-pass";
 const LINK_STATE_TEXT: Readonly<Record<string, RegExp>> = { linked: /linked/i, "missing-source": /missing/i, replaced: /replaced/i, absent: /absent|not set up|none/i };
-const STATUS_TEXT = { ok: "Signed in", "needs-login": "Needs sign-in", unknown: "Unknown" } as const;
+const STATUS_TEXT = { ok: "Signed in", "needs-login": "Not signed in", unknown: "Unknown" } as const;
+
+/** One item of an account row's menu. */
+const accountMenu = async (page: Page, id: string, item: "check" | "login" | "logout" | "setup" | "remove" | "rename-item" | "key"): Promise<void> => {
+  await page.getByTestId(`account-more-${id}`).click();
+  await page.getByTestId(`account-${item}-${id}`).click();
+};
+/** The sign-in dialog's way to the agent's own login: Continue on its first method. */
+const continueSignIn = (page: Page): Promise<void> => page.getByTestId("account-sign-in-dialog").getByTestId("account-add-start").click();
+
 const BURST_THREADS = 4;
 const BURST_TURNS = 5;
 const BURST_WITHIN_MS = 2_000;
@@ -191,7 +202,9 @@ async function setup(env: Record<string, string> = {}, h: ScratchHome = home()):
   const repo = makeBoardRepo();
   cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(launched.page, repo);
+  await showSidebarTab(launched.page, "projects");
   await expect(launched.page.locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`)).toBeAttached({ timeout: UI_MS });
+  await showSidebarTab(launched.page, "recents");
   return { h, launched, page: launched.page, dataDir: launched.dataDir, repo, projectId, project: repoName(repo) };
 }
 
@@ -276,7 +289,7 @@ test("accounts-default-seeded", async () => {
   // accounts; this test is about Claude's.
   expect(all.map((a) => a.id).sort()).toEqual(["antigravity-default", DEFAULT_ACCOUNT_ID, "codex-default", "muse-default"]);
   const list = all.filter((a) => a.id === DEFAULT_ACCOUNT_ID);
-  expect(list[0]!.name).toBe(DEFAULT_ACCOUNT_NAME);
+  expect(list[0]!.name).toBe(DEFAULT_ACCOUNT_STORED_NAME);
   expect(list[0]!.isDefault).toBe(true);
   expect(list[0]!.configDir).toBeNull();
   const defaultSetting = dbAll<{ value: string }>(h.dataDir, "SELECT value FROM settings WHERE key = 'accounts.default.claude'");
@@ -358,6 +371,7 @@ test("accounts-create-share-setup", async () => {
   await shot(page, t, "created");
 
   const settings = await openSettings(page, "accounts");
+  await accountMenu(page, b.id, "setup");
   for (const link of b.links) {
     await expect(settings.getByTestId(`account-link-${b.id}-${link.entry}`)).toContainText(LINK_STATE_TEXT[link.state]!);
   }
@@ -387,7 +401,8 @@ test("accounts-relink", async () => {
   await expect(settings.getByTestId(`account-link-${b.id}-settings.json`)).toContainText(LINK_STATE_TEXT.replaced!);
   await shot(page, t, "replaced");
   await settings.getByTestId(`account-relink-${b.id}-settings.json`).click();
-  await expect(settings.getByTestId(`account-link-${b.id}-settings.json`)).toContainText(LINK_STATE_TEXT.linked!, { timeout: UI_MS });
+  // Mended: nothing to say about it any more.
+  await expect(settings.getByTestId(`account-link-${b.id}-settings.json`)).toHaveCount(0, { timeout: UI_MS });
   const kept = readdirSync(b.configDir!).filter((f) => f.startsWith("settings.json.aftermath-unlinked-"));
   expect(kept).toHaveLength(1);
   // The test's own bytes, compared by hash.
@@ -635,40 +650,38 @@ test("accounts-identity", async () => {
     JSON.stringify({ loggedIn: true, email: "b@example.test", orgName: "Example Org", subscriptionType: "max", authMethod: "claude.ai" }),
   );
   const settings = await openSettings(page, "accounts");
-  await expect(settings.getByTestId("account-add")).toContainText("Add an agent account");
-  await settings.getByTestId(`account-check-${b.id}`).click();
-  await expect(settings.getByTestId(`account-status-${b.id}`)).toContainText(STATUS_TEXT.ok, { timeout: UI_MS });
-  await expect(settings.getByTestId(`account-email-${b.id}`)).toHaveText("b@example.test", { timeout: UI_MS });
-  await expect(settings.getByTestId(`account-identity-${b.id}`)).toContainText("Example Org · Max plan");
-  // UI 13: how it signs in is its own badge on the card.
-  await expect(settings.getByTestId(`account-method-${b.id}`)).toHaveText("Subscription");
-  // No cached profile yet: the row is named by the email.
-  await expect(settings.getByTestId(`account-name-${b.id}`)).toHaveText("b@example.test");
+  await expect(settings.getByTestId("account-add")).toHaveText("Add account");
+  await accountMenu(page, b.id, "check");
+  await expect(settings.getByTestId(`account-status-${b.id}`)).toHaveText("b@example.test", { timeout: UI_MS });
+  // The row stays short; its title has the rest.
+  await expect(settings.getByTestId(`account-details-${b.id}`)).toHaveText("Claude · b@example.test");
+  await expect(settings.getByTestId(`account-details-${b.id}`)).toHaveAttribute("title", "Claude · b@example.test · Example Org · Max plan");
+  await expect(settings.getByTestId(`account-name-${b.id}`)).toHaveText("B");
   // A cached profile of another login never names this one; this login's own does.
   writeFileSync(join(b.configDir!, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "other@example.test", fullName: "Not Bea" } }));
-  await settings.getByTestId(`account-check-${b.id}`).click();
-  await expect(settings.getByTestId(`account-check-${b.id}`)).toHaveText("Check", { timeout: UI_MS });
-  await expect(settings.getByTestId(`account-name-${b.id}`)).toHaveText("b@example.test");
+  await accountMenu(page, b.id, "check");
+  await expect(settings.getByTestId(`account-status-${b.id}`)).toHaveText("b@example.test", { timeout: UI_MS });
+  await expect(settings.getByTestId(`account-details-${b.id}`)).not.toHaveAttribute("title", /Not Bea/);
   writeFileSync(join(b.configDir!, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "B@example.test", fullName: "Bea Example" } }));
-  await settings.getByTestId(`account-check-${b.id}`).click();
-  await expect(settings.getByTestId(`account-name-${b.id}`)).toHaveText("Bea Example", { timeout: UI_MS });
+  await accountMenu(page, b.id, "check");
+  await expect(settings.getByTestId(`account-details-${b.id}`)).toHaveAttribute("title", /Bea Example/, { timeout: UI_MS });
   await shot(page, t, "identity");
 
-  // The composer's picker names the login too (the Settings modal steps aside first).
+  // The composer's picker says whose login the account is (the Settings modal steps aside first).
   await closeSettings(page);
   await page.getByTestId("new-chat").first().click();
   const picker = page.locator('[data-panel-kind="draft"]').getByTestId("account-picker");
   await picker.click();
-  await expect(page.getByRole("option").filter({ hasText: "Bea Example" }).filter({ hasText: "b@example.test" })).toHaveCount(1);
+  await expect(page.getByRole("option").filter({ hasText: /^B/ }).filter({ hasText: "b@example.test" })).toHaveCount(1);
   await shot(page, t, "picker-email");
   await page.keyboard.press("Escape");
 
   // Logged out: no identity is shown.
   writeFileSync(join(b.configDir!, FAKE_STATUS_FILE), "1\n");
   const again = await openSettings(page, "accounts");
-  await again.getByTestId(`account-check-${b.id}`).click();
+  await accountMenu(page, b.id, "check");
   await expect(again.getByTestId(`account-status-${b.id}`)).toContainText(STATUS_TEXT["needs-login"], { timeout: UI_MS });
-  await expect(again.getByTestId(`account-identity-${b.id}`)).toHaveCount(0);
+  await expect(again.getByTestId(`account-details-${b.id}`)).toHaveAttribute("title", "Claude · Not signed in");
   evidence(t, { email: "b@example.test", details: "Example Org · Max plan", method: "Subscription", pickerShowsEmail: true, hiddenWhenLoggedOut: true });
 });
 
@@ -735,7 +748,9 @@ test("accounts-live-second-account-flow", async () => {
   const repo = makeBoardRepo();
   cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
   const projectId = await addProjectRpc(page, repo);
+  await showSidebarTab(page, "projects");
   await expect(page.locator(`[data-testid="sidebar-project"][data-project-name="${repoName(repo)}"]`)).toBeAttached({ timeout: UI_MS });
+  await showSidebarTab(page, "recents");
 
   const second = await createAccount(page, "Second (live)", { shareSetup: false, configDir: live.secondAccountDir! });
   const onDefault = await createThread(page, projectId, "Default stays untouched");
@@ -796,6 +811,7 @@ test("accounts-login-terminal", async () => {
   const settings = await openSettings(page, "accounts");
   // Log in opens the account's terminal in the dock and closes the Settings modal.
   await settings.getByTestId(`account-login-${b.id}`).click();
+  await continueSignIn(page);
   await expect(page.getByTestId("settings-panel")).toHaveCount(0, { timeout: UI_MS });
   const panel = page.locator('[data-testid="terminal-panel"]').last();
   await expect.poll(async () => (await termLines(panel)).includes("ENVKEYS-END"), { timeout: UI_MS }).toBe(true);
@@ -815,11 +831,11 @@ test("accounts-login-terminal", async () => {
 
   writeFileSync(join(b.configDir!, FAKE_STATUS_FILE), "0\n");
   const settingsAgain = await openSettings(page, "accounts");
-  await settingsAgain.getByTestId(`account-check-${b.id}`).click();
+  await accountMenu(page, b.id, "check");
   await expect(settingsAgain.getByTestId(`account-status-${b.id}`)).toContainText(STATUS_TEXT.ok, { timeout: UI_MS });
   await shot(page, t, "logged-in");
   writeFileSync(join(b.configDir!, FAKE_STATUS_FILE), "1\n");
-  await settingsAgain.getByTestId(`account-check-${b.id}`).click();
+  await accountMenu(page, b.id, "check");
   await expect(settingsAgain.getByTestId(`account-status-${b.id}`)).toContainText(STATUS_TEXT["needs-login"], { timeout: UI_MS });
   await shot(page, t, "needs-login");
   evidence(t, {
@@ -847,13 +863,14 @@ test("accounts-add-opens-login", async () => {
   // UI 13: one flow, no name: pick the agent (Codex and Antigravity are live), pick how it signs
   // in, then its login opens on a new Claude account (the first agent).
   await settings.getByTestId("account-add").click();
-  await expect(settings.getByTestId("account-provider-codex")).toBeEnabled();
-  await expect(settings.getByTestId("account-provider-antigravity")).toBeEnabled();
-  await expect(settings.getByTestId("account-upcoming-antigravity")).toHaveCount(0);
-  await settings.getByTestId("account-add-next").click();
-  await expect(settings.getByTestId("account-add-start")).toBeDisabled();
-  await settings.getByTestId("account-method-subscription").click();
-  await settings.getByTestId("account-add-start").click();
+  const dialog = page.getByTestId("account-sign-in-dialog");
+  await expect(dialog.getByTestId("account-provider-codex")).toBeEnabled();
+  await expect(dialog.getByTestId("account-provider-antigravity")).toBeEnabled();
+  await dialog.getByTestId("account-add-next").click();
+  // Its own login is the usual answer: already chosen.
+  await expect(dialog.getByTestId("account-method-subscription")).toHaveAttribute("aria-checked", "true");
+  expect((await accounts(page)).some((a) => a.name === "Claude 2")).toBe(false);
+  await continueSignIn(page);
   await expect.poll(async () => (await accounts(page)).some((a) => a.name === "Claude 2"), { timeout: UI_MS }).toBe(true);
   const second = (await accounts(page)).find((a) => a.name === "Claude 2")!;
   expect(second.configDir).not.toBeNull();
@@ -877,21 +894,19 @@ test("accounts-add-opens-login", async () => {
   // Logged in: Log in asks before replacing the login, and Cancel opens nothing.
   writeFileSync(join(second.configDir!, FAKE_STATUS_FILE), "0\n");
   const again = await openSettings(page, "accounts");
-  await again.getByTestId(`account-check-${second.id}`).click();
+  await accountMenu(page, second.id, "check");
   await expect(again.getByTestId(`account-status-${second.id}`)).toContainText(STATUS_TEXT.ok, { timeout: UI_MS });
   const terminals = await accountTerminalTabs(page).count();
   // UI v2: a signed-in account's Sign in again sits in its row's More menu.
-  await again.getByTestId(`account-more-${second.id}`).click();
-  await page.getByTestId(`account-login-${second.id}`).click();
-  await expect(again.getByTestId(`account-login-confirm-${second.id}`)).toBeVisible();
+  await accountMenu(page, second.id, "login");
+  await expect(dialog).toContainText("replaces the login it has now");
   await shot(page, t, "relogin-confirm");
-  await again.getByTestId(`account-login-cancel-${second.id}`).click();
-  await expect(again.getByTestId(`account-login-confirm-${second.id}`)).toHaveCount(0);
+  await dialog.getByTestId("account-add-cancel").click();
+  await expect(dialog).toHaveCount(0);
   expect(await accountTerminalTabs(page).count()).toBe(terminals);
   // Confirming does open the login terminal.
-  await again.getByTestId(`account-more-${second.id}`).click();
-  await page.getByTestId(`account-login-${second.id}`).click();
-  await again.getByTestId(`account-login-confirm-yes-${second.id}`).click();
+  await accountMenu(page, second.id, "login");
+  await continueSignIn(page);
   await expect.poll(async () => accountTerminalTabs(page).count(), { timeout: UI_MS }).toBe(terminals + 1);
   evidence(t, { createdByForm: true, loginTerminalOnNewDir: true, envKeyNames: keys, reloginAsks: true, cancelOpensNothing: true, replaceOpensTerminal: true });
 });
@@ -899,30 +914,30 @@ test("accounts-add-opens-login", async () => {
 /*
  * UI 13: Settings › Accounts end to end with the scripted agent: add an account through the one
  * flow (agent → sign-in method → its own login), make it the default from its card, then move the
- * default back and remove it from its card. Nothing in the flow asks for a password or a key.
+ * default back and remove it from its card. Nothing on the way to the login asks for a secret.
  */
 test("accounts-ui13-add-default-remove", async () => {
   test.setTimeout(TEST_MS);
   const t = "accounts-ui13-add-default-remove";
-  const { page } = await setup();
+  const { h, page } = await setup();
+  writeFileSync(join(h.claudeDir, FAKE_STATUS_FILE), "0\n");
   const settings = await openSettings(page, "accounts");
+  await accountMenu(page, DEFAULT_ACCOUNT_ID, "check");
   // The owner's Aftermath account leads, then one card per agent account; the default is marked.
   await expect(settings.getByTestId("settings-sign-in")).toBeVisible();
-  await expect(settings.getByTestId(`account-default-badge-${DEFAULT_ACCOUNT_ID}`)).toHaveText("Default");
+  await expect(settings.getByTestId(`account-default-badge-${DEFAULT_ACCOUNT_ID}`)).toHaveText("In use");
   await expect(settings.getByTestId(`account-default-${DEFAULT_ACCOUNT_ID}`)).toHaveCount(0);
   await expect(settings.getByTestId(`account-remove-${DEFAULT_ACCOUNT_ID}`)).toHaveCount(0);
   await shot(page, t, "list");
 
-  // Add: agent, then method (API key this time), then its login. No field takes a secret.
+  // Add: agent, then method, then its login. No field takes a secret.
   await settings.getByTestId("account-add").click();
-  const panel = settings.getByTestId("account-add-panel");
-  await expect(panel.locator("input")).toHaveCount(0);
-  await settings.getByTestId("account-provider-claude").click();
-  await settings.getByTestId("account-add-next").click();
-  await settings.getByTestId("account-method-api-key").click();
-  await expect(settings.getByTestId("account-method-api-key")).toHaveAttribute("aria-checked", "true");
+  const dialog = page.getByTestId("account-sign-in-dialog");
+  await dialog.getByTestId("account-provider-claude").click();
+  await dialog.getByTestId("account-add-next").click();
+  await expect(dialog.locator("input")).toHaveCount(0);
   await shot(page, t, "add-method");
-  await settings.getByTestId("account-add-start").click();
+  await continueSignIn(page);
   await expect.poll(async () => (await accounts(page)).some((a) => a.name === "Claude 2"), { timeout: UI_MS }).toBe(true);
   const added = (await accounts(page)).find((a) => a.name === "Claude 2")!;
   // Its login opened in the dock, which closed Settings; the terminal's exit checks it: let it land.
@@ -934,32 +949,39 @@ test("accounts-ui13-add-default-remove", async () => {
   await expect(again.getByTestId(`account-status-${added.id}`)).toContainText(STATUS_TEXT["needs-login"], { timeout: UI_MS });
   await expect(again.getByTestId(`account-login-${added.id}`)).toHaveText("Sign in");
 
-  // Set default from its row's menu: the marker moves.
-  await again.getByTestId(`account-more-${added.id}`).click();
-  await page.getByTestId(`account-default-${added.id}`).click();
+  // Signed in, it offers Use: the marker moves.
+  writeFileSync(join(added.configDir!, FAKE_STATUS_FILE), "0\n");
+  await accountMenu(page, added.id, "check");
+  await again.getByTestId(`account-default-${added.id}`).click();
   await expect.poll(async () => (await accountById(page, added.id)).isDefault, { timeout: UI_MS }).toBe(true);
   await expect(again.getByTestId(`account-default-badge-${added.id}`)).toBeVisible({ timeout: UI_MS });
   await expect(again.getByTestId(`account-default-badge-${DEFAULT_ACCOUNT_ID}`)).toHaveCount(0);
-  // The new default needs a sign-in, so Sign in is its only action (no menu, no Remove). The seeded
-  // account never offers Remove (the server refuses it), even once it is no longer the default: its
-  // menu offers Set default, not Remove.
-  await expect(again.getByTestId(`account-more-${added.id}`)).toHaveCount(0);
+  // The one in use and the seeded one never offer Remove (the server refuses both).
+  await again.getByTestId(`account-more-${added.id}`).click();
+  await expect(page.getByTestId(`account-rename-item-${added.id}`)).toBeVisible();
+  await expect(page.getByTestId(`account-remove-${added.id}`)).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await again.getByTestId(`account-more-${DEFAULT_ACCOUNT_ID}`).click();
-  await expect(page.getByTestId(`account-default-${DEFAULT_ACCOUNT_ID}`)).toBeVisible();
+  await expect(page.getByTestId(`account-rename-item-${DEFAULT_ACCOUNT_ID}`)).toBeVisible();
   await expect(page.getByTestId(`account-remove-${DEFAULT_ACCOUNT_ID}`)).toHaveCount(0);
   await shot(page, t, "default-moved");
 
   // Back to the first default, then Remove asks first and removes on Remove account.
-  await page.getByTestId(`account-default-${DEFAULT_ACCOUNT_ID}`).click();
+  await page.keyboard.press("Escape");
+  await rpcValue(page, "SetDefaultAccount", { kind: "claude", accountId: DEFAULT_ACCOUNT_ID });
   await expect.poll(async () => (await accountById(page, DEFAULT_ACCOUNT_ID)).isDefault, { timeout: UI_MS }).toBe(true);
-  await again.getByTestId(`account-more-${added.id}`).click();
-  await page.getByTestId(`account-remove-${added.id}`).click();
+  // Renamed in place, then removed.
+  await accountMenu(page, added.id, "rename-item");
+  await again.getByTestId(`account-rename-${added.id}`).fill("Lab");
+  await page.keyboard.press("Enter");
+  await expect(again.getByTestId(`account-name-${added.id}`)).toHaveText("Lab", { timeout: UI_MS });
+  await accountMenu(page, added.id, "remove");
   await expect(again.getByTestId(`account-remove-confirm-${added.id}`)).toBeVisible();
   await shot(page, t, "remove-confirm");
   await again.getByTestId(`account-remove-confirm-yes-${added.id}`).click();
   await expect.poll(async () => (await accounts(page)).some((a) => a.id === added.id), { timeout: UI_MS }).toBe(false);
   await expect(again.getByTestId(`account-row-${added.id}`)).toHaveCount(0, { timeout: UI_MS });
-  evidence(t, { addedByFlow: true, method: "api-key", secretFields: 0, defaultMoved: true, defaultRestored: true, removed: true });
+  evidence(t, { addedByFlow: true, method: "subscription", secretFields: 0, defaultMoved: true, defaultRestored: true, removed: true });
 });
 
 test("accounts-remove", async () => {
@@ -2418,10 +2440,10 @@ test("usage-per-account", async () => {
   await expect(breakdown).toContainText("A");
   await expect(breakdown).toContainText("B");
   // P8c: an account's row names its own models, not every model its provider's turns used.
-  await expect(breakdown.locator(`[data-account-id="${a.id}"]`)).toContainText(/sonnet/i);
-  await expect(breakdown.locator(`[data-account-id="${a.id}"]`)).not.toContainText(/opus/i);
-  await expect(breakdown.locator(`[data-account-id="${b.id}"]`)).toContainText(/opus/i);
-  await expect(breakdown.locator(`[data-account-id="${b.id}"]`)).not.toContainText(/sonnet/i);
+  await expect(breakdown.locator(`[data-account-id="${a.id}"]`).locator("[data-label]")).toHaveAttribute("title", /sonnet/i);
+  await expect(breakdown.locator(`[data-account-id="${a.id}"]`).locator("[data-label]")).not.toHaveAttribute("title", /opus/i);
+  await expect(breakdown.locator(`[data-account-id="${b.id}"]`).locator("[data-label]")).toHaveAttribute("title", /opus/i);
+  await expect(breakdown.locator(`[data-account-id="${b.id}"]`).locator("[data-label]")).not.toHaveAttribute("title", /sonnet/i);
   // A plan limits card per account, the share LEFT.
   await expect(page.getByTestId(`rate-limits-account-${b.id}`)).toContainText("13% left");
   await expect(page.getByTestId(`rate-limits-account-${a.id}`)).toContainText("79% left");

@@ -115,7 +115,7 @@ export const codexKeysLayer = (sealer: Sealer | undefined) =>
       );
       for (const accountId of storedKeyIds) {
         const acct = yield* accounts.get(accountId).pipe(Effect.option);
-        if (acct._tag === "Some" && acct.value.status === "unknown") {
+        if (acct._tag === "Some" && acct.value.status === "unknown" && acct.value.kind !== "claude") {
           yield* markOk(accountId);
         }
       }

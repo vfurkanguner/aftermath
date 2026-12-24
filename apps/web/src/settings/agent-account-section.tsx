@@ -1,19 +1,12 @@
-import {
-  API_KEY_PROVIDER_INFO,
-  API_KEY_PROVIDERS,
-  type AgentAuthSummary,
-  type AgentCredentialState,
-  type ApiKeyProvider,
-} from "@aftermath/contracts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { API_KEY_PROVIDER_INFO, type AgentAuthSummary, type AgentCredentialState } from "@aftermath/contracts";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Section } from "@/components/ui/section";
-import { Textarea } from "@/components/ui/textarea";
 import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import { closeTerminal } from "@/terminal/terminal-client";
 import { XtermView } from "@/terminal/xterm-view";
+import { credentialErrorCopy, KeyFields, StoredKey, useAgentCredential, useKeyDraft } from "./agent-key";
 
 /*
  * Settings › Agent account: how this host's agents authenticate. Shown in a host's own window too
@@ -34,10 +27,6 @@ const COPY = {
     "Your own Anthropic API key, or Amazon Bedrock or Google Vertex AI credentials. Stored on this machine only, sealed with its data key: never sent to Aftermath's servers, never shown again. Used by threads on the default agent account; accounts added in Settings › Accounts keep their own login, and a project's own API key (its Environment) wins.",
   noDataKey: "This machine has no data key, so it cannot store a key.",
   save: "Save key",
-  replace: "Replace key",
-  test: "Test",
-  remove: "Remove key",
-  useKey: "Use the API key",
   subTitle: "Sign in with your Claude account",
   subNote:
     "Your own Claude subscription, signed in to the official Claude Code CLI on this machine through Anthropic's own sign-in. Your use stays under Anthropic's terms for your account. Aftermath shows the CLI's terminal and never sees or stores your login.",
@@ -50,33 +39,6 @@ const COPY = {
   closeTerminal: "Close terminal",
   terminalEnded: "The sign-in terminal ended.",
 } as const;
-
-const ERROR_COPY: Record<string, string> = {
-  db: "The machine could not save that. Try again.",
-  invalid: "Check the field",
-  unavailable: "This machine cannot store a key (it has no data key).",
-  "not-allowed": "Claude sign-in is not offered on this machine.",
-  "no-key": "Save a key first.",
-  Disconnected: "Not connected to the machine.",
-};
-
-const errorCopy = (error: unknown): string => {
-  const e = error as { _tag?: string; reason?: string; detail?: string } | null;
-  if (e?._tag === "AgentCredentialFailed" && e.reason !== undefined) {
-    if (e.reason === "invalid" && e.detail !== undefined) return `${ERROR_COPY.invalid}: ${fieldLabel(e.detail)}`;
-    return ERROR_COPY[e.reason] ?? "That did not work.";
-  }
-  if (e?._tag === "TerminalUnavailable") return "The CLI's terminal could not start on this machine.";
-  return ERROR_COPY[e?._tag ?? ""] ?? "That did not work.";
-};
-
-const fieldLabel = (name: string): string => {
-  for (const p of API_KEY_PROVIDERS) {
-    const f = API_KEY_PROVIDER_INFO[p].fields.find((x) => x.name === name);
-    if (f !== undefined) return f.label;
-  }
-  return name;
-};
 
 /** One line on how the agents sign in, for this section and the Machines list. */
 export const agentAuthLine = (s: AgentAuthSummary): string => {
@@ -94,51 +56,16 @@ const subscriptionCopy = (status: AgentCredentialState["subscriptionStatus"]): s
   status === "ok" ? "Signed in" : status === "needs-login" ? "Not signed in" : "Not checked yet";
 
 export function AgentAccountSection() {
-  const [state, setState] = useState<AgentCredentialState | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [provider, setProvider] = useState<ApiKeyProvider>("anthropic");
-  const [fields, setFields] = useState<Record<string, string>>({});
+  const { state, error, setError, busy, setBusy, run } = useAgentCredential();
+  const draft = useKeyDraft();
   const [editing, setEditing] = useState(false);
   const [terminalId, setTerminalId] = useState<string | null>(null);
   const [terminalEnded, setTerminalEnded] = useState(false);
-  const live = useRef(true);
-
-  useEffect(() => {
-    live.current = true;
-    void call((c) => c.GetAgentCredential({})).then((r) => {
-      if (!live.current) return;
-      if (r.ok) {
-        setState(r.value);
-        if (r.value.provider !== null) setProvider(r.value.provider);
-      } else setError(errorCopy(r.error));
-    });
-    return () => {
-      live.current = false;
-    };
-  }, []);
-
-  const run = useCallback(async (f: Parameters<typeof call<AgentCredentialState, unknown>>[0]): Promise<boolean> => {
-    setBusy(true);
-    setError(null);
-    const r = await call(f);
-    if (!live.current) return false;
-    setBusy(false);
-    if (r.ok) {
-      setState(r.value);
-      return true;
-    }
-    setError(errorCopy(r.error));
-    return false;
-  }, []);
 
   const saveKey = async (): Promise<void> => {
-    const ok = await run((c) => c.SetAgentApiKey({ provider, fields }));
-    if (ok) {
-      // The form forgets what was typed: the host keeps the key, the window does not.
-      setFields({});
-      setEditing(false);
-    }
+    if ((await run((c) => c.SetAgentApiKey({ provider: draft.provider, fields: draft.fields }))) === null) return;
+    draft.clear();
+    setEditing(false);
   };
 
   const openTerminal = async (action: "login" | "logout"): Promise<void> => {
@@ -146,10 +73,9 @@ export function AgentAccountSection() {
     setError(null);
     setTerminalEnded(false);
     const r = await call((c) => c.OpenAgentSignInTerminal({ action, cols: 100, rows: 24 }));
-    if (!live.current) return;
     setBusy(false);
     if (r.ok) setTerminalId(r.value.terminalId);
-    else setError(errorCopy(r.error));
+    else setError(credentialErrorCopy(r.error));
   };
 
   const terminalDone = (): void => {
@@ -165,10 +91,8 @@ export function AgentAccountSection() {
       </Section>
     );
 
-  const info = API_KEY_PROVIDER_INFO[provider];
   const keyStored = state.provider !== null;
   const showForm = state.canStoreKey && (!keyStored || editing);
-  const complete = info.fields.every((f) => f.optional === true || (fields[f.name] ?? "").trim() !== "");
   const summary = state.summary;
 
   return (
@@ -205,93 +129,19 @@ export function AgentAccountSection() {
           </div>
           <p className="text-ui-sm text-text-muted">{COPY.keyNote}</p>
           {!state.canStoreKey ? <p className="text-ui-sm text-status-danger">{COPY.noDataKey}</p> : null}
-          {keyStored && !editing ? (
-            <div className="flex flex-col gap-2">
-              <p data-testid="agent-key-stored" className="text-ui-sm">
-                {API_KEY_PROVIDER_INFO[state.provider ?? "anthropic"].label} saved
-                {Object.entries(state.details).map(([k, v]) => ` · ${fieldLabel(k)} ${v}`).join("")}
-              </p>
-              {state.lastTest === null ? null : (
-                <p data-testid="agent-key-test" data-ok={state.lastTest.ok} className={cn("text-ui-sm", state.lastTest.ok ? "text-status-success" : "text-status-danger")}>
-                  {state.lastTest.message}
-                </p>
-              )}
-              <div className="flex flex-wrap gap-2">
-                <Button data-testid="agent-key-test-button" size="sm" variant="secondary" disabled={busy} onClick={() => void run((c) => c.TestAgentApiKey({}))}>
-                  {COPY.test}
-                </Button>
-                {state.method === "api-key" ? null : (
-                  <Button data-testid="agent-key-use" size="sm" disabled={busy} onClick={() => void run((c) => c.SetAgentAuthMethod({ method: "api-key" }))}>
-                    {COPY.useKey}
-                  </Button>
-                )}
-                <Button data-testid="agent-key-replace" size="sm" variant="secondary" disabled={busy} onClick={() => setEditing(true)}>
-                  {COPY.replace}
-                </Button>
-                <Button data-testid="agent-key-remove" size="sm" variant="danger" disabled={busy} onClick={() => void run((c) => c.ClearAgentApiKey({}))}>
-                  {COPY.remove}
-                </Button>
-              </div>
-            </div>
-          ) : null}
+          {keyStored && !editing ? <StoredKey state={state} busy={busy} run={run} onReplace={() => setEditing(true)} /> : null}
           {showForm ? (
             <form
               data-testid="agent-key-form"
               className="flex flex-col gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (complete && !busy) void saveKey();
+                if (draft.complete && !busy) void saveKey();
               }}
             >
-              <div role="radiogroup" aria-label="Provider" className="flex flex-wrap gap-1">
-                {API_KEY_PROVIDERS.map((p) => (
-                  <Button
-                    key={p}
-                    type="button"
-                    role="radio"
-                    aria-checked={provider === p}
-                    data-testid={`agent-key-provider-${p}`}
-                    size="xs"
-                    variant={provider === p ? "default" : "secondary"}
-                    onClick={() => {
-                      setProvider(p);
-                      setFields({});
-                    }}
-                  >
-                    {API_KEY_PROVIDER_INFO[p].label}
-                  </Button>
-                ))}
-              </div>
-              {info.fields.map((f) => (
-                <label key={f.name} className="flex flex-col gap-1 text-ui-sm">
-                  <span className="text-text-muted">
-                    {f.label}
-                    {f.optional === true ? " (optional)" : ""}
-                  </span>
-                  {f.multiline === true ? (
-                    <Textarea
-                      data-testid={`agent-key-field-${f.name}`}
-                      value={fields[f.name] ?? ""}
-                      spellCheck={false}
-                      autoComplete="off"
-                      rows={4}
-                      onChange={(e) => setFields((x) => ({ ...x, [f.name]: e.target.value }))}
-                    />
-                  ) : (
-                    <Input
-                      data-testid={`agent-key-field-${f.name}`}
-                      type={f.secret ? "password" : "text"}
-                      value={fields[f.name] ?? ""}
-                      placeholder={f.placeholder}
-                      spellCheck={false}
-                      autoComplete="off"
-                      onChange={(e) => setFields((x) => ({ ...x, [f.name]: e.target.value }))}
-                    />
-                  )}
-                </label>
-              ))}
+              <KeyFields draft={draft} />
               <div className="flex gap-2">
-                <Button data-testid="agent-key-save" type="submit" size="sm" disabled={!complete || busy}>
+                <Button data-testid="agent-key-save" type="submit" size="sm" disabled={!draft.complete || busy}>
                   {COPY.save}
                 </Button>
                 {editing ? (

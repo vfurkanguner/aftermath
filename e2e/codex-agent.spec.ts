@@ -250,26 +250,37 @@ test("codex-account-in-settings-and-usage", async () => {
   const settings = await openSettings(e.page, "accounts");
   const card = settings.getByTestId("account-row-codex-default");
   await expect(card).toBeVisible({ timeout: UI_MS });
-  await expect(card.getByTestId("account-kind-codex-default")).toHaveText("Codex");
+  await expect(card.getByTestId("account-name-codex-default")).toHaveText("Codex");
   await expect(card).toHaveAttribute("data-default", "true");
 
-  // Its sign-in: an OpenAI API key (write-only, none set yet) beside the CLI login, and Install
-  // while it is not signed in.
-  const keyBlock = card.getByTestId("account-api-key-codex-default");
-  await expect(keyBlock).toBeVisible();
-  await expect(keyBlock).toContainText("never reads the CLI's credential files");
-  await expect(keyBlock.getByTestId("account-api-key-input-codex-default")).toHaveAttribute("type", "password");
-  await expect(keyBlock.getByTestId("account-api-key-input-codex-default")).toHaveValue("");
-  await expect(keyBlock.getByTestId("account-api-key-save-codex-default")).toBeDisabled();
-  await expect(keyBlock.getByTestId("account-api-key-set-codex-default")).toHaveCount(0);
-  await expect(keyBlock.getByTestId("account-api-key-clear-codex-default")).toHaveCount(0);
+  // Not on this Mac: Install, and its menu has the rest.
+  await expect(card.getByTestId("account-status-codex-default")).toHaveText("Not installed", { timeout: UI_MS });
+  await expect(card.getByTestId("account-install-codex-default")).toHaveText("Install");
+  await expect(settings.getByTestId("account-install-claude-default")).toHaveCount(0);
   const state = await rawRpc(e.page, "GetAccountApiKey", { accountId: "codex-default" });
   expect(state.ok ? state.value : null).toEqual({ set: false });
-  await expect(card.getByTestId("account-install-codex-default")).toHaveText("Install Codex CLI");
-  // A Claude account has neither.
-  const claude = settings.getByTestId("account-row-claude-default");
-  await expect(claude.getByTestId("account-api-key-claude-default")).toHaveCount(0);
-  await expect(claude.getByTestId("account-install-claude-default")).toHaveCount(0);
+
+  // Its OpenAI API key: write-only, none set yet.
+  const dialog = e.page.getByTestId("account-sign-in-dialog");
+  await card.getByTestId("account-more-codex-default").click();
+  await e.page.getByTestId("account-key-codex-default").click();
+  const key = dialog.getByTestId("account-key-input");
+  await expect(key).toHaveAttribute("type", "password");
+  await expect(key).toHaveValue("");
+  await expect(dialog.getByTestId("account-key-save")).toBeDisabled();
+  await expect(dialog.getByTestId("account-key-clear")).toHaveCount(0);
+  await key.fill("sk-e2e-codex-key");
+  await dialog.getByTestId("account-key-save").click();
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+  await expect.poll(async () => { const r = await rawRpc(e.page, "GetAccountApiKey", { accountId: "codex-default" }); return r.ok ? r.value : null; }).toEqual({ set: true });
+  // Removed again, from the same place.
+  await card.getByTestId("account-more-codex-default").click();
+  await e.page.getByTestId("account-key-codex-default").click();
+  await expect(dialog.getByTestId("account-key-input")).toHaveValue("");
+  await dialog.getByTestId("account-key-clear").click();
+  await expect(dialog).toHaveCount(0, { timeout: UI_MS });
+  const cleared = await rawRpc(e.page, "GetAccountApiKey", { accountId: "codex-default" });
+  expect(cleared.ok ? cleared.value : null).toEqual({ set: false });
   // A key on a Claude account is refused (only Codex takes one).
   const onClaude = await rawRpc(e.page, "SetAccountApiKey", { accountId: "claude-default", apiKey: "sk-x" });
   expect(onClaude.ok).toBe(false);
@@ -277,20 +288,15 @@ test("codex-account-in-settings-and-usage", async () => {
 
   // Add account: Codex is a live agent with its two sign-in methods.
   await settings.getByTestId("account-add").click();
-  await expect(settings.getByTestId("account-provider-codex")).toBeEnabled({ timeout: UI_MS });
-  await expect(settings.getByTestId("account-upcoming-codex")).toHaveCount(0);
-  await settings.getByTestId("account-provider-codex").click();
-  await expect(settings.getByTestId("account-provider-codex")).toHaveAttribute("aria-checked", "true");
-  await settings.getByTestId("account-add-next").click();
-  await expect(settings.getByTestId("account-method-subscription")).toContainText("ChatGPT sign-in");
-  await expect(settings.getByTestId("account-method-api-key")).toContainText("OpenAI API key");
-  await expect(settings.getByTestId("account-add-start")).toBeDisabled();
-  await settings.getByTestId("account-method-api-key").click();
-  await expect(settings.getByTestId("account-add-start")).toHaveText("Open Codex login");
+  await dialog.getByTestId("account-provider-codex").click();
+  await expect(dialog.getByTestId("account-provider-codex")).toHaveAttribute("aria-checked", "true");
+  await dialog.getByTestId("account-add-next").click();
+  await expect(dialog.getByTestId("account-method-subscription")).toContainText("ChatGPT sign-in");
+  await dialog.getByTestId("account-method-api-key").click();
   await screenshot(e.page, "codex-account-in-settings-and-usage", "add-codex");
-  await settings.getByTestId("account-add-back").click();
-  await settings.getByTestId("account-add-cancel").click();
-  await expect(settings.getByTestId("account-add-panel")).toHaveCount(0);
+  await dialog.getByTestId("account-add-back").click();
+  await dialog.getByTestId("account-add-cancel").click();
+  await expect(dialog).toHaveCount(0);
   await e.page.keyboard.press("Escape");
   await expect(e.page.getByTestId("settings-panel")).toHaveCount(0, { timeout: UI_MS });
 
@@ -299,9 +305,9 @@ test("codex-account-in-settings-and-usage", async () => {
   await expect(e.page.locator('[data-testid="usage-panel"][data-state="ready"]')).toBeVisible({ timeout: UI_MS });
   const plan = e.page.getByTestId("rate-limits-account-codex-default");
   await expect(plan).toBeVisible({ timeout: UI_MS });
-  await expect(plan.getByTestId("usage-plan-agent-codex-default")).toHaveText("Codex");
-  await expect(plan.getByTestId("usage-plan-empty")).toContainText("Appears after the first Codex turn on this account");
-  await expect(plan.getByTestId("usage-plan-empty")).toContainText("Not available with an API key.");
+  await expect(plan.locator('[data-agent-mark="codex"]')).toBeVisible();
+  await expect(plan.getByTestId("usage-plan-empty")).toContainText("No limits yet. They appear after the first turn.");
+  await expect(plan.getByTestId("usage-plan-empty")).toHaveAttribute("title", /Not available with an API key\./);
   // Claude's card stays first.
   await expect(e.page.locator('[data-testid^="rate-limits-account-"]').first()).toHaveAttribute(
     "data-testid",
