@@ -1405,7 +1405,7 @@ test("sandbox-unavailable-visible", async () => {
   expect(turn.filter((e) => e.type === "tool-call")).toHaveLength(0);
   const error = page.getByTestId("turn-error").last();
   await expect(error).toContainText(SANDBOX_UNAVAILABLE_TEXT, { timeout: UI_MS });
-  await expect(error.getByRole("button", { name: /sandbox|unsandboxed/i })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ has: error }).getByRole("button", { name: /sandbox|unsandboxed/i })).toBeVisible();
   await shot(page, t, "failed");
   evidence(t, { reason: end.body.reason, toolCalls: 0, toggleButtonShown: true });
 });

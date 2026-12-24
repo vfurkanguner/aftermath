@@ -1728,8 +1728,8 @@ test("server-respawn-with-panels", async () => {
     const interrupted = await panel.getByTestId("turn-interrupted").count();
     expect(interrupted).toBeLessThanOrEqual(1);
     const full = slowReply(prompts[i]!);
-    // A restart's marker is followed by its Retry (turn-end.ts), inside the assistant message.
-    const text = ((await assistantIn(panel).textContent()) ?? "").trim().replace(/Retry$/, "");
+    // A restart's marker is followed by its ways on (turn-end-card.tsx), inside the assistant message.
+    const text = ((await assistantIn(panel).textContent()) ?? "").trim().replace(/(?:ContinueStart over|Try again)$/, "");
     let streamed = text;
     if (interrupted === 1) {
       await expect(panel.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_RESTART);
