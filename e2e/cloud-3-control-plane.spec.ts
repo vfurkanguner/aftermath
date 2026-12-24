@@ -447,7 +447,8 @@ test("cloud3-app-badges-wake-no-background-wake-create-remove", async () => {
   await expect(usage.getByTestId("cloud-usage-total")).toHaveText([/Running\s*1\.50 h/, /Asleep \(disk only\)\s*20 h/, /Disk\s*800 GB·h/, /Model spend\s*\$2\.50/]);
 
   // Diagnose does not dial a sleeping host: it says so and how to wake it.
-  await row.getByTestId("machine-diagnose").click();
+  await row.getByTestId("machine-more").click();
+  await a.page.getByTestId("machine-diagnose").click();
   const diagnosis = a.page.getByTestId("machine-diagnosis");
   await expect(diagnosis).toBeVisible({ timeout: UI_MS });
   const network = diagnosis.locator('[data-testid="diagnosis-stage"][data-stage="network"]');
@@ -499,11 +500,13 @@ test("cloud3-app-badges-wake-no-background-wake-create-remove", async () => {
   await expect(newRow.getByTestId("machine-name")).toHaveText("Night builds");
   await expect(newRow.getByTestId("machine-state")).toHaveText("Waking — about a minute");
 
-  // Remove takes a second click ("Remove for good"), then it leaves the list and the control plane.
+  // Remove asks first (what is lost), then it leaves the list and the control plane.
   await newRow.getByTestId("machine-more").click();
   await a.page.getByTestId("machine-remove-cloud").click();
-  await expect(newRow.getByTestId("machine-remove-cloud")).toHaveText("Remove for good");
-  await newRow.getByTestId("machine-remove-cloud").click();
+  const leave = a.page.getByTestId("machine-leave-dialog");
+  await expect(leave).toContainText("Remove this cloud host?", { timeout: UI_MS });
+  await expect(leave).toContainText("Work that isn't pushed yet is lost.");
+  await leave.getByTestId("machine-leave-confirm").click();
   await expect(newRow).toHaveCount(0, { timeout: 30_000 });
   expect(issuer.cloudHosts().map((h) => h.hostId)).toEqual([SLEEPER]);
 });

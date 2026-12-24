@@ -1,0 +1,66 @@
+import { type Machine, MACHINES_COPY } from "@aftermath/contracts";
+import { useEffect, useState } from "react";
+import { pushNoticeToast } from "@/board/toast-store";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Icon } from "@/components/ui/icon";
+import { call } from "@/data/connection";
+import { cloudFailureText } from "./machine-words";
+
+/** Forget a machine (it keeps everything) or remove a cloud host (nothing is kept). */
+export interface LeavingMachine {
+  readonly machine: Machine;
+  readonly how: "forget" | "remove-cloud";
+}
+
+/** Asked before a machine goes: what stays, what is lost, and why it failed if it did. */
+export function MachineLeaveDialog({ leaving, onClose }: { readonly leaving: LeavingMachine | null; readonly onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => setError(null), [leaving]);
+  const name = leaving?.machine.name ?? "";
+  const cloud = leaving?.how === "remove-cloud";
+  const copy = cloud ? MACHINES_COPY.removeCloudDialog : MACHINES_COPY.forgetDialog;
+  const named = (text: string) => text.replaceAll("{name}", name);
+  const go = () => {
+    if (leaving === null) return;
+    const { id } = leaving.machine;
+    setBusy(true);
+    setError(null);
+    void (cloud ? call((c) => c.RemoveCloudHost({ machineId: id })) : call((c) => c.ForgetHost({ hostId: id }))).then((r) => {
+      setBusy(false);
+      if (!r.ok) return setError(cloud ? cloudFailureText(r.error, "remove") : named(MACHINES_COPY.forgetDialog.failed));
+      pushNoticeToast(named(copy.done), "done");
+      onClose();
+    });
+  };
+  return (
+    <Dialog open={leaving !== null} onOpenChange={(open) => (open || busy ? undefined : onClose())}>
+      <DialogContent data-testid="machine-leave-dialog" data-how={leaving?.how} showCloseButton={false} className="sm:max-w-110">
+        <DialogHeader>
+          <DialogTitle>{named(copy.title)}</DialogTitle>
+          <DialogDescription>{named(copy.body)}</DialogDescription>
+        </DialogHeader>
+        {cloud ? (
+          <p data-testid="machine-leave-warning" className="flex items-center gap-2.5 rounded-lg bg-surface px-3.5 py-3 text-ui-base text-text">
+            <Icon name="warning" size="sm" className="shrink-0 text-status-warning" />
+            {MACHINES_COPY.removeCloudDialog.push}
+          </p>
+        ) : null}
+        {error === null ? null : (
+          <p data-testid="machine-leave-error" role="alert" className="text-ui-sm text-status-danger">
+            {error}
+          </p>
+        )}
+        <DialogFooter>
+          <Button type="button" variant="quiet" size="sm" data-testid="machine-leave-cancel" disabled={busy} onClick={onClose}>
+            {MACHINES_COPY.cancel}
+          </Button>
+          <Button type="button" variant="destructive" size="sm" data-testid="machine-leave-confirm" disabled={busy} onClick={go}>
+            {busy ? copy.busy : named(copy.action)}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

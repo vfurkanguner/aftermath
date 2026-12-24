@@ -1,10 +1,12 @@
 import { type RemoteSignIn, SIGN_IN_COPY, type SignInAgent } from "@aftermath/contracts";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { AgentLogoMark } from "@/components/agent-logo";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { call } from "@/data/connection";
-import { fill } from "@/chat/thread-move";
+import { fill } from "@/chat/moves";
 
 /*
  * AFT-645: signs the agent in on another of the owner's machines (a server reached over SSH) with a
@@ -52,6 +54,9 @@ export function AgentSignInDialog({
   const [code, setCode] = useState("");
   const [sending, setSending] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [sendFailed, setSendFailed] = useState(false);
+  /** Raised to start the sign-in again after it failed. */
+  const [attempt, setAttempt] = useState(0);
   const doneRef = useRef(onDone);
   doneRef.current = onDone;
 
@@ -60,6 +65,7 @@ export function AgentSignInDialog({
     setState(null);
     setCode("");
     setCopied(false);
+    setSendFailed(false);
     if (target === null) return;
     let alive = true;
     let latest = "";
@@ -86,17 +92,18 @@ export function AgentSignInDialog({
       alive = false;
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [target]);
+  }, [target, attempt]);
 
   const send = () => {
     if (target === null || state === null || code.trim() === "") return;
     setSending(true);
+    setSendFailed(false);
     void call((c) => c.SendAgentSignInCode({ hostId: target.hostId, signInId: state.id, code: code.trim() })).then((r) => {
       setSending(false);
       if (r.ok) {
         setState(r.value);
         setCode("");
-      }
+      } else setSendFailed(true);
     });
   };
 
@@ -108,12 +115,60 @@ export function AgentSignInDialog({
   };
 
   const t = target ?? { agent: "claude" as const, machine: "" };
+  const signing = state !== null && state.state !== "done" && state.state !== "failed" && state.url !== null;
+  const pastes = state?.state === "waiting-for-code";
   return (
     <Dialog open={target !== null} onOpenChange={(o) => (o ? undefined : onClose())}>
-      <DialogContent data-testid="agent-sign-in" data-state={state?.state ?? "starting"} data-failure={state?.failure ?? undefined} showCloseButton={false} className="max-w-md">
-        <DialogHeader>
-          <DialogTitle>{signInText(SIGN_IN_COPY.action, t)}</DialogTitle>
-          <DialogDescription>
+      <DialogContent data-testid="agent-sign-in" data-state={state?.state ?? "starting"} data-failure={state?.failure ?? undefined} showCloseButton={false} className="sm:max-w-110">
+        <DialogHeader className="flex-row items-center gap-3">
+          <span aria-hidden="true" className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-surface-2">
+            <AgentLogoMark agent={t.agent} />
+          </span>
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <DialogTitle>{signInText(SIGN_IN_COPY.title, t)}</DialogTitle>
+            <DialogDescription>{signInText(SIGN_IN_COPY.on, t)}</DialogDescription>
+          </span>
+        </DialogHeader>
+        {signing ? (
+          <ol className="flex flex-col gap-4 text-ui-base text-text">
+            <Step n={1} text={SIGN_IN_COPY.step1}>
+              <Button asChild variant="chip" size="sm">
+                <a data-testid="agent-sign-in-link" href={state.url!} target="_blank" rel="noopener noreferrer">
+                  <Icon name="external" size="sm" />
+                  {SIGN_IN_COPY.openLink}
+                </a>
+              </Button>
+            </Step>
+            {state.deviceCode === null ? null : (
+              <Step n={2} text={SIGN_IN_COPY.step2Device}>
+                <span className="flex items-center gap-2">
+                  <code data-testid="agent-sign-in-code" className="rounded-lg bg-surface-2 px-3 py-1.5 font-mono text-ui-md tracking-wider">
+                    {state.deviceCode}
+                  </code>
+                  <Button type="button" variant="quiet" size="sm" data-testid="agent-sign-in-copy" onClick={() => copyCode(state.deviceCode!)}>
+                    {copied ? SIGN_IN_COPY.copied : SIGN_IN_COPY.copy}
+                  </Button>
+                </span>
+              </Step>
+            )}
+            {pastes ? (
+              <Step n={2} text={SIGN_IN_COPY.step2}>
+                <form
+                  id="agent-sign-in-form"
+                  className="w-full"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    send();
+                  }}
+                >
+                  <Input data-testid="agent-sign-in-paste" aria-label={SIGN_IN_COPY.pasteLabel} placeholder={SIGN_IN_COPY.pasteLabel} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" spellCheck={false} />
+                </form>
+              </Step>
+            ) : null}
+          </ol>
+        ) : null}
+        {pastes && signing ? null : (
+          <p role={state?.state === "failed" ? "alert" : "status"} data-testid="agent-sign-in-status" className={state?.state === "failed" ? "text-ui-base text-status-danger" : "text-ui-base text-text-muted"}>
             {state === null
               ? signInText(SIGN_IN_COPY.starting, t)
               : state.state === "done"
@@ -121,45 +176,19 @@ export function AgentSignInDialog({
                 : state.state === "failed"
                   ? signInFailureText(state, t.machine)
                   : signInText(SIGN_IN_COPY.waiting, t)}
-          </DialogDescription>
-        </DialogHeader>
-        {state !== null && state.state !== "done" && state.state !== "failed" && state.url !== null ? (
-          <div className="flex flex-col gap-3 text-sm">
-            <a data-testid="agent-sign-in-link" href={state.url} target="_blank" rel="noopener noreferrer" className="break-all text-primary underline">
-              {SIGN_IN_COPY.openLink}
-            </a>
-            {state.deviceCode !== null ? (
-              <div className="flex items-center gap-2">
-                <span className="text-text-muted">{SIGN_IN_COPY.deviceCode}</span>
-                <code data-testid="agent-sign-in-code" className="rounded bg-s3-fill px-2 py-1 font-mono text-base tracking-wider">
-                  {state.deviceCode}
-                </code>
-                <Button type="button" variant="ghost" size="sm" data-testid="agent-sign-in-copy" onClick={() => copyCode(state.deviceCode!)}>
-                  {copied ? "✓" : SIGN_IN_COPY.copy}
-                </Button>
-              </div>
-            ) : null}
-            {state.state === "waiting-for-code" ? (
-              <form
-                className="flex items-center gap-2"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  send();
-                }}
-              >
-                <Input data-testid="agent-sign-in-paste" aria-label={SIGN_IN_COPY.pasteLabel} placeholder={SIGN_IN_COPY.pasteLabel} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" spellCheck={false} />
-                <Button type="submit" size="sm" data-testid="agent-sign-in-submit" disabled={sending || code.trim() === ""}>
-                  {SIGN_IN_COPY.submit}
-                </Button>
-              </form>
-            ) : null}
-          </div>
+          </p>
+        )}
+        {sendFailed ? (
+          <p role="alert" data-testid="agent-sign-in-send-error" className="text-ui-sm text-status-danger">
+            {SIGN_IN_COPY.sendFailed}
+          </p>
         ) : null}
         <DialogFooter>
           {state?.state === "failed" && terminal !== undefined ? (
             <Button
               type="button"
               variant="secondary"
+              size="sm"
               data-testid="agent-sign-in-terminal"
               onClick={() => {
                 terminal();
@@ -169,11 +198,36 @@ export function AgentSignInDialog({
               {SIGN_IN_COPY.terminal}
             </Button>
           ) : null}
-          <Button type="button" variant="outline" data-testid="agent-sign-in-close" onClick={onClose}>
-            Close
+          <Button type="button" variant={state?.state === "done" ? "default" : "quiet"} size="sm" data-testid="agent-sign-in-close" onClick={onClose}>
+            {state?.state === "done" ? SIGN_IN_COPY.close : state?.state === "failed" ? SIGN_IN_COPY.closeFailed : SIGN_IN_COPY.cancel}
           </Button>
+          {state?.state === "failed" ? (
+            <Button type="button" size="sm" data-testid="agent-sign-in-retry" onClick={() => setAttempt((n) => n + 1)}>
+              {SIGN_IN_COPY.retry}
+            </Button>
+          ) : null}
+          {pastes ? (
+            <Button type="submit" form="agent-sign-in-form" size="sm" data-testid="agent-sign-in-submit" disabled={sending || code.trim() === ""}>
+              {sending ? SIGN_IN_COPY.submitting : SIGN_IN_COPY.submit}
+            </Button>
+          ) : null}
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** A numbered step: what to do, and under it the control that does it. */
+function Step({ n, text, children }: { readonly n: number; readonly text: string; readonly children: ReactNode }) {
+  return (
+    <li className="flex gap-3">
+      <span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-full bg-surface-2 text-ui-xs font-semibold">
+        {n}
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col items-start gap-3">
+        {text}
+        {children}
+      </span>
+    </li>
   );
 }
