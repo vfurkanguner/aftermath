@@ -9,7 +9,7 @@ describe("step words", () => {
     expect(describedStep("Count files in each folder", "done")).toBe("Counted files in each folder");
     expect(describedStep("Run the cart checks", "running")).toBe("Running the cart checks");
     // Not a verb this app knows, or a command that failed: the agent's words as they are.
-    expect(describedStep("Find folders", "done")).toBe("Find folders");
+    expect(describedStep("Tidy folders", "done")).toBe("Tidy folders");
     expect(describedStep("Run the cart checks", "error")).toBe("Run the cart checks");
   });
   test("a command without a description says only what the command shows", () => {
