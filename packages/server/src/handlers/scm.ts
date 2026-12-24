@@ -691,7 +691,7 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
             dbBoundary("ScmDiscard"),
           ),
 
-        ScmCommit: ({ projectId, target, message }) =>
+        ScmCommit: ({ projectId, target, message, amend }) =>
           writableFor(projectId, target).pipe(
             Effect.flatMap((r) =>
               locked(
@@ -699,6 +699,11 @@ export const buildScmHandlers = (sql: SqlClient.SqlClient, engine: ScmEngine, op
                 Effect.gen(function* () {
                   const status = yield* Scm.readStatus(r.repo);
                   const staged = status.entries.filter((e: ScmEntry) => e.kind !== "untracked" && e.kind !== "unmerged" && e.x !== ".").length;
+                  if (amend === true) {
+                    const { subject, ...rec } = yield* Scm.amend(r.repo, message, staged);
+                    yield* undoLog(projectId, target).add("commit", Scm.amendLabel(subject, rec.ref), JSON.stringify(rec));
+                    return { sha: rec.sha };
+                  }
                   const rec = yield* Scm.commit(r.repo, message, staged);
                   yield* undoLog(projectId, target).add("commit", Scm.commitLabel(message, rec.ref), JSON.stringify(rec));
                   return { sha: rec.sha };

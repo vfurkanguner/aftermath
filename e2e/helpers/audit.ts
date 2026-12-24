@@ -310,7 +310,7 @@ async function openDemoChanges(ctx: AuditContext): Promise<void> {
   await page.getByTestId("changes-refresh").click();
   const row = page.locator('[data-testid="changes-row"][data-path="src/server.ts"]');
   await expect(row).toBeVisible({ timeout: UI_MS });
-  await row.locator("button").first().click();
+  await row.getByTestId("changes-row-open").click();
   await expect(page.getByTestId("changes-file")).toHaveAttribute("data-path", "src/server.ts", { timeout: UI_MS });
 }
 

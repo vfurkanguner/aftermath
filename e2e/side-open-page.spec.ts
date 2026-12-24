@@ -67,27 +67,19 @@ test("side-open-page", async () => {
 
   const launcher = page.getByTestId("side-new-tab-page");
   await expect(launcher).toBeVisible({ timeout: UI_MS });
-  await expect(launcher.getByRole("heading")).toHaveText("Open");
-  await expect(launcher).toContainText("for this thread");
   await expect(page.getByTestId("side-launcher-search")).toHaveAttribute("placeholder", "Open a tool, file or URL");
-  await expect(page.getByTestId("side-pin-hint")).toHaveText("Pin a tool to keep it in the tab bar");
 
-  // Eight cards in registry order, each with its key; what has nothing yet says so plainly.
+  // One row per tool in registry order, each with its key; a tool with nothing to tell says nothing.
   const kinds = await page.getByTestId("side-kind-card").evaluateAll((els) => els.map((el) => el.getAttribute("data-kind")));
   expect(kinds).toEqual(KINDS);
-  expect(await page.getByTestId("side-kind-shortcut").allTextContents()).toEqual(["⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "⌘6", "⌘7", "⌘8"]);
-  await expect(status(page, "terminal")).toHaveText("No sessions");
-  await expect(status(page, "terminal")).toHaveAttribute("data-live", "false");
-  await expect(status(page, "device")).toHaveText("No device");
-  await expect(status(page, "editor")).toHaveText("No files open");
-  await expect(status(page, "notes")).toHaveText("Card and thread notes");
-  await expect(status(page, "history")).toHaveText("Search past agent sessions");
+  expect(await page.getByTestId("side-kind-shortcut").allTextContents()).toEqual(["⌘1", "⌘2", "⌘3", "⌘4", "⌘5", "⌘6", "⌘7", "⌘8", ""]);
+  await expect(page.getByTestId("side-kind-status")).toHaveCount(0);
+  await expect(launcher).toContainText("↑↓move↵open");
   await expect(page.getByTestId("side-recent")).toHaveCount(0);
   await screenshot(page, t, "launcher");
 
   // ⌘1 turns the page into a Terminal; back on a New tab, the card counts the live shell (with
   // its dot) and Recently opened holds it.
-  await launcher.getByRole("heading").click();
   await page.keyboard.press("Meta+Digit1");
   await expect.poll(() => sideTabsOf(page), { timeout: UI_MS }).toEqual([expect.objectContaining({ kind: "terminal", selected: true })]);
   await expect(page.getByTestId("side-terminal")).toHaveCount(1);
@@ -107,6 +99,17 @@ test("side-open-page", async () => {
   await screenshot(page, t, "search");
   await search.press("Escape");
   await expect(page.getByTestId("side-kind-card")).toHaveCount(KINDS.length);
+
+  // ↑ and ↓ walk from the field through the rows and back; ↵ opens the marked row.
+  await search.focus();
+  await expect(card(page, "terminal")).toHaveAttribute("data-marked", "true");
+  await search.press("ArrowDown");
+  await expect(card(page, "device")).toBeFocused();
+  await expect(card(page, "terminal")).not.toHaveAttribute("data-marked", "true");
+  await page.keyboard.press("ArrowUp");
+  await expect(card(page, "terminal")).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(search).toBeFocused();
 
   // Pinning Notes keeps a tab of it in the strip, in the background: the page stays shown.
   await card(page, "notes").hover();

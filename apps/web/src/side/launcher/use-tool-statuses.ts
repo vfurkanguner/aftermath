@@ -15,15 +15,14 @@ import {
   deviceStatus,
   editorStatus,
   metricsStatus,
-  NOTES_STATUS,
-  HISTORY_STATUS,
+  QUIET,
   tasksStatus,
   terminalStatus,
   type ToolStatus,
 } from "./tool-status";
 
 /*
- * The live state behind the "Open" page's status lines, read from the stores the tools themselves
+ * The live state behind the launcher's status words, read from the stores the tools themselves
  * use: the chat's tab set (terminals), the Device and Editor tabs' states, the browser's pages, the
  * thread's folded view (tasks), its usage totals (metrics) and its diff summary (changes).
  */
@@ -79,11 +78,11 @@ export const useChatTools = (chat: ActiveChat, diff: DiffTotals | null): ChatToo
     terminal: terminalStatus(terminals.length, shell),
     device: deviceStatus(dev),
     tasks: tasksStatus(taskCounts),
-    history: HISTORY_STATUS,
+    history: QUIET,
     browser: browserStatus(pageUrl),
     editor: editorStatus(files),
     changes: changesStatus(diff),
-    notes: NOTES_STATUS,
+    notes: QUIET,
     metrics: metricsStatus(usageIn),
   };
   return { statuses, shell, page: pageUrl === null ? null : { url: pageUrl, title: pageTitle } };

@@ -41,7 +41,6 @@ import {
   getStored,
   innerWidth,
   KEYS,
-  NEW_TAB_PAGE_HEADING,
   newTracker,
   openColumn,
   openThreadPanel,
@@ -534,7 +533,6 @@ test("side-tabs-follow-chat", async () => {
   // First tab: New tab page, then the Terminal card turns it into a terminal tab in place.
   await e.page.getByTestId("side-new-tab").click();
   await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible({ timeout: UI_MS });
-  await expect(e.page.getByTestId("side-new-tab-page").getByRole("heading")).toHaveText(NEW_TAB_PAGE_HEADING);
   await screenshot(e.page, t, "a-new-tab-page");
   await kindCard(e, "terminal").click();
   await expect(e.page.getByTestId("side-terminal")).toHaveCount(1);

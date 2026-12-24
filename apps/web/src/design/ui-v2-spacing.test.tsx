@@ -93,7 +93,7 @@ describe("screens", () => {
     ["chat/ask-card.ts", "a request 12 px, on the surface", "rounded-card border border-control-ring bg-surface p-4.5", "rounded-xl"],
     ["chat/step-row.tsx", "a step's words 14 px, its row 32 px", "min-h-8 w-full min-w-0 items-center gap-3 text-left text-ui-md", `text-${"["}14px]`],
     ["side/side-tab-strip.tsx", "side tab 28 px, 13 px", "flex h-7 items-center gap-2 rounded-md pr-6 pl-2.5 text-ui-base", "h-6 items-center gap-1"],
-    ["side/changes/changes-tab.tsx", "diff file header 40 px", "flex h-10 shrink-0 items-center gap-2 border-b border-border pr-3 pl-4", "flex h-9 shrink-0"],
+    ["side/changes/changes-tab.tsx", "diff file header 38 px", "flex h-9.5 shrink-0 items-center gap-2 border-y border-sidebar-line pr-2.5 pl-3.5", "flex h-9 shrink-0"],
     ["onboarding/onboarding.tsx", "step title 22/28 (UI v3)", 'DialogTitle className="text-ui-moment leading-(--line-height-ui-moment)', 'DialogTitle className="text-ui-title'],
     ["onboarding/onboarding-steps.tsx", "workspace choice 12 px, gap 12 (UI v3 .s3-opt)", "gap-3 rounded-card bg-surface px-3.5 py-3", "gap-4 rounded-xl px-4 py-3"],
     ["onboarding/sign-in-screens.tsx", "Skip for now 30 px, quiet (UI v3)", 'data-testid="sign-in-skip" variant="quiet" size="compact"', 'data-testid="sign-in-skip" variant="ghost" size="sm"'],

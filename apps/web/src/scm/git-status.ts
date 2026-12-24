@@ -88,13 +88,3 @@ export const dirGroupsOf = <T>(items: ReadonlyArray<T>, dirOf: (item: T) => stri
 
 /** The folder shown on a group's header line: no trailing slash. */
 export const dirLabel = (dir: string): string => (dir.endsWith("/") ? dir.slice(0, -1) : dir);
-
-/** A file icon's family and its hue: code blue, data amber, text teal, images pink, config violet, lock files orange. */
-export const FILE_ICON_HUE: Readonly<Partial<Record<IconName, Hue>>> = {
-  fileCode: "blue",
-  fileData: "amber",
-  fileText: "teal",
-  fileImage: "pink",
-  fileConfig: "violet",
-  fileLock: "orange",
-};

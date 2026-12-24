@@ -18,7 +18,7 @@ import { type ScmFileRow, splitPath } from "./scm-view";
 type Selected = { readonly path: string; readonly side: "staged" | "unstaged" };
 
 /** The design's 16 px visual box inside a 24 px hit target (WCAG 2.5.8). */
-function Box({
+export function PickBox({
   state,
   label,
   disabled,
@@ -87,7 +87,7 @@ export function ScmChangeList({
   return (
     <div data-testid="scm-changes" className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-2.5 border-b border-sidebar-line pr-1.5 pl-3.5 text-ui-sm text-s3-muted">
-        <Box
+        <PickBox
           data-testid="scm-stage-all"
           state={all}
           label={all === "all" ? "Leave every file out of the commit" : "Put every file in the commit"}
@@ -136,7 +136,7 @@ export function ScmChangeList({
                 isSelected && "bg-s3-fill",
               )}
             >
-              <Box
+              <PickBox
                 data-testid="scm-row-stage"
                 state={row.staged}
                 label={row.staged === "all" ? `Unstage ${path}` : conflict ? `Resolve ${path}` : `Stage ${path}`}

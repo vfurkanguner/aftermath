@@ -345,3 +345,34 @@ test("pure helpers: line counts and DiffFile shapes", () => {
   });
   expect(Scm.ownerText(`fatal: ${dir}/x failed\nhint: do y`, dir)).toBe("fatal: <repo>/x failed");
 });
+
+test("amend puts the staged changes into the last commit, keeps or replaces its message, and undoes; a pushed commit is refused", async () => {
+  const { path, repo } = project();
+  writeFileSync(join(path, "a.txt"), "two\n");
+  git(path, "add", "a.txt");
+  // The last commit is the remote's own: never rewritten.
+  const pushed = out(path, "rev-parse", "HEAD");
+  expect(await refusal(Scm.amend(repo, "", 1))).toContain("already pushed");
+  expect(out(path, "rev-parse", "HEAD")).toBe(pushed);
+
+  const first = await run(Scm.commit(repo, "Mine\n\nWhy", 1));
+  expect(await refusal(Scm.amend(repo, " ", 0))).toContain("nothing-staged");
+  writeFileSync(join(path, "b.txt"), "b\n");
+  git(path, "add", "b.txt");
+  const kept = await run(Scm.amend(repo, "", 1));
+  expect(kept.parent).toBe(first.sha);
+  expect(kept.subject).toBe("Mine");
+  expect(out(path, "log", "-1", "--format=%B")).toBe("Mine\n\nWhy");
+  expect(out(path, "rev-parse", "HEAD^")).toBe(pushed);
+  expect(out(path, "show", "--format=", "--name-only", "HEAD").split("\n")).toEqual(["a.txt", "b.txt"]);
+  // Only the message.
+  const renamed = await run(Scm.amend(repo, "Ours", 0));
+  expect(out(path, "log", "-1", "--format=%B")).toBe("Ours");
+  expect(Scm.amendLabel(renamed.subject, renamed.ref)).toBe("Amend “Ours” on main");
+
+  // Undone one by one: the commit it replaced comes back, the added file staged.
+  await run(Scm.undoCommit(repo, renamed, NO_MOVE_LOG));
+  await run(Scm.undoCommit(repo, kept, NO_MOVE_LOG));
+  expect(out(path, "rev-parse", "HEAD")).toBe(first.sha);
+  expect(out(path, "status", "--porcelain")).toBe("A  b.txt");
+});

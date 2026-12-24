@@ -1,7 +1,7 @@
 import { COMMAND_GLYPH } from "@/dock/shortcuts";
 
 /*
- * ⌘1…⌘8 on the "Open" page: the Nth tool card. No dock or app shortcut uses ⌘ + a digit
+ * ⌘1…⌘8 in the launcher: the Nth tool. No dock or app shortcut uses ⌘ + a digit
  * (`dock/shortcuts.ts`, the desktop menu), so they clash with none; they act only while the page
  * shows. Matched by physical key (`Digit1`…): on AZERTY a digit needs ⇧, and ⌘& must still be ⌘1,
  * as browsers' own tab keys do.
@@ -20,6 +20,6 @@ export const toolShortcutIndex = (e: Pick<KeyboardEvent, "metaKey" | "ctrlKey" |
   return n <= TOOL_SHORTCUTS_MAX ? n - 1 : null;
 };
 
-/** The chip a card shows for its index (`⌘1`), or null past the last. */
+/** The key a row shows for its index (`⌘1`), or null past the last. */
 export const toolShortcutLabel = (index: number): string | null =>
   index < TOOL_SHORTCUTS_MAX ? `${COMMAND_GLYPH}${index + 1}` : null;

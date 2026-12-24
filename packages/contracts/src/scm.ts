@@ -536,8 +536,9 @@ export const ScmRpcs = RpcGroup.make(
   Rpc.make("ScmUnstage", { payload: { ...Base, paths: Paths }, error: Errors }),
   /** Snapshot first (undoable), then back to the index; untracked files go to the Trash. */
   Rpc.make("ScmDiscard", { payload: { ...Base, paths: Paths }, error: Errors }),
+  /** `amend`: into the last commit instead (an empty message keeps that commit's own). */
   Rpc.make("ScmCommit", {
-    payload: { ...Base, message: Schema.String },
+    payload: { ...Base, message: Schema.String, amend: Schema.optionalKey(Schema.Boolean) },
     success: Schema.Struct({ sha: Schema.String }),
     error: Errors,
   }),
