@@ -114,6 +114,7 @@ import {
   type EchoedOptions,
   type ScratchHome,
 } from "./helpers/phase9";
+import { openEndedSteps } from "./helpers/steps";
 
 const { screenshot, evidence, record, writeReport, artifactDir } = p9;
 
@@ -1781,7 +1782,7 @@ test("question-card-answers", async () => {
   // One question at a time.
   const shown = card.getByTestId("question");
   const option = (label: string) => shown.locator(`[data-testid="question-option"][data-label="${label}"]`);
-  await expect(card.getByTestId("question-progress")).toHaveText("1 / 2");
+  await expect(card.getByTestId("question-progress")).toHaveText("1 of 2");
   await expect(shown).toHaveCount(1);
   await expect(shown).toContainText("Which date library should we use?");
   await expect(card.getByTestId("question-next")).toBeDisabled();
@@ -1789,7 +1790,7 @@ test("question-card-answers", async () => {
   await shot(page, t, "step-1");
   // A single choice moves on by itself.
   await option("luxon").click();
-  await expect(card.getByTestId("question-progress")).toHaveText("2 / 2", { timeout: UI_MS });
+  await expect(card.getByTestId("question-progress")).toHaveText("2 of 2", { timeout: UI_MS });
   await expect(shown).toContainText("Which features should ship first?");
   // Back keeps the pick (and its preview); Next returns.
   await card.getByTestId("question-back").click();
@@ -1797,7 +1798,7 @@ test("question-card-answers", async () => {
   await expect(shown.getByTestId("question-preview")).toContainText("DateTime.now()");
   await shot(page, t, "step-1-picked");
   await card.getByTestId("question-next").click();
-  await expect(card.getByTestId("question-progress")).toHaveText("2 / 2");
+  await expect(card.getByTestId("question-progress")).toHaveText("2 of 2");
   // The last question: Submit waits for an answer.
   await expect(card.getByTestId("question-submit")).toBeDisabled();
   await option("Sync").click();
@@ -1820,9 +1821,12 @@ test("question-card-answers", async () => {
   // Answered: the tray is gone, and the turn keeps the questions and answers, through a reload.
   await expect(panel.getByTestId("pending-approvals")).toHaveCount(0);
   const answered = panel.locator('[data-testid="approval-card"][data-question]');
+  await openEndedSteps(panel);
   await expect(answered.getByTestId("approval-decision")).toHaveText("Answered");
   await expect(answered.getByTestId("question-answer")).toHaveText(["Library: luxon", "Features: Dark mode, Sync, Offline"]);
   await page.reload();
+  await expect(panelOf(page, thread.id).getByTestId("turn-steps-toggle").first()).toBeVisible({ timeout: UI_MS });
+  await openEndedSteps(panelOf(page, thread.id));
   await expect(panelOf(page, thread.id).locator('[data-testid="approval-card"][data-question]').getByTestId("question-answer")).toHaveCount(2, {
     timeout: UI_MS,
   });
@@ -1838,6 +1842,7 @@ test("question-card-answers", async () => {
   expect(skipped.find((e) => e.type === "approval-resolved")?.body).toMatchObject({ decision: "deny" });
   expect(skipped.find((e) => e.type === "approval-resolved")?.body.answers).toBeUndefined();
   expect((skipped.find((e) => e.type === "tool-result")?.body as { isError: boolean }).isError).toBe(true);
+  await openEndedSteps(panelOf(page, skipThread.id));
   await expect(panelOf(page, skipThread.id).locator('[data-testid="approval-card"][data-question]').getByTestId("approval-decision")).toHaveText("Skipped");
   evidence(t, { answers, notified: n.title, skipped: true, survivesReload: true });
 });
@@ -1863,8 +1868,10 @@ test("plan-card-approve-and-revise", async () => {
   await setWindowState(launched.app, { focused: true, visible: true });
   const card = panel.getByTestId("plan-card");
   await expect(card).toBeVisible({ timeout: UI_MS });
-  await expect(card.getByTestId("approval-title")).toHaveText("Claude's plan is ready");
-  await expect(card.getByTestId("plan-text").getByRole("heading", { name: "Add CSV export" })).toBeVisible();
+  await expect(card.getByTestId("approval-title")).toHaveText("Claude's plan");
+  // A plan of numbered steps is drawn as steps, in plain words; the whole text stays in its turn.
+  await expect(card.getByTestId("plan-text").getByRole("listitem")).toHaveCount(4);
+  await expect(card.getByTestId("plan-text")).toContainText("an Export… menu item with a date range.");
   await expect(panel.getByTestId("turn-awaiting-approval")).toHaveText("Waiting for you to review the plan");
   await shot(page, t, "plan");
   await card.getByTestId("plan-approve-auto").click();
@@ -1875,7 +1882,8 @@ test("plan-card-approve-and-revise", async () => {
   // The thread went on in Auto.
   await expect(panel.getByTestId("permission-toggle")).toHaveText("Auto", { timeout: UI_MS });
   const decided = panel.locator('[data-testid="approval-card"][data-plan]');
-  await expect(decided.getByTestId("approval-decision")).toHaveText("Plan approved · started with Auto");
+  await openEndedSteps(panel);
+  await expect(decided.getByTestId("approval-decision")).toHaveText("Plan approved · started");
   await decided.getByTestId("plan-toggle").click();
   await expect(decided.getByRole("heading", { name: "Add CSV export" })).toBeVisible();
   await shot(page, t, "approved");
@@ -1900,6 +1908,7 @@ test("plan-card-approve-and-revise", async () => {
   expect(result.output).toContain("Add JSON too");
   await expect(panel2.getByTestId("permission-toggle")).toHaveText("Plan");
   const sentBack = panel2.locator('[data-testid="approval-card"][data-plan]');
+  await openEndedSteps(panel2);
   await expect(sentBack.getByTestId("approval-decision")).toHaveText("Plan sent back");
   await expect(sentBack.getByTestId("plan-feedback")).toHaveText("“Add JSON too”");
   evidence(t, { approvedMode: "auto", feedbackReached: true, notified: n.title });

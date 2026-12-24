@@ -363,7 +363,7 @@ test("markdown-streams", async () => {
   await expect(page.getByTestId("thread-row").getByTestId("thread-row-title")).toHaveText("markdown");
   // AFT-651: an idle chat's model chip opens its menu (switch model or agent from the next turn).
   const pill = page.getByTestId("composer-controls").getByTestId("agent-picker");
-  await expect(pill).toHaveAttribute("aria-haspopup", "menu");
+  await expect(pill).toHaveAttribute("aria-haspopup", "dialog");
   const violations = await page.evaluate(() => (window as unknown as { __csp: string[] }).__csp);
   expect(violations).toEqual([]);
   expect(consoleCsp).toEqual([]);
@@ -646,8 +646,8 @@ test("claude-worktree-allow-all", async () => {
 
   // 2. "All worktrees" remembers `.claude/worktrees`.
   await pending.getByTestId("approval-allow-worktrees").click();
-  await expect(page.getByTestId("approval-decision").last()).toHaveText("Approved for this folder", { timeout: UI_TIMEOUT_MS });
   await completed(page);
+  await expect(page.getByTestId("approval-decision").last()).toHaveText("Approved for this folder", { timeout: UI_TIMEOUT_MS });
 
   // 3. The same worktree again, and one made after the answer: no new ask.
   git("worktree", "add", "-q", "-b", "wt2", ".claude/worktrees/wt2");
@@ -669,8 +669,8 @@ test("claude-worktree-allow-all", async () => {
   await expect(config.getByTestId("approval-allow-worktrees")).toHaveCount(0);
   await screenshot(page, "claude-worktree-allow-all", "config-asks");
   await config.getByTestId("approval-deny").click();
-  await expect(page.getByTestId("approval-decision").last()).toHaveText("Denied", { timeout: UI_TIMEOUT_MS });
   await completed(page);
+  await expect(page.getByTestId("approval-decision").last()).toHaveText("Denied", { timeout: UI_TIMEOUT_MS });
   evidence("claude-worktree-allow-all", {
     firstAsk: { folderOffered: true, worktreesOffered: true },
     remembered: join(root, ".claude/worktrees"),
@@ -1857,6 +1857,7 @@ test("approval-guard-approves-exact-once", async () => {
     const threadId = (await page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
     const first = judgeGuardedBash(guard.peek(), bashCommandsOf(launched.dataDir, threadId), GUARD_COMMAND);
     expect(first).toMatchObject({ path: "approved-card", approved: 1, denied: [], errors: [], violations: [] });
+    await openSteps(page);
     await expect(page.getByTestId("tool-row").first()).toHaveAttribute("data-state", "done");
     await screenshot(page, "approval-guard-approves-exact-once", "approved");
     await runTurn("card-ask", 2); // a second card for the same command: denied
