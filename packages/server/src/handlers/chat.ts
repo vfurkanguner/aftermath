@@ -203,8 +203,8 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         ownerOnlyUnless(threadId, true).pipe(Effect.andThen(chat.setEffort(threadId, effort)), dbBoundary("SetThreadEffort")),
       // AFT-651: the same agent's model is a cost choice like the effort (a remote non-owner may
       // change it); another agent or account is whose credentials the chat runs on: the owner's.
-      SetThreadAgent: ({ threadId, agent, model, effort, accountId }) =>
-        Effect.flatMap(isRemoteNonOwner, (remoteNonOwner) => chat.setAgent(threadId, { agent, model, effort, accountId, remoteNonOwner })).pipe(
+      SetThreadAgent: ({ threadId, agent, model, effort, accountId, whenDone }) =>
+        Effect.flatMap(isRemoteNonOwner, (remoteNonOwner) => chat.setAgent(threadId, { agent, model, effort, accountId, whenDone, remoteNonOwner })).pipe(
           dbBoundary("SetThreadAgent"),
         ),
       SetThreadSandbox: ({ threadId, sandbox }) =>
@@ -231,9 +231,9 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       SumUpThread: ({ threadId }) => chat.sumUpThread(threadId).pipe(dbBoundary("SumUpThread")),
       ForkThread: ({ threadId, turnId }) => chat.forkThread(threadId, turnId).pipe(dbBoundary("ForkThread")),
       // Queued as the sender, like `SendMessage`: the turn it starts later runs as theirs.
-      QueueMessage: ({ threadId, text, attachmentIds }) =>
+      QueueMessage: ({ threadId, text, attachmentIds, sendAt }) =>
         Effect.all([currentActor, currentRemote]).pipe(
-          Effect.flatMap(([actor, remote]) => chat.queueMessage(threadId, text, attachmentIds ?? [], actor, remote?.isOwner === true)),
+          Effect.flatMap(([actor, remote]) => chat.queueMessage(threadId, text, attachmentIds ?? [], actor, remote?.isOwner === true, sendAt)),
           dbBoundary("QueueMessage"),
         ),
       // A non-owner acts only on what they queued (the turn runs as its sender): the service checks.

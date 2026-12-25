@@ -34,9 +34,13 @@ const plainReason = (message: string): string | null => PLAIN_REASONS.find(([pat
 
 const NUMBER_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 
+/** How many of its own steps the turn finished. */
+export const stepsDone = (parts: TurnView["parts"]): number =>
+  parts.filter((p) => p.kind === "tool" && p.parent === undefined && p.output !== null && !p.isError).length;
+
 /** "The first two steps are kept.", from the calls that finished; null when none did. */
 export const keptText = (parts: TurnView["parts"]): string | null => {
-  const n = parts.filter((p) => p.kind === "tool" && p.parent === undefined && p.output !== null && !p.isError).length;
+  const n = stepsDone(parts);
   return n === 0 ? null : n === 1 ? "The first step is kept." : `The first ${NUMBER_WORDS[n] ?? n} steps are kept.`;
 };
 

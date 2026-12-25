@@ -471,12 +471,17 @@ const forkedBody = (body: EventBody): EventBody | null => {
   }
 };
 
-/** A thread's queue as the workspace shows it: its messages (none: absent) and its pause. */
+/** How often the queues that wait for a time are looked at. */
+const QUEUE_DUE_EVERY = "10 seconds";
+
+/** What waits for a thread's turn to end, as the workspace shows it: its messages, their pause, another agent. */
 interface ThreadQueueView {
   readonly queue: ReadonlyArray<QueuedMessage> | undefined;
   readonly paused: QueuePauseReason | undefined;
+  readonly resumesAt: string | undefined;
+  readonly switchesTo?: Thread["switchesTo"];
 }
-const NO_QUEUE: ThreadQueueView = { queue: undefined, paused: undefined };
+const NO_QUEUE: ThreadQueueView = { queue: undefined, paused: undefined, resumesAt: undefined };
 
 /** `withUsage` false while the usage back-fill runs: a partial total is never shown as final. */
 export const toThread = (
@@ -508,6 +513,8 @@ export const toThread = (
   ...(row.worktree === undefined ? {} : { worktree: row.worktree }),
   ...(queue.queue === undefined ? {} : { queue: queue.queue }),
   ...(queue.paused === undefined ? {} : { queuePaused: queue.paused }),
+  ...(queue.resumesAt === undefined ? {} : { queueResumesAt: queue.resumesAt }),
+  ...(queue.switchesTo === undefined ? {} : { switchesTo: queue.switchesTo }),
   ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
   ...(subagents.length === 0 ? {} : { subagents }),
   ...(backgroundJobs.length === 0 ? {} : { backgroundJobs }),
@@ -703,6 +710,8 @@ export interface ChatServiceShape {
       readonly model: string;
       readonly effort?: string | null | undefined;
       readonly accountId?: string | undefined;
+      /** Under a running turn: waits for its end instead of being refused. */
+      readonly whenDone?: boolean | undefined;
       /**
        * A remote non-owner asks: only the same agent's model may change (an agent or account
        * change picks whose credentials the chat runs on, the owner's choice: `OwnerOnlySetting`).
@@ -735,6 +744,8 @@ export interface ChatServiceShape {
     attachmentIds: ReadonlyArray<string>,
     actor?: Actor,
     actorIsOwner?: boolean,
+    /** The queue waits until then (ISO). */
+    sendAt?: string,
   ) => Effect.Effect<{ readonly id: string }, NotFound | AttachmentRejected>;
   /** Drops a queued message and discards its attachments. */
   /**
@@ -1317,10 +1328,19 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     });
     // Before any turn can start: a queue the last run left behind waits for the owner.
     yield* queue.boot.pipe(Effect.catchCause(() => log("leftover queues not paused (database)")));
+    yield* queue.sendDue.pipe(Effect.delay(QUEUE_DUE_EVERY), Effect.forever, Effect.forkScoped);
 
+    /** Switches that wait for a turn's end (`whenDone`), by thread. A restart drops them with the turn. */
+    const switchesTo = new Map<string, Parameters<ChatServiceShape["setAgent"]>[1]>();
+    const switchView = (threadId: string): Pick<ThreadQueueView, "switchesTo"> => {
+      const to = switchesTo.get(threadId);
+      return to === undefined ? {} : { switchesTo: { agent: to.agent, model: to.model } };
+    };
     const queueView = (snapshot: Effect.Success<typeof queue.snapshot>, threadId: string): ThreadQueueView => ({
       queue: snapshot.queue(threadId),
       paused: snapshot.paused(threadId),
+      resumesAt: snapshot.resumesAt(threadId),
+      ...switchView(threadId),
     });
 
     const threadView = (threadId: string) =>
@@ -2300,6 +2320,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   ),
                 ),
               ),
+              // Another agent picked meanwhile takes over first, so what is queued goes to it.
+              Effect.andThen(applySwitch(threadId)),
               // The owner's queue goes before the engine hears the thread is free: a message the
               // owner queued behind this turn is the next thing they asked for (a card run that
               // then finds the thread busy waits for the next `thread-idle`).
@@ -3056,6 +3078,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             `A card's thread runs on the card's agent (${registry.get(thread.agent).info.label}), so the board's runs stay on it. Change the card's agent on the board instead.`,
           );
         }
+        if (p.whenDone === true && turns.has(threadId)) {
+          if (agentChanges || p.model !== thread.model) switchesTo.set(threadId, { ...p, whenDone: false });
+          else switchesTo.delete(threadId);
+          yield* hub.workspaceChanged;
+          return yield* threadView(threadId);
+        }
         // Like a send's claim: checked and held in one synchronous step.
         yield* Effect.suspend(() => {
           if (moveHeld.has(threadId)) return refuse("moving", "This thread is moving to another machine. Switch once it has arrived.");
@@ -3097,10 +3125,22 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           }).pipe(withDb);
           yield* log(`thread ${threadId} switched from ${thread.agent} to ${p.agent}; context handoff pending`);
         }).pipe(Effect.ensuring(releaseHold(threadId)));
+        switchesTo.delete(threadId);
         yield* hub.workspaceChanged;
         yield* publishActivity({ type: "thread-idle", threadId });
         return yield* threadView(threadId);
       });
+    /** The switch that waited for the turn just ended; one refused (a background job runs) goes on waiting, for the next message. */
+    const applySwitch = (threadId: string): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const to = switchesTo.get(threadId);
+        return to === undefined ? Effect.void : setAgent(threadId, to).pipe(Effect.asVoid);
+      }).pipe(
+        Effect.catch(() => log(`thread ${threadId} not switched after its turn`)),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`thread ${threadId} not switched after its turn`),
+        ),
+      );
 
     /**
      * AFT-651: the context handoff a turn's message carries when the chat switched agent and the
@@ -3375,11 +3415,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           sendMessage(threadId, text, attachmentIds, "owner", undefined, actor, actorIsOwner),
           { turnId: "" },
         ),
-      queueMessage: (threadId, text, attachmentIds, actor, actorIsOwner) =>
+      queueMessage: (threadId, text, attachmentIds, actor, actorIsOwner, sendAt) =>
         fillIns.route(
           { threadId, text, attachmentIds, ...(actor === undefined ? {} : { actor }) },
           agentCommandsOf(threadId).pipe(Effect.map(({ own }) => own)),
-          queue.enqueue(threadId, text, attachmentIds, actor, actorIsOwner === true),
+          queue.enqueue(threadId, text, attachmentIds, actor, actorIsOwner === true, sendAt),
           { id: "" },
         ),
       removeQueued: (threadId, id, caller = LOCAL_QUEUE_CALLER) => queue.remove(threadId, id, caller),

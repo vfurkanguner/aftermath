@@ -127,23 +127,29 @@ export const queuedAttachmentIds = (ids: ReadonlyArray<string>) =>
     return new Set(rows.map((r) => r.id));
   }).pipe(Effect.orDie);
 
-/** Every thread's pause: thread id → reason. */
+/** A queue that waits for a time of its own: its row's `at` is when it goes on. */
+const UNTIL = "until";
+export type Pause = { readonly reason: QueuePauseReason } | { readonly until: string };
+
+/** Every thread's pause, by thread id. */
 export const pauses = () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ readonly threadId: string; readonly reason: string }>`SELECT thread_id AS threadId, reason FROM queue_pauses`;
+    const rows = yield* sql<{ readonly threadId: string; readonly reason: string; readonly at: string }>`SELECT thread_id AS threadId, reason, at FROM queue_pauses`;
     const known = new Set<string>(QUEUE_PAUSE_REASONS);
     // A reason this build does not know (a newer one's row) still pauses: as the generic `failed`.
-    return new Map(rows.map((r) => [r.threadId, (known.has(r.reason) ? r.reason : "failed") as QueuePauseReason]));
+    return new Map(
+      rows.map((r): [string, Pause] => [r.threadId, r.reason === UNTIL ? { until: r.at } : { reason: (known.has(r.reason) ? r.reason : "failed") as QueuePauseReason }]),
+    );
   }).pipe(Effect.orDie);
 
-export const pausedReason = (threadId: string) =>
+export const pauseOf = (threadId: string) =>
   Effect.map(pauses(), (all) => all.get(threadId));
 
-export const pause = (threadId: string, reason: QueuePauseReason) =>
+export const pause = (threadId: string, pause: Pause) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* sql`INSERT INTO queue_pauses (thread_id, reason, at) VALUES (${threadId}, ${reason}, ${new Date().toISOString()})
+    yield* sql`INSERT INTO queue_pauses (thread_id, reason, at) VALUES (${threadId}, ${"until" in pause ? UNTIL : pause.reason}, ${"until" in pause ? pause.until : new Date().toISOString()})
       ON CONFLICT (thread_id) DO UPDATE SET reason = excluded.reason, at = excluded.at`;
   }).pipe(Effect.orDie);
 

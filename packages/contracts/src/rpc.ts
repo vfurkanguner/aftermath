@@ -302,6 +302,8 @@ export const ChatRpcs = RpcGroup.make(
    * message starts a fresh session with a context handoff (a summary of the older turns and the
    * recent ones verbatim, built from the event log), marked by an `agent-switched` event. Refused
    * while a turn, a background job or a subagent runs (`AgentSwitchRefused`, with the reason).
+   * `whenDone`: a running turn is no refusal, the switch waits for its end and goes before the
+   * queue (`Thread.switchesTo`); the thread's own agent and model drop one that waits.
    */
   Rpc.make("SetThreadAgent", {
     payload: {
@@ -310,6 +312,7 @@ export const ChatRpcs = RpcGroup.make(
       model: Schema.String,
       effort: Schema.optionalKey(Schema.NullOr(EffortLevel)),
       accountId: Schema.optionalKey(Schema.String),
+      whenDone: Schema.optionalKey(Schema.Boolean),
     },
     success: Thread,
     error: Schema.Union([NotFound, AgentSwitchRefused, AccountNotFound, AccountInvalid, OwnerOnlySetting, DbError]),
@@ -385,13 +388,15 @@ export const ChatRpcs = RpcGroup.make(
    * server sends it once the turns before it completed. On an idle thread whose queue is not
    * paused it is sent at once, so a turn that ended just before this call never strands it.
    * Attachments are checked now (as `SendMessage` would) and stay pending until it is sent; one
-   * already queued in another message is `already-sent`.
+   * already queued in another message is `already-sent`. With `sendAt` (an ISO time to come) the
+   * queue waits until then, also over a restart; Send now goes before it.
    */
   Rpc.make("QueueMessage", {
     payload: {
       threadId: Schema.String,
       text: Schema.String,
       attachmentIds: Schema.optionalKey(Schema.Array(Schema.String)),
+      sendAt: Schema.optionalKey(Schema.String),
     },
     success: Schema.Struct({ id: Schema.String }),
     error: Schema.Union([NotFound, AttachmentRejected, DbError]),

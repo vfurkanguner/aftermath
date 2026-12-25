@@ -513,10 +513,12 @@ export const queueMessage = async (
   threadId: string,
   text: string,
   attachmentIds: string[] = [],
+  /** The queue waits until then (ISO). */
+  sendAt?: string,
 ): Promise<boolean> => {
   set({ error: null });
   rejections.delete(threadId);
-  const r = await call((c) => c.QueueMessage({ threadId, text, ...withAttachments(attachmentIds) }));
+  const r = await call((c) => c.QueueMessage({ threadId, text, ...withAttachments(attachmentIds), ...(sendAt === undefined ? {} : { sendAt }) }));
   if (r.ok) return true;
   fail("Could not queue message", r.error, threadId);
   return false;
@@ -781,7 +783,7 @@ export const setThreadEffort = async (threadId: string, effort: string | null): 
  */
 export const setThreadAgent = async (
   threadId: string,
-  p: { readonly agent: AgentId; readonly model: string; readonly effort?: string | null; readonly accountId?: string },
+  p: { readonly agent: AgentId; readonly model: string; readonly effort?: string | null; readonly accountId?: string; readonly whenDone?: boolean },
 ): Promise<boolean> => {
   set({ error: null });
   const r = await call((c) => c.SetThreadAgent({ threadId, ...p }));

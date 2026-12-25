@@ -356,6 +356,10 @@ export const Thread = Schema.Struct({
   queue: Schema.optionalKey(Schema.Array(QueuedMessage)),
   /** Set while the queue waits for the owner's Send now; absent while it sends on its own. */
   queuePaused: Schema.optionalKey(Schema.Literals(QUEUE_PAUSE_REASONS)),
+  /** Another agent or model that takes over once the running turn ends (`SetThreadAgent`, `whenDone`). */
+  switchesTo: Schema.optionalKey(Schema.Struct({ agent: AgentId, model: Schema.String })),
+  /** Set while the queue waits for a time of its own (an account's limit opening again): when it goes on. */
+  queueResumesAt: Schema.optionalKey(Schema.String),
   /** When the owner pinned it to the top of its project in the sidebar; absent when not pinned. */
   pinnedAt: Schema.optionalKey(Schema.String),
   /** The running turn's subagents, oldest first (in-memory, gone when the turn ends); absent when none. */

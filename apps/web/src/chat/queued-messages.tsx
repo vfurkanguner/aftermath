@@ -1,5 +1,6 @@
 import type { MediaSource, QueuedAttachment, QueuedMessage, QueuePauseReason } from "@aftermath/contracts";
 import { fileIconOf } from "./attachment-kind";
+import { resetTime } from "./turn-end";
 import { useMemo } from "react";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { cn } from "@/lib/utils";
@@ -78,6 +79,7 @@ export function QueuedMessages({
   threadId,
   queue,
   paused,
+  resumesAt,
   canCutIn,
   onEdit,
   onRemove,
@@ -85,6 +87,8 @@ export function QueuedMessages({
   threadId: string;
   queue: ReadonlyArray<QueuedMessage>;
   paused: QueuePauseReason | undefined;
+  /** The queue waits until then (ISO). */
+  resumesAt: string | undefined;
   canCutIn: boolean;
   onEdit: (message: QueuedMessage) => void;
   onRemove: (message: QueuedMessage) => void;
@@ -97,7 +101,15 @@ export function QueuedMessages({
       className="mb-2 flex flex-col overflow-hidden rounded-card border border-sidebar-line bg-surface"
     >
       <header className="flex min-h-8.5 shrink-0 items-center gap-2 border-b border-sidebar-line pr-1.5 pl-3.5 text-ui-sm text-text-muted">
-        {paused === undefined ? (
+        {resumesAt !== undefined ? (
+          <div data-testid="queue-waits" role="status" className="flex min-w-0 flex-1 items-center gap-2">
+            <Icon name="clock" size="sm" aria-hidden="true" className="shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{`Goes on at ${resetTime(resumesAt) ?? "its time"}`}</span>
+            <Button type="button" variant="ghost" size="compact" data-testid="queue-send-now" className="shrink-0 text-text" onClick={() => void sendQueuedNow(threadId)}>
+              {SEND_NOW_LABEL}
+            </Button>
+          </div>
+        ) : paused === undefined ? (
           UP_NEXT_LABEL
         ) : (
           <div data-testid="queue-paused" data-reason={paused} role="status" className="flex min-w-0 flex-1 items-center gap-2 text-warn">
@@ -143,7 +155,7 @@ export function QueuedMessages({
                 </span>
               ) : null}
               <div className="flex shrink-0 items-center">
-                {index === 0 && paused === undefined && canCutIn ? (
+                {index === 0 && paused === undefined && resumesAt === undefined && canCutIn ? (
                   <Button
                     type="button"
                     variant="ghost"

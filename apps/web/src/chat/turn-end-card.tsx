@@ -1,9 +1,9 @@
 import { type Account, accountLabel, actorLine } from "@aftermath/contracts";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icon";
 import { useAccounts } from "@/data/accounts";
-import { lastEffortFor, send, setThreadAccount, setThreadAgent, useAgents, useThreadMeta } from "@/data/store";
+import { lastEffortFor, queueMessage, send, setThreadAccount, setThreadAgent, useAgents, useThreadMeta } from "@/data/store";
 import type { TurnView } from "@/data/thread-view";
 import { useMinuteNow, usePlanLimits } from "@/data/usage";
 import { openAccountTerminal } from "@/dock/panel-openers";
@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { windowView } from "@/usage/plan-math";
 import { ChoiceRow } from "./choice-row";
 import { requestSandboxToggle } from "./sandbox-toggle";
-import type { TurnEndMarker } from "./turn-end";
+import { resetTime, stepsDone, type TurnEndMarker } from "./turn-end";
 
 /*
  * How a turn that stopped early says so: what happened in plain words, what is kept, and the way
@@ -170,6 +170,12 @@ const nameOf = (accounts: readonly Account[] | null, id: string | null | undefin
   return found === undefined ? "This account" : accountLabel(found);
 };
 
+/** "its 5-hour limit": the window that opens again when this turn was told to wait until. */
+const useLimitName = (accountId: string | null, resetsAt: string | null): string => {
+  const window = usePlanLimits()?.rateLimits.find((l) => l.accountId === accountId && l.resetsAt === resetsAt)?.window;
+  return window === "five_hour" ? "its 5-hour limit" : window?.startsWith("seven_day") === true ? "its weekly limit" : "its limit";
+};
+
 function LimitCard({ threadId, turn, marker, live }: { threadId: string; turn: TurnView; marker: TurnEndMarker; live: boolean }) {
   const [sending, run] = useSending();
   const accounts = useAccounts();
@@ -178,26 +184,45 @@ function LimitCard({ threadId, turn, marker, live }: { threadId: string; turn: T
   const [chosen, setChosen] = useState<string | null>(null);
   const goOn = useContinueWith(threadId);
   const picked = others.find((a) => a.id === chosen) ?? others[0];
-  const name = nameOf(accounts, turn.accountId ?? thread?.accountId);
-  const offer = live && picked !== undefined;
+  const accountId = turn.accountId ?? thread?.accountId ?? null;
+  const limit = useLimitName(accountId, turn.failureResetsAt);
+  const now = useMinuteNow(live);
+  const at = turn.failureResetsAt;
+  /** Still closed: going on in place waits for the time. */
+  const opensAt = at !== null && Date.parse(at) > now ? resetTime(at) : null;
+  const waits = thread?.queueResumesAt !== undefined;
+  const offer = live && !waits && picked !== undefined;
   return (
     <EndCard
       icon="clock"
       tone="warning"
       testId="turn-error"
       kind={marker.kind}
-      title={`${name} has reached its limit`}
+      title={`${nameOf(accounts, accountId)} has reached ${limit}`}
       text={`${marker.text}${offer ? " You can go on now with another account; the thread and its files stay the same." : ""}`}
       below={offer ? <AccountChoices threadId={threadId} accounts={others} picked={picked.id} onPick={setChosen} /> : null}
     >
-      {!live ? null : (
+      {!live || waits ? null : (
         <>
           {offer ? (
             <Button data-testid="turn-continue-with" variant="primary" size="sm" disabled={sending} onClick={() => run(() => goOn(picked))}>
               {`Continue with ${accountLabel(picked)}`}
             </Button>
           ) : null}
-          <WaysOn threadId={threadId} turn={turn} />
+          {at === null || opensAt === null ? (
+            <WaysOn threadId={threadId} turn={turn} />
+          ) : (
+            <Button
+              data-testid="turn-continue-at"
+              variant={offer ? "chip" : "primary"}
+              size="sm"
+              disabled={sending}
+              onClick={() => run(() => queueMessage(threadId, turn.parts.length > 0 ? CONTINUE_TEXT : turn.userText, [], at))}
+            >
+              <Icon name="clock" size="sm" />
+              {`Continue at ${opensAt}`}
+            </Button>
+          )}
         </>
       )}
     </EndCard>
@@ -214,6 +239,16 @@ function SignedOutCard({ threadId, turn, live }: { threadId: string; turn: TurnV
   const others = useOtherAccounts(threadId, id);
   const goOn = useContinueWith(threadId);
   const picked = others.find((a) => a.id === chosen) ?? others[0];
+  const agent = useAgents().find((a) => a.id === thread?.agent)?.label ?? "the agent";
+  const signedIn = accounts?.find((a) => a.id === id)?.status === "ok";
+  /** Sign in was pressed here: the thread goes on by itself once the account is back. */
+  const [signingIn, setSigningIn] = useState(false);
+  useEffect(() => {
+    if (!signingIn || !signedIn || !live) return;
+    setSigningIn(false);
+    run(() => send(threadId, turn.parts.length > 0 ? CONTINUE_TEXT : turn.userText));
+  }, [signingIn, signedIn, live]);
+  const done = stepsDone(turn.parts);
   return (
     <div data-testid="login-required-card">
       <EndCard
@@ -223,7 +258,7 @@ function SignedOutCard({ threadId, turn, live }: { threadId: string; turn: TurnV
         kind="failed"
         reason={turn.failureReason ?? undefined}
         title={`${nameOf(accounts, id)} is signed out`}
-        text="Sign in again, then go on from here. Nothing is lost."
+        text={`Sign in again and ${agent} goes on ${done === 0 ? "from here" : `from step ${done + 1}`}. Nothing is lost.`}
         below={choosing && picked !== undefined ? <AccountChoices threadId={threadId} accounts={others} picked={picked.id} onPick={setChosen} /> : null}
       >
         {choosing && picked !== undefined ? (
@@ -232,7 +267,15 @@ function SignedOutCard({ threadId, turn, live }: { threadId: string; turn: TurnV
           </Button>
         ) : null}
         {id === null ? null : (
-          <Button data-testid="login-required-open" variant={choosing ? "chip" : "primary"} size="sm" onClick={() => openAccountTerminal(id, "login")}>
+          <Button
+            data-testid="login-required-open"
+            variant={choosing || (live && signedIn) ? "chip" : "primary"}
+            size="sm"
+            onClick={() => {
+              setSigningIn(!signedIn);
+              openAccountTerminal(id, "login");
+            }}
+          >
             Sign in
           </Button>
         )}
@@ -241,7 +284,7 @@ function SignedOutCard({ threadId, turn, live }: { threadId: string; turn: TurnV
             Use another account
           </Button>
         ) : null}
-        {live ? <WaysOn threadId={threadId} turn={turn} /> : null}
+        {live && signedIn ? <WaysOn threadId={threadId} turn={turn} /> : null}
       </EndCard>
     </div>
   );

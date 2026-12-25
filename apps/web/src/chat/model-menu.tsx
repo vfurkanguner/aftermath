@@ -44,6 +44,7 @@ export function ModelMenu({
   agent,
   model,
   effortControl,
+  handsOverFrom,
   onChange,
   children,
 }: {
@@ -51,6 +52,8 @@ export function ModelMenu({
   readonly agent: AgentInfo["id"];
   readonly model: string;
   readonly effortControl: ReactNode;
+  /** The agent a thread is with now: another one says what it is given. */
+  readonly handsOverFrom?: AgentInfo["id"] | undefined;
   readonly onChange: (agent: AgentInfo["id"], model: string) => void;
   /** The chip. */
   readonly children: ReactElement;
@@ -231,6 +234,12 @@ export function ModelMenu({
               {shown === undefined ? null : [...grouped.pinned, ...stale, ...grouped.latest].map((m) => option(shown, m, "model-option", false))}
             </div>
           </div>
+        )}
+        {shown === undefined || searching || handsOverFrom === undefined || shownId === handsOverFrom ? null : (
+          <p data-testid="model-handover" className="flex h-10.5 shrink-0 items-center gap-2.5 border-t border-sidebar-line px-5 text-ui-base text-text-muted">
+            <Icon name="move" size="sm" className="shrink-0" />
+            <span className="truncate">{`${shown.label} gets a summary of this thread and its last messages`}</span>
+          </p>
         )}
         {effortControl === null ? null : <div className="shrink-0 border-t border-sidebar-line px-5 pt-3.5 pb-4">{effortControl}</div>}
       </PopoverContent>

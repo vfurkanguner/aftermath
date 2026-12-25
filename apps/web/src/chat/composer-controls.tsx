@@ -210,13 +210,15 @@ function EffortText({ effort }: { readonly effort: string }) {
  * it opens the two-step `ModelMenu` (AFT-650: the providers, each one's models beside it), with
  * the Effort control under them; picking a model of another agent switches both. On a thread too
  * (AFT-651): the composer applies the same agent's model at once and holds another agent's for the
- * next message. While a turn runs the chip is fixed: it reads as text, and only its effort opens.
+ * next message, or any pick made while a turn runs for that turn's end. Without `onChange` the chip
+ * is fixed: it reads as text, and only its effort opens.
  */
 export function AgentModelPill({
   agents,
   agent,
   model,
   effort,
+  handsOverFrom,
   onChange,
   onEffortChange,
 }: {
@@ -225,6 +227,8 @@ export function AgentModelPill({
   readonly model: string;
   /** The chosen effort; absent or null: the model's default. */
   readonly effort?: string | null | undefined;
+  /** The agent the thread is with now (`ModelMenu`). */
+  readonly handsOverFrom?: AgentInfo["id"] | undefined;
   /** Absent: the agent and model are fixed (a thread whose turn runs). */
   readonly onChange?: (agent: AgentInfo["id"], model: string) => void;
   /** Absent: the effort is fixed too. */
@@ -276,7 +280,7 @@ export function AgentModelPill({
     );
   }
   return (
-    <ModelMenu agents={agents} agent={agent} model={model} effortControl={effortControl} onChange={onChange}>
+    <ModelMenu agents={agents} agent={agent} model={model} effortControl={effortControl} handsOverFrom={handsOverFrom} onChange={onChange}>
       <Button
         type="button"
         variant="ghost"

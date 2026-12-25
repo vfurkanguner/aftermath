@@ -9,13 +9,13 @@ import { bindChatThread } from "./worktrees.js";
  * A thread as stored: no derived `status`, no queue (its own tables, `queued-messages.ts`), plus
  * the session and always-allow list.
  */
-const { status: _status, queue: _queue, queuePaused: _queuePaused, ...threadFields } = Thread.fields;
+const { status: _status, queue: _queue, queuePaused: _queuePaused, queueResumesAt: _queueResumesAt, switchesTo: _switchesTo, ...threadFields } = Thread.fields;
 export const ThreadRow = Schema.Struct({
   ...threadFields,
   agentSessionId: Schema.NullOr(Schema.String),
   alwaysAllowedTools: Schema.fromJsonString(Schema.Array(Schema.String)),
 });
-export type ThreadRow = Omit<Thread, "status" | "queue" | "queuePaused"> & {
+export type ThreadRow = Omit<Thread, "status" | "queue" | "queuePaused" | "queueResumesAt" | "switchesTo"> & {
   readonly agentSessionId: string | null;
   readonly alwaysAllowedTools: ReadonlyArray<string>;
 };

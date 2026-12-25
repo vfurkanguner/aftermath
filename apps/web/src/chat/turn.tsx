@@ -7,6 +7,7 @@ import { AgentImage, agentTextExtraRemarkPlugins, AgentMediaProvider, AgentMedia
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
 import { useAccounts } from "@/data/accounts";
+import { useProjectHead } from "@/data/project-head";
 import { getThreadMeta, useAgents, useThreadMeta, useWorkspaceSelector } from "@/data/store";
 import { useThreadSelector } from "@/data/use-thread";
 import { openThread } from "@/dock/dock-store";
@@ -18,7 +19,7 @@ import { AttachmentTag } from "./attachment-tray";
 import { fileIconOf, formatBytes } from "./attachment-kind";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Icon } from "@/components/ui/icon";
+import { Icon, type IconName } from "@/components/ui/icon";
 import { call } from "@/data/connection";
 import { isRemoteWindow } from "@/remote/remote-config";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
@@ -273,25 +274,38 @@ const LABEL_CLASS = "inline-flex min-w-0 items-center gap-1.5 text-ui-sm font-me
 
 /**
  * AFT-651: the divider above the first turn on the agent the chat switched to: "Codex took over
- * from Claude". It opens to say which models, and what the new agent was given of the thread so far.
+ * from Claude". It opens to say what the new agent was given of the thread so far.
  */
-function AgentSwitchedLine({ switched }: { switched: AgentSwitchedView }) {
+function AgentSwitchedLine({ threadId, switched }: { threadId: string; switched: AgentSwitchedView }) {
   const agents = useAgents();
   const [open, setOpen] = useState(false);
-  const side = (agent: AgentSwitchedView["fromAgent"], model: string) => {
-    const info = agents.find((a) => a.id === agent);
-    return { name: info?.label ?? agent, model: modelLabelOf(info, model) };
-  };
-  const from = side(switched.fromAgent, switched.fromModel);
-  const to = side(switched.toAgent, switched.toModel);
-  const recent = `the last ${switched.recentTurns} ${switched.recentTurns === 1 ? "turn" : "turns"}`;
-  const handed =
-    switched.recentTurns + switched.summarizedTurns === 0
-      ? "There were no earlier turns to hand over."
-      : switched.summarizedTurns === 0
-        ? `${to.name} was given ${recent}.`
-        : `${to.name} was given a summary and ${recent}.`;
-  const text = `${to.name} took over from ${from.name}`;
+  const name = (agent: AgentSwitchedView["fromAgent"]) => agents.find((a) => a.id === agent)?.label ?? agent;
+  const thread = useThreadMeta(threadId);
+  const project = useWorkspaceSelector((w) => w?.projects.find((p) => p.project.id === thread?.projectId)?.project.name);
+  const head = useProjectHead(thread?.projectId ?? "", thread?.worktree === undefined ? null : threadId, open ? "open" : "closed");
+  const handed: ReadonlyArray<{ icon: IconName; title: string; detail: ReactNode; testId?: string }> = [
+    ...(switched.summarizedTurns === 0
+      ? []
+      : [{ icon: "edit" as const, title: `Summary of ${switched.summarizedTurns} earlier ${switched.summarizedTurns === 1 ? "message" : "messages"}`, detail: switched.summary, testId: "agent-switched-summary" }]),
+    ...(switched.recentTurns === 0
+      ? []
+      : [{ icon: "chat" as const, title: switched.recentTurns === 1 ? "The last message and reply" : `The last ${switched.recentTurns} messages and replies`, detail: "Word for word" }]),
+    {
+      icon: "folder",
+      title: "The same folder and branch",
+      detail: (
+        <>
+          {project}
+          {head?.state !== "branch" ? null : (
+            <>
+              , <span className="font-mono text-ui-sm">{head.name}</span>
+            </>
+          )}
+        </>
+      ),
+    },
+  ];
+  const text = `${name(switched.toAgent)} took over from ${name(switched.fromAgent)}`;
   const rule = <span aria-hidden="true" className="h-px flex-1 bg-sidebar-line" />;
   return (
     <Collapsible open={open} onOpenChange={setOpen} data-testid="agent-switched" className="group/switched flex flex-col gap-3">
@@ -304,19 +318,24 @@ function AgentSwitchedLine({ switched }: { switched: AgentSwitchedView }) {
         >
           <AgentMark kind={switched.toAgent} className="size-4 [&_svg]:size-3" />
           <span className="min-w-0 truncate">{text}</span>
-          <Icon name="chevronRight" size="sm" aria-hidden className="shrink-0 transition-transform duration-(--motion-fast) group-data-[state=open]/switched:rotate-90" />
+          <Icon name="chevronDown" size="sm" aria-hidden className="shrink-0 transition-transform duration-(--motion-fast) group-data-[state=open]/switched:rotate-180" />
         </CollapsibleTrigger>
         {rule}
       </div>
       <CollapsibleContent>
-        <div data-testid="agent-switched-details" className="flex flex-col gap-2 rounded-card border border-sidebar-line bg-surface px-4 py-3 text-ui-base text-text-muted">
-          <span>{`${from.name} · ${from.model} to ${to.name} · ${to.model}. ${handed}`}</span>
-          {switched.summary === "" ? null : (
-            <div data-testid="agent-switched-summary" className="max-h-64 overflow-auto whitespace-pre-wrap text-text">
-              {switched.summary}
-            </div>
-          )}
-        </div>
+        <ul data-testid="agent-switched-details" className="flex flex-col divide-y divide-sidebar-line rounded-card border border-sidebar-line bg-surface">
+          {handed.map((row) => (
+            <li key={row.title} className="flex gap-3 px-4 py-3">
+              <Icon name={row.icon} size="sm" aria-hidden className="mt-0.5 shrink-0 text-text-muted" />
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-ui-base">
+                <span className="font-medium text-text">{row.title}</span>
+                <div data-testid={row.testId} className="max-h-64 overflow-auto break-words whitespace-pre-wrap text-text-muted">
+                  {row.detail}
+                </div>
+              </div>
+            </li>
+          ))}
+        </ul>
       </CollapsibleContent>
     </Collapsible>
   );
@@ -588,7 +607,7 @@ function TurnImpl({ threadId, turn, agentLabel, retryable, showAgent = false, sh
   );
   return (
     <div className={cn("flex flex-col gap-5", afterEdit && FADED)} data-turn-state={turn.state}>
-      {turn.switched === undefined ? null : <AgentSwitchedLine switched={turn.switched} />}
+      {turn.switched === undefined ? null : <AgentSwitchedLine threadId={threadId} switched={turn.switched} />}
       <div className="group/user flex flex-col items-end gap-1">
       {showAccount && turn.accountId !== null ? <AccountLine accountId={turn.accountId} /> : null}
       {edit === null ? null : <MessageEditor threadId={threadId} edit={edit} attachments={turn.userAttachments.length} />}
