@@ -648,6 +648,62 @@ final class PhoneFlows: XCTestCase {
 
     /// One snapshot: attached here, and the spec's own `simctl io` shot before going on (the rig
     /// keeps each key's value, so each shot has its own pair of keys).
+    /// The Board's lanes turn with a swipe on the cards and the switcher follows; a lane picked in the
+    /// switcher slides in. Then voice mode on a phone set to Turkish hears Turkish.
+    func testBoardSwipe() async throws {
+        let listed = try Rig.env("AFTERMATH_E2E_LISTED_THREAD_ID")
+        let card = element("card-\(try Rig.env("AFTERMATH_E2E_CARD_ID"))")
+        app.terminate()
+        app.launchArguments += ["-AftermathTestAppearance", "dark", "-AppleLanguages", "(tr-TR, en-US)"]
+        app.launch()
+        XCTAssertTrue(element("thread-\(listed)").waitForExistence(timeout: uiWait), "the paired host's threads are listed")
+        try await Task.sleep(for: .seconds(2))
+        element("board-button").tap()
+        let backlog = element("board-column-backlog"), todo = element("board-column-todo")
+        XCTAssertTrue(backlog.waitForExistence(timeout: uiWait), "the lanes show")
+        backlog.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: uiWait), "the lane's card shows")
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertTrue(backlog.isSelected, "the switcher shows the lane")
+        try await shot("board-backlog")
+
+        app.swipeLeft()
+        try await shot("board-between")
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertTrue(todo.isSelected, "a swipe left goes to the next lane, and the switcher follows")
+        XCTAssertFalse(card.isHittable, "the lane before is off the screen")
+        try await shot("board-todo")
+        app.swipeRight()
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertTrue(backlog.isSelected, "a swipe right goes back")
+        XCTAssertTrue(card.isHittable, "its card is on the screen again")
+        todo.tap()
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertFalse(card.isHittable, "a lane picked in the switcher slides in")
+        let far = element("board-column-review")
+        far.tap()
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertTrue(far.isSelected, "a lane further away stays picked once it has slid in")
+        XCTAssertTrue(text(containing: "Nothing in Review").isHittable, "and it is the one shown")
+
+        showChats()
+        try openThread(listed)
+        element("composer-voice").tap()
+        for _ in 0 ..< 2 {
+            let alert = springboard.alerts.firstMatch
+            guard alert.waitForExistence(timeout: 5) else { break }
+            alert.buttons.element(boundBy: alert.buttons.count - 1).tap()
+        }
+        let language = element("voice-language")
+        XCTAssertTrue(language.waitForExistence(timeout: uiWait), "voice mode offers its language")
+        XCTAssertTrue(language.label.contains("Türkçe"), "it is the phone's own: \(language.label)")
+        try await Task.sleep(for: .seconds(1))
+        try await shot("voice-tr")
+        element("voice-end").tap()
+        goBack()
+        try await rig.say("done")
+    }
+
     private func shot(_ name: String) async throws {
         attach(name)
         try await rig.say("shot-\(name)")

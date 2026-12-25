@@ -132,12 +132,25 @@ final class RpcClientTests: XCTestCase {
         XCTAssertEqual(seqs, [1, 2])
     }
 
+    func testALongMessageStillComingIsNotSilence() async throws {
+        let socket = FakeSocket()
+        let client = RpcClient(socket: socket, pingInterval: .milliseconds(20))
+        await client.start()
+        for _ in 0 ..< 20 {
+            socket.trickle()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let closed = await client.closed
+        XCTAssertFalse(closed)
+        await client.waitClosed()
+    }
+
     func testPingKeepsAliveAndASilentSocketIsClosed() async throws {
         let socket = FakeSocket()
         let client = RpcClient(socket: socket, pingInterval: .milliseconds(20))
         await client.start()
         try await eventually("a ping") { socket.sentJSON.contains { $0["_tag"] == .string("Ping") } }
-        // Nobody answers: after three silent intervals the client gives up on the socket.
+        // Nobody answers: after five silent intervals the client gives up on the socket.
         await client.waitClosed()
         XCTAssertTrue(socket.closed)
     }

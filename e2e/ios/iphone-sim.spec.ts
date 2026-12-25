@@ -998,6 +998,32 @@ test("ios-sim-suggestion-chip", async () => {
   evidence(t, { suggestion: SUGGESTION, shots: ["suggestion-light", "suggestion-dark"] });
 });
 
+// The Board's lanes swiped sideways, and voice mode in the phone's own language.
+// How this can fail: a swipe scrolls the lane instead of turning the page, the switcher does not
+// follow it, a lane picked in the switcher leaves the page behind; voice mode hears English on a
+// phone set to Turkish.
+test("ios-sim-board-swipe", async () => {
+  test.setTimeout(FLOW_MS);
+  const t = "ios-sim-board-swipe";
+  await ensurePaired(t);
+  // Its own thread: the first one may be below the rows the list has made by now.
+  const thread = await usedThread("Phone sim swipe");
+  const cards: string[] = [];
+  for (const title of ["Swipe card one", "Swipe card two"]) {
+    cards.push((await rpcValue<{ id: string }>(host!.page, "CreateCard", { projectId, column: "backlog", title })).id);
+  }
+  const { phone, simShot } = startFlow(t, "testBoardSwipe", { AFTERMATH_E2E_LISTED_THREAD_ID: thread.id, AFTERMATH_E2E_CARD_ID: cards[0]! });
+  const shots = ["board-backlog", "board-between", "board-todo", "voice-tr"];
+  for (const name of shots) {
+    await phone.says(`shot-${name}`);
+    simShot(name);
+    rig!.toPhone(`taken-${name}`);
+  }
+  await phone.says("done");
+  await phone.passed();
+  evidence(t, { shots });
+});
+
 // The phone's Noise initiator (follow-up of the Noise spec): the phone paired in plaintext (`/pair`,
 // protected by the code and the owner's Approve), registered its static once (`POST /noise-key`),
 // then every connection of the flows above was Noise. Read from the tap the whole run wrote.

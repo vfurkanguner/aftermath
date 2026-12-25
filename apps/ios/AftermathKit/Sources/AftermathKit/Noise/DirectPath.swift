@@ -666,6 +666,7 @@ public final class RelayPaths: @unchecked Sendable {
     private let lock = NSLock()
     private var direct: [String: Bool] = [:]
     private var failed: [String: Date] = [:]
+    private var held: Set<String> = []
 
     public init() {}
 
@@ -673,7 +674,17 @@ public final class RelayPaths: @unchecked Sendable {
     func record(_ hostId: String, direct d: Bool) { lock.withLock { direct[hostId] = d } }
 
     func shouldPunch(_ hostId: String, now: Date = Date()) -> Bool {
-        lock.withLock { failed[hostId].map { now.timeIntervalSince($0) >= Self.retryAfter } ?? true }
+        lock.withLock { !held.contains(hostId) && failed[hostId].map { now.timeIntervalSince($0) >= Self.retryAfter } ?? true }
+    }
+
+    /// Another network: what failed there may work here.
+    func forget(_ hostId: String) {
+        lock.withLock { _ = failed.removeValue(forKey: hostId) }
+    }
+
+    /// While held, a relay dial does not stop to punch: the owner waits for it.
+    func hold(_ hostId: String, _ on: Bool) {
+        lock.withLock { if on { held.insert(hostId) } else { held.remove(hostId) } }
     }
 
     func punched(_ hostId: String, ok: Bool, now: Date = Date()) {

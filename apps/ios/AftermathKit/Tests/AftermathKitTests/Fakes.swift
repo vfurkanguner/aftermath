@@ -13,6 +13,10 @@ final class FakeSocket: TextSocket, @unchecked Sendable {
     private var closeError: Error = SocketError.closed
     /// Called with each sent frame (a fake host answers from here).
     var onSend: (@Sendable (String) -> Void)?
+    private var _lastBytes: ContinuousClock.Instant?
+    /// Bytes of a frame that is still coming.
+    var lastBytes: ContinuousClock.Instant? { lock.withLock { _lastBytes } }
+    func trickle() { lock.withLock { _lastBytes = .now } }
 
     var sent: [String] { lock.withLock { _sent } }
     var closed: Bool { lock.withLock { isClosed } }

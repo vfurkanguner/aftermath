@@ -14,7 +14,7 @@ struct BoardView: View {
     /// The lane to show once the project changes (a card shown from its thread).
     @State private var coming: BoardColumn?
     @State private var addingCard = false
-    /// When the shown cards arrived (the board loaded, a lane picked): only those rise in.
+    /// When the board's cards arrived: only those rise in.
     @State private var riseStart: Date?
 
     /// `place`: where this Mac's board was left, so switching tabs and back keeps it.
@@ -25,16 +25,19 @@ struct BoardView: View {
     }
 
     var body: some View {
-        // The header scrolls away; the lane switcher stays pinned.
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                header
-                if let check = host.updateNeeded {
-                    UpdateBanner(hostName: host.name, check: check, contract: host.contract)
-                        .padding(Theme.Space.s4)
-                }
-                if let board = model?.board {
-                    if board.hasNoCards {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            if let check = host.updateNeeded {
+                UpdateBanner(hostName: host.name, check: check, contract: host.contract)
+                    .padding(Theme.Space.s4)
+            }
+            if let board = model?.board, !board.hasNoCards {
+                ColumnPicker(board: board, selected: column ?? board.suggestedColumn) { column = $0 }
+                    .padding(.vertical, Theme.Space.s2)
+                Lanes(host: host, board: board, shown: column ?? board.suggestedColumn) { column = $0 }
+            } else {
+                ScrollView {
+                    if model?.board != nil {
                         EmptyState(.shapes, title: "No cards yet") {
                             if canAddCard {
                                 EmptyStateActions(primary: "Add a card", primaryIdentifier: "board-add-card", onPrimary: { addingCard = true })
@@ -42,31 +45,19 @@ struct BoardView: View {
                         }
                         .accessibilityIdentifier("board-empty")
                         .padding(.top, Theme.Space.s8)
-                    } else {
-                        let shown = column ?? board.suggestedColumn
-                        Section {
-                            CardList(host: host, cards: board.cards(in: shown), column: shown)
-                        } header: {
-                            ColumnPicker(board: board, selected: shown) {
-                                riseStart = Date()
-                                column = $0
-                            }
-                                .padding(.vertical, Theme.Space.s2)
-                                .background(Theme.bg)
+                    } else if host.updateNeeded == nil {
+                        VStack(spacing: Theme.Space.s3) {
+                            if model?.error == nil, host.isConnected || host.state == .connecting { Spinner() }
+                            Text(model?.error ?? (host.projects.isEmpty && host.isConnected ? "No projects on \(host.name)." : host.stateText))
+                                .font(Theme.Typeface.md)
+                                .foregroundStyle(Theme.textMuted)
+                                .multilineTextAlignment(.center)
+                                .accessibilityIdentifier("board-state")
                         }
+                        .frame(maxWidth: .infinity)
+                        .padding(Theme.Space.s4)
+                        .padding(.top, Theme.Space.s8)
                     }
-                } else if host.updateNeeded == nil {
-                    VStack(spacing: Theme.Space.s3) {
-                        if model?.error == nil, host.isConnected || host.state == .connecting { Spinner() }
-                        Text(model?.error ?? (host.projects.isEmpty && host.isConnected ? "No projects on \(host.name)." : host.stateText))
-                            .font(Theme.Typeface.md)
-                            .foregroundStyle(Theme.textMuted)
-                            .multilineTextAlignment(.center)
-                            .accessibilityIdentifier("board-state")
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(Theme.Space.s4)
-                    .padding(.top, Theme.Space.s8)
                 }
             }
         }
@@ -198,7 +189,7 @@ struct ColumnPicker: View {
         let attention = board.attentionCount(in: col)
         let on = col == selected
         return Button {
-            withThemeAnimation(Theme.Motion.ease(), reduceMotion: reduceMotion) { pick(col) }
+            pick(col)
         } label: {
             Chip(text: col.laneLabel, on: on, count: count)
                 .frame(minHeight: Theme.Size.touch)
@@ -236,19 +227,55 @@ extension BoardColumn {
     }
 }
 
+/// The lanes side by side, a page each: a swipe left or right goes to the next one, and the switcher
+/// above follows; a lane picked there slides in.
+private struct Lanes: View {
+    let host: HostModel
+    let board: BoardSnapshot
+    let shown: BoardColumn
+    let show: (BoardColumn) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geo in
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 0) {
+                    // By the lane itself: `scrollPosition` finds and reports it by this id.
+                    ForEach(BoardColumn.allCases, id: \.self) { col in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                CardList(host: host, cards: board.cards(in: col), column: col)
+                            }
+                        }
+                        .scrollIndicators(.hidden)
+                        .contentMargins(.bottom, geo.safeAreaInsets.bottom, for: .scrollContent)
+                        .containerRelativeFrame(.horizontal)
+                        .accessibilityHidden(col != shown)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: Binding(get: { shown }, set: { if let col = $0, col != shown { show(col) } }))
+            .scrollIndicators(.hidden)
+            .ignoresSafeArea(.container, edges: .bottom)
+            .themeAnimation(value: shown)
+        }
+    }
+}
+
 struct CardList: View {
     let host: HostModel
     let cards: [BoardCard]
     let column: BoardColumn
 
     var body: some View {
-        // Inside the board's own scroll, under the pinned lane switcher.
         if cards.isEmpty {
             EmptyState(.shape(.queued), title: "Nothing in \(column.laneLabel)")
                 .frame(maxWidth: .infinity)
                 .padding(.top, Theme.Space.s8)
         } else {
-            // The rows go straight into the board's lazy stack: a lazy stack nested in it was one
+            // The rows go straight into the lane's lazy stack: a lazy stack nested in it was one
             // row to the outer stack, so it was laid out and dropped as a whole while scrolling.
             ForEach(Array(cards.enumerated()), id: \.element.id) { index, card in
                 Group {

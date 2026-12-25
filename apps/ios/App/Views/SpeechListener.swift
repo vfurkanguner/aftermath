@@ -1,3 +1,4 @@
+import AftermathKit
 import AVFoundation
 import Observation
 import os
@@ -11,9 +12,10 @@ enum VoiceSupport {
     /// The capability flag: off hides the composer's voice button and mic (dictation).
     static let enabled = true
 
-    /// Whether speech can be heard here now: the flag, and a recognizer for the phone's language.
+    /// Whether speech can be heard here: the flag, and any language at all. One that can't be heard
+    /// right now says so in voice mode, where another can be picked.
     @MainActor static var available: Bool {
-        enabled && (SFSpeechRecognizer()?.isAvailable ?? false)
+        enabled && !VoiceLanguage.all.isEmpty
     }
 
     /// Asks for speech recognition and the microphone (once; later calls answer at once).
@@ -45,6 +47,38 @@ enum VoiceSupport {
     }
 }
 
+/// The language spoken in voice mode and dictation: one picked, or the first of the iPhone's own
+/// languages that Speech hears. (Speech by itself takes the app's language, which is English.)
+enum VoiceLanguage {
+    static let key = "AftermathVoiceLanguage"
+
+    private static let locales = SFSpeechRecognizer.supportedLocales()
+
+    static let all: [String] = locales
+        .map { $0.identifier(.bcp47) }
+        .sorted { name($0).localizedCaseInsensitiveCompare(name($1)) == .orderedAscending }
+
+    static var current: String {
+        if let picked = UserDefaults.standard.string(forKey: key), all.contains(picked) { return picked }
+        return VoiceChoice.first(of: Locale.preferredLanguages, in: all) ?? "en-US"
+    }
+
+    /// The iPhone's own languages first, then the rest.
+    static var near: [String] { VoiceChoice.near(Locale.preferredLanguages, in: all, with: current) }
+
+    /// In its own words: "Türkçe", "English (United States)" where a language has several.
+    static func name(_ id: String) -> String {
+        let locale = Locale(identifier: id)
+        let several = locales.filter { $0.language.languageCode == locale.language.languageCode }.count > 1
+        let code = several ? id : (locale.language.languageCode?.identifier ?? id)
+        let name = locale.localizedString(forIdentifier: code) ?? id
+        return name.prefix(1).uppercased(with: locale) + name.dropFirst()
+    }
+
+    /// "TR", for the button.
+    static func short(_ id: String) -> String { id.prefix { $0 != "-" }.uppercased() }
+}
+
 /// How a recognition run ended on its own (not by `stop()`).
 enum SpeechEnd: Equatable {
     /// Final words, or a pause the recognizer gave up on (no speech): hear again.
@@ -66,10 +100,10 @@ final class SpeechListener {
     /// Called once when a run ends on its own (an error, a final result, a timeout).
     @ObservationIgnored var onEnd: ((SpeechEnd) -> Void)?
 
-    @ObservationIgnored private let engine = AVAudioEngine()
+    @ObservationIgnored private var engine = AVAudioEngine()
     @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored private var task: SFSpeechRecognitionTask?
-    @ObservationIgnored private let recognizer = SFSpeechRecognizer()
+    @ObservationIgnored private var recognizer: SFSpeechRecognizer?
     /// Bumped by every start and stop, so a cancelled task's late answer can't touch the next one.
     @ObservationIgnored private var generation = 0
 
@@ -84,6 +118,8 @@ final class SpeechListener {
         let run = generation
         failure = nil
         text = ""
+        let recognizer = SFSpeechRecognizer(locale: Locale(identifier: VoiceLanguage.current))
+        self.recognizer = recognizer
         guard let recognizer, recognizer.isAvailable else {
             failure = "Speech recognition isn't available right now."
             return
@@ -92,13 +128,22 @@ final class SpeechListener {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker])
             try session.setActive(true, options: .notifyOthersOnDeactivation)
+            // A new one each run: an engine keeps the microphone's format from before (another route,
+            // the answer just read aloud), and a tap with a wrong format stops the app.
+            engine = AVAudioEngine()
+            let input = engine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard session.isInputAvailable, format.sampleRate > 0, format.channelCount > 0, format.sampleRate == input.inputFormat(forBus: 0).sampleRate else {
+                failure = "The microphone isn't available right now."
+                stop()
+                VoiceSupport.releaseAudio()
+                return
+            }
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
             request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
             self.request = request
-            let input = engine.inputNode
-            input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0), block: Self.tap(request) { [weak self] level in
+            input.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.tap(request) { [weak self] level in
                 guard let self, self.generation == run, self.listening else { return }
                 self.level = level
             })
@@ -211,7 +256,21 @@ final class AnswerSpeaker: NSObject, AVSpeechSynthesizerDelegate {
         }
         finished = then
         speaking = true
-        synth.speak(AVSpeechUtterance(string: words))
+        let utterance = AVSpeechUtterance(string: words)
+        utterance.voice = Self.voice(for: words)
+        synth.speak(utterance)
+    }
+
+    /// A voice for the language the answer is written in (the voice language when that is unclear),
+    /// the best one on the iPhone.
+    private static func voice(for words: String) -> AVSpeechSynthesisVoice? {
+        let spoken = VoiceLanguage.current
+        let written = VoiceChoice.language(of: words, else: spoken)
+        let voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix(written.prefix { $0 != "-" } + "-") && !$0.voiceTraits.contains(.isNoveltyVoice) }
+        let best = voices.map(\.quality.rawValue).max() ?? 0
+        guard best > AVSpeechSynthesisVoiceQuality.default.rawValue else { return AVSpeechSynthesisVoice(language: written) }
+        let good = voices.filter { $0.quality.rawValue == best }
+        return good.first { $0.language == written } ?? good.first
     }
 
     func stop() {

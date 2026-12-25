@@ -23,6 +23,7 @@ struct VoiceView: View {
     @State private var said = ""
     /// The transcript's turn count when the last words were sent: the answer is a later turn.
     @State private var sentAt: Int?
+    @AppStorage(VoiceLanguage.key) private var picked: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -55,6 +56,7 @@ struct VoiceView: View {
                 CircleButton(.chevronLeft, label: "Back") { end(keep: true) }
                     .accessibilityIdentifier("voice-back")
                 Spacer(minLength: 0)
+                languageMenu
                 CircleButton(.keyboard, label: "Type instead") { end(keep: true) }
                     .accessibilityIdentifier("voice-keyboard")
             }
@@ -99,6 +101,7 @@ struct VoiceView: View {
             .background(alignment: .top) { VoiceHorizon(level: speaks ? 0.6 : listener.level, lit: !denied && !muted) }
         }
         .background(Theme.bg.ignoresSafeArea())
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("voice-screen")
         .task { await begin() }
         .task(id: phase) { await watchPause() }
@@ -122,6 +125,28 @@ struct VoiceView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+
+    /// The language heard; the iPhone's own ones first.
+    private var languageMenu: some View {
+        let current = VoiceLanguage.current
+        let near = VoiceLanguage.near
+        return HeaderPicker(VoiceLanguage.short(current), choosable: true, identifier: "voice-language") {
+            let choice = Binding(get: { current }, set: { choose($0) })
+            Picker("Language", selection: choice) { ForEach(near, id: \.self) { Text(VoiceLanguage.name($0)).tag($0) } }
+            Menu("More languages") {
+                Picker("Language", selection: choice) {
+                    ForEach(VoiceLanguage.all.filter { !near.contains($0) }, id: \.self) { Text(VoiceLanguage.name($0)).tag($0) }
+                }
+            }
+        }
+        .accessibilityLabel("Language, \(VoiceLanguage.name(current))")
+    }
+
+    private func choose(_ language: String) {
+        guard language != VoiceLanguage.current else { return }
+        picked = language
+        if phase == .listening, !muted, !denied { listener.start() }
     }
 
     // MARK: words

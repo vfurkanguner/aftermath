@@ -34,6 +34,8 @@ final class AppModel {
     /// Pushed screens that hide the tab bar (a thread), each by its own token.
     var tabBarHiders: Set<UUID> = []
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    /// Only mobile data reaches out now.
+    @ObservationIgnored private var cellular = false
     @ObservationIgnored private var pushVerified = false
     @ObservationIgnored private var lastPushRegisterAt: Date?
     @ObservationIgnored private var lastAccountSyncAt: Date?
@@ -299,6 +301,7 @@ final class AppModel {
         let host = HostModel(paired: paired, key: deviceKey ?? SoftDeviceKey(), transport: transport, noise: .tcp(statics: store, relayTickets: account.relayTickets)) { [store] updated in
             try? store.update(updated.hostId) { $0 = updated }
         }
+        host.network(cellular: cellular)
         if deviceKey != nil { host.start() }
         if let token = PushCoordinator.shared.token { host.registerPush(token: token) }
         return host
@@ -407,7 +410,7 @@ final class AppModel {
 
     /// The app came back, or the network changed: a connection that still answers stays.
     func checkConnections(networkChanged: Bool = false) {
-        for h in hosts { h.check(networkChanged: networkChanged) }
+        for h in hosts { h.check(networkChanged: networkChanged, cellular: cellular) }
     }
 
     /// The app leaves the screen: what it read is written before iOS suspends it.
@@ -426,16 +429,27 @@ final class AppModel {
         }
     }
 
-    /// A network change redials at once (spec §7.2).
+    /// Another network looks at the connections at once (spec §7.2). iOS also reports smaller changes
+    /// (signal, 5G to LTE), many a minute on mobile data: those are not another network.
     func watchNetwork() {
         guard pathMonitor == nil else { return }
         let monitor = NWPathMonitor()
-        var first = true
+        var before: [String]?
         monitor.pathUpdateHandler = { [weak self] path in
-            guard path.status == .satisfied else { return }
+            guard path.status == .satisfied else {
+                // Back after nothing: maybe another Wi-Fi, under the same interface.
+                Task { @MainActor in if before != nil { before = [] } }
+                return
+            }
+            let now = path.availableInterfaces.map(\.name) + path.gateways.map { "\($0)" }
+            let wifi = path.availableInterfaces.contains { $0.type == .wifi || $0.type == .wiredEthernet }
+            let cellular = !wifi && path.availableInterfaces.contains { $0.type == .cellular }
             Task { @MainActor in
-                if first { first = false; return }
-                self?.checkConnections(networkChanged: true)
+                guard let self, before != now else { return }
+                let first = before == nil
+                before = now
+                self.cellular = cellular
+                if first { for h in self.hosts { h.network(cellular: cellular) } } else { self.checkConnections(networkChanged: true) }
             }
         }
         monitor.start(queue: DispatchQueue(label: "aftermath.path"))

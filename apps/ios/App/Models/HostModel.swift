@@ -131,9 +131,14 @@ final class HostModel: Identifiable {
         Task { await conn.stop() }
     }
 
-    func check(networkChanged: Bool) {
+    func check(networkChanged: Bool, cellular: Bool) {
         let conn = connection
-        Task { await conn.checkNow(networkChanged: networkChanged) }
+        Task { await conn.checkNow(networkChanged: networkChanged, cellular: cellular) }
+    }
+
+    func network(cellular: Bool) {
+        let conn = connection
+        Task { await conn.network(cellular: cellular) }
     }
 
     /// How reachable the Mac is, as the screens say it: a short drop says nothing, a longer one shows
@@ -141,7 +146,7 @@ final class HostModel: Identifiable {
     enum Reach { case ready, connecting, slow }
     private(set) var reach = Reach.ready
     @ObservationIgnored private var reachTask: Task<Void, Never>?
-    private static let quietDrop: Duration = .milliseconds(700)
+    private static let quietDrop: Duration = .seconds(3)
     private static let slowAfter: Duration = .seconds(8)
 
     private func watchReach() {

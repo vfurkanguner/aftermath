@@ -26,18 +26,49 @@ struct FloatingTabBar<Tab: Hashable>: View {
     @Binding var selection: Tab
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var index: Int { items.firstIndex { $0.tab == selection } ?? 0 }
+
     var body: some View {
         HStack(spacing: 0) {
             ForEach(items) { item in
-                TabBarButton(item: item, selected: item.tab == selection) {
-                    withThemeAnimation(Theme.Motion.spring, reduceMotion: reduceMotion) { selection = item.tab }
-                }
+                TabBarButton(item: item, selected: item.tab == selection) { selection = item.tab }
             }
+        }
+        // One capsule for all of them: it slides to the tab picked, stretching on the way.
+        .background {
+            GeometryReader { geo in
+                let width = geo.size.width / CGFloat(max(items.count, 1))
+                TabPill(place: CGFloat(index), width: width)
+                    .fill(Theme.active)
+                    .animation(Theme.Motion.animation(Theme.Motion.spring, reduceMotion: reduceMotion), value: index)
+            }
+            .accessibilityHidden(true)
         }
         .padding(Theme.Size.tabBarPadding)
         .frame(height: Theme.Size.tabBar)
         .floatingSurface(in: Capsule())
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// The capsule under the selected tab. Between two tabs it is a little longer and lower, as something
+/// moving is.
+private struct TabPill: Shape {
+    var place: CGFloat
+    let width: CGFloat
+
+    var animatableData: CGFloat {
+        get { place }
+        set { place = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        // 0 on a tab, 1 halfway between two.
+        let between = abs(sin(place * .pi))
+        let frame = CGRect(x: place * width, y: rect.minY, width: width, height: rect.height)
+            .insetBy(dx: -width * 0.14 * between, dy: rect.height * 0.08 * between)
+        // Never past the bar's own ends.
+        return Capsule().path(in: frame.intersection(rect))
     }
 }
 
@@ -63,9 +94,6 @@ private struct TabBarButton<Tab: Hashable>: View {
                 .foregroundStyle(selected ? Theme.text : Theme.textSecondary)
                 .frame(maxWidth: .infinity)
                 .frame(height: Theme.Size.tabBarItem)
-                .background {
-                    if selected { Capsule().fill(Theme.active) }
-                }
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

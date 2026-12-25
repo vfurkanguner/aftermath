@@ -20,7 +20,10 @@ public actor RpcClient {
     var readTask: Task<Void, Never>?
     var pingTask: Task<Void, Never>?
 
-    /// `pingInterval`: how often to `Ping`; a socket silent for three intervals is closed as dead.
+    /// Told while the host is quiet, well before the socket counts as dead.
+    var whenQuiet: (@Sendable () async -> Void)?
+
+    /// `pingInterval`: how often to `Ping`; a socket silent for five intervals is closed as dead.
     public init(socket: TextSocket, pingInterval: Duration? = .seconds(5)) {
         self.socket = socket
         self.pingInterval = pingInterval
@@ -37,6 +40,14 @@ public actor RpcClient {
 
     public var closed: Bool { isClosed }
 
+    func onQuiet(_ f: @escaping @Sendable () async -> Void) { whenQuiet = f }
+
+    /// The host's last sign of life: a whole message, or bytes of one still coming (a long one over a
+    /// slow network is not silence).
+    var lastSign: ContinuousClock.Instant { max(lastHeard, socket.lastBytes ?? lastHeard) }
+
+    func heard(since: ContinuousClock.Instant) -> Bool { !isClosed && lastSign > since }
+
     /// Why the socket ended, when reading failed (e.g. `SocketError.refused` for a refused upgrade).
     public private(set) var closeError: Error?
 
@@ -46,8 +57,23 @@ public actor RpcClient {
         await withCheckedContinuation { closeWaiters.append($0) }
     }
 
-    public func close() {
+    /// `silent`: the host stopped answering on it.
+    public func close(silent: Bool = false) {
+        if silent, !isClosed { endedSilent = true }
         finish()
+    }
+
+    /// It ended because nothing came back any more, not by a close or an error.
+    private(set) var endedSilent = false
+    /// When a unary call last began or ended.
+    private var lastCall = ContinuousClock.now
+
+    /// Closes unless a call waits for its answer or was just made (an upload is many calls in a
+    /// row); whether it is closed now.
+    func closeIfIdle(for calm: Duration = .seconds(1), silent: Bool = false) -> Bool {
+        let waits = pending.values.contains { if case .unary = $0 { return true } else { return false } }
+        if !waits, ContinuousClock.now - lastCall > calm { close(silent: silent) }
+        return isClosed
     }
 
     /// Whether the host still answers: a `Ping` now, and any word back within `limit`.
@@ -57,11 +83,11 @@ public actor RpcClient {
         do { try await socket.send(RpcClientMessage.ping.text) } catch { return false }
         while ContinuousClock.now - asked < limit {
             if isClosed { return false }
-            if lastHeard > asked { return true }
+            if lastSign > asked { return true }
             try? await Task.sleep(for: .milliseconds(20))
             if Task.isCancelled { return !isClosed }
         }
-        return lastHeard > asked && !isClosed
+        return lastSign > asked && !isClosed
     }
 
     // MARK: calls
@@ -72,6 +98,7 @@ public actor RpcClient {
         let id = takeId()
         return try await withCheckedThrowingContinuation { (c: CheckedContinuation<JSONValue?, Error>) in
             pending[id] = .unary(c)
+            lastCall = .now
             Task { await self.send(.request(id: id, tag: tag, payload: payload), failing: id) }
         }
     }
@@ -163,13 +190,19 @@ public actor RpcClient {
     }
 
     func pingLoop(every interval: Duration) async {
+        var awake = ContinuousClock.now
         while !Task.isCancelled, !isClosed {
+            let slept = ContinuousClock.now
             try? await Task.sleep(for: interval)
             if isClosed { return }
-            if ContinuousClock.now - lastHeard > interval * 3 {
-                finish()
+            // iOS held the app: that time was not the host's silence.
+            if ContinuousClock.now - slept > interval * 2 { awake = .now }
+            let silence = ContinuousClock.now - max(lastSign, awake)
+            if silence > interval * 5 {
+                close(silent: true)
                 return
             }
+            if silence > interval * 1.5, let whenQuiet { Task { await whenQuiet() } }
             try? await socket.send(RpcClientMessage.ping.text)
         }
     }
@@ -191,6 +224,7 @@ public actor RpcClient {
 
     func resolve(_ id: String, with exit: RpcExit) {
         guard let p = pending.removeValue(forKey: id) else { return }
+        if case .unary = p { lastCall = .now }
         switch (p, exit) {
         case let (.unary(c), .success(v)): c.resume(returning: v)
         case let (.unary(c), .failure(f)): c.resume(throwing: f)
