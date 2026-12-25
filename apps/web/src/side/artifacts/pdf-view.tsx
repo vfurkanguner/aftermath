@@ -357,7 +357,7 @@ export function PdfBody({
   }
   if (doc === null) return <DocFrame loaded={false} failed={false}>{null}</DocFrame>;
   return (
-    <div ref={root} data-testid="pdf" data-saving={saving} data-page-now={page + 1} data-pages={sizes.length} className="relative flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
+    <div ref={root} data-testid="pdf" data-pdf-keys="" data-saving={saving} data-page-now={page + 1} data-pages={sizes.length} className="relative flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
       <div role="toolbar" aria-label="PDF" className="flex shrink-0 flex-wrap items-center gap-0.5 border-b border-border px-2 py-1">
         {chapters.length === 0 ? null : <Tool icon="sidebar" label={contents ? "Hide contents" : "Contents"} testId="pdf-contents" on={contents} onClick={() => setContents(!contents)} />}
         <Tool icon="chevronUp" label={`Previous page (${pdfKeyOf("back")})`} testId="pdf-back" disabled={page === 0} onClick={() => goTo(page)} />

@@ -80,13 +80,15 @@ const TABLE = IDS.flatMap((id) => SHORTCUTS[id].map((keys) => ({ id, chord: pars
 
 const CODE_EDITOR = ".cm-editor";
 const SHEET = "[data-sheet-keys]";
+const PDF = "[data-pdf-keys]";
 /**
  * Where a key already means something else to what has the focus: the code editor's comment (⌘/),
  * next match (⌘D) and extra cursors (⌥⌘↑/↓), a spreadsheet's bold (⌘B), fill down (⌘D) and own keys
- * (⌘/), the Git page's push and pull, a terminal program's F6.
+ * (⌘/), a PDF's previous match (⇧⌘G), the Git page's push and pull, a terminal program's F6.
  */
 const YIELDS: Partial<Record<ShortcutId, string>> = {
   board: SHEET,
+  git: PDF,
   shortcuts: `${CODE_EDITOR}, ${SHEET}`,
   changes: `${CODE_EDITOR}, ${SHEET}`,
   "previous-thread": `${CODE_EDITOR}, [data-scm-keys]`,
